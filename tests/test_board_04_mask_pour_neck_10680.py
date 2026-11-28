@@ -56,8 +56,8 @@ def _recipe():
     return module
 
 
-def _mask_errors(path: Path) -> list:
-    """The ``mask_to_copper`` error measurements on ``path`` under the tier-1 policy."""
+def _mask_measurements(path: Path) -> list:
+    """Measure the board under the tier-1 mask policy."""
     from kicad_tools.validate.mask_copper import (
         check_mask_to_copper,
         default_request_for_manufacturer,
@@ -67,7 +67,7 @@ def _mask_errors(path: Path) -> list:
     assessment = check_mask_to_copper(path, policy=request.policy)
     if assessment.coverage != "complete":
         pytest.skip(f"the mask assessment did not complete: {assessment.reasons[:1]}")
-    return [m for m in assessment.measurements if m.disposition == "violation"]
+    return assessment.measurements
 
 
 def test_the_recipe_ends_on_the_authoritative_refill_not_the_carved_fill():
@@ -149,6 +149,8 @@ def test_authoritative_refill_saves_the_pour_and_keeps_authored_ids(tmp_path, mo
     assert module.refill_pour_authoritative(board) is False
 
 
+# Three full-board mask assessments and two fill operations exceeded 60 s on CI.
+@pytest.mark.timeout(120)
 def test_control_the_carved_fill_necks_u2_9_and_the_authoritative_refill_clears_it(tmp_path):
     """The issue's exact finding, reproduced from the committed artifact, then cleared.
 
@@ -168,34 +170,25 @@ def test_control_the_carved_fill_necks_u2_9_and_the_authoritative_refill_clears_
     for suffix in (".kicad_pro", ".kicad_dru"):
         shutil.copyfile(ROUTED.with_suffix(suffix), staged.with_suffix(suffix))
 
-    def at_u2_9(errors):
-        return [m for m in errors if m.owner_ref == "U2/9"]
-
-    assert at_u2_9(_mask_errors(staged)) == []
+    assert not any(
+        m.owner_ref == "U2/9" and m.disposition == "violation" for m in _mask_measurements(staged)
+    )
 
     carved = run_fill_zones(staged, None, kicad_cli=kicad_cli)
     assert carved.success, carved.stderr
-    errors = _mask_errors(staged)
+    errors = [m for m in _mask_measurements(staged) if m.disposition == "violation"]
     assert [m.owner_ref for m in errors] == ["U2/9"], [
         (m.owner_ref, m.exposed_area_mm2) for m in errors
     ]
-    necked = at_u2_9(errors)[0]
+    (necked,) = errors
     assert necked.exposed_area_mm2 == pytest.approx(NECKED_EXPOSED_MM2, abs=1e-6)
     assert necked.beside_owner_excess_mm2 == pytest.approx(NECKED_BESIDE_OWNER_MM2, abs=1e-7)
     assert necked.owner_net == "+3.3V" and necked.conductor_kind == "zone"
 
     assert _recipe().refill_pour_authoritative(staged) is True
-    assert _mask_errors(staged) == []
-
-    from kicad_tools.validate.mask_copper import (
-        check_mask_to_copper,
-        default_request_for_manufacturer,
-    )
-
-    assessment = check_mask_to_copper(
-        staged, policy=default_request_for_manufacturer("jlcpcb-tier1").policy
-    )
-    whole = [m for m in assessment.measurements if m.owner_ref == "U2/9"]
+    measurements = _mask_measurements(staged)
+    assert not any(m.disposition == "violation" for m in measurements)
+    whole = [m for m in measurements if m.owner_ref == "U2/9"]
     assert [m.disposition for m in whole] == ["own_pour_solid"]
     assert whole[0].exposed_area_mm2 == pytest.approx(WHOLE_EXPOSED_MM2, abs=1e-5)
 
