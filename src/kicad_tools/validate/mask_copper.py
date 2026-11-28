@@ -91,6 +91,24 @@ info. "Same net" is the net pcbnew loads, which assigns a floating stub
 touching one pad to that pad's net.
 Evidence: ``docs/research/mask-to-copper-own-pad-8858.md``.
 
+One terminal described by two pads (issue #10758)
+================================================
+
+A footprint can describe one terminal as a copper-only pad with a second pad
+of the same number -- copper and mask -- inside it. Its films are those of the
+separate mask-only aperture that ``_separate_mask_land`` resolves to its
+unique land (#10323): one land, one opening. The own-land classes therefore
+judge both descriptions against the same copper (``_compound_land_copper``):
+the opening's pad together with the one copper-only pad of its terminal --
+same footprint, pad reference and identified net -- whose copper contains the
+aperture and which carries no mask material of its own on that side. A track
+ending on that land under mask short of the opening is ``within_own_pad``
+through either description; a different-net track is an error through both. A
+second pad of the terminal at the opening, a pad of another number, footprint
+or net, copper that leaves the aperture overhanging and a pad with an opening
+of its own leave the opening on its own pad's copper, and the measured
+verdict. The opening keeps its own identity in the evidence either way.
+
 Copper a reinforce wire run exposes on purpose (issue #9315)
 ============================================================
 
@@ -802,6 +820,12 @@ def _within_own_pad(opening, copper, owner_copper, owner, item, margin, clearanc
        always the piece's own copper, whichever ends are passed.
     5. For a via, its authored drill lies wholly outside the opening.
 
+    ``owner_copper`` is the copper of the land the opening belongs to, as the
+    caller resolves it: the owner pad's own, the unique land beneath a
+    separate mask-only aperture (``_separate_mask_land``), or the terminal's
+    pads together (``_compound_land_copper``). The entry tests are the same
+    for each.
+
     ``failed_condition`` is the docstring number (1-5) of the first condition
     that failed, or ``None`` when the conductor qualifies (issue #9305: the
     measurement records it so a report names the test that kept the verdict).
@@ -937,6 +961,70 @@ def _separate_mask_land(owner, side, opening, candidates, conductors):
             return None
         land = item
     return land
+
+
+def _compound_land_copper(owner, owner_identity, side, layer, opening, candidates, conductors):
+    """The copper of a pad's opening that the own-land classes judge against.
+
+    Issue #10758. A footprint can describe one terminal as a copper-only pad
+    with a second pad of the same number -- copper and mask -- inside it. Its
+    films are those of the separate aperture above: one land, one opening. Read
+    against the inner pad's copper alone, a track ending on the land under mask
+    short of the opening fails condition 2 of ``_within_own_pad`` and stays an
+    error where the separate aperture reads ``within_own_pad``, so the
+    footprint's description alone decided the verdict.
+
+    The copper returned is the opening's own pad together with the one
+    copper-only pad of its terminal that contains the aperture: a pad of the
+    same footprint (``parent_uuid``) with the same pad reference and identified
+    net, whose copper on this layer covers the pad's mask shape and the
+    opening, carrying no mask material on this side. The opening keeps its own
+    pad's copper when there is no such pad, and whenever the land is not that
+    assembly or is ambiguous, exactly as ``_separate_mask_land`` refuses one:
+    another pad of the footprint touching the opening that is not it, a second
+    pad of the terminal, a pad of another number, footprint or net, copper that
+    leaves part of the aperture overhanging, or a pad with an opening of its
+    own. The entry tests then keep their measured verdict.
+    """
+    from shapely.ops import unary_union
+
+    own_copper = owner["layers_geometry"].get(layer)
+    terminal = owner.get("pad_ref")
+    parent = owner.get("parent_uuid")
+    net = owner.get("net")
+    if (
+        own_copper is None
+        or own_copper.is_empty
+        or opening.is_empty
+        or not parent
+        or not terminal
+        or not net
+    ):
+        return own_copper
+    shape = owner["layers_geometry"][side]
+    containing = None
+    for position in candidates:
+        identity, item, copper = conductors[position]
+        if (
+            identity == owner_identity
+            or not item["kind"].startswith("pad:")
+            or item.get("parent_uuid") != parent
+        ):
+            continue
+        if not copper.intersects(shape) and not copper.intersects(opening):
+            continue
+        mask = item["layers_geometry"].get(side)
+        if (
+            containing is not None
+            or item.get("pad_ref") != terminal
+            or item.get("net") != net
+            or (mask is not None and not mask.is_empty)
+            or not copper.covers(shape)
+            or not copper.covers(opening)
+        ):
+            return own_copper
+        containing = copper
+    return own_copper if containing is None else unary_union([own_copper, containing])
 
 
 def _same_footprint_pads(owner_items, item) -> bool:
@@ -1869,6 +1957,18 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                 else None
             )
             owner_items = [land] if land is not None else source_items
+            single_pad_owner = (
+                kind != "merged_region"
+                and len(owner_items) == 1
+                and owner_items[0]["kind"].startswith("pad:")
+            )
+            owner_copper = None
+            if single_pad_owner:
+                owner_copper = owner_items[0]["layers_geometry"].get(layer)
+                if land is None and owner_copper is not None and not owner_copper.is_empty:
+                    owner_copper = _compound_land_copper(
+                        owner_items[0], excluded, side, layer, opening, candidates, conductors
+                    )
             for position in candidates:
                 identity, item, copper = conductors[position]
                 if identity == excluded:
@@ -1901,19 +2001,11 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                     if conductor_net and owner_nets
                     else None
                 )
-                single_pad_owner = (
-                    kind != "merged_region"
-                    and len(owner_items) == 1
-                    and owner_items[0]["kind"].startswith("pad:")
-                )
                 # Issue #8858: copper the opening exposes *beyond the owner
                 # pad's own copper*. A same-net conductor joined to the pad
                 # lies partly under the pad; that part is the pad's land, not
                 # exposed trace. Recorded for every single-pad-owner overlap.
                 beyond_owner = None
-                owner_copper = (
-                    owner_items[0]["layers_geometry"].get(layer) if single_pad_owner else None
-                )
                 if area > 0 and owner_copper is not None and not owner_copper.is_empty:
                     attributed_lands[owners[0]] = owner_items[0]
                     beyond_owner = intersection.difference(owner_copper).area
