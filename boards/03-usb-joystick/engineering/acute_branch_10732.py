@@ -21,14 +21,15 @@ measured in full: the recipe's strict manufacturing check
 independently refilled copy, KiCad's physical pad groups, copper and label
 LVS, and the recipe's USB bounds (``routing_plan.usb_geometry``).
 
-The published routed PCB is the public stand-in for the coordinated reissue
-input, which is not on ``main``; the rendered note says so.
+Supply the matching reviewed routing plan when measuring a coordinated
+reissue candidate. The record identifies both inputs by path and SHA-256.
 
 Usage (the scratch copy keeps the project sidecars next to the board)::
 
     KCT_KICAD_DOCKER=1 uv run python \\
         boards/03-usb-joystick/engineering/acute_branch_10732.py \\
         --input boards/03-usb-joystick/output --work /tmp/board03-acute-10732 \\
+        --routing-plan boards/03-usb-joystick/routing-plan.json \\
         --record boards/03-usb-joystick/engineering/acute-branch-10732.json \\
         --note boards/03-usb-joystick/engineering/acute-branch-10732.md
 """
@@ -43,7 +44,7 @@ import json
 import shutil
 import sys
 import time
-from collections import Counter
+from collections import Counter, defaultdict
 from pathlib import Path
 
 BOARD_DIR = Path(__file__).resolve().parent.parent
@@ -51,7 +52,12 @@ sys.path.insert(0, str(BOARD_DIR))
 
 MANUFACTURER = "jlcpcb-tier1"
 BOARD_NAME = "usb_joystick_routed.kicad_pcb"
-SIDECARS = ("usb_joystick_routed.kicad_pro", "usb_joystick_routed.kicad_dru", "net_class_map.json")
+SIDECARS = (
+    "usb_joystick_routed.kicad_pro",
+    "usb_joystick_routed.kicad_dru",
+    "usb_joystick.kicad_pro",
+    "net_class_map.json",
+)
 #: What ``check_manufacturing.make_checker`` reads beside the board.
 RECIPE_SIDECARS = ("fabrication_overrides.json", "manufacturing-requirements.json")
 
@@ -64,13 +70,15 @@ def _sharp_sites(board: Path) -> list[dict]:
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.validate.rules.sharp_trace_corner import SharpTraceCornerRule
 
-    sites = SharpTraceCornerRule().check(PCB.load(board), None).violations
+    pcb = PCB.load(board)
+    ox, oy = pcb.board_origin
+    sites = SharpTraceCornerRule().check(pcb, None).violations
     return [
         {
             "net": v.nets[0],
             "layer": v.layer,
-            "x": round(v.location[0], 3),
-            "y": round(v.location[1], 3),
+            "x": round(v.location[0] + ox, 6),
+            "y": round(v.location[1] + oy, 6),
             "angle_deg": round(v.actual_value, 1),
             "corner_class": v.corner_class,
         }
@@ -95,6 +103,17 @@ def _copy_board(board: Path, target_dir: Path, name: str = BOARD_NAME) -> Path:
     return target
 
 
+def _pad_groups(board: Path) -> dict:
+    from kicad_tools.cli.fix_drc_cmd import _mask_native_pad_groups
+
+    members = sorted(sorted(group) for group in _mask_native_pad_groups(board))
+    return {
+        "groups": len(members),
+        "pads": sum(map(len, members)),
+        "membership_sha256": hashlib.sha256(json.dumps(members).encode()).hexdigest(),
+    }
+
+
 def _native(board: Path, *, refill_first: bool, scratch: Path) -> dict:
     """Native DRC of the bytes on disk; with ``refill_first`` the pours are
     refilled and saved on a copy first, so the fill is KiCad's own."""
@@ -117,6 +136,7 @@ def _native(board: Path, *, refill_first: bool, scratch: Path) -> dict:
         "by_type": dict(sorted(result.by_type.items())),
         "all_by_type": dict(sorted(result.all_by_type.items())),
         "sha256": _sha256(target) if refill_first else None,
+        **({"pad_groups": _pad_groups(target)} if refill_first else {}),
     }
 
 
@@ -149,19 +169,19 @@ def _census(board: Path) -> dict:
     }
 
 
-def _full_measure(board: Path, scratch: Path) -> dict:
+def _full_measure(board: Path, scratch: Path, routing_plan: Path) -> dict:
     """Everything the acceptance names, on the saved bytes of ``board``."""
     import check_manufacturing
     from routing_plan import usb_geometry
 
-    from kicad_tools.cli import fix_drc_cmd
     from kicad_tools.lvs.recipe import write_lvs_report
 
+    scratch.mkdir(parents=True, exist_ok=True)
+    strict = check_manufacturing.check(board, scratch / "check-report.json", plan_path=routing_plan)
     out: dict = {"sha256": _sha256(board), "kct_check": _census(board)}
     out["native_saved"] = _native(board, refill_first=False, scratch=scratch)
     out["native_refilled"] = _native(board, refill_first=True, scratch=scratch)
-    groups = fix_drc_cmd._mask_native_pad_groups(board)
-    out["pad_groups"] = {"groups": len(groups), "pads": sum(len(g) for g in groups)}
+    out["pad_groups"] = _pad_groups(board)
     lvs_dir = scratch / "lvs"
     copper_clean, label_clean = write_lvs_report(
         board.parent / "usb_joystick.kicad_sch",
@@ -183,8 +203,6 @@ def _full_measure(board: Path, scratch: Path) -> dict:
         out["usb_geometry"] = usb_geometry(board)
     except ValueError as error:
         out["usb_geometry"] = {"error": str(error)}
-    report = scratch / "check-report.json"
-    strict = check_manufacturing.check(board, report)
     meta = strict.get("meta_checks") or {}
     summary = strict.get("summary") or {}
     out["strict_manufacturing_check"] = {
@@ -235,7 +253,7 @@ def _producer() -> dict:
 
     def git(*args: str) -> str:
         return subprocess.run(
-            ["git", *args], capture_output=True, text=True, check=False
+            ["git", "-C", str(BOARD_DIR), *args], capture_output=True, text=True, check=True
         ).stdout.strip()
 
     return {
@@ -245,7 +263,9 @@ def _producer() -> dict:
     }
 
 
-def run(input_dir: Path, work: Path) -> dict:
+def run(input_dir: Path, work: Path, *, routing_plan: Path | None = None) -> dict:
+    from routing_plan import PLAN
+
     from kicad_tools.cli.kicad_toolchain import active_evidence_toolchain, evidence_toolchain
     from kicad_tools.schema.pcb import PCB
 
@@ -255,13 +275,15 @@ def run(input_dir: Path, work: Path) -> dict:
         source = input_dir
     else:
         raise SystemExit(f"no {BOARD_NAME} under {input_dir}")
+    plan = routing_plan or PLAN
     work.mkdir(parents=True, exist_ok=True)
     started = time.monotonic()
     record: dict = {
-        "schema": "board03-acute-branch-measurement/1",
+        "schema": "board03-acute-branch-measurement/2",
         "issue": 10732,
         "measured_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
         "input": {"path": str(source), "sha256": _sha256(source)},
+        "routing_plan": {"path": str(plan), "sha256": _sha256(plan)},
         "producer": _producer(),
         "stages": {},
     }
@@ -273,7 +295,7 @@ def run(input_dir: Path, work: Path) -> dict:
         }
         board = _copy_board(source, work / "stage")
         record["stages"]["input"] = {"sharp_trace_corner": _sharp_sites(board)}
-        record["stages"]["input"].update(_full_measure(board, work / "measure-input"))
+        record["stages"]["input"].update(_full_measure(board, work / "measure-input", plan))
 
         pcb = PCB.load(board)
         record["stages"]["dedupe"] = {
@@ -299,9 +321,39 @@ def run(input_dir: Path, work: Path) -> dict:
             **_block(acute["doc"], "acute_branch"),
             "sharp_trace_corner": _sharp_sites(board),
         }
-        record["stages"]["acute-branch"].update(_full_measure(board, work / "measure-final"))
+        record["stages"]["acute-branch"].update(_full_measure(board, work / "measure-final", plan))
     record["elapsed_s"] = round(time.monotonic() - started)
     return record
+
+
+def _residual_rows(stage: dict) -> list[str]:
+    """Join the independent corner census to every tap or vertex at that site."""
+    sites = {
+        (site["net"], site["layer"], site["x"], site["y"]): site
+        for site in stage["sharp_trace_corner"]
+    }
+    by_site: dict[tuple, list] = defaultdict(list)
+    for item in stage["unrepaired"]:
+        if "location" in item:
+            key = (item["net"], item["layer"], *item["location"])
+        else:
+            # The original record named only the net. It identifies a site
+            # only when the independent census has one site on that net.
+            matches = [key for key in sites if key[0] == item["net"]]
+            if len(matches) != 1:
+                raise ValueError(f"Cannot locate historical residual on {item['net']}")
+            key = matches[0]
+        by_site[key].append(item)
+    if by_site.keys() != sites.keys():
+        raise ValueError("Residual repair locations differ from the final sharp-corner census")
+    rows = []
+    for key, site in sites.items():
+        for item in sorted(by_site[key], key=lambda entry: entry["uuid"]):
+            rows.append(
+                f"| `{site['net']}` {site['layer']} ({site['x']:.6f}, {site['y']:.6f}), "
+                f"{site['angle_deg']:g}° | `{item['uuid']}` | `{item['reason']}` |"
+            )
+    return rows
 
 
 def render_note(record: dict) -> str:
@@ -349,24 +401,27 @@ def render_note(record: dict) -> str:
         for name in names
         if rule(middle, name) != rule(last, name)
     ]
-    reasons = {item["net"]: item["reason"] for item in last["unrepaired"]}
     producer = record["producer"]
+    runtime = f"image `{tool['image']}`" if tool.get("image") else "native kicad-cli"
+    plan = record.get("routing_plan")
+    frame = "sheet" if record["schema"].endswith("/2") else "board-relative"
     lines = [
         "# Board 03 acute-branch measurement (Issue #10732)",
         "",
         f"Produced by `engineering/acute_branch_10732.py` (SHA-256 "
         f"`{producer['script_sha256']}`) on {record['measured_at']} in {record['elapsed_s']} s, "
-        f"on KiCad {tool['kicad_version']} (`{tool['image']}`), from the published routed PCB "
-        f"`output/usb_joystick_routed.kicad_pcb` (SHA-256 `{record['input']['sha256']}`) at "
-        f"`{producer['head']}`"
+        f"on KiCad {tool['kicad_version']} ({runtime}), from tool revision `{producer['head']}`"
         + (" with uncommitted changes" if producer["dirty"] else "")
-        + ". The machine-readable record is `acute-branch-10732.json` next to this note.",
+        + ". The full record is `acute-branch-10732.json`.",
         "",
-        "This is the public stand-in, not the coordinated reissue input: the tool-generated "
-        "rebuild #8900 measures from is not on `main`. The run is the readiness copper cleanup's "
-        "order on a scratch copy -- `dedupe`, `kct fix-drc --only redundant-copper` (#10667), "
-        "then `kct fix-drc --only acute-branch` (this issue) -- with each stage measured on its "
-        "saved bytes.",
+        f"Input PCB `{record['input']['path']}` has SHA-256 `{record['input']['sha256']}`.",
+        (
+            f"Reviewed routing plan `{plan['path']}` has SHA-256 `{plan['sha256']}`."
+            if plan
+            else "The original record omitted the routing plan identity."
+        ),
+        "",
+        "The run measured a scratch copy after each step of the readiness copper cleanup.",
         "",
         "## Stages",
         "",
@@ -385,21 +440,13 @@ def render_note(record: dict) -> str:
         "",
         f"`kct fix-drc --only acute-branch --mfr {MANUFACTURER}` planned {last['findings']} tap "
         f"findings and kept {last['repaired']} edits, each re-checked on the saved, refilled board "
-        f"with `kct check`'s rule set and native DRC (exit {last['exit']}: the residuals below).",
+        f"with `kct check`'s rule set and native DRC. The command exited {last['exit']}.",
         "",
-        "| Residual site | Reason |",
-        "| --- | --- |",
+        f"| Residual site ({frame} coordinates in mm) | Tap or junction | Reason |",
+        "| --- | --- | --- |",
     ]
-    for site in last["sharp_trace_corner"]:
-        lines.append(
-            f"| `{site['net']}` {site['layer']} ({site['x']:.3f}, {site['y']:.3f}), "
-            f"{site['angle_deg']:.0f} deg | `{reasons[site['net']]}` |"
-        )
+    lines.extend(_residual_rows(last))
     lines += [
-        "",
-        "Each residual is a tap whose every right-angle entry turns its own feeding tracks, or "
-        "the carrier it lands on, into a chain the `redundant_copper` rule then reports as a "
-        "staircase; the repair refuses that trade rather than swapping one warning for another.",
         "",
         "## Saved and refilled copper",
         "",
@@ -434,12 +481,10 @@ def render_note(record: dict) -> str:
         f"{strict(first, 'errors')} errors / {strict(first, 'warnings')} warnings | "
         f"{strict(last, 'errors')} errors / {strict(last, 'warnings')} warnings |",
         "",
-        f"`routing_plan.usb_geometry` accepted both boards (at most "
-        f"{_usb_skew_limit():g} mm of D+ / D- skew). The strict check's ERC leg reads "
-        f"{erc(first)} on the input and {erc(last)} on the result; the record keeps its detail "
-        "(a warning about the host's KiCad library tables, not a schematic defect). Its manifest "
-        "leg is `NOT RUN` because the scratch copy carries no manufacturing bundle: the package "
-        "and release stay with #8900.",
+        f"The strict check recorded ERC {erc(first)} on the input and {erc(last)} "
+        f"after cleanup. Its final manifest check was "
+        f"`{last['strict_manufacturing_check']['meta_checks']['manifest']['status']}`. "
+        "The manufacturing reissue is tracked in #8900.",
         "",
         "## Rule-set census",
         "",
@@ -452,22 +497,24 @@ def render_note(record: dict) -> str:
     ]
     lines += [
         "",
-        "The acute-branch pass moved " + ", ".join(moved) + "; every other count is the "
-        "redundant-copper stage's.",
+        (
+            "Rule counts changed by the acute-branch pass include " + ", ".join(moved) + "."
+            if moved
+            else "The acute-branch pass preserved every rule count."
+        ),
         "",
     ]
     return "\n".join(lines)
 
 
-def _usb_skew_limit() -> float:
-    from routing_plan import USB_FS_MAX_SKEW_MM
-
-    return float(USB_FS_MAX_SKEW_MM)
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--input", required=True, type=Path, help="the routed board's directory")
+    parser.add_argument(
+        "--routing-plan",
+        type=Path,
+        help="reviewed routing plan for the input (defaults to the published Board 03 plan)",
+    )
     parser.add_argument("--work", required=True, type=Path, help="scratch directory")
     parser.add_argument("--record", type=Path, help="write the measurement here (JSON)")
     parser.add_argument("--note", type=Path, help="write the markdown note rendered from it here")
@@ -475,14 +522,18 @@ def main(argv: list[str] | None = None) -> int:
     from kicad_tools.cli.kicad_toolchain import KiCadEnvironmentError
 
     try:
-        record = run(args.input, args.work)
+        record = run(args.input, args.work, routing_plan=args.routing_plan)
+        note = render_note(record) if args.note else None
     except KiCadEnvironmentError as error:
         print(f"REFUSED (KiCad environment, Issue #6962): {error}", file=sys.stderr)
         return 2
+    except ValueError as error:
+        print(f"Board 03 measurement refused: {error}", file=sys.stderr)
+        return 2
     if args.record:
         args.record.write_text(json.dumps(record, indent=2) + "\n")
-    if args.note:
-        args.note.write_text(render_note(record))
+    if args.note and note is not None:
+        args.note.write_text(note)
     sites = {name: len(stage["sharp_trace_corner"]) for name, stage in record["stages"].items()}
     print(f"sharp_trace_corner sites per stage: {sites}")
     print(f"elapsed: {record['elapsed_s']} s")

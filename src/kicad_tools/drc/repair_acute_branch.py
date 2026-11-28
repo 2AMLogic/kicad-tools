@@ -54,7 +54,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from itertools import combinations, islice, permutations
 from pathlib import Path
@@ -128,32 +128,22 @@ class _Site:
     net_name: str
     layer: str
     junction: Point2
+    sheet_location: Point2
     segments: tuple[Segment, ...]
     carrier: Point2
     tasks: tuple[_Task, ...] = ()
     reason: str = ""
 
     @property
-    def task_keys(self) -> tuple[tuple[str, ...], ...]:
-        return tuple((task.tap_uuid,) for task in self.tasks)
+    def finding_keys(self) -> tuple[tuple[str, ...], ...]:
+        vertex = self.vertex_witness
+        return tuple((task.tap_uuid, vertex) for task in self.tasks) or ((vertex,),)
 
     @property
-    def vertex_key(self) -> tuple[str, ...]:
-        """The finding's identity when no tap can be rewritten."""
-        return (f"({self.junction[0]:.2f}, {self.junction[1]:.2f})",)
-
-
-@dataclass(frozen=True)
-class _Finding:
-    """A live finding: one tap at one acute vertex (the rule reports the vertex)."""
-
-    rule_id: str
-    witnesses: tuple[str, ...]
-    net_number: int
-    net_name: str
-    layer: str
-    junction: Point2
-    reason: str = ""
+    def vertex_witness(self) -> str:
+        """Name this junction on the board's 1 nm grid, including its net and layer."""
+        x, y = self.sheet_location
+        return f"junction:{self.layer}:{x:.6f},{y:.6f}:{self.net_name}"
 
 
 @dataclass(frozen=True)
@@ -243,6 +233,7 @@ def _site(
     net_number: int,
     net_name: str,
     layer: str,
+    origin: Point2,
 ) -> _Site:
     """Read the rule's junction ``joint`` for the repair.
 
@@ -289,6 +280,7 @@ def _site(
         net_name=net_name,
         layer=layer,
         junction=junction,
+        sheet_location=_round((junction[0] + origin[0], junction[1] + origin[1])),
         segments=tuple(segments),
         carrier=_unit(carrier_dirs[0]) if carrier_dirs else (0.0, 0.0),
         tasks=tuple(tasks.values()),
@@ -308,7 +300,7 @@ def _site_at(
         return None
     for joint in _group_junctions(segments, check):
         if math.dist(joint.location, junction) <= 0.02:
-            return _site(joint, check, segments, net_number, net_name, layer)
+            return _site(joint, check, segments, net_number, net_name, layer, pcb.board_origin)
     return None
 
 
@@ -325,27 +317,10 @@ def _acute_sites(pcb: PCB) -> list[_Site]:
                 discs, net_name, layer, joint.location
             ):
                 continue
-            sites.append(_site(joint, check, segments, net_number, net_name, layer))
-    return sites
-
-
-def _findings(pcb: PCB) -> list[_Finding]:
-    """One entry per acute tap, and one per acute vertex no tap can clear."""
-    findings: list[_Finding] = []
-    for site in _acute_sites(pcb):
-        for witnesses in site.task_keys or (site.vertex_key,):
-            findings.append(
-                _Finding(
-                    rule_id=REPAIRED_RULE,
-                    witnesses=witnesses,
-                    net_number=site.net_number,
-                    net_name=site.net_name,
-                    layer=site.layer,
-                    junction=site.junction,
-                    reason="" if site.tasks else site.reason,
-                )
+            sites.append(
+                _site(joint, check, segments, net_number, net_name, layer, pcb.board_origin)
             )
-    return findings
+    return sites
 
 
 def _run_extent(
@@ -572,14 +547,19 @@ class AcuteBranchRepairer(RedundantCopperRepairer):
     # Findings
     # ------------------------------------------------------------------
 
-    def live_findings(self) -> set[tuple[str, tuple[str, ...]]]:
-        """Identities of the acute taps the rule reports on the board as it
-        stands -- ``CopperEdit.finding`` tuples."""
-        return {(f.rule_id, f.witnesses) for f in self._live_findings()}
-
-    def _live_findings(self) -> list[_Finding]:
-        """What the rule reports on the board as it stands, one entry per tap."""
-        return _findings(self.pcb)
+    def _residuals(self) -> Iterator[CopperUnrepaired]:
+        """One entry per remaining tap, or per junction that has no eligible tap."""
+        for site in _acute_sites(self.pcb):
+            for witnesses in site.finding_keys:
+                yield CopperUnrepaired(
+                    rule_id=REPAIRED_RULE,
+                    uuid=witnesses[0],
+                    net_name=site.net_name,
+                    reason=site.reason or "not_planned",
+                    witnesses=witnesses,
+                    layer=site.layer,
+                    location=site.sheet_location,
+                )
 
     def _task_at(self, site: _Site, tap_uuid: str) -> tuple[_Site, _Task] | None:
         """The task ``tap_uuid`` still names at ``site``'s vertex, on the board as it stands."""
@@ -616,26 +596,16 @@ class AcuteBranchRepairer(RedundantCopperRepairer):
         for _round in range(_MAX_PLAN_ROUNDS):
             progressed = False
             for site in _acute_sites(self.pcb):
-                for witnesses in site.task_keys or (site.vertex_key,):
+                for witnesses in site.finding_keys:
                     declined.pop((REPAIRED_RULE, witnesses), None)
                 if not site.tasks:
-                    declined[(REPAIRED_RULE, site.vertex_key)] = site.reason
                     continue
                 kept = self._plan_site(site, pairs.get(site.net_number), declined)
                 result.edits.extend(kept)
                 progressed = progressed or bool(kept)
             if not progressed:
                 break
-        for finding in self._live_findings():
-            key = (finding.rule_id, finding.witnesses)
-            result.unrepaired.append(
-                CopperUnrepaired(
-                    rule_id=finding.rule_id,
-                    uuid=finding.witnesses[0] if finding.witnesses else "",
-                    net_name=finding.net_name,
-                    reason=declined.get(key, "not_planned"),
-                )
-            )
+        result.unrepaired.extend(self.remaining_findings(declined))
         return result
 
     def _plan_site(
@@ -687,7 +657,7 @@ class AcuteBranchRepairer(RedundantCopperRepairer):
         baseline = self._redundant_census(site.net_number)
         kept: list[CopperEdit] = []
         for task in order:
-            key = (REPAIRED_RULE, (task.tap_uuid,))
+            key = (REPAIRED_RULE, (task.tap_uuid, site.vertex_witness))
             found = self._task_at(site, task.tap_uuid)
             if found is None:
                 if declined is not None:
@@ -710,10 +680,10 @@ class AcuteBranchRepairer(RedundantCopperRepairer):
             edit = kept.pop()
             self.veto(edit, f"new_{fresh[0]}")
             if declined is not None:
-                declined[(REPAIRED_RULE, edit.witnesses)] = f"new_{fresh[0]}"
+                declined[edit.finding] = f"new_{fresh[0]}"
         if declined is not None:
             for edit in kept:
-                declined.pop((REPAIRED_RULE, edit.witnesses), None)
+                declined.pop(edit.finding, None)
         return kept
 
     def _unapply(self, count: int) -> None:
@@ -858,4 +828,5 @@ class AcuteBranchRepairer(RedundantCopperRepairer):
             width=width,
             template=template,
             witnesses=(task.tap_uuid,),
+            finding_site=site.vertex_witness,
         )

@@ -1074,6 +1074,10 @@ or `redundant_copper` finding: both verify with native DRC, which accepts the
 explicit acute junction a split covered track becomes, so a pass that would
 add one is put back (`not-applied`, with what it would have introduced).
 
+`--format json` reports each unresolved acute tap or junction in
+`acute_branch.unrepaired`, with its net, layer, KiCad sheet coordinates in
+millimetres, witness and repair refusal reason.
+
 `acute-branch` (Issue #10732) rewrites the *tap* of a `sharp_trace_corner`
 junction where a track meets the side of a same-net carrier at an acute angle
 (a 45-degree entry into a straight run), so that it meets the carrier at a

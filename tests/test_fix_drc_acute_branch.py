@@ -137,6 +137,72 @@ def test_clean_repair_writes_the_board_and_exits_zero(tmp_path, quiet):
     assert [p.name for p in quiet.calls[1:]] == ["usb.kicad_pcb", "usb.kicad_pcb"]
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("repair_tap", [False, True])
+@pytest.mark.parametrize("back_net", [1, 2])
+def test_coincident_residuals_keep_their_own_dispositions(
+    tmp_path, quiet, capsys, reverse, repair_tap, back_net
+):
+    center = (15.0, 15.0)
+    # A Y on the front has no carrier. Two straight runs cross on the back.
+    front = [_Seg(p, center) for p in [(20, 15), (17.5, 19.330127), (10.669873, 17.5)]]
+    back = [
+        _Seg(p, center, layer="B.Cu", net_number=back_net)
+        for p in [(18, 15), (12, 15), (12.87868, 12.87868), (17.12132, 17.12132)]
+    ]
+    items = back + front if reverse else front + back
+    if repair_tap:
+        items.extend([CARRIER, TAP, _Via(ANCHOR)])
+    board = _write(tmp_path, items)
+    before = board.read_bytes()
+    argv = _argv(board, "--format", "json")
+    argv.remove("--quiet")
+    assert fix_drc_cmd.main(argv) == 2
+    block = json.loads(capsys.readouterr().out)["acute_branch"]
+    assert (board.read_bytes() != before) == repair_tap
+    assert block["repaired"] == int(repair_tap)
+    assert (
+        len(block["unrepaired"])
+        == len(SharpTraceCornerRule().check(PCB.load(board), None).violations)
+        == 2
+    )
+    assert {
+        (item["net"], item["layer"], tuple(item["location"]), item["reason"])
+        for item in block["unrepaired"]
+    } == {
+        ("SIG", "F.Cu", center, "no_carrier"),
+        ("OTHER" if back_net == 2 else "SIG", "B.Cu", center, "no_branch"),
+    }
+
+
+def test_both_ends_of_one_locked_tap_have_their_own_sheet_location(tmp_path, quiet, capsys):
+    board = _write(
+        tmp_path,
+        [
+            _Seg((10, 15), (20, 15)),
+            _Seg((12, 18), (22, 18)),
+            _Seg((15, 15), (18, 18), locked=True),
+        ],
+    )
+    # Shift the parsed coordinate origin away from the sheet origin.
+    text = board.read_text().rstrip()
+    outline = '(gr_rect (start 1 2) (end 30 32) (stroke (width 0.05) (type solid)) (fill none) (layer "Edge.Cuts"))'
+    board.write_text(text[:-1] + outline + ")\n")
+    pcb = PCB.load(board)
+    assert pcb.board_origin == (1, 2)
+    tap = pcb.segments[-1].uuid
+    argv = _argv(board, "--format", "json")
+    argv.remove("--quiet")
+    assert fix_drc_cmd.main(argv) == 2
+    block = json.loads(capsys.readouterr().out)["acute_branch"]
+    assert sorted(
+        (u["uuid"], u["reason"], u["net"], u["layer"], u["location"]) for u in block["unrepaired"]
+    ) == [
+        (tap, "locked_segment", "SIG", "F.Cu", [15, 15]),
+        (tap, "locked_segment", "SIG", "F.Cu", [18, 18]),
+    ]
+
+
 def test_a_new_dangling_warning_puts_the_edit_back_and_leaves_the_input(tmp_path, quiet):
     """The saved board reports a dangling end next to every candidate: the tap
     stays as it was and the board is the input byte for byte."""
@@ -211,6 +277,8 @@ def test_a_new_native_open_reverts_the_edit(tmp_path, quiet, monkeypatch, capsys
     assert block["repaired"] == 0
     assert [u["reason"] for u in block["unrepaired"]] == ["native_open"]
     assert block["unrepaired"][0]["net"] == "SIG"
+    assert block["unrepaired"][0]["layer"] == "F.Cu"
+    assert block["unrepaired"][0]["location"] == [33.2, 33.6]
 
 
 def test_a_lost_pad_connection_reverts_the_edit(tmp_path, quiet, monkeypatch, capsys):

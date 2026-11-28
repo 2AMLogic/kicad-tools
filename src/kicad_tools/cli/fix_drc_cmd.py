@@ -92,7 +92,7 @@ from kicad_tools.drc.repair_mask_copper import (
 )
 from kicad_tools.drc.repair_redundant_copper import (
     REPAIRED_RULES,
-    CopperUnrepaired,
+    FindingKey,
     RedundantCopperRepairer,
     RedundantCopperResult,
 )
@@ -2629,11 +2629,14 @@ def _run_copper_edit_pass(
         for v in violations:
             nets = list(v.nets)
             witnesses = list(v.witnesses or ())
+            site = v.locations[0] if label == "acute-branch" and v.locations else None
             result.skip(
                 v.type_str,
                 witnesses[0] if witnesses else "",
                 nets[0] if nets else "",
                 "recheck_unavailable",
+                layer=site.layer if site else "",
+                location=(site.x_mm, site.y_mm) if site else None,
             )
         return result
     planned: _EditResultT = repairer.plan(violations)
@@ -2641,13 +2644,8 @@ def _run_copper_edit_pass(
     if args.dry_run or not repairer.edits:
         result.unrepaired = list(planned.unrepaired)
         return result
-    net_by_witness = {w: v.nets[0] for v in violations if v.nets for w in v.witnesses}
-    # A repairer that re-reads its findings from the board (the acute-branch
-    # repair, whose findings carry no witness) names the net itself.
-    net_by_witness.update({u.uuid: u.net_name for u in planned.unrepaired})
-    # ``(rule, first witness)`` of each vetoed finding -> the veto's reason.
-    discarded: dict[tuple[str, str], str] = {}
-    declined = {(u.rule_id, u.uuid): u.reason for u in planned.unrepaired}
+    discarded: dict[FindingKey, str] = {}
+    declined = {u.finding: u.reason for u in planned.unrepaired}
     try:
         with _with_project_rules(load_path, pcb_path, private=True) as candidate:
             baseline: DRCReport | None = report  # the detection run, same rule set
@@ -2678,7 +2676,7 @@ def _run_copper_edit_pass(
                 for gone in repairer.veto(edit, reason):
                     # Edits dropped with it are planned again, not refused.
                     if gone.reason != "replanned":
-                        discarded[(gone.rule_id, gone.uuid)] = gone.reason
+                        discarded[gone.finding] = gone.reason
 
             verified_bytes: str | None = None
             for _attempt in range(_REDUNDANT_TXN_ROUNDS):
@@ -2753,8 +2751,7 @@ def _run_copper_edit_pass(
                 # verify them even if replanning adds nothing new.
                 if vetoed:
                     again = repairer.plan(violations)
-                    declined = {(u.rule_id, u.uuid): u.reason for u in again.unrepaired}
-                    net_by_witness.update({u.uuid: u.net_name for u in again.unrepaired})
+                    declined = {u.finding: u.reason for u in again.unrepaired}
                 if not repairer.edits:
                     break
             if verified_bytes is not None:
@@ -2763,29 +2760,18 @@ def _run_copper_edit_pass(
                 # Round limit exhausted before the surviving edits were
                 # verified on disk: never publish unverified bytes.
                 for edit in list(repairer.edits):
-                    discarded.setdefault((edit.rule_id, edit.uuid), "round_limit_exceeded")
+                    discarded.setdefault(edit.finding, "round_limit_exceeded")
                 repairer.reset()
     except Exception as e:
         print(f"Error during {label} repair: {e}", file=sys.stderr)
         for edit in list(repairer.edits):
-            discarded[(edit.rule_id, edit.uuid)] = "recheck_unavailable"
+            discarded[edit.finding] = "recheck_unavailable"
         repairer.reset()
     result.edits = list(repairer.edits)
     # One line per finding the final board still carries: the veto its last
     # path received, else why the plan had no path for it.  A finding whose
     # first path was vetoed and whose next path was kept is repaired.
-    result.unrepaired = [
-        CopperUnrepaired(
-            rule_id=rule_id,
-            uuid=witnesses[0] if witnesses else "",
-            net_name=net_by_witness.get(witnesses[0] if witnesses else "", ""),
-            reason=discarded.get(
-                (rule_id, witnesses[0] if witnesses else ""),
-                declined.get((rule_id, witnesses[0] if witnesses else ""), "not_planned"),
-            ),
-        )
-        for rule_id, witnesses in sorted(repairer.live_findings())
-    ]
+    result.unrepaired = repairer.remaining_findings(declined | discarded)
     result.total = max(result.total, len(result.edits) + len(result.unrepaired))
     return result
 
