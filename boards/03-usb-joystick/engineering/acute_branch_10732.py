@@ -39,6 +39,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import hashlib
+import importlib.util
 import io
 import json
 import shutil
@@ -46,6 +47,7 @@ import sys
 import time
 from collections import Counter, defaultdict
 from pathlib import Path
+from types import ModuleType
 
 BOARD_DIR = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(BOARD_DIR))
@@ -169,15 +171,26 @@ def _census(board: Path) -> dict:
     }
 
 
+def _manufacturing_checker(routing_plan: Path) -> ModuleType:
+    """Load the release checker in a private module for this measured plan."""
+    source = BOARD_DIR / "check_manufacturing.py"
+    spec = importlib.util.spec_from_file_location("board03_measurement_checker", source)
+    if spec is None or spec.loader is None:
+        raise ImportError(f"Cannot load the Board 03 manufacturing checker from {source}")
+    checker = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(checker)
+    checker.PLAN = routing_plan
+    return checker
+
+
 def _full_measure(board: Path, scratch: Path, routing_plan: Path) -> dict:
     """Everything the acceptance names, on the saved bytes of ``board``."""
-    import check_manufacturing
     from routing_plan import usb_geometry
 
     from kicad_tools.lvs.recipe import write_lvs_report
 
     scratch.mkdir(parents=True, exist_ok=True)
-    strict = check_manufacturing.check(board, scratch / "check-report.json", plan_path=routing_plan)
+    strict = _manufacturing_checker(routing_plan).check(board, scratch / "check-report.json")
     out: dict = {"sha256": _sha256(board), "kct_check": _census(board)}
     out["native_saved"] = _native(board, refill_first=False, scratch=scratch)
     out["native_refilled"] = _native(board, refill_first=True, scratch=scratch)

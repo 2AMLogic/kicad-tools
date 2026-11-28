@@ -70,18 +70,20 @@ def test_note_names_the_measured_board_plan_and_each_taps_disposition():
 
 
 def test_explicit_routing_plan_is_checked_against_the_physical_board(tmp_path):
-    _script()
+    measurement = _script()
     import check_manufacturing
 
     board = BOARD / "output" / "usb_joystick_routed.kicad_pcb"
     plan = json.loads((BOARD / "routing-plan.json").read_text())
     alternate = tmp_path / "reviewed.json"
     alternate.write_text(json.dumps(plan))
-    assert check_manufacturing.make_checker(board, plan_path=alternate).pcb is not None
+    checker = measurement._manufacturing_checker(alternate)
+    assert checker.make_checker(board).pcb is not None
     plan["physical_sha256"] = "wrong-revision"
     alternate.write_text(json.dumps(plan))
     with pytest.raises(ValueError, match="Physical circuit differs"):
-        check_manufacturing.make_checker(board, plan_path=alternate)
+        checker.make_checker(board)
+    assert check_manufacturing.PLAN == BOARD / "routing-plan.json"
 
 
 def test_record_names_its_input_toolchain_and_producer():

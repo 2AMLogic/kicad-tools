@@ -45,7 +45,7 @@ from kicad_tools.validate import DRCChecker
 HOLE_FLOOR_FIELD = "min_hole_to_hole_mm"
 
 
-def make_checker(pcb_path: Path, overrides=None, *, plan_path: Path | None = None) -> DRCChecker:
+def make_checker(pcb_path: Path, overrides=None) -> DRCChecker:
     """Fail closed on mismatched fabrication settings; never modify the input."""
     # ``load_board_fabrication_overrides`` fails loud (raises) on a missing or
     # invalid sidecar, matching this script's "fail closed" contract -- unlike
@@ -55,7 +55,7 @@ def make_checker(pcb_path: Path, overrides=None, *, plan_path: Path | None = Non
         overrides = load_board_fabrication_overrides(pcb_path)
     hole_floor = select_fabrication_override(overrides, HOLE_FLOOR_FIELD)
     options = json.loads((pcb_path.parent / "manufacturing-requirements.json").read_text())
-    plan = json.loads((plan_path or PLAN).read_text())
+    plan = json.loads(PLAN.read_text())
     expected = plan["required_factory_options"]
     if fingerprint(pcb_path) != plan["physical_sha256"]:
         raise ValueError("Physical circuit differs from reviewed routing plan")
@@ -95,12 +95,12 @@ def make_checker(pcb_path: Path, overrides=None, *, plan_path: Path | None = Non
     return checker
 
 
-def check(pcb_path: Path, report: Path, *, plan_path: Path | None = None) -> dict:
+def check(pcb_path: Path, report: Path) -> dict:
     # Load the sidecar once and hand the same overrides to the checker and to
     # the report provenance below, so the two can never disagree.
     overrides = load_board_fabrication_overrides(pcb_path)
     override = select_fabrication_override(overrides, HOLE_FLOOR_FIELD)
-    checker = make_checker(pcb_path, overrides=overrides, plan_path=plan_path)
+    checker = make_checker(pcb_path, overrides=overrides)
     geometry = usb_geometry(pcb_path)
     schematic = pcb_path.parent / "usb_joystick.kicad_sch"
     results = run_selected_checks(checker, None, set(), sch_path=schematic, pcb_path=pcb_path)
