@@ -162,6 +162,10 @@ class ManufacturingConfig(AssemblyConfig):
     # Readiness can supply its explicitly selected map.
     net_class_map_path: Path | None = None
 
+    # Board-specific README.txt contents. None generates the usual listing.
+    # Append configuration fields to preserve positional callers.
+    readme_text: str | None = None
+
 
 @dataclass
 class ManufacturingResult:
@@ -4154,7 +4158,16 @@ class ManufacturingPackage:
         return group_tht_exclusions(result.assembly_result.tht_excluded)
 
     def _generate_readme(self, out_dir: Path, result: ManufacturingResult) -> None:
-        """Generate a README.txt describing the manufacturing package contents."""
+        """Write ``README.txt``: the configured board instructions, or the package listing."""
+        readme_path = out_dir / "README.txt"
+        if self.config.readme_text is not None:
+            # Issue #10755: the curated text is written here, ahead of the
+            # manifest (Step 4), so the hash it records describes the README
+            # that ships.
+            readme_path.write_bytes(self.config.readme_text.encode("utf-8"))
+            result.readme_path = readme_path
+            logger.info(f"Wrote README: {readme_path}")
+            return
         lines = [
             f"Manufacturing Package for {self.pcb_path.stem}",
             "=" * 50,
@@ -4364,7 +4377,6 @@ class ManufacturingPackage:
             lines.extend(reviewed_copper_lines(result.reviewed_copper)[1:])
             lines.append("")
 
-        readme_path = out_dir / "README.txt"
         readme_path.write_text("\n".join(lines), encoding="utf-8")
         result.readme_path = readme_path
         logger.info(f"Generated README: {readme_path}")

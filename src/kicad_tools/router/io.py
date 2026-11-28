@@ -6287,8 +6287,10 @@ def load_pcb_for_routing(
 
     # Issue #10164: the fabrication gap check also grades footprint copper polygons.
     from .optimizer.pad_slits import authored_footprint_poly_copper
+    from .optimizer.sibling import authored_pour_regions
 
     router.grid.authored_footprint_poly_copper = authored_footprint_poly_copper(identity_document)
+    router.grid.authored_pour_regions = authored_pour_regions(identity_document, net_map)
 
     router.placement_disposition = placement_disposition
     # Issue #8066: --complete keeps listed nets' preserved copper (obstacle + output).

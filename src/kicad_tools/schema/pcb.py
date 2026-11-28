@@ -8,13 +8,15 @@ from __future__ import annotations
 import itertools
 import logging
 import math
+import os
 import re
 import tempfile
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import date
-from pathlib import Path
+from inspect import getattr_static
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, ClassVar, cast
 
 logger = logging.getLogger(__name__)
@@ -276,6 +278,35 @@ def iter_copper_pads(pcb: PCB) -> Iterator[tuple[Footprint, Pad]]:
 def pad_net_names(pcb: PCB) -> set[str]:
     """Return the set of non-empty net names attached to copper pads."""
     return {pad.net_name for _fp, pad in iter_copper_pads(pcb) if pad.net_name}
+
+
+def source_path_of(pcb: PCB) -> Path | None:
+    """The file whose siblings a PCB's project data is read from.
+
+    ``pcb.path`` keeps the caller's relative spelling, so a process that
+    changes its working directory between load and lookup would read another
+    project's ``.kicad_pro`` / ``.kicad_dru`` / schematic / ledger beside the
+    same relative name (issues #10683, #10743).  :attr:`PCB.source_path` is the
+    absolute path captured at load or the last successful save.  A PCB-like
+    object that exposes only ``path`` falls back to it; a board created in
+    memory has neither and gets ``None``.
+    """
+    for attribute in ("source_path", "path"):
+        value = getattr(pcb, attribute, None)
+        if not isinstance(value, (str, os.PathLike)):
+            continue
+        # A legacy proxy can synthesize every missing attribute. Its real
+        # path still wins over a fabricated, nonstandard source_path object.
+        if (
+            attribute == "source_path"
+            and not isinstance(value, (str, PurePath))
+            and getattr_static(pcb, attribute, None) is None
+        ):
+            continue
+        name = os.fsdecode(value)
+        if name:
+            return Path(name)
+    return None
 
 
 def canonicalize_power_net(name: str) -> str:
@@ -3442,6 +3473,7 @@ class PCB:
             )
         self._sexp = sexp
         self._path: Path | None = Path(path) if path else None
+        self._source_path = self._path.absolute() if self._path is not None else None
         self._layers: dict[int, Layer] = {}
         self._nets: dict[int, Net] = {}
         self._footprints: list[Footprint] = []
@@ -8834,6 +8866,11 @@ class PCB:
         """
         return self._path
 
+    @property
+    def source_path(self) -> Path | None:
+        """Absolute path of the loaded or last saved file, retaining any symlink name."""
+        return self._source_path
+
     def strip_traces(
         self,
         *,
@@ -9471,17 +9508,19 @@ class PCB:
         """
         self._check_no_unpersisted_edits()
         if path is None:
-            if self._path is None:
+            if self._source_path is None:
                 raise ValueError(
                     "No path specified and PCB has no stored path. "
                     "Provide a path or use PCB.load() to load from a file."
                 )
-            path = self._path
-        else:
-            path = Path(path)
-            self._path = path
+            save_pcb(self._sexp, self._source_path)
+            return
 
-        save_pcb(self._sexp, path)
+        path = Path(path)
+        source_path = path.absolute()
+        save_pcb(self._sexp, source_path)
+        self._path = path
+        self._source_path = source_path
 
     # =========================================================================
     # Manufacturing Export Methods

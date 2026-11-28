@@ -16,6 +16,48 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-28
 
+- **PR #10756**: fix(export): write a configured README before the manifest hashes it
+- **PR #10750**: test: cover refused pour-slot jogs and mixed joints
+- **PR #10747**: fix: resolve sidecars from PCB.source_path in the remaining pcb.path consumers
+- **PR #10746**: fix(router): keep each same-net leg once after trace optimization
+- **PR #10741**: fix(boards): end board 04's recipe on KiCad's authoritative zone refill
+- **Issue #10755** (closed): Board 04 recipe replaces README.txt after recording its manufacturing manifest
+- **Issue #10748** (closed): Cover two documented _plan_shift branches with tests: the angle-grid refusal and the mixed follow+held joint
+- **Issue #10743** (closed): Remaining BoardClearanceRules.from_board(pcb.path) consumers are still working-directory sensitive
+- **PR #10744**: fix: align layout corner counts with the sharp-corner gate
+- **PR #10739**: fix(report): bundle fonts for reproducible PDF layouts
+- **Issue #10742** (closed): layout_quality's acute bucket no longer matches the sharp-corner gate at the 89 deg edge (0.001 deg band)
+- **Issue #10737** (closed): export: report.pdf is not reproducible across hosts (unpinned CSS font stacks), so a bundle refresh republishes it
+- **PR #10738**: fix: keep attached tracks on the angle grid when spreading pour slots
+- **PR #10736**: fix: guard both sharp-corner window edges against 1 nm coordinate rounding
+- **PR #10731**: fix(boards): preserve unchanged Board 04 editable project archives
+- **PR #10700**: fix: resolve pour_slot clearances from the board project in DRCChecker
+- **Issue #10734** (closed): Preserve legal track angles when spreading pour slots at a diagonal neighbour
+- **Issue #10729** (closed): scripts/boards: a forced re-plot republishes Board 04's kicad_project.zip with unchanged members, and report.pdf
+- **Issue #10702** (closed): create-issue.sh fails on every invocation: config-resolver passes a 208 KB config tier as one argv string (E2BIG)
+- **Issue #10696** (closed): Record the first pinned-toolchain --check verdict for every bundle board (live verification for #10692)
+- **Issue #10690** (closed): Sharp-corner window: the 1-degree lower edge and 1 nm coordinate rounding still give host-dependent verdicts
+- **Issue #10689** (closed): Verify the sharp-corner 89-degree boundary fix on macOS arm64 (#10677 acceptance)
+- **Issue #10683** (closed): Remaining check_all callers still grade pour_slot without the board's clearance rules
+- **Issue #10667** (closed): Board 03: 90 redundant_copper warnings outlive the mask-copper repair and readiness's cleanup, so the reissue cannot reach ready
+- **PR #10698**: feat: add fix-drc --only redundant-copper and run it in the readiness cleanup
+- **PR #10726**: ci(board-05): declare the pour neck in the unattended route
+- **Issue #10723** (closed): Pour-completion neck escape disables the mask-entry pad keepout (pad_entry_gap=0.0)
+- **PR #10725**: fix(router): preserve mask-entry clearance on necked pour escapes
+- **Issue #10664** (closed): Board 04: clear the ten same-net mask_to_copper errors the public readiness check reports
+- **PR #10687**: fix(drc): repair pour, fragment and boxed-via mask_to_copper findings; re-issue Board 04
+- **Issue #10692** (closed): No gate compares a committed board bundle's per-rule warning counts to a fresh run (Board 04 pour_slot 5 vs 4 went unnoticed)
+- **PR #10697**: feat(scripts): add --check drift gate to refresh_bundles_6404.py
+- **Issue #10720** (closed): link_router accepts a (chamfer ...) token on a non-roundrect pad that current_paths refuses
+- **PR #10722**: fix(router): refuse a chamfer token on non-roundrect routing pads
+- **Issue #10715** (closed): docs(changelog): update stale Board 04 manifest note in changelog.d/10650.upgrade.md
+- **Issue #10650** (closed): DRC preflight counts informational findings as warnings in a manufacturing manifest
+- **PR #10673**: fix(drc): count only warning-severity findings as warnings
+- **PR #10718**: test: derive model hints from skills with a Model selection section
+- **PR #10713**: fix: report kct route as UNVERIFIED when the pour completion loop raises
+- **PR #10709**: fix(router): neck a pour weld the class width cannot place
+- **Issue #10717** (closed): Derive model_hints from the skills that have a '## Model selection' section
+- **Issue #10710** (closed): kct route exits 0 (SUCCESS) when the pour-oracle stage raises internally and pour pads stay open
 - **PR #10714**: fix(router): refuse unsupported chamfers on named pad links
 - **Issue #10711** (closed): link_router._chamfer_ratio over-claims a cut corner on a malformed or negative chamfer_ratio, where current_paths fails closed
 - **PR #10705**: docs: clarify model selection in the tapeout, readiness, HV-loop and help skills

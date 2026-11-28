@@ -7,6 +7,7 @@ import logging
 import shutil
 import subprocess
 import zipfile
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
@@ -1748,6 +1749,110 @@ class TestReadmeGeneration:
         """include_readme defaults to True."""
         config = ManufacturingConfig()
         assert config.include_readme is True
+
+    def test_positional_rule_opt_out_preserves_source_files(self, local_symbol_project, tmp_path):
+        pcb = local_symbol_project
+        dru = pcb.with_suffix(".kicad_dru")
+        dru.write_bytes(b"(version 1)\n")
+        sources = (pcb, pcb.with_suffix(".kicad_pro"), dru)
+        before = {path: path.read_bytes() for path in sources}
+        options = ManufacturingConfig(
+            include_bom=False,
+            include_pnp=False,
+            include_gerbers=False,
+            include_report=False,
+            include_project_zip=False,
+            auto_lcsc=False,
+            preflight=PreflightConfig(skip_all=True),
+        )
+        # Before readme_text was added, the 35th positional argument disabled rule emission.
+        prefix = [getattr(options, item.name) for item in fields(options)[:34]]
+        config = ManufacturingConfig(*prefix, False, silk_fix=False)
+        package = ManufacturingPackage(pcb, manufacturer="jlcpcb-tier1", config=config)
+        result = package.export(tmp_path / "output")
+
+        assert result.success, result.errors
+        assert verify_manifest(result.manifest_path) == []
+        assert result.readme_path.read_bytes().startswith(b"Manufacturing Package for ")
+        assert {path: path.read_bytes() for path in sources} == before
+
+    def test_readme_text_ships_as_the_bytes_the_manifest_verified(self, tmp_path, monkeypatch):
+        """A curated README is hashed by the manifest, not written over it (Issue #10755).
+
+        A recipe that overwrote ``README.txt`` after ``export`` left the manifest
+        describing the generic README the exporter had just hashed, so
+        ``verify_manifest`` failed on every fresh export.
+        """
+        import hashlib
+
+        from kicad_tools.export import assembly
+
+        project_dir = tmp_path / "project"
+        project_dir.mkdir()
+        pcb = project_dir / "board.kicad_pcb"
+        pcb.write_text("(kicad_pcb)")
+        (project_dir / "board.kicad_sch").write_text("(kicad_sch)")
+
+        def fake_assembly_export(self, output_dir=None):
+            od = Path(output_dir) if output_dir else self.config.output_dir
+            od.mkdir(parents=True, exist_ok=True)
+            bom_path = od / "bom_jlcpcb.csv"
+            bom_path.write_text("Comment,Designator\n")
+            return assembly.AssemblyPackageResult(output_dir=od, bom_path=bom_path)
+
+        monkeypatch.setattr(assembly.AssemblyPackage, "export", fake_assembly_export)
+
+        text = "Order the PAID 0.15 mm minimum MECHANICAL via-hole option.\n"
+        config = ManufacturingConfig(
+            include_report=False,
+            preflight=PreflightConfig(skip_all=True),
+            readme_text=text,
+        )
+        pkg = ManufacturingPackage(pcb_path=pcb, manufacturer="jlcpcb", config=config)
+        result = pkg.export(tmp_path / "output")
+
+        assert result.success, result.errors
+        assert result.readme_path is not None
+        assert result.readme_path.read_bytes() == text.encode("utf-8")
+        assert verify_manifest(result.manifest_path) == []
+        entry = json.loads(result.manifest_path.read_text())["files"]["README.txt"]
+        assert entry == {
+            "sha256": hashlib.sha256(text.encode("utf-8")).hexdigest(),
+            "size": len(text.encode("utf-8")),
+        }
+
+    def test_readme_text_obeys_include_readme_false(self, tmp_path, monkeypatch):
+        """include_readme=False writes no README even when readme_text is set."""
+        from kicad_tools.export import assembly
+
+        project_dir = tmp_path / "project"
+        project_dir.mkdir()
+        pcb = project_dir / "board.kicad_pcb"
+        pcb.write_text("(kicad_pcb)")
+        (project_dir / "board.kicad_sch").write_text("(kicad_sch)")
+
+        def fake_assembly_export(self, output_dir=None):
+            od = Path(output_dir) if output_dir else self.config.output_dir
+            od.mkdir(parents=True, exist_ok=True)
+            bom_path = od / "bom_jlcpcb.csv"
+            bom_path.write_text("Comment,Designator\n")
+            return assembly.AssemblyPackageResult(output_dir=od, bom_path=bom_path)
+
+        monkeypatch.setattr(assembly.AssemblyPackage, "export", fake_assembly_export)
+
+        config = ManufacturingConfig(
+            include_report=False,
+            include_readme=False,
+            preflight=PreflightConfig(skip_all=True),
+            readme_text="not written",
+        )
+        pkg = ManufacturingPackage(pcb_path=pcb, manufacturer="jlcpcb", config=config)
+        result = pkg.export(tmp_path / "output")
+
+        assert result.success, result.errors
+        assert result.readme_path is None
+        assert not (tmp_path / "output" / "README.txt").exists()
+        assert "README.txt" not in json.loads(result.manifest_path.read_text())["files"]
 
 
 class TestTHTHandSolderDocumentation:
