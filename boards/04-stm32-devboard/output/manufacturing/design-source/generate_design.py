@@ -41,6 +41,7 @@ from kicad_tools.operations.pintype import annotate_pcb_file_pintypes
 from kicad_tools.pcb.center_sheet import centered_origin
 from kicad_tools.pcb.models3d import ensure_models
 from kicad_tools.recipes.gate import evaluate_pipeline_gate
+from kicad_tools.recipes.mask_repair import repair_mask_copper
 from kicad_tools.recipes.precondition import require_spec
 from kicad_tools.schematic.blocks import (
     DebugHeader,
@@ -49,6 +50,10 @@ from kicad_tools.schematic.blocks import (
     create_mcu_decoupling_array,
 )
 from kicad_tools.schematic.models.schematic import Schematic
+from kicad_tools.sidecars import (
+    NET_CLASS_MAP_SIDECAR_BASENAME,
+    first_existing_net_class_map_sidecar,
+)
 
 # Warn if running source scripts with stale pipx install
 warn_if_stale()
@@ -1450,21 +1455,23 @@ def create_stm32_pcb(output_dir: Path) -> Path:
 AMPACITY_TARGETS_A = {"+5V": 0.5, "+3.3V": 0.3}
 
 
-def declare_ampacity_targets(output_dir: Path) -> None:
+def declare_ampacity_targets(routed_path: Path) -> None:
     """Declare the spec's supply currents as ``target_ampacity`` (Issue #7206).
 
     project.kct declares these currents; kct never infers which net carries
     them, so the net-class-map sidecar must map them or ``kct check`` reports
     ``ampacity: unknown``.
     """
-    import json
-
     # Issue #7539: runs right after route_pcb, before anything else is
     # guaranteed to have created output_dir (a stubbed or partial route never
     # writes the routed PCB), so create it rather than masking the
     # route_success fast-fail gate's message with an ENOENT.
+    output_dir = routed_path.parent
     output_dir.mkdir(parents=True, exist_ok=True)
-    sidecar = output_dir / "net_class_map.json"
+    # Amend the same board-local map that check and editable-project export select.
+    sidecar = first_existing_net_class_map_sidecar([output_dir], routed_path.stem)
+    if sidecar is None:
+        sidecar = output_dir / NET_CLASS_MAP_SIDECAR_BASENAME
     data = json.loads(sidecar.read_text()) if sidecar.exists() else {}
     for net, amps in AMPACITY_TARGETS_A.items():
         entry = data.setdefault(net, {"name": "Power", "priority": 1, "trace_width": 0.25})
@@ -3051,6 +3058,56 @@ def fill_zones(routed_path: Path) -> bool:
     return True
 
 
+def refill_pour_authoritative(routed_path: Path) -> bool:
+    """
+    Re-pour every zone with KiCad's own fill engine (issue #10680).
+
+    :func:`fill_zones` runs ``kct zones fill``, which follows the native fill
+    with the #3711 foreign-pad carve: every foreign pad is kept
+    ``connect_pads clearance + min_thickness / 2`` away (0.225 mm for this
+    board's +3.3V zone).  A declared-solid pad at 0.5 mm pitch -- U2/9, between
+    U2/8 (GND) and U2/10 (no net) -- is cut back to a 0.25 mm channel at one
+    rim and a dead-end stub at the other, which the public ``mask_to_copper``
+    check reads as a thermal relief the pad never declared (exposed 0.4019 mm²,
+    0.0549 mm² beside the opening).  KiCad's fill honours the board's own
+    ``.kicad_dru`` instead (the U2 attach-zone rule spaces the pour 0.127 mm
+    from U2/8), so the pour wraps the rim and the join is solid.
+
+    This is the same refill ``kct fix-drc --only mask-copper`` saves (#10664)
+    and the native DRC gate measures.  The shipped pour must be this one:
+    re-pouring with the carve after the mask repair is what reintroduced the
+    U2/9 finding on every fresh regen.  The refill is saved in place; through
+    ``run_pinned_if_docker`` it resolves to the pinned image under
+    ``KCT_KICAD_DOCKER=1`` like the recipe's other native steps.  Returns True
+    when the saved board carries the refill.
+    """
+    from kicad_tools.cli.kicad_toolchain import run_pinned_if_docker
+    from kicad_tools.cli.runner import run_refill_zones
+
+    print("\n" + "=" * 60)
+    print("Re-pouring zones with KiCad's fill engine (issue #10680)...")
+    print("=" * 60)
+
+    authored_uuids = uuids_in_file(routed_path)
+    outcome: dict[str, Any] = {}
+
+    def refill() -> int:
+        result = run_refill_zones(routed_path, require_save=True)
+        outcome["result"] = result
+        return 0 if result.success else 1
+
+    if run_pinned_if_docker(refill, [routed_path.parent]) != 0:
+        result = outcome.get("result")
+        print(
+            f"\n   FAILED: authoritative zone refill did not save: {getattr(result, 'stderr', '')}"
+        )
+        return False
+    if uuids_in_file(routed_path) - authored_uuids:
+        canonicalize_pcb_file_uuids(routed_path, keep=authored_uuids)
+    print("\n   SUCCESS: authoritative zone refill completed")
+    return True
+
+
 CURATED_README = """\
 STM32 development board — fabrication and assembly package
 
@@ -3064,9 +3121,21 @@ Gerbers: gerbers/gerbers.zip. Editable sources: kicad_project.zip. Engineering r
 """
 
 
+def finalize_silkscreen(routed_path: Path) -> bool:
+    """Apply the exporter's artwork edits before any evidence binds the routed PCB."""
+    from kicad_tools.cli.silk_default_pass import run_default_silk_pass
+
+    result = run_default_silk_pass(routed_path, mfr="jlcpcb-tier1")
+    return result is not None and result["applied"]
+
+
 def generate_manufacturing(routed_path: Path, output_dir: Path) -> bool:
     """Export the assembly bundle with the reviewed paid-drill native rules."""
-    from kicad_tools.export.manufacturing import ManufacturingConfig, ManufacturingPackage
+    from kicad_tools.export.manufacturing import (
+        ManufacturingConfig,
+        ManufacturingPackage,
+        verify_manifest,
+    )
     from kicad_tools.export.preflight import PreflightConfig
 
     process = runpy.run_path(str(Path(__file__).with_name("manufacturing_process.py")))
@@ -3087,8 +3156,10 @@ def generate_manufacturing(routed_path: Path, output_dir: Path) -> bool:
     # 0.300 mm drill order), and the manifest's ERC preflight leg reads the
     # shipped zero-violation native ERC report instead of "no ERC report
     # found".  The curated README (order instructions, U1 no-substitution,
-    # power limits) is rewritten after the export so the generic generator
-    # cannot drop it again.
+    # power limits) is handed to the exporter (Issue #10755): it writes the
+    # text before the manifest hashes the bundle, so the delivered README is
+    # the one the manifest verifies.  Rewriting it after the export left the
+    # manifest describing the generic README the exporter had just hashed.
     erc_report = routed_path.parent / "native-erc.json"
     package = ManufacturingPackage(
         pcb_path=routed_path,
@@ -3099,6 +3170,7 @@ def generate_manufacturing(routed_path: Path, output_dir: Path) -> bool:
             emit_drc_constraints=False,
             report_design_rules=process["process_rules"](),
             preflight=PreflightConfig(erc_report_path=erc_report if erc_report.is_file() else None),
+            readme_text=CURATED_README,
         ),
     )
     result = package.export(mfr_dir)
@@ -3108,7 +3180,21 @@ def generate_manufacturing(routed_path: Path, output_dir: Path) -> bool:
         for error in result.errors:
             print(f"   Export error: {error}")
         return False
-    (mfr_dir / "README.txt").write_text(CURATED_README, encoding="utf-8")
+    # The bundle must verify against its own manifest: the manifest reader
+    # checks the size and SHA-256 of every delivered file, the README included.
+    manifest_path = result.manifest_path
+    if manifest_path is None:
+        print("   Export error: no manufacturing manifest was written")
+        return False
+    problems = verify_manifest(manifest_path)
+    for problem in problems:
+        print(f"   Manifest error: {problem}")
+    if problems:
+        return False
+    readme = result.readme_path
+    if readme is None or readme.read_bytes() != CURATED_README.encode("utf-8"):
+        print("   Export error: README.txt does not carry the curated ordering instructions")
+        return False
 
     process["validate_process"](routed_path)
 
@@ -3323,7 +3409,7 @@ def main() -> int:
         # Step 5: Route PCB
         routed_path = output_dir / "stm32_devboard_routed.kicad_pcb"
         route_success = route_pcb(pcb_path, routed_path)
-        declare_ampacity_targets(output_dir)
+        declare_ampacity_targets(routed_path)
 
         # Step 5.5a: route_success fast-fail gate (#4066, mirrors board 03's
         # ``route_success`` gate after ``route_pcb`` in
@@ -3469,10 +3555,31 @@ def main() -> int:
         # Keep the rerouted GND, USER_LED and oscillator copper clear of the
         # front mask openings introduced or affected by the bypass move (#10194).
         process["repair_bypass_mask_escapes"](routed_path)
+        # Issue #10664: clear the same-net ``mask_to_copper`` errors the public
+        # check reports on this board (ten on the committed artifact: three
+        # own-pad exits, a redundant NRST edge fragment, the SWCLK via beside
+        # J1/3 and three own-pour overlaps) with the verified repair, so a
+        # fresh regen converges without a hand-edited artifact.  The repairer
+        # compares the saved board before and after each move, so it runs on
+        # the filled board; it refills the zones itself after saving.
+        if not fill_zones(routed_path):
+            raise RuntimeError("Could not refill the planes before the mask repair")
+        mask_outcome = repair_mask_copper(routed_path, log=print)
+        if mask_outcome.remaining:
+            print(
+                f"   WARNING: {mask_outcome.remaining} mask_to_copper error(s) remain that the "
+                "repair declines to move; the public readiness check will report them"
+            )
+        if not finalize_silkscreen(routed_path):
+            raise RuntimeError("Could not finalize Board 04 silkscreen")
         if not check_silk_clear_of_holes(routed_path):
             raise RuntimeError("check_silk_clear_of_holes did not pass (#9455)")
 
-        fill_success = fill_zones(routed_path)
+        # Issue #10680: the shipped pour is KiCad's own fill.  The mask repair
+        # above leaves that refill on the board; the carved ``kct zones fill``
+        # that used to run here re-necked the declared-solid U2/9 and
+        # reintroduced its ``mask_to_copper`` error on every fresh regen.
+        fill_success = refill_pour_authoritative(routed_path)
 
         # Step 7: Run DRC.  Issue #3912: run_drc still runs for its
         # side-effect -- it writes ``output/drc_report.json`` (the sidecar

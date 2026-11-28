@@ -55,7 +55,7 @@ def test_result_guard_accepts_additional_parameterizations(tmp_path):
     root = ET.parse(path).getroot()
     ET.SubElement(root[0], "testcase", name="future_case[extra]")
     ET.ElementTree(root).write(path)
-    assert helper.validate_results(path) == 3
+    assert helper.validate_results(path) == len(helper.REQUIRED_WITNESSES) + 1
 
 
 @pytest.mark.parametrize("command", [None, '"/usr/bin/python3"', "[]", "[1]", '[""]'])
@@ -168,9 +168,11 @@ def test_workflow_runs_full_gate_once_and_retains_diagnostics():
     assert "check_mask_copper_native.py" in test_script
     general = next(s for s in steps if s.get("name") == "Run tests")
     assert "bash scripts/ci/jobs/test.sh bulk" in general["run"]
-    # The bulk sub-command must keep ignoring the module the dedicated gate
-    # step above runs, so the suite never runs it twice.
-    assert "--ignore=tests/test_mask_copper_native.py" in test_script
+    # The serial gate must execute the real Board 04 witness on every PR.
+    assert "tests/test_board_04_mask_copper_gate_10740.py" in helper.SUITES
+    assert "test_the_leg_fails_on_a_seeded_mask_violation" in helper.REQUIRED_WITNESSES
+    for module in helper.SUITES:
+        assert f"--ignore={module}" in test_script
     artifact = next(s for s in steps if s.get("name") == "Retain native mask diagnostics")
     assert "failure()" in artifact["if"]
     assert "mask-copper-native/" in artifact["with"]["path"]

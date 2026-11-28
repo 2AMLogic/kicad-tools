@@ -6,10 +6,14 @@ expansion, pad-size and annular-ring checks. See [mask geometry](mask-geometry.m
 for the underlying geometry inspection APIs.
 
 To repair a track that enters its own pad off-centre (the `same-net own-pad
-entry` relation), or to nudge a disjoint `same-net pass-through` track or via
-clear of its own pad's opening, run the `fix-drc` repair pass:
+entry` relation), to nudge a disjoint `same-net pass-through` track or via
+clear of its own pad's opening, to remove a redundant same-net edge fragment
+on its pad, or to widen a pad's own-pour relief past the band the rule
+examines, run the `fix-drc` repair pass:
 `kct fix-drc board.kicad_pcb --only mask-copper` — see the
-[CLI reference](../reference/cli.md#fix-drc). The pass-through nudge
+[CLI reference](../reference/cli.md#fix-drc). An own-pour relief edits the
+pad's thermal gap; the pour re-fills around it on the zone refill that
+follows. The pass-through nudge
 translates the whole conductor (dragging every same-net end joined to it)
 away from the opening until it clears the policy clearance plus a margin;
 moves that would crowd other copper, a drill, another opening or pull an end
@@ -165,7 +169,13 @@ the `within_own_pad_failed_condition` field names):
    segment with an authored end inside the pad gets either allowance (the
    other end may exit, sit on the edge or be inside too). A segment with no
    end inside — lying wholly on it, straddling or passing through — gets
-   none;
+   none. Where the author split a straight entry makes no difference
+   (#10645): the outer piece of an entry divided exactly on the pad edge has
+   no end inside, but is read through its authored continuation — the one
+   other same-net straight segment at that joint, of the same width and
+   layer, collinear, with no third segment there — and gets the same
+   allowance when that chain ends inside the pad, its band still measured on
+   its own copper. An outer piece with no such continuation still gets none;
 5. for a via, its authored drill lies wholly outside the opening (a via ring
    touching the pad leaves copper beside the opening).
 

@@ -285,7 +285,9 @@ on later runs, keeping their `recorded` date, until
 `--generate` writes each entry into the bundle README's "Accepted-risk
 waivers" section as `#N [kind] summary`. `kct fleet status` shows `YES*` and a
 `known: #N,#M` cell for exceptions and advisories, and `NO (known defect #N)`
-for a defect. The site labels a ready board "Assembly ready · 2 known issues"
+for a defect. A receipt published `blocked` blocks the board on its own, as
+`NO (readiness blocked: <first recorded blocker>)` (Issue #10662). The site
+labels a ready board "Assembly ready · 2 known issues"
 and lists the issues with links.
 
 Board scripts that tolerate known `kct check` warnings should read the
@@ -351,6 +353,16 @@ these evidence files should also appear in `inputs`. The gallery presents
 check details and the verification timestamp. Missing, malformed, incomplete
 or changed evidence produces an `unverified` object with `blockers` explaining
 why; this object omits unverifiable timestamps and check results.
+
+A board whose producer runs a board-local process check in place of the
+generic one (Board 04's paid-drill checker, recorded as `kct_check`) also
+carries a `tier_check` entry (Issue #10662): the generic
+`kct check --mfr <tier>` that `kct readiness --verify` runs, judged by that
+verifier's own rule -- an `exception` known issue accounts for exactly the
+error identities it lists, any other error fails it -- with the report's
+findings bound as `evidence.tier_check`. When it fails, the report is
+`blocked` and `blockers` is the public verifier's own list, so the published
+verdict and a fresh `kct readiness --verify` agree on the board.
 
 An optional `metrics` object can supply current `drc_violations` (nonnegative
 integer), `nets_routed_pct` (0–100), `lvs_clean` (boolean), and
@@ -427,7 +439,7 @@ group with every member routed, e.g. board 07's real
 |---|---|
 | `pcb_path` / `pcb_sha256` | The measured PCB (routed artifact preferred; see above), relative to the board directory, and its hash: a re-routed board cannot be mistaken for the measured one. |
 | `via.track` / `via.ground` | A via is a **ground via** when its net name classifies as ground under the router's net-name patterns (`kicad_tools.router.net_class.classify_from_name`: GND, GNDA, GNDD, AGND, DGND, PGND, SGND, VSS, GROUND, CGND, CHASSIS, EARTH, SHIELD, and the `_GND`/`_VSS`/`_AGND`/`_DGND` suffixes). Every other via — including net-less vias — is a **track via**: copper carrying a signal or supply to another layer, where a high count means the routing ran out of room. `total` is the partition's sum. |
-| `corners.right_angle` / `.acute` / `.turn_back` | Same-net, same-layer joins of straight segments, counted per interior angle at the shared endpoint: right angle 89–91 deg, acute 10–89 deg (the acid-trap range `sharp_trace_corner` warns on), turn-back under 10 deg (overlaps / dead-end stubs, usually router debris). Obtuse bends and straight pass-throughs are not corners. Vertices under same-net pad/via copper are joints and are skipped; stacked duplicate segments count once. |
+| `corners.right_angle` / `.acute` / `.turn_back` | Same-net, same-layer joins of straight segments, counted by their interior angle. Angles below 10 deg count as turn-backs. Angles of at least 10 deg inside the `sharp_trace_corner` window count as acute. Right angles run from that window’s guarded upper edge (nominally 89 deg) through 91 deg inclusive. The count skips larger angles and vertices under same-net pad or via copper. Stacked duplicate segments count once. |
 | `corners.per_net` | Per-net breakdown of the same three classes; present only when at least one corner was counted. |
 | `total_track_length_mm` | Summed straight-segment centreline length plus analytic arc length. |
 | `outline_area_mm2` | Edge.Cuts polygon area (cutouts subtract, islands inside cutouts add back). Every contour is measured — footprint-owned `fp_*` graphics included; curved contours are tessellated to a certified chord error (≤1e-4 mm arcs/cubics, ~1e-5 mm circles), so the value is exact on straight-edge boards. Omitted when the outline is absent, open, crossing, or holds geometry the module cannot measure (`fp_curve`). |

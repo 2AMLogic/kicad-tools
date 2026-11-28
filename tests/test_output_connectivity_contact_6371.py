@@ -18,6 +18,7 @@ on any layer*; J1.B7 sits 1.59 mm from its routed sibling J1.A7, so it always
 
 from __future__ import annotations
 
+import json
 import re
 from pathlib import Path
 
@@ -143,6 +144,52 @@ def test_stub_that_reaches_the_pad_connects_it():
     w, m = _both_verdicts(_usb_pads(), _usb_copper(stub_reaches_b7=True), [])
     assert w["connected"] is True and w["disconnected_pads"] == []
     assert m["connected"] is True and m["stranded_pads"] == []
+
+
+@pytest.mark.parametrize("saved_reaches_b7", [True, False])
+def test_json_grades_retained_copper_against_the_saved_stub(saved_reaches_b7):
+    from kicad_tools.placement.routing import RoutingPlacementDisposition
+    from kicad_tools.router.output import get_routing_diagnostics_json
+
+    pads = _usb_pads()
+    router = Autorouter(width=60.0, height=60.0)
+    router.pads = {(pad.ref, pad.pin): pad for pad in pads}
+    router.nets = {1: list(router.pads)}
+    router.existing_routes = [
+        Route(net=1, net_name="USB_D-", segments=_usb_copper(not saved_reaches_b7))
+    ]
+    router.placement_disposition = RoutingPlacementDisposition(
+        requested_nets=frozenset({"USB_D-"}), unrequested_nets=frozenset({"OTHER"})
+    )
+    pcb = _pcb(*(_sexp(s) for s in _usb_copper(saved_reaches_b7)))
+    measured = verify_output_connectivity(pcb, {1: pads}, {1: "USB_D-"})
+    data = get_routing_diagnostics_json(
+        router,
+        {"USB_D-": 1, "OTHER": 2},
+        1,
+        saved_connectivity={1: measured[1], 2: measured[1]},
+    )
+    summary = data["summary"]
+    assert summary["nets_routed"] == summary["nets_completed"] == int(saved_reaches_b7)
+    assert summary["nets_completed_without_new_routes"] == int(saved_reaches_b7)
+    assert summary["nets_partial"] == int(not saved_reaches_b7)
+    assert summary["nets_unrouted"] == 0
+    assert summary["clean_success"] is saved_reaches_b7
+    assert data["placement_disposition"]["completed_nets"] == (
+        ["USB_D-"] if saved_reaches_b7 else []
+    )
+    if saved_reaches_b7:
+        assert data["successful_routes"][0]["status"] == "already_connected"
+    else:
+        assert data["successful_routes"] == []
+        (partial,) = data["partially_connected"]
+        assert partial == {
+            "net_id": 1,
+            "net_name": "USB_D-",
+            "connected_pads": 2,
+            "total_pads": 3,
+            "disconnected_pads": ["J1:B7"],
+        }
 
 
 def test_get_statistics_nets_routed_uses_contact():
@@ -360,6 +407,63 @@ def test_route_exit_code_follows_post_save_verdict(
         assert last.nets_routed == 0
         assert last.completion == 0.0
         assert last.success is False
+
+
+@pytest.mark.parametrize("flow", list(ROUTE_FLOWS))
+@pytest.mark.parametrize("lose_written_copper", [False, True])
+def test_route_json_reports_connectivity_of_the_written_board(
+    tmp_path, monkeypatch, capsys, flow, lose_written_copper
+):
+    from kicad_tools.cli import main as kct_main
+    from kicad_tools.cli import route_cmd
+
+    board = tmp_path / "two_res.kicad_pcb"
+    board.write_text(TWO_RESISTOR_BOARD)
+    out = tmp_path / "written.kicad_pcb"
+    if lose_written_copper:
+        write_board = route_cmd._write_routed_pcb
+
+        def write_without_segments(pcb_path, output_path, route_sexp, **kwargs):
+            return write_board(pcb_path, output_path, "", **kwargs)
+
+        monkeypatch.setattr(route_cmd, "_write_routed_pcb", write_without_segments)
+    rc = kct_main(
+        [
+            "route",
+            str(board),
+            "-o",
+            str(out),
+            "--format",
+            "json",
+            "--skip-drc",
+            "--no-cache",
+            *ROUTE_FLOWS[flow],
+        ]
+    )
+    data = json.loads(capsys.readouterr().out)
+    assert ("(segment" in out.read_text()) is not lose_written_copper
+    assert rc == (6 if lose_written_copper else 0)
+    if "--adaptive-rules" in ROUTE_FLOWS[flow]:
+        # Adaptive rules use a compact top-level verdict on this path.
+        assert data["exit_code"] == rc
+        assert data["verdict"] == ("failed" if lose_written_copper else "success")
+        return
+    summary = data["summary"]
+    placement = data["placement_disposition"]
+    assert summary["nets_requested"] == 1
+    assert summary["nets_routed"] == summary["nets_completed"] == int(not lose_written_copper)
+    assert summary["nets_unrouted"] == int(lose_written_copper)
+    assert summary["nets_partial"] == 0
+    assert summary["success_rate"] == (0 if lose_written_copper else 100)
+    assert summary["has_disconnected_islands"] is lose_written_copper
+    assert summary["clean_success"] is not lose_written_copper
+    expected = [] if lose_written_copper else ["SIG"]
+    assert [r["net_name"] for r in data["successful_routes"]] == expected
+    assert placement["completed_nets"] == expected
+    if lose_written_copper:
+        (missing,) = data["failed_routes"]
+        assert missing["net_name"] == "SIG"
+        assert set(missing["disconnected_pads"]) == {"R1:1", "R2:1"}
 
 
 @pytest.mark.parametrize(

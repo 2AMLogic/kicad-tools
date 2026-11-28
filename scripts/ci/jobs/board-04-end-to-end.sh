@@ -44,7 +44,8 @@ step "Assert fresh DRC strict-0 (recipe-vs-artifact now converged)"
 # Stage the whole fresh bundle over the committed output/ path (paid-drill
 # validator requires fresh manifest evidence, see header) and gate strict-0:
 # ANY blocking error -- a re-introduced hole-to-hole pair or a new rule --
-# fails (exit 2).
+# fails (exit 2).  The dispatch also judges the public mask_to_copper
+# population (#10740), which the reviewed validator does not select.
 stage_over_committed_dir /tmp/board04-ci boards/04-stm32-devboard/output \
   uv run python scripts/ci/check_routed_drc_internal.py \
   boards/04-stm32-devboard/output/stm32_devboard_routed.kicad_pcb

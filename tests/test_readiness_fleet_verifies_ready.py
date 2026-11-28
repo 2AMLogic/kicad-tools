@@ -78,8 +78,12 @@ def test_enumeration_selects_only_committed_ready_boards(tmp_path):
 
 def test_committed_boards_are_enumerated():
     ready = {b.name for b in committed_ready_boards(BOARDS_DIR)}
-    assert "04-stm32-devboard" in ready  # the board that disagreed (#7355)
+    # Board 04 is committed ``ready`` again (#10664): its repaired receipt is the
+    # public verdict, so it is asserted ready (the #7355 guard).
+    assert "04-stm32-devboard" in ready
+    assert committed_status(BOARDS_DIR / "04-stm32-devboard") == "ready"
     assert "09-usbc-pd-power" not in ready  # committed blocked: never asserted ready
+    assert ready, "no committed ready board left -- guard is vacuous"
 
 
 def test_committed_ready_with_exact_error_allowance_verifies_ready(tmp_path):

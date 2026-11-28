@@ -74,6 +74,7 @@ from kicad_tools.sexp.builders import fmt, segment_node, via_node
 
 if TYPE_CHECKING:
     from kicad_tools.analysis.net_status import NetStatus
+    from kicad_tools.validate.mask_geometry import MaskOpening
 
 #: KiCad's board-setup hole-to-copper clearance default, in mm.  Neither the
 #: manufacturer ``DesignRules`` schema nor the generated ``.kicad_pro``
@@ -378,6 +379,9 @@ class TraceSegment:
     intermediate_y: float | None = None
     # For extended escape traces: list of (x, y) waypoints between pad and via
     waypoints: list[tuple[float, float]] | None = None
+
+    # Optional land-edge start for a full-width pour weld.
+    entry: tuple[float, float] | None = None
 
     @property
     def is_dogleg(self) -> bool:
@@ -4503,7 +4507,7 @@ def trace_points(trace: TraceSegment) -> list[tuple[float, float]]:
     its three nominal points), so this is a no-op for them; it only
     guards a hand-built :class:`TraceSegment`.
     """
-    points: list[tuple[float, float]] = [(trace.pad.x, trace.pad.y)]
+    points: list[tuple[float, float]] = [trace.entry or (trace.pad.x, trace.pad.y)]
     if trace.is_extended_escape:
         points.extend(trace.waypoints or [])
     elif trace.is_dogleg:
@@ -4515,6 +4519,32 @@ def trace_points(trace: TraceSegment) -> list[tuple[float, float]]:
         points.append((ix, iy))
     points.append((trace.via_x, trace.via_y))
     return legalize_stub_path(points)
+
+
+def _wide_entry_paths(trace: TraceSegment, land: Any):
+    """Candidate written paths starting inside the landing, leaving the via fixed."""
+    from shapely.geometry import LineString, Point  # type: ignore[import-untyped]
+
+    points = trace_points(trace)
+    if len(points) < 2:
+        return
+    first, second = points[:2]
+    leg = LineString([first, second])
+    # Keep a printed endpoint inside the land even after 0.01 mm rounding.
+    core = land.buffer(-0.02)
+    inside = core.intersection(leg)
+    if inside.geom_type != "LineString" or inside.is_empty or core.covers(Point(second)):
+        return
+    tip = max(inside.coords, key=lambda point: leg.project(Point(point)))
+    dx = (second[0] - first[0]) / leg.length
+    dy = (second[1] - first[1]) / leg.length
+    # Try the centred exit, then move toward either corner. The diagonal
+    # returns to the selected via/path away from the mask opening.
+    printed_core = land.buffer(-0.01)
+    for offset in (0, trace.width / 8, -trace.width / 8, trace.width / 4, -trace.width / 4):
+        entry = _as_written((tip[0] - dy * offset, tip[1] + dx * offset))
+        if printed_core.contains(Point(entry)):
+            yield legalize_stub_path([entry, second], axis_first=True) + points[2:]
 
 
 def add_trace_to_pcb(sexp: SExp, trace: TraceSegment, name_only: bool = False) -> None:
@@ -6521,8 +6551,18 @@ def _compute_plane_bonded_pads(
     pcb_path: Path,
     net_names: set[str],
     net_target_layers: dict[str, str | None],
+    *,
+    fill_verified: bool = False,
 ) -> dict[str, str]:
-    """Only skip a pad when its saved bond survives a native refill under the current rules."""
+    """Only skip a pad when its saved bond survives a native refill under the current rules.
+
+    ``fill_verified`` is the caller's evidence that the saved fill on this exact
+    board and rule set was just refilled natively and verified (``kct route``
+    after its own fill and connectivity pass). The bond is then read directly
+    and no second refill is requested, so a refused extra refill cannot drop a
+    verified bond (issue #10261). Standalone callers leave it ``False`` and keep
+    the independent refill check.
+    """
     import tempfile
 
     from kicad_tools._shapely import has_shapely
@@ -6531,6 +6571,8 @@ def _compute_plane_bonded_pads(
 
     if not has_shapely():
         return {}
+    if fill_verified:
+        return _saved_plane_bonds(pcb_path, net_names, net_target_layers)
     # Board cutouts, project clearances and other edits can invalidate a
     # stored pour without touching its zone outline. Refill once for all nets
     # on a writable copy, including during a dry run on a read-only source.
@@ -6630,8 +6672,16 @@ def run_stitch(
     pad_edge_gap: float = 0.0,
     same_net_pad_gap_mm: float = 0.0,
     same_net_trace_gap_mm: float = 0.0,
+    fill_verified: bool = False,
+    mask_entry_clearance: float = 0.0,
+    entry_lands: Mapping[tuple[str, str], "MaskOpening"] | None = None,
+    pad_escape_class: tuple[float, float] | None = None,
 ) -> StitchResult:
     """Run the stitching operation on a PCB.
+
+    ``fill_verified``: issue #10261 -- the caller has verified the saved zone
+    fill of this exact board under the current rules, so the bond check reuses
+    it instead of requesting another native refill.
 
     Args:
         pcb_path: Path to the PCB file
@@ -6722,6 +6772,16 @@ def run_stitch(
             placement no strategy can seat legally is dropped at the
             commit chokepoint with an explicit ``same_net_trace_gap``
             skip reason.  ``0.0`` (default) disables the guard.
+        pad_escape_class: Issue #9424 -- ``(class_width, class_clearance)``
+            when ``trace_width`` is that class's pad-escape neck
+            (``PourLinkCloser.neck_width``). Every written stub must then be
+            one leg the net-class agreement audit judges a pad escape: a
+            straight leg or a single 45-degree dogleg landing within the
+            class's pad-escape reach of the pad
+            (:func:`kicad_tools.validate.rules.netclass_agreement.pad_escape_lands`).
+            Any other placement is skipped with a ``pad_escape_reach``
+            reason instead of writing copper below the class width as a
+            detour.  ``None`` (default) constrains nothing.
 
     Returns:
         StitchResult with details of what was done
@@ -6817,7 +6877,9 @@ def run_stitch(
     plane_bonded: dict[str, str] = {}
     if nets_with_fill:
         try:
-            plane_bonded = _compute_plane_bonded_pads(pcb_path, net_name_set, net_target_layers)
+            plane_bonded = _compute_plane_bonded_pads(
+                pcb_path, net_name_set, net_target_layers, fill_verified=fill_verified
+            )
         except Exception as exc:  # pragma: no cover - defensive fallback
             result.strict_model_error = (
                 result.strict_model_error or f"plane-bond proof: {type(exc).__name__}: {exc}"
@@ -6932,9 +6994,21 @@ def run_stitch(
         """Per-pad obstacle pools = pre-existing other-net copper plus the
         pads/drills of SIBLING stitch nets (every target net except the pad's
         own)."""
-        pads_pool = other_net_pads + [p for p in target_pad_circles if p[3] != pad.net_number]
+        protect_openings = bool(entry_lands)
+        pads_pool = other_net_pads + [
+            p
+            for p in target_pad_circles
+            if p[3] != pad.net_number
+            or (protect_openings and math.hypot(p[0] - pad.x, p[1] - pad.y) > 1e-5)
+        ]
         bboxes_pool = other_net_pad_bboxes + [
-            b for b in target_pad_bboxes if b[4] != pad.net_number
+            b
+            for b in target_pad_bboxes
+            if b[4] != pad.net_number
+            or (
+                protect_openings
+                and math.hypot((b[0] + b[2]) / 2 - pad.x, (b[1] + b[3]) / 2 - pad.y) > 1e-5
+            )
         ]
         drills_pool = other_net_drills + [d for d in target_pad_drills if d[3] != pad.net_number]
         return pads_pool, bboxes_pool, drills_pool
@@ -7857,6 +7931,69 @@ def run_stitch(
                 layer=pad.layer,
             )
 
+        opening = (entry_lands or {}).get((pad_key, pad.layer))
+        if opening is not None and trace.width > min(pad.width, pad.height) + 1e-6:
+            from shapely.geometry import LineString
+
+            from kicad_tools.validate.mask_copper import clean_own_pad_entry
+
+            pads_pool, boxes_pool, _ = _sibling_pools(pad)
+            land = opening.copper
+            for path in (trace_points(trace), *_wide_entry_paths(trace, land)):
+                if len(path) < 2:
+                    continue
+                start, end = path[:2]
+                if not clean_own_pad_entry(
+                    opening.geometry,
+                    LineString([start, end]).buffer(trace.width / 2),
+                    land,
+                    opening.kind,
+                    trace.width,
+                    (start, end),
+                    clearance_mm=mask_entry_clearance,
+                    uncertainty_mm=0.0,
+                    margin_mm=opening.margin_mm,
+                ):
+                    continue
+                if (
+                    len(path) > 2
+                    and LineString(path[1:]).distance(opening.geometry)
+                    < trace.width / 2 + mask_entry_clearance
+                ):
+                    continue
+                if _check_stub_path_clearance(
+                    path,
+                    trace.width / 2,
+                    eff_other_net_tracks,
+                    eff_other_net_vias,
+                    pads_pool,
+                    clearance,
+                    pad_other_fill,
+                    eff_track_index,
+                    stub_layer=trace.layer,
+                    other_net_pad_bboxes=boxes_pool,
+                ) and _keepouts_allow_path(path, trace.width / 2, trace.layer, keepout_polys):
+                    trace.entry = start
+                    trace.intermediate_x = trace.intermediate_y = None
+                    trace.waypoints = path[1:-1]
+                    break
+            else:
+                result.pads_skipped.append((pad, "no clearance-legal full-width pad entry"))
+                continue
+
+        if pad_escape_class is not None:
+            from kicad_tools.validate.rules.netclass_agreement import (
+                pad_escape_lands,
+                pad_escape_reach,
+            )
+
+            reach = pad_escape_reach((pad.width, pad.height), *pad_escape_class)
+            if not pad_escape_lands(trace_points(trace), reach):
+                result.pads_skipped.append(
+                    (pad, f"pad_escape_reach: necked stub would land beyond {reach:.2f} mm")
+                )
+                continue
+
         # Issue #6684: decide keep-or-drop BEFORE recording anything, so a
         # dropped via never counts as connectivity for a later same-net pad,
         # never sits in the cross-net obstacle pool and is never counted.
@@ -8044,6 +8181,7 @@ def _finish_post_stitch_drc(result, pcb_path: Path) -> dict:
     error_count = report.error_count
     warning_count = report.warning_count
     unconnected_count = report.unconnected_item_count
+    info_count = report.info_count
     passed = error_count == warning_count == unconnected_count == 0
 
     print(f"\n{'=' * 60}")
@@ -8051,11 +8189,28 @@ def _finish_post_stitch_drc(result, pcb_path: Path) -> dict:
     print(f"{'=' * 60}")
     print(f"  Errors:   {error_count}")
     print(f"  Warnings: {warning_count}")
+    if info_count:
+        print(f"  Infos:    {info_count}")
 
     print(f"  Unconnected items: {unconnected_count}")
 
+    # Info findings never gate (Issue #10650) but must not vanish from a
+    # passing run: the temp report is deleted, so this is their only record.
+    info_by_type: dict[str, int] = {}
+    for v in report.violations:
+        if v.is_info:
+            info_by_type[v.type_str] = info_by_type.get(v.type_str, 0) + 1
+
     if passed:
-        print("\nDRC PASSED - No violations found")
+        if info_count:
+            print(
+                f"\nDRC PASSED - No errors or warnings ({info_count} informational "
+                f"finding{'s' if info_count != 1 else ''} remain)"
+            )
+            for type_str, n in sorted(info_by_type.items(), key=lambda x: -x[1]):
+                print(f"  {type_str}: {n} info{'s' if n != 1 else ''}")
+        else:
+            print("\nDRC PASSED - No violations found")
     else:
         # Group by type
         by_type = report.violations_by_type()
@@ -8063,12 +8218,15 @@ def _finish_post_stitch_drc(result, pcb_path: Path) -> dict:
         print("BY TYPE:")
         for vtype, violations in sorted(by_type.items(), key=lambda x: -len(x[1])):
             errors = sum(1 for v in violations if v.is_error)
-            warnings = len(violations) - errors
+            warnings = sum(1 for v in violations if v.is_warning)
+            infos = sum(1 for v in violations if v.is_info)
             parts = []
             if errors:
                 parts.append(f"{errors} error{'s' if errors != 1 else ''}")
             if warnings:
                 parts.append(f"{warnings} warning{'s' if warnings != 1 else ''}")
+            if infos:
+                parts.append(f"{infos} info{'s' if infos != 1 else ''}")
             print(f"  {vtype.value}: {', '.join(parts)}")
 
         if error_count > 0:
@@ -8090,6 +8248,8 @@ def _finish_post_stitch_drc(result, pcb_path: Path) -> dict:
         "passed": passed,
         "error_count": error_count,
         "warning_count": warning_count,
+        "info_count": info_count,
+        "info_by_type": info_by_type,
         "unconnected_item_count": unconnected_count,
         "reason": None,
     }
