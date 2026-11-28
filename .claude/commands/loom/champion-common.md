@@ -1,3 +1,6 @@
+---
+disable-model-invocation: true
+---
 # Champion: Common Utilities
 
 This file contains shared utilities, protocols, and information used across all Champion workflows.
@@ -32,7 +35,7 @@ After evaluating both queues:
 
 **Merge-risk hold census (mandatory line, #6720).** A held PR does not merge and
 does not report itself; without a standing count, a pile grows unseen. On
-`rjwalters/loom` it reached **21 held PRs, 20 of them conflicting**, and was
+`2AMLogic/loom` it reached **21 held PRs, 20 of them conflicting**, and was
 found only because an operator inspected PR labels by hand. Run the single
 `gh pr list` query in `champion-pr-merge.md` → "Held-PR Census" **in this pass**
 (never restate numbers from a previous one) and emit one line:
@@ -118,7 +121,7 @@ This role is designed for **autonomous operation** with a recommended interval o
 
 ### Autonomous Behavior
 
-When running autonomously, follow `champion.md` → "Autonomous Operation": the PR queue is drained every pass (no numeric cap on merges), but it pauses after its slice so promotion runs every pass even while PRs remain (#10753). Promotion stays within `champion-issue-promo.md`'s per-level caps (`loom:very-important` and `loom:important` unlimited; no-level promotions capped per pass by `LOOM_CHAMPION_TIER2_CAP`, default 2; no backlog gate). The capped-PR recovery pass (Priority 5, `champion-pr-merge.md` §"Capped-PR Recovery Pass") runs once no promotion work remains. Then report results and stop.
+When running autonomously, follow `champion.md` → "Autonomous Operation": the PR queue is drained every pass (no numeric cap on merges), and promotion runs every pass even while PRs remain (#10753). The capped-PR recovery pass (Priority 5, `champion-pr-merge.md` §"Capped-PR Recovery Pass") runs once no promotion work remains. Then report results and stop.
 
 ### Quality Over Quantity
 
@@ -192,7 +195,7 @@ bare `state == OPEN` read — whenever the referenced issue carries
 `loom:epic`. This works without `LOOM_EPIC_SUPERVISOR` being enabled anywhere
 (that daemon mechanism only reconciles epics inside its own registered
 workspace and cannot see across repos — see
-[`daemon-reference.md`'s "Epic supervisor"](https://github.com/rjwalters/loom/blob/main/defaults/docs/daemon-reference.md#epic-supervisor-3842)
+[`daemon-reference.md`'s "Epic supervisor"](https://github.com/2AMLogic/loom/blob/main/defaults/docs/daemon-reference.md#epic-supervisor-3842)
 section for how the two complement each other).
 
 ### Step 1 — parse the reference (cross-repo aware)
@@ -235,10 +238,31 @@ parse_blocker_ref() {
 # "Blocked by: #1 (x), #3 (y)" would yield only #1) — under-parsing here is
 # the highest-severity failure mode (see champion-pr-merge.md Step 5's own
 # comment on ALL_DEPS), so the two-stage shape is load-bearing, not stylistic.
+#
+# The sed stage between them is the #14732 parent-reference rule. A mixed
+# line like "Part of #2. Depends on #4" passes the phrase gate via the real
+# dependency, and the whole-line ref scan would yield BOTH numbers — reading
+# the issue's PARENT as a blocker. That is how a phase child got walked into
+# its parent's dependency cycle and routed to an operator for a loop it was
+# not on. Masking the `Part of`-introduced reference before extraction keeps
+# the rest of the line intact: the sed keys off the introducing phrase, never
+# the number, so a parent genuinely declared again as a dependency
+# ("Depends on #2 (parent). Part of #2") still counts — matching the Rust
+# side (loom-daemon/src/dep_classify/refs.rs, part_of_spans).
+#
+# #14750 extends the mask to match that Rust side exactly: the phrase is
+# matched case-insensitively (`PART OF #2` masks here too — the character
+# classes spell it out because ERE sed has no (?i)), and the one bounded
+# word `Epic` may sit between the phrase and the reference (`Part of Epic
+# #2` is Loom's own generated vocabulary, written into every epic-phase
+# issue by champion-epic.md / epic.md). No wider word run is admitted:
+# "Part of issue #2" and "Part of the work tracked in #2" keep the
+# established whole-line capture.
 extract_blocker_refs() {
   local body="$1"
   printf '%s\n' "$body" \
     | grep -E '(Blocked by|Depends on|Requires)[*_:[:space:]]*([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|#[0-9]+)' \
+    | sed -E 's/[Pp][Aa][Rr][Tt] [Oo][Ff][*_:.[:space:]]*([Ee][Pp][Ii][Cc][*_:.[:space:]]*)?([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+)?#[0-9]+/ /g' \
     | grep -Eo '([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+#[0-9]+|#[0-9]+)' \
     | sort -u
 }
@@ -260,56 +284,92 @@ because the two callers need different confidence:
 
 | Tier | Sources | Who may act on it |
 |---|---|---|
-| **Strong** (containment) | (a) `loom:epic-phase` children carrying the phase marker, (b) native GitHub sub-issues, (c) `- [ ] #N` task-list entries in the epic body, (e) issues titled `[Epic #N] Phase ` | Step 2's classification, and `champion-epic.md` → "Step 0" **including its autonomous close** |
-| **Weak** (prose reference) | (d) issues whose body merely names `Epic #N` | Never on its own — it may only downgrade `champion-epic.md`'s Step 0 to an operator ask, and it never affects Step 2 |
+| **Strong** (containment) | (a) `loom:epic-phase` children carrying the phase marker, (b) native GitHub sub-issues, (c) `- [ ] #N` task-list entries in the epic body, (e) issues carrying `<!-- loom:parent #N -->` (`create-issue.sh --parent`), (f) same-repo `#N` refs in a `<!-- loom:park Blocked by: #N … -->` record in the epic body, (g) issues titled `[Epic #N] Phase ` | Step 2's classification, and `champion-epic.md` → "Step 0" **including its autonomous close** |
+| **Weak** (prose reference) | (d) issues whose body merely names `Epic #N`; `#N` cells in an epic-body table are deliberately **not** read at all (too loose to promote, #10935) | Never on its own — it may only downgrade `champion-epic.md`'s Step 0 to an operator ask, and it never affects Step 2 |
 
-Source (e) exists because an epic's phase children are sometimes filed
+Source (g) exists because an epic's phase children are sometimes filed
 directly — by the operator or another role — using only the title convention
 `champion-epic.md`'s own Step 3 template emits (`[Epic #N] Phase M: ...`)
 plus a `Part of #N (Phase M)` body back-reference, never the phase marker, a
 native sub-issue link, a body task-list entry, or the literal `Epic #N`
-phrase source (d) requires. Sources (a)-(c) and (e) all missed this shape for
-two real epics before this source was added — #5774's children (#5775-#5777)
+phrase source (d) requires. Sources (a)-(d) all missed this shape for two
+real epics before this source was added — #5774's children (#5775-#5777)
 and #5784's children (#5785-#5787) — see #5791.
 
 ```bash
 # Sets EPIC_CHILD_STRONG_{OPEN,CLOSED}, EPIC_CHILD_WEAK_{OPEN,CLOSED},
-# EPIC_CHILD_SOURCES (comma list of the sources that actually contributed).
+# EPIC_CHILD_SOURCES (comma list of the sources that actually contributed),
+# EPIC_CHILD_DISCOVERY_COMPLETE (yes|no — "no" when any source read failed or a
+# list was truncated; the counts are then a lower bound, #10935).
 # $1 = "owner/repo", $2 = epic number.
 discover_epic_children() {
   local repo="$1" num="$2" marker="loom:epic:$2:phase:" srcs=""
+  EPIC_CHILD_DISCOVERY_COMPLETE=yes
 
+  page_full() { [ "$(printf '%s' "$1" | jq 'length' 2>/dev/null || echo 0)" -ge "$2" ]; }
+  local a a_raw
   # (a) phase-marker children — the historical source (champion-epic.md Step 3).
-  local a
-  # `gh --jq` takes only an expression (no `--arg`), so the marker — digits and
-  # literals only — is interpolated into the program directly. Includes
+  # Every `gh issue list` below is fetched UNFILTERED and filtered locally with
+  # jq: the truncation check must see the raw page, because a full page whose
+  # marker matches are few would otherwise look short (#10935). Includes
   # loom:frozen children (discovery, not work).
-  a=$(${GH_READ:-gh} issue list --repo "$repo" --label="loom:epic-phase" --state=all --limit=500 \
-    --json number,state,body \
-    --jq "[.[] | select(.body | contains(\"$marker\")) | {number, state}]" 2>/dev/null || echo '[]')
+  a_raw=$(${GH_READ:-gh} issue list --repo "$repo" --label="loom:epic-phase" --state=all --limit=500 \
+    --json number,state,body 2>/dev/null) \
+    || { a_raw='[]'; EPIC_CHILD_DISCOVERY_COMPLETE=no; }
+  # A full page means the list was cut at --limit: more children may exist.
+  page_full "$a_raw" 500 && EPIC_CHILD_DISCOVERY_COMPLETE=no
+  a=$(printf '%s' "$a_raw" | jq --arg m "$marker" '[.[] | select(.body | contains($m)) | {number, state}]')
 
   # (b) native sub-issues. 404s (→ `[]`) on forges/repos without the API, which
-  # is a legitimate "no evidence", never "no children".
-  local b
+  # is a legitimate "no evidence", never "no children". Any OTHER failure (rate
+  # limit, 5xx, network) is a failed read, not an empty list (#10935).
+  local b berr
+  berr=$(mktemp)
   b=$(gh api "repos/$repo/issues/$num/sub_issues" --paginate \
-    --jq '[.[] | {number, state: (.state | ascii_upcase)}]' 2>/dev/null | jq -s 'add // []')
+    --jq '[.[] | {number, state: (.state | ascii_upcase)}]' 2>"$berr" | jq -s 'add // []')
+  if [ -s "$berr" ] && ! grep -q 'HTTP 404' "$berr"; then
+    b='[]'; EPIC_CHILD_DISCOVERY_COMPLETE=no
+  fi
+  rm -f "$berr"
 
   # (c) same-repo task-list entries in the epic body ("- [ ] #123" / "- [x] #123").
   # Resolve each ref's state; cap the fan-out so a pathological body cannot burn
-  # the API budget (a >40-item hand-written epic is already an operator problem).
-  local body refs c='[]'
-  body=$(${GH_READ:-gh} issue view "$num" --repo "$repo" --json body --jq '.body // ""' 2>/dev/null)
-  refs=$(printf '%s\n' "$body" \
+  # the API budget. The cap is never silent: refs beyond it mark discovery
+  # incomplete (#10935).
+  local body refs c='[]' all_refs
+  body=$(${GH_READ:-gh} issue view "$num" --repo "$repo" --json body --jq '.body // ""' 2>/dev/null) \
+    || { body=""; EPIC_CHILD_DISCOVERY_COMPLETE=no; }
+  all_refs=$(printf '%s\n' "$body" \
     | grep -Eo '^[[:space:]]*[-*][[:space:]]*\[[ xX]\][[:space:]]*#[0-9]+' \
-    | grep -Eo '[0-9]+' | sort -un | head -40)
+    | grep -Eo '[0-9]+' | sort -un)
+  [ "$(printf '%s\n' "$all_refs" | grep -c .)" -gt 100 ] && EPIC_CHILD_DISCOVERY_COMPLETE=no
+  refs=$(printf '%s\n' "$all_refs" | head -100)
+
+  # (f) same-repo refs in the epic's own park record (park-record.md grammar:
+  # `<!-- loom:park Blocked by: #N by=… -->`). Cross-repo refs are skipped here.
+  refs=$(printf '%s\n%s\n' "$refs" "$(printf '%s\n' "$body" \
+    | grep -E '<!-- loom:park Blocked by: #[0-9]+' \
+    | sed -E 's/.*Blocked by: #([0-9]+).*/\1/')" | grep -E '^[0-9]+$' | sort -un)
   for r in $refs; do
     [ "$r" = "$num" ] && continue
     local st
-    st=$(${GH_READ:-gh} issue view "$r" --repo "$repo" --json state --jq '.state' 2>/dev/null) || continue
+    st=$(${GH_READ:-gh} issue view "$r" --repo "$repo" --json state --jq '.state' 2>/dev/null) \
+      || { EPIC_CHILD_DISCOVERY_COMPLETE=no; continue; }
     c=$(printf '%s' "$c" | jq --argjson n "$r" --arg s "$st" '. + [{number:$n, state:$s}]')
   done
 
-  # (e) title-prefix children: issues titled "[Epic #$num] Phase " — the
+  # (e) `<!-- loom:parent #N -->` children. The search is a loose text match; the
+  # jq select re-checks the exact marker so #12 never matches #123.
+  # Search recall on an HTML comment is not guaranteed; `create-issue.sh --parent`
+  # also files a native sub-issue link, so source (b) is the independent fallback.
+  local e e_raw
+  e_raw=$(${GH_READ:-gh} issue list --repo "$repo" --state=all --limit=200 \
+    --search "\"loom:parent #$num\" in:body" --json number,state,body 2>/dev/null) \
+    || { e_raw='[]'; EPIC_CHILD_DISCOVERY_COMPLETE=no; }
+  page_full "$e_raw" 200 && EPIC_CHILD_DISCOVERY_COMPLETE=no
+  e=$(printf '%s' "$e_raw" | jq --arg m "<!-- loom:parent #$num -->" '[.[] | select(.body | contains($m)) | {number, state}]')
+
+  # (g) title-prefix children: issues titled "[Epic #$num] Phase " — the
   # literal prefix champion-epic.md's own Step 3 template emits — regardless
   # of who filed them and regardless of phase marker, sub-issue link, or a
   # body task-list entry (#5791). This recognizes phase issues filed directly
@@ -317,20 +377,28 @@ discover_epic_children() {
   # instead of the exact "Epic #$num" phrase source (d) requires. The `gh
   # search` phrase match is a superset (GitHub's tokenizer strips brackets),
   # so the jq `startswith` guards against a title that merely contains the
-  # phrase mid-string rather than genuinely starting with it.
-  local e
-  e=$(${GH_READ:-gh} issue list --repo "$repo" --state=all --limit=200 \
-    --search "\"[Epic #$num] Phase\" in:title" --json number,state,title \
-    --jq "[.[] | select(.title | startswith(\"[Epic #$num] Phase \"))] | map({number,state})" 2>/dev/null || echo '[]')
+  # phrase mid-string rather than genuinely starting with it. Fetched
+  # unfiltered and narrowed locally like every other source, so a failed read
+  # or a full page marks discovery incomplete rather than "no children"
+  # (#10935).
+  local g g_raw
+  g_raw=$(${GH_READ:-gh} issue list --repo "$repo" --state=all --limit=200 \
+    --search "\"[Epic #$num] Phase\" in:title" --json number,state,title 2>/dev/null) \
+    || { g_raw='[]'; EPIC_CHILD_DISCOVERY_COMPLETE=no; }
+  page_full "$g_raw" 200 && EPIC_CHILD_DISCOVERY_COMPLETE=no
+  g=$(printf '%s' "$g_raw" | jq --arg p "[Epic #$num] Phase " \
+    '[.[] | select(.title | startswith($p)) | {number, state}]')
 
   # (d) weak: prose references to this epic, no containment claimed.
   local d
   d=$(${GH_READ:-gh} issue list --repo "$repo" --state=all --limit=200 \
-    --search "\"Epic #$num\" in:body" --json number,state --jq '.' 2>/dev/null || echo '[]')
+    --search "\"Epic #$num\" in:body" --json number,state 2>/dev/null) \
+    || { d='[]'; EPIC_CHILD_DISCOVERY_COMPLETE=no; }
+  page_full "$d" 200 && EPIC_CHILD_DISCOVERY_COMPLETE=no
 
   local strong weak
   strong=$(jq -s --argjson e "$num" 'add | map(select(.number != $e)) | unique_by(.number)' \
-    <(printf '%s' "$a") <(printf '%s' "$b") <(printf '%s' "$c") <(printf '%s' "$e"))
+    <(printf '%s' "$a") <(printf '%s' "$b") <(printf '%s' "$c") <(printf '%s' "$e") <(printf '%s' "$g"))
   weak=$(jq -s --argjson e "$num" '(.[0] | map(.number)) as $s
     | .[1] | map(select(.number != $e and (.number | IN($s[]) | not))) | unique_by(.number)' \
     <(printf '%s' "$strong") <(printf '%s' "$d"))
@@ -342,11 +410,19 @@ discover_epic_children() {
   [ "$(printf '%s' "$a" | jq 'length')" -gt 0 ] && srcs="$srcs,phase-marker"
   [ "$(printf '%s' "$b" | jq 'length')" -gt 0 ] && srcs="$srcs,sub-issues"
   [ "$(printf '%s' "$c" | jq 'length')" -gt 0 ] && srcs="$srcs,task-list"
-  [ "$(printf '%s' "$e" | jq 'length')" -gt 0 ] && srcs="$srcs,title-prefix"
+  [ "$(printf '%s' "$e" | jq 'length')" -gt 0 ] && srcs="$srcs,parent-marker"
+  [ "$(printf '%s' "$g" | jq 'length')" -gt 0 ] && srcs="$srcs,title-prefix"
   [ "$(printf '%s' "$weak" | jq 'length')" -gt 0 ] && srcs="$srcs,prose-reference"
   EPIC_CHILD_SOURCES="${srcs#,}"
 }
 ```
+
+**An incomplete discovery is never evidence of completion (#10935).** Every
+source read ends in an explicit failure branch, never `|| echo '[]'`, so a failed
+read cannot masquerade as "no children". `EPIC_CHILD_DISCOVERY_COMPLETE=no`
+means the counts are a lower bound; `champion-epic.md` Step 0a then refuses a
+completion candidate. Source (c)'s `- [ ] #N` ref list is capped at 100 and a
+longer list sets the flag instead of truncating silently.
 
 **A source finding nothing is never evidence of completion.** Every counter
 starts at 0, so "no children anywhere" is `STRONG_CLOSED == 0` and both
