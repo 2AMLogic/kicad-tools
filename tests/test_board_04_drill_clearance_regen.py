@@ -260,6 +260,27 @@ def test_fresh_regen_is_tier1_hole_to_hole_clean(tmp_path: Path) -> None:
         + "\n".join(f"  - {v.get('message')} at {v.get('location')}" for v in hole_to_hole)
     )
 
+    # --- Leg 0: the public mask pass ran.  Issue #10740: the CI gate's
+    # board-04 dispatch fails closed on an incomplete ``mask_to_copper`` pass,
+    # because its zero findings then mean nothing was measured.  An
+    # unqualified kicad-cli leaves exactly that shape here, where the leg
+    # below would read it as "no mask error".
+    unmeasured = [
+        reason
+        for assessment in payload.get("mask_copper_assessments") or []
+        if assessment.get("coverage") != "complete"
+        for reason in (assessment.get("reasons") or ["coverage incomplete"])[:1]
+    ]
+    unmeasured += [
+        v.get("message") for v in violations if v.get("rule_id") == "mask_to_copper_incomplete"
+    ]
+    assert not unmeasured, (
+        "Fresh board-04 regen: the public mask_to_copper pass did not run to "
+        "completion, so leg 1 below says nothing about the mask (run with "
+        "KCT_KICAD_DOCKER=1 or a qualified kicad-cli):\n"
+        + "\n".join(f"  - {reason}" for reason in unmeasured)
+    )
+
     # --- Leg 1: stock tier1, strict 0 outside the reviewed process's overrides.
     paid_drill = [v for v in blocking if v.get("rule_id") in _PAID_DRILL_RULE_FLOORS]
     other = [v for v in blocking if v.get("rule_id") not in _PAID_DRILL_RULE_FLOORS]

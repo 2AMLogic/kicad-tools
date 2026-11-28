@@ -20,7 +20,11 @@ from kicad_tools import __version__
 from kicad_tools.benchmark.cases import Difficulty
 from kicad_tools.cli.check_categories import CHECK_CATEGORIES
 from kicad_tools.cli.copper_weight import add_check_copper_argument
-from kicad_tools.cli.export_cmd import STACKUP_ID_CHOICES, STACKUP_ID_HELP
+from kicad_tools.cli.export_cmd import (
+    STACKUP_ID_CHOICES,
+    STACKUP_ID_HELP,
+    VERIFY_REVIEWED_COPPER_HELP,
+)
 from kicad_tools.cli.format_options import add_format_flag
 from kicad_tools.cli.placement_options import add_decoupling_radius_argument
 from kicad_tools.manufacturers import get_all_manufacturer_names
@@ -5824,15 +5828,30 @@ def _add_fix_drc_parser(subparsers) -> None:
     )
     fix_drc_parser.add_argument(
         "--only",
-        choices=["clearance", "drill-clearance", "mask-copper", "copper-gap"],
+        choices=[
+            "clearance",
+            "drill-clearance",
+            "mask-copper",
+            "copper-gap",
+            "redundant-copper",
+        ],
         help=(
             "Only fix a specific violation type. 'mask-copper' re-centres a "
-            "track that enters its own pad off-centre (mask_to_copper); it is "
-            "detected with kct check's rules, not kicad-cli, and is also part "
-            "of the default set when the report carries such findings. "
+            "track that enters its own pad off-centre, nudges a same-net "
+            "pass-through clear of its own pad's opening, removes a redundant "
+            "edge fragment and widens a pad's own-pour relief (mask_to_copper); "
+            "it is detected with kct check's rules, not kicad-cli, and is also "
+            "part of the default set when the report carries such findings. "
             "'copper-gap' moves a via that sits too close to its own pad or "
             "track (same-net physical_copper_gap slits), also detected with "
-            "kct check's rules and part of the default set."
+            "kct check's rules and part of the default set. "
+            "'redundant-copper' removes a track hidden under a longer "
+            "collinear one and replaces a staircase or detour with the "
+            "redundant_copper rule's own fewer-bend path (findings are "
+            "warnings, so only --only targets them); each edit is re-checked "
+            "on the saved board and put back when it leaves a new error or a "
+            "new sharp_trace_corner / track_dangling / physical_copper_gap "
+            "warning (Issue #10667)."
         ),
     )
     fix_drc_parser.add_argument(
@@ -5943,6 +5962,10 @@ def _add_parts_parser(subparsers) -> None:
     """Add parts subcommand parser with its subcommands."""
     parts_parser = subparsers.add_parser("parts", help="LCSC parts lookup and search")
     parts_subparsers = parts_parser.add_subparsers(dest="parts_command", help="Parts commands")
+
+    from .parts_cmd import add_stock_parser
+
+    add_stock_parser(parts_subparsers)
 
     # parts lookup
     parts_lookup = parts_subparsers.add_parser("lookup", help="Look up part by LCSC number")
@@ -6056,7 +6079,8 @@ def _add_parts_parser(subparsers) -> None:
         "alternatives",
         help="Suggest Basic/Preferred JLCPCB alternatives for an LCSC part (offline)",
         description=(
-            "Suggest in-stock substitutes from the offline jlcparts catalog. "
+            "Match manufacturer and MPN, or chip resistors/MLCCs with matching catalog "
+            "ratings and package. Stock comes from the offline jlcparts catalog. "
             "Ranks Basic, then Preferred, then Extended, then lowest unit price; "
             "only a strictly better library tier, or the same tier at a lower "
             "price, is shown."
@@ -6890,7 +6914,15 @@ def _add_validate_parser(subparsers) -> None:
     validate_parser.add_argument(
         "validate_files",
         nargs="*",
-        help="Path(s) to project/schematic/PCB files. Accepts: .kicad_pro, .kicad_sch, .kicad_pcb",
+        help="Project, schematic or PCB paths. --channel-intent also accepts an exported netlist.",
+    )
+    validate_parser.add_argument(
+        "--channel-intent",
+        metavar="DECLARATION.json",
+        help="Check declared channel instances against a .kicad_sch or KiCad S-expression netlist and a .kicad_pcb",
+    )
+    validate_parser.add_argument(
+        "--netlist", dest="validate_netlist", help="Exported netlist for --channel-intent"
     )
     validate_parser.add_argument(
         "--sync",
@@ -10929,6 +10961,12 @@ def _add_export_parser(subparsers) -> None:
             "the via_land_overlap preflight result to the JSON output and manifest "
             "(Issue #10357)"
         ),
+    )
+    export_parser.add_argument(
+        "--verify-reviewed-copper",
+        dest="export_verify_reviewed_copper",
+        action="store_true",
+        help=VERIFY_REVIEWED_COPPER_HELP,
     )
     export_parser.add_argument(
         "--format",

@@ -6,11 +6,15 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from collections import Counter
 from pathlib import Path
 
 from hardware import ROOT, generate
 from routing import apply_routing
 
+from kicad_tools.cli.place_silk_refs_cmd import main as place_silk_refs
+from kicad_tools.cli.silk_default_pass import run_default_silk_pass
+from kicad_tools.drc.report_binding import stamp_report_hash
 from kicad_tools.manufacturers.attach_zone_dru import PAD_ZONE_CLEARANCES_META_KEY
 from kicad_tools.sexp import parse_file, parse_string, serialize_sexp
 from kicad_tools.validate.known_warnings import unaccepted_report_warnings
@@ -225,10 +229,24 @@ def reviewed_net_class_map(routed):
     read from the stage rather than from the recipe source: a stage carrying
     another copy is verified against what it actually ships.
     """
-    from kicad_tools.manufacturers.project_generator import board_net_names
+    from kicad_tools.cli.pcb_sync_netlist import _copper_net_usage
     from kicad_tools.router.rules import net_class_map_from_path
+    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.validate.netlist import is_unconnected_pad_net
 
-    nets = {name for name in (board_net_names(routed) or ()) if name}
+    pcb = PCB.load(routed)
+    nets = {net.name for net in pcb.nets.values() if net.name}
+    # Only flagged, single-pad nets with no routing can omit a routing class.
+    uses = Counter(pad.net_name for fp in pcb.footprints for pad in fp.pads)
+    uses.update(_copper_net_usage(pcb))
+    for fp in pcb.footprints:
+        for pad in fp.pads:
+            if (
+                uses[pad.net_name] == 1
+                and (pad.pintype or "").endswith("no_connect")
+                and is_unconnected_pad_net(pad.net_name, fp.reference, pad.number)
+            ):
+                nets.discard(pad.net_name)
     if not nets:
         raise RuntimeError(f"No named board nets found in {routed}")
     staged = net_class_map_from_path(routed.parent / "net_class_map.json", pcb_path=routed)
@@ -253,7 +271,7 @@ def declare_router_netclasses(routed):
     regeneration silently dropped the ``Reviewed clearance - <class>`` rules,
     loosening those nets to the 0.1016 mm fab floor.
 
-    Every named board net must have its own reviewed entry before any
+    Every signal net must have its own reviewed entry before any
     sidecar is written. These entries override the router defaults just as
     ``kct route`` applies a loaded ``--net-class-map``. The board map
     names the motor and ground nets ``Motor power`` and ``Ground plane`` where
@@ -481,6 +499,12 @@ def build(output):
     complete_power_connections(routed, evidence_dir=stitch_evidence)
     shutil.copytree(stitch_evidence, evidence / "stitch")
     print(f"Copper cleanup (dedupe + verified prune): {cleanup_copper(routed)}")
+    silk = run_default_silk_pass(routed, mfr="jlcpcb")
+    if silk is None or not silk["applied"]:
+        raise RuntimeError(f"Board 05 silkscreen repair failed before verification: {silk}")
+    # Board 05 also keeps reference text clear of via drills.
+    if place_silk_refs([str(routed), "--over-holes", "--mfr", "jlcpcb", "--layers", "4"]) != 0:
+        raise RuntimeError("Could not place Board 05 reference text clear of drilled holes")
     subprocess.run(
         [
             "kicad-cli",
@@ -531,6 +555,12 @@ def build(output):
     if any(sheet["violations"] for sheet in erc["sheets"]):
         print(json.dumps(erc, indent=2), file=sys.stderr)
         raise RuntimeError("Fresh native schematic ERC failed")
+    if not stamp_report_hash(evidence / "native-drc.json", routed, "pcb_sha256"):
+        raise RuntimeError("Could not bind the native DRC report to the refilled Board 05 PCB")
+    if not stamp_report_hash(
+        evidence / "native-erc.json", output / "bldc_controller.kicad_sch", "schematic_sha256"
+    ):
+        raise RuntimeError("Could not bind the native ERC report to the Board 05 schematic")
     from kicad_tools.lvs import write_lvs_report
 
     write_lvs_report(output / "bldc_controller.kicad_sch", routed, output, require_clean=True)

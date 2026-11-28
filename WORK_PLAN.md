@@ -2,7 +2,7 @@
 
 Prioritized roadmap generated from current GitHub label state. Maintained by the Guide triage agent.
 
-*Last updated: 2026-11-27*
+*Last updated: 2026-11-28*
 
 ---
 
@@ -11,10 +11,16 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — only a human merge decision is missing.
 
+- **#9711**: fix: routed-DRC identity gate fails on incomplete mask_to_copper pass, CI runs it pinned
+- **#10427**: Reject incompatible automatic parts in assembly BOM exports
 - **#10474**: feat(export): report revision-bound simulation limits and fault-case evidence
 - **#10497**: ci: retry the pinned actionlint download on a transient 504
 - **#10520**: fix(route-link): resolve the non-plated hole clearance through the board's rules
 - **#10526**: chore(loom): resync installed Loom to v0.20.37
+- **#10532**: Expand BOM reference intervals with matching designator suffixes
+- **#10544**: perf(router): prove a timed-out connection from its goal side before repeating its search
+- **#10670**: fix(boards): group Board 06 connector headers in the JLCPCB BOM
+- **#10712**: chore: resync installed Loom surfaces
 
 ## Very Important
 
@@ -27,8 +33,9 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — only a h
 `loom:important`; taken before unlabelled work.
 
 - **#9424**: Board 05 unattended gate: repair route, then drop the last --skip mask_to_copper
-- **#9939**: Repair the five remaining Board 03 mask-to-copper findings after verified refill
 - **#10451**: Restore Board 07 SDRAM validation and evidence publication under the reviewed net classes
+- **#10611**: Board 03 exporter appends a second rules filename that makes the editable project fail readiness
+- **#10732**: Repair acute branch entries without opening the carrier on Board 03
 
 ## Ready
 
@@ -41,85 +48,47 @@ _None._
 Issues currently being built (`loom:building`).
 
 - **#8486**: Reduce repeated full-budget reroutes of six narrow nets on the 97-net board
+- **#9381**: Committed demo-board BOMs still carry the pre-#9323 duplicate-LCSC lines
 - **#9424**: Board 05 unattended gate: repair route, then drop the last --skip mask_to_copper
 - **#9706**: CI red on main: Routed PCB DRC Check reads an incomplete mask_to_copper pass as stale identity allowances (no native toolchain in the job, #9410)
-- **#9939**: Repair the five remaining Board 03 mask-to-copper findings after verified refill
-- **#10121**: Verify the nine Board 05 pour-slot warnings against the native copper film
-- **#10250**: pcb center-on-sheet moves wire anchors but leaves reinforcement coordinates at their old positions
-- **#10261**: Fill the routed board before optional power-plane stitching on mixed-signal layouts
-- **#10265**: Board 03 tier-1 USB_D+ route exceeds its 16 mm branch length limit
-- **#10336**: Request an explicit routing corridor on an inner layer with a partial plane
-- **#10385**: Refresh maintained board schematics after the instance Datasheet fix
-- **#10416**: Validate repeated circuit channels against expected pins, values and assembly parts
 - **#10424**: BOM enrichment assigns incompatible packages, tolerance and wattage despite explicit schematic intent
-- **#10430**: Reconcile 32 net-class findings blocking the Board 05 revision-B manufacturing package
-- **#10445**: Board 01's committed routed PCB is behind its recipe: a fresh regen moves the board-ID silkscreen and rewrites fiducial attributes and segment UUIDs
-- **#10448**: Reconcile LED_ANODE and mask clearances so Board 00 readiness can be re-pinned
 - **#10451**: Restore Board 07 SDRAM validation and evidence publication under the reviewed net classes
 - **#10468**: Manufacturing review: include revision-bound simulation limits and fault-case evidence
-- **#10473**: Assembly preflight: validate soldered wire or ferrule fit without assigning the wire land a component MPN
-- **#10476**: Assembly preflight: check snap-in mounting-hole limits against both finished-hole tolerances
 - **#10485**: CI flake: Install pinned actionlint download returned HTTP 504 in Test
-- **#10486**: Route-link option to join an existing same-net branch outside a component pad
-- **#10492**: Offer an export mode that verifies reviewed copper before publishing manufacturing artwork
 - **#10504**: route-link: non-plated-hole clearance ignores the board's hole_clearance rule
-- **#10505**: Request an MPN-specific SMD land-pattern check in assembly preflight
 - **#10510**: create-pr.sh exits 126 on hosts with a config tier over 128 KiB: installed config resolver predates loom#15313
-- **#10514**: Manufacturing handoff: map PCB wire landings to the purchased panel part’s terminals
-- **#10515**: reference-coverage reports coverage: "none" on layers a net only passes through via
-- **#10525**: Test flake in test_escape_budget_expires_returns_early on CI
-- **#10527**: Check simulated analog pin ranges across the driven waveform and supply states
-- **#10541**: test flake: test_board_cutout_cannot_hide_a_required_stitch[refilled] times out in CI
-- **#10543**: test_drc_constraints_export::test_subspec_standard_via_fires_under_kicad_cli fails on main: board 04 via not found at the derived position
+- **#10611**: Board 03 exporter appends a second rules filename that makes the editable project fail readiness
+- **#10727**: refresh_bundles_6404.py --check prints a remediation that does not repair the drift it detects
+- **#10732**: Repair acute branch entries without opening the carrier on Board 03
+- **#10740**: board 04: fresh regen on a Linux x86-64 dispatch host misses the reviewed USER_LED/SWCLK mask escapes (4 mask_to_copper errors)
+- **#10758**: Build/runtime failure on main: equivalent copper and solder mask give different pad-entry verdicts
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#9083**: fix(board03): clip silk off drilled holes in the recipe and gate silk_hole_overlap = 0
-- **#10128**: fix(validate): stop pour_slot reporting packed parallel track pairs
-- **#10253**: fix: translate reinforcement sidecar with pcb center-on-sheet
-- **#10262**: fix(route): stitch power planes after the routed copper is refilled
-- **#10272**: fix(router): shorten aligned differential-pair pad hops
-- **#10375**: feat: route links through bounded inner-plane corridors
-- **#10429**: Write native symbol links when creating a PCB from a schematic
-- **#10435**: feat: validate repeated circuit channels against explicit design intent
-- **#10455**: fix(board05): declare reviewed net classes and widths in the routed project
-- **#10459**: fix(boards): align board 00's LED_ANODE net class and fiducial pours
-- **#10472**: fix: carry a pad-edge escape end into the pad along its own line
-- **#10488**: Warn when native KiCad BOM export changes a component reference
-- **#10491**: feat: assess declared wire and ferrule landings in the lead-fit preflight check
-- **#10496**: Include project-local 3D libraries in manufacturing archives
-- **#10498**: feat: check declared mounting holes against their drawing and finished-hole interval
-- **#10502**: Check electrical compatibility and identify catalog inventory in parts alternatives
-- **#10503**: Wire authorized distributor stock lookup through kct parts
 - **#10507**: fix(boards): declare Board 07's reviewed class widths and re-pin its SDRAM evidence
-- **#10512**: Preserve a routed bend when its end already reaches the via
-- **#10513**: feat: verify MPN-specific two-terminal SMD land patterns in preflight
-- **#10518**: Reject simulation results with undeclared measured inputs
-- **#10519**: feat: add route-link --join-track to tee into a pad's track
-- **#10522**: Check direct pad layer access when authoring traces
-- **#10528**: test: make escape-budget expiration deterministic under load
-- **#10532**: Expand BOM reference intervals with matching designator suffixes
-- **#10533**: Recognize the Docker platform notice during native solder-mask export
-- **#10534**: fix: report not_applicable for via-only layers in reference-coverage
-- **#10536**: feat: check simulated analog pin voltages against supply-state limits
-- **#10537**: feat: carry purchasing-row terminal maps into the assembly handoff
-- **#10544**: perf(router): prove a timed-out connection from its goal side before repeating its search
-- **#10545**: feat: add kct export --verify-reviewed-copper to publish only reviewed copper
-- **#10546**: test: check the edited Board 04 via in native DRC
-- **#10548**: test: report phase timings for the cutout stitching regression
-- **#10550**: fix(board01): regenerate the front silkscreen and manufacturing package
-- **#10551**: fix(boards): refresh STM32 and LVDS datasheets in manufacturing bundles
+- **#10730**: fix: name a working repair for check-report-only drift in --check
+- **#10749**: feat(drc): add fix-drc --only acute-branch to reroute taps that meet a carrier acutely
+- **#10753**: fix(drc): keep a staircase chain whole through its own tight jog
+- **#10757**: fix(router): pour links land inside the land a pad's mask opens
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review and are queued for Champion auto-merge (`loom:pr`).
 
+- **#9711**: fix: routed-DRC identity gate fails on incomplete mask_to_copper pass, CI runs it pinned
+- **#10427**: Reject incompatible automatic parts in assembly BOM exports
 - **#10474**: feat(export): report revision-bound simulation limits and fault-case evidence
 - **#10497**: ci: retry the pinned actionlint download on a transient 504
+- **#10518**: Reject simulation results with undeclared measured inputs
 - **#10520**: fix(route-link): resolve the non-plated hole clearance through the board's rules
 - **#10526**: chore(loom): resync installed Loom to v0.20.37
+- **#10532**: Expand BOM reference intervals with matching designator suffixes
+- **#10544**: perf(router): prove a timed-out connection from its goal side before repeating its search
+- **#10670**: fix(boards): group Board 06 connector headers in the JLCPCB BOM
+- **#10712**: chore: resync installed Loom surfaces
 
 ## Proposed
 
@@ -131,9 +100,7 @@ Issues carrying `loom:curated`.
 - **#8629**: submit-jlcpcb --website: SELECTORS are placeholders that match nothing on the live quote page; CDP attach fails on a Chrome with no open tabs *(curated)*
 - **#8900**: CI red on main: board 03 gates fail on default-on mask_to_copper (334 errors) *(curated)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)*
-- **#9033**: Silkscreen-to-hole: kct reports far fewer findings than the fab DFM, and only as warnings *(curated)*
 - **#9065**: Wire the silk-vs-drill tools into board 03's recipe and gate silk_hole_overlap = 0 in CI *(curated)*
-- **#9068**: Board 05: clear the strict-gate flood (29 physical_copper_gap errors, 13 silk_hole_overlap, 348 provisional mask_to_copper) and re-pin readiness *(curated)*
 - **#9093**: submit-jlcpcb: attended, exact-total-approved JLC parts purchase leg *(curated)*
 - **#9298**: Repository moved to the 2AMLogic organization: update hard-coded owner slug and the PyPI trusted publisher *(curated)*
 - **#9381**: Committed demo-board BOMs still carry the pre-#9323 duplicate-LCSC lines *(curated)*
@@ -143,46 +110,22 @@ Issues carrying `loom:curated`.
 - **#9706**: CI red on main: Routed PCB DRC Check reads an incomplete mask_to_copper pass as stale identity allowances (no native toolchain in the job, #9410) *(curated)*
 - **#9748**: optimize-traces --drc-aware --mfr jlcpcb introduces mask_to_copper errors at pad entries that the un-optimised board does not have *(curated)*
 - **#9800**: Boards 02/03/05: drop per-board silk wiring and retire silk tolerances (#9795 phase 4) *(curated)*
-- **#9844**: Router: route turns back past its own via inside the slit band (board 05 RESET V-turn) *(curated)*
 - **#9893**: docs: surface JLCPCB assembly and submission automation on kicad-tools.org and in the README *(curated)*
-- **#9921**: Repair Board 05’s reviewed revision-B copper and regenerate its manufacturing package *(curated)*
-- **#9939**: Repair the five remaining Board 03 mask-to-copper findings after verified refill *(curated)*
 - **#10105**: Support a repository layout with editable KiCad sources and a sibling generated-output directory *(curated)*
-- **#10121**: Verify the nine Board 05 pour-slot warnings against the native copper film *(curated)*
-- **#10250**: pcb center-on-sheet moves wire anchors but leaves reinforcement coordinates at their old positions *(curated)*
-- **#10261**: Fill the routed board before optional power-plane stitching on mixed-signal layouts *(curated)*
-- **#10265**: Board 03 tier-1 USB_D+ route exceeds its 16 mm branch length limit *(curated)*
-- **#10336**: Request an explicit routing corridor on an inner layer with a partial plane *(curated)*
 - **#10385**: Refresh maintained board schematics after the instance Datasheet fix *(curated)*
-- **#10416**: Validate repeated circuit channels against expected pins, values and assembly parts *(curated)*
 - **#10424**: BOM enrichment assigns incompatible packages, tolerance and wattage despite explicit schematic intent *(curated)*
-- **#10428**: Preserve native schematic instance links on the footprints placed by create-pcb *(curated)*
-- **#10430**: Reconcile 32 net-class findings blocking the Board 05 revision-B manufacturing package *(curated)*
-- **#10445**: Board 01's committed routed PCB is behind its recipe: a fresh regen moves the board-ID silkscreen and rewrites fiducial attributes and segment UUIDs *(curated)*
-- **#10448**: Reconcile LED_ANODE and mask clearances so Board 00 readiness can be re-pinned *(curated)*
 - **#10451**: Restore Board 07 SDRAM validation and evidence publication under the reviewed net classes *(curated)*
 - **#10468**: Manufacturing review: include revision-bound simulation limits and fault-case evidence *(curated)*
-- **#10473**: Assembly preflight: validate soldered wire or ferrule fit without assigning the wire land a component MPN *(curated)*
-- **#10476**: Assembly preflight: check snap-in mounting-hole limits against both finished-hole tolerances *(curated)*
 - **#10485**: CI flake: Install pinned actionlint download returned HTTP 504 in Test *(curated)*
-- **#10486**: Route-link option to join an existing same-net branch outside a component pad *(curated)*
-- **#10492**: Offer an export mode that verifies reviewed copper before publishing manufacturing artwork *(curated)*
-- **#10495**: Export and readiness omit project-local .3dshapes libraries from the KiCad project archive *(curated)*
-- **#10499**: parts alternatives offers a 30 Ω resistor for 4.7 kΩ and adjustable regulators for a fixed 3.3 V part *(curated)*
-- **#10501**: Public kct parts stock command is unreachable from the root parser and dispatch *(curated)*
 - **#10504**: route-link: non-plated-hole clearance ignores the board's hole_clearance rule *(curated)*
-- **#10505**: Request an MPN-specific SMD land-pattern check in assembly preflight *(curated)*
 - **#10510**: create-pr.sh exits 126 on hosts with a config tier over 128 KiB: installed config resolver predates loom#15313 *(curated)*
-- **#10511**: Offset via contacts can bypass a routed bend and split a verified four-barrel transfer *(curated)*
-- **#10514**: Manufacturing handoff: map PCB wire landings to the purchased panel part’s terminals *(curated)*
-- **#10515**: reference-coverage reports coverage: "none" on layers a net only passes through via *(curated)*
-- **#10521**: Offer direct-pad layer validation in PCB.add_trace when a named SMD pad cannot reach the requested layer *(curated)*
-- **#10525**: Test flake in test_escape_budget_expires_returns_early on CI *(curated)*
-- **#10527**: Check simulated analog pin ranges across the driven waveform and supply states *(curated)*
 - **#10530**: Expand BOM numeric reference ranges with a shared suffix such as Q1A-Q4A *(curated)*
-- **#10531**: Docker platform notice invalidates a successful native solder-mask export *(curated)*
-- **#10541**: test flake: test_board_cutout_cannot_hide_a_required_stitch[refilled] times out in CI *(curated)*
-- **#10543**: test_drc_constraints_export::test_subspec_standard_via_fires_under_kicad_cli fails on main: board 04 via not found at the derived position *(curated)*
+- **#10575**: Preserve Board 03’s connector and MCU USB widths in the routed KiCad project *(curated)*
+- **#10611**: Board 03 exporter appends a second rules filename that makes the editable project fail readiness *(curated)*
+- **#10647**: config-resolver.sh passes config tiers as single jq arguments, so a >128 KiB defaults tier breaks create-issue.sh on Linux *(curated)*
+- **#10727**: refresh_bundles_6404.py --check prints a remediation that does not repair the drift it detects *(curated)*
+- **#10732**: Repair acute branch entries without opening the carrier on Board 03 *(curated)*
+- **#10740**: board 04: fresh regen on a Linux x86-64 dispatch host misses the reviewed USER_LED/SWCLK mask escapes (4 mask_to_copper errors) *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -199,14 +142,14 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 4 |
+| Operator merge-risk holds | 10 |
 | Very important | 1 |
-| Important | 3 |
+| Important | 4 |
 | Ready (`loom:issue`) | 0 |
-| In Progress (`loom:building`) | 31 |
-| PRs awaiting review | 35 |
-| Approved PRs awaiting merge | 4 |
-| Curated | 58 |
+| In Progress (`loom:building`) | 15 |
+| PRs awaiting review | 6 |
+| Approved PRs awaiting merge | 11 |
+| Curated | 32 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 4 |
 <!-- guide:plan-body:end -->
