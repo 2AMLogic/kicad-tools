@@ -99,6 +99,7 @@ run_bulk() {
     # with the pool's workers for the two native slots again.
     --ignore=tests/test_board06_pad_departures.py
     --ignore=tests/test_mask_copper_native.py
+    --ignore=tests/test_board_04_mask_copper_gate_10740.py
     --ignore=tests/test_stitch_physical_completion.py
     --ignore=tests/test_stitch_plane_bonded_pads_10136.py
     --ignore=tests/test_zones_cmd.py

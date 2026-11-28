@@ -352,6 +352,7 @@ def test_existing_workflow_command_and_failure_propagation(tmp_path, group, boar
                     # pool for the two native slots again.
                     "test_board06_pad_departures.py",
                     "test_mask_copper_native.py",
+                    "test_board_04_mask_copper_gate_10740.py",
                     "test_stitch_physical_completion.py",
                     "test_stitch_plane_bonded_pads_10136.py",
                     "test_zones_cmd.py",
