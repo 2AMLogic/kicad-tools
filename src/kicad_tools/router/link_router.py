@@ -1385,8 +1385,12 @@ def route_clears_floors(route: LinkRoute, model: _BoardModel, rules: LinkRouteRu
 
 
 def _via_site_blocker(
-    model: _BoardModel, net_number: int, site: tuple[float, float], rules: LinkRouteRules
-) -> str | None:
+    model: _BoardModel,
+    net_number: int,
+    net_name: str,
+    site: tuple[float, float],
+    rules: LinkRouteRules,
+) -> dict[str, Any] | None:
     """Why a through via cannot sit at ``site`` (board-relative), or ``None``.
 
     The same legality :func:`route_link` applies to its own vias: clear of
@@ -1399,15 +1403,28 @@ def _via_site_blocker(
     for it in model.items:
         if it.net == net_number:
             continue
-        link_name = (rules.net_names or {}).get(net_number, "")
         for layer, geom in it.layers.items():
-            for part, c in rules.clearance_parts(link_name, it.net, layer, geom, it, "Via"):
+            for part, c in rules.clearance_parts(net_name, it.net, layer, geom, it, "Via"):
                 need = c + rules.via_size / 2
-                if p.distance(part) < need - 1e-4:
-                    return f"via site is {p.distance(part):.3f} mm from foreign copper on {layer} (needs {need:.3f} mm)"
+                distance = p.distance(part)
+                if distance < need - 1e-4:
+                    obstacle = "non-plated hole" if it.hole else "foreign copper"
+                    if it.ref:
+                        obstacle += f" ({it.ref})"
+                    return {
+                        "reason": f"via site is {distance:.3f} mm from {obstacle} on {layer} "
+                        f"(needs {need:.3f} mm)",
+                        "blocker": {
+                            "kind": "hole" if it.hole else "pad" if it.is_pad else "copper",
+                            "net": (rules.net_names or {}).get(it.net) or f"net {it.net}",
+                            "layer": layer,
+                            "distance_mm": round(distance, 3),
+                            "required_mm": round(need, 3),
+                        },
+                    }
     for geom in model.pad_geoms:
         if p.distance(geom) < rules.via_size / 2 + 0.05 - 1e-4:
-            return "via site is inside or against a pad (no via-in-pad)"
+            return {"reason": "via site is inside or against a pad (no via-in-pad)"}
     # Issue #8974: the same-net slit band route_link's mask enforces -- a
     # seat whose annulus parks inside ``(0, band_edge_mm)`` beside its own
     # SMD pad is a fab-view ``physical_copper_gap`` error even same-net.
@@ -1425,18 +1442,20 @@ def _via_site_blocker(
             if it.is_pad and it.net == net_number and it.drill <= 0
         ]
         if not same_net_pad_gap_acceptable(p.x, p.y, rules.via_size, own_pad_boxes, band_edge_mm):
-            return (
-                f"via site annulus sits inside the {band_edge_mm:.2f} mm "
-                f"fab-view slit band beside its own SMD pad (#8974)"
-            )
+            return {
+                "reason": (
+                    f"via site annulus sits inside the {band_edge_mm:.2f} mm "
+                    f"fab-view slit band beside its own SMD pad (#8974)"
+                )
+            }
     for dx, dy, dd in model.drills:
         need = dd / 2 + rules.via_drill / 2 + rules.hole_to_hole + COORD_WRITE_GUARD_MM
         if p.distance(Point(dx, dy)) < need - 1e-4:
-            return "via site violates the hole-to-hole rule against an existing drill"
+            return {"reason": "via site violates the hole-to-hole rule against an existing drill"}
     if model.outline is not None and not model.outline.buffer(
         -(rules.edge_clearance + rules.via_size / 2)
     ).covers(p):
-        return "via site is too close to the board edge"
+        return {"reason": "via site is too close to the board edge"}
     return None
 
 
@@ -1466,7 +1485,10 @@ def route_link_via(
 
     model = model or _build_model(pcb)
     site = (round(via_at[0], 2), round(via_at[1], 2))
-    if _via_site_blocker(model, net_number, site, rules) is not None:
+    site_failure = _via_site_blocker(model, net_number, net_name, site, rules)
+    if site_failure is not None:
+        if failure is not None:
+            failure.update(site_failure)
         return None
     layers = [layer for layer in model.copper if allowed_layers is None or layer in allowed_layers]
     if len(layers) < 2:

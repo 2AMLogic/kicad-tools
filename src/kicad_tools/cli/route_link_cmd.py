@@ -777,7 +777,6 @@ def _route_one(
 ) -> tuple[dict[str, Any], Any]:
     """Probe/route one link; returns ``(report entry, LinkRoute | None)``."""
     from kicad_tools.router.link_router import (
-        _via_site_blocker,
         explain_link_failure,
         route_link,
         route_link_junction,
@@ -872,10 +871,6 @@ def _route_one(
             entry["junction"] = _junction_report(route.junction, origin)
     if route is None and spec.via_at is not None:
         site = (spec.via_at[0] - origin[0], spec.via_at[1] - origin[1])
-        site_why = _via_site_blocker(model, net_number, site, rules)
-        if site_why is not None:
-            entry["reason"] = site_why
-            return entry, None
         failure: dict[str, Any] = {}
         route = route_link_via(
             pcb,

@@ -23,6 +23,7 @@ from kicad_tools.router.link_router import (  # noqa: E402
     append_link_route,
     route_clears_floors,
     route_link,
+    route_link_via,
     terminal_for_pad,
 )
 from kicad_tools.schema.pcb import PCB  # noqa: E402
@@ -369,3 +370,51 @@ def test_probe_blocker_kind_distinguishes_drill_from_pad(tmp_path, capsys, block
     assert rc == 1 and not link["routable"]
     assert link["blocker"]["kind"] == kind
     assert link["blocker"]["required_mm"] == pytest.approx(6.1)
+
+
+@pytest.mark.parametrize(
+    ("rule_net", "site_y", "legal"),
+    [("SIG", 111.05, False), ("SIG", 111.25, True), ("OTHER", 111.05, True)],
+)
+def test_forced_via_respects_net_specific_drill_rule(tmp_path, capsys, rule_net, site_y, legal):
+    front = _pad(1, 105, 110, 1, "SIG")
+    back = _pad(2, 125, 110, 1, "SIG").replace('"F.', '"B.')
+    board = _write(tmp_path, front + back + _npth(113, 110, 0.6))
+    condition = f"A.Type == 'Via' && B.Pad_Type == 'NPTH, mechanical' && A.NetName == '{rule_net}'"
+    _dru(
+        board,
+        f'(rule "via to drill" (condition "{condition}") (constraint hole_clearance (min 0.60mm)))',
+    )
+    pcb = PCB.load(str(board))
+    route = route_link_via(
+        pcb,
+        1,
+        "SIG",
+        terminal_for_pad(pcb, "R1", "1"),
+        terminal_for_pad(pcb, "R2", "1"),
+        (13, site_y - 100),
+        _cli_rules(board),
+    )
+    assert (route is not None) == legal
+
+    rc = main(
+        [
+            "route-link",
+            str(board),
+            "--link",
+            "SIG R1.1 R2.1",
+            "--via-at",
+            f"113,{site_y}",
+            "--probe",
+            "--format",
+            "json",
+        ]
+    )
+    link = json.loads(capsys.readouterr().out)["links"][0]
+    assert (rc == 0) == legal
+    assert link["routable"] == legal
+    if not legal:
+        assert link["blocker"]["kind"] == "hole"
+        assert "J9" in link["reason"]
+        assert link["blocker"]["distance_mm"] == pytest.approx(0.75)
+        assert link["blocker"]["required_mm"] == pytest.approx(0.90)
