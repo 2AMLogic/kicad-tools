@@ -210,6 +210,7 @@ BUNDLES: dict[str, BundleConfig] = {
             "output/manufacturing/fill-consistency.json",
         ),
         check_reports=(
+            "output/check-report.json",
             "output/readiness/kct-check.json",
             "output/manufacturing/check-report.json",
         ),

@@ -81,6 +81,56 @@
         "USER_LED"
       ]
     },
+    "kct_netclass_patterns": {
+      "+3.3V": {
+        "netclass": "Power",
+        "pattern": "^\\x2B3\\x2E3V\\z$"
+      },
+      "+5V": {
+        "netclass": "Power",
+        "pattern": "^\\x2B5V\\z$"
+      },
+      "BOOT0": {
+        "netclass": "Debug",
+        "pattern": "BOOT0"
+      },
+      "GND": {
+        "netclass": "Power",
+        "pattern": "GND"
+      },
+      "LED_K": {
+        "netclass": "Digital",
+        "pattern": "LED_K"
+      },
+      "NRST": {
+        "netclass": "Debug",
+        "pattern": "NRST"
+      },
+      "OSC_IN": {
+        "netclass": "Clock",
+        "pattern": "OSC_IN"
+      },
+      "OSC_OUT": {
+        "netclass": "Clock",
+        "pattern": "OSC_OUT"
+      },
+      "SWCLK": {
+        "netclass": "Debug",
+        "pattern": "SWCLK"
+      },
+      "SWDIO": {
+        "netclass": "Debug",
+        "pattern": "SWDIO"
+      },
+      "SWO": {
+        "netclass": "Debug",
+        "pattern": "SWO"
+      },
+      "USER_LED": {
+        "netclass": "Digital",
+        "pattern": "USER_LED"
+      }
+    },
     "kct_netclass_assignments": {
       "+3.3V": "Power",
       "+5V": "Power",
@@ -95,7 +145,7 @@
       "SWO": "Debug",
       "USER_LED": "Digital"
     },
-    "kct_sidecar_sha256": "e9cba8368532853e872e220e47ce12a5172e3f95c719ccca3bd9fe20ce9562eb"
+    "kct_sidecar_sha256": "39df908de58090c697ec8f9e43a4114c5f914a03a1f11dd05b4ebf1c8f9ac347"
   },
   "net_settings": {
     "classes": [
@@ -203,7 +253,56 @@
       "SWO": "Debug",
       "USER_LED": "Digital"
     },
-    "netclass_patterns": []
+    "netclass_patterns": [
+      {
+        "netclass": "Power",
+        "pattern": "^\\x2B3\\x2E3V\\z$"
+      },
+      {
+        "netclass": "Power",
+        "pattern": "^\\x2B5V\\z$"
+      },
+      {
+        "netclass": "Debug",
+        "pattern": "BOOT0"
+      },
+      {
+        "netclass": "Power",
+        "pattern": "GND"
+      },
+      {
+        "netclass": "Digital",
+        "pattern": "LED_K"
+      },
+      {
+        "netclass": "Debug",
+        "pattern": "NRST"
+      },
+      {
+        "netclass": "Clock",
+        "pattern": "OSC_IN"
+      },
+      {
+        "netclass": "Clock",
+        "pattern": "OSC_OUT"
+      },
+      {
+        "netclass": "Debug",
+        "pattern": "SWCLK"
+      },
+      {
+        "netclass": "Debug",
+        "pattern": "SWDIO"
+      },
+      {
+        "netclass": "Debug",
+        "pattern": "SWO"
+      },
+      {
+        "netclass": "Digital",
+        "pattern": "USER_LED"
+      }
+    ]
   },
   "pcbnew": {
     "last_paths": {

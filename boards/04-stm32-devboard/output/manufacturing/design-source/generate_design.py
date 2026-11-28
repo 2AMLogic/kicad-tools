@@ -1029,6 +1029,8 @@ def create_stm32_pcb(output_dir: Path) -> Path:
     (fp_text value "{value}" (at 0 4) (layer "F.Fab") (uuid "{generate_uuid()}")
       (effects (font (size 1 1) (thickness 0.15)))
     )
+    (property "Datasheet" "http://ww1.microchip.com/downloads/en/devicedoc/22056b.pdf" (at 0 0) (layer "F.Fab") (hide yes)
+      (effects (font (size 1.27 1.27))))
     (fp_line (start -1.85 -3.41) (end 1.91 -3.41)
       (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "{generate_uuid()}"))
     (fp_line (start -1.85 3.41) (end 1.91 3.41)
@@ -1269,6 +1271,8 @@ def create_stm32_pcb(output_dir: Path) -> Path:
     (fp_text value "{value}" (at 0 5.5) (layer "F.Fab") (uuid "{generate_uuid()}")
       (effects (font (size 1 1) (thickness 0.15)))
     )
+    (property "Datasheet" "https://www.st.com/resource/en/datasheet/stm32f103c8.pdf" (at 0 0) (layer "F.Fab") (hide yes)
+      (effects (font (size 1.27 1.27))))
 {silk_block}
 {courtyard_poly(LQFP48_COURTYARD)}
 {pads_block}
@@ -1811,109 +1815,43 @@ def quantize_escapes(routed_path: Path) -> bool:
 
 
 def stitch_pcb(routed_path: Path) -> bool:
-    """
-    Add GND stitching vias to connect plane-net pads (B.Cu GND plane).
+    """Bond the four MCU VSS pads with the reviewed mechanical through vias."""
+    from kicad_tools.cli import stitch_cmd
 
-    `kct route` does not stitch plane nets, so after routing the GND pads
-    of every component are still floating with respect to the B.Cu pour.
-    `kct stitch --net GND --mfr jlcpcb-tier1` drops a via near each GND
-    pad to bond it to the plane, using jlcpcb-tier1-compliant via
-    dimensions (0.6mm diameter / 0.3mm drill) so the stitch vias do not
-    introduce dimension_via_* DRC violations against jlcpcb-tier1.
-
-    For LQFP-48 corner GND pads (U2.8 and U2.23 on this board) the
-    standard 0.6mm via cannot fit inside the dense 0.5mm-pitch escape
-    pattern -- it collides with neighbour signal traces.  ``--micro-via``
-    retries those failing pads with a 0.3mm/0.15mm drill via, which is
-    geometrically small enough to fit between adjacent escape traces.
-    jlcpcb-tier1 supports micro-vias as part of its Capability Plus
-    process (the same tier that already supplies the in-pad via support
-    used by the escape router), so the micro-vias produced here do not
-    introduce a separate manufacturer-tier dependency.  See issue #3033
-    for the U2.8 / U2.23 use case.
-
-    **Current state (per #3075 analysis, 2026-05-18):** with the
-    ``--micro-via`` retry, ``U2.23`` is now successfully stitched (17 of
-    18 GND pads connect to the plane).  ``U2.8`` remains stranded
-    because the ``OSC_OUT`` (net 5) escape passes through the U2.8 west
-    escape window on B.Cu: a 0.5mm-wide stub segment runs from board
-    origin + (26.8375, 21.75) -> origin + (26.8375, 22.4) directly north
-    of U2.8 at origin + (26.8375, 22.75).  Even the 0.3mm micro-via cannot
-    fit (gap=0.10mm vs jlcpcb-tier1 minimum 0.20mm clearance against
-    foreign-net copper).  This is the same root-cause cluster tracked
-    under #2834 (the OSC_OUT escape produces 4 additional
-    clearance_segment_via / clearance_pad_via violations at the U2 west
-    pads).
-
-    **Regression note (per #3267 analysis, 2026-06-06):** a *second*
-    LQFP-48 GND pad -- ``U2.35`` -- now also fails to stitch on fresh
-    routes from current main.  The router places the SWO (net 8) B.Cu
-    escape as a single long diagonal from U2.39 at ``(132.75, 117.84)``
-    up to ``(137.74, 122.61)``, which grazes the U2.35 pad centre at
-    only 0.21 mm (gap=-0.04 mm vs the 0.20 mm jlcpcb-tier1 trace-to-via
-    clearance).  This *only* happens on fresh builds; the committed
-    PCB at ``output/stm32_devboard_routed.kicad_pcb`` (PR #3128) routes
-    SWO via a southern detour ``(133.83, 117.07) -> (138.60, 121.84)``
-    that keeps 0.95 mm clear of U2.35 and stitches cleanly.  The U2.35
-    failure is a *downstream symptom* of the NRST routing regression
-    tracked under #3266 -- with NRST no longer competing for the
-    south-east channel, the router selects a more aggressive SWO
-    escape that intrudes on the U2.35 pad halo.  Once #3266 lands,
-    re-routing this board should restore the U2.35 stitch as a side
-    effect; see #3267 for the verification step.
-
-    **Design-intent justification:** the LQFP-48 STM32F103C8T6 has 4
-    VSS pads (U2.8, U2.23, U2.35, U2.47).  Even in the worst-case
-    fresh-build state (U2.8 + U2.35 stranded, 16/18 stitched), 2 of
-    the 4 VSS pads remain connected to the GND plane through
-    independent vias plus all 14 capacitor / connector / regulator GND
-    pads.  Per ST AN2586 the multi-VSS design tolerates a small
-    number of non-bonded VSS pads without functional degradation; the
-    package geometry itself electrically ties all VSS pads together
-    internally via the die paddle.  The connectivity violation is
-    therefore **advisory** (the validate.connectivity rule is in
-    ``DRCChecker.ADVISORY_RULE_IDS`` and is filtered from the CI gate
-    per #3074), and resolving it cleanly requires either the OSC_OUT
-    escape rework tracked under #2834, the NRST regression fix tracked
-    under #3266 (which is expected to auto-resolve U2.35 per #3267),
-    or extending PR #3079's surface-stub channel-fit necking from
-    strict-mode to the default-mode escape path (tracked under #3080)
-    -- all out of scope for this routing pipeline step.
-
-    Returns True if the stitch step ran (even if some pads were skipped).
-    """
-    print("\n" + "=" * 60)
-    print("Stitching GND plane (kct stitch)...")
-    print("=" * 60)
-
-    cmd = [
-        sys.executable,
-        "-m",
-        "kicad_tools.cli",
-        "stitch",
-        str(routed_path),
-        "--net",
-        "GND",
-        "--mfr",
-        "jlcpcb-tier1",
-        "--micro-via",
-        "--output",
-        str(routed_path),
-    ]
-    print(f"\n   Command: {' '.join(cmd)}")
-
-    result = subprocess.run(cmd, capture_output=True, text=True)
-    if result.stdout:
-        for line in result.stdout.strip().split("\n"):
-            print(f"   {line}")
-    if result.returncode != 0:
-        if result.stderr:
-            print(f"\n   Stitch stderr:\n{result.stderr}")
-        print(f"\n   FAILED: kct stitch exited {result.returncode}")
-        return False
-
-    print("\n   SUCCESS: kct stitch completed")
-    return True
+    profile = "jlcpcb-tier1"
+    layers = stitch_cmd._count_copper_layers(routed_path)
+    stock = stitch_cmd._resolve_mfr_rules(profile, layers)
+    paid = _reviewed_design_rules()
+    vss = frozenset({"U2.8", "U2.23", "U2.35", "U2.47"})
+    ground_pads = frozenset(
+        f"{pad.reference}.{pad.pad_number}"
+        for pad in stitch_cmd.find_pads_on_nets(stitch_cmd.load_pcb(routed_path), {"GND"})
+    )
+    # The paid option changes the four VSS land/drill pairs. Both passes use
+    # the stock tier's hole, mask-dam and same-net copper spacing rules.
+    groups = (
+        (vss, (paid.min_via_diameter_mm, paid.min_via_drill_mm)),
+        (ground_pads - vss, stitch_cmd._resolve_mfr_via_dimensions(profile, layers)),
+    )
+    connected = 0
+    for pads, (diameter, drill) in groups:
+        result = stitch_cmd.run_stitch(
+            routed_path,
+            ["GND"],
+            only_pads=pads,
+            via_size=diameter,
+            drill=drill,
+            micro_via=True,
+            min_hole_to_hole=stock.min_hole_to_hole_mm,
+            pad_edge_gap=stock.min_solder_mask_dam_mm,
+            same_net_pad_gap_mm=stitch_cmd._resolve_mfr_pad_gap_edge(profile, layers) or 0.0,
+            same_net_trace_gap_mm=stitch_cmd._resolve_mfr_trace_gap_edge(profile, layers) or 0.0,
+        )
+        stitch_cmd.output_result(result, edited_path=routed_path)
+        if result.vias_added:
+            stitch_cmd._carve_foreign_copper_after_stitch(routed_path)
+        connected += result.already_connected + len(result.vias_added)
+    return connected > 0
 
 
 # Leg B of issue #3794 — the four LQFP-48 VDD pads (+3.3V) and four LQFP-48

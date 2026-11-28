@@ -1,31 +1,541 @@
 {
-  "file": "/Users/rwalters/GitHub/kicad-tools/boards/04-stm32-devboard/output/stm32_devboard_routed.kicad_pcb",
+  "file": "output/stm32_devboard_routed.kicad_pcb",
   "manufacturer": "jlcpcb-tier1",
-  "layers": 2,
+  "pcb_sha256": "4cb7d17014abd4c0305df1e5d46e7c864e319df5f8fea37cd7254ec679c8e69f",
+  "layers": 0,
   "summary": {
     "errors": 0,
-    "warnings": 0,
-    "infos": 0,
+    "warnings": 4,
+    "infos": 6,
     "waived": 0,
-    "rules_checked": 43,
+    "rules_checked": 83,
     "rules_checked_by_rule": {
       "connectivity": 1,
       "copper_sliver": 1,
       "track_dangling": 1,
       "via_dangling": 1,
+      "plane_split": 1,
+      "pour_slot": 1,
+      "redundant_copper_duplicate": 1,
+      "redundant_copper_fragments": 1,
+      "redundant_copper_detour": 1,
+      "redundant_copper_via_offcentre": 1,
+      "redundant_copper_covered": 1,
+      "redundant_copper_staircase": 1,
+      "redundant_copper_pour_stub": 0,
       "doc_drift_stale_pin": 1,
       "doc_drift_unresolvable_pin": 1,
       "isolated_copper": 1,
+      "netclass_sidecar_mismatch": 1,
+      "netclass_track_width_mismatch": 1,
+      "netclass_clearance_copper": 1,
+      "netclass_clearance_unsupported": 1,
+      "netclass_track_width": 1,
+      "netclass_clearance": 1,
+      "netclass_via_diameter": 1,
+      "netclass_via_drill": 1,
+      "netclass_annular_ring": 1,
       "sch_field_offset": 1,
-      "sch_field_overlap": 1
+      "sch_field_overlap": 1,
+      "sch_wire_through_symbol": 1,
+      "spec_conformance_dimensions": 1,
+      "spec_conformance_layers": 1,
+      "spec_conformance_min_trace": 1,
+      "spec_conformance_min_via": 1,
+      "spec_conformance_min_drill": 1,
+      "spec_conformance_target_fab": 1,
+      "mask_negative_expansion": 1,
+      "mask_multi_segment": 1
     },
-    "passed": true
+    "passed": true,
+    "stale_waivers": 0,
+    "orphan_waivers": 0,
+    "attach_zone_exemption": "active"
   },
-  "violations": [],
+  "violations": [
+    {
+      "rule_id": "pour_slot",
+      "type": "unknown",
+      "severity": "warning",
+      "message": "Possible pour slot between [OSC_IN] and [OSC_OUT] on F.Cu at a 0.386 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock).",
+      "location": [
+        144.864,
+        88.993
+      ],
+      "layer": "F.Cu",
+      "actual_value": 0.3864999999999972,
+      "required_value": null,
+      "items": [],
+      "nets": [
+        "OSC_IN",
+        "OSC_OUT"
+      ],
+      "witnesses": [
+        "df76680f-60b2-5609-bbe0-d9b9f0232fa7",
+        "c37bef08-4cd5-5e36-a13b-fa8428fd7924"
+      ],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "warning",
+      "waived": false,
+      "key": "pour_slot||OSC_IN,OSC_OUT|F.Cu",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "pour_slot",
+      "type": "unknown",
+      "severity": "warning",
+      "message": "Possible pour slot between [OSC_OUT] and [NRST] on F.Cu at a 0.386 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock, kct attach zone - J1, kct net class clearance - Debug).",
+      "location": [
+        144.545,
+        89.507
+      ],
+      "layer": "F.Cu",
+      "actual_value": 0.3864999999999972,
+      "required_value": null,
+      "items": [],
+      "nets": [
+        "OSC_OUT",
+        "NRST"
+      ],
+      "witnesses": [
+        "c37bef08-4cd5-5e36-a13b-fa8428fd7924",
+        "b16f7cad-2706-5cd8-ad68-db7a624db711"
+      ],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "warning",
+      "waived": false,
+      "key": "pour_slot||NRST,OSC_OUT|F.Cu",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "pour_slot",
+      "type": "unknown",
+      "severity": "warning",
+      "message": "Possible pour slot between [OSC_OUT] and [NRST] on F.Cu at a 0.337 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock, kct attach zone - J1, kct net class clearance - Debug).",
+      "location": [
+        144.988,
+        89.482
+      ],
+      "layer": "F.Cu",
+      "actual_value": 0.3365,
+      "required_value": null,
+      "items": [],
+      "nets": [
+        "OSC_OUT",
+        "NRST"
+      ],
+      "witnesses": [
+        "c37bef08-4cd5-5e36-a13b-fa8428fd7924",
+        "d6fd2a29-88ad-5bf5-b841-ab92ab754674"
+      ],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "warning",
+      "waived": false,
+      "key": "pour_slot||NRST,OSC_OUT|F.Cu",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "pour_slot",
+      "type": "unknown",
+      "severity": "warning",
+      "message": "Possible pour slot between [SWDIO] and [SWCLK] on F.Cu at a 0.373 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct attach zone - J1, kct net class clearance - Power, kct net class clearance - Debug).",
+      "location": [
+        172.309,
+        87.286
+      ],
+      "layer": "F.Cu",
+      "actual_value": 0.37275649276110306,
+      "required_value": null,
+      "items": [],
+      "nets": [
+        "SWDIO",
+        "SWCLK"
+      ],
+      "witnesses": [
+        "97b18d0a-4ab0-5682-a1a1-7a2a55de8d82",
+        "1f1b0c16-5050-4b6f-b132-cc3954d0e0dc"
+      ],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "warning",
+      "waived": false,
+      "key": "pour_slot||SWCLK,SWDIO|F.Cu",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "bypass_distance_unassociated",
+      "type": "unknown",
+      "severity": "info",
+      "message": "C1 has no supply pin its schematic designates (No nearby same-sheet supply pin on this net); its distance was NOT checked -- draw it beside its supply pin, or name one with the KCT_Decouples symbol field",
+      "location": [
+        121.5,
+        85.5
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "C1"
+      ],
+      "nets": [
+        "+5V"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "bypass_distance_unassociated|C1|+5V|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "bypass_distance_unassociated",
+      "type": "unknown",
+      "severity": "info",
+      "message": "C12 has no supply pin its schematic designates (No nearby same-sheet supply pin on this net); its distance was NOT checked -- draw it beside its supply pin, or name one with the KCT_Decouples symbol field",
+      "location": [
+        143.5,
+        99.5
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "C12"
+      ],
+      "nets": [
+        "+3.3V"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "bypass_distance_unassociated|C12|+3.3V|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "bypass_distance_unassociated",
+      "type": "unknown",
+      "severity": "info",
+      "message": "C13 has no supply pin its schematic designates (No nearby same-sheet supply pin on this net); its distance was NOT checked -- draw it beside its supply pin, or name one with the KCT_Decouples symbol field",
+      "location": [
+        148.5,
+        99.5
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "C13"
+      ],
+      "nets": [
+        "+3.3V"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "bypass_distance_unassociated|C13|+3.3V|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "bypass_distance_unassociated",
+      "type": "unknown",
+      "severity": "info",
+      "message": "C14 has no supply pin its schematic designates (No nearby same-sheet supply pin on this net); its distance was NOT checked -- draw it beside its supply pin, or name one with the KCT_Decouples symbol field",
+      "location": [
+        153.5,
+        99.5
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "C14"
+      ],
+      "nets": [
+        "+3.3V"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "bypass_distance_unassociated|C14|+3.3V|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "bypass_distance_unassociated",
+      "type": "unknown",
+      "severity": "info",
+      "message": "C2 has no supply pin its schematic designates (No nearby same-sheet supply pin on this net); its distance was NOT checked -- draw it beside its supply pin, or name one with the KCT_Decouples symbol field",
+      "location": [
+        132.5,
+        77.5
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "C2"
+      ],
+      "nets": [
+        "+3.3V"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "bypass_distance_unassociated|C2|+3.3V|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "bypass_distance_unassociated",
+      "type": "unknown",
+      "severity": "info",
+      "message": "C3 has no supply pin its schematic designates (No nearby same-sheet supply pin on this net); its distance was NOT checked -- draw it beside its supply pin, or name one with the KCT_Decouples symbol field",
+      "location": [
+        132.5,
+        83.5
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "C3"
+      ],
+      "nets": [
+        "+3.3V"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "bypass_distance_unassociated|C3|+3.3V|",
+      "evidence_hash": null
+    }
+  ],
+  "mask_copper_assessments": [],
+  "schema_version": 1,
+  "findings": [
+    {
+      "schema_version": 1,
+      "rule_id": "pour_slot",
+      "severity": "warning",
+      "message": "Possible pour slot between [OSC_IN] and [OSC_OUT] on F.Cu at a 0.386 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock).",
+      "refs": [],
+      "pads": [],
+      "nets": [
+        "OSC_IN",
+        "OSC_OUT"
+      ],
+      "point": [
+        144.864,
+        88.993
+      ],
+      "bbox": null,
+      "layer": "F.Cu",
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "pour_slot",
+      "severity": "warning",
+      "message": "Possible pour slot between [OSC_OUT] and [NRST] on F.Cu at a 0.386 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock, kct attach zone - J1, kct net class clearance - Debug).",
+      "refs": [],
+      "pads": [],
+      "nets": [
+        "OSC_OUT",
+        "NRST"
+      ],
+      "point": [
+        144.545,
+        89.507
+      ],
+      "bbox": null,
+      "layer": "F.Cu",
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "pour_slot",
+      "severity": "warning",
+      "message": "Possible pour slot between [OSC_OUT] and [NRST] on F.Cu at a 0.337 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock, kct attach zone - J1, kct net class clearance - Debug).",
+      "refs": [],
+      "pads": [],
+      "nets": [
+        "OSC_OUT",
+        "NRST"
+      ],
+      "point": [
+        144.988,
+        89.482
+      ],
+      "bbox": null,
+      "layer": "F.Cu",
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "pour_slot",
+      "severity": "warning",
+      "message": "Possible pour slot between [SWDIO] and [SWCLK] on F.Cu at a 0.373 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct attach zone - J1, kct net class clearance - Power, kct net class clearance - Debug).",
+      "refs": [],
+      "pads": [],
+      "nets": [
+        "SWDIO",
+        "SWCLK"
+      ],
+      "point": [
+        172.309,
+        87.286
+      ],
+      "bbox": null,
+      "layer": "F.Cu",
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "bypass_distance_unassociated",
+      "severity": "info",
+      "message": "C1 has no supply pin its schematic designates (No nearby same-sheet supply pin on this net); its distance was NOT checked -- draw it beside its supply pin, or name one with the KCT_Decouples symbol field",
+      "refs": [
+        "C1"
+      ],
+      "pads": [],
+      "nets": [
+        "+5V"
+      ],
+      "point": [
+        121.5,
+        85.5
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "bypass_distance_unassociated",
+      "severity": "info",
+      "message": "C12 has no supply pin its schematic designates (No nearby same-sheet supply pin on this net); its distance was NOT checked -- draw it beside its supply pin, or name one with the KCT_Decouples symbol field",
+      "refs": [
+        "C12"
+      ],
+      "pads": [],
+      "nets": [
+        "+3.3V"
+      ],
+      "point": [
+        143.5,
+        99.5
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "bypass_distance_unassociated",
+      "severity": "info",
+      "message": "C13 has no supply pin its schematic designates (No nearby same-sheet supply pin on this net); its distance was NOT checked -- draw it beside its supply pin, or name one with the KCT_Decouples symbol field",
+      "refs": [
+        "C13"
+      ],
+      "pads": [],
+      "nets": [
+        "+3.3V"
+      ],
+      "point": [
+        148.5,
+        99.5
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "bypass_distance_unassociated",
+      "severity": "info",
+      "message": "C14 has no supply pin its schematic designates (No nearby same-sheet supply pin on this net); its distance was NOT checked -- draw it beside its supply pin, or name one with the KCT_Decouples symbol field",
+      "refs": [
+        "C14"
+      ],
+      "pads": [],
+      "nets": [
+        "+3.3V"
+      ],
+      "point": [
+        153.5,
+        99.5
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "bypass_distance_unassociated",
+      "severity": "info",
+      "message": "C2 has no supply pin its schematic designates (No nearby same-sheet supply pin on this net); its distance was NOT checked -- draw it beside its supply pin, or name one with the KCT_Decouples symbol field",
+      "refs": [
+        "C2"
+      ],
+      "pads": [],
+      "nets": [
+        "+3.3V"
+      ],
+      "point": [
+        132.5,
+        77.5
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "bypass_distance_unassociated",
+      "severity": "info",
+      "message": "C3 has no supply pin its schematic designates (No nearby same-sheet supply pin on this net); its distance was NOT checked -- draw it beside its supply pin, or name one with the KCT_Decouples symbol field",
+      "refs": [
+        "C3"
+      ],
+      "pads": [],
+      "nets": [
+        "+3.3V"
+      ],
+      "point": [
+        132.5,
+        83.5
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    }
+  ],
   "meta_checks": {
     "drc": {
       "status": "PASSED",
-      "detail": "0 errors, 0 warnings"
+      "detail": "0 errors, 4 warnings"
     },
     "erc": {
       "status": "PASSED",
@@ -42,10 +552,15 @@
     },
     "manifest": {
       "status": "PASSED",
-      "detail": "manifest.json mtime within tolerance of routed PCB mtime"
+      "detail": "bundle SHA-256 hashes verified; archived PCB matches current content"
     },
     "overall": "PASSED",
-    "schematic_missing": false
+    "schematic_missing": false,
+    "incomplete_categories": [],
+    "schematic": {
+      "path": "output/stm32_devboard.kicad_sch",
+      "source": "--schematic"
+    }
   },
   "fabrication_overrides": {
     "layers": 2,
@@ -58,6 +573,7 @@
     "via_in_pad": false,
     "source": "https://jlcpcb.com/capabilities/pcb-capabilities/",
     "suppressed_findings": 0,
-    "tracking_issue": "https://github.com/rjwalters/kicad-tools/issues/5009"
+    "waived_findings": 0,
+    "tracking_issue": "https://github.com/2AMLogic/kicad-tools/issues/5009"
   }
 }

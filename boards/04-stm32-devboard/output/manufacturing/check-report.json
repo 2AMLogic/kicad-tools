@@ -1,7 +1,7 @@
 {
   "file": "output/stm32_devboard_routed.kicad_pcb",
   "manufacturer": "jlcpcb-tier1",
-  "pcb_sha256": "bd9d473e0fc34ef7ece57a6456aa22d3d92d5a3866c8f320b3c8b28f0aba7281",
+  "pcb_sha256": "4cb7d17014abd4c0305df1e5d46e7c864e319df5f8fea37cd7254ec679c8e69f",
   "layers": 0,
   "summary": {
     "errors": 0,
@@ -159,7 +159,7 @@
       ],
       "witnesses": [
         "97b18d0a-4ab0-5682-a1a1-7a2a55de8d82",
-        "35bc11aa-c3ad-4044-be6a-bbd78f580e58"
+        "1f1b0c16-5050-4b6f-b132-cc3954d0e0dc"
       ],
       "same_net": null,
       "fab_band": null,
