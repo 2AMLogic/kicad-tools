@@ -77,6 +77,19 @@ class TestExpandRefRange:
         # No digits -- returned as-is
         assert expand_ref_range("TP_A-TP_B") == ["TP_A-TP_B"]
 
+    def test_zero_padded_interval_preserves_spelling(self):
+        assert expand_ref_range("Q01A-Q01A") == ["Q01A"]
+        assert expand_ref_range("Q01A-Q03A") == ["Q01A", "Q02A", "Q03A"]
+        assert expand_ref_range("R01-R03") == ["R01", "R02", "R03"]
+
+    def test_zero_padded_interval_across_decade(self):
+        assert expand_ref_range("Q09A-Q12A") == ["Q09A", "Q10A", "Q11A", "Q12A"]
+        assert expand_ref_range("Q09A-Q10A") == ["Q09A", "Q10A"]
+
+    def test_mixed_spelling_stays_literal(self):
+        assert expand_ref_range("Q01A-Q1A") == ["Q01A-Q1A"]
+        assert expand_ref_range("Q001-Q10") == ["Q001-Q10"]
+
     def test_whitespace_stripped(self):
         assert expand_ref_range(" R1 - R3 ") == ["R1", "R2", "R3"]
 
@@ -97,6 +110,16 @@ class TestApplySpecOverlay:
         assert items[0].lcsc == "C529330"
         assert report.matched == 1
         assert report.unmatched == 0
+
+    def test_zero_padded_range_does_not_select_unpadded_sibling(self):
+        items = [_make_item("Q01A"), _make_item("Q1A")]
+        entries = [BOMEntry(ref="Q01A-Q01A", part="PADDED", lcsc="C12345")]
+
+        report = apply_spec_overlay(items, entries)
+
+        assert items[0].lcsc == "C12345"
+        assert items[1].lcsc != "C12345"
+        assert report.matched == 1
 
     def test_range_expansion(self):
         items = [

@@ -96,6 +96,8 @@ def expand_ref_range(ref_spec: str) -> list[str]:
         expand_ref_range("U1")        -> ["U1"]
         expand_ref_range("Q1-Q4")     -> ["Q1", "Q2", "Q3", "Q4"]
         expand_ref_range("Q1A-Q3A")   -> ["Q1A", "Q2A", "Q3A"]
+        expand_ref_range("Q09A-Q10A") -> ["Q09A", "Q10A"]
+        expand_ref_range("Q01A-Q1A")  -> ["Q01A-Q1A"]  (mixed spelling: literal)
         expand_ref_range("R10-R12")   -> ["R10", "R11", "R12"]
 
     If the string cannot be parsed as a range it is returned as-is in a
@@ -116,13 +118,23 @@ def expand_ref_range(ref_spec: str) -> list[str]:
     if (prefix, suffix) != (end_match.group(1), end_match.group(3)):
         return [ref_spec.strip()]
 
-    num_start = int(start_match.group(2))
-    num_end = int(end_match.group(2))
+    start_digits = start_match.group(2)
+    end_digits = end_match.group(2)
+    num_start = int(start_digits)
+    num_end = int(end_digits)
 
     if num_start > num_end:
         return [ref_spec.strip()]
 
-    return [f"{prefix}{n}{suffix}" for n in range(num_start, num_end + 1)]
+    # The starting number's spelling sets the minimum digit width, so a
+    # zero-padded interval keeps its padding ("Q01A-Q03A" -> Q01A..Q03A, not
+    # Q1A..Q3A).  Expansion proceeds only when that spelling also reproduces
+    # the second endpoint exactly; mixed spellings ("Q01A-Q1A") stay literal.
+    width = len(start_digits)
+    if f"{num_end:0{width}d}" != end_digits:
+        return [ref_spec.strip()]
+
+    return [f"{prefix}{n:0{width}d}{suffix}" for n in range(num_start, num_end + 1)]
 
 
 # ---------------------------------------------------------------------------
