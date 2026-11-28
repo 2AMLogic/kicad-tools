@@ -1463,9 +1463,9 @@
     ]
   },
   "+5V": {
-    "name": "AUX",
+    "name": "AUX_POWER",
     "priority": 10,
-    "trace_width": 0.18,
+    "trace_width": 0.2,
     "clearance": 0.175,
     "via_size": 0.5,
     "avoid_layers": [
@@ -1507,9 +1507,9 @@
     ]
   },
   "GND": {
-    "name": "AUX",
+    "name": "AUX_POWER",
     "priority": 10,
-    "trace_width": 0.18,
+    "trace_width": 0.2,
     "clearance": 0.175,
     "via_size": 0.5,
     "avoid_layers": [
@@ -1518,9 +1518,9 @@
     ]
   },
   "VCAP1": {
-    "name": "AUX",
+    "name": "AUX_POWER",
     "priority": 10,
-    "trace_width": 0.18,
+    "trace_width": 0.2,
     "clearance": 0.175,
     "via_size": 0.5,
     "avoid_layers": [
@@ -1540,9 +1540,9 @@
     ]
   },
   "VCAP2": {
-    "name": "AUX",
+    "name": "AUX_POWER",
     "priority": 10,
-    "trace_width": 0.18,
+    "trace_width": 0.2,
     "clearance": 0.175,
     "via_size": 0.5,
     "avoid_layers": [
@@ -1573,9 +1573,9 @@
     ]
   },
   "+3V3": {
-    "name": "AUX",
+    "name": "AUX_POWER",
     "priority": 10,
-    "trace_width": 0.18,
+    "trace_width": 0.2,
     "clearance": 0.175,
     "via_size": 0.5,
     "avoid_layers": [
@@ -1595,9 +1595,9 @@
     ]
   },
   "+3V3_A": {
-    "name": "AUX",
+    "name": "AUX_POWER",
     "priority": 10,
-    "trace_width": 0.18,
+    "trace_width": 0.2,
     "clearance": 0.175,
     "via_size": 0.5,
     "avoid_layers": [

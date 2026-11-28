@@ -39,25 +39,15 @@ def test_reviewed_project_keeps_clearance_and_via_floors_when_emitting_factory_r
 
 BOARD = ROOT.parent
 ROUTED = BOARD / "output/matchgroup_test_routed.kicad_pcb"
-#: The reviewed class of every net the sidecar declares (Issue #10451), and
-#: the one width every class is reviewed at.  ``apply_router_netclasses``
-#: clones ``Default`` for each router class and overrides only its name and
-#: clearance, so the authored ``Default`` width is what the classes resolve
-#: to: the project, the sidecar and the copper must agree on it.
-REVIEWED_WIDTH_MM = 0.18
+# The reviewed classes of all 55 nets (Issue #10451).
 REVIEWED_CLASSES = {
     "SDRAM_BYTE0": (*(f"DQ{i}" for i in range(8)), "LDQM"),
     "SDRAM_BYTE1": (*(f"DQ{i}" for i in range(8, 16)), "UDQM"),
     "SDRAM_ADDRESS": (*(f"A{i}" for i in range(12)), "BA0", "BA1"),
     "SDRAM_COMMAND": ("SDNWE", "SDNRAS", "SDNCAS", "SDNE1", "SDCKE1", "SDCLK"),
     "SWD_CLOCK": ("SWCLK",),
+    "AUX_POWER": ("+5V", "+3V3", "+3V3_A", "GND", "VCAP1", "VCAP2"),
     "AUX": (
-        "+5V",
-        "+3V3",
-        "+3V3_A",
-        "GND",
-        "VCAP1",
-        "VCAP2",
         "BOOT0",
         "NRST",
         "SWDIO",
@@ -108,17 +98,20 @@ def test_reviewed_widths_resolve_before_the_first_zone_fill(tmp_path):
     members = sorted(net for nets in REVIEWED_CLASSES.values() for net in nets)
     assert sorted(sidecar) == members
     project = json.loads(candidate.with_suffix(".kicad_pro").read_text())
-    widths = authored_netclass_widths(
-        project, [net.name for net in PCB.load(candidate).nets.values()]
-    )
+    authored = json.loads((ROOT / "authored-source/sdram_demo.kicad_pro").read_text())
+    nets = [net.name for net in PCB.load(candidate).nets.values()]
+    widths = authored_netclass_widths(project, nets)
+    source_widths = authored_netclass_widths(authored, nets)
     for net, entry in sidecar.items():
         reviewed = next(name for name, nets in REVIEWED_CLASSES.items() if net in nets)
+        width = 0.2 if reviewed == "AUX_POWER" else 0.18
         assert entry.name == reviewed
-        assert entry.trace_width == REVIEWED_WIDTH_MM
+        assert entry.trace_width == width
         # No pad escape narrows below its class, so none declares a neck.
         assert entry.neck_trace_width is None
         assert widths[net].source_class == reviewed
-        assert widths[net].width == pytest.approx(REVIEWED_WIDTH_MM)
+        assert widths[net].width == pytest.approx(width)
+        assert source_widths[net] == widths[net]
     assert validate.class_width_errors(candidate, sidecar) == []
     # The published routed sidecars are these same rules (refresh_bundles_6404
     # refuses evidence checked under any other).
@@ -127,6 +120,7 @@ def test_reviewed_widths_resolve_before_the_first_zone_fill(tmp_path):
 
 
 def test_reviewed_widths_survive_constraint_re_emission(tmp_path):
+    from kicad_tools.core.sexp_file import load_design_rules
     from kicad_tools.manufacturers import get_profile
     from kicad_tools.manufacturers.project_generator import (
         dedupe_net_classes,
@@ -152,6 +146,17 @@ def test_reviewed_widths_survive_constraint_re_emission(tmp_path):
     for suffix, data in written.items():
         assert candidate.with_suffix(suffix).read_bytes() == data
     assert validate.class_width_errors(candidate, _sidecar()) == []
+    # KiCad applies the last matching track-width rule. Check the signal
+    # floor and the overriding power floor after the manufacturer's rewrite.
+    width_rules = []
+    for rule in load_design_rules(candidate.with_suffix(".kicad_dru")).find_children("rule"):
+        constraint = rule.find_child("constraint")
+        if constraint.get_string(0) == "track_width":
+            condition = rule.find_child("condition")
+            width_rules.append(
+                (condition.get_string(0) if condition else None, constraint["min"].get_string(0))
+            )
+    assert width_rules[-2:] == [(None, "0.180mm"), ("A.NetClass == 'AUX_POWER'", "0.200mm")]
 
 
 def test_class_width_errors_name_the_net_whose_class_width_drifted(tmp_path):
@@ -159,9 +164,9 @@ def test_class_width_errors_name_the_net_whose_class_width_drifted(tmp_path):
 
     validate, candidate = _stage_reviewed_rules(tmp_path)
     sidecar = _sidecar()
-    drifted = dict(sidecar, GND=NetClassRouting(name="AUX", trace_width=0.2))
+    drifted = dict(sidecar, GND=NetClassRouting(name="AUX_POWER", trace_width=0.18))
     assert validate.class_width_errors(candidate, drifted) == [
-        "GND: project class 'AUX' track_width 0.180mm but the sidecar declares 0.200mm"
+        "GND: project class 'AUX_POWER' track_width 0.200mm but the sidecar declares 0.180mm"
     ]
     assert validate.class_width_errors(candidate, {}) == []
 
@@ -179,19 +184,19 @@ def test_committed_copper_meets_its_reviewed_class_width():
     results = check_netclass_agreement(ROUTED, pcb, sidecar)
     assert results.violations == []
     assert set(results.rules_checked_by_rule) == set(NETCLASS_AGREEMENT_RULE_IDS)
-    names = {number: net.name for number, net in pcb.nets.items()}
-    bus = {net for name, nets in REVIEWED_CLASSES.items() if name != "AUX" for net in nets}
-    widths = set()
-    for segment in (*pcb.segments, *pcb.arcs):
-        name = names.get(segment.net_number)
-        if name in sidecar:
-            assert segment.width + DRC_TOLERANCE >= sidecar[name].trace_width, name
-            if name in bus:
-                assert segment.width == REVIEWED_WIDTH_MM
-            else:
-                # The 0.200 mm AUX links are wider than their class, never narrower.
-                widths.add(segment.width)
-    assert widths == {0.18, 0.2}
+    for path in (ROOT / "authored-source/sdram_demo.kicad_pcb", ROUTED):
+        board = PCB.load(path)
+        names = {number: net.name for number, net in board.nets.items()}
+        aux_widths = set()
+        for segment in (*board.segments, *board.arcs):
+            net = names[segment.net_number]
+            rule = sidecar[net]
+            assert segment.width + DRC_TOLERANCE >= rule.trace_width, (path.name, net)
+            if rule.name.startswith("SDRAM_") or rule.name == "SWD_CLOCK":
+                assert segment.width == 0.18, net
+            elif rule.name == "AUX":
+                aux_widths.add(segment.width)
+        assert aux_widths == {0.18, 0.2}
 
 
 def test_agreement_rule_flags_a_narrow_trunk_segment(tmp_path):
@@ -575,7 +580,7 @@ def test_external_load_gate_and_report_scope(tmp_path, monkeypatch):
     validate = load("validate")
     source = tmp_path / "source"
     source.mkdir()
-    for suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
+    for suffix in (".kicad_pcb", ".kicad_pro", ".kicad_dru", ".kicad_sch"):
         (source / f"sdram_demo{suffix}").write_text("synthetic test source")
     (source / "circuit.json").write_text('{"pin_nets": {}}')
     segment = NS(layer="In3.Cu", width=0.2, start=(0, 0), end=(105, 0), uuid="trace", net_name="A0")

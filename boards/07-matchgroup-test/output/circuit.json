@@ -1352,9 +1352,10 @@
   "physical_source": {
     "stackup": "JLC06161H-2116A",
     "fixture_sha256": {
-      "net_class_map.json": "a362225403d2962e7da424ab289a285ac62d417538f4ed05167f9c55e12c224f",
-      "sdram_demo.kicad_pcb": "ebff1f52709d4cb1a56d6b1558ca1051c223b746c37825ecd93c38ea81bc7575",
-      "sdram_demo.kicad_pro": "b912b224a3f36a5ff763a9f61f79581572294f1b980bab036d2b6740af51886c"
+      "net_class_map.json": "88df0c37f9b9e28ad371380cd121b87af7ed6be31379d84331bf770b97a68a8d",
+      "sdram_demo.kicad_pcb": "1caf8972d5370c2866915197d84ab4b3b3209b09d4d0e2acaadd20a32d13056e",
+      "sdram_demo.kicad_pro": "2057c5bfe5509cf2af440dd11cf68836bbb0797dea0a7a0c057e0338807bdee8",
+      "sdram_demo.kicad_dru": "fea6b974868b13a809956c9a5a19cf9368b4dc682da035ab92263ea2545b36b5"
     }
   }
 }

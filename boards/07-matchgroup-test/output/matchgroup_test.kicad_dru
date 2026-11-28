@@ -1,0 +1,8 @@
+(version 1)
+
+(rule "Board 07 signal width"
+  (constraint track_width (min 0.180mm)))
+
+(rule "Board 07 supply and ground width"
+  (condition "A.NetClass == 'AUX_POWER'")
+  (constraint track_width (min 0.200mm)))

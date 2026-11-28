@@ -59,17 +59,85 @@
     "filename": "sdram_demo",
     "version": 1,
     "manufacturer": "jlcpcb",
+    "kct_router_netclasses": {
+      "classes": [
+        "AUX",
+        "AUX_POWER",
+        "SDRAM_ADDRESS",
+        "SDRAM_BYTE0",
+        "SDRAM_BYTE1",
+        "SDRAM_COMMAND",
+        "SWD_CLOCK"
+      ],
+      "assignments": [
+        "+3V3",
+        "+3V3_A",
+        "+5V",
+        "A0",
+        "A1",
+        "A10",
+        "A11",
+        "A2",
+        "A3",
+        "A4",
+        "A5",
+        "A6",
+        "A7",
+        "A8",
+        "A9",
+        "BA0",
+        "BA1",
+        "BOOT0",
+        "DQ0",
+        "DQ1",
+        "DQ10",
+        "DQ11",
+        "DQ12",
+        "DQ13",
+        "DQ14",
+        "DQ15",
+        "DQ2",
+        "DQ3",
+        "DQ4",
+        "DQ5",
+        "DQ6",
+        "DQ7",
+        "DQ8",
+        "DQ9",
+        "GND",
+        "LDQM",
+        "LED_FAIL",
+        "LED_FAIL_A",
+        "LED_PASS",
+        "LED_PASS_A",
+        "NRST",
+        "SDCKE1",
+        "SDCLK",
+        "SDNCAS",
+        "SDNE1",
+        "SDNRAS",
+        "SDNWE",
+        "SWCLK",
+        "SWDIO",
+        "SWO",
+        "UART_RX",
+        "UART_TX",
+        "UDQM",
+        "VCAP1",
+        "VCAP2"
+      ]
+    },
     "kct_netclass_patterns": {
       "+3V3": {
-        "netclass": "AUX",
+        "netclass": "AUX_POWER",
         "pattern": "^\\x2B3V3\\z$"
       },
       "+3V3_A": {
-        "netclass": "AUX",
+        "netclass": "AUX_POWER",
         "pattern": "^\\x2B3V3_A\\z$"
       },
       "+5V": {
-        "netclass": "AUX",
+        "netclass": "AUX_POWER",
         "pattern": "^\\x2B5V\\z$"
       },
       "A0": {
@@ -197,7 +265,7 @@
         "pattern": "DQ9"
       },
       "GND": {
-        "netclass": "AUX",
+        "netclass": "AUX_POWER",
         "pattern": "GND"
       },
       "LDQM": {
@@ -273,82 +341,72 @@
         "pattern": "UDQM"
       },
       "VCAP1": {
-        "netclass": "AUX",
+        "netclass": "AUX_POWER",
         "pattern": "VCAP1"
       },
       "VCAP2": {
-        "netclass": "AUX",
+        "netclass": "AUX_POWER",
         "pattern": "VCAP2"
       }
     },
-    "kct_router_netclasses": {
-      "classes": [
-        "AUX",
-        "SDRAM_ADDRESS",
-        "SDRAM_BYTE0",
-        "SDRAM_BYTE1",
-        "SDRAM_COMMAND",
-        "SWD_CLOCK"
-      ],
-      "assignments": [
-        "+3V3",
-        "+3V3_A",
-        "+5V",
-        "A0",
-        "A1",
-        "A10",
-        "A11",
-        "A2",
-        "A3",
-        "A4",
-        "A5",
-        "A6",
-        "A7",
-        "A8",
-        "A9",
-        "BA0",
-        "BA1",
-        "BOOT0",
-        "DQ0",
-        "DQ1",
-        "DQ10",
-        "DQ11",
-        "DQ12",
-        "DQ13",
-        "DQ14",
-        "DQ15",
-        "DQ2",
-        "DQ3",
-        "DQ4",
-        "DQ5",
-        "DQ6",
-        "DQ7",
-        "DQ8",
-        "DQ9",
-        "GND",
-        "LDQM",
-        "LED_FAIL",
-        "LED_FAIL_A",
-        "LED_PASS",
-        "LED_PASS_A",
-        "NRST",
-        "SDCKE1",
-        "SDCLK",
-        "SDNCAS",
-        "SDNE1",
-        "SDNRAS",
-        "SDNWE",
-        "SWCLK",
-        "SWDIO",
-        "SWO",
-        "UART_RX",
-        "UART_TX",
-        "UDQM",
-        "VCAP1",
-        "VCAP2"
-      ]
+    "kct_netclass_assignments": {
+      "+3V3": "AUX_POWER",
+      "+3V3_A": "AUX_POWER",
+      "+5V": "AUX_POWER",
+      "A0": "SDRAM_ADDRESS",
+      "A1": "SDRAM_ADDRESS",
+      "A10": "SDRAM_ADDRESS",
+      "A11": "SDRAM_ADDRESS",
+      "A2": "SDRAM_ADDRESS",
+      "A3": "SDRAM_ADDRESS",
+      "A4": "SDRAM_ADDRESS",
+      "A5": "SDRAM_ADDRESS",
+      "A6": "SDRAM_ADDRESS",
+      "A7": "SDRAM_ADDRESS",
+      "A8": "SDRAM_ADDRESS",
+      "A9": "SDRAM_ADDRESS",
+      "BA0": "SDRAM_ADDRESS",
+      "BA1": "SDRAM_ADDRESS",
+      "BOOT0": "AUX",
+      "DQ0": "SDRAM_BYTE0",
+      "DQ1": "SDRAM_BYTE0",
+      "DQ10": "SDRAM_BYTE1",
+      "DQ11": "SDRAM_BYTE1",
+      "DQ12": "SDRAM_BYTE1",
+      "DQ13": "SDRAM_BYTE1",
+      "DQ14": "SDRAM_BYTE1",
+      "DQ15": "SDRAM_BYTE1",
+      "DQ2": "SDRAM_BYTE0",
+      "DQ3": "SDRAM_BYTE0",
+      "DQ4": "SDRAM_BYTE0",
+      "DQ5": "SDRAM_BYTE0",
+      "DQ6": "SDRAM_BYTE0",
+      "DQ7": "SDRAM_BYTE0",
+      "DQ8": "SDRAM_BYTE1",
+      "DQ9": "SDRAM_BYTE1",
+      "GND": "AUX_POWER",
+      "LDQM": "SDRAM_BYTE0",
+      "LED_FAIL": "AUX",
+      "LED_FAIL_A": "AUX",
+      "LED_PASS": "AUX",
+      "LED_PASS_A": "AUX",
+      "NRST": "AUX",
+      "SDCKE1": "SDRAM_COMMAND",
+      "SDCLK": "SDRAM_COMMAND",
+      "SDNCAS": "SDRAM_COMMAND",
+      "SDNE1": "SDRAM_COMMAND",
+      "SDNRAS": "SDRAM_COMMAND",
+      "SDNWE": "SDRAM_COMMAND",
+      "SWCLK": "SWD_CLOCK",
+      "SWDIO": "AUX",
+      "SWO": "AUX",
+      "UART_RX": "AUX",
+      "UART_TX": "AUX",
+      "UDQM": "SDRAM_BYTE1",
+      "VCAP1": "AUX_POWER",
+      "VCAP2": "AUX_POWER"
     },
-    "kct_sidecar_sha256": "123e089d819ef81e5216049052c1391683b0284a7701b307ceeb251c12ab0711"
+    "kct_sidecar_sha256": "51d453bb1ad2ff83220f40a73a322fb9b2f5283eaae303abf5e738091f8723ec"
   },
   "net_settings": {
     "classes": [
@@ -382,6 +440,23 @@
         "pcb_color": "rgba(0, 0, 0, 0.000)",
         "schematic_color": "rgba(0, 0, 0, 0.000)",
         "track_width": 0.18,
+        "via_diameter": 0.5,
+        "via_drill": 0.2,
+        "wire_width": 6
+      },
+      {
+        "bus_width": 12,
+        "clearance": 0.175,
+        "diff_pair_gap": 0.25,
+        "diff_pair_via_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "line_style": 0,
+        "microvia_diameter": 0.3,
+        "microvia_drill": 0.1,
+        "name": "AUX_POWER",
+        "pcb_color": "rgba(0, 0, 0, 0.000)",
+        "schematic_color": "rgba(0, 0, 0, 0.000)",
+        "track_width": 0.2,
         "via_diameter": 0.5,
         "via_drill": 0.2,
         "wire_width": 6
@@ -477,9 +552,9 @@
     },
     "net_colors": null,
     "netclass_assignments": {
-      "+3V3": "AUX",
-      "+3V3_A": "AUX",
-      "+5V": "AUX",
+      "+3V3": "AUX_POWER",
+      "+3V3_A": "AUX_POWER",
+      "+5V": "AUX_POWER",
       "A0": "SDRAM_ADDRESS",
       "A1": "SDRAM_ADDRESS",
       "A10": "SDRAM_ADDRESS",
@@ -511,7 +586,7 @@
       "DQ7": "SDRAM_BYTE0",
       "DQ8": "SDRAM_BYTE1",
       "DQ9": "SDRAM_BYTE1",
-      "GND": "AUX",
+      "GND": "AUX_POWER",
       "LDQM": "SDRAM_BYTE0",
       "LED_FAIL": "AUX",
       "LED_FAIL_A": "AUX",
@@ -530,20 +605,20 @@
       "UART_RX": "AUX",
       "UART_TX": "AUX",
       "UDQM": "SDRAM_BYTE1",
-      "VCAP1": "AUX",
-      "VCAP2": "AUX"
+      "VCAP1": "AUX_POWER",
+      "VCAP2": "AUX_POWER"
     },
     "netclass_patterns": [
       {
-        "netclass": "AUX",
+        "netclass": "AUX_POWER",
         "pattern": "^\\x2B3V3\\z$"
       },
       {
-        "netclass": "AUX",
+        "netclass": "AUX_POWER",
         "pattern": "^\\x2B3V3_A\\z$"
       },
       {
-        "netclass": "AUX",
+        "netclass": "AUX_POWER",
         "pattern": "^\\x2B5V\\z$"
       },
       {
@@ -671,7 +746,7 @@
         "pattern": "DQ9"
       },
       {
-        "netclass": "AUX",
+        "netclass": "AUX_POWER",
         "pattern": "GND"
       },
       {
@@ -747,11 +822,11 @@
         "pattern": "UDQM"
       },
       {
-        "netclass": "AUX",
+        "netclass": "AUX_POWER",
         "pattern": "VCAP1"
       },
       {
-        "netclass": "AUX",
+        "netclass": "AUX_POWER",
         "pattern": "VCAP2"
       }
     ]

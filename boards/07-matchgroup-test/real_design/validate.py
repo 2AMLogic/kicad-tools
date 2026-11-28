@@ -373,11 +373,6 @@ def router_net_classes(board_path: Path, net_class_map: Path) -> dict:
     against the fab floor alone leaves saved fills that fail native DRC
     without ``--refill-zones``.  Kept in step with
     ``scripts/boards/declare_router_netclasses_6390.py:router_net_class_map``.
-
-    A declared class takes its ``track_width`` from the project's ``Default``
-    class (Issue #10451), so the authored ``Default`` width is the reviewed
-    width every sidecar ``trace_width`` names; :func:`class_width_errors`
-    checks the two agree.
     """
     from kicad_tools.manufacturers.project_generator import board_net_names
     from kicad_tools.router.net_class import classify_and_apply_rules
@@ -396,6 +391,14 @@ def write_reviewed_rules(board_path: Path, net_class_map: Path) -> dict:
 
     Returns the router's effective class map the rules were written under.
     """
+    from kicad_tools.cli.route_cmd import _write_netclasses_to_project
+
+    # Start the generated rules from the same reviewed native width floors
+    # as the authored board, including when replaying into a fresh directory.
+    source_rules = net_class_map.with_name("sdram_demo.kicad_dru")
+    native_rules = board_path.with_suffix(".kicad_dru")
+    if source_rules.resolve() != native_rules.resolve():
+        shutil.copyfile(source_rules, native_rules)
     effective = router_net_classes(board_path, net_class_map)
     write_drc_constraints(
         board_path,
@@ -404,19 +407,17 @@ def write_reviewed_rules(board_path: Path, net_class_map: Path) -> dict:
         layers=6,
         router_net_classes=effective,
     )
+    # The first write supplies the clearance and pad-attachment rules. The
+    # route writer sets each class's physical width from the same sidecar.
+    _write_netclasses_to_project(board_path, effective, quiet=True)
     return effective
 
 
 def class_width_errors(board_path: Path, net_class_map: dict) -> list[str]:
     """Nets whose written project class disagrees with the routing sidecar (Issue #10451).
 
-    ``apply_router_netclasses`` clones ``Default`` for every router class and
-    overrides only its name and clearance, so each class resolves to the
-    ``track_width`` the authored project gives ``Default``.  ``kct check``'s
-    ``netclass_agreement`` rule warns once per net when that width or class
-    differs from the sidecar, which fails the zero-warning design gate only
-    after the native refill has run.  Resolving the same netclass assignments
-    here names the drift before any native step.
+    Resolve the same assignments as the manufacturing agreement check so a
+    changed class or width is visible before the first native fill.
     """
     from kicad_tools.core.project_clearance import authored_netclass_widths
     from kicad_tools.manufacturers.project_generator import board_net_names
