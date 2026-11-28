@@ -212,6 +212,76 @@ class TestMaskLands:
         assert spreader.mask_layers == frozenset()
         assert back.mask_layers == frozenset()
 
+    @pytest.mark.parametrize("sibling_number", ["1", "4"], ids=["same-number", "different-number"])
+    def test_separate_mask_aperture_keeps_its_landing_with_a_distant_sibling(
+        self, tmp_path, sibling_number
+    ):
+        from shapely.geometry import Point
+
+        from kicad_tools.router.link_router import _build_model, component_terminals
+        from kicad_tools.schema.pcb import PCB
+
+        path = tmp_path / "split.kicad_pcb"
+        path.write_text(
+            '(kicad_pcb (version 20240108) (generator "pcbnew")\n'
+            "  (general (thickness 1.6))\n"
+            '  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (37 "F.SilkS" user) '
+            '(38 "B.Mask" user) (39 "F.Mask" user) '
+            '(44 "Edge.Cuts" user))\n'
+            '  (net 0 "") (net 1 "GND")\n'
+            "  (gr_rect (start 0 0) (end 20 20) (stroke (width 0.05) (type solid)) "
+            '(fill none) (layer "Edge.Cuts"))\n'
+            '  (footprint "Test:Split" (layer "F.Cu") (at 10.15 10)\n'
+            '    (property "Reference" "U1" (at 0 -2) (layer "F.SilkS"))\n'
+            '    (pad "1" smd rect (at 0 0) (size 0.3 0.7) (layers "F.Cu") (net 1 "GND"))\n'
+            '    (pad "" smd rect (at 0 0) (size 0.3 0.7) (layers "F.Mask"))\n'
+            f'    (pad "{sibling_number}" smd rect (at -4 0) (size 0.3 0.7) '
+            '(layers "F.Cu" "F.Mask") (net 1 "GND"))\n'
+            '    (pad "2" smd rect (at 1.85 0) (size 0.8 0.8) '
+            '(layers "F.Cu" "F.Mask") (net 1 "GND")))\n'
+            "  (segment (start 10.15 10) (end 10.62 10) (width 0.1) "
+            '(layer "F.Cu") (net 1)))\n'
+        )
+        pcb = PCB.load(path)
+        model = _build_model(pcb)
+        groups = net_components(model, 1)
+        start = next(g for g in groups if g["F.Cu"].covers(Point(12, 10)))
+        end = next(g for g in groups if g["F.Cu"].covers(Point(10.15, 10)))
+        terminals = component_terminals(start, [end], "split land")
+        assert terminals is not None
+        route = route_link(
+            pcb,
+            1,
+            "GND",
+            *terminals,
+            LinkRouteRules(trace_width=0.5, pad_entry_gap=0.09),
+            model=model,
+        )
+        assert route is not None
+        _, _, x, y, _ = route.segments[-1]
+        assert box(10.0, 9.65, 10.30, 10.35).contains(Point(x, y))
+
+    @pytest.mark.parametrize(("offset", "expected"), [(0.25, set()), (1, {"F.Cu"}), (4, {"F.Cu"})])
+    def test_only_the_overlapping_numbered_land_defines_the_stack(self, tmp_path, offset, expected):
+        _, target = self._pads(
+            tmp_path,
+            f'(pad "1" smd rect (at {offset} 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "GND"))\n'
+            '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "GND"))\n',
+        )
+        assert target.mask_layers == expected
+
+    @pytest.mark.parametrize("aperture_number", ["", "1"])
+    def test_separate_aperture_on_a_stacked_land_keeps_that_side_protected(
+        self, tmp_path, aperture_number
+    ):
+        _, target = self._pads(
+            tmp_path,
+            '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "GND"))\n'
+            '(pad "1" smd rect (at 0 0) (size 1 1) (layers "B.Cu") (net 1 "GND"))\n'
+            f'(pad "{aperture_number}" smd rect (at 0 0) (size 1 1) (layers "B.Mask"))\n',
+        )
+        assert target.mask_layers == {"B.Cu"}
+
     def test_a_bare_copper_land_keeps_its_copper(self, tmp_path):
         """Control: no shape of the pad opens a mask, so its copper stays the land, as before."""
         (pad,) = self._pads(
