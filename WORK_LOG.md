@@ -16,6 +16,10 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-28
 
+- **PR #10744**: fix: align layout corner counts with the sharp-corner gate
+- **PR #10739**: fix(report): bundle fonts for reproducible PDF layouts
+- **Issue #10742** (closed): layout_quality's acute bucket no longer matches the sharp-corner gate at the 89 deg edge (0.001 deg band)
+- **Issue #10737** (closed): export: report.pdf is not reproducible across hosts (unpinned CSS font stacks), so a bundle refresh republishes it
 - **PR #10738**: fix: keep attached tracks on the angle grid when spreading pour slots
 - **PR #10736**: fix: guard both sharp-corner window edges against 1 nm coordinate rounding
 - **PR #10731**: fix(boards): preserve unchanged Board 04 editable project archives
