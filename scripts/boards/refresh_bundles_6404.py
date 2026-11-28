@@ -163,7 +163,9 @@ class BundleConfig:
     check_reports: tuple[str, ...] = ("output/manufacturing/check-report.json",)
     #: Board-relative copies of the schematic-parity native DRC report on the
     #: saved fills (board 04): must be finding-free; rewritten only when its
-    #: findings change, so a rerun keeps the committed ``date``.
+    #: findings change, so a rerun keeps the committed ``date``.  The comparison
+    #: runs against the board's own root schematic and is refused when kicad-cli
+    #: skips it or writes no complete report (Issue #10764).
     parity_drc_reports: tuple[str, ...] = ()
     #: When set, the re-plot swaps just these ``gerbers/gerbers.zip`` members for
     #: a fresh plot, instead of a whole ``kct export`` (board 04, Issue #7357).
@@ -607,18 +609,56 @@ def parity_drc_findings(report: dict) -> dict[str, int]:
     }
 
 
+def parity_finding_types(findings: list[dict]) -> str:
+    """``type=count`` per kind of schematic-parity finding, sorted (empty when none)."""
+    types: dict[str, int] = {}
+    for finding in findings:
+        kind = str(finding.get("type"))
+        types[kind] = types.get(kind, 0) + 1
+    return ", ".join(f"{kind}={count}" for kind, count in sorted(types.items()))
+
+
+def _parity_stage(staged: Path, cfg: rr.BoardConfig, destination: Path) -> Path:
+    """The staged routed PCB beside its root schematic, under the board's name.
+
+    ``kicad-cli pcb drc --schematic-parity`` takes no schematic argument: it
+    reads ``<pcb-stem>.kicad_sch`` next to the board.  A root sheet named after
+    the project (``stm32_devboard.kicad_sch``) is never that, so the shared
+    ``stage_pcb_for_parity`` (Issue #7147) mirrors the board folder -- the
+    checked project and rules, the local library tables, symbol libraries and
+    sub-sheets -- with ``cfg.schematic`` under the routed PCB's stem.  Returns
+    the staged PCB path inside *destination*.
+    """
+    from kicad_tools.cli.runner import stage_pcb_for_parity
+
+    schematic = staged / cfg.schematic
+    if not schematic.is_file():
+        raise GateFailure(
+            f"{cfg.schematic}: the root schematic the parity gate compares the routed PCB "
+            "against is missing"
+        )
+    destination.mkdir(parents=True, exist_ok=True)
+    return stage_pcb_for_parity(staged / cfg.routed_pcb, schematic, destination)
+
+
 def gate_parity_drc(staged: Path, cfg: rr.BoardConfig, bundle: BundleConfig) -> None:
     """Schematic-parity native DRC on the saved fills: must report nothing (board 04).
 
-    Writes ``bundle.parity_drc_reports`` only when the findings differ from the
-    committed copy (kicad-cli stamps a wall-clock ``date``).
+    The comparison runs against the board's own root schematic, project and
+    rules (``_parity_stage``) and is refused unless kicad-cli affirmatively ran
+    it: when it cannot fetch the schematic netlist it says so, exits 0 and
+    writes ``"schematic_parity": []`` -- the array a clean board gets too
+    (Issue #10764: staged without its root sheet, this gate read that skip as
+    ``0 parity``).  Writes ``bundle.parity_drc_reports`` only when the findings
+    differ from the committed copy (kicad-cli stamps a wall-clock ``date``).
     """
     from kicad_tools.cli.kicad_toolchain import finalize_native_drc_report
+    from kicad_tools.cli.runner import drc_report_problem, parity_skipped_in_output
 
     with tempfile.TemporaryDirectory(prefix="refresh-bundles-parity-") as tmp:
-        work = _fill_context(staged / cfg.routed_pcb, Path(tmp) / "board")
+        work = _parity_stage(staged, cfg, Path(tmp) / "board")
         report = Path(tmp) / "native-drc.json"
-        run(
+        proc = run(
             [
                 "kicad-cli",
                 "pcb",
@@ -635,17 +675,40 @@ def gate_parity_drc(staged: Path, cfg: rr.BoardConfig, bundle: BundleConfig) -> 
                 str(work),
             ]
         )
-        if not report.is_file():
-            raise GateFailure("kicad-cli DRC (schematic parity) did not run")
+        problem = drc_report_problem(
+            report, proc.returncode, stdout=proc.stdout, stderr=proc.stderr
+        )
+        if problem is not None:
+            detail = proc.stderr.strip()[-500:]
+            raise GateFailure(
+                f"kicad-cli DRC (schematic parity) did not produce a complete report: {problem}"
+                + (f": {detail}" if detail else "")
+            )
+        if parity_skipped_in_output(proc.stdout, proc.stderr):
+            raise GateFailure(
+                "kicad-cli skipped the schematic parity check (it could not fetch the "
+                f"schematic netlist from {cfg.schematic}); an empty parity array is not a "
+                "clean board"
+            )
+        if not isinstance(json.loads(report.read_bytes()).get("schematic_parity"), list):
+            raise GateFailure(
+                "kicad-cli DRC report has no schematic_parity array: the parity comparison "
+                "did not run"
+            )
         data = finalize_native_drc_report(report)  # Issue #6962: refuses lib findings
         raw = report.read_bytes()
     counts = parity_drc_findings(data)
+    types = parity_finding_types(data["schematic_parity"])
+    found = f" ({types})" if types else ""
     log(
         f"  gate kicad-cli DRC (schematic parity): {counts['violations']} violation(s), "
-        f"{counts['unconnected']} unconnected, {counts['parity']} parity"
+        f"{counts['unconnected']} unconnected, {counts['parity']} parity{found}"
     )
     if any(counts.values()):
-        raise GateFailure(f"native DRC (schematic parity) is not clean ({counts})")
+        raise GateFailure(
+            f"native DRC (schematic parity) is not clean ({counts})"
+            + (f": parity findings {types}" if types else "")
+        )
     for target in bundle.parity_drc_reports:
         path = staged / target
         if not path.is_file():
