@@ -19,6 +19,7 @@ from kicad_tools import __version__
 # ``kicad_tools`` -- measured, and well under 1% of CLI startup.
 from kicad_tools.benchmark.cases import Difficulty
 from kicad_tools.cli.check_categories import CHECK_CATEGORIES
+from kicad_tools.cli.commands.readiness import add_readiness_voltage_map
 from kicad_tools.cli.copper_weight import add_check_copper_argument
 from kicad_tools.cli.export_cmd import (
     STACKUP_ID_CHOICES,
@@ -8097,18 +8098,7 @@ def _add_readiness_parser(subparsers) -> None:
         default="IIIa",
         help="Insulation material group by CTI (default: IIIa, conservative for FR-4).",
     )
-    rd_parser.add_argument(
-        "--voltage-map",
-        dest="readiness_voltage_map",
-        metavar="FILE",
-        default=None,
-        help=(
-            "Per-net voltage map JSON (as `kct creepage --voltage-map`): derive the "
-            "HV requirement per pair from |V_a - V_b| instead of one flat working "
-            "voltage. Requires --hv-standard and --hv-pollution-degree. The map's "
-            "sha256 is recorded in the HV evidence."
-        ),
-    )
+    add_readiness_voltage_map(rd_parser, dest="readiness_voltage_map")
     rd_parser.add_argument(
         "--waive-same-footprint",
         dest="readiness_waive_same_footprint",
