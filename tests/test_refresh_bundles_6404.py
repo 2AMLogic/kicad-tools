@@ -1016,11 +1016,17 @@ def test_board04_refresh_finalizes_silk_before_export_preflight(mod, tmp_path, m
     shutil.copytree(REPO / "boards" / board.name, board)
     cfg = mod.rr.BOARDS[board.name]
     routed = board / cfg.routed_pcb
-    # Exercise the older package even after the repaired artwork is published.
+    # Reintroduce the original C11 collision. The legal position moves when
+    # nearby ground vias change, so measure it with the ordinary silk pass.
+    reference = re.compile(r'\(property "Reference" "C11"\s+\(at [^)]+\)')
     old = '(property "Reference" "C11"\n\t\t\t(at -5.5 4.73 0)'
-    new = old.replace("-5.5 4.73", "-5.25 4.48")
-    artwork = routed.read_text().replace(new, old)
-    assert artwork.count(old) == 1
+    artwork, count = reference.subn(old, routed.read_text())
+    assert count == 1
+    routed.write_text(artwork)
+    repair = run_default_silk_pass(routed, mfr=cfg.tier)
+    assert repair and repair["total_fixed"] == 1
+    (new,) = reference.findall(routed.read_text())
+    assert new != old
     routed.write_text(artwork)
     report = json.loads((routed.parent / "drc_report.json").read_bytes())
 
