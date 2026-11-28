@@ -1218,6 +1218,7 @@ def route_link(
                 for it in model.items
                 if it.is_pad
                 and it.net == net_number
+                and layer in it.layers
                 and (it.mask_layers is None or layer in it.mask_layers)
                 and it.layers[layer].intersects(window)
             ]

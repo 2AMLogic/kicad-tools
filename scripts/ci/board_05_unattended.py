@@ -11,9 +11,8 @@ that proof. It leaves the shipping path alone:
    PCB. That is the step ``build.py`` runs before it applies ``routing.json``;
    nothing from ``routing.json`` is read here.
 2. ``kct route`` routes that board under the #6508 protocol flags
-   (:data:`PROTOCOL_FLAGS`) at each ``--seed``, and under the manufacturer the
-   board is graded with (:data:`MANUFACTURER_FLAGS`, #9424), so the router's
-   fabrication-view guards see what ``kct check`` judges. Since #7831 it
+   (:data:`PROTOCOL_FLAGS`) at each ``--seed``, with the manufacturer the
+   board is graded with pinned (:data:`MANUFACTURER_FLAGS`, #9424). Since #7831 it
    chains the ``--complete`` lattice pass itself; ``--reserve-pour-only-passives`` has
    been on by default since #7835, so it is not passed. The one routing
    input this script adds is :func:`unattended_net_class_map`: the router's
@@ -103,11 +102,12 @@ DEFAULT_SEEDS = (42, 7, 1337)
 DEFAULT_TIMEOUT_S = 4500
 MANUFACTURER = "jlcpcb"
 
-#: The route runs under the profile its board is graded with (Issue #9424).
-#: ``kct route`` keys every fabrication-view guard on ``--manufacturer`` --
-#: the pour closer's mask-opening keepouts among them -- so a route asked for
-#: no manufacturer is blind to the ``mask_to_copper`` findings ``kct check
-#: --mfr jlcpcb`` then reports on its copper.  The route keeps its own
+#: The route pins the profile its board is graded with (Issue #9424).
+#: ``kct route`` already resolves to ``jlcpcb`` when the flag is omitted
+#: (source ``default``); the explicit flag records the choice (source ``cli``)
+#: so the grading profile cannot drift with the CLI default.  It does not
+#: change the routed copper: the landing fix is the link router's pad
+#: geometry change.  The route keeps its own
 #: post-route DRC (no ``--skip-drc``): that step writes the net-class-map and
 #: constraint sidecars ``kct check`` reads, and on this board it passes.
 MANUFACTURER_FLAGS: tuple[str, ...] = ("--mfr", MANUFACTURER)

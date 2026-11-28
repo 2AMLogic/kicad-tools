@@ -145,6 +145,28 @@ class TestRouteLink:
         assert self.SPREADER.contains(shapely.geometry.Point(x, y))
         assert not self.LAND.contains(shapely.geometry.Point(x, y))
 
+    @pytest.mark.parametrize("side", ["F.Cu", "B.Cu"])
+    def test_pad_on_one_copper_layer_of_a_two_layer_model(self, side):
+        """Issue #9424: a pad's mask lookup never indexes copper it does not have.
+
+        A one-sided pad with the default ``mask_layers`` (``None``) used to pass
+        the mask test on the opposite copper layer and then index geometry the
+        pad lacks (``KeyError``).  Both copper layers are in the model.
+        """
+        pad = _Item(1, {side: self.SPREADER}, is_pad=True)
+        island = LinkTerminal("island", (10.5, 10), {side: self.SPREADER})
+        route = route_link(
+            None,
+            1,
+            "GND",
+            _term("start", 14, 10, layer=side),
+            island,
+            LinkRouteRules(trace_width=0.5, pad_entry_gap=0.09),
+            model=_model(["F.Cu", "B.Cu"], [pad]),
+        )
+        assert route is not None
+        assert {seg[4] for seg in route.segments} == {side}
+
 
 class TestMaskLands:
     """Issue #9424: ``_build_model`` names the copper of each pad shape that opens the mask."""

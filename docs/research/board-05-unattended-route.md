@@ -868,11 +868,12 @@ native DRC 0 / 0 / 0, ERC 0, both LVS checks clean, 122 vias, nightly rule set
 0 errors / 0 warnings (wall 343.9 s with two routes in parallel, 1-minute load
 10 to 19). The full JLCPCB check (91 rules, zero waivers) reports 11 errors,
 3 warnings and 258 infos, every error and warning a `mask_to_copper` finding.
-The route ran with no `--manufacturer`, while every fabrication-view guard in
-`kct route` keys on one. Routing the same seed with `--mfr jlcpcb --skip-drc`
-saved the same bytes (`f0f55e7c…`): the guards that flag turns on (the
-same-net slit bands, the optimizer's rewrite-relative mask guard, the pour
-closer's mask keepouts) reach none of the 11. `--skip-drc` also skips the
+The route ran without `--mfr`, but `kct route` resolves the manufacturer to
+`jlcpcb` by default: on the parent's route parser, manufacturer resolver and
+mask-guard resolver, omitting the flag gives `default, jlcpcb, (0.09, 0.0)` and
+passing it gives `cli, jlcpcb, (0.09, 0.0)`. The explicit flag pins the grading
+profile; it does not change the guards. Routing the same seed with
+`--mfr jlcpcb --skip-drc` saved the same bytes (`f0f55e7c…`). `--skip-drc` also skips the
 post-route DRC that writes the net-class-map sidecar, and `kct check` then
 skips 14 rules instead of 9, so the gate does not use it.
 
@@ -890,7 +891,8 @@ any other pad keeps its copper as before. Without a mask policy the keepout
 is off and nothing changes.
 
 `scripts/ci/board_05_unattended.py` passes `--mfr jlcpcb` to `kct route`
-(`MANUFACTURER_FLAGS`), the profile the board is graded with, and keeps the
+(`MANUFACTURER_FLAGS`) to pin the profile the board is graded with (the pad
+geometry change, not the flag, fixes the landing), and keeps the
 route's post-route DRC: on this board it passes and its sidecars stay.
 
 | Revision | Seed | Route exit | Nets | Connections | Native DRC err / warn / open | ERC | Nightly errors / warnings | Copper and label LVS | Vias | Wall (s) |

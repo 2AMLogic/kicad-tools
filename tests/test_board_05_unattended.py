@@ -173,12 +173,12 @@ def test_route_flags_are_the_6508_protocol(mod):
 
 
 def test_route_runs_under_the_graded_manufacturer(mod):
-    """Issue #9424: the router's fabrication-view guards key on ``--mfr``.
+    """Issue #9424: the route pins the manufacturer the board is graded with.
 
-    The board is graded with ``kct check --mfr jlcpcb``; a route asked for no
-    manufacturer sees none of the mask-opening keepouts and writes copper the
-    grade then reports.  The profile is the grading profile, and the route
-    keeps its post-route DRC: ``--skip-drc`` would also drop the net-class-map
+    The board is graded with ``kct check --mfr jlcpcb``.  ``kct route`` already
+    resolves to ``jlcpcb`` when the flag is omitted (source ``default``); the
+    explicit flag pins it (source ``cli``) against a change of that default.
+    It does not alter the routed copper.  The route keeps its post-route DRC: ``--skip-drc`` would also drop the net-class-map
     and constraint sidecars that give ``kct check`` five more rules.
     """
     flags = mod.route_flags(42)
