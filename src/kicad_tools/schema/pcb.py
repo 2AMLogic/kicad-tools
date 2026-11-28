@@ -8,13 +8,15 @@ from __future__ import annotations
 import itertools
 import logging
 import math
+import os
 import re
 import tempfile
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import date
-from pathlib import Path
+from inspect import getattr_static
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, ClassVar, cast
 
 logger = logging.getLogger(__name__)
@@ -289,10 +291,22 @@ def source_path_of(pcb: PCB) -> Path | None:
     object that exposes only ``path`` falls back to it; a board created in
     memory has neither and gets ``None``.
     """
-    path = getattr(pcb, "source_path", None)
-    if not isinstance(path, (str, Path)):
-        path = getattr(pcb, "path", None)
-    return Path(path) if isinstance(path, (str, Path)) else None
+    for attribute in ("source_path", "path"):
+        value = getattr(pcb, attribute, None)
+        if not isinstance(value, (str, os.PathLike)):
+            continue
+        # A legacy proxy can synthesize every missing attribute. Its real
+        # path still wins over a fabricated, nonstandard source_path object.
+        if (
+            attribute == "source_path"
+            and not isinstance(value, (str, PurePath))
+            and getattr_static(pcb, attribute, None) is None
+        ):
+            continue
+        name = os.fsdecode(value)
+        if name:
+            return Path(name)
+    return None
 
 
 def canonicalize_power_net(name: str) -> str:

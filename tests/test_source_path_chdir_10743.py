@@ -16,7 +16,7 @@ fixture discriminates (the non-vacuous control).
 from __future__ import annotations
 
 import json
-from pathlib import Path
+from pathlib import Path, PurePath
 from types import SimpleNamespace
 
 import pytest
@@ -351,3 +351,67 @@ def test_in_memory_and_path_only_boards_keep_their_behavior():
 
     assert source_path_of(SimpleNamespace(path=BOARD)) == BOARD
     assert source_path_of(object()) is None
+
+
+class _LegacyBoardPath:
+    def __init__(self, path: Path):
+        self.path = path
+
+    def __fspath__(self) -> str:
+        return str(self.path)
+
+
+@pytest.mark.parametrize("wrap", [PurePath, _LegacyBoardPath])
+def test_legacy_pathlike_adapter_persists_decisions(tmp_path, wrap):
+    from kicad_tools.explain.rationale import get_decisions, record_decision, save_decisions
+
+    path = tmp_path / BOARD
+    PCB.create(width=10, height=10).save(path)
+    adapter = SimpleNamespace(path=wrap(path))
+
+    record_decision(adapter, action="place", components=["J1"], rationale="legacy adapter")
+
+    assert save_decisions(adapter) is True
+    assert [d.components for d in get_decisions(PCB.load(path))] == [["J1"]]
+
+
+def test_empty_legacy_path_keeps_decisions_in_memory():
+    from kicad_tools.explain.rationale import get_decisions, record_decision, save_decisions
+    from kicad_tools.schema.pcb import source_path_of
+
+    adapter = SimpleNamespace(path="")
+    assert source_path_of(adapter) is None
+    record_decision(adapter, action="move", components=["U1"], rationale="unsaved board")
+    assert [d.components for d in get_decisions(adapter)] == [["U1"]]
+    assert save_decisions(adapter) is False
+
+
+def test_exporter_reads_clearance_from_a_pathlike_adapter(tmp_path):
+    from kicad_tools.pcb.exporter import KiCadPCBExporter
+
+    path = tmp_path / BOARD
+    PCB.create(width=10, height=10).save(path)
+    _default_class_project(path, 0.42)
+    exporter = KiCadPCBExporter(_layout((0.0, 0.0)), net_map=NET_MAP)
+
+    rules = exporter._rules_for(SimpleNamespace(path=PurePath(path)))
+
+    assert rules.class_clearance["Default"] == 0.42
+
+
+def test_declared_pathlike_source_takes_priority_over_the_legacy_path(tmp_path):
+    from kicad_tools.schema.pcb import source_path_of
+
+    source = tmp_path / "original.kicad_pcb"
+    adapter = SimpleNamespace(source_path=_LegacyBoardPath(source), path=BOARD)
+
+    assert source_path_of(adapter) == source
+
+
+def test_dynamic_proxy_keeps_its_declared_legacy_path(tmp_path):
+    from unittest.mock import MagicMock
+
+    from kicad_tools.schema.pcb import source_path_of
+
+    path = tmp_path / BOARD
+    assert source_path_of(MagicMock(path=path)) == path
