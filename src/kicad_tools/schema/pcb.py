@@ -8,13 +8,15 @@ from __future__ import annotations
 import itertools
 import logging
 import math
+import os
 import re
 import tempfile
 import uuid
 from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import date
-from pathlib import Path
+from inspect import getattr_static
+from pathlib import Path, PurePath
 from typing import TYPE_CHECKING, ClassVar, cast
 
 logger = logging.getLogger(__name__)
@@ -276,6 +278,35 @@ def iter_copper_pads(pcb: PCB) -> Iterator[tuple[Footprint, Pad]]:
 def pad_net_names(pcb: PCB) -> set[str]:
     """Return the set of non-empty net names attached to copper pads."""
     return {pad.net_name for _fp, pad in iter_copper_pads(pcb) if pad.net_name}
+
+
+def source_path_of(pcb: PCB) -> Path | None:
+    """The file whose siblings a PCB's project data is read from.
+
+    ``pcb.path`` keeps the caller's relative spelling, so a process that
+    changes its working directory between load and lookup would read another
+    project's ``.kicad_pro`` / ``.kicad_dru`` / schematic / ledger beside the
+    same relative name (issues #10683, #10743).  :attr:`PCB.source_path` is the
+    absolute path captured at load or the last successful save.  A PCB-like
+    object that exposes only ``path`` falls back to it; a board created in
+    memory has neither and gets ``None``.
+    """
+    for attribute in ("source_path", "path"):
+        value = getattr(pcb, attribute, None)
+        if not isinstance(value, (str, os.PathLike)):
+            continue
+        # A legacy proxy can synthesize every missing attribute. Its real
+        # path still wins over a fabricated, nonstandard source_path object.
+        if (
+            attribute == "source_path"
+            and not isinstance(value, (str, PurePath))
+            and getattr_static(pcb, attribute, None) is None
+        ):
+            continue
+        name = os.fsdecode(value)
+        if name:
+            return Path(name)
+    return None
 
 
 def canonicalize_power_net(name: str) -> str:
