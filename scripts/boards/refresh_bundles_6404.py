@@ -100,7 +100,7 @@ import subprocess
 import sys
 import tempfile
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -1247,25 +1247,41 @@ def _source_date_epoch(checked_at: str) -> str:
     return str(int(datetime.fromisoformat(checked_at.replace("Z", "+00:00")).timestamp()))
 
 
-def repair_command(board: Path, checked_at: str, *, force_replot: bool) -> str:
+def repair_command(
+    board: Path, checked_at: str, *, force_replot: bool, input_args: Sequence[str] = ()
+) -> str:
     """This driver's invocation, without ``--check``, that republishes ``board`` (Issue #10727).
 
     A plain run needs ``--checked-at`` (``--check`` reads the committed value for
     itself), and only a re-plot re-runs the checker on a current archive, so that
     repair adds ``--force-replot``.
     """
-    inside = board.is_relative_to(REPO_ROOT)
-    where = shlex.quote(board.relative_to(REPO_ROOT).as_posix() if inside else str(board))
-    # Quote the whole argument list: a ``--checked-at`` the parser accepts may hold a space.
-    return " ".join(
-        [
-            DRIVER,
-            where,
-            *(["--force-replot"] if force_replot else []),
-            "--checked-at",
-            shlex.quote(checked_at),
-        ]
+    where = (
+        board.relative_to(REPO_ROOT).as_posix() if board.is_relative_to(REPO_ROOT) else str(board)
     )
+    args = [
+        where,
+        *(["--force-replot"] if force_replot else []),
+        *input_args,
+        "--checked-at",
+        checked_at,
+    ]
+    return f"{DRIVER} {shlex.join(args)}"
+
+
+def _repair_input_args(args: argparse.Namespace) -> list[str]:
+    """Preserve the producer inputs and receipt edits used for this preview."""
+    inputs = []
+    for flag, path in (("--reuse-erc", args.reuse_erc), ("--build-dir", args.build_dir)):
+        if path is not None:
+            inputs.extend([flag, str(path.resolve())])
+    for flag, values in (
+        ("--known-issue", args.known_issue),
+        ("--resolve-known-issue", args.resolve_known_issue),
+    ):
+        for value in values:
+            inputs.extend([flag, value])
+    return inputs
 
 
 def drift_exit_status(
@@ -1276,6 +1292,8 @@ def drift_exit_status(
     check_only: dict[str, list[str]] | None = None,
     boards: dict[str, Path] | None = None,
     anchors: dict[str, str] | None = None,
+    force_replot: bool = False,
+    input_args: Sequence[str] = (),
 ) -> int:
     """The ``--check`` verdict (Issue #10692).
 
@@ -1308,11 +1326,7 @@ def drift_exit_status(
         log(f"== --check DRIFT {name}: a fresh run would publish {len(files)} file(s)")
         for path in files:
             log(f"    {path}")
-        repair = None
-        if key in boards and key in anchors:
-            repair = repair_command(
-                boards[key], anchors[key], force_replot=bool(check_only.get(key))
-            )
+        replot = force_replot or bool(check_only.get(key))
         if check_only.get(key):
             log(
                 "  --check: committed check report(s) disagree with a fresh checker run while "
@@ -1320,19 +1334,23 @@ def drift_exit_status(
                 "leaves them stale; re-run with --force-replot, which does, on the pinned "
                 "toolchain and commit the result:"
             )
-            if repair:
-                log(f"    {repair}")
-            log(
-                "  A forced re-plot regenerates the whole bundle: that commit also carries the "
-                "re-plotted archives, not only the check report."
-            )
+        elif force_replot:
+            log("  Repeat the requested re-plot on the pinned toolchain and commit its output.")
         else:
             log(
                 "  --check: the committed bundle disagrees with a fresh run. Refresh it with "
                 "this driver (without --check) on the pinned toolchain and commit the result:"
             )
-            if repair:
-                log(f"    {repair}")
+        if key in boards and key in anchors:
+            command = repair_command(
+                boards[key], anchors[key], force_replot=replot, input_args=input_args
+            )
+            log(f"    {command}")
+        if replot:
+            log(
+                "  A forced re-plot regenerates the whole bundle: that commit also carries the "
+                "re-plotted archives, not only the check report."
+            )
     for name in refused:
         log(f"== --check REFUSED {name}: a gate refused the fresh run; drift is unknown")
     for name in blocked:
@@ -1465,6 +1483,8 @@ def main(argv: list[str] | None = None) -> int:
                 check_only=check_only,
                 boards=boards,
                 anchors=anchors,
+                force_replot=args.force_replot,
+                input_args=_repair_input_args(args),
             )
             or status
         )

@@ -1529,6 +1529,78 @@ def test_check_remediation_quotes_a_checked_at_with_a_space(mod, tmp_path):
     assert shlex.split(line)[-2:] == ["--checked-at", spaced]
 
 
+def test_forced_preview_prints_a_replot_that_repairs_the_report(
+    mod, tmp_path, monkeypatch, unanchored_clock, capsys
+):
+    board, _ = _stale_count_drift(mod, tmp_path, monkeypatch, unanchored_clock, capsys)
+    _stub_replot(mod, monkeypatch)
+    assert mod.main([str(board), "--force-replot", "--check"]) == 1
+    preview = capsys.readouterr().out
+    assert CHECK_REPORT in preview
+
+    assert mod.main(_printed_remediation(preview)) == 0
+    assert mod.rule_counts((board / CHECK_REPORT).read_bytes()) == {("pour_slot", "warning"): 4}
+    assert mod.main([str(board), "--check"]) == 0
+
+
+def test_printed_repair_applies_each_requested_advisory_and_resolution(
+    mod, tmp_path, monkeypatch, capsys
+):
+    board = _repin_board(mod, tmp_path, monkeypatch)
+    assert (
+        mod.main(
+            [
+                str(board),
+                "--checked-at",
+                ANCHOR,
+                "--known-issue",
+                "7220:first old advisory:advisory",
+                "--known-issue",
+                "7221:second old advisory:advisory",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    erc_dir, build_dir = tmp_path / "saved ERC", tmp_path / "board build"
+    assert (
+        mod.main(
+            [
+                str(board),
+                "--check",
+                "--reuse-erc",
+                str(erc_dir),
+                "--build-dir",
+                str(build_dir),
+                "--resolve-known-issue",
+                "7220",
+                "--resolve-known-issue",
+                "7221",
+                "--known-issue",
+                "7301:operator's note:advisory",
+                "--known-issue",
+                "7302:second new advisory:advisory",
+            ]
+        )
+        == 1
+    )
+    repair = _printed_remediation(capsys.readouterr().out)
+    assert mod.main(repair) == 0
+
+    rel = "output/readiness/known-issues.json"
+    entries = json.loads((board / rel).read_bytes())["known_issues"]
+    assert {row["issue"]: row["summary"] for row in entries} == {
+        7301: "operator's note",
+        7302: "second new advisory",
+    }
+    receipt = json.loads((board / "output/readiness.json").read_bytes())
+    assert receipt["known_issues"] == entries
+    assert receipt["inputs"][rel] == mod.sha256(board / rel)
+    assert repair[repair.index("--reuse-erc") + 1] == str(erc_dir)
+    assert repair[repair.index("--build-dir") + 1] == str(build_dir)
+    assert mod.main([str(board), "--check"]) == 0
+
+
 def test_drift_workflow_checks_every_bundle_and_never_runs_per_pr(mod):
     workflow = yaml.safe_load((REPO / ".github/workflows/nightly-bundle-drift.yml").read_text())
     triggers = workflow[True] if True in workflow else workflow["on"]
