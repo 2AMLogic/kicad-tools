@@ -7,6 +7,7 @@ import logging
 import shutil
 import subprocess
 import zipfile
+from dataclasses import fields
 from pathlib import Path
 
 import pytest
@@ -1704,6 +1705,32 @@ class TestReadmeGeneration:
         """include_readme defaults to True."""
         config = ManufacturingConfig()
         assert config.include_readme is True
+
+    def test_positional_rule_opt_out_preserves_source_files(self, local_symbol_project, tmp_path):
+        pcb = local_symbol_project
+        dru = pcb.with_suffix(".kicad_dru")
+        dru.write_bytes(b"(version 1)\n")
+        sources = (pcb, pcb.with_suffix(".kicad_pro"), dru)
+        before = {path: path.read_bytes() for path in sources}
+        options = ManufacturingConfig(
+            include_bom=False,
+            include_pnp=False,
+            include_gerbers=False,
+            include_report=False,
+            include_project_zip=False,
+            auto_lcsc=False,
+            preflight=PreflightConfig(skip_all=True),
+        )
+        # Before readme_text was added, the 35th positional argument disabled rule emission.
+        prefix = [getattr(options, item.name) for item in fields(options)[:34]]
+        config = ManufacturingConfig(*prefix, False, silk_fix=False)
+        package = ManufacturingPackage(pcb, manufacturer="jlcpcb-tier1", config=config)
+        result = package.export(tmp_path / "output")
+
+        assert result.success, result.errors
+        assert verify_manifest(result.manifest_path) == []
+        assert result.readme_path.read_bytes().startswith(b"Manufacturing Package for ")
+        assert {path: path.read_bytes() for path in sources} == before
 
     def test_readme_text_ships_as_the_bytes_the_manifest_verified(self, tmp_path, monkeypatch):
         """A curated README is hashed by the manifest, not written over it (Issue #10755).

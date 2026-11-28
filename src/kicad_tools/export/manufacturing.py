@@ -119,13 +119,6 @@ class ManufacturingConfig(AssemblyConfig):
 
     # When True (default), generate a README.txt explaining the output files.
     include_readme: bool = True
-    # Board-specific ordering instructions written as ``README.txt`` in place
-    # of the generated file listing (Issue #10755).  The exporter writes it
-    # before the manifest hashes the bundle, so the delivered bytes are the
-    # verified ones; a README rewritten after ``export`` leaves the manifest
-    # describing the file it just hashed.  ``None`` (default) generates the
-    # listing.  Ignored when ``include_readme`` is False.
-    readme_text: str | None = None
 
     # When True (default), emit a sibling ``<board>.kicad_pro`` (and
     # ``.kicad_dru``) next to the source PCB populated from the target
@@ -168,6 +161,10 @@ class ManufacturingConfig(AssemblyConfig):
 
     # Readiness can supply its explicitly selected map.
     net_class_map_path: Path | None = None
+
+    # Board-specific README.txt contents. None generates the usual listing.
+    # Append configuration fields to preserve positional callers.
+    readme_text: str | None = None
 
 
 @dataclass
@@ -3970,7 +3967,7 @@ class ManufacturingPackage:
             # Issue #10755: the curated text is written here, ahead of the
             # manifest (Step 4), so the hash it records describes the README
             # that ships.
-            readme_path.write_text(self.config.readme_text, encoding="utf-8")
+            readme_path.write_bytes(self.config.readme_text.encode("utf-8"))
             result.readme_path = readme_path
             logger.info(f"Wrote README: {readme_path}")
             return
