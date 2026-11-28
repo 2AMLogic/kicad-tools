@@ -1500,6 +1500,27 @@ def test_check_remediation_names_each_directory_when_basenames_collide(mod, tmp_
     ]
 
 
+def test_check_remediation_keys_two_same_basename_boards_through_main(
+    mod, tmp_path, monkeypatch, capsys
+):
+    """Issue #10727: the collision, end to end through ``main()`` (not just ``drift_exit_status``).
+
+    ``_repin_board`` names every board ``99-fake``, so two calls under different
+    parents collide by basename.  Reverting ``key = str(board)`` in ``main()`` to
+    ``board.name`` makes A's drift print B's directory as the repair.
+    """
+    a = _repin_board(mod, tmp_path / "A", monkeypatch)
+    b = _repin_board(mod, tmp_path / "B", monkeypatch)
+    assert a.name == b.name
+    assert mod.main([str(a), str(b), "--checked-at", ANCHOR, "--check"]) == 1
+    repairs = [
+        shlex.split(line.strip())[len(DRIVER.split()) :]
+        for line in capsys.readouterr().out.splitlines()
+        if line.strip().startswith(DRIVER + " ")
+    ]
+    assert [r[0] for r in repairs] == [str(a), str(b)], repairs
+
+
 def test_check_remediation_quotes_a_checked_at_with_a_space(mod, tmp_path):
     """Issue #10727: ``--checked-at`` accepts ``2026-11-27 01:36:26Z``; the line must stay one argv."""
     spaced = "2026-11-27 01:36:26Z"
