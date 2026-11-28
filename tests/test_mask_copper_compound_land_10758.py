@@ -349,3 +349,47 @@ def test_a_chamfered_enclosing_land_is_judged_by_its_own_shape(form):
     m, finding = _by_conductor(_assess(objects), opening)[TRACK]
     assert m.disposition == "violation"
     assert finding.severity == "error"
+
+
+def test_an_unattributed_opening_keeps_its_incomplete_reason():
+    """An unattributed opening (``owners == ()``) must not fail indexing ``owner_items``."""
+    from shapely.ops import unary_union
+
+    from kicad_tools.validate.mask_copper_geometry import AttributedMaskGeometry
+    from kicad_tools.validate.mask_export_geometry import ExportedMaskGeometry
+
+    objects, _ = _thermal_land(COPPER_MASK_CENTRAL)
+    unattributed_mask = box(0.7, -0.1, 0.8, 0.1)
+    exported = ExportedMaskGeometry(
+        "a" * 64,
+        None,
+        None,
+        "10.0.6",
+        {},
+        layers={
+            "F.Mask": unary_union(
+                [
+                    *(
+                        o["layers_geometry"]["F.Mask"]
+                        for o in objects.values()
+                        if "F.Mask" in o["layers_geometry"]
+                    ),
+                    unattributed_mask,
+                ]
+            ),
+            "F.Cu": unary_union(
+                [
+                    o["layers_geometry"]["F.Cu"]
+                    for o in objects.values()
+                    if "F.Cu" in o["layers_geometry"]
+                ]
+            ),
+        },
+    )
+    result = assess_attributed_geometry(AttributedMaskGeometry(exported, objects), POLICY, ())
+    assert result.coverage == "incomplete"
+    assert "F.Mask: unattributed native mask region" in result.reasons
+    assert not any("list index out of range" in r for r in result.reasons)
+    unattributed = [m for m in result.measurements if m.opening_uuids == ()]
+    assert unattributed
+    assert all(m.opening_kind == "merged_region" and m.owner_ref is None for m in unattributed)

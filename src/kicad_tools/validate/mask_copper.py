@@ -1981,7 +1981,7 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
             # The item whose shape decides eligibility: the resolved land
             # (separate aperture or enclosing compound pad), else the owner.
             land_item = land or compound_land
-            eligibility_owner = land_item or owner_items[0]
+            eligibility_owner = land_item or (owner_items[0] if single_pad_owner else None)
             for position in candidates:
                 identity, item, copper = conductors[position]
                 if identity == excluded:
