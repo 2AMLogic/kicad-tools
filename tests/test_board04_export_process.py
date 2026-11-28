@@ -81,6 +81,43 @@ def board(tmp_path):
     return tmp_path / "stm32_devboard_routed.kicad_pcb"
 
 
+@pytest.mark.parametrize("stem_map", [False, True], ids=["bare-only", "both"])
+def test_declared_currents_reach_routed_and_packaged_ampacity_checks(board, stem_map):
+    from kicad_tools.cli.check_cmd import main as check
+    from kicad_tools.sidecars import first_existing_net_class_map_sidecar
+
+    output = board.parent
+    schematic = output / "stm32_devboard.kicad_sch"
+    shutil.copy2(BOARD / "output" / schematic.name, schematic)
+    bare = output / "net_class_map.json"
+    bare.write_text("{}")
+    selected = board.with_suffix(".net_class_map.json") if stem_map else bare
+    # A non-default rail width and an unrelated signal must survive the declaration.
+    classes = {"+5V": {"name": "Power", "trace_width": 0.35}, "OSC_IN": {"name": "Clock"}}
+    selected.write_text(json.dumps(classes))
+    load_recipe().declare_ampacity_targets(board)
+
+    package = ManufacturingPackage(board, schematic_path=schematic)
+    result = ManufacturingResult(output_dir=output)
+    package._generate_project_zip(output, result)
+    assert result.project_zip_path, result.errors
+    recipient = output / "recipient"
+    with zipfile.ZipFile(result.project_zip_path) as archive:
+        archive.extractall(recipient)
+
+    options = ["--mfr", "jlcpcb-tier1", "--only", "ampacity", "--drc-only", "--format", "json"]
+    for pcb in (board, recipient / "stm32_devboard.kicad_pcb"):
+        report = pcb.with_suffix(".check.json")
+        assert check([str(pcb), *options, "--output", str(report)]) == 0
+        assert json.loads(report.read_text())["coverage"]["ampacity"]["status"] == "checked"
+        sidecar = first_existing_net_class_map_sidecar([pcb.parent], pcb.stem)
+        assert sidecar is not None
+        data = json.loads(sidecar.read_text())
+        assert data["+5V"] == {**classes["+5V"], "target_ampacity": 0.5}
+        assert data["+3.3V"]["target_ampacity"] == 0.3
+        assert data["OSC_IN"] == classes["OSC_IN"]
+
+
 def move_user_led_corner(board, new_corner):
     """Move both ends of the joint, keeping the alternative route connected."""
     from kicad_tools.schema.pcb import PCB
