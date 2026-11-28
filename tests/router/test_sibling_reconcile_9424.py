@@ -16,9 +16,12 @@ axis, one turns north-west, one continues to R5.2 and the third turns
 
 from __future__ import annotations
 
+import pytest
+
 from kicad_tools.router.core import Autorouter
 from kicad_tools.router.layers import Layer
 from kicad_tools.router.optimizer.sibling import (
+    authored_pour_regions,
     plan_same_net_reconcile,
     reconcile_same_net_routes,
 )
@@ -114,6 +117,11 @@ class TestCoveredLegIsKeptOnce:
         # Dropping the wider copy would remove copper.
         assert plan.rewrites == {}
 
+    def test_a_reportable_offset_does_not_remove_exposed_copper(self):
+        trunk = _pad_route()
+        offset = _route([_seg((10.0005, 10.0), (10.0005, 9.302))])
+        assert _plan([trunk, offset]).rewrites == {}
+
     def test_another_net_or_layer_is_not_a_keeper(self):
         trunk = _pad_route()
         other_net = _west_route()
@@ -194,6 +202,91 @@ class TestDeadTipBeyondAVia:
 
         assert _segments(plan, 0, short) == short.segments[1:]
         assert _segments(plan, 1, long_) == long_.segments
+
+    def test_contact_near_a_via_must_touch_the_retained_barrel(self):
+        short, long_ = self._routes()
+        adjacent = _route([_seg((10.199, 6.015), (12.0, 6.015), layer=Layer.B_CU)])
+
+        plan = _plan([short, long_, adjacent])
+
+        assert plan.rewrites == {}
+
+    def test_a_pad_corner_contacts_the_tip_beyond_its_inscribed_circle(self):
+        short, long_ = self._routes()
+        pad = Pad(
+            x=10.45,
+            y=4.55,
+            width=1.0,
+            height=1.0,
+            shape="rect",
+            net=NET,
+            net_name=NAME,
+            layer=Layer.B_CU,
+        )
+
+        plan = _plan([short, long_], pads=[pad])
+
+        assert plan.trimmed == 0
+        assert _segments(plan, 1, long_) == long_.segments
+
+    @pytest.mark.parametrize(
+        ("layer", "left", "expected_trims"),
+        [("B.Cu", 9, 0), ("F.Cu", 9, 1), ("B.Cu", 14, 1)],
+    )
+    def test_zone_contact_uses_its_net_layer_and_sheet_position(
+        self, tmp_path, layer, left, expected_trims
+    ):
+        from kicad_tools.schema.pcb import PCB
+
+        # A clipped copy on a board with a nonzero origin must use sheet coordinates.
+        # The footprint rule area is independent of the board-level copper pour.
+        path = tmp_path / "zone.kicad_pcb"
+        path.write_text(
+            "(kicad_pcb (version 20240108) (generator pcbnew) "
+            '(layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user)) '
+            '(net 0 "") (net 7 "RESET") '
+            "(gr_rect (start 3 1) (end 30 25) (stroke (width 0.1) (type solid)) "
+            '(fill none) (layer "Edge.Cuts")) '
+            '(footprint "Test" (layer "F.Cu") (at 20 20) '
+            '(zone (net 0) (layer "F.Cu") (keepout (tracks not_allowed)) '
+            "(polygon (pts (xy 0 0) (xy 1 0) (xy 0 1))))) "
+            f'(zone (net 7) (net_name "RESET") (layer "{layer}") '
+            f"(polygon (pts (xy {left} 4) (xy {left + 2} 4) "
+            f"(xy {left + 2} 5.3) (xy {left} 5.3)))))"
+        )
+        regions = authored_pour_regions(PCB.load(path), {NAME: NET})
+        short, long_ = self._routes()
+        plan = _plan([short, long_], pads=[], fixed_regions=regions)
+        assert plan.dropped == expected_trims
+        assert plan.trimmed == expected_trims
+
+    @pytest.mark.parametrize(
+        ("kind", "net", "layer", "expected"),
+        [
+            ("arc", NET, "B.Cu", 0),
+            ("arc", NET + 1, "B.Cu", 1),
+            ("arc", NET, "F.Cu", 1),
+            ("footprint", 0, "B.Cu", 0),
+        ],
+    )
+    def test_retained_copper_can_be_the_only_contact_on_the_tail(self, kind, net, layer, expected):
+        from shapely.geometry import box
+
+        router = Autorouter(width=24.0, height=20.0)
+        short, long_ = self._routes()
+        for route in (short, long_):
+            router.grid.mark_route(route)
+            router.routes.append(route)
+        contact = box(9.5, 5.1, 10.1, 5.3)
+        if kind == "arc":
+            router.grid.authored_arc_copper = {layer: [(net, contact)]}
+        else:
+            router.grid.authored_footprint_poly_copper = {layer: [contact]}
+
+        plan = reconcile_same_net_routes(router)
+
+        assert plan.trimmed == expected
+        assert plan.dropped == expected
 
     def test_a_branch_joined_to_the_tail_keeps_it(self):
         short, long_ = self._routes()

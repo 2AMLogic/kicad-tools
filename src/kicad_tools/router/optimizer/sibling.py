@@ -14,9 +14,9 @@ without moving any copper that carries current:
 * a leg that lies wholly on a longer, no-narrower same-net leg of the same
   layer is dropped -- the copper union is unchanged, and whatever touched
   the dropped leg touches the longer one there;
-* a branch that leaves a trunk toward the trunk's far side at an acute angle
-  and ends in its own via enters that via perpendicular to the trunk instead,
-  when the optimizer's clearance gates accept the new leg;
+* a branch that leaves its shared escape leg at an acute angle and ends in
+  its own via can enter that via perpendicular to the trunk, when the
+  contact and clearance checks accept the new leg;
 * a dead tip the first rule exposes -- the longer leg ran on through a via
   to the dropped leg's free end -- is cut back to that via.
 
@@ -29,7 +29,7 @@ from __future__ import annotations
 import math
 from collections import defaultdict
 from dataclasses import dataclass, field, replace
-from typing import TYPE_CHECKING, Any, Callable, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Sequence
 
 from kicad_tools.explain.checks.acid_trap import is_acute_corner_angle
 from kicad_tools.pcb_prune import COVERED_TOL_MM
@@ -40,6 +40,10 @@ from .algorithms import _overlaps_own_copper
 from .trace import apply_route_transform_grid_synced
 
 if TYPE_CHECKING:
+    from shapely.geometry.base import BaseGeometry  # type: ignore[import-untyped]
+
+    from kicad_tools.schema.pcb import PCB
+
     from ..layers import Layer
 
 #: How far (mm) a point may sit from a line and still count as on it: a branch
@@ -105,8 +109,44 @@ def _point_line_dist(
     return math.dist(p, (a[0] + t * dx, a[1] + t * dy))
 
 
+def authored_pour_regions(
+    pcb: PCB, net_ids: dict[str, int]
+) -> dict[tuple[int, str], list[BaseGeometry | None]]:
+    """Bounds of same-net pours a rewritten leg could contact, in sheet coordinates.
+
+    The outline also protects a zone whose copper has not been refilled yet.
+    For a curved or multipart outline protect copper on the entire net and layer.
+    """
+    from shapely.geometry import box  # type: ignore[import-untyped]
+
+    from kicad_tools.core.layers import pad_copper_layers
+
+    regions: dict[tuple[int, str], list[BaseGeometry | None]] = defaultdict(list)
+    layers = [layer.name for layer in pcb.copper_layers]
+    ox, oy = pcb.board_origin
+    for zone, node in zip(pcb.zones, pcb._sexp.find_children("zone"), strict=True):
+        net = net_ids.get(zone.net_name, zone.net_number)
+        if zone.keepout is not None or not net:
+            continue
+        outlines = node.find_children("polygon")
+        pts = outlines[0].find("pts") if len(outlines) == 1 else None
+        region = None
+        if zone.polygon and pts is not None and not pts.find_all("arc"):
+            xs, ys = zip(*zone.polygon, strict=True)
+            margin = zone.fill_inflation()
+            region = box(
+                min(xs) + ox - margin,
+                min(ys) + oy - margin,
+                max(xs) + ox + margin,
+                max(ys) + oy + margin,
+            )
+        for layer in pad_copper_layers(zone.layers or [zone.layer], layers):
+            regions[net, layer].append(region)
+    return regions
+
+
 def _covers(keeper: Segment, seg: Segment) -> bool:
-    """``redundant_copper_covered``'s predicate: *seg* lies on *keeper*.
+    """Whether all of the reported shorter leg's copper lies on *keeper*.
 
     The keeper is strictly longer, no narrower, and both ends of *seg* sit
     on its centreline within the rule's tolerance.
@@ -115,10 +155,10 @@ def _covers(keeper: Segment, seg: Segment) -> bool:
         return False
     if _length(keeper) <= _length(seg) + COVERED_TOL_MM:
         return False
-    return all(
-        _point_line_dist(p, keeper.start, keeper.end) <= COVERED_TOL_MM
-        for p in (seg.start, seg.end)
-    )
+    # The reporting tolerance can also match slightly offset equal-width copper.
+    # Dropping it is safe only when the full width fits on the keeper.
+    room = min(COVERED_TOL_MM, (keeper.width - seg.width) / 2 + 1e-9)
+    return all(_point_line_dist(p, keeper.start, keeper.end) <= room for p in (seg.start, seg.end))
 
 
 def _spans(via: Via, layer: Layer) -> bool:
@@ -158,7 +198,7 @@ class _Copper:
     """
 
     def __init__(self, legs: Sequence[_Leg], vias: Sequence[Via], pads: Sequence[Any]) -> None:
-        from shapely.geometry import LineString, Point  # type: ignore[import-untyped]
+        from shapely.geometry import LineString, Point
 
         self._Point = Point
         self._shapes: list[tuple[Any, float, str]] = []
@@ -169,15 +209,18 @@ class _Copper:
         for via in vias:
             half = via.diameter / 2
             self._shapes.append((Point(via.x, via.y).buffer(half, quad_segs=16), half, "via"))
+        from .pad_slits import _pad_copper
+
         for pad in pads:
-            half = max(pad.width, pad.height) / 2
-            self._shapes.append((Point(pad.x, pad.y).buffer(half, quad_segs=16), half, "pad"))
+            outline = _pad_copper(pad)
+            if outline is not None:
+                self._shapes.append((outline, 0.0, "pad"))
 
     def touches(self, shape: Any, shelters: Sequence[tuple[Any, float]] = ()) -> bool:
         """Whether any copper overlaps *shape* outside every shelter.
 
-        A shelter is ``(outline, reach)``: copper that overlaps *shape* only
-        within *reach* of the outline is joined there, not to *shape*.
+        A shelter is ``(outline, reach)``. A contact near it may move only
+        when the other copper also overlaps the shelter that will remain.
         """
         for outline, half, _kind in self._shapes:
             if not outline.intersects(shape):
@@ -187,9 +230,12 @@ class _Copper:
                 continue
             covered = False
             for shelter, reach in shelters:
-                if shelter.buffer(reach + half, quad_segs=16).covers(overlap):
-                    covered = True
-                    break
+                nearby = shelter.buffer(reach + half, quad_segs=16)
+                if nearby.covers(overlap):
+                    retained = shelter.buffer(reach, quad_segs=16)
+                    if retained.intersection(outline).area > _TOUCH_AREA_MM2:
+                        covered = True
+                        break
             if not covered:
                 return True
         return False
@@ -269,8 +315,9 @@ def _square_acute_entries(
     pads: Sequence[Any],
     validate: Validate,
     plan: SameNetPlan,
+    stationary: Sequence[BaseGeometry | None],
 ) -> None:
-    """Enter each acute branch's via squarely where the clearance gates allow."""
+    """Square the via entry only where this route shared a covered escape leg."""
     from shapely.geometry import LineString, Point
 
     for leg in group:
@@ -290,7 +337,16 @@ def _square_acute_entries(
             if via is None:
                 continue
             others = [item for item in group if item is not leg and not item.drop]
-            for trunk in others:
+            trunks = [
+                copy.keeper
+                for copy in group
+                if copy.drop
+                and copy.route == leg.route
+                and copy.keeper is not None
+                and copy.keeper.route != leg.route
+                and on in (copy.seg.start, copy.seg.end)
+            ]
+            for trunk in trunks:
                 new = _squared_entry(branch, on, via_at, trunk.current, vias, pads)
                 if new is None:
                     continue
@@ -301,6 +357,8 @@ def _square_acute_entries(
                 # would lose its only contact; one that only meets it on the
                 # trunk or in the barrel meets the replacement's ends instead.
                 body = LineString([branch.start, branch.end]).buffer(branch.width / 2, quad_segs=16)
+                if any(copper is None or copper.intersects(body) for copper in stationary):
+                    continue
                 shelters = [
                     (LineString([trunk.current.start, trunk.current.end]), trunk.current.width / 2),
                     (Point(via.x, via.y), via.diameter / 2),
@@ -319,7 +377,11 @@ def _square_acute_entries(
 
 
 def _cut_dead_tips(
-    group: Sequence[_Leg], vias: Sequence[Via], pads: Sequence[Any], plan: SameNetPlan
+    group: Sequence[_Leg],
+    vias: Sequence[Via],
+    pads: Sequence[Any],
+    plan: SameNetPlan,
+    stationary: Sequence[BaseGeometry | None],
 ) -> None:
     """Cut a keeper back to its via where a drop would expose a dead tip."""
     from shapely.geometry import LineString, Point
@@ -363,6 +425,11 @@ def _cut_dead_tips(
                 leg.drop, leg.keeper = False, None
                 continue
             tail = LineString([tip, (stop.x, stop.y)]).buffer(current.width / 2, quad_segs=16)
+            if any(copper is None or copper.intersects(tail) for copper in stationary):
+                # The last contact may fall between the shared endpoint and the via.
+                # Keep both legs: dropping just the copy can expose a dangling end.
+                leg.drop, leg.keeper = False, None
+                continue
             joined = _Copper(others, [v for v in vias if v is not stop], pads).touches(
                 tail, [(Point(stop.x, stop.y), stop.diameter / 2)]
             )
@@ -383,6 +450,7 @@ def plan_same_net_reconcile(
     *,
     fixed: Sequence[Route] = (),
     pads: Sequence[Any] = (),
+    fixed_regions: Mapping[tuple[int, str], Sequence[BaseGeometry | None]] | None = None,
     skip_nets: set[int] | None = None,
     validate: Validate | None = None,
 ) -> SameNetPlan:
@@ -394,12 +462,15 @@ def plan_same_net_reconcile(
         fixed: Copper that is never rewritten (``router.existing_routes``).
             It shelters route legs lying on it.
         pads: The board's pads, for the contact and burial tests.
+        fixed_regions: Stationary copper by net and layer in sheet coordinates.
+            Net zero covers copper with no assigned net. An unknown extent
+            protects the whole layer for its net.
         skip_nets: Nets whose routes pass through untouched.
         validate: The optimizer's clearance gates for a squared entry.  Without
             it no acute branch is rewritten.
 
-    Drops and cuts only remove copper that another kept leg already covers,
-    so a plan never opens a net or moves copper that carries current.
+    A drop preserves the copper outline. A cut or a squared entry also
+    checks the contacts along the section it would remove.
     """
     skip = frozenset(skip_nets or ())
     groups: dict[tuple[int, Layer], list[_Leg]] = defaultdict(list)
@@ -423,13 +494,20 @@ def plan_same_net_reconcile(
 
     plan = SameNetPlan()
     legs_of: dict[int, list[_Leg]] = defaultdict(list)  # route position -> its legs
-    for (net, _layer), group in sorted(
+    for (net, layer), group in sorted(
         groups.items(), key=lambda kv: (kv[0][0], kv[0][1].kicad_name)
     ):
         _drop_covered(group)
+        local_pads = [pad for pad in pads_by_net[net] if pad.through_hole or pad.layer == layer]
+        local_vias = [via for via in vias[net] if _spans(via, layer)]
+        stationary = [
+            region
+            for net_id in (net, 0)
+            for region in (fixed_regions or {}).get((net_id, layer.kicad_name), ())
+        ]
         if validate is not None:
-            _square_acute_entries(group, vias[net], pads_by_net[net], validate, plan)
-        _cut_dead_tips(group, vias[net], pads_by_net[net], plan)
+            _square_acute_entries(group, local_vias, local_pads, validate, plan, stationary)
+        _cut_dead_tips(group, local_vias, local_pads, plan, stationary)
         for leg in group:
             if leg.drop:
                 plan.dropped += 1
@@ -485,8 +563,25 @@ def reconcile_same_net_routes(
     pads = list(getattr(grid, "pads", None) or ())
     if not pads:
         pads = list(getattr(router, "pads", {}).values())
+    stationary = {
+        key: list(regions) for key, regions in getattr(grid, "authored_pour_regions", {}).items()
+    }
+    for layer_name, arcs in getattr(grid, "authored_arc_copper", {}).items():
+        for net_id, region in arcs:
+            stationary.setdefault((net_id, layer_name), []).append(region)
+    # Footprint graphics have no net field. A net tie can connect at their edges.
+    for layer_name, polygons in getattr(grid, "authored_footprint_poly_copper", {}).items():
+        stationary.setdefault((0, layer_name), []).extend(polygons)
+    for fill in getattr(getattr(grid, "fixed_fills", None), "fills", ()):
+        layer_name = grid.layer_stack.layers[fill.layer].name
+        stationary.setdefault((fill.source_net_id, layer_name), []).append(fill.geometry)
+    for zone in getattr(getattr(router, "zone_manager", None), "filled_zones", ()):
+        if zone.filled_cells:
+            layer_name = grid.layer_stack.layers[zone.layer_index].name
+            stationary.setdefault((zone.zone.net_number, layer_name), []).append(None)
     plan = plan_same_net_reconcile(
         routes,
+        fixed_regions=stationary,
         fixed=list(getattr(router, "existing_routes", None) or ()),
         pads=pads,
         skip_nets=skip_nets,
