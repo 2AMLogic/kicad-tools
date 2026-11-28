@@ -5977,7 +5977,12 @@ def _add_parts_parser(subparsers) -> None:
     parts_search = parts_subparsers.add_parser("search", help="Search for parts")
     parts_search.add_argument("query", help="Search query")
     parts_search.add_argument("--format", choices=["text", "json", "table"], default="table")
-    parts_search.add_argument("--limit", type=int, default=20, help="Max results")
+    parts_search.add_argument(
+        "--limit", type=positive_int, default=20, help="Results per page (live maximum 100)"
+    )
+    parts_search.add_argument(
+        "--page", type=positive_int, default=1, help="Live catalogue page, starting at 1"
+    )
     parts_search.add_argument(
         "--package", help="Match the exact catalogue package (case-insensitive)"
     )

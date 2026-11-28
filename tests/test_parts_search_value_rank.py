@@ -86,7 +86,7 @@ class _FakeClient:
     def __init__(self, *args, **kwargs):
         pass
 
-    def search(self, query, page_size=20, in_stock=False, basic_only=False, package=None):
+    def search(self, query, page=1, page_size=20, in_stock=False, basic_only=False, package=None):
         return SearchResult(
             query=query,
             parts=list(self.catalog),
@@ -266,3 +266,58 @@ def test_note_suppressed_when_only_non_resistors_false_positive(capsys):
         rc = parts_cmd.main(["search", "16M crystal"])
     assert rc == 0
     assert "no result in this page" not in capsys.readouterr().err
+
+
+def test_filtered_empty_live_page_can_continue(capsys):
+    from kicad_tools.cli import main
+
+    empty_page = SearchResult(
+        query="8.2Ω",
+        parts=[],
+        total_count=250,
+        keyword_total=250,
+        page=2,
+        page_size=100,
+        source="anonymous",
+        coverage="incomplete",
+    )
+    with patch("kicad_tools.parts.LCSCClient.search", return_value=empty_page) as search:
+        assert (
+            main(
+                [
+                    "parts",
+                    "search",
+                    "8.2Ω",
+                    "--page",
+                    "2",
+                    "--limit",
+                    "150",
+                    "--package",
+                    "2512",
+                    "--in-stock",
+                    "--format",
+                    "json",
+                ]
+            )
+            == 1
+        )
+    assert search.call_args.kwargs == {
+        "page": 2,
+        "page_size": 150,
+        "in_stock": True,
+        "basic_only": False,
+        "package": "2512",
+    }
+    data = json.loads(capsys.readouterr().out)
+    assert data["parts"] == [] and data["coverage"] == "incomplete"
+    assert (data["page"], data["page_size"], data["has_more"]) == (2, 100, True)
+
+
+def test_offline_does_not_repeat_page_one():
+    from unittest.mock import Mock
+    from kicad_tools.parts.lcsc import LCSCClient, LCSCUnavailableError
+
+    catalog = Mock()
+    with pytest.raises(LCSCUnavailableError, match="live page 2"):
+        LCSCClient()._catalog_search("8.2Ω", 2, 100, True, "2512", catalog)
+    catalog.search.assert_not_called()
