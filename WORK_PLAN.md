@@ -2,7 +2,7 @@
 
 Prioritized roadmap generated from current GitHub label state. Maintained by the Guide triage agent.
 
-*Last updated: 2026-11-27*
+*Last updated: 2026-11-28*
 
 ---
 
@@ -20,7 +20,6 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — only a h
 - **#10532**: Expand BOM reference intervals with matching designator suffixes
 - **#10544**: perf(router): prove a timed-out connection from its goal side before repeating its search
 - **#10670**: fix(boards): group Board 06 connector headers in the JLCPCB BOM
-- **#10700**: fix: resolve pour_slot clearances from the board project in DRCChecker
 - **#10712**: chore: resync installed Loom surfaces
 
 ## Very Important
@@ -36,7 +35,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — only a h
 - **#9424**: Board 05 unattended gate: repair route, then drop the last --skip mask_to_copper
 - **#10451**: Restore Board 07 SDRAM validation and evidence publication under the reviewed net classes
 - **#10611**: Board 03 exporter appends a second rules filename that makes the editable project fail readiness
-- **#10667**: Board 03: 90 redundant_copper warnings outlive the mask-copper repair and readiness's cleanup, so the reissue cannot reach ready
+- **#10732**: Repair acute branch entries without opening the carrier on Board 03
 
 ## Ready
 
@@ -59,11 +58,10 @@ Issues currently being built (`loom:building`).
 - **#10504**: route-link: non-plated-hole clearance ignores the board's hole_clearance rule
 - **#10510**: create-pr.sh exits 126 on hosts with a config tier over 128 KiB: installed config resolver predates loom#15313
 - **#10611**: Board 03 exporter appends a second rules filename that makes the editable project fail readiness
-- **#10664**: Board 04: clear the ten same-net mask_to_copper errors the public readiness check reports
-- **#10667**: Board 03: 90 redundant_copper warnings outlive the mask-copper repair and readiness's cleanup, so the reissue cannot reach ready
-- **#10683**: Remaining check_all callers still grade pour_slot without the board's clearance rules
-- **#10723**: Pour-completion neck escape disables the mask-entry pad keepout (pad_entry_gap=0.0)
 - **#10727**: refresh_bundles_6404.py --check prints a remediation that does not repair the drift it detects
+- **#10732**: Repair acute branch entries without opening the carrier on Board 03
+- **#10740**: board 04: fresh regen on a Linux x86-64 dispatch host misses the reviewed USER_LED/SWCLK mask escapes (4 mask_to_copper errors)
+- **#10758**: Build/runtime failure on main: equivalent copper and solder mask give different pad-entry verdicts
 
 ## PRs Awaiting Review
 
@@ -71,9 +69,10 @@ PRs waiting on Judge (`loom:review-requested`).
 
 - **#9083**: fix(board03): clip silk off drilled holes in the recipe and gate silk_hole_overlap = 0
 - **#10507**: fix(boards): declare Board 07's reviewed class widths and re-pin its SDRAM evidence
-- **#10687**: fix(drc): repair pour, fragment and boxed-via mask_to_copper findings; re-issue Board 04
-- **#10725**: fix(router): preserve mask-entry clearance on necked pour escapes
-- **#10726**: ci(board-05): declare the pour neck in the unattended route
+- **#10730**: fix: name a working repair for check-report-only drift in --check
+- **#10749**: feat(drc): add fix-drc --only acute-branch to reroute taps that meet a carrier acutely
+- **#10753**: fix(drc): keep a staircase chain whole through its own tight jog
+- **#10757**: fix(router): pour links land inside the land a pad's mask opens
 
 ## Approved (Awaiting Merge)
 
@@ -89,7 +88,6 @@ PRs that passed review and are queued for Champion auto-merge (`loom:pr`).
 - **#10532**: Expand BOM reference intervals with matching designator suffixes
 - **#10544**: perf(router): prove a timed-out connection from its goal side before repeating its search
 - **#10670**: fix(boards): group Board 06 connector headers in the JLCPCB BOM
-- **#10700**: fix: resolve pour_slot clearances from the board project in DRCChecker
 - **#10712**: chore: resync installed Loom surfaces
 
 ## Proposed
@@ -125,11 +123,9 @@ Issues carrying `loom:curated`.
 - **#10575**: Preserve Board 03’s connector and MCU USB widths in the routed KiCad project *(curated)*
 - **#10611**: Board 03 exporter appends a second rules filename that makes the editable project fail readiness *(curated)*
 - **#10647**: config-resolver.sh passes config tiers as single jq arguments, so a >128 KiB defaults tier breaks create-issue.sh on Linux *(curated)*
-- **#10664**: Board 04: clear the ten same-net mask_to_copper errors the public readiness check reports *(curated)*
-- **#10667**: Board 03: 90 redundant_copper warnings outlive the mask-copper repair and readiness's cleanup, so the reissue cannot reach ready *(curated)*
-- **#10683**: Remaining check_all callers still grade pour_slot without the board's clearance rules *(curated)*
-- **#10723**: Pour-completion neck escape disables the mask-entry pad keepout (pad_entry_gap=0.0) *(curated)*
 - **#10727**: refresh_bundles_6404.py --check prints a remediation that does not repair the drift it detects *(curated)*
+- **#10732**: Repair acute branch entries without opening the carrier on Board 03 *(curated)*
+- **#10740**: board 04: fresh regen on a Linux x86-64 dispatch host misses the reviewed USER_LED/SWCLK mask escapes (4 mask_to_copper errors) *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -146,14 +142,14 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 11 |
+| Operator merge-risk holds | 10 |
 | Very important | 1 |
 | Important | 4 |
 | Ready (`loom:issue`) | 0 |
-| In Progress (`loom:building`) | 16 |
-| PRs awaiting review | 5 |
-| Approved PRs awaiting merge | 12 |
-| Curated | 34 |
+| In Progress (`loom:building`) | 15 |
+| PRs awaiting review | 6 |
+| Approved PRs awaiting merge | 11 |
+| Curated | 32 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 4 |
 <!-- guide:plan-body:end -->

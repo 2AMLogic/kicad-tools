@@ -16,6 +16,14 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-28
 
+- **PR #10756**: fix(export): write a configured README before the manifest hashes it
+- **PR #10750**: test: cover refused pour-slot jogs and mixed joints
+- **PR #10747**: fix: resolve sidecars from PCB.source_path in the remaining pcb.path consumers
+- **PR #10746**: fix(router): keep each same-net leg once after trace optimization
+- **PR #10741**: fix(boards): end board 04's recipe on KiCad's authoritative zone refill
+- **Issue #10755** (closed): Board 04 recipe replaces README.txt after recording its manufacturing manifest
+- **Issue #10748** (closed): Cover two documented _plan_shift branches with tests: the angle-grid refusal and the mixed follow+held joint
+- **Issue #10743** (closed): Remaining BoardClearanceRules.from_board(pcb.path) consumers are still working-directory sensitive
 - **PR #10744**: fix: align layout corner counts with the sharp-corner gate
 - **PR #10739**: fix(report): bundle fonts for reproducible PDF layouts
 - **Issue #10742** (closed): layout_quality's acute bucket no longer matches the sharp-corner gate at the 89 deg edge (0.001 deg band)
