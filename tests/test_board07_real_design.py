@@ -22,10 +22,16 @@ def test_reviewed_project_keeps_clearance_and_via_floors_when_emitting_factory_r
     import json
 
     from kicad_tools.manufacturers import get_profile
-    from kicad_tools.manufacturers.project_generator import merge_project_rules
+    from kicad_tools.manufacturers.project_generator import (
+        is_kct_owned_project,
+        merge_project_rules,
+    )
 
     project = json.loads((ROOT / "authored-source/sdram_demo.kicad_pro").read_text())
     assert project["text_variables"]["KCT_PRESERVE_BOARD_RULES"] == "1"
+    # The recipe generated these seven classes. An invalid ownership stamp
+    # makes their clearances designer minima and drops the pad-attachment rules.
+    assert is_kct_owned_project(project)
     merge_project_rules(project, get_profile("jlcpcb").get_design_rules(layers=6))
     rules = project["board"]["design_settings"]["rules"]
     default = next(c for c in project["net_settings"]["classes"] if c["name"] == "Default")

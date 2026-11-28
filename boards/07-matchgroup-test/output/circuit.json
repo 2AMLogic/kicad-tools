@@ -1354,7 +1354,7 @@
     "fixture_sha256": {
       "net_class_map.json": "88df0c37f9b9e28ad371380cd121b87af7ed6be31379d84331bf770b97a68a8d",
       "sdram_demo.kicad_pcb": "1caf8972d5370c2866915197d84ab4b3b3209b09d4d0e2acaadd20a32d13056e",
-      "sdram_demo.kicad_pro": "2057c5bfe5509cf2af440dd11cf68836bbb0797dea0a7a0c057e0338807bdee8",
+      "sdram_demo.kicad_pro": "285bd5ec73c3129d76ec70544309fd2e794f9df53df4bb23b0d439219b9a0f5a",
       "sdram_demo.kicad_dru": "fea6b974868b13a809956c9a5a19cf9368b4dc682da035ab92263ea2545b36b5"
     }
   }
