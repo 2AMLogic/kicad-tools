@@ -1815,12 +1815,13 @@ class CppPathfinder:
         self._python_attempt_history: dict[tuple, tuple[tuple, str]] = {}
         # Issue #8486: pad-pair requests whose latest native search was ended by
         # the per-net WALL-CLOCK deadline (``FAILURE_TIMEOUT``).  That stop is
-        # not a proof, so the next call would repeat the start-side search at
-        # the whole budget; it instead probes from the goal first
-        # (:meth:`_reverse_probe_budget`).  Key: :meth:`_native_request_key`.
-        # Value: the largest budget the start-side search has run out of.  A
-        # route or a drained verdict for the request removes it.
-        self._native_timed_out: dict[tuple, float] = {}
+        # not a proof, so the next call on the SAME passability state probes
+        # from the goal first (:meth:`_reverse_probe_budget`).  Key:
+        # :meth:`_native_request_key`.  Value: ``(grid state stamp, largest
+        # budget the start-side search ran out of on that grid)``.  A route, a
+        # drained verdict, a passability change or :meth:`reset_fallback_for_net`
+        # removes it.
+        self._native_timed_out: dict[tuple, tuple[tuple, float]] = {}
         self._native_reverse_probes: int = 0
         self._native_reverse_proofs: int = 0
         self._native_reverse_seconds_saved: float = 0.0
@@ -2982,15 +2983,6 @@ class CppPathfinder:
         # 2x the cap (and the 10-100x-slower Python A* is exactly where
         # capped searches go to die).  ``None`` => unbudgeted (legacy).
         route_deadline = time.monotonic() + float(per_net_timeout) if per_net_timeout else None
-        # Issue #8486: a request that already ended on this deadline gets a
-        # goal-side probe before its next start-side search (``None``: no probe).
-        probe_budget = self._reverse_probe_budget(
-            start,
-            end,
-            net_class=net_class,
-            negotiated_mode=negotiated_mode,
-            per_net_timeout=per_net_timeout,
-        )
 
         # Issue #4433: narrow the C++ routable-layer vector to exclude this
         # net's hard-avoided layers for the duration of the search (initial
@@ -3306,6 +3298,18 @@ class CppPathfinder:
             if pending_routable is not None:
                 saved_routable_layers = list(self._routable_layers)
                 self.set_routable_layers(pending_routable)
+            # Issue #8486: a direct request that already ended on this deadline
+            # on an unchanged grid gets a goal-side probe before its next
+            # start-side search (``None``: no probe).  Evaluated after
+            # ``pending_routable`` so the key sees this call's active layers.
+            probe_budget = self._reverse_probe_budget(
+                start,
+                end,
+                net_class=net_class,
+                negotiated_mode=negotiated_mode,
+                per_net_timeout=per_net_timeout,
+                extra_goal_cells=extra_goal_cells,
+            )
             if probe_budget is not None:
                 probe = _run_fresh_search(
                     probe_budget, self._effective_search_iterations, reverse=True
@@ -3369,6 +3373,7 @@ class CppPathfinder:
                     if per_net_timeout
                     else 0.0
                 )
+                route_deadline = time.monotonic() + timeout_seconds if timeout_seconds > 0 else None
             result = _run_fresh_search(timeout_seconds, self._effective_search_iterations)
             # Issue #9696: Python's band-relaxed wrapper returns a deadline-hit
             # search as-is (``last_route_deadline_hit``), so the two backends
@@ -5692,6 +5697,7 @@ class CppPathfinder:
             self._python_failed_attempts,
             self._python_drained_nets,
             self._resume_clearance_exhaustions,
+            self._native_timed_out,
         ):
             for key in [pair for pair in failures if pair[0] == net]:
                 del failures[key]
@@ -5701,14 +5707,16 @@ class CppPathfinder:
     ) -> tuple:
         """Identify one native search request, in its search direction (#8486).
 
-        The two pads, the net class and the sharing mode: every input that
-        decides which cells the native A* may pass.
+        The two pads, the net class, the active routable-layer set and the
+        sharing mode: every input outside the grid that decides which cells
+        the native A* may pass.
         """
         return (
             start.net,
             repr(start),
             repr(end),
             repr(net_class),
+            tuple(self._routable_layers),
             bool(negotiated_mode),
             bool(self._relief_mode),
         )
@@ -5721,29 +5729,45 @@ class CppPathfinder:
         net_class: NetClassRouting | None,
         negotiated_mode: bool,
         per_net_timeout: float | None,
+        extra_goal_cells: set[tuple[int, int, int]] | None = None,
     ) -> float | None:
         """The goal-side probe's seconds for this call, or ``None`` for no probe (#8486).
 
-        Only a request whose latest native search ended on the wall clock, and
-        only under a wall-clock budget: the deterministic arm has no timeout to
-        learn from.  Never a relief probe.  Opt out with
+        Only a direct pad-pair request whose latest native search ended on the
+        wall clock on an unchanged passability state, and only under a
+        wall-clock budget: the deterministic arm has no timeout to learn from.
+        Alternate Steiner tree goals (``extra_goal_cells``) are never probed
+        from ``end`` alone, because a goal-pad search cannot rule out reaching
+        an existing branch of the net.  Never a relief probe.  Opt out with
         ``KICAD_ROUTER_SKIP_REPEAT_FALLBACK=0``.
 
         The start-side search must also have run out of a budget at least as
-        large as this call's.  A search that ran out at a smaller cap (a
-        #8486 back-off) may merely drain at this one and hand the request to
-        the Python fallback, as it always did; that call keeps its search.
+        large as this call's on the same passability state
+        (:meth:`_py_grid_state_stamp`).  Either a larger budget or a changed
+        grid may let the start-side search drain and hand the request to the
+        Python fallback, as it always did; both keep their ordinary search, and
+        a passability change invalidates the stale timeout record.
         """
-        if not self._native_timed_out or self._relief_mode:
+        if not self._native_timed_out or self._relief_mode or extra_goal_cells:
             return None
         if per_net_timeout is None or per_net_timeout <= 0:
             return None
         if os.environ.get("KICAD_ROUTER_SKIP_REPEAT_FALLBACK", "1").strip() == "0":
             return None
+        py_grid = self._grid._py_grid
+        if py_grid is None:
+            return None
         key = self._native_request_key(
             start, end, net_class=net_class, negotiated_mode=negotiated_mode
         )
-        if self._native_timed_out.get(key, 0.0) < float(per_net_timeout):
+        recorded = self._native_timed_out.get(key)
+        if recorded is None:
+            return None
+        recorded_stamp, recorded_budget = recorded
+        if recorded_budget < float(per_net_timeout):
+            return None
+        if self._py_grid_state_stamp(py_grid) != recorded_stamp:
+            del self._native_timed_out[key]
             return None
         return _wall_deadline.clamp_search_timeout(
             min(REVERSE_PROBE_FRACTION * float(per_net_timeout), REVERSE_PROBE_MAX_S)
@@ -5778,7 +5802,8 @@ class CppPathfinder:
     ) -> None:
         """Remember a native search that ended on the wall clock; forget any other end.
 
-        ``budget`` is what that search had.  A geometric verdict is the
+        ``budget`` is what that search had on the current grid passability
+        state (:meth:`_py_grid_state_stamp`).  A geometric verdict is the
         search's own answer and a validation exhaustion means it connected, so
         neither needs a proof first (#8486).
         """
@@ -5787,10 +5812,16 @@ class CppPathfinder:
         if int(getattr(result, "failure_reason", router_cpp.FAILURE_NONE)) == int(
             router_cpp.FAILURE_TIMEOUT
         ):
+            py_grid = self._grid._py_grid
+            if py_grid is None:
+                return
             key = self._native_request_key(
                 start, end, net_class=net_class, negotiated_mode=negotiated_mode
             )
-            self._native_timed_out[key] = max(self._native_timed_out.get(key, 0.0), float(budget))
+            stamp = self._py_grid_state_stamp(py_grid)
+            prior = self._native_timed_out.get(key)
+            prev_budget = prior[1] if prior is not None and prior[0] == stamp else 0.0
+            self._native_timed_out[key] = (stamp, max(prev_budget, float(budget)))
         else:
             self._forget_native_timeout(
                 start, end, net_class=net_class, negotiated_mode=negotiated_mode

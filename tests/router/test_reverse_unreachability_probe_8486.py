@@ -25,24 +25,28 @@ forward timeout returns, having spent the probe's budget instead of the whole
 one.  Any other probe outcome -- a route, its own deadline, the iteration cap
 -- leaves the call as it was: the forward search runs with its whole budget and
 does the same work, to the expansion, as without the probe.  First attempts,
-deterministic (no wall clock) calls, relief probes, a call whose budget exceeds
-every budget the start-side search has run out of, and
-``KICAD_ROUTER_SKIP_REPEAT_FALLBACK=0`` never probe.
+deterministic (no wall clock) calls, relief probes, alternate tree-goal calls,
+calls after a passability change or ``reset_fallback_for_net`` (though a rip-up
+that restores identical copper still matches the passability fingerprint), a
+call whose budget exceeds every budget the start-side search has run out of on
+that grid, and ``KICAD_ROUTER_SKIP_REPEAT_FALLBACK=0`` never probe.
 """
 
 from __future__ import annotations
 
+import math
 import time
 from unittest import mock
 
 import pytest
 
 from kicad_tools.router import cpp_backend, wall_deadline
+from kicad_tools.router.algorithms.negotiated import NegotiatedRouter
 from kicad_tools.router.cpp_backend import CppGrid, CppPathfinder, router_cpp
 from kicad_tools.router.grid import RoutingGrid
 from kicad_tools.router.layers import Layer, LayerStack
 from kicad_tools.router.pathfinder import Router
-from kicad_tools.router.primitives import Pad, Route, Segment
+from kicad_tools.router.primitives import Pad, Route, Segment, Via
 from kicad_tools.router.rules import DesignRules
 
 pytestmark = pytest.mark.requires_router_cpp
@@ -137,16 +141,26 @@ def _ordinary(record: dict) -> list[dict]:
     return [s for s in record["searches"] if not s.get("reverse_probe")]
 
 
-def _armed(pathfinder: CppPathfinder, start: Pad, end: Pad, *, budget: float = 1e9) -> None:
+def _armed(
+    pathfinder: CppPathfinder,
+    start: Pad,
+    end: Pad,
+    *,
+    budget: float = 1e9,
+    negotiated: bool = False,
+) -> None:
     """Record this request as one whose start-side search ran out of ``budget``.
 
-    The record a wall-clock stop leaves, under the same key, without paying the
-    stop itself; by default a budget above any cap a test uses.
-    ``test_a_wall_clock_stop_arms_the_request`` takes the real path.
+    The record a wall-clock stop leaves on the current grid passability state,
+    under the same key, without paying the stop itself; by default a budget
+    above any cap a test uses.  ``test_a_wall_clock_stop_arms_the_request``
+    takes the real path.
     """
+    py_grid = pathfinder._grid._py_grid
+    assert py_grid is not None
     pathfinder._native_timed_out[
-        pathfinder._native_request_key(start, end, net_class=None, negotiated_mode=False)
-    ] = budget
+        pathfinder._native_request_key(start, end, net_class=None, negotiated_mode=negotiated)
+    ] = (pathfinder._py_grid_state_stamp(py_grid), budget)
 
 
 @pytest.mark.parametrize("negotiated", [False, True])
@@ -191,7 +205,7 @@ def test_a_wall_clock_stop_arms_the_request() -> None:
     assert pathfinder.route(start, end, per_net_timeout=stop) is None
     (first,) = pathfinder.get_and_clear_per_call_timings()
     assert _probes(first) == []  # nothing was known about this request yet
-    assert list(pathfinder._native_timed_out.values()) == [pytest.approx(stop)]
+    assert [b for _, b in pathfinder._native_timed_out.values()] == [pytest.approx(stop)]
 
     # A budget that search never had may be one it drains within, so this call
     # keeps its ordinary search ...
@@ -284,7 +298,7 @@ def test_the_probe_budget_is_a_tenth_of_the_cap_and_never_more_than_five_seconds
 def test_a_moved_wall_still_connects_with_the_same_copper(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The control: rip the blocking wall up, and the same connection routes."""
+    """The control: rip the blocking wall up, and the changed grid routes directly."""
     start, end = _pocket_pads()
     _, left = _pocket(40.0)
 
@@ -301,8 +315,11 @@ def test_a_moved_wall_still_connects_with_the_same_copper(
         return pathfinder, route, pathfinder.get_and_clear_per_call_timings()[0]
 
     pathfinder, route, repeat = opened(probe=True)
-    assert repeat["reverse_probe"]["outcome"] == "connected"  # the probe saw the opening
-    assert _probes(repeat)[0]["succeeded"] is True
+    # Ripping the wall changed the passability fingerprint, so the stale timeout
+    # record was invalidated and the ordinary search ran without a probe.
+    assert _probes(repeat) == []
+    assert "reverse_probe" not in repeat
+    assert pathfinder._native_timed_out == {}
     _, expected, control = opened(probe=False)
     assert route is not None and expected is not None
     # The same start-side work, to the expansion, and so the same copper.
@@ -311,10 +328,37 @@ def test_a_moved_wall_still_connects_with_the_same_copper(
     ]
     assert _copper(route) == _copper(expected)
 
-    # A route disarms the request: the next call is an ordinary one.
+    # A route keeps the request disarmed: the next call is an ordinary one.
     assert pathfinder.route(start, end, per_net_timeout=20.0) is not None
     (plain,) = pathfinder.get_and_clear_per_call_timings()
     assert _probes(plain) == []
+
+
+def test_a_connected_probe_on_unchanged_copper_leaves_the_forward_route_intact(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """If an unchanged-grid repeat connects during the probe, forward copper is unchanged."""
+    start, end = _pad(1, 1), _pad(8, 8)
+    pathfinder = _board([], size=10.0)
+    _armed(pathfinder, start, end)
+    route = pathfinder.route(start, end, per_net_timeout=20.0)
+    (repeat,) = pathfinder.get_and_clear_per_call_timings()
+    assert repeat["reverse_probe"]["outcome"] == "connected"
+    assert _probes(repeat)[0]["succeeded"] is True
+    assert pathfinder._native_timed_out == {}
+
+    monkeypatch.setenv("KICAD_ROUTER_SKIP_REPEAT_FALLBACK", "0")
+    control_board = _board([], size=10.0)
+    expected = control_board.route(start, end, per_net_timeout=20.0)
+    (control,) = control_board.get_and_clear_per_call_timings()
+    assert route is not None and expected is not None
+    assert [s["expansions"] for s in _ordinary(repeat)] == [
+        s["expansions"] for s in control["searches"]
+    ]
+    assert _copper(route) == _copper(expected)
+
+
+_ROUTE_RESUMABLE_TIMEOUT_ARG = 18
 
 
 @pytest.mark.parametrize(
@@ -343,8 +387,7 @@ def test_forward_budget_after_a_probe_timeout(
     launches = []
 
     def search(impl, *args):
-        # route_resumable takes start x/y, end x/y, and timeout at these positions.
-        source, target, timeout = args[:2], args[3:5], args[18]
+        source, target, timeout = args[:2], args[3:5], args[_ROUTE_RESUMABLE_TIMEOUT_ARG]
         launches.append((source, target, timeout))
         if source == (end.x, end.y):
             clock.monotonic.return_value += timeout
@@ -413,3 +456,274 @@ def test_tracing_does_not_change_the_probe() -> None:
     assert traced.route(start, end, per_net_timeout=20.0) is None
     assert untraced.fallback_stats["native_reverse_proofs"] == 1
     assert traced.fallback_stats["native_reverse_proofs"] == 1
+
+
+def _collect_tree_cells(grid: RoutingGrid, route: Route) -> set[tuple[int, int, int]]:
+    cells: set[tuple[int, int, int]] = set()
+    collector = object.__new__(NegotiatedRouter)
+    collector.grid = grid
+    collector._collect_route_cells(route, cells)
+    return cells
+
+
+def test_existing_tree_branch_connects_after_blocker_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Champion's tree control: a sealed direct goal must not hide a reachable branch."""
+    rules = _rules()
+
+    def run(
+        *, probe: bool, explicit_reset: bool
+    ) -> tuple[CppPathfinder, Route | None, dict, set[tuple[int, int, int]]]:
+        if probe:
+            monkeypatch.delenv("KICAD_ROUTER_SKIP_REPEAT_FALLBACK", raising=False)
+        else:
+            monkeypatch.setenv("KICAD_ROUTER_SKIP_REPEAT_FALLBACK", "0")
+        grid = RoutingGrid(78.0, 78.0, rules, layer_stack=LayerStack.four_layer_all_signal())
+        grid.add_keepout(73.0, 73.0, 73.5, 78.0, layers=[Layer.F_CU])
+        grid.add_keepout(73.0, 73.0, 78.0, 73.5, layers=[Layer.F_CU])
+        start, end = _pad(1.0, 1.0), _pad(75.0, 75.0)
+        grid.add_pad(start)
+        grid.add_pad(end)
+        branch = Route(
+            net=1,
+            net_name="N1",
+            segments=[
+                Segment(
+                    x1=2.0,
+                    y1=2.0,
+                    x2=75.0,
+                    y2=75.0,
+                    width=0.25,
+                    layer=Layer.IN1_CU,
+                    net=1,
+                    net_name="N1",
+                )
+            ],
+            vias=[
+                Via(
+                    x=2.0,
+                    y=2.0,
+                    drill=rules.via_drill,
+                    diameter=0.6,
+                    layers=(Layer.F_CU, Layer.IN1_CU),
+                    net=1,
+                    net_name="N1",
+                ),
+                Via(
+                    x=75.0,
+                    y=75.0,
+                    drill=rules.via_drill,
+                    diameter=0.6,
+                    layers=(Layer.F_CU, Layer.IN1_CU),
+                    net=1,
+                    net_name="N1",
+                ),
+            ],
+        )
+        grid.mark_route(branch)
+        native = CppGrid.from_routing_grid(grid)
+        pathfinder = CppPathfinder(native, rules, diagonal_routing=True)
+        pathfinder.set_routable_layers([grid.layer_to_index(Layer.F_CU.value)])
+        pathfinder.enable_per_call_timing(True)
+
+        assert pathfinder.route(start, end, negotiated_mode=True, per_net_timeout=1.2) is None
+        (first,) = pathfinder.get_and_clear_per_call_timings()
+        assert [s["failure_reason"] for s in first["searches"]] == ["timeout"]
+
+        blocker = Route(
+            net=FOREIGN,
+            net_name="BLK",
+            segments=[
+                Segment(
+                    x1=5.0,
+                    y1=0.0,
+                    x2=5.0,
+                    y2=6.0,
+                    width=0.5,
+                    layer=Layer.F_CU,
+                    net=FOREIGN,
+                    net_name="BLK",
+                ),
+                Segment(
+                    x1=0.0,
+                    y1=5.0,
+                    x2=6.0,
+                    y2=5.0,
+                    width=0.5,
+                    layer=Layer.F_CU,
+                    net=FOREIGN,
+                    net_name="BLK",
+                ),
+            ],
+        )
+        grid.mark_route(blocker)
+        grid._mark_route_on_cpp_cells(blocker)
+        if explicit_reset:
+            pathfinder.reset_fallback_for_net(1)
+
+        tree_cells = _collect_tree_cells(grid, branch)
+        route = pathfinder.route(
+            start,
+            end,
+            negotiated_mode=True,
+            per_net_timeout=1.2,
+            extra_goal_cells=tree_cells,
+        )
+        (second,) = pathfinder.get_and_clear_per_call_timings()
+        return pathfinder, route, second, tree_cells
+
+    _, expected, _, _ = run(probe=False, explicit_reset=True)
+    assert expected is not None
+
+    for explicit_reset in (True, False):
+        pathfinder, route, second, tree_cells = run(probe=True, explicit_reset=explicit_reset)
+        assert _probes(second) == []
+        assert [s["failure_reason"] for s in second["searches"]] == ["no_path"]
+        assert route is not None
+        assert _copper(route) == _copper(expected)
+        assert route.vias == []
+        assert len(route.segments) == 1
+        seg = route.segments[0]
+        assert seg.layer == Layer.F_CU
+        assert math.hypot(seg.x2 - seg.x1, seg.y2 - seg.y1) == pytest.approx(
+            math.sqrt(2.0), abs=1e-3
+        )
+
+    # Even on an unchanged grid with an active timeout record, alternate tree
+    # goals never probe from ``end`` alone.
+    monkeypatch.delenv("KICAD_ROUTER_SKIP_REPEAT_FALLBACK", raising=False)
+    _armed(pathfinder, _pad(1.0, 1.0), _pad(75.0, 75.0), negotiated=True)
+    unchanged_tree = pathfinder.route(
+        _pad(1.0, 1.0),
+        _pad(75.0, 75.0),
+        negotiated_mode=True,
+        per_net_timeout=1.2,
+        extra_goal_cells=tree_cells,
+    )
+    (unchanged_record,) = pathfinder.get_and_clear_per_call_timings()
+    assert _probes(unchanged_record) == []
+    assert unchanged_tree is not None and _copper(unchanged_tree) == _copper(expected)
+
+
+def test_direct_pad_pair_connects_via_interior_layer_after_blocker_change(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Direct pad-pair control: changed copper lets native drain and fallback route on In1.Cu."""
+    rules = _rules()
+
+    def run(*, probe: bool, explicit_reset: bool) -> tuple[Route | None, dict]:
+        if probe:
+            monkeypatch.delenv("KICAD_ROUTER_SKIP_REPEAT_FALLBACK", raising=False)
+        else:
+            monkeypatch.setenv("KICAD_ROUTER_SKIP_REPEAT_FALLBACK", "0")
+        grid = RoutingGrid(78.0, 78.0, rules, layer_stack=LayerStack.four_layer_all_signal())
+        for x1, y1, x2, y2 in (
+            (6.0, 1.0, 6.5, 6.0),
+            (10.5, 1.0, 11.0, 6.0),
+            (6.0, 1.0, 11.0, 1.5),
+            (6.0, 5.5, 11.0, 6.0),
+        ):
+            grid.add_keepout(x1, y1, x2, y2, layers=[Layer.F_CU])
+        start, end = _pad(1.0, 3.0), _pad(8.5, 3.5)
+        grid.add_pad(start)
+        grid.add_pad(end)
+        native = CppGrid.from_routing_grid(grid)
+        pathfinder = CppPathfinder(native, rules, diagonal_routing=True)
+        pathfinder.set_routable_layers([grid.layer_to_index(Layer.F_CU.value)])
+        pathfinder.enable_per_call_timing(True)
+
+        assert pathfinder.route(start, end, negotiated_mode=True, per_net_timeout=1.5) is None
+        (first,) = pathfinder.get_and_clear_per_call_timings()
+        assert [s["failure_reason"] for s in first["searches"]] == ["timeout"]
+
+        blocker = Route(
+            net=FOREIGN,
+            net_name="BLK",
+            segments=[
+                Segment(
+                    x1=4.0,
+                    y1=0.0,
+                    x2=4.0,
+                    y2=6.0,
+                    width=0.5,
+                    layer=Layer.F_CU,
+                    net=FOREIGN,
+                    net_name="BLK",
+                ),
+                Segment(
+                    x1=0.0,
+                    y1=5.0,
+                    x2=5.0,
+                    y2=5.0,
+                    width=0.5,
+                    layer=Layer.F_CU,
+                    net=FOREIGN,
+                    net_name="BLK",
+                ),
+            ],
+        )
+        grid.mark_route(blocker)
+        grid._mark_route_on_cpp_cells(blocker)
+        if explicit_reset:
+            pathfinder.reset_fallback_for_net(1)
+
+        route = pathfinder.route(start, end, negotiated_mode=True, per_net_timeout=1.5)
+        (second,) = pathfinder.get_and_clear_per_call_timings()
+        return route, second
+
+    expected, _ = run(probe=False, explicit_reset=False)
+    assert expected is not None
+
+    for explicit_reset in (False, True):
+        route, second = run(probe=True, explicit_reset=explicit_reset)
+        assert _probes(second) == []
+        assert [s["failure_reason"] for s in second["searches"]] == ["no_path"]
+        assert route is not None
+        assert _copper(route) == _copper(expected)
+        assert len(route.segments) == 5
+        assert len(route.vias) == 2
+        assert Layer.IN1_CU in {seg.layer for seg in route.segments}
+
+
+def test_restored_copper_keeps_the_proof_while_changed_copper_and_reset_reopen_search() -> None:
+    """Passability content, not occupancy generation, governs timeout validity."""
+    start, end = _pocket_pads()
+    pathfinder = _pocket_board()
+    py_grid = pathfinder._grid._py_grid
+    assert py_grid is not None
+    _armed(pathfinder, start, end)
+
+    unrelated = _wall((5.0, 20.0, 15.0, 20.0))
+    gen_before = py_grid.occupancy_generation
+    py_grid.mark_route(unrelated)
+    py_grid._mark_route_on_cpp_cells(unrelated)
+    py_grid.unmark_route(unrelated)
+    assert py_grid.occupancy_generation > gen_before
+
+    # Identical restored copper matches the passability fingerprint and proves fast.
+    assert pathfinder.route(start, end, per_net_timeout=20.0) is None
+    (restored,) = pathfinder.get_and_clear_per_call_timings()
+    assert restored["reverse_probe"] == {"budget_s": pytest.approx(2.0), "outcome": "proved"}
+    assert restored["native_search_seconds"] < 0.5
+
+    # Leaving that unrelated track in place changes passability, invalidating the
+    # timeout record and running the ordinary start-side search instead.
+    py_grid.mark_route(unrelated)
+    py_grid._mark_route_on_cpp_cells(unrelated)
+    assert pathfinder.route(start, end, per_net_timeout=0.3) is None
+    (changed,) = pathfinder.get_and_clear_per_call_timings()
+    assert _probes(changed) == []
+    assert "reverse_probe" not in changed
+    assert [s["failure_reason"] for s in changed["searches"]] == ["timeout"]
+
+    # Explicit reset clears only the named net's timeout record on unchanged copper.
+    other_start = Pad(x=2.0, y=2.0, width=0.4, height=0.4, layer=Layer.F_CU, net=3, net_name="N3")
+    other_end = Pad(x=37.0, y=37.0, width=0.4, height=0.4, layer=Layer.F_CU, net=3, net_name="N3")
+    _armed(pathfinder, other_start, other_end)
+    assert len(pathfinder._native_timed_out) == 2
+    pathfinder.reset_fallback_for_net(1)
+    assert [k[0] for k in pathfinder._native_timed_out] == [3]
+    assert pathfinder.route(start, end, per_net_timeout=0.3) is None
+    (reset_record,) = pathfinder.get_and_clear_per_call_timings()
+    assert _probes(reset_record) == []
