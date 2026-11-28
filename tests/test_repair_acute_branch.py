@@ -484,6 +484,7 @@ def _board03_repairer(board: Path) -> AcuteBranchRepairer:
     )
 
 
+@pytest.mark.timeout(600)
 def test_board03_acute_branches_are_rerouted_from_the_committed_copper(tmp_path):
     """The census the issue measured (25 sharp corners on the published board)
     and the planner's result on it: every edit rewrites one tap -- the carrier
@@ -536,6 +537,7 @@ def test_board03_acute_branches_are_rerouted_from_the_committed_copper(tmp_path)
     assert Counter(v.nets[0] for v in after) == Counter(u.net_name for u in result.unrepaired)
 
 
+@pytest.mark.timeout(600)
 def test_board03_veto_restores_the_copper_byte_for_byte(tmp_path):
     board, pcb = _board03(tmp_path)
     repairer = _board03_repairer(board)
