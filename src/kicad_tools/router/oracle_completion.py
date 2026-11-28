@@ -63,6 +63,7 @@ if TYPE_CHECKING:
     from kicad_tools.drc.violation import DRCViolation
     from kicad_tools.router.link_router import _BoardModel
     from kicad_tools.schema.pcb import PCB
+    from kicad_tools.validate.mask_geometry import MaskOpening
 
 __all__ = [
     "DEFAULT_ORACLE_ROUNDS",
@@ -1376,6 +1377,138 @@ def _split_pour_via_link(
     return OracleLink(net, endpoint(start), endpoint(end))
 
 
+def _weld_pad_openings(pcb_path: Path, only: frozenset[str]) -> dict[tuple[str, str], MaskOpening]:
+    """Resolve standard surface pad openings in absolute board coordinates."""
+    from shapely.affinity import translate  # type: ignore[import-untyped]
+
+    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.validate.mask_geometry import (
+        ADVANCED_PAD_FEATURES,
+        MaskOpening,
+        board_mask_margin,
+        pad_mask_margin,
+        pad_mask_shapes,
+        pad_mask_sides,
+    )
+
+    pcb = PCB.load(str(pcb_path))
+    board_margin, declared = board_mask_margin(pcb)
+    lands: dict[tuple[str, str], MaskOpening] = {}
+    if board_margin is not None:
+        for fp in pcb.footprints:
+            for pad in fp.pads:
+                key = f"{fp.reference}.{pad.number}"
+                if key not in only or pad.type != "smd":
+                    continue
+                node = pad._sexp_node
+                if node is not None and any(
+                    node.find_child(tag) is not None for tag in ADVANCED_PAD_FEATURES
+                ):
+                    continue
+                margin, source = pad_mask_margin(
+                    pad, fp, board_margin, declared, board_version=pcb._file_version()
+                )
+                if margin is None:
+                    continue
+                try:
+                    land, opening = pad_mask_shapes(pad, fp, margin)
+                except ValueError:
+                    continue
+                for side in pad_mask_sides(pad):
+                    lands[key, side + ".Cu"] = MaskOpening(
+                        pad.uuid or key,
+                        side + ".Mask",
+                        f"pad:{pad.shape}",
+                        margin,
+                        source,
+                        margin < 0,
+                        translate(opening, *pcb.board_origin),
+                        translate(land, *pcb.board_origin),
+                    )
+    return lands
+
+
+def _escape_polyline(route: Any, land: Any, layer: str) -> list[tuple[float, float]] | None:
+    """The vertex path of ``route`` read as one pad escape leaving ``land`` on ``layer``.
+
+    Issue #9424.  ``None`` unless every track of ``route`` is on ``layer``,
+    those legs chain into one simple path, the path leaves ``land`` at one
+    end, and -- when the route places a via, at most one -- it ends at that
+    via.  Board-relative coordinates, as the route's are.
+    """
+
+    def same(a: tuple[float, float], b: tuple[float, float]) -> bool:
+        return math.hypot(a[0] - b[0], a[1] - b[1]) <= 0.011  # the writer rounds to 0.01 mm
+
+    legs = [tuple(seg) for seg in route.segments]
+    if not legs or len(route.vias) > 1 or any(seg[4] != layer for seg in legs):
+        return None
+    ends = [((x1, y1), (x2, y2)) for x1, y1, x2, y2, _ in legs]
+
+    def chain(forward: bool) -> list[tuple[float, float]] | None:
+        """The legs as one path, the first leg read ``forward`` from its start."""
+        a, b = ends[0]
+        path = [a, b] if forward else [b, a]
+        rest = ends[1:]
+        while rest:
+            for i, (p, q) in enumerate(rest):
+                if same(p, path[-1]):
+                    path.append(q)
+                elif same(q, path[-1]):
+                    path.append(p)
+                else:
+                    continue
+                rest.pop(i)
+                break
+            else:
+                return None
+        return path
+
+    from shapely.geometry import Point
+
+    # The path leaves the land at one end and ends at the via, when there is one.
+    for forward in (True, False):
+        points = chain(forward)
+        if points is None:
+            continue
+        if land.covers(Point(points[-1])):
+            points.reverse()
+        if not land.covers(Point(points[0])):
+            continue
+        if route.vias and not same(points[-1], route.vias[0]):
+            continue
+        return points
+    return None
+
+
+def _foreign_masks(
+    rules: Any, net_name: str, items: list[Any], layer: str | None, radius: float
+) -> list[Any]:
+    """``route_link``'s leg / via test as geometry, for a pad-escape probe.
+
+    Issue #9424.  Other-net copper of ``items`` on ``layer`` (every layer when
+    ``None``), grouped by the clearance :meth:`LinkRouteRules.clearance_parts`
+    demands of the link net ``net_name`` and inflated by that clearance and
+    ``radius`` (the half width of the copper moving past it).
+    """
+    from shapely.ops import unary_union
+
+    groups: dict[float, list[Any]] = {}
+    for item in items:
+        for item_layer, geom in item.layers.items():
+            if layer is not None and item_layer != layer:
+                continue
+            moving = "Track" if layer is not None else "Via"
+            for part, clearance in rules.clearance_parts(
+                net_name, item.net, item_layer, geom, item, moving
+            ):
+                groups.setdefault(round(clearance, 6), []).append(part)
+    return [
+        unary_union(geoms).buffer(clearance + radius + 0.005)
+        for clearance, geoms in sorted(groups.items())
+    ]
+
+
 @dataclass
 class PourLinkCloser:
     """Close pour-net links: weld the named pads into their planes, route the rest.
@@ -1444,11 +1577,22 @@ class PourLinkCloser:
     #: receive it unconditionally -- harmless there, since a via-in-pad seat
     #: is one copper union (``gap <= 0``) the band accepts anyway.
     same_net_pad_gap_mm: float = 0.0
+    #: Issue #10627: ``run_stitch``'s ``same_net_trace_gap_mm`` -- the fab-view
+    #: same-net via-annulus/leg-vs-TRACE slit-band edge (the caller-resolved
+    #: ``DesignRules.same_net_trace_gap_band_edge_mm``).  Full class-width weld
+    #: stubs are wide enough that two same-net stubs or a stub and a via
+    #: annulus can land 0.05-0.10 mm apart (``physical_copper_gap`` /
+    #: ``mask_to_copper`` on Board 07), so the weld keeps them out of the
+    #: band.  ``0`` disables the guard.
+    same_net_trace_gap_mm: float = 0.0
     #: Issue #8027: the router's ``PairwiseClearanceTable`` (``--voltage-map``).
     #: ``pair_clearance(P, N)`` is raised to ``table.required_clearance(P, N)``
     #: so oracle copper keeps the same HV ΔV gap as the lattice search.  ``None``
     #: leaves every clearance exactly as before.
     pairwise_table: Any | None = None
+
+    #: Manufacturer mask-to-copper clearance for wide pour-pad entries (mm).
+    mask_entry_clearance: float = 0.0
 
     # -- net-class clearance (Issue #6374) ----------------------------------------
 
@@ -1457,6 +1601,36 @@ class PourLinkCloser:
         cls = (self.net_class_map or {}).get(net_name or "")
         value = getattr(cls, "clearance", None) if cls is not None else None
         return max(self.clearance, float(value)) if value is not None else self.clearance
+
+    def pour_width(self, net_name: str | None) -> float:
+        """Width of new pour-completion copper on ``net_name`` (Issue #10627).
+
+        The net class's numeric ``trace_width`` -- narrower than the board
+        width included -- so a 0.50 mm ``Power`` class is not written at the
+        0.20 mm board default.  A missing map, net or usable class width uses
+        ``trace_width``.  ``neck_trace_width`` does not narrow this: every
+        stub is sized for the class first, and only a stub no strategy can
+        place at that width falls back to :meth:`neck_width` (Issue #9424).
+        """
+        cls = (self.net_class_map or {}).get(net_name or "")
+        value = getattr(cls, "trace_width", None) if cls is not None else None
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value > 0:
+            return float(value)
+        return self.trace_width
+
+    def neck_width(self, net_name: str | None) -> float | None:
+        """The narrower pad escape explicitly permitted by this net's class (Issue #9424)."""
+        cls = (self.net_class_map or {}).get(net_name or "")
+        value = getattr(cls, "neck_trace_width", None) if cls is not None else None
+        width = self.pour_width(net_name)
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 < value < width:
+            return float(value)
+        return None
+
+    def neck_label(self, net_name: str | None) -> str:
+        """Describe the permitted escape width in the closer notes."""
+        neck = self.neck_width(net_name)
+        return f"class pad-escape neck {neck:g} mm" if neck is not None else ""
 
     def pair_clearance(self, pour_net: str, other_net: str | None) -> float:
         """``c(P, N)``: the clearance copper on ``pour_net`` keeps from ``other_net``."""
@@ -1468,6 +1642,7 @@ class PourLinkCloser:
     def link_rules(self, base: Any, pcb: Any, pour_net: str) -> Any:
         """``base`` (a ``LinkRouteRules``) specialised to links on ``pour_net``.
 
+        Specialises the trace width (Issue #10627) as well as the clearance.
         Without a net-class map the rules are returned unchanged (so the
         routed copper is byte-identical to the single-scalar behaviour).
         """
@@ -1477,7 +1652,15 @@ class PourLinkCloser:
             num: self.pair_clearance(pour_net, getattr(net, "name", None))
             for num, net in pcb.nets.items()
         }
-        return replace(base, clearance=self.class_clearance(pour_net), clearance_by_net=by_net)
+        return replace(
+            base,
+            trace_width=self.pour_width(pour_net),
+            clearance=self.class_clearance(pour_net),
+            clearance_by_net=by_net,
+            pad_entry_gap=self.mask_entry_clearance
+            if self.pour_width(pour_net) > self.trace_width
+            else 0.0,
+        )
 
     @staticmethod
     def record_relaxation(
@@ -1833,9 +2016,9 @@ class PourLinkCloser:
         via centre (and every trace waypoint) stays within
         ``D = max_via_reach_mm(pad, weld_offset, weld_escape_distance)`` of
         the pad centre, and its copper extends ``max(via_size,
-        trace_width) / 2`` beyond that, so N counts exactly when its copper
-        is within ``D + max(via_size, trace_width) / 2 + c(P, N)`` of the pad
-        centre.
+        pour_width(P)) / 2`` beyond that (Issue #10627: P's own class width,
+        not the board width), so N counts exactly when its copper is within
+        ``D + max(via_size, pour_width(P)) / 2 + c(P, N)`` of the pad centre.
         """
         floor = max((self.class_clearance(net) for net in pads_by_net), default=self.clearance)
         if not self.net_class_map and self.pairwise_table is None:
@@ -1867,9 +2050,9 @@ class PourLinkCloser:
             )
         names = {num: getattr(net, "name", None) for num, net in pcb.nets.items()}
         candidates = [it for it in model.items if names.get(it.net) in stricter]
-        copper_half = max(self.via_size, self.trace_width) / 2
         best = floor
         for net, keys in pads_by_net.items():
+            copper_half = max(self.via_size, self.pour_width(net)) / 2
             for key in keys:
                 ref, _, number = key.partition(".")
                 t = terminal_for_pad(pcb, ref, number)
@@ -1897,22 +2080,71 @@ class PourLinkCloser:
         attempt: ClosureAttempt,
         avoid: Mapping[str, Sequence[tuple[float, float]]] | None = None,
     ) -> set[str]:
+        # Issue #10627: ``run_stitch`` takes one scalar width, so weld each
+        # width group on its own (groups in first-net order).  A classless-only
+        # input is a single group: the same one call sequence as before.
+        groups: dict[float, tuple[float, list[str]]] = {}
+        for net in sorted(pads_by_net):
+            width = self.pour_width(net)
+            groups.setdefault(round(width, 6), (width, []))[1].append(net)
+
+        every = frozenset(k for keys in pads_by_net.values() for k in keys)
+        welded: set[str] = set()
+        exhausted: set[str] = set()
+        for width, nets in groups.values():
+            group_pads = {net: pads_by_net[net] for net in nets}
+            welded |= self._weld_group(pcb_path, nets, group_pads, width, attempt, avoid, exhausted)
+        self.exhausted_stitch_pads.difference_update(every)
+        self.exhausted_stitch_pads.update(exhausted)
+        return welded
+
+    def _weld_group(
+        self,
+        pcb_path: Path,
+        nets: list[str],
+        pads_by_net: dict[str, set[str]],
+        trace_width: float,
+        attempt: ClosureAttempt,
+        avoid: Mapping[str, Sequence[tuple[float, float]]] | None,
+        exhausted: set[str],
+    ) -> set[str]:
+        """Weld one width group's named pads at ``trace_width`` (Issue #10627).
+
+        The initial attempt, forced retry, foreign-fill retry and the
+        pad-escape neck retry (Issue #9424) all stay inside the group; its
+        footprints, sites, vias, notes and exhausted pads accumulate into
+        ``attempt`` / ``exhausted``.
+        """
         from kicad_tools.cli.stitch_cmd import run_stitch, trace_to_track_segments
 
-        nets = sorted(pads_by_net)
         only = frozenset(k for keys in pads_by_net.values() for k in keys)
         clearance = self.weld_clearance(pcb_path, pads_by_net)
 
-        def stitch(pads: frozenset[str], force: frozenset[str], fills_yield: bool):
+        lands = (
+            _weld_pad_openings(pcb_path, only)
+            if trace_width > self.trace_width and self.mask_entry_clearance
+            else {}
+        )
+
+        def stitch(
+            pads: frozenset[str],
+            force: frozenset[str],
+            fills_yield: bool,
+            width: float = trace_width,
+            neck_nets: list[str] | None = None,
+            pad_escape_class: tuple[float, float] | None = None,
+        ):
             return run_stitch(
                 pcb_path,
-                nets,
+                neck_nets if neck_nets is not None else nets,
                 via_size=self.via_size,
                 drill=self.via_drill,
                 clearance=clearance,
                 offset=self.weld_offset,
                 escape_distance=self.weld_escape_distance,
-                trace_width=self.trace_width,
+                trace_width=width,
+                entry_lands=lands,
+                mask_entry_clearance=self.mask_entry_clearance,
                 avoid_pad_overlap=self.avoid_via_in_pad,
                 only_pads=pads,
                 force_pads=force,
@@ -1925,6 +2157,8 @@ class PourLinkCloser:
                 # same-net pad slit band (off when the caller resolved no
                 # stackup edge).
                 same_net_pad_gap_mm=self.same_net_pad_gap_mm,
+                same_net_trace_gap_mm=self.same_net_trace_gap_mm,
+                pad_escape_class=pad_escape_class,
             )
 
         force: frozenset[str] = frozenset()
@@ -1934,7 +2168,10 @@ class PourLinkCloser:
             # says they are not.  KiCad wins.
             force = only
             first = stitch(only, force, False)
-        passes = [first]
+        passes: list = [first]
+        #: Per pass, the closer-note label of the pad-escape neck it welded at;
+        #: ``None``: the class width.
+        necks: list[str | None] = [None]
         skipped = frozenset(f"{p.reference}.{p.pad_number}" for p, _ in first.pads_skipped)
         if skipped and self.refill is not None:
             # Pass 2: the pads every site of which sat inside a FOREIGN pour.
@@ -1942,8 +2179,47 @@ class PourLinkCloser:
             # stale fill is not an obstacle (4-layer boards whose GND pours
             # cover every layer have no other via site).
             passes.append(stitch(skipped, force & skipped, True))
+            necks.append(None)
+        if trace_width > self.trace_width:
+            # Issue #9424: a class-width stub no strategy could place is
+            # retried at the class's pad-escape neck (:meth:`neck_width`),
+            # and only as a leg the net-class agreement audit treats as a
+            # pad escape (``pad_escape_class``).  One pass per neck.
+            stranded = frozenset(
+                f"{p.reference}.{p.pad_number}" for p, _ in passes[-1].pads_skipped
+            )
+            by_neck: dict[tuple[float, float], tuple[list[str], set[str]]] = {}
+            for net in nets:
+                neck = self.neck_width(net)
+                if neck is None:
+                    continue
+                pads = pads_by_net[net] & stranded
+                cls = (self.net_class_map or {}).get(net)
+                if pads and cls is not None:
+                    group = by_neck.setdefault(
+                        (
+                            round(neck, 6),
+                            round(float(getattr(cls, "clearance", None) or 0.0), 6),
+                        ),
+                        ([], set()),
+                    )
+                    group[0].append(net)
+                    group[1].update(pads)
+            for (neck, class_clearance), (neck_nets, neck_pads) in by_neck.items():
+                only_neck = frozenset(neck_pads)
+                passes.append(
+                    stitch(
+                        only_neck,
+                        force & only_neck,
+                        True,
+                        width=neck,
+                        neck_nets=neck_nets,
+                        pad_escape_class=(trace_width, class_clearance),
+                    )
+                )
+                necks.append(self.neck_label(neck_nets[0]))
 
-        for result in passes:
+        for result, escape in zip(passes, necks, strict=True):
             # Pair each stub with ITS via (pad identity + via position), not
             # just the pad: a pad that gets several vias must record every
             # stub, or ``withdraw_copper`` leaves the unrecorded ones behind
@@ -1952,6 +2228,12 @@ class PourLinkCloser:
             for placement in result.vias_added:
                 pad = placement.pad
                 key = f"pad:{pad.net_name}:{pad.reference}.{pad.pad_number}"
+                if escape is not None:
+                    # Never silent: this stub is below the class width.
+                    attempt.notes.append(
+                        f"{pad.net_name} {pad.reference}.{pad.pad_number}: welded at the "
+                        f"{escape} (no legal {trace_width:g} mm stub)"
+                    )
                 caps = attempt.footprints.setdefault(key, [])
                 attempt.sites.setdefault(key, []).append((placement.via_x, placement.via_y))
                 attempt.vias.append(
@@ -1971,13 +2253,15 @@ class PourLinkCloser:
                     for seg in trace_to_track_segments(trace):
                         caps.append((seg.start_x, seg.start_y, seg.end_x, seg.end_y, seg.width / 2))
                 attempt.applied += 1
-        self.exhausted_stitch_pads.difference_update(only)
         if passes[-1].pads_skipped:
-            self.exhausted_stitch_pads.update(
+            exhausted.update(
                 f"{pad.reference}.{pad.pad_number}" for pad, _ in passes[-1].skip_details
             )
         for pad, reason in passes[-1].pads_skipped:
-            attempt.notes.append(f"{pad.net_name} {pad.reference}.{pad.pad_number}: {reason}")
+            note = f"{pad.net_name} {pad.reference}.{pad.pad_number}: {reason}"
+            if necks[-1] is not None:
+                note += f" ({necks[-1]}; no legal {trace_width:g} mm stub either)"
+            attempt.notes.append(note)
         return {
             f"{placement.pad.reference}.{placement.pad.pad_number}"
             for result in passes
@@ -1985,6 +2269,141 @@ class PourLinkCloser:
         }
 
     # -- routed links -----------------------------------------------------------
+
+    def _necked_escape(
+        self,
+        pcb: Any,
+        net_number: int,
+        net: str,
+        end: OracleEndpoint,
+        pad_terminal: Any,
+        target: Any,
+        rules: Any,
+        model: Any,
+    ) -> Any | None:
+        """A link that is ONE pad-escape leg from ``end``'s pad at the class neck.
+
+        Issue #9424.  :func:`~kicad_tools.router.link_router.route_link` at the
+        class width found nothing -- a 0.50 mm track cannot leave a 0.40 mm pad
+        on 0.65 mm pitch, nor cross the 0.5 mm from board 05's U2.20 to its
+        thermal pad.  The leg is searched the way a weld stub is seated: along
+        the eight 0/45/90-degree rays from the pad centre, nearest landing
+        first, to the class pad-escape reach
+        (:func:`~kicad_tools.validate.rules.netclass_agreement.pad_escape_reach`).
+        A landing is same-net copper of ``target`` on the pad's own layer, or
+        a via seat over ``target``'s copper on another layer.  Each candidate
+        leg is routed, and clearance-checked against the board's copper, by
+        ``route_link`` itself, and kept only when what it wrote chains from
+        inside the pad into that one leg (plus at most one via at its end) --
+        a path the net-class agreement audit judges a pad escape
+        (:func:`~kicad_tools.validate.rules.netclass_agreement.pad_escape_lands`).
+        Nothing is written below the class width beyond that reach.
+        """
+        from shapely.geometry import LineString, Point
+        from shapely.ops import unary_union
+
+        from kicad_tools.router.link_router import LinkTerminal, route_link
+        from kicad_tools.validate.rules.netclass_agreement import (
+            pad_escape_lands,
+            pad_escape_reach,
+        )
+
+        neck = self.neck_width(net)
+        size = _pad_size(pcb, end.ref or "", end.pad or "")
+        layers = dict(pad_terminal.layers) if pad_terminal is not None else {}
+        if neck is None or size is None or len(layers) != 1:
+            return None
+        pad_layer, land = next(iter(layers.items()))
+        cls = (self.net_class_map or {}).get(net)
+        reach = pad_escape_reach(
+            size, self.pour_width(net), float(getattr(cls, "clearance", None) or 0.0)
+        )
+        neck_rules = replace(rules, trace_width=neck, width_by_layer={})
+        g = neck_rules.grid
+        # ``route_link`` aligns its grid on the start at the writer's precision.
+        cx, cy = round(pad_terminal.point[0], 2), round(pad_terminal.point[1], 2)
+        centre = Point(cx, cy)
+        if not land.covers(centre):
+            return None
+        start = LinkTerminal(
+            pad_terminal.label, pad_terminal.point, {pad_layer: centre.buffer(0.01)}
+        )
+        targets = {
+            layer: geom
+            for layer, geom in target.layers.items()
+            if layer and geom is not None and not geom.is_empty
+        }
+        own = targets.get(pad_layer)
+        other = {layer: geom for layer, geom in targets.items() if layer != pad_layer}
+        if own is None and not other:
+            return None
+        # ``route_link``'s own leg and via tests, as geometry, to probe a ray
+        # once instead of routing every landing on it.
+        window = centre.buffer(reach + neck_rules.via_size + 1.0)
+        foreign = [
+            it
+            for it in model.items
+            if it.net != net_number and any(geom.intersects(window) for geom in it.layers.values())
+        ]
+        leg_masks = _foreign_masks(neck_rules, net, foreign, pad_layer, neck / 2)
+        via_masks = _foreign_masks(neck_rules, net, foreign, None, neck_rules.via_size / 2)
+        pads = [p for p in model.pad_geoms if p.intersects(window)]
+        if pads:
+            via_masks.append(unary_union(pads).buffer(neck_rules.via_size / 2 + 0.05))
+
+        def accepted(route: Any) -> Any:
+            if route is None:
+                return None
+            points = _escape_polyline(route, land, pad_layer)
+            if points is None or not pad_escape_lands(points, reach):
+                return None
+            return route
+
+        dead: set[int] = set()  # rays the neck-width leg can no longer leave along
+        for k in range(1, int(reach / g) + 2):
+            step = round(k * g, 2)
+            for r, (dx, dy) in enumerate(
+                ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
+            ):
+                if r in dead:
+                    continue
+                cand = (round(cx + dx * step, 2), round(cy + dy * step, 2))
+                if math.hypot(cand[0] - cx, cand[1] - cy) > reach:
+                    dead.add(r)
+                    continue
+                leg = LineString([(cx, cy), cand])
+                if any(mask.intersects(leg) for mask in leg_masks):
+                    dead.add(r)
+                    continue
+                point = Point(cand)
+                if own is not None and own.covers(point):
+                    landing = LinkTerminal("neck:land", cand, {pad_layer: point.buffer(0.01)})
+                    route = accepted(
+                        route_link(
+                            pcb,
+                            net_number,
+                            net,
+                            start,
+                            landing,
+                            neck_rules,
+                            model=model,
+                            allowed_layers=(pad_layer,),
+                        )
+                    )
+                    if route is not None:
+                        return route
+                if any(mask.covers(point) for mask in via_masks):
+                    continue
+                for layer, geom in other.items():
+                    if not geom.covers(point):
+                        continue
+                    landing = LinkTerminal("neck:via", cand, {layer: point.buffer(0.01)})
+                    route = accepted(
+                        route_link(pcb, net_number, net, start, landing, neck_rules, model=model)
+                    )
+                    if route is not None:
+                        return route
+        return None
 
     def _route_links(
         self,
@@ -2102,6 +2521,15 @@ class PourLinkCloser:
                     # main, 17 -> 17 with them).
                     continue
                 ta, tb = terminal(lk.a, net_number), terminal(lk.b, net_number)
+                # Issue #9424: the pad a necked pad-escape link would leave.
+                pad_end = next(
+                    (e for e in (lk.a, lk.b) if e.kind == "pad" and e.ref and e.pad), None
+                )
+                pad_terminal = (
+                    terminal_for_pad(pcb, pad_end.ref or "", pad_end.pad or "")
+                    if pad_end is not None
+                    else None
+                )
                 route = None
                 #: Variants skipped because their key is banned, and whether
                 #: any unbanned variant was actually tried (Issue #6412).
@@ -2179,6 +2607,28 @@ class PourLinkCloser:
                             route = route_link(
                                 pcb, net_number, lk.net, pair[0], pair[1], rules, model=model
                             )
+                            if (
+                                route is None
+                                and pad_end is not None
+                                and pad_terminal is not None
+                                and owning(comps, pad_terminal) == chosen
+                            ):
+                                route = self._necked_escape(
+                                    pcb,
+                                    net_number,
+                                    lk.net,
+                                    pad_end,
+                                    pad_terminal,
+                                    pair[1],
+                                    rules,
+                                    model,
+                                )
+                                if route is not None:
+                                    attempt.notes.append(
+                                        f"{lk.net} {pad_end.ref}.{pad_end.pad}: welded at the "
+                                        f"{self.neck_label(lk.net)} by the link router (no "
+                                        f"clearance-legal {self.pour_width(lk.net):g} mm route)"
+                                    )
                             if route is not None:
                                 route_key = key
                                 if to_plane and variant == ROUTE_VARIANT_ISLAND:

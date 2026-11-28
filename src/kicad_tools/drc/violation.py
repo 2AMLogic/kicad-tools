@@ -690,6 +690,9 @@ class DRCViolation:
     # clearance repairer resolves each side of a violation by uuid first
     # (Issue #6434).
     item_uuids: list[str] = field(default_factory=list)
+    # Copper identity from ``kct check`` (UUID or geometry), used by the
+    # fix-drc repair guard; not part of the waiver key (Issue #9424).
+    witnesses: list[str] = field(default_factory=list, kw_only=True)
 
     # Extracted numeric values (when available)
     required_value_mm: float | None = None
@@ -792,6 +795,19 @@ class DRCViolation:
         place the ``kct drc`` exit gate reads.
         """
         return self.severity == Severity.ERROR and not self.waived
+
+    @property
+    def is_warning(self) -> bool:
+        """Check if this is a non-blocking warning (vs error, info, or a waived finding).
+
+        The one definition behind every warning count (Issue #10650).
+        """
+        return self.severity == Severity.WARNING and not self.waived
+
+    @property
+    def is_info(self) -> bool:
+        """Check if this is an informational finding (never a gate input)."""
+        return self.severity == Severity.INFO and not self.waived
 
     @property
     def is_waived(self) -> bool:

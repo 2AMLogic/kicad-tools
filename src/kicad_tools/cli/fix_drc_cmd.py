@@ -10,6 +10,11 @@ This command repairs multiple types of DRC violations:
   or onto its own track via CopperGapRepairer; rewrite a same-net trace shelf
   at a routed branch (#10367) with a shortcut that keeps the trunk node, the
   far end and the widths
+- redundant_copper_covered / _staircase / _detour (``--only redundant-copper``,
+  Issue #10667): removes a track hidden under a longer collinear one without
+  splitting the covering track, and replaces a staircase or detour with the
+  rule's own fewer-bend path; every edit is re-checked on the saved board
+  and put back when it leaves a new finding
 
 Success is never self-reported (Issues #6431 / #6434): after the last pass
 ``fix-drc`` re-checks the output with ``kct check``'s own rule set (the
@@ -25,6 +30,7 @@ Usage:
     kct fix-drc board.kicad_pcb --drc-report board-drc.rpt --only clearance
     kct fix-drc board.kicad_pcb --drc-report board-drc.rpt --only drill-clearance
     kct fix-drc board.kicad_pcb --only copper-gap --dry-run
+    kct fix-drc board.kicad_pcb --only redundant-copper
     kct fix-drc board.kicad_pcb --drc-report board-drc.rpt --max-passes 3
 """
 
@@ -43,7 +49,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kicad_tools.cli.fix_drc_creepage import (
     CreepageVerificationError,
@@ -51,6 +57,7 @@ from kicad_tools.cli.fix_drc_creepage import (
     add_mask_creepage_args,
 )
 from kicad_tools.core.atomic_write import atomic_write_text
+from kicad_tools.core.types import Severity
 from kicad_tools.drc.mask_trace_angles import MaskTraceAngleError
 from kicad_tools.drc.repair_clearance import ClearanceRepairer, RepairResult
 from kicad_tools.drc.repair_copper_gap import (
@@ -62,12 +69,20 @@ from kicad_tools.drc.repair_drill_clearance import DrillClearanceRepairer, Drill
 from kicad_tools.drc.repair_mask_copper import (
     PASS_THROUGH_MARGIN_MM,
     MaskCopperRepairer,
+    MaskFragmentAction,
     MaskNudgeAction,
+    MaskPourReliefAction,
     MaskRepairAction,
     MaskRepairResult,
     MaskUnrepaired,
     finding_key,
     mask_copper_violations,
+)
+from kicad_tools.drc.repair_redundant_copper import (
+    REPAIRED_RULES,
+    CopperUnrepaired,
+    RedundantCopperRepairer,
+    RedundantCopperResult,
 )
 from kicad_tools.drc.report import DRCReport
 from kicad_tools.drc.violation import DRCViolation, ViolationType
@@ -138,18 +153,57 @@ ENGINE_KICAD_CLI = "kicad-cli"
 ENGINE_KCT_CHECK = "kct-check"
 
 
+# A completed assessment with no repairable moves uses exit 1.
+_MASK_ASSESSMENT_FAILED = 4
+
+
+class _MaskBatchRejected(RuntimeError):
+    """A measured regression disqualifies the verified batch of copper moves."""
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(detail)
+        self.reason = reason
+
+
+class _MaskAssessmentFailed(RuntimeError):
+    """The guarded repair could not assess the board it would publish."""
+
+
+def _guard_mask(args: argparse.Namespace) -> bool:
+    return args.only == "mask-copper" and bool(getattr(args, "no_new_warnings", False))
+
+
+def _mask_assessment_missing(report: DRCReport | None, *, require_coverage: bool = True) -> bool:
+    if report is None:
+        return True
+    if require_coverage and (
+        not report.mask_copper_assessments
+        or any(a.coverage != "complete" for a in report.mask_copper_assessments)
+    ):
+        return True
+    return any(v.type == ViolationType.MASK_TO_COPPER_INCOMPLETE for v in report.violations)
+
+
 def _mask_in_scope(args: argparse.Namespace) -> bool:
     """Whether re-checks must engage ``mask_to_copper`` (Issue #9334).
 
     True for ``--only mask-copper``, and once a run's detection report carried
-    mask findings (``_execute_repair`` records that on ``args``).
+    mask findings (``_execute_repair`` records that on ``args``).  Also for
+    ``--only redundant-copper``: its veto puts back an edit that leaves a new
+    mask warning (Issue #10667).
     """
-    return args.only == "mask-copper" or bool(getattr(args, "mask_findings_seen", False))
+    return args.only in ("mask-copper", "redundant-copper") or bool(
+        getattr(args, "mask_findings_seen", False)
+    )
 
 
 def _mask_kwargs(args: argparse.Namespace) -> dict:
     """``_run_python_drc`` keyword for the mask assessment, only when in scope."""
-    return {"mask_copper": True} if _mask_in_scope(args) else {}
+    if not _mask_in_scope(args):
+        return {}
+    if getattr(args, "no_new_warnings", False):
+        return {"mask_copper": True, "guard_warnings": True}
+    return {"mask_copper": True}
 
 
 def _copper_gap_in_scope(args: argparse.Namespace) -> bool:
@@ -159,9 +213,13 @@ def _copper_gap_in_scope(args: argparse.Namespace) -> bool:
     then fails closed to an ``info`` incomplete finding), because fix-drc's
     re-checks only need the gap pass when gap findings are in scope -- exactly
     the mask precedent (#9334).  True for ``--only copper-gap``, and once a
-    run's detection report carried same-net gap findings.
+    run's detection report carried same-net gap findings.  Also for
+    ``--only redundant-copper`` (Issue #10667): a rewritten path may open a
+    slit the rule's oracle does not model.
     """
-    return args.only == "copper-gap" or bool(getattr(args, "copper_gap_findings_seen", False))
+    return args.only in ("copper-gap", "redundant-copper") or bool(
+        getattr(args, "copper_gap_findings_seen", False)
+    )
 
 
 def _copper_gap_kwargs(args: argparse.Namespace) -> dict:
@@ -193,6 +251,48 @@ def _targeted_copper_gap(report: DRCReport, only: str | None) -> list:
     return copper_gap_violations(report.violations)
 
 
+def _targeted_redundant_copper(report: DRCReport, only: str | None) -> list:
+    """The ``redundant_copper`` warnings fix-drc may rewrite (#10667).
+
+    Only ``--only redundant-copper`` targets them: they are warnings, and
+    the default run keeps to the error-severity repairs above.
+    """
+    if only != "redundant-copper":
+        return []
+    return [v for v in report.violations if v.type_str in REPAIRED_RULES]
+
+
+#: Warnings a redundant-copper edit may not leave behind (Issue #10667).  The
+#: rule's own gates cover clearance, mask zones and acute corners on the
+#: proposed copper; these are what only the saved board can show -- a
+#: neighbouring end kicad-cli reports dangling, a slit the oracle does not
+#: model, the acute corner a trim at a junction exposes.  A new
+#: ``mask_to_copper`` *warning* is not in the set: like the mask repair
+#: itself, that is ``--no-new-warnings``'s call (Board 03's USB_D+ B.Cu
+#: staircase has no path clear of the warning band beside J1's pads).
+_REDUNDANT_GUARDED_WARNINGS = frozenset(
+    {
+        "sharp_trace_corner",
+        "track_dangling",
+        "via_dangling",
+        "physical_copper_gap",
+    }
+)
+
+
+def _blocks_redundant_edit(v: DRCViolation, args: argparse.Namespace) -> bool:
+    """Whether a new finding vetoes a redundant-copper edit."""
+    if v.type_str in REPAIRED_RULES:
+        return False  # the plan's own account of what it cleared
+    if v.is_error:
+        return True
+    if v.severity != Severity.WARNING or v.waived:
+        return False
+    return (
+        bool(getattr(args, "no_new_warnings", False)) or v.type_str in _REDUNDANT_GUARDED_WARNINGS
+    )
+
+
 def _targeted(report: DRCReport, only: str | None) -> tuple[list, list]:
     """``(clearance, drill)`` violations of ``report`` that fix-drc repairs."""
     clearance = (
@@ -217,6 +317,8 @@ class EngineRecheck:
     targeted_errors: list[DRCViolation] = field(default_factory=list)
     other_errors: int = 0
     note: str = ""
+    #: Targeted findings that are warnings (``--only redundant-copper``).
+    targeted_warnings: list[DRCViolation] = field(default_factory=list)
 
 
 @dataclass
@@ -231,8 +333,11 @@ class Recheck:
 
     @property
     def remaining(self) -> int:
-        """Targeted errors left, by the strictest engine that ran."""
-        return max((len(e.targeted_errors) for e in self.engines if e.ran), default=0)
+        """Targeted findings left, by the strictest engine that ran."""
+        return max(
+            (len(e.targeted_errors) + len(e.targeted_warnings) for e in self.engines if e.ran),
+            default=0,
+        )
 
     @property
     def other_errors(self) -> int:
@@ -256,6 +361,7 @@ class PassResult:
     non_targeted_count: int = 0
     mask_result: MaskRepairResult = field(default_factory=MaskRepairResult)
     copper_result: CopperGapResult = field(default_factory=CopperGapResult)
+    redundant_result: RedundantCopperResult = field(default_factory=RedundantCopperResult)
     connectivity_before: int | None = None
     connectivity_after: int | None = None
     connectivity_rolled_back: bool = False
@@ -307,6 +413,9 @@ Examples:
     # Only move vias that sit too close to their own pad/track (same-net slits)
     kct fix-drc board.kicad_pcb --only copper-gap --dry-run
 
+    # Only remove hidden tracks and rewrite staircases / detours (redundant_copper)
+    kct fix-drc board.kicad_pcb --only redundant-copper --dry-run
+
     # Run up to 3 iterative repair passes
     kct fix-drc board.kicad_pcb --drc-report board-drc.rpt --max-passes 3
         """,
@@ -351,17 +460,33 @@ Examples:
     )
     parser.add_argument(
         "--only",
-        choices=["clearance", "drill-clearance", "mask-copper", "copper-gap"],
+        choices=[
+            "clearance",
+            "drill-clearance",
+            "mask-copper",
+            "copper-gap",
+            "redundant-copper",
+        ],
         help=(
             "Only fix a specific violation type. 'mask-copper' re-centres a "
-            "track that enters its own pad off-centre and nudges a same-net "
-            "pass-through clear of its own pad's opening (mask_to_copper); it is "
+            "track that enters its own pad off-centre, nudges a same-net "
+            "pass-through clear of its own pad's opening, removes a redundant "
+            "edge fragment and widens a pad's own-pour relief past the band "
+            "the rule examines (mask_to_copper); it is "
             "detected with kct check's rules, not kicad-cli, and is also part "
             "of the default set when the report carries such findings. "
             "'copper-gap' moves a via that sits too close to its own pad or "
             "track and rewrites a short same-net trace shelf at a routed "
             "branch (same-net physical_copper_gap slits), also detected with "
-            "kct check's rules and part of the default set."
+            "kct check's rules and part of the default set. "
+            "'redundant-copper' removes a track hidden under a longer "
+            "collinear one and replaces a staircase or detour with the "
+            "redundant_copper rule's own fewer-bend path (kct check's rules; "
+            "findings are warnings, so only --only targets them); each edit "
+            "is re-checked on the saved board and put back when it leaves a "
+            "new error or a new sharp_trace_corner / track_dangling / "
+            "physical_copper_gap warning (any new warning with "
+            "--no-new-warnings)."
         ),
     )
     parser.add_argument(
@@ -424,12 +549,25 @@ Examples:
         help="Suppress progress output (for scripting)",
     )
     parser.add_argument(
+        "--no-new-warnings",
+        action="store_true",
+        help=(
+            "With --only mask-copper, compare the saved board with the pre-edit "
+            "board and revert moves that introduce errors or warnings. An error "
+            "may improve to a warning. Exit 4 means the mask assessment failed. "
+            "With --only redundant-copper, also put back an edit that leaves any "
+            "new warning, not only a sharp_trace_corner / dangling / "
+            "physical_copper_gap one."
+        ),
+    )
+    parser.add_argument(
         "--transactional",
         action="store_true",
         help=(
             "Snapshot the output file before repairing and roll it back "
             "byte-identical if the run fails (exception, Ctrl-C, no-progress "
-            "exit 1, or connectivity-rollback exit 3); the failed attempt is "
+            "exit 1, connectivity-rollback exit 3, or failed mask assessment "
+            "exit 4); the failed attempt is "
             "preserved as a <file>.failed-<timestamp> sidecar. Exit 2 "
             "(partial repair) keeps the applied repairs."
         ),
@@ -451,11 +589,11 @@ Examples:
     pcb_path = Path(args.pcb)
     if not pcb_path.exists():
         print(f"Error: PCB file not found: {pcb_path}", file=sys.stderr)
-        return 1
+        return _MASK_ASSESSMENT_FAILED if _guard_mask(args) else 1
 
     if pcb_path.suffix.lower() != ".kicad_pcb":
         print(f"Error: Expected .kicad_pcb file, got: {pcb_path.suffix}", file=sys.stderr)
-        return 1
+        return _MASK_ASSESSMENT_FAILED if _guard_mask(args) else 1
 
     # Validate max_passes
     if args.max_passes < 1:
@@ -467,17 +605,29 @@ Examples:
     if args.layers is None:
         args.layers = _board_layer_count(pcb_path)
 
+    if _guard_mask(args):
+        args.mfr = get_profile(args.mfr).id
+        request = default_request_for_manufacturer(args.mfr)
+        if request is None or request.policy is None:
+            print(f"Error: no mask assessment policy for {args.mfr}", file=sys.stderr)
+            return _MASK_ASSESSMENT_FAILED
+
     # Get initial DRC report (detection only -- does not mutate the board).
     # ``mask-copper`` and ``copper-gap`` findings only exist in ``kct check``'s
     # rule set (kicad-cli has neither rule), so without a supplied report the
     # detection run is forced onto the pure-Python engine (#9334 / #9332).
-    if args.only in ("mask-copper", "copper-gap") and not args.drc_report:
+    if args.only in ("mask-copper", "copper-gap", "redundant-copper") and not args.drc_report:
+        # Issue #10667: the redundant-copper veto compares warnings, so its
+        # detection run keeps the topology advisories too.
+        detection = dict(_mask_kwargs(args))
+        if args.only == "redundant-copper":
+            detection["guard_warnings"] = True
         report = _run_python_drc(
             pcb_path,
             manufacturer=args.mfr,
             layers=args.layers,
             project_pcb_path=pcb_path,
-            **_mask_kwargs(args),
+            **detection,
             **_copper_gap_kwargs(args),
         )
         args.engine = ENGINE_KCT_CHECK
@@ -486,15 +636,17 @@ Examples:
             args.drc_report, pcb_path, manufacturer=args.mfr, layers=args.layers
         )
         args.engine = _detection_engine(args.drc_report)
+    if _guard_mask(args) and _mask_assessment_missing(report):
+        print("Error: could not complete the initial mask assessment", file=sys.stderr)
+        return _MASK_ASSESSMENT_FAILED
     if report is None:
         return 1
 
     # Determine output path used for saving
     output_path = Path(args.output) if args.output else pcb_path
 
-    run_repair = _audited_repair if args.creepage else _execute_repair
-    if not getattr(args, "transactional", False):
-        return run_repair(args, pcb_path, output_path, report)
+    stage_output = args.creepage or (args.dry_run and _guard_mask(args))
+    run_repair = _staged_repair if stage_output else _execute_repair
 
     # --transactional (issue #4541): wrap the whole multi-pass run in a
     # file-scoped snapshot/rollback transaction.  Exceptions and Ctrl-C roll
@@ -507,24 +659,31 @@ Examples:
     # inside _execute_repair is unchanged; it serves semantic regression
     # rollback mid-run, while this transaction provides whole-command
     # failure safety.
-    with board_transaction(output_path) as txn:
-        exit_code = run_repair(args, pcb_path, output_path, report)
-        if exit_code in (1, 3):
-            txn.rollback()
-            for line in txn.report_lines():
-                print(line, file=sys.stderr)
-        return exit_code
+    try:
+        if not args.transactional:
+            return run_repair(args, pcb_path, output_path, report)
+        with board_transaction(output_path) as txn:
+            exit_code = run_repair(args, pcb_path, output_path, report)
+            if exit_code in (1, 3):
+                txn.rollback()
+                for line in txn.report_lines():
+                    print(line, file=sys.stderr)
+            return exit_code
+    except _MaskAssessmentFailed as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        return _MASK_ASSESSMENT_FAILED
 
 
-def _audited_repair(
+def _staged_repair(
     args: argparse.Namespace, pcb_path: Path, output_path: Path, report: DRCReport
 ) -> int:
-    """Publish only the complete, verified run, including across multiple passes."""
+    """Evaluate private copper for a guarded preview or an audited repair."""
     from kicad_tools.creepage.output_audit import publish_board, staged_board
 
-    audit: MaskCreepageAudit = args.creepage
     try:
-        with staged_board(pcb_path, output_path) as candidate:
+        with staged_board(pcb_path, output_path, in_destination_dir=not args.dry_run) as candidate:
+            if _guard_mask(args):
+                _stage_reinforcement_record(output_path, candidate)
             code = _execute_repair(args, pcb_path, candidate, report)
             # A later no-progress pass (exit 1) can follow earlier verified
             # edits. Preserve the command's ordinary partial-repair behaviour.
@@ -532,6 +691,7 @@ def _audited_repair(
                 publish_board(candidate, output_path)
             return code
     except CreepageVerificationError as error:
+        audit: MaskCreepageAudit = args.creepage
         if not args.quiet:
             if args.format == "json":
                 print(
@@ -548,6 +708,17 @@ def _audited_repair(
                 audit.print_findings()
                 print(f"Repair discarded: {error}", file=sys.stderr)
         return 1
+
+
+def _run_result_board(pass_results: list[PassResult], output_path: Path, pcb_path: Path) -> Path:
+    """The PCB holding this run's result.
+
+    An ``--output`` file left by an earlier run is not this run's result: it only
+    counts once a pass of this run repaired (and so saved) something.
+    """
+    if output_path != pcb_path and not any(p.repaired for p in pass_results):
+        return pcb_path
+    return output_path if output_path.exists() else pcb_path
 
 
 def _refill_mixed_candidate(candidate: Path, pcb_path: Path) -> None:
@@ -605,9 +776,22 @@ def _detection_engine(drc_report_path: str | None) -> str:
     return ENGINE_KICAD_CLI if _kicad_cli_path() is not None else ENGINE_KCT_CHECK
 
 
+def _stage_reinforcement_record(board: Path, candidate: Path) -> None:
+    """Mirror the record the mask checker will find beside the result board."""
+    from kicad_tools.pcb.reinforcement_sidecar import sidecar_path
+
+    record = sidecar_path(board)
+    if record.is_file():
+        shutil.copyfile(record, sidecar_path(candidate))
+
+
 @contextmanager
 def _with_project_rules(
-    board: Path, project_pcb_path: Path, *, private: bool = False
+    board: Path,
+    project_pcb_path: Path,
+    *,
+    private: bool = False,
+    reinforcement_board: Path | None = None,
 ) -> Iterator[Path]:
     """Yield a path to ``board``'s copper that sits next to the project's rules.
 
@@ -631,9 +815,14 @@ def _with_project_rules(
             # Native DRC also resolves project libraries and included rules relative
             # to the PCB. Keep writable board/project state private to this pass.
             from kicad_tools.cli.runner import _link_or_copy
+            from kicad_tools.pcb.reinforcement_sidecar import sidecar_path
 
+            if reinforcement_board is not None:
+                _stage_reinforcement_record(reinforcement_board, staged)
             for sibling in project_pcb_path.resolve().parent.iterdir():
                 target = staged.parent / sibling.name
+                if reinforcement_board is not None and target == sidecar_path(staged):
+                    continue
                 if sibling.name.startswith(".") or target.exists() or target.is_symlink():
                     continue
                 if sibling.suffix not in {".kicad_pcb", ".kicad_pro", ".kicad_prl"}:
@@ -727,6 +916,8 @@ def _final_recheck(
         **_mask_kwargs(args),
         **_copper_gap_kwargs(args),
     )
+    if _guard_mask(args) and _mask_assessment_missing(python_report):
+        raise _MaskAssessmentFailed("could not complete the final mask assessment")
     recheck.engines.append(_engine_verdict(ENGINE_KCT_CHECK, python_report, args.only))
 
     if args.engine == ENGINE_KICAD_CLI:
@@ -758,7 +949,14 @@ def _engine_verdict(engine: str, report: DRCReport | None, only: str | None) -> 
     ]
     targeted_ids = {id(v) for v in targeted}
     other = sum(1 for v in report.violations if v.is_error and id(v) not in targeted_ids)
-    return EngineRecheck(engine=engine, ran=True, targeted_errors=targeted, other_errors=other)
+    warnings = [v for v in _targeted_redundant_copper(report, only) if not v.is_error]
+    return EngineRecheck(
+        engine=engine,
+        ran=True,
+        targeted_errors=targeted,
+        other_errors=other,
+        targeted_warnings=warnings,
+    )
 
 
 def _execute_repair(
@@ -792,7 +990,7 @@ def _execute_repair(
     original = pcb_path.read_text() if audit else ""
     if audit:
         audit.compare(original, original, "input")
-    if audit and preview:
+    if preview and (audit or _guard_mask(args)):
         # Grade actual geometry in the private output even for a preview.
         args = argparse.Namespace(**vars(args))
         args.dry_run = False
@@ -848,12 +1046,14 @@ def _execute_repair(
         mask_violations = _targeted_mask(report, args.only)
         if mask_violations:
             args.mask_findings_seen = True
+        redundant_violations = _targeted_redundant_copper(report, args.only)
 
         total_targeted = (
             len(clearance_violations)
             + len(drill_violations)
             + len(mask_violations)
             + len(copper_violations)
+            + len(redundant_violations)
         )
         total_all = len(report.violations)
         non_targeted_count = total_all - total_targeted
@@ -908,6 +1108,17 @@ def _execute_repair(
                 print(f"  Mask-to-copper: {len(mask_violations)}")
             if copper_violations:
                 print(f"  Copper gap (same-net): {len(copper_violations)}")
+            if redundant_violations:
+                by_rule: dict[str, int] = {}
+                for v in redundant_violations:
+                    by_rule[v.type_str] = by_rule.get(v.type_str, 0) + 1
+                print(
+                    "  Redundant copper: "
+                    + ", ".join(
+                        f"{k.removeprefix('redundant_copper_')}={n}"
+                        for k, n in sorted(by_rule.items())
+                    )
+                )
             if non_targeted_count > 0:
                 print(
                     f"Also found {non_targeted_count} non-repairable "
@@ -964,11 +1175,31 @@ def _execute_repair(
                 design_rules=drill_design_rules,
             )
 
+        redundant_result = RedundantCopperResult()
+        if redundant_violations:
+            redundant_result = _run_redundant_copper_pass(
+                report=report,
+                args=args,
+                pcb_path=pcb_path,
+                output_path=output_path,
+                violations=redundant_violations,
+                pass_number=pass_num,
+                earlier_saved=(
+                    clearance_result.repaired
+                    + drill_result.repaired
+                    + copper_result.repaired
+                    + mask_result.repaired
+                    > 0
+                ),
+                design_rules=drill_design_rules,
+            )
+
         repaired_this_pass = (
             clearance_result.repaired
             + drill_result.repaired
             + mask_result.repaired
             + copper_result.repaired
+            + redundant_result.repaired
         )
 
         # Post-pass connectivity check and rollback
@@ -992,10 +1223,17 @@ def _execute_repair(
                 if mask_result.repaired:
                     from kicad_tools.schema.pcb import PCB
 
-                    if any(zone.keepout is None for zone in PCB.load(output_path).zones):
-                        # Undoing only some moves would invalidate freshly saved fills.
-                        # Restore the complete pre-pass copper and its matching fills.
+                    if _guard_mask(args) or any(
+                        zone.keepout is None for zone in PCB.load(output_path).zones
+                    ):
+                        # Selective undo changes the geometry the guard verified.
+                        # With pours it also invalidates the saved fills. Use the
+                        # bulk rollback path to restore the complete pre-pass board.
                         regressed = set()
+                if redundant_result.repaired:
+                    # Issue #10667: the verified edits are re-checked as one
+                    # saved board; restore the complete pre-pass board.
+                    regressed = set()
 
                 reverted_all, kept_count, reverted_uuid_list = _attempt_granular_rollback(
                     output_path=output_path,
@@ -1003,6 +1241,7 @@ def _execute_repair(
                     drill_result=drill_result,
                     mask_result=mask_result,
                     copper_result=copper_result,
+                    redundant_result=redundant_result,
                     regressed=regressed,
                     snapshot=snapshot,
                     pass_number=pass_num,
@@ -1054,6 +1293,7 @@ def _execute_repair(
                 non_targeted_count=non_targeted_count,
                 mask_result=mask_result,
                 copper_result=copper_result,
+                redundant_result=redundant_result,
                 connectivity_before=baseline_conn,
                 connectivity_after=after_conn,
                 connectivity_rolled_back=rolled_back,
@@ -1074,6 +1314,8 @@ def _execute_repair(
         # with the same engine and the input's project rules (Issue #6431).
         if pass_num < effective_max_passes:
             next_report = _detect(output_path, pcb_path, args)
+            if _guard_mask(args) and _mask_assessment_missing(next_report):
+                raise _MaskAssessmentFailed("could not complete mask detection for the next pass")
             if next_report is None:
                 break
             report = next_report
@@ -1082,7 +1324,7 @@ def _execute_repair(
     # there is nothing to re-check; its counts are labelled as predictions.
     recheck: Recheck | None = None
     if not args.dry_run and pass_results:
-        board_after = output_path if output_path.exists() else pcb_path
+        board_after = _run_result_board(pass_results, output_path, pcb_path)
         if audit:
             last_edit = next((p for p in reversed(pass_results) if p.repaired), None)
             if output_path.exists() and last_edit and not last_edit.mask_result.repaired:
@@ -1107,7 +1349,7 @@ def _execute_repair(
     # a before/after delta.  Same rule set as the re-check above.
     if args.verify and not args.dry_run:
         verify_after = _run_python_drc(
-            output_path if output_path.exists() else pcb_path,
+            _run_result_board(pass_results, output_path, pcb_path),
             manufacturer=args.mfr,
             layers=args.layers,
             project_pcb_path=pcb_path,
@@ -1156,7 +1398,8 @@ def _execute_repair(
     #            1 = no violations found/no progress,
     #            2 = violations remain (unrepaired, non-repairable, or the
     #                re-check could not run),
-    #            3 = connectivity rollback
+    #            3 = connectivity rollback (a failed guarded mask assessment is
+    #                reported separately as exit 4 by the command entry point).
     if connectivity_rollback_occurred:
         return 3
     final_pass = pass_results[-1] if pass_results else None
@@ -1170,6 +1413,10 @@ def _execute_repair(
         if total_repaired == 0:
             # Nothing was repaired: never claim success, whatever the board
             # now measures (a clean re-check means the report was stale).
+            if args.only == "redundant-copper" and recheck.remaining:
+                # Issue #10667: findings the transaction put back "remain"
+                # (2); "no progress" (1) is for a run that found nothing to do.
+                return 2
             return 1 if non_targeted == 0 else 2
         remaining_targeted = recheck.remaining
         non_targeted = max(non_targeted, recheck.other_errors)
@@ -1375,25 +1622,52 @@ def _run_single_pass(
 _MASK_RULE_TYPES = (ViolationType.MASK_TO_COPPER, ViolationType.MASK_TO_COPPER_INCOMPLETE)
 
 
-def _error_class(v: DRCViolation) -> tuple:
-    """Class of a ``kct check`` finding: its rule plus its net pair.
+def _error_class(v: DRCViolation, split_parents: dict[str, str]) -> tuple:
+    """Group topology findings by witness and clearance findings by net pair."""
+    key = (v.type_str, tuple(sorted(v.nets)))
+    if v.type_str == "sharp_trace_corner":
+        # Match sharp corners by net, layer, and board coordinate (same 0.01 mm
+        # precision as SharpTraceCornerRule's vertex identity) so a corner that
+        # moves or replaces an old one never hides inside a proximity radius.
+        return (
+            *key,
+            tuple(
+                sorted((loc.layer, round(loc.x_mm, 2), round(loc.y_mm, 2)) for loc in v.locations)
+            ),
+        )
+    if v.type_str.startswith("redundant_copper_") or v.type_str in {
+        "pour_slot",
+        "physical_copper_gap",
+        "track_dangling",
+        "via_dangling",
+        "isolated_copper",
+    }:
+        # Distinguish nearby traces even when both fit inside the move tolerance.
+        # Older and net-only reports have only the location to identify the witness.
+        witness = v.witnesses or [item for item in v.items if not item.startswith("net:")]
+        if witness:
+            # A leg split off by a repair has a new uuid but is the same copper.
+            witness = [split_parents.get(item, item) for item in witness]
+            return (*key, tuple(sorted(witness)), tuple(loc.layer for loc in v.locations))
+        return (*key, tuple((loc.layer, loc.x_mm, loc.y_mm) for loc in v.locations))
+    # Clearance reports name tracks by geometry, which changes with the move.
+    return key
 
-    Deliberately free of ``items`` and exact locations.  This engine names a
-    track in ``items`` by its geometry (``Trace@F.Cu:w0.2:...``, issue
-    #6088) -- clearance findings carry no uuids to key on, the way
-    ``new_mask_finding`` names a mask finding by uuid -- and a clearance
-    error's ``locations`` hold the closest-approach point, so both move with
-    the copper for exactly the errors the re-centre touches (Issue #9365).
-    Rule and net pair survive the move; position is compared separately,
-    with a move-scale tolerance, by :func:`_new_errors`.
-    """
-    return (v.type_str, tuple(sorted(v.nets)))
+
+def _split_parent_map(actions: list) -> dict[str, str]:
+    """Map each uuid a repair split off to the original conductor's uuid."""
+    parents: dict[str, str] = {}
+    for action in actions:
+        for bend in getattr(action, "bends", ()):
+            parents[bend.added_uuid] = parents.get(bend.uuid, bend.uuid)
+    return parents
 
 
 def _new_errors(
     after: list[DRCViolation],
     baseline: list[DRCViolation],
     tolerance_mm: float,
+    split_parents: dict[str, str],
 ) -> list[DRCViolation]:
     """After-run errors with no baseline counterpart of the same class nearby.
 
@@ -1405,23 +1679,25 @@ def _new_errors(
     """
     remaining: dict[tuple, list[DRCViolation]] = {}
     for v in baseline:
-        remaining.setdefault(_error_class(v), []).append(v)
+        remaining.setdefault(_error_class(v, {}), []).append(v)
     new: list[DRCViolation] = []
-    for v in after:
-        bucket = remaining.get(_error_class(v), [])
-        index = None
+    # Match errors first so a warning cannot consume the only baseline error.
+    for v in sorted(after, key=lambda finding: not finding.is_error):
+        bucket = remaining.get(_error_class(v, split_parents), [])
+        eligible = ((i, b) for i, b in enumerate(bucket) if not v.is_error or b.is_error)
         if not v.locations:
             # Unlocatable: only an equally unlocatable baseline error of the
             # same class can be it.
-            index = next((i for i, b in enumerate(bucket) if not b.locations), None)
+            index = next((i for i, b in eligible if not b.locations), None)
         else:
             index = next(
                 (
                     i
-                    for i, b in enumerate(bucket)
+                    for i, b in eligible
                     if b.locations
                     and any(
-                        math.hypot(a.x_mm - c.x_mm, a.y_mm - c.y_mm) <= tolerance_mm
+                        a.layer == c.layer
+                        and math.hypot(a.x_mm - c.x_mm, a.y_mm - c.y_mm) <= tolerance_mm
                         for a in v.locations
                         for c in b.locations
                     )
@@ -1435,6 +1711,20 @@ def _new_errors(
     return new
 
 
+def _blocks_repair(v: DRCViolation, args: argparse.Namespace) -> bool:
+    """Whether a non-mask finding may veto a mask move: an error, or a warning
+    under ``--no-new-warnings`` (issue #9424)."""
+    if v.type in _MASK_RULE_TYPES:
+        return False
+    if v.is_error:
+        return True
+    return (
+        bool(getattr(args, "no_new_warnings", False))
+        and v.severity == Severity.WARNING
+        and not v.waived
+    )
+
+
 def _moves_with_new_errors(
     *,
     after: DRCReport,
@@ -1442,53 +1732,58 @@ def _moves_with_new_errors(
     output_path: Path,
     pcb_path: Path,
     args: argparse.Namespace,
+    baseline: DRCReport | None = None,
 ) -> set[str]:
     """Segment uuids of mask moves that a new non-mask error sits next to.
 
     The mask repairer gates a move on the manufacturer's clearance floor, which
     is below a net class's clearance, so a move can land between the two and
-    only ``kct check`` sees it (Issue #9365).  The baseline is ``kct check`` on
-    the board with this pass's moves undone, so both sides come from the same
-    engine.  A pre-existing error is recognised by class (rule + net pair) and
+    only ``kct check`` sees it (Issue #9365). The guarded run supplies its
+    pre-edit report. Other runs recheck a copy with this pass's moves undone.
+    A pre-existing error is recognised by class (rule + net pair) and
     a location within the moves' displacement of its baseline counterpart; an
     error without such a counterpart is attributed to the moves whose copper
     is within reach of its location, or to every move when it has no location.
+
+    With ``--no-new-warnings`` the same comparison also covers non-mask
+    warnings (``pour_slot``, ``redundant_copper_*``), so a move that trades a
+    mask error for a new warning is reverted (issue #9424).
 
     Cost: one extra pure-Python rule-set run per mask pass whose re-check
     reports any non-mask error (the common case on a board being repaired);
     cheaper than the re-check, which also runs kicad-cli twice for the mask
     assessment.
     """
-    candidates = [v for v in after.violations if v.is_error and v.type not in _MASK_RULE_TYPES]
+    candidates = [v for v in after.violations if _blocks_repair(v, args)]
     if not candidates or not actions:
         return set()
 
-    baseline_errors: list[DRCViolation] = []
-    with tempfile.TemporaryDirectory() as tmp:
-        undo = MaskCopperRepairer(output_path)
-        # Reverse application order: a grouped edit that dragged a shared
-        # endpoint after an earlier action only rolls back last-applied-first
-        # (issue #9958).
-        if all(undo.undo_action(act) for act in reversed(actions)):
-            base_path = Path(tmp) / output_path.name
-            undo.save(base_path)
-            baseline = _run_python_drc(
-                base_path,
-                manufacturer=args.mfr,
-                layers=args.layers,
-                project_pcb_path=pcb_path,
-            )
-            if baseline is not None:
-                baseline_errors = [
-                    v for v in baseline.violations if v.is_error and v.type not in _MASK_RULE_TYPES
-                ]
+    if baseline is None:
+        with tempfile.TemporaryDirectory() as tmp:
+            undo = MaskCopperRepairer(output_path)
+            # Reverse application order: a grouped edit that dragged a shared
+            # endpoint after an earlier action only rolls back last-applied-first
+            # (issue #9958).
+            if all(undo.undo_action(act) for act in reversed(actions)):
+                base_path = Path(tmp) / output_path.name
+                undo.save(base_path)
+                baseline = _run_python_drc(
+                    base_path,
+                    manufacturer=args.mfr,
+                    layers=args.layers,
+                    project_pcb_path=pcb_path,
+                )
+    baseline_errors = (
+        [v for v in baseline.violations if _blocks_repair(v, args)] if baseline is not None else []
+    )
     # A pre-existing error's closest-approach point shifts by at most the
     # copper's own displacement (plus the engine's rounding); anything farther
     # from every baseline counterpart of its class is new.  A failed baseline
     # run or undo leaves ``baseline_errors`` empty, so every candidate reads
     # as new and the moves revert: fail closed.
     tolerance_mm = max(a.displacement_mm for a in actions) + 0.1
-    new_errors = _new_errors(candidates, baseline_errors, tolerance_mm)
+    split_parents = _split_parent_map(actions)
+    new_errors = _new_errors(candidates, baseline_errors, tolerance_mm, split_parents)
     if not new_errors:
         return set()
 
@@ -1511,13 +1806,92 @@ def _moves_with_new_errors(
         # tracks' segment-to-via errors report at the via centre, ~0.3 mm
         # inside its annulus).
         reach = max(v.required_value_mm or 0.0, 0.25) + 0.1 + max(v.actual_value_mm or 0.0, 0.0)
-        flagged |= {
+        nearby = {
             uuid
             for uuid, geom in geometry.items()
             if geom is None
             or any(geom.distance(Point(loc.x_mm, loc.y_mm)) <= reach for loc in v.locations)
         }
+        if not nearby and getattr(args, "no_new_warnings", False):
+            return set(geometry)
+        flagged.update(nearby)
     return flagged
+
+
+def _new_mask_keys(
+    before: DRCReport,
+    after: DRCReport,
+    *,
+    guard_warnings: bool,
+    split_parents: dict[str, str] | None = None,
+) -> set[tuple[str, ...]]:
+    """Compare unwaived findings by copper identity, severity and multiplicity.
+
+    A leg split off an original conductor by a repair carries a new uuid, so
+    ``split_parents`` maps it back before comparing: an unchanged warning on a
+    retained leg is not new. The returned keys are the after board's own.
+    """
+    parents = split_parents or {}
+
+    def identity(v: DRCViolation, mapped: bool) -> tuple:
+        key = finding_key(v)
+        if mapped and key:
+            key = (*key[:-1], parents.get(key[-1], key[-1]))
+        return key, tuple(loc.layer for loc in v.locations)
+
+    def counts(report: DRCReport, include_warnings: bool, *, mapped: bool) -> Counter:
+        return Counter(
+            identity(v, mapped)
+            for v in report.violations
+            if v.type == ViolationType.MASK_TO_COPPER
+            and not v.waived
+            and (v.is_error or (include_warnings and v.severity == Severity.WARNING))
+        )
+
+    after_errors = counts(after, False, mapped=True)
+    before_errors = counts(before, False, mapped=False)
+    if not guard_warnings:
+        excess = set(after_errors) - set(before_errors)
+    else:
+        excess = set(after_errors - before_errors)
+        # The combined count admits an error-to-warning downgrade. Checking
+        # errors separately prevents an earlier warning from covering an error.
+        excess |= set(counts(after, True, mapped=True) - counts(before, True, mapped=False))
+    return {
+        finding_key(v)
+        for v in after.violations
+        if v.type == ViolationType.MASK_TO_COPPER and identity(v, mapped=True) in excess
+    }
+
+
+def _persisting_mask_conductors(
+    violations: list[DRCViolation], parents: dict[str, str]
+) -> set[str]:
+    """Identify original conductors still carrying mask errors after a repair."""
+    return {
+        parents.get(key[-1], key[-1])
+        for v in mask_copper_violations(violations)
+        if (key := finding_key(v))
+    }
+
+
+def _persisting_mask_openings(violations: list[DRCViolation], conductor: str) -> set[str]:
+    """Opening uuids on which ``conductor`` still carries a mask error.
+
+    A pour relief edits one pad of a zone that may carry findings on other
+    pads (issue #10664); only the pad it edited decides whether it cleared.
+    """
+    return {
+        opening
+        for v in mask_copper_violations(violations)
+        if (key := finding_key(v)) and key[-1] == conductor
+        for opening in key[:-1]
+    }
+
+
+def _mask_action_nets(action: MaskRepairAction | MaskNudgeAction) -> set[str]:
+    """Every named net whose copper an action moves (primary plus any slid foreign net)."""
+    return {action.net_name, *getattr(action, "extra_nets", ())} - {""}
 
 
 def _mask_action_touches(action: MaskRepairAction | MaskNudgeAction, touched: set[str]) -> bool:
@@ -1686,7 +2060,12 @@ def _run_mask_pass(
         )
         if args.dry_run or not result.actions:
             return result
-        with _with_project_rules(load_path, pcb_path, private=True) as candidate:
+        with _with_project_rules(
+            load_path,
+            pcb_path,
+            private=True,
+            reinforcement_board=output_path if _guard_mask(args) else None,
+        ) as candidate:
             before = MaskCopperRepairer(candidate)
             repairer.align_moved_tracks(
                 before, result, design_rules.min_clearance_mm if design_rules is not None else None
@@ -1694,21 +2073,28 @@ def _run_mask_pass(
             if not result.actions:
                 return result
             has_zones = any(zone.find("keepout") is None for zone in repairer.doc.find_all("zone"))
-            edited_nets = {act.net_name for act in result.actions}
+            edited_nets = {net for act in result.actions for net in _mask_action_nets(act)}
             pad_islands = (
                 _mask_pad_islands(candidate, None if has_zones else edited_nets)
                 if not args.no_connectivity_check
                 else {}
             )
-            # Nudges and pull-ins change copper subject to KiCad's project and
-            # item-specific clearance rules, even when pad connectivity is skipped.
+            # Nudges, pull-ins and entry extensions can cross project clearance
+            # or keepout boundaries even when pad connectivity is skipped.
             check_copper = any(
-                isinstance(action, MaskNudgeAction) or action.action == "pull_in"
+                isinstance(action, MaskNudgeAction) or action.action in {"pull_in", "extend_entry"}
                 for action in result.actions
             )
             bend_nets = {action.net_name for action in result.actions if action.bends}
+            extra_contact_nets = {
+                net for action in result.actions for net in getattr(action, "extra_nets", ())
+            }
             # Refill can split existing copper even when a move added no segment.
-            contact_nets = edited_nets | before.pour_nets() if has_zones else bend_nets
+            contact_nets = (
+                (edited_nets | before.pour_nets())
+                if has_zones
+                else (bend_nets | extra_contact_nets)
+            )
             before_native = (
                 _mask_native_state(candidate) if has_zones or check_copper or bend_nets else None
             )
@@ -1719,6 +2105,24 @@ def _run_mask_pass(
                 if before_native is not None and not args.no_connectivity_check
                 else []
             )
+            # For a targeted live run, detection already checked this pass's
+            # unedited board with the same project rules. A supplied report, or
+            # copper saved by another repair earlier in this pass, cannot stand
+            # in for that comparison.
+            guard_baseline = None
+            if getattr(args, "no_new_warnings", False):
+                guard_baseline = report
+                if args.only != "mask-copper" or args.drc_report or earlier_saved:
+                    guard_baseline = _run_python_drc(
+                        load_path,
+                        manufacturer=args.mfr,
+                        layers=args.layers,
+                        project_pcb_path=pcb_path,
+                        mask_copper=True,
+                        guard_warnings=True,
+                    )
+                if _mask_assessment_missing(guard_baseline):
+                    raise _MaskAssessmentFailed("could not complete the pre-edit mask assessment")
             proposed = len(result.actions)
             repairer.save(candidate)
             from kicad_tools.cli.runner import run_refill_zones
@@ -1729,6 +2133,8 @@ def _run_mask_pass(
                 refill = run_refill_zones(candidate, require_save=True)
                 if not refill.success:
                     message = f"could not persist repaired zone fills: {refill.stderr}"
+                    if _guard_mask(args):
+                        raise _MaskAssessmentFailed(message)
                     if audit:
                         raise CreepageVerificationError(message)
                     raise RuntimeError(message)
@@ -1736,7 +2142,13 @@ def _run_mask_pass(
             def lost_contacts() -> set[str]:
                 if not contact_nets:
                     return set()
-                return MaskCopperRepairer(candidate).disconnected_copper_nets(before, contact_nets)
+                checker = MaskCopperRepairer(candidate)
+                removed = {
+                    act.uuid for act in result.actions if isinstance(act, MaskFragmentAction)
+                }
+                if removed:
+                    return checker.disconnected_copper_nets(before, contact_nets, removed=removed)
+                return checker.disconnected_copper_nets(before, contact_nets)
 
             # Refill zone pours before grading so moved tracks and via antipads
             # are checked against the copper that will actually be published (#9939).
@@ -1752,6 +2164,7 @@ def _run_mask_pass(
                 creepage_before=load_path if audit else None,
                 pass_number=pass_number,
                 lost_contacts=lost_contacts(),
+                guard_baseline=guard_baseline,
             )
             if result.actions and result.repaired < proposed:
                 if has_zones:
@@ -1766,16 +2179,18 @@ def _run_mask_pass(
                 new_errors = (saved_native.errors - before_native.errors).total()
                 check_opens = has_zones or not args.no_connectivity_check
                 if new_errors or (check_opens and saved_native.opens > before_native.opens):
-                    raise RuntimeError(
+                    raise _MaskBatchRejected(
+                        "new_drc_error",
                         "saved mask repair introduced native errors or opens "
-                        f"({new_errors} new errors, native opens {before_native.opens} to {saved_native.opens})"
+                        f"({new_errors} new errors, native opens {before_native.opens} to {saved_native.opens})",
                     )
                 worsened = saved_native.worsened_clearance(before_native)
                 if worsened is not None:
                     old_gap, new_gap = worsened
-                    raise RuntimeError(
+                    raise _MaskBatchRejected(
+                        "would_violate_clearance",
                         f"saved mask repair reduced native clearance from {old_gap:.4f} "
-                        f"to {new_gap:.4f} mm under the same rule"
+                        f"to {new_gap:.4f} mm under the same rule",
                     )
                 if native_groups:
                     membership = {
@@ -1802,32 +2217,50 @@ def _run_mask_pass(
                     layers=args.layers,
                     project_pcb_path=pcb_path,
                     mask_copper=True,
+                    guard_warnings=guard_baseline is not None,
                     elbow_gaps=final_gaps,
                 )
-                if final is None or any(
-                    v.type == ViolationType.MASK_TO_COPPER_INCOMPLETE for v in final.violations
+                if final is None or _mask_assessment_missing(
+                    final, require_coverage=guard_baseline is not None
                 ):
                     raise RuntimeError("could not verify mask openings on the final saved board")
-                remaining = {finding_key(v) for v in mask_copper_violations(final.violations)}
-                previous = {finding_key(v) for v in mask_copper_violations(report.violations)}
-                touched = {uid for key in remaining - previous for uid in key}
-                persisting = {key[-1] for key in remaining if key}
+                parents = _split_parent_map(result.actions)
+                new_keys = _new_mask_keys(
+                    guard_baseline or report,
+                    final,
+                    guard_warnings=guard_baseline is not None,
+                    split_parents=parents,
+                )
+                touched = {uid for key in new_keys for uid in key}
+                if new_keys and (
+                    guard_baseline is not None
+                    or any(_mask_action_touches(a, touched) for a in result.actions)
+                ):
+                    raise _MaskBatchRejected(
+                        "new_mask_finding", "final saved mask repair introduced new mask findings"
+                    )
                 if (
                     any(
-                        a.uuid in persisting or _mask_action_touches(a, touched)
+                        _action_finding_persists(a, final.violations, parents)
                         for a in result.actions
                     )
                     or final_gaps.missed
                 ):
-                    raise RuntimeError("mask openings failed verification on the final saved board")
+                    raise _MaskBatchRejected(
+                        "finding_not_cleared",
+                        "mask openings failed verification on the final saved board",
+                    )
                 if _moves_with_new_errors(
                     after=final,
                     actions=result.actions,
                     output_path=candidate,
                     pcb_path=pcb_path,
                     args=args,
+                    baseline=guard_baseline,
                 ):
-                    raise RuntimeError("final saved mask repair introduced clearance errors")
+                    raise _MaskBatchRejected(
+                        "new_drc_error", "final saved mask repair introduced new DRC findings"
+                    )
             if result.actions:
                 skewed = (
                     MaskCopperRepairer(candidate).off_angle_tracks() - before.off_angle_tracks()
@@ -1837,9 +2270,14 @@ def _run_mask_pass(
                         f"saved repair introduced off-angle tracks {', '.join(sorted(skewed))}"
                     )
                 atomic_write_text(output_path, candidate.read_text())
-            elif not audit and output_path != load_path and not output_path.exists():
+            elif (
+                not audit
+                and not _guard_mask(args)
+                and output_path != load_path
+                and not output_path.exists()
+            ):
                 atomic_write_text(output_path, load_path.read_text())
-    except CreepageVerificationError:
+    except (_MaskAssessmentFailed, CreepageVerificationError):
         raise
     except Exception as e:
         print(f"Error during mask-to-copper repair: {e}", file=sys.stderr)
@@ -1848,6 +2286,11 @@ def _run_mask_pass(
             reason = "pad_connection_lost"
         elif isinstance(e, MaskTraceAngleError):
             reason = "would_bend_trace"
+        elif isinstance(e, _MaskBatchRejected):
+            if getattr(args, "no_new_warnings", False):
+                reason = e.reason
+        elif _guard_mask(args):
+            raise _MaskAssessmentFailed(f"could not verify mask repair: {e}") from e
         # Actions the selective rollback already disposed of keep their
         # specific reason; the fallback must not report an action under a
         # second reason (issue #9958).
@@ -1879,6 +2322,296 @@ _VERIFY_DISPOSITIONS = frozenset(
 )
 
 
+def _redundant_offenders(
+    new: list[DRCViolation],
+    repairer: RedundantCopperRepairer,
+    board: Path,
+) -> list[tuple[Any, str, list[str]]]:
+    """``(edit, reason, dangling uuids)`` per edit a new finding sits next to.
+
+    A finding is brought to the edits whose copper (taken off, trimmed or put
+    on) lies within reach of its reported points on its layer, and whose net
+    it names when it names any.  A dangling track names its own uuid: an
+    added leg points at its edit, a board track at the edit that removed the
+    copper its free end landed on -- and that uuid travels with the verdict,
+    so a covered edit can widen to take the stub off.  A finding that matches
+    no edit is charged to every edit on its nets, or to all of them when it
+    names none or cannot be located: a new finding nobody owns still reverts
+    the run, never passes it.
+    """
+    from shapely.geometry import Point
+
+    from kicad_tools.schema.pcb import PCB
+
+    ox, oy = PCB.load(board)._board_origin
+    edits = list(repairer.edits)
+    geometry = {id(edit): repairer.touched_geometry(edit) for edit in edits}
+    by_added = {s.uuid: edit for edit in edits for s in edit.added}
+    offenders: list[tuple[Any, str, list[str]]] = []
+    for v in new:
+        reason = v.type_str if v.is_error else f"new_{v.type_str}"
+        points = [(loc.x_mm - ox, loc.y_mm - oy, loc.layer or "") for loc in v.locations]
+        nets = set(v.nets)
+        added_hits = [by_added[u] for u in v.witnesses if u in by_added]
+        if added_hits:
+            offenders.extend((edit, reason, []) for edit in added_hits)
+            continue
+        matched: list[Any] = []
+        for edit in edits:
+            geom = geometry[id(edit)]
+            if nets and edit.net_name not in nets:
+                continue
+            if not points or any(
+                geom.distance(Point(x, y)) <= _REDUNDANT_REACH_MM for x, y, _layer in points
+            ):
+                matched.append(edit)
+        if not matched:
+            matched = [e for e in edits if not nets or e.net_name in nets]
+        if not matched:
+            matched = list(edits)
+        dangling = list(v.witnesses) if v.type_str == "track_dangling" else []
+        offenders.extend((edit, reason, dangling) for edit in matched)
+    return offenders
+
+
+#: How far (mm) a new finding's reported point may lie from the copper an edit
+#: touched and still be the edit's: a leg is at most a trace width from its
+#: own centreline, and the rules report at the offending vertex or edge.
+_REDUNDANT_REACH_MM = 0.75
+#: Verified rounds per pass.  Each round either keeps every edit or puts at
+#: least one back and plans its finding's next legal path; a chain has at
+#: most a handful of paths, and a round that plans nothing new ends it.
+_REDUNDANT_TXN_ROUNDS = 8
+
+
+def _run_redundant_copper_pass(
+    *,
+    report: DRCReport,
+    args: argparse.Namespace,
+    pcb_path: Path,
+    output_path: Path,
+    violations: list,
+    pass_number: int,
+    earlier_saved: bool,
+    design_rules: DesignRules | None,
+) -> RedundantCopperResult:
+    """Remove hidden tracks and rewrite staircases / detours, keeping only the
+    edits the saved board confirms (Issue #10667).
+
+    The repairer gates every edit with the rule's own shortcut gates before
+    it is applied.  What those cannot see is judged here, on the saved board
+    after its pours are refilled: ``kct check``'s rule set (with the mask
+    assessment) and native DRC must report nothing new next to an edit's
+    copper -- no error, and no new ``sharp_trace_corner`` / ``mask_to_copper``
+    / ``track_dangling`` / ``physical_copper_gap`` warning (any new warning
+    under ``--no-new-warnings``) -- and the edited nets' pads must stay in the
+    groups they were in.  An edit that fails is put back
+    (:meth:`RedundantCopperRepairer.veto`) and the chain's next legal path is
+    planned in its place.  A covered edit whose removal left a stub dangling
+    widens to remove the stub when the stub's copper lies inside same-net
+    copper that stays.  A re-check that cannot run, or a finding no edit
+    owns, reverts every edit: an unverified edit is never kept.
+    """
+    result = RedundantCopperResult()
+    load_path = pcb_path
+    if not args.dry_run and output_path.exists() and (pass_number > 1 or earlier_saved):
+        load_path = output_path
+    try:
+        from kicad_tools.cli.check_cmd import build_check_rule_set
+        from kicad_tools.schema.pcb import PCB
+
+        load = PCB.load(load_path)
+        rule_set = build_check_rule_set(
+            load_path, manufacturer=args.mfr, layers=args.layers, pcb=load
+        )
+        checker = rule_set.checker
+        checker.fab_view = rule_set.manufacturer == "jlcpcb"
+        outer, policy = _board_gap_policy(load, rule_set.manufacturer, args.layers)
+        checker.fab_view_copper_oz = outer
+        checker.fab_view_gap_policy = policy
+        checker.mask_copper_request = default_request_for_manufacturer(rule_set.manufacturer)
+        repairer = RedundantCopperRepairer(
+            load_path,
+            rule=checker.redundant_copper_rule(),
+            design_rules=design_rules,
+            allow_junction_paths=True,
+        )
+    except Exception as e:
+        print(f"Error during redundant-copper repair: {e}", file=sys.stderr)
+        for v in violations:
+            nets = list(v.nets)
+            witnesses = list(v.witnesses or ())
+            result.skip(
+                v.type_str,
+                witnesses[0] if witnesses else "",
+                nets[0] if nets else "",
+                "recheck_unavailable",
+            )
+        return result
+    planned = repairer.plan(violations)
+    result = RedundantCopperResult(total=planned.total, edits=list(planned.edits))
+    if args.dry_run or not repairer.edits:
+        result.unrepaired = list(planned.unrepaired)
+        return result
+    net_by_witness = {w: v.nets[0] for v in violations if v.nets for w in v.witnesses}
+    # ``(rule, first witness)`` of each vetoed finding -> the veto's reason.
+    discarded: dict[tuple[str, str], str] = {}
+    declined = {(u.rule_id, u.uuid): u.reason for u in planned.unrepaired}
+    try:
+        with _with_project_rules(load_path, pcb_path, private=True) as candidate:
+            baseline: DRCReport | None = report  # the detection run, same rule set
+            if not (pass_number == 1 and not earlier_saved and not args.drc_report):
+                baseline = _run_python_drc(
+                    load_path,
+                    manufacturer=args.mfr,
+                    layers=args.layers,
+                    project_pcb_path=pcb_path,
+                    mask_copper=True,
+                    guard_warnings=True,
+                    copper_gap=True,
+                )
+            if baseline is None:
+                raise RuntimeError("could not run the pre-edit rule set")
+            has_zones = any(
+                zone.find("keepout") is None for zone in repairer.pcb._sexp.find_all("zone")
+            )
+            edited_nets = {e.net_name for e in repairer.edits} | {
+                n for v in violations for n in v.nets
+            }
+            pad_islands = (
+                _mask_pad_islands(candidate, edited_nets) if not args.no_connectivity_check else {}
+            )
+            native_before = _mask_native_state(candidate)
+
+            def revert(edit: Any, reason: str) -> None:
+                for gone in repairer.veto(edit, reason):
+                    # Edits dropped with it are planned again, not refused.
+                    if gone.reason != "replanned":
+                        discarded[(gone.rule_id, gone.uuid)] = gone.reason
+
+            verified_bytes: str | None = None
+            for _attempt in range(_REDUNDANT_TXN_ROUNDS):
+                if not repairer.edits:
+                    break
+                repairer.save(candidate)
+                if has_zones:
+                    from kicad_tools.cli.runner import run_refill_zones
+
+                    refill = run_refill_zones(candidate, require_save=True)
+                    if not refill.success:
+                        raise RuntimeError(
+                            f"could not persist refilled zone fills: {refill.stderr}"
+                        )
+                after = _run_python_drc(
+                    candidate,
+                    manufacturer=args.mfr,
+                    layers=args.layers,
+                    project_pcb_path=pcb_path,
+                    mask_copper=True,
+                    guard_warnings=True,
+                    copper_gap=True,
+                )
+                if after is None or _mask_assessment_missing(after):
+                    for edit in list(repairer.edits):
+                        revert(edit, "recheck_unavailable")
+                    break
+                new = _new_errors(
+                    [v for v in after.violations if _blocks_redundant_edit(v, args)],
+                    [v for v in baseline.violations if _blocks_redundant_edit(v, args)],
+                    _REDUNDANT_REACH_MM,
+                    {},
+                )
+                vetoed = False
+                widened = False
+                for edit, reason, dangling in _redundant_offenders(new, repairer, candidate):
+                    if edit not in repairer.edits:
+                        continue
+                    if (
+                        reason == "new_track_dangling"
+                        and edit.kind == "remove_covered"
+                        and dangling
+                        and repairer.widen(edit, dangling) is not None
+                    ):
+                        widened = True
+                        continue
+                    revert(edit, reason)
+                    vetoed = True
+                if repairer.edits:
+                    native_after = _mask_native_state(candidate)
+                    if native_after.opens > native_before.opens:
+                        for edit in list(repairer.edits):
+                            revert(edit, "native_open")
+                        vetoed = True
+                    elif (native_after.errors - native_before.errors).total():
+                        for edit, reason in _redundant_native_offenders(
+                            native_after, native_before, repairer
+                        ):
+                            if edit in repairer.edits:
+                                revert(edit, reason)
+                                vetoed = True
+                lost = _split_mask_nets(pad_islands, candidate) if pad_islands else set()
+                for edit in list(repairer.edits):
+                    if edit.net_name in lost:
+                        revert(edit, "pad_connection_lost")
+                        vetoed = True
+                if not vetoed and not widened:
+                    verified_bytes = candidate.read_text()
+                    break
+                # The findings put back get their chain's next legal path; when
+                # surviving edits remain, the next round must still save and
+                # verify them even if replanning adds nothing new.
+                if vetoed:
+                    again = repairer.plan(violations)
+                    declined = {(u.rule_id, u.uuid): u.reason for u in again.unrepaired}
+                if not repairer.edits:
+                    break
+            if verified_bytes is not None:
+                atomic_write_text(output_path, verified_bytes)
+            elif repairer.edits:
+                # Round limit exhausted before the surviving edits were
+                # verified on disk: never publish unverified bytes.
+                for edit in list(repairer.edits):
+                    discarded.setdefault((edit.rule_id, edit.uuid), "round_limit_exceeded")
+                repairer.reset()
+    except Exception as e:
+        print(f"Error during redundant-copper repair: {e}", file=sys.stderr)
+        for edit in list(repairer.edits):
+            discarded[(edit.rule_id, edit.uuid)] = "recheck_unavailable"
+        repairer.reset()
+    result.edits = list(repairer.edits)
+    # One line per finding the final board still carries: the veto its last
+    # path received, else why the plan had no path for it.  A finding whose
+    # first path was vetoed and whose next path was kept is repaired.
+    result.unrepaired = [
+        CopperUnrepaired(
+            rule_id=rule_id,
+            uuid=witnesses[0] if witnesses else "",
+            net_name=net_by_witness.get(witnesses[0] if witnesses else "", ""),
+            reason=discarded.get(
+                (rule_id, witnesses[0] if witnesses else ""),
+                declined.get((rule_id, witnesses[0] if witnesses else ""), "not_planned"),
+            ),
+        )
+        for rule_id, witnesses in sorted(repairer.live_findings())
+    ]
+    result.total = max(result.total, len(result.edits) + len(result.unrepaired))
+    return result
+
+
+def _redundant_native_offenders(
+    after: _MaskNativeState, before: _MaskNativeState, repairer: RedundantCopperRepairer
+) -> list[tuple[Any, str]]:
+    """``(edit, reason)`` for the native errors an edit's own copper carries."""
+    keys: Counter[tuple[str, str, tuple[str, ...]]] = after.errors - before.errors
+    offenders: list[tuple[Any, str]] = []
+    for (type_str, _rule, item_uuids), count in keys.items():
+        named = [edit for edit in repairer.edits if edit.uuids & set(item_uuids)]
+        if not named:
+            return [(edit, "new_drc_error") for edit in repairer.edits]
+        offenders.extend((edit, f"new_{type_str}") for edit in named for _ in range(count))
+    return offenders
+
+
 class _ElbowGapCheck:
     """Check proposed conductor gaps against the saved board's native mask measurements."""
 
@@ -1903,6 +2636,22 @@ class _ElbowGapCheck:
                         self.missed.add(uid)
 
 
+def _action_finding_persists(
+    action, violations: list[DRCViolation], parents: dict[str, str]
+) -> bool:
+    """Whether the finding an action was made for still names its conductor.
+
+    A pour relief edits one pad of a zone (issue #10664), so for it only an
+    error on that pad counts; every other action owns its whole conductor.
+    """
+    persisting = _persisting_mask_conductors(violations, parents)
+    if action.uuid not in persisting:
+        return False
+    if isinstance(action, MaskPourReliefAction):
+        return action.pad_uuid in _persisting_mask_openings(violations, action.uuid)
+    return True
+
+
 def _verify_mask_actions(
     result: MaskRepairResult,
     report: DRCReport,
@@ -1912,6 +2661,7 @@ def _verify_mask_actions(
     pad_islands: dict[str, list[frozenset]],
     *,
     lost_contacts: set[str] | None = None,
+    guard_baseline: DRCReport | None = None,
     creepage_before: Path | None = None,
     pass_number: int = 1,
 ) -> None:
@@ -1923,19 +2673,30 @@ def _verify_mask_actions(
         layers=args.layers,
         project_pcb_path=pcb_path,
         mask_copper=True,
+        guard_warnings=guard_baseline is not None,
         elbow_gaps=gaps,
     )
-    if after is not None and any(
-        v.type == ViolationType.MASK_TO_COPPER_INCOMPLETE for v in after.violations
-    ):
-        # The mask assessment could not complete (e.g. an unqualified
-        # KiCad): it proves nothing about the moves, so none are kept.
+    if _mask_assessment_missing(after, require_coverage=guard_baseline is not None):
+        if guard_baseline is not None:
+            raise _MaskAssessmentFailed(
+                "could not complete the mask assessment of the proposed board"
+            )
         after = None
-    before_keys = {finding_key(v) for v in mask_copper_violations(report.violations)}
-    after_errors = mask_copper_violations(after.violations) if after is not None else []
-    new_keys = {finding_key(v) for v in after_errors} - before_keys
+    parents = _split_parent_map(result.actions)
+    new_keys = (
+        _new_mask_keys(
+            guard_baseline or report,
+            after,
+            guard_warnings=guard_baseline is not None,
+            split_parents=parents,
+        )
+        if after is not None
+        else set()
+    )
+    unattributed_mask_finding = guard_baseline is not None and any(
+        not any(_mask_action_touches(act, set(key)) for act in result.actions) for key in new_keys
+    )
     touched = {u for key in new_keys for u in key}
-    persisting = {key[-1] for key in (finding_key(v) for v in after_errors) if key}
     regressed = (
         _moves_with_new_errors(
             after=after,
@@ -1943,6 +2704,7 @@ def _verify_mask_actions(
             output_path=candidate,
             pcb_path=pcb_path,
             args=args,
+            baseline=guard_baseline,
         )
         if after is not None
         else set()
@@ -1952,10 +2714,12 @@ def _verify_mask_actions(
     disconnected.update(lost_contacts or ())
     # A refill can split another net's pour. No action on that net can be
     # individually undone, so discard the private candidate as a whole.
-    unattributed = disconnected - {act.net_name for act in result.actions}
-    if unattributed:
+    disconnected_other_nets = disconnected - {
+        net for act in result.actions for net in _mask_action_nets(act)
+    }
+    if disconnected_other_nets:
         raise _MaskPadConnectionLost(
-            f"repair disconnected copper on {', '.join(sorted(unattributed))}"
+            f"repair disconnected copper on {', '.join(sorted(disconnected_other_nets))}"
         )
     worse_nets = (
         args.creepage.compare(
@@ -1969,17 +2733,17 @@ def _verify_mask_actions(
     for act in result.actions:
         if after is None:
             revert.append((act, "recheck_unavailable"))
-        elif act.net_name in disconnected:
+        elif _mask_action_nets(act) & disconnected:
             revert.append((act, "pad_connection_lost"))
-        elif act.uuid in persisting:
-            revert.append((act, "finding_not_cleared"))
-        elif _mask_action_touches(act, touched):
+        elif unattributed_mask_finding or _mask_action_touches(act, touched):
             revert.append((act, "new_mask_finding"))
+        elif _action_finding_persists(act, after.violations, parents):
+            revert.append((act, "finding_not_cleared"))
         elif act.uuid in gaps.missed:
             revert.append((act, "mask_margin_not_met"))
         elif act.uuid in regressed:
             revert.append((act, "new_drc_error"))
-        elif act.net_name in worse_nets:
+        elif _mask_action_nets(act) & worse_nets:
             revert.append((act, "creepage_worse"))
         else:
             keep.append(act)
@@ -2063,6 +2827,7 @@ def _attempt_granular_rollback(
     pass_number: int,
     mask_result: MaskRepairResult | None = None,
     copper_result: CopperGapResult | None = None,
+    redundant_result: RedundantCopperResult | None = None,
 ) -> tuple[bool, int, list[str]]:
     """Revert only the nudges that touched a regressed net.
 
@@ -2092,16 +2857,25 @@ def _attempt_granular_rollback(
     actions = list(drill_result.actions)
     mask_actions = list(mask_result.actions) if mask_result is not None else []
     copper_actions = list(copper_result.actions) if copper_result is not None else []
-    total = len(nudges) + len(actions) + len(mask_actions) + len(copper_actions)
+    redundant_edits = list(redundant_result.edits) if redundant_result is not None else []
+    total = (
+        len(nudges) + len(actions) + len(mask_actions) + len(copper_actions) + len(redundant_edits)
+    )
 
     # No nudges were applied this pass -- nothing to do.
     if total == 0:
         return (False, 0, [])
 
+    # Redundant-copper edits are verified as one saved board; never leave them
+    # half-reverted on a connectivity regression.
+    if redundant_edits:
+        output_path.write_bytes(snapshot)
+        return (True, 0, [])
+
     # Identify offenders by net_name membership.
     offending_nudges = [n for n in nudges if n.net_name in regressed]
     offending_actions = [a for a in actions if a.net_name in regressed]
-    offending_mask = [a for a in mask_actions if a.net_name in regressed]
+    offending_mask = [a for a in mask_actions if _mask_action_nets(a) & regressed]
     offending_copper = [a for a in copper_actions if a.net_name in regressed]
     offender_count = (
         len(offending_nudges) + len(offending_actions) + len(offending_mask) + len(offending_copper)
@@ -2321,6 +3095,7 @@ def _run_python_drc(
     mask_copper: bool = False,
     copper_gap: bool = False,
     elbow_gaps: _ElbowGapCheck | None = None,
+    guard_warnings: bool = False,
 ) -> DRCReport | None:
     """Run ``kct check``'s rule set and convert the results into a DRCReport.
 
@@ -2332,9 +3107,8 @@ def _run_python_drc(
     (:func:`kicad_tools.cli.check_cmd.build_check_rule_set`) and runs it
     through the CLI's own dispatch.
 
-    Unrepairable advisories (topology findings, declaration gaps) and waived
-    findings are dropped from the converted report -- see
-    :data:`_UNREPAIRABLE_TOPOLOGY_RULE_IDS`.
+    Waived findings are dropped. Unrepairable advisories (topology findings,
+    declaration gaps) are retained only for the guarded comparison.
 
     Args:
         pcb_path: The board whose copper is checked.
@@ -2348,6 +3122,8 @@ def _run_python_drc(
             policy, as ``kct check --mfr`` does (Issue #9334).  Off by default:
             the assessment runs kicad-cli twice and fix-drc only needs it when
             mask findings are in scope.
+        guard_warnings: Include topology advisories and graded fab-view gaps in
+            the before/after population used by the guarded mask repair.
         copper_gap: Resolve the stackup's fab-view gap bands onto the checker
             so ``physical_copper_gap`` is severity-graded, as ``kct check``
             does (Issue #9332).  Off by default: without bands the gap pass
@@ -2362,6 +3138,7 @@ def _run_python_drc(
         project = Path(project_pcb_path) if project_pcb_path is not None else Path(pcb_path)
         pcb = PCB.load(pcb_path)
         rule_set = build_check_rule_set(project, manufacturer=manufacturer, layers=layers, pcb=pcb)
+        stock_mask_request = None
         if mask_copper:
             request = default_request_for_manufacturer(rule_set.manufacturer)
             if (
@@ -2376,11 +3153,12 @@ def _run_python_drc(
                 # elbow gap even beyond the usual advisory range. Its error
                 # clearance and the stock manufacturer's policy stay intact.
                 if measure_mask_gap_mm > (policy.warning_clearance_mm or policy.clearance_mm):
+                    stock_mask_request = request
                     request = replace(
                         request, policy=replace(policy, warning_clearance_mm=measure_mask_gap_mm)
                     )
             rule_set.checker.mask_copper_request = request
-        if copper_gap:
+        if copper_gap or guard_warnings:
             outer, policy = _board_gap_policy(pcb, rule_set.manufacturer, layers)
             rule_set.checker.fab_view = rule_set.manufacturer == "jlcpcb"
             rule_set.checker.fab_view_copper_oz = outer
@@ -2389,10 +3167,23 @@ def _run_python_drc(
         if elbow_gaps and elbow_gaps.required:
             # Use the physical observations before waiver and severity filtering.
             elbow_gaps.check(results.mask_copper_assessments)
+        if (
+            guard_warnings
+            and stock_mask_request is not None
+            and not any(v.rule_id == "mask_to_copper_incomplete" for v in results.violations)
+        ):
+            # An explicit elbow margin can reach beyond the manufacturer's
+            # warning band. Its extra measurements only check that elbow;
+            # compare warnings on the same policy that produced the baseline.
+            rule_set.checker.mask_copper_request = stock_mask_request
+            results = run_check_rule_set(rule_set)
+        # The ordinary repairer only needs repairable rules. The guarded
+        # comparison also needs topology and fab-gap findings the nightly grades.
         results.violations = [
             v
             for v in results.violations
-            if v.rule_id not in _UNREPAIRABLE_TOPOLOGY_RULE_IDS and not getattr(v, "waived", False)
+            if (guard_warnings or v.rule_id not in _UNREPAIRABLE_TOPOLOGY_RULE_IDS)
+            and not getattr(v, "waived", False)
         ]
 
         return drc_results_to_report(results, pcb_path)
@@ -2445,6 +3236,7 @@ def _recheck_dict(recheck: Recheck, errors_before: int) -> dict:
                 "engine": e.engine,
                 "ran": e.ran,
                 "targeted_errors": len(e.targeted_errors),
+                "targeted_warnings": len(e.targeted_warnings),
                 "other_errors": e.other_errors,
                 "note": e.note,
             }
@@ -2462,6 +3254,16 @@ def _recheck_dict(recheck: Recheck, errors_before: int) -> dict:
             }
             for e in recheck.engines
             for v in e.targeted_errors
+        ],
+        "remaining_warnings": [
+            {
+                "engine": e.engine,
+                "type": v.type_str,
+                "message": v.message,
+                "nets": list(v.nets),
+            }
+            for e in recheck.engines
+            for v in e.targeted_warnings
         ],
     }
 
@@ -2481,6 +3283,7 @@ def _print_json(
     drill_result = last.drill_result if last else DrillRepairResult()
     mask_result = last.mask_result if last else MaskRepairResult()
     copper_result = last.copper_result if last else CopperGapResult()
+    redundant_result = last.redundant_result if last else RedundantCopperResult()
 
     # Compute overall totals across all passes
     total_repaired_all = sum(p.repaired for p in pass_results)
@@ -2513,6 +3316,7 @@ def _print_json(
             + drill_result.total_violations
             + mask_result.total_violations
             + copper_result.total_violations
+            + redundant_result.total
         )
         if rolled_back:
             total_repaired = 0
@@ -2522,6 +3326,7 @@ def _print_json(
                 + (drill_result.repaired - drill_reverted)
                 + (mask_result.repaired - mask_reverted)
                 + (copper_result.repaired - copper_reverted)
+                + redundant_result.repaired
             )
         else:
             total_repaired = (
@@ -2529,6 +3334,7 @@ def _print_json(
                 + drill_result.repaired
                 + mask_result.repaired
                 + copper_result.repaired
+                + redundant_result.repaired
             )
     else:
         # Multi-pass: first pass had the original count; total repaired is cumulative
@@ -2557,6 +3363,7 @@ def _print_json(
         effective_drill_repaired = drill_result.repaired
         effective_mask_repaired = mask_result.repaired
         effective_copper_repaired = copper_result.repaired
+    effective_redundant_repaired = 0 if rolled_back else redundant_result.repaired
 
     data: dict = {
         "dry_run": dry_run,
@@ -2662,6 +3469,13 @@ def _print_json(
             ],
             "unrepaired": [u.to_dict() for u in copper_result.unrepaired],
         },
+        "redundant_copper": {
+            "violations": redundant_result.total,
+            "repaired": effective_redundant_repaired,
+            "by_rule": redundant_result.by_rule(),
+            "edits": [e.to_dict() for e in redundant_result.edits],
+            "unrepaired": [u.to_dict() for u in redundant_result.unrepaired],
+        },
     }
 
     # Add connectivity_check section when any pass has connectivity data
@@ -2727,11 +3541,13 @@ def _print_summary(
         drill_result = last.drill_result if last else DrillRepairResult()
         mask_result = last.mask_result if last else MaskRepairResult()
         copper_result = last.copper_result if last else CopperGapResult()
+        redundant_result = last.redundant_result if last else RedundantCopperResult()
         total_violations = (
             clearance_result.total_violations
             + drill_result.total_violations
             + mask_result.total_violations
             + copper_result.total_violations
+            + redundant_result.total
         )
 
         # Issue #2851: when a rollback occurred (full or partial), the
@@ -2754,18 +3570,33 @@ def _print_summary(
             drill_repaired = 0
             mask_repaired = 0
             copper_repaired = 0
+            redundant_repaired = 0
         elif partial_rolled_back:
             clearance_repaired = clearance_result.repaired - clearance_reverted
             drill_repaired = drill_result.repaired - drill_reverted
             mask_repaired = mask_result.repaired - mask_reverted
             copper_repaired = copper_result.repaired - copper_reverted
-            total_repaired = clearance_repaired + drill_repaired + mask_repaired + copper_repaired
+            redundant_repaired = redundant_result.repaired
+            total_repaired = (
+                clearance_repaired
+                + drill_repaired
+                + mask_repaired
+                + copper_repaired
+                + redundant_repaired
+            )
         else:
             clearance_repaired = clearance_result.repaired
             drill_repaired = drill_result.repaired
             mask_repaired = mask_result.repaired
             copper_repaired = copper_result.repaired
-            total_repaired = clearance_repaired + drill_repaired + mask_repaired + copper_repaired
+            redundant_repaired = redundant_result.repaired
+            total_repaired = (
+                clearance_repaired
+                + drill_repaired
+                + mask_repaired
+                + copper_repaired
+                + redundant_repaired
+            )
 
         print(f"{action} {total_repaired}/{total_violations} DRC violations")
         if clearance_result.total_violations > 0:
@@ -2776,6 +3607,8 @@ def _print_summary(
             print(f"  Mask-to-copper: {mask_repaired}/{mask_result.total_violations}")
         if copper_result.total_violations > 0:
             print(f"  Copper gap (same-net): {copper_repaired}/{copper_result.total_violations}")
+        if redundant_result.total > 0:
+            print(f"  Redundant copper: {redundant_repaired}/{redundant_result.total}")
     else:
         # Multi-pass: per-pass progress
         total_repaired_all = sum(p.repaired for p in pass_results)
@@ -2820,6 +3653,7 @@ def _print_text(
     drill_result = last.drill_result if last else DrillRepairResult()
     mask_result = last.mask_result if last else MaskRepairResult()
     copper_result = last.copper_result if last else CopperGapResult()
+    redundant_result = last.redundant_result if last else RedundantCopperResult()
     action = "Would repair" if dry_run else "Repaired"
 
     # Issue #2839: when the final pass was rolled back due to a connectivity
@@ -3034,6 +3868,25 @@ def _print_text(
             for reason, count in sorted(copper_reasons.items(), key=lambda kv: -kv[1]):
                 print(f"    {reason}: {count}")
 
+    if redundant_result.total > 0:
+        print(f"\n{'-' * 60}")
+        effective_redundant = 0 if rolled_back else redundant_result.repaired
+        suffix = " (reverted)" if rolled_back else ""
+        print(f"REDUNDANT COPPER: {effective_redundant}/{redundant_result.total}{suffix}")
+        for edit in redundant_result.edits[:5]:
+            print(f"  [{edit.kind.upper()}] {edit.net_name} {edit.layer}: {edit.detail}")
+        if len(redundant_result.edits) > 5:
+            print(f"  ... and {len(redundant_result.edits) - 5} more")
+        if redundant_result.unrepaired:
+            redundant_reasons: dict[str, int] = {}
+            for redundant_item in redundant_result.unrepaired:
+                redundant_reasons[redundant_item.reason] = (
+                    redundant_reasons.get(redundant_item.reason, 0) + 1
+                )
+            print(f"  Not repaired ({len(redundant_result.unrepaired)}):")
+            for reason, count in sorted(redundant_reasons.items(), key=lambda kv: -kv[1]):
+                print(f"    {reason}: {count}")
+
     # Show skipped totals
     total_skipped = (
         clearance_result.skipped_exceeds_max
@@ -3119,6 +3972,7 @@ def _print_recheck_text(
         if engine.ran:
             print(
                 f"  {engine.engine}: {len(engine.targeted_errors)} targeted error(s), "
+                f"{len(engine.targeted_warnings)} targeted warning(s), "
                 f"{engine.other_errors} other error(s)"
             )
         else:
@@ -3152,6 +4006,10 @@ def _print_recheck_text(
             print(f"  [{engine.engine}] {_violation_line(violation)}")
         if len(engine.targeted_errors) > 15:
             print(f"  [{engine.engine}] ... and {len(engine.targeted_errors) - 15} more")
+        for violation in engine.targeted_warnings[:15]:
+            print(f"  [{engine.engine}] {_violation_line(violation)}")
+        if len(engine.targeted_warnings) > 15:
+            print(f"  [{engine.engine}] ... and {len(engine.targeted_warnings) - 15} more")
     if non_targeted > 0:
         print(f"  Non-repairable: {non_targeted} (edge clearance, dimension, silkscreen, etc.)")
 
