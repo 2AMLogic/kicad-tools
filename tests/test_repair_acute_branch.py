@@ -493,7 +493,8 @@ def test_board03_acute_branches_are_rerouted_from_the_committed_copper(tmp_path)
     The published copper still carries the staircases the redundant-copper
     cleanup rewrites, so a right-angle entry that turns its own feeding tracks
     into a reportable staircase is refused here more often than on the cleaned
-    board (22 sites to 3 there; see ``engineering/acute-branch-10732.json``).
+    published board (22 sites to 3 in its verified cleanup). The coordinated
+    reissue input has its own measurement in ``engineering/acute-branch-10732.json``.
     """
     board, pcb = _board03(tmp_path)
     findings = _sharp(pcb)

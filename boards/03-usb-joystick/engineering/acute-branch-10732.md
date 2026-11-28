@@ -1,29 +1,29 @@
 # Board 03 acute-branch measurement (Issue #10732)
 
-Produced by `engineering/acute_branch_10732.py` (SHA-256 `8c7ad142450a9216f7615177a44140f5cd4f1035b8ed1e88f285f411d25b8056`) on 2026-11-28T13:43:40Z in 858 s, on KiCad 10.0.6 (`kicad/kicad@sha256:18693567392b80da435f9fa952ce3a3e534c66eb5a6033f5b9c80aa3b19dd3ec`), from the published routed PCB `output/usb_joystick_routed.kicad_pcb` (SHA-256 `4d3ad6dad097f7722c0587649156ad504bd158510d712461ccd8c6a35b8cde7d`) at `ed3bad72a1fc486592603ff7b82e6cc6d4a9d387`. The machine-readable record is `acute-branch-10732.json` next to this note.
+Produced by `engineering/acute_branch_10732.py` (SHA-256 `c2a63b77b6c3991f70f1df5fd3cb601bc81990f467c1aea27fe88c245d6e2790`) on 2026-11-28T18:30:45Z in 374 s, on KiCad 10.0.6 (native kicad-cli), from tool revision `6cb5b5bc3e5bcbcfdeabb8db4d79125da30839bb`. The full record is `acute-branch-10732.json`.
 
-This is the public stand-in, not the coordinated reissue input: the tool-generated rebuild #8900 measures from is not on `main`. The run is the readiness copper cleanup's order on a scratch copy -- `dedupe`, `kct fix-drc --only redundant-copper` (#10667), then `kct fix-drc --only acute-branch` (this issue) -- with each stage measured on its saved bytes.
+Input PCB `/coordinated/usb_joystick_routed.kicad_pcb` has SHA-256 `28abe0206cc0f39302c0338056bc112d4878abbc9650cec2a80444153fe06bbf`.
+Reviewed routing plan `/reviewed/routing-plan.json` has SHA-256 `1a061a05d8adb37f54e85bad5d63c8d8ce79ce06a6cbdf0d6a3f8709fc14679b`.
+
+The run measured a scratch copy after each step of the readiness copper cleanup.
 
 ## Stages
 
 | Stage | `sharp_trace_corner` sites | PCB SHA-256 | `kct check` errors / warnings |
 | --- | ---: | --- | --- |
-| `input` | 25 | `4d3ad6dad097f772` | 71 / 386 |
-| `dedupe` | 25 | `ba43fb2d44c07e64` | not measured |
-| `redundant-copper` | 22 | `739600ac1f4959fb` | 49 / 146 |
-| `acute-branch` | 3 | `d981d3bf03331319` | 48 / 124 |
+| `input` | 19 | `28abe0206cc0f393` | 0 / 133 |
+| `dedupe` | 19 | `28abe0206cc0f393` | not measured |
+| `redundant-copper` | 19 | `28abe0206cc0f393` | 0 / 133 |
+| `acute-branch` | 2 | `790cc42d4c3457d5` | 0 / 116 |
 
 ## Acute-branch pass
 
-`kct fix-drc --only acute-branch --mfr jlcpcb-tier1` planned 23 tap findings and kept 20 edits, each re-checked on the saved, refilled board with `kct check`'s rule set and native DRC (exit 2: the residuals below).
+`kct fix-drc --only acute-branch --mfr jlcpcb-tier1` planned 19 tap findings and kept 17 edits, each re-checked on the saved, refilled board with `kct check`'s rule set and native DRC. The command exited 2.
 
-| Residual site | Reason |
-| --- | --- |
-| `BTN3` B.Cu (33.200, 34.800), 45 deg | `new_redundant_copper_staircase` |
-| `JOY_X` F.Cu (36.800, 27.200), 45 deg | `new_redundant_copper_staircase` |
-| `JOY_Y` B.Cu (22.000, 29.600), 45 deg | `new_redundant_copper_staircase` |
-
-Each residual is a tap whose every right-angle entry turns its own feeding tracks, or the carrier it lands on, into a chain the `redundant_copper` rule then reports as a staircase; the repair refuses that trade rather than swapping one warning for another.
+| Residual site (sheet coordinates in mm) | Tap or junction | Reason |
+| --- | --- | --- |
+| `BTN3` B.Cu (141.700000, 92.300000), 45° | `0c779142-4bf7-5089-850e-3f4e82c4685b` | `new_redundant_copper_staircase` |
+| `JOY_X` F.Cu (145.300000, 84.700000), 45° | `c5087b5c-a1d6-5124-9a05-a03e5c694a7e` | `new_redundant_copper_staircase` |
 
 ## Saved and refilled copper
 
@@ -33,14 +33,14 @@ Each residual is a tap whose every right-angle entry turns its own feeding track
 | Native DRC, independently refilled copy | 0 violations / 0 opens | 0 violations / 0 opens |
 | KiCad physical pad groups | 27 groups / 142 pads | 27 groups / 142 pads |
 | Copper and label LVS | label clean, copper clean, 129 bound pads | label clean, copper clean, 129 bound pads |
-| USB D+ / D- copper length (mm) | 15.790878 / 15.790878 | 15.790878 / 15.790878 |
+| USB D+ / D- copper length (mm) | 15.917195 / 15.924847 | 15.917195 / 15.924847 |
 | USB common coupled run (mm) | 4.070927 | 4.070927 |
-| USB D+ / D- skew (mm) | 0.000000 | 0.000000 |
-| `kct check` (jlcpcb-tier1) errors / warnings | 71 / 386 | 48 / 124 |
-| Mask assessment | complete, 465 `mask_to_copper*` findings | complete, 368 `mask_to_copper*` findings |
-| Strict manufacturing check (`check_manufacturing.py`) | 0 errors / 307 warnings | 0 errors / 51 warnings |
+| USB D+ / D- skew (mm) | 0.007652 | 0.007652 |
+| `kct check` (jlcpcb-tier1) errors / warnings | 0 / 133 | 0 / 116 |
+| Mask assessment | complete, 359 `mask_to_copper*` findings | complete, 359 `mask_to_copper*` findings |
+| Strict manufacturing check (`check_manufacturing.py`) | 0 errors / 33 warnings | 0 errors / 16 warnings |
 
-`routing_plan.usb_geometry` accepted both boards (at most 2.5 mm of D+ / D- skew). The strict check's ERC leg reads `FAILED` (0 error(s), 1 warning(s) (strict)) on the input and `FAILED` (0 error(s), 1 warning(s) (strict)) on the result; the record keeps its detail (a warning about the host's KiCad library tables, not a schematic defect). Its manifest leg is `NOT RUN` because the scratch copy carries no manufacturing bundle: the package and release stay with #8900.
+The strict check recorded ERC `PASSED` (0 error(s), 0 warning(s)) on the input and `PASSED` (0 error(s), 0 warning(s)) after cleanup. Its final manifest check was `NOT RUN`. The manufacturing reissue is tracked in #8900.
 
 ## Rule-set census
 
@@ -48,17 +48,11 @@ Each residual is a tap whose every right-angle entry turns its own feeding track
 | --- | ---: | ---: | ---: |
 | `bypass_distance_unassociated` | 7 | 7 | 7 |
 | `diffpair_routing_continuity` | 1 | 1 | 1 |
-| `mask_to_copper` | 464 | 368 | 367 |
+| `mask_to_copper` | 358 | 358 | 358 |
 | `mask_to_copper_openings` | 1 | 1 | 1 |
-| `netclass_sidecar_mismatch` | 9 | 9 | 9 |
-| `pad_grid` | 2 | 2 | 2 |
+| `netclass_sidecar_mismatch` | 5 | 5 | 5 |
 | `plane_split` | 2 | 2 | 2 |
-| `pour_slot` | 25 | 16 | 14 |
-| `redundant_copper_covered` | 52 | 0 | 0 |
-| `redundant_copper_duplicate` | 134 | 0 | 0 |
-| `redundant_copper_staircase` | 37 | 1 | 0 |
-| `sharp_trace_corner` | 25 | 22 | 3 |
-| `silk_hole_overlap` | 6 | 6 | 6 |
-| `silk_pad_clearance` | 21 | 21 | 21 |
+| `pour_slot` | 7 | 7 | 7 |
+| `sharp_trace_corner` | 19 | 19 | 2 |
 
-The acute-branch pass moved `mask_to_copper` 368 -> 367, `pour_slot` 16 -> 14, `redundant_copper_staircase` 1 -> 0, `sharp_trace_corner` 22 -> 3; every other count is the redundant-copper stage's.
+Rule counts changed by the acute-branch pass include `sharp_trace_corner` 19 -> 2.
