@@ -908,9 +908,11 @@ the export. `kct export` only reads the declared files: it never runs a simulato
 project command, parses no waveforms and converts no units. Boards without a
 declaration export exactly as before.
 
-Declare the cases beside the board, in `<board stem>.simulations.json`. Paths are
-project-relative and must stay inside the project root (symlinks that leave it are
-rejected). Bounds are inclusive; give `upper`, `lower` or both.
+Declare the cases beside the board, in `<board stem>.simulations.json`. Both the
+declaration itself and every path it names must stay inside the project root (symlinks
+that leave it are rejected). `inputs` lists extra files beyond `deck` and must not
+repeat the deck or duplicate a path. Bounds are inclusive; give `upper`, `lower` or
+both.
 
 ```json
 {"cases": [
@@ -943,11 +945,13 @@ checked, so an obsolete measurement cannot pass. Each case gets one verdict:
 | `invalid` | malformed declaration or record, mismatched case/quantity/unit, non-finite value |
 
 Verdicts appear as one row per case in the bundle `README.txt` (next to a separate
-`Native DRC:` line) and in `manifest.json` under `simulation`, with the tested and
-current digests. They are reported as export warnings and never change the export
-outcome, and native DRC and preflight results are untouched. The declaration, decks,
-results and inputs are copied under `simulation/<case>/` and hashed in `files`, so
-`verify_manifest` works after the bundle leaves the source tree.
+`Native DRC:` line reserved for `kicad-cli` reports) and in `manifest.json` under
+`simulation`, with the tested and current digests. They are reported as export warnings
+and never change the export outcome, and native DRC and preflight results are untouched.
+The declaration, decks, results and inputs are copied under `simulation/<case>/` and
+hashed in `files`, so `verify_manifest` works after the bundle leaves the source tree;
+stale cleanup removes only files owned by the prior export manifest and leaves unrelated
+files under `simulation/` untouched.
 
 ## Other Manufacturers
 
