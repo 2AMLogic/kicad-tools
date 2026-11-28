@@ -315,6 +315,7 @@ def test_filtered_empty_live_page_can_continue(capsys):
 
 def test_offline_does_not_repeat_page_one():
     from unittest.mock import Mock
+
     from kicad_tools.parts.lcsc import LCSCClient, LCSCUnavailableError
 
     catalog = Mock()
