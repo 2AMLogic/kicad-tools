@@ -119,6 +119,13 @@ class ManufacturingConfig(AssemblyConfig):
 
     # When True (default), generate a README.txt explaining the output files.
     include_readme: bool = True
+    # Board-specific ordering instructions written as ``README.txt`` in place
+    # of the generated file listing (Issue #10755).  The exporter writes it
+    # before the manifest hashes the bundle, so the delivered bytes are the
+    # verified ones; a README rewritten after ``export`` leaves the manifest
+    # describing the file it just hashed.  ``None`` (default) generates the
+    # listing.  Ignored when ``include_readme`` is False.
+    readme_text: str | None = None
 
     # When True (default), emit a sibling ``<board>.kicad_pro`` (and
     # ``.kicad_dru``) next to the source PCB populated from the target
@@ -3957,7 +3964,16 @@ class ManufacturingPackage:
         return group_tht_exclusions(result.assembly_result.tht_excluded)
 
     def _generate_readme(self, out_dir: Path, result: ManufacturingResult) -> None:
-        """Generate a README.txt describing the manufacturing package contents."""
+        """Write ``README.txt``: the configured board instructions, or the package listing."""
+        readme_path = out_dir / "README.txt"
+        if self.config.readme_text is not None:
+            # Issue #10755: the curated text is written here, ahead of the
+            # manifest (Step 4), so the hash it records describes the README
+            # that ships.
+            readme_path.write_text(self.config.readme_text, encoding="utf-8")
+            result.readme_path = readme_path
+            logger.info(f"Wrote README: {readme_path}")
+            return
         lines = [
             f"Manufacturing Package for {self.pcb_path.stem}",
             "=" * 50,
@@ -4143,7 +4159,6 @@ class ManufacturingPackage:
             lines.extend(reviewed_copper_lines(result.reviewed_copper)[1:])
             lines.append("")
 
-        readme_path = out_dir / "README.txt"
         readme_path.write_text("\n".join(lines), encoding="utf-8")
         result.readme_path = readme_path
         logger.info(f"Generated README: {readme_path}")

@@ -3075,7 +3075,11 @@ def finalize_silkscreen(routed_path: Path) -> bool:
 
 def generate_manufacturing(routed_path: Path, output_dir: Path) -> bool:
     """Export the assembly bundle with the reviewed paid-drill native rules."""
-    from kicad_tools.export.manufacturing import ManufacturingConfig, ManufacturingPackage
+    from kicad_tools.export.manufacturing import (
+        ManufacturingConfig,
+        ManufacturingPackage,
+        verify_manifest,
+    )
     from kicad_tools.export.preflight import PreflightConfig
 
     process = runpy.run_path(str(Path(__file__).with_name("manufacturing_process.py")))
@@ -3096,8 +3100,10 @@ def generate_manufacturing(routed_path: Path, output_dir: Path) -> bool:
     # 0.300 mm drill order), and the manifest's ERC preflight leg reads the
     # shipped zero-violation native ERC report instead of "no ERC report
     # found".  The curated README (order instructions, U1 no-substitution,
-    # power limits) is rewritten after the export so the generic generator
-    # cannot drop it again.
+    # power limits) is handed to the exporter (Issue #10755): it writes the
+    # text before the manifest hashes the bundle, so the delivered README is
+    # the one the manifest verifies.  Rewriting it after the export left the
+    # manifest describing the generic README the exporter had just hashed.
     erc_report = routed_path.parent / "native-erc.json"
     package = ManufacturingPackage(
         pcb_path=routed_path,
@@ -3108,6 +3114,7 @@ def generate_manufacturing(routed_path: Path, output_dir: Path) -> bool:
             emit_drc_constraints=False,
             report_design_rules=process["process_rules"](),
             preflight=PreflightConfig(erc_report_path=erc_report if erc_report.is_file() else None),
+            readme_text=CURATED_README,
         ),
     )
     result = package.export(mfr_dir)
@@ -3117,7 +3124,21 @@ def generate_manufacturing(routed_path: Path, output_dir: Path) -> bool:
         for error in result.errors:
             print(f"   Export error: {error}")
         return False
-    (mfr_dir / "README.txt").write_text(CURATED_README, encoding="utf-8")
+    # The bundle must verify against its own manifest: the manifest reader
+    # checks the size and SHA-256 of every delivered file, the README included.
+    manifest_path = result.manifest_path
+    if manifest_path is None:
+        print("   Export error: no manufacturing manifest was written")
+        return False
+    problems = verify_manifest(manifest_path)
+    for problem in problems:
+        print(f"   Manifest error: {problem}")
+    if problems:
+        return False
+    readme = result.readme_path
+    if readme is None or readme.read_bytes() != CURATED_README.encode("utf-8"):
+        print("   Export error: README.txt does not carry the curated ordering instructions")
+        return False
 
     process["validate_process"](routed_path)
 
