@@ -1,6 +1,6 @@
 # Board 03 acute-branch measurement (Issue #10732)
 
-Produced by `engineering/acute_branch_10732.py` (SHA-256 `c2a63b77b6c3991f70f1df5fd3cb601bc81990f467c1aea27fe88c245d6e2790`) on 2026-11-28T18:30:45Z in 374 s, on KiCad 10.0.6 (native kicad-cli), from tool revision `6cb5b5bc3e5bcbcfdeabb8db4d79125da30839bb`. The full record is `acute-branch-10732.json`.
+Produced by `engineering/acute_branch_10732.py` (SHA-256 `ecb3ac3bc762e3b985c30e078513d52e785d577ae2b352c3043455f5ecf471be`) on 2026-11-28T20:41:54Z in 384 s, on KiCad 10.0.6 (native kicad-cli), from tool revision `317ad183b5861b95dee42fcb86a130e0cc338da7`. The full record is `acute-branch-10732.json`.
 
 Input PCB `/coordinated/usb_joystick_routed.kicad_pcb` has SHA-256 `28abe0206cc0f39302c0338056bc112d4878abbc9650cec2a80444153fe06bbf`.
 Reviewed routing plan `/reviewed/routing-plan.json` has SHA-256 `1a061a05d8adb37f54e85bad5d63c8d8ce79ce06a6cbdf0d6a3f8709fc14679b`.
