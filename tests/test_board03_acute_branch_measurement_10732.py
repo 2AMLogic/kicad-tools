@@ -128,7 +128,7 @@ def test_acute_branch_stage_carries_the_criterion_and_each_residuals_reason():
     assert all(item["reason"] for item in last["unrepaired"])
     # The tool clears most of what the redundant-copper cleanup leaves.
     before = len(record["stages"]["redundant-copper"]["sharp_trace_corner"])
-    assert (before, last["repaired"], len(residuals)) == (19, 17, 2)
+    assert (before, last["repaired"], len(residuals)) == (19, 18, 1)
     for stage in (record["stages"]["input"], last):
         for key in ("native_saved", "native_refilled"):
             assert (stage[key]["violations"], stage[key]["opens"]) == (0, 0)
