@@ -2164,46 +2164,6 @@ def relocate_drill_clearance_step(routed_path: Path) -> bool:
 # collapse a chain whose legs change width (board 04's OSC_OUT B.Cu escape
 # steps through 0.127 / 0.15 / 0.2 mm), and the passes that would collapse it
 # also rewrite copper the reviewed escapes depend on.
-#: Rounds of flag-and-collapse before giving up (one is enough on this board;
-#: a second only runs if collapsing one chain exposes another).
-_STAIRCASE_MAX_ROUNDS = 6
-
-
-def _staircase_clear_path(
-    rule: Any, chain: list[Any], layer: str
-) -> tuple[list[tuple[float, float]] | None, float, int]:
-    """The replacement path for one flagged chain: ``(points, width, net)``.
-
-    Mirrors ``RedundantCopperRule._report_staircase``'s candidate order
-    (diagonal-first, then orthogonal-first) and re-validates the winner with
-    the rule's own ``_path_clear`` -- the same oracle that decided the finding
-    was reportable -- so the copper laid here is the copper the rule asked for.
-    ``points`` is None when no candidate is clear (the rule should then not
-    have reported the chain; the caller refuses rather than guessing).
-    """
-    pts = [chain[0][1], *[step[2] for step in chain]]
-    start, end = pts[0], pts[-1]
-    bends = rule._bend_count(pts)
-    dx, dy = end[0] - start[0], end[1] - start[1]
-    diag = min(abs(dx), abs(dy))
-    mid_diagonal = (start[0] + math.copysign(diag, dx), start[1] + math.copysign(diag, dy))
-    mid_orthogonal = (end[0] - math.copysign(diag, dx), end[1] - math.copysign(diag, dy))
-    if diag < 1e-6 or math.dist(mid_diagonal, end) < 1e-6:
-        candidates = [[start, end]]
-    else:
-        candidates = [[start, mid_diagonal, end], [start, mid_orthogonal, end]]
-
-    net = chain[0][0].net_number
-    width = max(segment.width for segment, _from, _to in chain)
-    for candidate in candidates:
-        if rule._bend_count(candidate) >= bends:
-            continue
-        legs = list(zip(candidate, candidate[1:], strict=False))
-        if rule._path_clear(legs, net, layer, width):
-            return candidate, width, net
-    return None, width, net
-
-
 def _reviewed_design_rules() -> Any:
     """The reviewed paid-drill ``DesignRules`` the board's own gate checks against."""
     return runpy.run_path(str(Path(__file__).with_name("manufacturing_process.py")))[
@@ -2225,67 +2185,39 @@ def compress_staircases(routed_path: Path) -> bool:
     establishes is preserved by construction.  Returns False (fails the
     recipe) if any chain the rule flags is still flagged at the end.
     """
-    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.drc.repair_redundant_copper import RedundantCopperRepairer
     from kicad_tools.validate.rules.redundant_copper import RedundantCopperRule
-
-    class _FlaggedChains(RedundantCopperRule):
-        """The rule, plus the chains behind each staircase finding."""
-
-        def __init__(self) -> None:
-            super().__init__()
-            self.flagged: list[tuple[list[Any], str, str]] = []
-
-        def _report_staircase(  # type: ignore[no-untyped-def]
-            self, chain, label, layer, results, terminal_shapes
-        ):
-            before = len(results.violations)
-            reported = super()._report_staircase(chain, label, layer, results, terminal_shapes)
-            if len(results.violations) > before:
-                self.flagged.append((chain, label, layer))
-            return reported
 
     print("\n" + "=" * 60)
     print("Compressing track staircases (issue #8844)...")
     print("=" * 60)
 
-    # Issue #9097: judge the chains with the SAME clearance the reviewed gate
-    # (``check_manufacturing.make_checker``) hands the rule -- the paid
-    # process's ``min_clearance_mm``.  A bare ``check(pcb, None)`` falls back to
-    # the rule's 0.2 mm default, under which the [OSC_IN] chain has no clear
-    # replacement, so the reviewed gate kept flagging a chain this pass never saw.
+    # Use the same paid-drill spacing as the manufacturing gate (#9097).
     reviewed_rules = _reviewed_design_rules()
-
-    collapsed = 0
-    for round_number in range(1, _STAIRCASE_MAX_ROUNDS + 1):
-        pcb = PCB.load(routed_path)
-        rule = _FlaggedChains()
-        rule.check(pcb, reviewed_rules)
-        if not rule.flagged:
-            print(f"   No staircase findings ({collapsed} chain(s) collapsed)")
-            return True
-
-        print(f"   Round {round_number}: {len(rule.flagged)} staircase chain(s)")
-        changed = False
-        for chain, label, layer in rule.flagged:
-            path, width, net = _staircase_clear_path(rule, chain, layer)
-            if path is None:
-                print(f"      [{label}] on {layer}: no clear replacement path")
-                continue
-            pcb.remove_segments([segment for segment, _from, _to in chain])
-            for point_a, point_b in zip(path, path[1:], strict=False):
-                pcb.add_trace(point_a, point_b, width=width, layer=layer, net=net)
+    rule = RedundantCopperRule()
+    repairer = RedundantCopperRepairer(routed_path, rule=rule, design_rules=reviewed_rules)
+    rule_id = "redundant_copper_staircase"
+    findings = [
+        v for v in rule.check(repairer.pcb, reviewed_rules).violations if v.rule_id == rule_id
+    ]
+    if findings:
+        # A chain cut at a tap can own only part of a track. The shared planner
+        # records what to keep, trim and replace, then checks the next chain
+        # against that copper. Leave other kinds of repair to their own steps.
+        result = repairer.plan(findings, rule_ids=frozenset({rule_id}))
+        if result.unrepaired:
+            for finding in result.unrepaired:
+                print(f"      [{finding.net_name}] {finding.uuid}: {finding.reason}")
+            print("\n   FAILED: staircase findings remain after compression")
+            return False
+        repairer.save()
+        for edit in result.edits:
             print(
-                f"      [{label}] on {layer}: {len(chain)} -> {len(path) - 1} "
-                f"segments at {width} mm"
+                f"      [{edit.net_name}] on {edit.layer}: {len(edit.removed)} -> "
+                f"{len(edit.added)} segments at {edit.width} mm"
             )
-            collapsed += 1
-            changed = True
-        if not changed:
-            break
-        pcb.save(routed_path)
-
-    print("\n   FAILED: staircase findings remain after compression")
-    return False
+    print(f"   No staircase findings ({len(repairer.edits)} chain(s) collapsed)")
+    return True
 
 
 def _line_intersection(
@@ -2301,6 +2233,10 @@ def _line_intersection(
     t = ((q[0] - p[0]) * e[1] - (q[1] - p[1]) * e[0]) / det
     u = ((q[0] - p[0]) * d[1] - (q[1] - p[1]) * d[0]) / det
     return p[0] + t * d[0], p[1] + t * d[1], t, u
+
+
+# Merging one fragment run can expose another on the next pass.
+_FRAGMENT_MAX_ROUNDS = 6
 
 
 def merge_fragment_runs(routed_path: Path) -> bool:
@@ -2348,7 +2284,7 @@ def merge_fragment_runs(routed_path: Path) -> bool:
 
     reviewed_rules = _reviewed_design_rules()
     merged = 0
-    for round_number in range(1, _STAIRCASE_MAX_ROUNDS + 1):
+    for round_number in range(1, _FRAGMENT_MAX_ROUNDS + 1):
         pcb = PCB.load(routed_path)
         rule = _Chains()
         rule.check(pcb, reviewed_rules)

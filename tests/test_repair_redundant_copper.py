@@ -390,6 +390,9 @@ def test_unsupported_rules_are_listed_not_planned(tmp_path):
     assert result.edits == []
     assert {u.reason for u in result.unrepaired} == {"unsupported_rule"}
     assert "redundant_copper_duplicate" not in REPAIRED_RULES
+    scoped = repairer.plan(duplicates, rule_ids=frozenset({"redundant_copper_staircase"}))
+    assert scoped.total == 0
+    assert scoped.edits == scoped.unrepaired == []
 
 
 def test_worsens_skew_measures_the_pair_not_the_net(tmp_path):

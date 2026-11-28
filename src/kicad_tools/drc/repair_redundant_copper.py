@@ -438,7 +438,9 @@ class RedundantCopperRepairer:
     # Planning
     # ------------------------------------------------------------------
 
-    def plan(self, violations: Sequence[Any]) -> RedundantCopperResult:
+    def plan(
+        self, violations: Sequence[Any], *, rule_ids: frozenset[str] | None = None
+    ) -> RedundantCopperResult:
         """Gate and apply one edit per finding until none is left that can clear.
 
         The findings are re-read from the board after every edit rather than
@@ -449,7 +451,13 @@ class RedundantCopperRepairer:
         sizes the run and names the rules this module does not repair.  A
         round that clears nothing ends the planning, and whatever the rule
         still reports then is :attr:`RedundantCopperResult.unrepaired`.
+        Pass ``rule_ids`` to limit every planning round and its residuals to the
+        repairs the caller owns. By default all supported kinds are considered.
         """
+        selected = REPAIRED_RULES
+        if rule_ids is not None:
+            violations = [v for v in violations if _rule_id(v) in rule_ids]
+            selected = selected & rule_ids
         result = RedundantCopperResult(total=len(violations))
         for violation in violations:
             rule_id = _rule_id(violation)
@@ -460,7 +468,7 @@ class RedundantCopperRepairer:
         declined: dict[tuple[str, tuple[str, ...]], str] = {}
         for _round in range(_MAX_PLAN_ROUNDS):
             progressed = False
-            for finding in self._live_findings():
+            for finding in self._live_findings(selected):
                 rule_id = finding.rule_id
                 witnesses = tuple(finding.witnesses)
                 if not witnesses:
@@ -489,7 +497,7 @@ class RedundantCopperRepairer:
                     declined[(rule_id, witnesses)] = edit
             if not progressed:
                 break
-        for finding in self._live_findings():
+        for finding in self._live_findings(selected):
             witnesses = tuple(finding.witnesses)
             result.unrepaired.append(
                 CopperUnrepaired(
@@ -507,13 +515,13 @@ class RedundantCopperRepairer:
         finding the kept edits cleared from one they did not."""
         return {(v.rule_id, tuple(v.witnesses)) for v in self._live_findings()}
 
-    def _live_findings(self) -> list[Any]:
+    def _live_findings(self, rule_ids: frozenset[str] = REPAIRED_RULES) -> list[Any]:
         """What the rule reports on the board as it stands now."""
         self._rule.bind(self.pcb, self._design_rules)
         return [
             v
             for v in self._rule.check(self.pcb, self._design_rules).violations
-            if v.rule_id in REPAIRED_RULES
+            if v.rule_id in rule_ids
         ]
 
     def _lock_reason(self, segs: Iterable[Segment]) -> str | None:
