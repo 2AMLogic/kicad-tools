@@ -2176,10 +2176,14 @@ def _staircase_clear_path(
 
     Mirrors ``RedundantCopperRule._report_staircase``'s candidate order
     (diagonal-first, then orthogonal-first) and re-validates the winner with
-    the rule's own ``_path_clear`` -- the same oracle that decided the finding
-    was reportable -- so the copper laid here is the copper the rule asked for.
-    ``points`` is None when no candidate is clear (the rule should then not
-    have reported the chain; the caller refuses rather than guessing).
+    the rule's own ``_path_clear`` and ``_mask_clear`` -- the same oracles
+    that decided the finding was reportable -- so the copper laid here is the
+    copper the rule asked for.  Issue #10760: the mask gate is the rule's
+    configured one, so a replacement the board's ``mask_to_copper`` policy
+    rejects (new copper in a pad opening's band) is refused here as well, not
+    only left unreported.  ``points`` is None when no candidate is clear (the
+    rule should then not have reported the chain; the caller refuses rather
+    than guessing).
     """
     pts = [chain[0][1], *[step[2] for step in chain]]
     start, end = pts[0], pts[-1]
@@ -2199,7 +2203,9 @@ def _staircase_clear_path(
         if rule._bend_count(candidate) >= bends:
             continue
         legs = list(zip(candidate, candidate[1:], strict=False))
-        if rule._path_clear(legs, net, layer, width):
+        if rule._path_clear(legs, net, layer, width) and rule._mask_clear(
+            candidate, chain, layer, width, net
+        ):
             return candidate, width, net
     return None, width, net
 
@@ -2209,6 +2215,34 @@ def _reviewed_design_rules() -> Any:
     return runpy.run_path(str(Path(__file__).with_name("manufacturing_process.py")))[
         "process_rules"
     ]()
+
+
+def _staircase_rule_config(pcb: Any, reviewed_rules: Any) -> dict[str, Any]:
+    """How the board's reviewed gate configures ``RedundantCopperRule`` (Issue #10760).
+
+    ``DRCChecker.redundant_copper_rule`` is the factory ``kct check`` and
+    ``kct fix-drc --only redundant-copper`` judge this board with: the
+    strictest of the ``mask_to_copper`` policy's clearance and warning
+    distance for the board's manufacturer, plus the physical-gap gates the
+    same checker selected.  The staircase compressor reports and accepts its
+    replacements under that rule, so a shortcut the gate rejects -- new copper
+    in a pad opening's mask band, as the USER_LED replacement through U2/25
+    was at the rule's bare 0 mm default -- is never laid here.  The paid-drill
+    ``reviewed_rules`` stay the rule's electrical spacing rules.
+    """
+    from kicad_tools.validate.checker import DRCChecker
+
+    checker = DRCChecker(pcb, "jlcpcb-tier1", layers=2, warn_on_inactive_skew_rules=False)
+    checker.design_rules = reviewed_rules
+    configured = checker.redundant_copper_rule()
+    # The rule exposes no accessor for the gates ``redundant_copper_rule``
+    # sets, so the compressor mirrors its constructor arguments one for one.
+    return {
+        "mask_clearance_mm": configured.mask_clearance_mm,
+        "physical_copper_gap_mm": configured._gap_mm,
+        "fab_view_gap_policy": configured._gap_policy,
+        "prove_pour_stubs": configured._prove_pour_stubs,
+    }
 
 
 def compress_staircases(routed_path: Path) -> bool:
@@ -2229,10 +2263,10 @@ def compress_staircases(routed_path: Path) -> bool:
     from kicad_tools.validate.rules.redundant_copper import RedundantCopperRule
 
     class _FlaggedChains(RedundantCopperRule):
-        """The rule, plus the chains behind each staircase finding."""
+        """The gate-configured rule, plus the chains behind each staircase finding."""
 
-        def __init__(self) -> None:
-            super().__init__()
+        def __init__(self, **config: Any) -> None:
+            super().__init__(**config)
             self.flagged: list[tuple[list[Any], str, str]] = []
 
         def _report_staircase(  # type: ignore[no-untyped-def]
@@ -2253,12 +2287,18 @@ def compress_staircases(routed_path: Path) -> bool:
     # process's ``min_clearance_mm``.  A bare ``check(pcb, None)`` falls back to
     # the rule's 0.2 mm default, under which the [OSC_IN] chain has no clear
     # replacement, so the reviewed gate kept flagging a chain this pass never saw.
+    # Issue #10760: the SAME mask-to-copper policy too.  The gate's checker
+    # hands the rule the jlcpcb-tier1 policy's strictest distance (0.150 mm);
+    # the rule's bare 0 mm default accepted a USER_LED replacement through
+    # U2/25's opening band that ``mask_to_copper`` then reported as an error.
     reviewed_rules = _reviewed_design_rules()
 
     collapsed = 0
     for round_number in range(1, _STAIRCASE_MAX_ROUNDS + 1):
         pcb = PCB.load(routed_path)
-        rule = _FlaggedChains()
+        rule = _FlaggedChains(**_staircase_rule_config(pcb, reviewed_rules))
+        if round_number == 1:
+            print(f"   Mask-to-copper policy clearance: {rule.mask_clearance_mm:.3f} mm")
         rule.check(pcb, reviewed_rules)
         if not rule.flagged:
             print(f"   No staircase findings ({collapsed} chain(s) collapsed)")
