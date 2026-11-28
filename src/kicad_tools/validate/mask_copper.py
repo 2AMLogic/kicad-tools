@@ -974,6 +974,10 @@ def _compound_land_copper(owner, owner_identity, side, layer, opening, candidate
     error where the separate aperture reads ``within_own_pad``, so the
     footprint's description alone decided the verdict.
 
+    Returns ``(copper, land_item)``: ``land_item`` is the enclosing pad (or
+    ``None`` when the opening keeps its own pad's copper). Callers judge shape
+    eligibility and the foreign-pad guard against it, as for a separate aperture.
+
     The copper returned is the opening's own pad together with the one
     copper-only pad of its terminal that contains the aperture: a pad of the
     same footprint (``parent_uuid``) with the same pad reference and identified
@@ -1000,9 +1004,10 @@ def _compound_land_copper(owner, owner_identity, side, layer, opening, candidate
         or not terminal
         or not net
     ):
-        return own_copper
+        return own_copper, None
     shape = owner["layers_geometry"][side]
     containing = None
+    containing_item = None
     for position in candidates:
         identity, item, copper = conductors[position]
         if (
@@ -1022,9 +1027,12 @@ def _compound_land_copper(owner, owner_identity, side, layer, opening, candidate
             or not copper.covers(shape)
             or not copper.covers(opening)
         ):
-            return own_copper
+            return own_copper, None
         containing = copper
-    return own_copper if containing is None else unary_union([own_copper, containing])
+        containing_item = item
+    if containing is None:
+        return own_copper, None
+    return unary_union([own_copper, containing]), containing_item
 
 
 def _same_footprint_pads(owner_items, item) -> bool:
@@ -1963,12 +1971,17 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                 and owner_items[0]["kind"].startswith("pad:")
             )
             owner_copper = None
+            compound_land = None
             if single_pad_owner:
                 owner_copper = owner_items[0]["layers_geometry"].get(layer)
                 if land is None and owner_copper is not None and not owner_copper.is_empty:
-                    owner_copper = _compound_land_copper(
+                    owner_copper, compound_land = _compound_land_copper(
                         owner_items[0], excluded, side, layer, opening, candidates, conductors
                     )
+            # The item whose shape decides eligibility: the resolved land
+            # (separate aperture or enclosing compound pad), else the owner.
+            land_item = land or compound_land
+            eligibility_owner = land_item or owner_items[0]
             for position in candidates:
                 identity, item, copper = conductors[position]
                 if identity == excluded:
@@ -2014,7 +2027,11 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                 if (
                     disposition in ("violation", "uncertain")
                     and same_net
-                    and (land is None or item is land or not item["kind"].startswith("pad:"))
+                    and (
+                        land_item is None
+                        or item is land_item
+                        or not item["kind"].startswith("pad:")
+                    )
                     and owner_copper is not None
                     and not owner_copper.is_empty
                 ):
@@ -2022,7 +2039,7 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                         opening,
                         copper,
                         owner_copper,
-                        owner_items[0],
+                        eligibility_owner,
                         _entry_item(
                             identity,
                             item,
@@ -2030,7 +2047,7 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                             conductors,
                             index,
                             uncertainty,
-                            lambda merged, chain, _o=opening, _own=owner_copper, _it=owner_items[0], _m=margin: (
+                            lambda merged, chain, _o=opening, _own=owner_copper, _it=eligibility_owner, _m=margin: (
                                 _within_own_pad(
                                     _o,
                                     chain,
@@ -2075,7 +2092,7 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                         opening,
                         copper,
                         owner_copper,
-                        owner_items[0],
+                        eligibility_owner,
                         item,
                         margin,
                         outer_limit,
@@ -2089,7 +2106,7 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                         opening,
                         copper,
                         owner_copper,
-                        owner_items[0],
+                        eligibility_owner,
                         item,
                         margin,
                         outer_limit,

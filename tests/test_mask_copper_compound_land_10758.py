@@ -14,7 +14,7 @@ under the JLCPCB policy ``kct check --mfr jlcpcb`` applies.
 """
 
 import pytest
-from shapely.geometry import LineString, box
+from shapely.geometry import LineString, Polygon, box
 
 from kicad_tools.validate.mask_copper import (
     assess_attributed_geometry,
@@ -320,3 +320,32 @@ def test_the_land_is_read_through_its_own_pad_unless_one_pad_of_the_terminal_con
 def test_an_ambiguous_or_overhanging_land_keeps_its_error_in_both_descriptions(form, kwargs):
     m, finding = _track_measurement(form, **kwargs)
     assert (m.disposition, finding.severity) == ("violation", "error")
+
+
+def _foreign_tp():
+    """A tiny GND copper-only pad of another footprint inside the aperture."""
+    tp = _pad("GND", "TP1/1", {"F.Cu": box(0.0, -0.04, 0.08, 0.04)}, parent="fp-tp")
+    return (("foreign-tp", tp),)
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_pad_of_another_footprint_keeps_its_error_in_both_descriptions(form):
+    objects, opening = _thermal_land(form, extra=_foreign_tp())
+    m, finding = _by_conductor(_assess(objects), opening)["foreign-tp"]
+    assert m.disposition != "within_own_pad"
+    assert finding.severity == "error"
+
+
+#: The 1.30 x 4.30 land with its top-left corner chamfered clear of the aperture.
+CHAMFERED_LAND = box(-0.65, -2.15, 0.65, 2.15).difference(
+    Polygon([(-0.65, 1.95), (-0.45, 2.15), (-0.65, 2.15)])
+)
+
+
+@pytest.mark.parametrize("form", FORMS)
+def test_a_chamfered_enclosing_land_is_judged_by_its_own_shape(form):
+    objects, opening = _thermal_land(form, land=CHAMFERED_LAND)
+    objects[CONTAINER]["kind"] = "pad:roundrect:chamfer"
+    m, finding = _by_conductor(_assess(objects), opening)[TRACK]
+    assert m.disposition == "violation"
+    assert finding.severity == "error"
