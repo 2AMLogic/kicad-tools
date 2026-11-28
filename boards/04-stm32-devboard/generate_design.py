@@ -29,20 +29,24 @@ import os
 import runpy
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
 from kicad_tools.core.canonical_uuids import canonicalize_pcb_file_uuids, uuids_in_file
-from kicad_tools.core.project_file import create_minimal_project, save_project
-from kicad_tools.core.schematic_uuids import UuidSequence
+from kicad_tools.core.project_file import create_minimal_project, load_project, save_project
+from kicad_tools.core.schematic_uuids import UuidSequence, stable_uuid
 from kicad_tools.dev import warn_if_stale
 from kicad_tools.lvs import write_lvs_report
+from kicad_tools.manufacturers.attach_zone_dru import ATTACH_ZONE_EXCLUDED_NETS_META_KEY
+from kicad_tools.operations.netlist import export_netlist
 from kicad_tools.operations.pintype import annotate_pcb_file_pintypes
 from kicad_tools.pcb.center_sheet import centered_origin
 from kicad_tools.pcb.models3d import ensure_models
 from kicad_tools.recipes.gate import evaluate_pipeline_gate
 from kicad_tools.recipes.mask_repair import repair_mask_copper
 from kicad_tools.recipes.precondition import require_spec
+from kicad_tools.schema.pcb import PCB
 from kicad_tools.schematic.blocks import (
     DebugHeader,
     create_crystal_with_loads,
@@ -50,6 +54,7 @@ from kicad_tools.schematic.blocks import (
     create_mcu_decoupling_array,
 )
 from kicad_tools.schematic.models.schematic import Schematic
+from kicad_tools.sexp import quote_string
 from kicad_tools.sidecars import (
     NET_CLASS_MAP_SIDECAR_BASENAME,
     first_existing_net_class_map_sidecar,
@@ -231,9 +236,8 @@ def create_stm32_schematic(output_dir: Path) -> Path:
     # point keeps the validator from flagging dangling wire endpoints.
     rail_3v3_xend = X_SWD - 5.52
     rail_gnd_xend = X_SWD - 5.52
-    # The 3.3V rail uses the net label "+3.3V" to match the PCB's canonical
-    # 12-net NETS table (the layout source of truth) pad-for-pad, so
-    # compare_netlists(sch, routed_pcb) is clean.  KiCad's stock power
+    # The generated PCB takes the "+3.3V" rail name from this schematic.
+    # KiCad's stock power
     # symbol is "+3V3", which would publish a mismatched net; instead the
     # rail is driven by a *synthesized* "+3.3V" power symbol (add_pwr_symbol
     # below), which registers a proper lib_symbols entry and round-trips
@@ -597,7 +601,7 @@ def create_stm32_schematic(output_dir: Path) -> Path:
     )
     # Wire BOOT0 stub from MCU to the block's BOOT0 port (horizontal), and
     # place an explicit ``BOOT0`` net label on the wire so the U2.44 <-> R2.1
-    # node carries the named net ``BOOT0`` (matching the PCB NETS table)
+    # node carries the root-sheet net ``/BOOT0``
     # instead of the KiCad auto-generated ``Net-(U2-44)`` / ``Net-(R2-1)``
     # placeholders that previously left this net unreconciled (issue #3765).
     sch.add_wire(boot0_pos, boot_pull.port("BOOT0"), warn_on_collision=False)
@@ -867,25 +871,34 @@ def create_stm32_pcb(output_dir: Path) -> Path:
     # All placement below derives from BOARD_ORIGIN_*.
     BOARD_ORIGIN_X, BOARD_ORIGIN_Y = centered_origin(BOARD_WIDTH, BOARD_HEIGHT)
 
-    # Net definitions - must match schematic nets
-    # LED_K is the intermediate node between D1 cathode and R1: gives the
-    # PCB generator a name to apply to those two pads so they are not
-    # left as net 0 (unconnected).
-    NETS = {
-        "": 0,
-        "+5V": 1,
-        "+3.3V": 2,
-        "GND": 3,
-        "OSC_IN": 4,
-        "OSC_OUT": 5,
-        "SWDIO": 6,
-        "SWCLK": 7,
-        "SWO": 8,
-        "NRST": 9,
-        "USER_LED": 10,
-        "LED_K": 11,
-        "BOOT0": 12,
-    }
+    # The physical recipe uses a stable numeric code for each routed signal.
+    # Read the identities from the same schematic that will ship with the PCB.
+    with tempfile.TemporaryDirectory(dir=output_dir) as temp:
+        netlist = export_netlist(
+            output_dir / "stm32_devboard.kicad_sch", Path(temp) / "board.net", fallback=False
+        )
+    pad_names = {(node.reference, node.pin): net.name for net in netlist.nets for node in net.nodes}
+    routed_pins = (
+        ("U1", "1"),
+        ("U1", "3"),
+        ("U1", "2"),  # +5V, +3.3V, GND
+        ("U2", "5"),
+        ("U2", "6"),  # OSC_IN, OSC_OUT
+        ("J1", "2"),
+        ("J1", "3"),
+        ("J1", "4"),
+        ("J1", "5"),  # SWD and reset
+        ("U2", "25"),
+        ("R1", "2"),
+        ("U2", "44"),  # USER_LED, LED_K, BOOT0
+    )
+    routed_names = [pad_names[pin] for pin in routed_pins]
+    remaining = sorted(set(pad_names.values()).difference(routed_names))
+    net_codes = {name: code for code, name in enumerate([*routed_names, *remaining], start=1)}
+
+    def pad_net(ref: str, number: int) -> str:
+        name = pad_names[(ref, str(number))]
+        return f"(net {net_codes[name]} {quote_string(name)})"
 
     # Component positions for a sensible layout on the 60x40mm board.
     # All passive caps/resistors use 0805 SMD packages: pad span 2mm and pad
@@ -987,9 +1000,8 @@ def create_stm32_pcb(output_dir: Path) -> Path:
     def generate_nets() -> str:
         """Generate net definitions."""
         lines = ['  (net 0 "")']
-        for name, num in NETS.items():
-            if num > 0:
-                lines.append(f'  (net {num} "{name}")')
+        for name, num in net_codes.items():
+            lines.append(f"  (net {num} {quote_string(name)})")
         return "\n".join(lines)
 
     def generate_board_outline() -> str:
@@ -1004,6 +1016,18 @@ def create_stm32_pcb(output_dir: Path) -> Path:
     (layer "Edge.Cuts")
     (uuid "{generate_uuid()}")
   )"""
+
+    def schematic_fields(ref: str, *names: str) -> str:
+        component = netlist.get_component(ref)
+        if component is None:
+            raise ValueError(f"Missing component {ref} in Board 04 schematic")
+        return "\n".join(
+            f"    (property {quote_string(name)} {quote_string(component.properties[name])} "
+            f'(at 0 0) (layer "F.Fab") (hide yes) '
+            f'(uuid "{stable_uuid("board04-footprint-field", ref, name)}") '
+            f"(effects (font (size 1 1))))"
+            for name in names
+        )
 
     def generate_sot223(ref: str, pos: tuple, value: str) -> str:
         """Generate SOT-223 footprint for LDO.
@@ -1033,6 +1057,7 @@ def create_stm32_pcb(output_dir: Path) -> Path:
     (fp_text value "{value}" (at 0 4) (layer "F.Fab") (uuid "{generate_uuid()}")
       (effects (font (size 1 1) (thickness 0.15)))
     )
+{schematic_fields(ref, "Manufacturer", "MPN", "LCSC", "Datasheet")}
     (fp_line (start -1.85 -3.41) (end 1.91 -3.41)
       (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "{generate_uuid()}"))
     (fp_line (start -1.85 3.41) (end 1.91 3.41)
@@ -1044,22 +1069,18 @@ def create_stm32_pcb(output_dir: Path) -> Path:
     (fp_poly (pts (xy -3.13 3.31) (xy -3.37 3.64) (xy -2.89 3.64))
       (stroke (width 0.15) (type solid)) (fill yes) (layer "F.SilkS") (uuid "{generate_uuid()}"))
 {courtyard_rect(-4.40, -3.60, 4.40, 3.60)}
-    (pad "1" smd rect (at -3.15 2.3) (size 2 1.5) (layers "F.Cu" "F.Paste" "F.Mask") (net {NETS["+5V"]} "+5V"))
-    (pad "2" smd rect (at -3.15 0) (size 2 1.5) (layers "F.Cu" "F.Paste" "F.Mask") (net {NETS["GND"]} "GND"))
-    (pad "3" smd rect (at -3.15 -2.3) (size 2 1.5) (layers "F.Cu" "F.Paste" "F.Mask") (net {NETS["+3.3V"]} "+3.3V"))
-    (pad "2" smd rect (at 3.15 0) (size 2 3.8) (layers "F.Cu" "F.Paste" "F.Mask") (net {NETS["GND"]} "GND"))
+    (pad "1" smd rect (at -3.15 2.3) (size 2 1.5) (layers "F.Cu" "F.Paste" "F.Mask") {pad_net(ref, 1)})
+    (pad "2" smd rect (at -3.15 0) (size 2 1.5) (layers "F.Cu" "F.Paste" "F.Mask") {pad_net(ref, 2)})
+    (pad "3" smd rect (at -3.15 -2.3) (size 2 1.5) (layers "F.Cu" "F.Paste" "F.Mask") {pad_net(ref, 3)})
+    (pad "2" smd rect (at 3.15 0) (size 2 3.8) (layers "F.Cu" "F.Paste" "F.Mask") {pad_net(ref, 2)})
   )"""
 
-    def generate_cap_0805(
-        ref: str, pos: tuple, value: str, net1: str, net2: str, rotation: float = 0
-    ) -> str:
+    def generate_cap_0805(ref: str, pos: tuple, value: str, rotation: float = 0) -> str:
         """Generate 0805 capacitor footprint (pad 1 on the west side at rotation 0)."""
         x, y = pos
         at = f"{x:g} {y:g}"
         if rotation:
             at += f" {rotation:g}"
-        net1_num = NETS.get(net1, 0)
-        net2_num = NETS.get(net2, 0)
         # Courtyard (Issue #7204): stock KiCad 10 F.CrtYd is x +-1.70,
         # y +-0.98, but these hand-made pads reach x +-1.5, so pad extent
         # + 0.25 mm widens x to +-1.75 (y stays at the stock +-0.98).
@@ -1075,8 +1096,8 @@ def create_stm32_pcb(output_dir: Path) -> Path:
       (effects (font (size 1 1) (thickness 0.15)))
     )
 {courtyard}
-    (pad "1" smd roundrect (at -1 0) (size 1.0 1.3) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) (net {net1_num} "{net1}"))
-    (pad "2" smd roundrect (at 1 0) (size 1.0 1.3) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) (net {net2_num} "{net2}"))
+    (pad "1" smd roundrect (at -1 0) (size 1.0 1.3) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) {pad_net(ref, 1)})
+    (pad "2" smd roundrect (at 1 0) (size 1.0 1.3) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) {pad_net(ref, 2)})
   )"""
 
     def generate_crystal_hc49(ref: str, pos: tuple, value: str) -> str:
@@ -1101,11 +1122,11 @@ def create_stm32_pcb(output_dir: Path) -> Path:
       (effects (font (size 1 1) (thickness 0.15)))
     )
 {courtyard}
-    (pad "1" thru_hole circle (at -2.44 0) (size 1.5 1.5) (drill 0.8) (layers "*.Cu" "*.Mask") (net {NETS["OSC_IN"]} "OSC_IN"))
-    (pad "2" thru_hole circle (at 2.44 0) (size 1.5 1.5) (drill 0.8) (layers "*.Cu" "*.Mask") (net {NETS["OSC_OUT"]} "OSC_OUT"))
+    (pad "1" thru_hole circle (at -2.44 0) (size 1.5 1.5) (drill 0.8) (layers "*.Cu" "*.Mask") {pad_net(ref, 1)})
+    (pad "2" thru_hole circle (at 2.44 0) (size 1.5 1.5) (drill 0.8) (layers "*.Cu" "*.Mask") {pad_net(ref, 2)})
   )"""
 
-    def generate_led_0805(ref: str, pos: tuple, anode_net: str, cathode_net: str) -> str:
+    def generate_led_0805(ref: str, pos: tuple) -> str:
         """Generate 0805 LED footprint with explicit anode/cathode nets.
 
         Pad 1 is the anode, pad 2 is the cathode (KiCad LED_SMD convention).
@@ -1121,8 +1142,6 @@ def create_stm32_pcb(output_dir: Path) -> Path:
         bounding box clears the upper leg.
         """
         x, y = pos
-        a_num = NETS.get(anode_net, 0)
-        k_num = NETS.get(cathode_net, 0)
         # Courtyard (Issue #7204): stock KiCad 10 F.CrtYd is x +-1.68,
         # y +-0.95, but these pads reach x +-1.55, so pad extent + 0.25 mm
         # widens x to +-1.80 (y stays at the stock +-0.95).
@@ -1144,15 +1163,13 @@ def create_stm32_pcb(output_dir: Path) -> Path:
     (fp_line (start -1.85 1.15) (end 1.2 1.15)
       (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "{generate_uuid()}"))
 {courtyard}
-    (pad "1" smd roundrect (at -1.05 0) (size 1.0 1.2) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) (net {a_num} "{anode_net}"))
-    (pad "2" smd roundrect (at 1.05 0) (size 1.0 1.2) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) (net {k_num} "{cathode_net}"))
+    (pad "1" smd roundrect (at -1.05 0) (size 1.0 1.2) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) {pad_net(ref, 1)})
+    (pad "2" smd roundrect (at 1.05 0) (size 1.0 1.2) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) {pad_net(ref, 2)})
   )"""
 
-    def generate_resistor_0805(ref: str, pos: tuple, value: str, net1: str, net2: str) -> str:
+    def generate_resistor_0805(ref: str, pos: tuple, value: str) -> str:
         """Generate 0805 resistor footprint."""
         x, y = pos
-        net1_num = NETS.get(net1, 0)
-        net2_num = NETS.get(net2, 0)
         # Courtyard (Issue #7204): stock KiCad 10 F.CrtYd is x +-1.68,
         # y +-0.95, but these hand-made pads reach x +-1.5, so pad extent
         # + 0.25 mm widens x to +-1.75 (y stays at the stock +-0.95).
@@ -1168,11 +1185,11 @@ def create_stm32_pcb(output_dir: Path) -> Path:
       (effects (font (size 1 1) (thickness 0.15)))
     )
 {courtyard}
-    (pad "1" smd roundrect (at -1 0) (size 1.0 1.3) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) (net {net1_num} "{net1}"))
-    (pad "2" smd roundrect (at 1 0) (size 1.0 1.3) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) (net {net2_num} "{net2}"))
+    (pad "1" smd roundrect (at -1 0) (size 1.0 1.3) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) {pad_net(ref, 1)})
+    (pad "2" smd roundrect (at 1 0) (size 1.0 1.3) (layers "F.Cu" "F.Paste" "F.Mask") (roundrect_rratio 0.25) {pad_net(ref, 2)})
   )"""
 
-    def generate_lqfp48(ref: str, pos: tuple, value: str, pin_nets: dict[int, str]) -> str:
+    def generate_lqfp48(ref: str, pos: tuple, value: str) -> str:
         """Generate LQFP-48 footprint (7x7mm, 0.5mm pitch) for STM32F103C8T6.
 
         Pad layout (origin at footprint center, y-down):
@@ -1181,9 +1198,7 @@ def create_stm32_pcb(output_dir: Path) -> Path:
           - pads 25..36 on the right edge  (x=+4.1625, y=+2.75..-2.75)
           - pads 37..48 on the top edge    (y=-4.1625, x=+2.75..-2.75)
 
-        ``pin_nets`` maps each 1..48 pad number to a net name from ``NETS``;
-        missing entries default to net 0 (unconnected, which is correct for
-        unused GPIOs on this devboard).
+        Every pad carries the schematic pin net, including intentional no-connects.
         """
         x, y = pos
         pad_layers = '(layers "F.Cu" "F.Paste" "F.Mask")'
@@ -1209,8 +1224,6 @@ def create_stm32_pcb(output_dir: Path) -> Path:
         # Package_QFP:LQFP-48_7x7mm_P0.5mm KiCad footprint.
         pad_lines: list[str] = []
         for pad_num, px, py in pad_positions:
-            net_name = pin_nets.get(pad_num, "")
-            net_num = NETS.get(net_name, 0)
             # Left and right edges: pad long axis along x.
             # Top and bottom edges: pad long axis along y -- rotate 90.
             if pad_num <= 12 or (25 <= pad_num <= 36):
@@ -1220,7 +1233,7 @@ def create_stm32_pcb(output_dir: Path) -> Path:
             pad_lines.append(
                 f'    (pad "{pad_num}" smd roundrect '
                 f"(at {px} {py}) {size} {pad_layers} {pad_attrs} "
-                f'(net {net_num} "{net_name}"))'
+                f"{pad_net(ref, pad_num)})"
             )
 
         pads_block = "\n".join(pad_lines)
@@ -1273,6 +1286,7 @@ def create_stm32_pcb(output_dir: Path) -> Path:
     (fp_text value "{value}" (at 0 5.5) (layer "F.Fab") (uuid "{generate_uuid()}")
       (effects (font (size 1 1) (thickness 0.15)))
     )
+{schematic_fields(ref, "Datasheet")}
 {silk_block}
 {courtyard_poly(LQFP48_COURTYARD)}
 {pads_block}
@@ -1336,12 +1350,12 @@ def create_stm32_pcb(output_dir: Path) -> Path:
       (stroke (width 0.15) (type solid)) (layer "F.SilkS") (uuid "{generate_uuid()}"))
 {fab_body}
 {courtyard}
-    (pad "1" thru_hole rect (at 0 {-2.5 * pitch:.2f}) (size 1.7 1.7) (drill 1.0) (layers "*.Cu" "*.Mask") (net {NETS["+3.3V"]} "+3.3V"))
-    (pad "2" thru_hole oval (at 0 {-1.5 * pitch:.2f}) (size 1.7 1.7) (drill 1.0) (layers "*.Cu" "*.Mask") (net {NETS["SWDIO"]} "SWDIO"))
-    (pad "3" thru_hole oval (at 0 {-0.5 * pitch:.2f}) (size 1.7 1.7) (drill 1.0) (layers "*.Cu" "*.Mask") (net {NETS["SWCLK"]} "SWCLK"))
-    (pad "4" thru_hole oval (at 0 {0.5 * pitch:.2f}) (size 1.7 1.7) (drill 1.0) (layers "*.Cu" "*.Mask") (net {NETS["SWO"]} "SWO"))
-    (pad "5" thru_hole oval (at 0 {1.5 * pitch:.2f}) (size 1.7 1.7) (drill 1.0) (layers "*.Cu" "*.Mask") (net {NETS["NRST"]} "NRST"))
-    (pad "6" thru_hole oval (at 0 {2.5 * pitch:.2f}) (size 1.7 1.7) (drill 1.0) (layers "*.Cu" "*.Mask") (net {NETS["GND"]} "GND"))
+    (pad "1" thru_hole rect (at 0 {-2.5 * pitch:.2f}) (size 1.7 1.7) (drill 1.0) (layers "*.Cu" "*.Mask") {pad_net(ref, 1)})
+    (pad "2" thru_hole oval (at 0 {-1.5 * pitch:.2f}) (size 1.7 1.7) (drill 1.0) (layers "*.Cu" "*.Mask") {pad_net(ref, 2)})
+    (pad "3" thru_hole oval (at 0 {-0.5 * pitch:.2f}) (size 1.7 1.7) (drill 1.0) (layers "*.Cu" "*.Mask") {pad_net(ref, 3)})
+    (pad "4" thru_hole oval (at 0 {0.5 * pitch:.2f}) (size 1.7 1.7) (drill 1.0) (layers "*.Cu" "*.Mask") {pad_net(ref, 4)})
+    (pad "5" thru_hole oval (at 0 {1.5 * pitch:.2f}) (size 1.7 1.7) (drill 1.0) (layers "*.Cu" "*.Mask") {pad_net(ref, 5)})
+    (pad "6" thru_hole oval (at 0 {2.5 * pitch:.2f}) (size 1.7 1.7) (drill 1.0) (layers "*.Cu" "*.Mask") {pad_net(ref, 6)})
   )"""
 
     # Build the PCB file
@@ -1358,41 +1372,17 @@ def create_stm32_pcb(output_dir: Path) -> Path:
     print(f"   U1 (LDO) at {U1_POS}")
 
     # C1: Input capacitor (5V to GND)
-    parts.append(generate_cap_0805("C1", C1_POS, "10uF", "+5V", "GND"))
+    parts.append(generate_cap_0805("C1", C1_POS, "10uF"))
     print(f"   C1 (10uF) at {C1_POS}")
 
     # C2, C3: Output capacitors (3.3V to GND)
-    parts.append(generate_cap_0805("C2", C2_POS, "10uF", "+3.3V", "GND"))
-    parts.append(generate_cap_0805("C3", C3_POS, "100nF", "+3.3V", "GND"))
+    parts.append(generate_cap_0805("C2", C2_POS, "10uF"))
+    parts.append(generate_cap_0805("C3", C3_POS, "100nF"))
     print(f"   C2 (10uF) at {C2_POS}")
     print(f"   C3 (100nF) at {C3_POS}")
 
     # U2: STM32F103C8T6 MCU (LQFP-48)
-    # Full pinmap for the LQFP-48 package.  Connected pins drive nets
-    # the SWD header / crystal / LED expect; unused pins default to net 0
-    # (unconnected) by being absent from the dict.
-    mcu_pin_nets: dict[int, str] = {
-        # Power pins
-        1: "+3.3V",  # VBAT
-        9: "+3.3V",  # VDDA
-        24: "+3.3V",  # VDD
-        36: "+3.3V",  # VDD
-        48: "+3.3V",  # VDD
-        8: "GND",  # VSSA
-        23: "GND",  # VSS
-        35: "GND",  # VSS
-        47: "GND",  # VSS
-        # Signals
-        5: "OSC_IN",  # PD0
-        6: "OSC_OUT",  # PD1
-        7: "NRST",  # NRST
-        25: "USER_LED",  # PB12
-        34: "SWDIO",  # PA13
-        37: "SWCLK",  # PA14
-        39: "SWO",  # PB3
-        44: "BOOT0",  # BOOT0 (pulled low via R2)
-    }
-    parts.append(generate_lqfp48("U2", U2_POS, "STM32F103C8T6", mcu_pin_nets))
+    parts.append(generate_lqfp48("U2", U2_POS, "STM32F103C8T6"))
     print(f"   U2 (STM32F103C8T6) at {U2_POS}")
 
     # Y1: Crystal oscillator
@@ -1400,32 +1390,32 @@ def create_stm32_pcb(output_dir: Path) -> Path:
     print(f"   Y1 (8MHz) at {Y1_POS}")
 
     # C10, C11: Crystal load capacitors
-    parts.append(generate_cap_0805("C10", C10_POS, "20pF", "OSC_IN", "GND"))
-    parts.append(generate_cap_0805("C11", C11_POS, "20pF", "OSC_OUT", "GND"))
+    parts.append(generate_cap_0805("C10", C10_POS, "20pF"))
+    parts.append(generate_cap_0805("C11", C11_POS, "20pF"))
     print(f"   C10, C11 (20pF) at {C10_POS}, {C11_POS}")
 
     # C12-C15: MCU per-pin decoupling caps (100nF, 3.3V to GND)
-    parts.append(generate_cap_0805("C12", C12_POS, "100nF", "+3.3V", "GND"))
-    parts.append(generate_cap_0805("C13", C13_POS, "100nF", "+3.3V", "GND"))
-    parts.append(generate_cap_0805("C14", C14_POS, "100nF", "+3.3V", "GND"))
-    parts.append(generate_cap_0805("C15", C15_POS, "100nF", "+3.3V", "GND", CAP_PIN1_ROT))
+    parts.append(generate_cap_0805("C12", C12_POS, "100nF"))
+    parts.append(generate_cap_0805("C13", C13_POS, "100nF"))
+    parts.append(generate_cap_0805("C14", C14_POS, "100nF"))
+    parts.append(generate_cap_0805("C15", C15_POS, "100nF", CAP_PIN1_ROT))
     print("   C12-C15 (100nF MCU bypass)")
 
     # C16: Bulk decoupling cap (4.7uF)
-    parts.append(generate_cap_0805("C16", C16_POS, "4.7uF", "+3.3V", "GND", CAP_PIN1_ROT))
+    parts.append(generate_cap_0805("C16", C16_POS, "4.7uF", CAP_PIN1_ROT))
     print(f"   C16 (4.7uF bulk decoupling) at {C16_POS}")
 
     # R1: LED current-limiting resistor (3.3V -> LED_K).  D1 pulls LED_K
     # toward USER_LED net; when MCU PB12 sinks current the LED illuminates.
-    parts.append(generate_resistor_0805("R1", R1_POS, "330R", "+3.3V", "LED_K"))
+    parts.append(generate_resistor_0805("R1", R1_POS, "330R"))
     print(f"   R1 (330R) at {R1_POS}")
 
     # D1: User LED -- anode = LED_K (after R1), cathode = USER_LED (MCU drain)
-    parts.append(generate_led_0805("D1", D1_POS, anode_net="LED_K", cathode_net="USER_LED"))
+    parts.append(generate_led_0805("D1", D1_POS))
     print(f"   D1 (LED) at {D1_POS}")
 
     # R2: BOOT0 pull-down (10k) so the MCU boots from flash by default.
-    parts.append(generate_resistor_0805("R2", R2_POS, "10k", "BOOT0", "GND"))
+    parts.append(generate_resistor_0805("R2", R2_POS, "10k"))
     print(f"   R2 (10k BOOT0 pull-down) at {R2_POS}")
 
     # J1: SWD debug header
@@ -1446,13 +1436,22 @@ def create_stm32_pcb(output_dir: Path) -> Path:
     print(
         "   Components: U1 LDO, U2 STM32F103C8T6, 10 caps, 1 crystal, 2 resistors, 1 LED, 1 header"
     )
-    print(f"   Nets: {len([n for n in NETS.values() if n > 0])}")
+    print(f"   Nets: {len(net_codes)}")
 
     return pcb_path
 
 
 # Declared supply currents from project.kct (A), mapped onto nets (Issue #7206).
 AMPACITY_TARGETS_A = {"+5V": 0.5, "+3.3V": 0.3}
+
+
+def _unused_pad_nets(pcb: PCB) -> set[str]:
+    return {
+        pad.net_name
+        for fp in pcb.footprints
+        for pad in fp.pads
+        if pad.net_name and "no_connect" in pad.pintype.split("+")
+    }
 
 
 def declare_ampacity_targets(routed_path: Path) -> None:
@@ -1473,6 +1472,16 @@ def declare_ampacity_targets(routed_path: Path) -> None:
     if sidecar is None:
         sidecar = output_dir / NET_CLASS_MAP_SIDECAR_BASENAME
     data = json.loads(sidecar.read_text()) if sidecar.exists() else {}
+    if routed_path.is_file():
+        pcb = PCB.load(routed_path)
+        # Default classifier entries like SWDIO also resolve to /SWDIO. Publish
+        # one key per routed signal so a later edit selects the same class.
+        names = {net.name for net in pcb.nets.values()}
+        for name in names.intersection(data):
+            if name.startswith("/") and name[1:] not in names:
+                data.pop(name[1:], None)
+        for name in _unused_pad_nets(pcb):
+            data.pop(name, None)
     for net, amps in AMPACITY_TARGETS_A.items():
         entry = data.setdefault(net, {"name": "Power", "priority": 1, "trace_width": 0.25})
         entry["target_ampacity"] = amps
@@ -1491,6 +1500,27 @@ def route_pcb(input_path: Path, output_path: Path) -> bool:
     connectivity and the selected process's DRC checks pass. The later
     manufacturing step still validates all SMT-land gaps and order options.
     """
+    from kicad_tools.core.project_clearance import netclass_assignment_value
+    from kicad_tools.core.project_file import get_net_settings
+
+    # The dense-package escape pass fans out every net it is given. Keep
+    # intentionally unused pins bare and outside the attach-zone exemptions.
+    pcb = PCB.load(input_path)
+    connected_nets = [group["net"] for group in pcb.get_ratsnest()]
+    unused_nets = _unused_pad_nets(pcb)
+    if unused_nets.intersection(connected_nets):
+        raise ValueError("A Board 04 no-connect pin shares a net with another pad")
+    project_path = input_path.with_suffix(".kicad_pro")
+    project = load_project(project_path)
+    project.setdefault("meta", {})[ATTACH_ZONE_EXCLUDED_NETS_META_KEY] = sorted(unused_nets)
+    # These bare pads belonged to the default class before they had names.
+    # Keep that clearance when the router classifies the signal nets.
+    settings = get_net_settings(project)
+    assignments = settings.get("netclass_assignments") or {}
+    for name in sorted(unused_nets):
+        assignments[name] = netclass_assignment_value(settings, "Default")
+    settings["netclass_assignments"] = assignments
+    save_project(project, project_path)
     print("\n" + "=" * 60)
     print("Routing PCB (kct route)...")
     print("=" * 60)
@@ -1501,6 +1531,8 @@ def route_pcb(input_path: Path, output_path: Path) -> bool:
         "kicad_tools.cli",
         "route",
         str(input_path),
+        "--nets",
+        ",".join(connected_nets),
         "--output",
         str(output_path),
         "--mfr",
@@ -1580,7 +1612,7 @@ def paid_process_route_is_complete(pcb_path: Path) -> bool:
     if not pcb_path.is_file():
         return False
     process = runpy.run_path(str(Path(__file__).with_name("manufacturing_process.py")))
-    if process["physical_fingerprint"](pcb_path) != process["PHYSICAL_SHA256"]:
+    if process["physical_fingerprint"](pcb_path) not in process["PHYSICAL_FINGERPRINTS"]:
         return False
     pcb = PCB.load(pcb_path)
     groups: dict[str, set[str]] = {}

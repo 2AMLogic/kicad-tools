@@ -38,7 +38,12 @@ OPTIONS = {
 # HC49-4H courtyard clears C2's; no other pad, net or footprint changed.
 # Re-pinned for Issue #10194: C15/C16 moved beside U2 pin 1 (rotated 180 deg)
 # and C11 moved 0.9 mm north; no other pad, net or footprint changed.
-PHYSICAL_SHA256 = "a8d82db272ea0b7a560e939e8bd26318bf63bec11f63e8fa65c099b02f0e75f5"
+# Both the published project and its schematic-qualified pad names are reviewed.
+# Each digest covers every numbered pad and its precise placement.
+PHYSICAL_FINGERPRINTS = {
+    "a8d82db272ea0b7a560e939e8bd26318bf63bec11f63e8fa65c099b02f0e75f5",
+    "a21b6dbd37e0279b827eabbb40d372373419695f2d2336a8264621b2f056ed78",
+}
 # ref.pad, net, reviewed original via center, reviewed off-pad center (board relative).
 MOVES = [
     ("U1.2", "GND", (10.24, 11.61), (10.24, 12.55)),
@@ -169,7 +174,8 @@ def repair_bypass_mask_escapes(pcb_path):
         for node in doc.find_children(kind)
     }
     changed = False
-    for net, (old, new) in _MASK_ESCAPE_PATHS.items():
+    for label, (old, new) in _MASK_ESCAPE_PATHS.items():
+        net = _project_signal_name(pcb, label)
         local = [seg for seg in pcb.segments if seg.net_name == net]
         edges = {
             frozenset((point(s.start), point(s.end))): s
@@ -253,6 +259,12 @@ def validate_bypass_mask_escapes(pcb_path):
                 f"{measurement.clearance_mm:.4f} mm ({measurement.disposition}, "
                 f"required {policy.clearance_mm:.3f} mm)"
             )
+
+
+def _project_signal_name(pcb, label):
+    """Resolve a reviewed root-sheet signal on legacy or schematic-qualified boards."""
+    scoped = "/" + label
+    return scoped if pcb.get_net_by_name(scoped) is not None else label
 
 
 def physical_fingerprint(path):
@@ -485,7 +497,7 @@ def _zone_fills_detached(doc):
 def _repair_staged(pcb_path):
     """Move reviewed escapes/route vias and add a tail on every used layer."""
     pcb_path = Path(pcb_path)
-    if physical_fingerprint(pcb_path) != PHYSICAL_SHA256:
+    if physical_fingerprint(pcb_path) not in PHYSICAL_FINGERPRINTS:
         raise ValueError("Board04 physical design changed: review new via escapes")
     pcb, doc = PCB.load(pcb_path), parse_file(pcb_path)
     ox, oy = pcb.board_origin
@@ -515,7 +527,8 @@ def _apply_moves(pcb_path, doc, ox, oy):
         pcb = PCB(copy.deepcopy(doc))
         for zone in pcb.zones:
             zone.filled_polygons.clear()
-        ref, net, old, new = move
+        ref, label, old, new = move
+        net = _project_signal_name(pcb, label)
         choices = [
             (i, v)
             for i, v in enumerate(pcb.vias)
@@ -747,12 +760,13 @@ def trim_obsolete_nrst_tail(pcb_path):
     pcb_path = Path(pcb_path)
     pcb = PCB.load(pcb_path)
     old = next(old for ref, _, old, _ in MOVES if ref == "U2.7")
+    net = _project_signal_name(pcb, "NRST")
     pad_end = (old[0] - 0.5, old[1])
     candidates = [
         segment
         for segment in pcb.segments
         if segment.layer == "B.Cu"
-        and pcb.nets[segment.net_number].name == "NRST"
+        and pcb.nets[segment.net_number].name == net
         and any(
             math.dist(a, pad_end) < 0.001 and math.dist(b, old) < 0.001
             for a, b in [(segment.start, segment.end), (segment.end, segment.start)]
@@ -764,7 +778,7 @@ def trim_obsolete_nrst_tail(pcb_path):
     if not any(
         finding.rule_id == "track_dangling"
         and finding.layer == "B.Cu"
-        and "NRST" in finding.nets
+        and net in finding.nets
         and math.dist(finding.location, pad_end) < 0.001
         for finding in findings
     ):
@@ -823,7 +837,7 @@ def apply_native_floors(pcb_path):
 
 def validate_process(pcb_path, *, check_native=True):
     pcb_path = Path(pcb_path)
-    if physical_fingerprint(pcb_path) != PHYSICAL_SHA256:
+    if physical_fingerprint(pcb_path) not in PHYSICAL_FINGERPRINTS:
         raise ValueError("Board04 physical design changed")
     if json.loads((pcb_path.parent / "manufacturing-requirements.json").read_text()) != OPTIONS:
         raise ValueError("Select the reviewed paid 0.15 mm drilling option")
