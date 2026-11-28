@@ -119,12 +119,16 @@ def test_export_preserves_reviewed_floors_in_project_zip(monkeypatch, board, alt
 
     def export(package, output_dir):
         # Exercise the export's actual constraint writer if enabled, then its
-        # actual ZIP writer. Rendering/assembly are independent of this bug.
+        # actual ZIP, README and manifest writers. Rendering/assembly are
+        # independent of this bug; the recipe verifies the manifest an export
+        # reports (Issue #10755).
         result = ManufacturingResult(output_dir=output_dir)
         if package.config.emit_drc_constraints:
             package._write_drc_constraints(result)
         output_dir.mkdir()
-        _create_project_zip(package.pcb_path, output_dir)
+        result.project_zip_path = _create_project_zip(package.pcb_path, output_dir)
+        package._generate_readme(output_dir, result)
+        package._generate_manifest(output_dir, result)
         return result
 
     monkeypatch.setattr(ManufacturingPackage, "export", export)
@@ -142,6 +146,75 @@ def test_export_preserves_reviewed_floors_in_project_zip(monkeypatch, board, alt
     assert rules["min_via_hole"] == 0.15
     assert rules["min_via_diameter"] == 0.30
     assert rules["min_via_annular_width"] == 0.075
+
+
+def test_fresh_export_delivers_the_curated_readme_under_a_verifying_manifest(monkeypatch, tmp_path):
+    """A fresh ordinary export ships the curated README the manifest hashed (Issue #10755).
+
+    The recipe rewrote ``README.txt`` after ``export`` had hashed the generic
+    one, so every fresh bundle failed ``verify_manifest`` on size and SHA-256
+    while the recipe still reported success.  Native plotting and report
+    rendering are replaced; the exporter's real pipeline writes the README
+    and the manifest, as it does for the recipe's own export.
+    """
+    import hashlib
+
+    from kicad_tools.export import assembly
+    from kicad_tools.export.manufacturing import verify_manifest
+
+    def fake_assembly_export(self, output_dir=None):
+        od = Path(output_dir) if output_dir else self.config.output_dir
+        od.mkdir(parents=True, exist_ok=True)
+        bom = od / self.config.bom_filename.format(manufacturer=self.fab_family)
+        cpl = od / self.config.pnp_filename.format(manufacturer=self.fab_family)
+        bom.write_text("Comment,Designator\n")
+        cpl.write_text("Ref,Val,X,Y\n")
+        return assembly.AssemblyPackageResult(output_dir=od, bom_path=bom, pnp_path=cpl)
+
+    monkeypatch.setattr(assembly.AssemblyPackage, "export", fake_assembly_export)
+    monkeypatch.setattr(
+        ManufacturingPackage, "_generate_report", lambda self, out_dir, result: None
+    )
+
+    output = tmp_path / "output"
+    shutil.copytree(
+        BOARD / "output",
+        output,
+        ignore=shutil.ignore_patterns("manufacturing", "manufacturing.zip"),
+    )
+    recipe = load_recipe()
+
+    assert recipe.generate_manufacturing(output / "stm32_devboard_routed.kicad_pcb", output)
+
+    mfr = output / "manufacturing"
+    curated = recipe.CURATED_README.encode("utf-8")
+    assert (mfr / "README.txt").read_bytes() == curated
+    entry = json.loads((mfr / "manifest.json").read_bytes())["files"]["README.txt"]
+    assert entry == {"sha256": hashlib.sha256(curated).hexdigest(), "size": len(curated)}
+    assert verify_manifest(mfr / "manifest.json") == []
+
+
+def test_export_refuses_a_readme_rewritten_after_the_manifest(monkeypatch, board):
+    """The reported failure: success with a README the manifest no longer describes."""
+
+    def stale_export(package, output_dir):
+        result = ManufacturingResult(output_dir=output_dir)
+        output_dir.mkdir()
+        package._generate_readme(output_dir, result)
+        package._generate_manifest(output_dir, result)
+        result.readme_path.write_text("rewritten after the manifest hashed it")
+        return result
+
+    monkeypatch.setattr(ManufacturingPackage, "export", stale_export)
+    assert not load_recipe().generate_manufacturing(board, board.parent)
+
+
+def test_export_refuses_an_export_that_reports_no_manifest(monkeypatch, board):
+    def manifestless_export(package, output_dir):
+        return ManufacturingResult(output_dir=output_dir)
+
+    monkeypatch.setattr(ManufacturingPackage, "export", manifestless_export)
+    assert not load_recipe().generate_manufacturing(board, board.parent)
 
 
 def test_export_rejects_unselected_paid_option(monkeypatch, board):
