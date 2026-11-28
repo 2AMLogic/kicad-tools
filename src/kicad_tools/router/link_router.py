@@ -502,6 +502,15 @@ class _Item:
     #: Issue #10393: the opening of a non-plated hole -- it pierces every copper
     #: layer and demands ``LinkRouteRules.hole_clearance`` from tracks and vias.
     hole: bool = False
+    #: Issue #9424: the copper layers on which ``layers[layer]`` is this pad's
+    #: mask opening -- the land ``route_link``'s endpoint and via keepouts
+    #: measure.  A pad shape that carries a mask layer on a side is one; a
+    #: copper-only shape beside a sibling that does (board 05's U2.29: a
+    #: 3.4 mm heat spreader around a 3.1 mm land) is not.  A pad with no
+    #: mask-bearing shape at all keeps its copper, as before; ``None`` (an
+    #: item built outside :func:`_build_model`) reads as its copper on every
+    #: layer.
+    mask_layers: frozenset[str] | None = None
 
 
 @dataclass
@@ -518,6 +527,21 @@ class _BoardModel:
     extra_vias: list[tuple[float, float, float, int]] = field(default_factory=list)
 
 
+def _mask_copper_layers(authored: Sequence[str], copper: list[str]) -> frozenset[str]:
+    """The copper layers a pad shape's mask layers open.
+
+    ``F.Mask`` / ``B.Mask`` open that side's copper; ``*.Mask`` and
+    ``F&B.Mask`` open both.  A shape without a mask layer opens nothing.
+    """
+    opened: set[str] = set()
+    for name in authored:
+        if name in ("F.Mask", "B.Mask"):
+            opened.add(name[:1] + ".Cu")
+        elif name in ("*.Mask", "F&B.Mask"):
+            opened.update(("F.Cu", "B.Cu"))
+    return frozenset(opened.intersection(copper))
+
+
 def _build_model(pcb: PCB) -> _BoardModel:
     from shapely.geometry import LineString, Point, Polygon
 
@@ -526,6 +550,14 @@ def _build_model(pcb: PCB) -> _BoardModel:
     drills: list[tuple[float, float, float]] = []
     pad_geoms: list[Any] = []
     for fp in pcb.footprints:
+        # Issue #9424: the copper layers each numbered pad opens the mask on,
+        # over every shape of that pad (a thermal pad can be a stack).
+        opened_by_pad: dict[str, set[str]] = {}
+        for pad in fp.pads:
+            number = str(getattr(pad, "number", "") or "")
+            opened = _mask_copper_layers(list(getattr(pad, "layers", []) or []), copper)
+            if number and opened:
+                opened_by_pad.setdefault(number, set()).update(opened)
         for pad in fp.pads:
             if (getattr(pad, "type", "") or "") == "np_thru_hole":
                 drill = float(getattr(pad, "drill", 0.0) or 0.0)
@@ -574,6 +606,13 @@ def _build_model(pcb: PCB) -> _BoardModel:
             if stack is not None:
                 lands.update(stack)
             pad_geoms.extend(lands.values() if stack is not None else (geom,))
+            # A numbered pad that opens the mask somewhere is judged by the
+            # shapes that open it; any other pad keeps its copper as its land.
+            own = _mask_copper_layers(list(getattr(pad, "layers", []) or []), copper)
+            if opened_by_pad.get(str(getattr(pad, "number", "") or "")):
+                mask_layers = own.intersection(lands)
+            else:
+                mask_layers = frozenset(lands)
             items.append(
                 _Item(
                     int(getattr(pad, "net_number", 0) or 0),
@@ -584,6 +623,7 @@ def _build_model(pcb: PCB) -> _BoardModel:
                     getattr(fp, "name", None) or "",
                     fp.layer,
                     getattr(pad, "type", None) or None,
+                    mask_layers=mask_layers,
                 )
             )
             drill = pad_drill
@@ -1163,6 +1203,10 @@ def route_link(
     # Island terminals can contain both pads and tracks. A track endpoint
     # beside a same-net pad tip can expose copper through its mask opening.
     # Either land the endpoint inside the pad or keep the whole cap clear.
+    # Issue #9424: the land is the pad's mask opening, not any copper of the
+    # pad.  Board 05's U2.29 is a 3.1 mm land inside a 3.4 mm copper-only
+    # spreader; an endpoint on that 0.15 mm margin is inside the pad's copper
+    # and 0.035 mm from its opening -- a disjoint pass-through.
     endpoint_keepouts = {}
     if rules.pad_entry_gap:
         gap = max(rules.pad_entry_gap + COORD_WRITE_GUARD_MM, band_edge_mm)
@@ -1174,7 +1218,7 @@ def route_link(
                 for it in model.items
                 if it.is_pad
                 and it.net == net_number
-                and layer in it.layers
+                and (it.mask_layers is None or layer in it.mask_layers)
                 and it.layers[layer].intersects(window)
             ]
             if lands:

@@ -856,3 +856,86 @@ sharp-corner window guard), seed 42 saves the same bytes in 535.3 s and
 passes. `kct check --mfr jlcpcb` takes 19.7 s with the mask pass skipped and
 69.7 s with it (load 12 to 26): the pass costs 49.9 s, the number for when
 the skip goes.
+
+## The necked pour escape lands in the opened land, 2026-11-28 (issue #9424)
+
+Measured on Linux x86_64 (`loom-crew-7`, 8 vCPU shared with other work) with
+C++ router build 79 and pinned kicad-cli 10.0.6 (`KCT_KICAD_DOCKER=1`).
+
+On `origin/main` @ `1f35900c5` the seed-42 route saves the bytes PR #10746
+recorded (SHA-256 `f0f55e7c…`): exit 0, 46/46 nets, 143/143 connections,
+native DRC 0 / 0 / 0, ERC 0, both LVS checks clean, 122 vias, nightly rule set
+0 errors / 0 warnings (wall 343.9 s with two routes in parallel, 1-minute load
+10 to 19). The full JLCPCB check (91 rules, zero waivers) reports 11 errors,
+3 warnings and 258 infos, every error and warning a `mask_to_copper` finding.
+The route ran with no `--manufacturer`, while every fabrication-view guard in
+`kct route` keys on one. Routing the same seed with `--mfr jlcpcb --skip-drc`
+saved the same bytes (`f0f55e7c…`): the guards that flag turns on (the
+same-net slit bands, the optimizer's rewrite-relative mask guard, the pour
+closer's mask keepouts) reach none of the 11. `--skip-drc` also skips the
+post-route DRC that writes the net-class-map sidecar, and `kct check` then
+skips 14 rules instead of 9, so the gate does not use it.
+
+The change is in the link router. `route_link` keeps a same-net track
+endpoint off the ring around the pad's copper unless it lands inside the pad
+(Issue #9424's `pad_entry_gap`), but it read every shape of a pad as that
+land. Board 05's U2.29 is a stack: a 3.1 x 5.18 mm rect on F.Cu and F.Mask
+inside a 3.4 x 9.7 mm rect on F.Cu alone. The `GND` escape from U2.20 stopped
+at (140.16, 100.97), the first lattice point the copper-only rect covers: 0.11
+mm inside the pad's copper, 0.035 mm from the opening its mask rect makes, a
+disjoint pass-through. `_build_model` now names, per pad shape, the copper
+layers on which that shape opens the mask (`_Item.mask_layers`); a numbered
+pad that opens the mask somewhere is judged by the shapes that open it, and
+any other pad keeps its copper as before. Without a mask policy the keepout
+is off and nothing changes.
+
+`scripts/ci/board_05_unattended.py` passes `--mfr jlcpcb` to `kct route`
+(`MANUFACTURER_FLAGS`), the profile the board is graded with, and keeps the
+route's post-route DRC: on this board it passes and its sidecars stay.
+
+| Revision | Seed | Route exit | Nets | Connections | Native DRC err / warn / open | ERC | Nightly errors / warnings | Copper and label LVS | Vias | Wall (s) |
+| --- | ---: | ---: | --- | --- | --- | ---: | --- | --- | ---: | ---: |
+| `1f35900c5` (base) | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | clean | 122 | 343.9 |
+| this change | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | clean | 122 | 381.7 |
+| this change | 7 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | clean | 122 | 381.7 |
+| this change | 1337 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | clean | 122 | 384.9 |
+
+Seeds 7 and 1337 were not run on the base. The three saved boards are
+byte-identical (SHA-256
+`cabc77c728f4587e56a2de9b1c279a29750ef39afc02a44625a80c72b95f2449`). Each
+oracle stage converged in round 1 (43 -> 0), and no route log carries a
+`per-net wall clock bound` or `stage deadline fired` line. The committed tree
+saves the same bytes for seed 42 alone, in 391.3 s at load 11 to 15.
+
+Against the base board one segment changes: the 0.15 mm F.Cu `GND` escape
+from U2.20, (141.36, 100.97) to (140.16, 100.97), now ends at (140.01,
+100.97), 1.35 mm long and 0.04 mm inside the land U2.29's mask opens (its
+edge is at x = 140.05). The checker grades that leg `within_own_pad` (info).
+Every other segment and all 122 vias are identical.
+
+The full JLCPCB check on the graded seed-42 board reports 10 errors, 3
+warnings and 259 infos (base 11, 3, 258): the U2/29 error is gone and no
+finding is new. `--grade-only` exits 0 on the new board with the mask pass
+skipped; with `--skip mask_to_copper` removed from the gate it exits 1 with
+`kct check --mfr jlcpcb errors: 10; warnings: 3`, the control for the day the
+skip goes. On this host `kct check --mfr jlcpcb` takes 27.6 s with the mask
+pass skipped and 49.3 s with it (load 7 to 11): the pass costs 21.7 s.
+
+The ten errors and three warnings that remain, by the copper that makes them
+(grade of the new seed-42 board):
+
+| Shape | Findings | Geometry |
+| --- | --- | --- |
+| Pathfinder via seated on its own pad as a copper union | 4 | `VM` vias at C2/1 (129.80, 98.575; ring overlaps the pad by 0.05 mm), U3/5 (163.275, 76.475; 0.025 mm) and C1/1 twice (121.025, 82.52) and (121.87, 82.52; 0.03 mm). `overlap`, beside-owner excess 0.036 to 0.038 mm^2. |
+| Approach along the pad's side, then 45 degrees to its centre | 2 | `nFAULT` at U2/18 arrives at y = 102.085, 0.19 mm off the pad's axis (102.275); `SENSE_IN` at R4/2 runs down x = 132.92, the pad's right edge, 0.5075 mm off its axis. `overlap`, excess 0.0681 and 0.0308 mm^2. |
+| Bend at or past the pad's end | 2 | `SENSE_IN` at U2/13 turns 45 degrees at (134.81, 103.575), 0.04 mm past the pad's end (x = 134.85); `PG_DELAY` at U3/7 bends at (164.40, 74.675). `overlap`, excess 0.0220 and 0.0245 mm^2. |
+| Leg ending within the mask clearance of its own pad | 2 | `HALL_A` at J3/3: the diagonal ends at (177.4925, 95.08), its cap 0.0575 mm from the 1.7 mm pad; `SPEED` at RV1/2 ends at (170.55, 130.41), 0.0144 mm from the 1.44 mm pad. `disjoint`. |
+| Warning: `+5V` via 0.150 mm from U2/16 | 1 | the necked weld's via at (142.60, 103.58); the policy's advisory tier is 0.15 mm. |
+| Warning: `nFAULT` approach 0.16 mm from U2/19 (`nTRIP`) | 2 | the same off-axis approach as the U2/18 error, at y = 102.085. |
+
+The previous pass read the commit journal of the base board, whose signal
+copper this change leaves untouched: the four via seats are the
+pathfinder's (`initial` 26; `iteration` 178, 179, 182) and the segment shapes
+first appear in the optimizer's post pass (records 685, 687, 759, 773, 787).
+The link router produces none of them; each class needs its own source
+change.

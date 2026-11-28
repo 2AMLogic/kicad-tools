@@ -11,8 +11,10 @@ that proof. It leaves the shipping path alone:
    PCB. That is the step ``build.py`` runs before it applies ``routing.json``;
    nothing from ``routing.json`` is read here.
 2. ``kct route`` routes that board under the #6508 protocol flags
-   (:data:`PROTOCOL_FLAGS`) at each ``--seed``. Since #7831 it chains the
-   ``--complete`` lattice pass itself; ``--reserve-pour-only-passives`` has
+   (:data:`PROTOCOL_FLAGS`) at each ``--seed``, and under the manufacturer the
+   board is graded with (:data:`MANUFACTURER_FLAGS`, #9424), so the router's
+   fabrication-view guards see what ``kct check`` judges. Since #7831 it
+   chains the ``--complete`` lattice pass itself; ``--reserve-pour-only-passives`` has
    been on by default since #7835, so it is not passed. The one routing
    input this script adds is :func:`unattended_net_class_map`: the router's
    ``Power`` class with the reviewed pad-escape neck on ``+5V`` and ``GND``
@@ -100,6 +102,15 @@ DEFAULT_SEEDS = (42, 7, 1337)
 #: run finished seed 42 in 318 s on a host; the slack is for a CI runner.
 DEFAULT_TIMEOUT_S = 4500
 MANUFACTURER = "jlcpcb"
+
+#: The route runs under the profile its board is graded with (Issue #9424).
+#: ``kct route`` keys every fabrication-view guard on ``--manufacturer`` --
+#: the pour closer's mask-opening keepouts among them -- so a route asked for
+#: no manufacturer is blind to the ``mask_to_copper`` findings ``kct check
+#: --mfr jlcpcb`` then reports on its copper.  The route keeps its own
+#: post-route DRC (no ``--skip-drc``): that step writes the net-class-map and
+#: constraint sidecars ``kct check`` reads, and on this board it passes.
+MANUFACTURER_FLAGS: tuple[str, ...] = ("--mfr", MANUFACTURER)
 
 #: Files ``hardware.generate`` writes that kicad-cli and LVS need beside the
 #: routed board (the board's own footprint library, else kicad-cli reports
@@ -238,7 +249,7 @@ def stage_seed(generated: Path, run_dir: Path) -> Path:
 
 
 def route_flags(seed: int) -> list[str]:
-    return [*PROTOCOL_FLAGS, "--seed", str(seed)]
+    return [*PROTOCOL_FLAGS, *MANUFACTURER_FLAGS, "--seed", str(seed)]
 
 
 def unattended_net_class_map(run_dir: Path) -> Path:

@@ -172,6 +172,23 @@ def test_route_flags_are_the_6508_protocol(mod):
     assert "routing.json" not in " ".join(flags)
 
 
+def test_route_runs_under_the_graded_manufacturer(mod):
+    """Issue #9424: the router's fabrication-view guards key on ``--mfr``.
+
+    The board is graded with ``kct check --mfr jlcpcb``; a route asked for no
+    manufacturer sees none of the mask-opening keepouts and writes copper the
+    grade then reports.  The profile is the grading profile, and the route
+    keeps its post-route DRC: ``--skip-drc`` would also drop the net-class-map
+    and constraint sidecars that give ``kct check`` five more rules.
+    """
+    flags = mod.route_flags(42)
+    assert mod.MANUFACTURER_FLAGS == ("--mfr", mod.MANUFACTURER)
+    assert flags[flags.index("--mfr") + 1] == "jlcpcb"
+    assert flags[-2:] == ["--seed", "42"]
+    assert "--skip-drc" not in " ".join(flags)
+    assert "--manufacturer" not in " ".join(flags)  # one profile, one spelling
+
+
 def test_never_reads_routing_json(mod):
     code = SCRIPT.read_text()
     assert "apply_routing" not in code
