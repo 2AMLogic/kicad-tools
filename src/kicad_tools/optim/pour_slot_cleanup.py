@@ -14,8 +14,12 @@ itself:
 Detection is :func:`iter_pour_slot_pairs`, the same code the advisory uses.
 Every edit is refereed: ``referee(pcb)`` returns per-category DRC counts
 (including ``"unconnected"``) for the edited board, and an edit that raises any
-count, or fails to reduce the number of slot pairs, is reverted.  With no
-working referee the pass refuses and edits nothing.
+count, or fails to reduce the number of slot pairs, is reverted -- the
+left-alone reason names the counts that rose.  With no working referee the pass
+refuses and edits nothing.  Under ``--drc-aware --mfr`` the CLI referee adds the
+manufacturer's ``mask_to_copper`` screen to those counts, so a spread that
+carries a run into a mask opening is reverted like any other regression
+(Issue #10883).
 
 A **bus** -- 3+ overlapping parallel same-layer runs chained by slot pairs --
 is re-pitched jointly first (:func:`_repitch_bus`): moving one run of a bus
@@ -355,6 +359,21 @@ def _no_worse(after: Mapping[str, int], baseline: Mapping[str, int]) -> bool:
     return all(after.get(k, 0) <= baseline.get(k, 0) for k in set(after) | set(baseline))
 
 
+def _regressed_reason(score: Mapping[str, int], baseline: Mapping[str, int]) -> str:
+    """``referee rejected (<category> +<n>, ...)`` naming each count that rose.
+
+    Issue #10883: the referee's categories now include the manufacturer's
+    ``mask_to_copper`` screen, so the left-alone reason says which check
+    refused the edit instead of a blanket "clearance or referee".
+    """
+    rises = [
+        f"{k} +{score.get(k, 0) - baseline.get(k, 0)}"
+        for k in sorted(set(score) | set(baseline))
+        if score.get(k, 0) > baseline.get(k, 0)
+    ]
+    return f"referee rejected ({', '.join(rises)})"
+
+
 def _slots(pcb: Any, netclass_clearances: PourSlotClearances | None) -> list[PourSlotPair]:
     """Collect the pairs that the advisory would flag on this geometry."""
     return list(iter_pour_slot_pairs(pcb, netclass_clearances))
@@ -609,7 +628,11 @@ def cleanup_pour_slots(
                     result.buses_repitched += 1
                     break
                 _undo(pcb, done)
-                why = "bus re-pitch rejected by referee or did not reduce slots"
+                why = (
+                    _regressed_reason(score, baseline)
+                    if score is not None
+                    else "bus re-pitch did not reduce slots"
+                )
             dead_buses.add(bkey)
             result.bus_reports.append(why or "bus not re-pitched")
             result.left_alone_reasons.append(why or "bus not re-pitched")
@@ -673,6 +696,8 @@ def cleanup_pour_slots(
                     resolved = True
                     break
                 _undo(pcb, done)
+                if score is not None:
+                    last_why = _regressed_reason(score, baseline)
             if resolved:
                 break
         if not resolved:

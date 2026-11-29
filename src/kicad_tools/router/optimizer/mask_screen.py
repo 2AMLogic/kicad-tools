@@ -35,6 +35,12 @@ Deliberately conservative in both directions, and documented as such:
   here.  Both sides of every comparison carry the same over-count, so only
   a rewrite that moves copper near such an opening can be (conservatively)
   rolled back.
+
+:meth:`MaskExposureScreen.count_modeled` is the per-edit variant the
+``--pour-slots`` cleanup referee uses (Issue #10883): it counts against the
+openings an *incomplete* snapshot still modeled and hands back the gaps.  A
+relative before/after count over the same openings stays comparable where the
+whole-board verdict above has to be refused.
 """
 
 from __future__ import annotations
@@ -93,6 +99,36 @@ class MaskExposureScreen:
             return None
         self.status = "screened"
         return self._count_pairs(snapshot, pcb)
+
+    def count_modeled(self, board_path: str | Path, pcb: Any) -> tuple[int | None, tuple[str, ...]]:
+        """Error-class pairs against the openings the snapshot *did* model.
+
+        Issue #10883: a per-edit referee needs a *relative* count -- the same
+        openings before and after one edit -- not the whole-board verdict
+        :meth:`count` stands for, and most real boards never get that verdict:
+        a project ``.kicad_dru`` alone makes the snapshot incomplete, as does a
+        pad without a UUID.  So an incomplete snapshot is not refused here.
+        The standard pad/via openings it still produced are screened with
+        exactly :meth:`count`'s pair rules, and the snapshot's unsupported
+        features come back as ``gaps`` so the caller can report what was not
+        seen.  Returns ``(None, gaps)`` when nothing was modeled, so no count
+        may be claimed.  Neither :attr:`status` nor the latch is read or
+        written: :meth:`count` keeps its strict contract.
+        """
+        from kicad_tools.validate.mask_geometry import inspect_mask_geometry
+
+        try:
+            snapshot = inspect_mask_geometry(board_path)
+        except Exception:
+            snapshot = None
+        if snapshot is None:
+            return None, ("snapshot",)
+        gaps = tuple(sorted({str(item.get("feature", "")) for item in snapshot.unsupported}))
+        if not snapshot.openings:
+            # A complete snapshot with no opening has nothing to expose copper
+            # through; an incomplete one may simply have failed to model them.
+            return (0, ()) if snapshot.complete else (None, gaps)
+        return self._count_pairs(snapshot, pcb), gaps
 
     def _count_pairs(self, snapshot: Any, pcb: Any) -> int:
         from shapely import STRtree  # type: ignore[import-untyped]
