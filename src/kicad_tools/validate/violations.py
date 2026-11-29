@@ -69,6 +69,13 @@ class DRCViolation:
             the emitting rule does not classify.  Labels the population
             only -- it never enters :attr:`key`, so waiver identity is
             class-independent.
+        margin_status: On a ``path_ampacity`` width finding, which way it
+            misses (Issue #10803): ``"nominal_shortfall"`` -- the artwork
+            width is below the requirement -- or ``"finished_width_shortfall"``
+            -- the artwork passes but the fabricator's finished-width lower
+            bound does not. ``None`` when the emitting rule does not
+            classify. Never part of :attr:`key`, so waiver identity is
+            unaffected.
     """
 
     rule_id: str
@@ -115,6 +122,16 @@ class DRCViolation:
     # would break every existing ``.kct_waivers.json`` entry for this rule.
     # ``None`` when the emitting rule does not classify.
     corner_class: str | None = None
+    # Issue #10803: how a ``path_ampacity`` width finding misses its
+    # IPC-2221 floor -- ``"nominal_shortfall"`` (the artwork width itself is
+    # below the requirement) or ``"finished_width_shortfall"`` (the artwork
+    # passes nominally but the fabricator's finished-width lower bound does
+    # not). ``None`` for every other finding, including a width finding
+    # emitted where no tolerance data applies. Like ``fab_band`` this only
+    # labels the population so a consumer can tell the two apart without
+    # splitting the user-visible ``rule_id`` -- it never enters
+    # :attr:`key``, so existing waivers keep matching either class.
+    margin_status: str | None = None
     waived: bool = False
     waiver_reason: str | None = None
     waiver_issue: str | None = None
@@ -199,6 +216,10 @@ class DRCViolation:
             # classify); never part of ``key`` -- this is the machine handle
             # a consumer gates the fab-equivalent bend subset on.
             "corner_class": self.corner_class,
+            # Issue #10803: labels a path_ampacity width finding as a
+            # nominal vs finished-width shortfall (stays None otherwise);
+            # never part of ``key``.
+            "margin_status": self.margin_status,
             # Status distinguishes a waived finding from an active one at a
             # glance for JSON consumers.  Waived findings render as
             # ``"waived"`` regardless of their underlying ``severity`` (Issue

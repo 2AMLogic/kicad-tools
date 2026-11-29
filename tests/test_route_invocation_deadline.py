@@ -170,13 +170,15 @@ time.sleep(100)
 
 
 @pytest.mark.parametrize("timeout", [None, "0", "-1"])
-def test_unbounded_calls_remain_in_process(monkeypatch, timeout):
+def test_unbounded_calls_remain_in_process(monkeypatch, tmp_path, timeout):
+    monkeypatch.chdir(tmp_path)
     monkeypatch.setattr(route_cmd, "_main_impl", lambda argv: 17)
     args = ["board.kicad_pcb"] + ([] if timeout is None else ["--timeout", timeout])
     assert route_cmd.main(args) == 17
 
 
-def test_finite_main_is_supervised_without_resetting_budget(monkeypatch):
+def test_finite_main_is_supervised_without_resetting_budget(monkeypatch, tmp_path):
+    monkeypatch.chdir(tmp_path)
     calls = []
     monkeypatch.setattr(
         route_deadline,

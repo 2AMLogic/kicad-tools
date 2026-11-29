@@ -63,6 +63,10 @@
   (condition "(A.NetClass == 'AUX' || B.NetClass == 'AUX') && !(A.Type == 'Pad' && B.Type == 'Pad' && A.Reference == B.Reference) && !A.isCoupledDiffPair()")
   (constraint clearance (min 0.175mm)))
 
+(rule "Reviewed clearance - AUX_POWER"
+  (condition "(A.NetClass == 'AUX_POWER' || B.NetClass == 'AUX_POWER') && !(A.Type == 'Pad' && B.Type == 'Pad' && A.Reference == B.Reference) && !A.isCoupledDiffPair()")
+  (constraint clearance (min 0.175mm)))
+
 (rule "Reviewed clearance - SDRAM_ADDRESS"
   (condition "(A.NetClass == 'SDRAM_ADDRESS' || B.NetClass == 'SDRAM_ADDRESS') && !(A.Type == 'Pad' && B.Type == 'Pad' && A.Reference == B.Reference) && !A.isCoupledDiffPair()")
   (constraint clearance (min 0.175mm)))
@@ -83,6 +87,13 @@
   (condition "(A.NetClass == 'SWD_CLOCK' || B.NetClass == 'SWD_CLOCK') && !(A.Type == 'Pad' && B.Type == 'Pad' && A.Reference == B.Reference) && !A.isCoupledDiffPair()")
   (constraint clearance (min 0.175mm)))
 # END kct fab floors
+
+(rule "Board 07 signal width"
+  (constraint track_width (min 0.180mm)))
+
+(rule "Board 07 supply and ground width"
+  (condition "A.NetClass == 'AUX_POWER'")
+  (constraint track_width (min 0.200mm)))
 
 # BEGIN kct attach-zone router-class exemptions (Issue #8048) -- managed, do not edit
 # Copper attaching to a rated part is spaced by that part's own pin pitch:

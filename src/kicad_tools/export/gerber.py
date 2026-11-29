@@ -1056,11 +1056,13 @@ class GerberExporter:
         try:
             if _pcb_has_unfilled_zones(self.pcb_path):
                 from kicad_tools.cli.runner import run_fill_zones
+                from kicad_tools.sidecars import copy_project_sidecars
 
                 tmpdir = tempfile.TemporaryDirectory(prefix="kct_gerber_fill_")
                 # Reuse the original filename so kicad-cli's per-layer
                 # output naming is unaffected.
                 filled_pcb = Path(tmpdir.name) / self.pcb_path.name
+                copy_project_sidecars(self.pcb_path, filled_pcb)
                 logger.info(
                     "Gerber export: PCB has unfilled zones; filling to temp file %s",
                     filled_pcb,

@@ -541,8 +541,18 @@ class MaskCopperRepairer(CopperGapRepairer):
 
     @cached_property
     def _pad_mask_openings(self) -> dict[tuple[str, str], MaskOpening]:
-        """Standard pad mask outlines in the same file coordinates as the track ends."""
+        """Standard pad mask outlines in the same file coordinates as the track ends.
+
+        ``copper`` is the land ``mask_to_copper`` judges the opening against:
+        the pad's own, or the whole terminal when the footprint describes it as
+        a copper-only land with this pad -- or an unnumbered aperture -- inside
+        it (issues #10323, #10758), read through the checker's own resolver so
+        a prospective ``clean_own_pad_entry`` here measures what the checker
+        measures (issue #10784).  A footprint with a pad this model cannot
+        read keeps every pad's own copper.
+        """
         from kicad_tools.schema.pcb import PCB
+        from kicad_tools.validate.mask_copper import LandPad, resolve_mask_land
         from kicad_tools.validate.mask_geometry import (
             ADVANCED_PAD_FEATURES,
             MaskOpening,
@@ -558,39 +568,73 @@ class MaskCopperRepairer(CopperGapRepairer):
         if board_margin is None:
             return apertures
         version = pcb._file_version()
+        lands: dict[str, dict[str, list[LandPad]]] = {}
+        entries: dict[tuple[str, str], LandPad] = {}
+        unreadable: set[str] = set()
+        modelled: list[tuple[str, str, list[str], float, str, BaseGeometry, BaseGeometry]] = []
         for fp in pcb.footprints:
+            footprint = _bare(fp.uuid) if fp.uuid else fp.reference
             for index, pad in enumerate(fp.pads):
-                sides = pad_mask_sides(pad)
+                identity = _bare(pad.uuid) if pad.uuid else f"{fp.reference}:pad:{index}"
                 node = pad._sexp_node
-                if not sides or (
-                    node is not None
-                    and any(node.find(name) is not None for name in ADVANCED_PAD_FEATURES)
-                ):
-                    continue
                 margin, source = pad_mask_margin(
                     pad, fp, board_margin, declared, board_version=version
                 )
-                if margin is None or not math.isfinite(margin):
+                if (
+                    (
+                        node is not None
+                        and any(node.find(name) is not None for name in ADVANCED_PAD_FEATURES)
+                    )
+                    or margin is None
+                    or not math.isfinite(margin)
+                ):
+                    unreadable.add(footprint)
                     continue
                 try:
                     copper, aperture = pad_mask_shapes(pad, fp, margin)
                 except ValueError:
+                    unreadable.add(footprint)
                     continue
-                if not aperture.is_empty:
-                    copper = translate(copper, *pcb._board_origin)
-                    aperture = translate(aperture, *pcb._board_origin)
-                    identity = _bare(pad.uuid) if pad.uuid else f"{fp.reference}:pad:{index}"
-                    for side in sides:
-                        apertures[identity, f"{side}.Cu"] = MaskOpening(
-                            identity,
-                            f"{side}.Mask",
-                            "pad",
-                            margin,
-                            source,
-                            margin < 0,
-                            aperture,
-                            copper,
-                        )
+                copper = translate(copper, *pcb._board_origin)
+                aperture = translate(aperture, *pcb._board_origin)
+                sides = pad_mask_sides(pad)
+                authored = tuple(pad.layers)
+                for side in ("F", "B"):
+                    entry = LandPad(
+                        identity,
+                        f"pad:{pad.shape}",
+                        footprint,
+                        pad.number or None,
+                        pad.net_name or "",
+                        copper if f"{side}.Cu" in authored or "*.Cu" in authored else None,
+                        aperture if side in sides else None,
+                        authored,
+                        any(name.endswith(".Cu") for name in authored),
+                    )
+                    lands.setdefault(side, {}).setdefault(footprint, []).append(entry)
+                    entries[identity, side] = entry
+                modelled.append((identity, footprint, sides, margin, source, copper, aperture))
+        for identity, footprint, sides, margin, source, copper, aperture in modelled:
+            if aperture.is_empty:
+                continue
+            for side in sides:
+                land = copper
+                if footprint not in unreadable:
+                    resolved = resolve_mask_land(
+                        entries[identity, side], aperture, lands[side].get(footprint, [])
+                    )[0]
+                    if resolved is not None:
+                        land = resolved
+                apertures[identity, f"{side}.Cu"] = MaskOpening(
+                    identity,
+                    f"{side}.Mask",
+                    "pad",
+                    margin,
+                    source,
+                    margin < 0,
+                    aperture,
+                    land,
+                )
         return apertures
 
     # ------------------------------------------------------------------
@@ -1734,7 +1778,7 @@ class MaskCopperRepairer(CopperGapRepairer):
             if clean_own_pad_entry(
                 aperture.geometry,
                 copper,
-                poly,
+                aperture.copper,
                 f"pad:{shape}",
                 width,
                 (outside, candidate),
@@ -3956,7 +4000,7 @@ class MaskCopperRepairer(CopperGapRepairer):
         aperture = self._pad_mask_openings.get((opening, layer))
         if aperture is None:
             return False
-        pad, _centre, _layers, _net, _ref, shape = pads[opening]
+        _pad, _centre, _layers, _net, _ref, shape = pads[opening]
         for start, end, width in (
             (swap.anchor, swap.corner, swap.width),
             (swap.other_corner, swap.far, swap.other_width),
@@ -3970,7 +4014,7 @@ class MaskCopperRepairer(CopperGapRepairer):
             if not clean_own_pad_entry(
                 aperture.geometry,
                 copper,
-                pad,
+                aperture.copper,
                 f"pad:{shape}",
                 width,
                 (start, end),
@@ -4016,7 +4060,7 @@ class MaskCopperRepairer(CopperGapRepairer):
         aperture = self._pad_mask_openings.get((opening, layer))
         if aperture is None:
             return False
-        pad, _centre, _layers, _net, ref, shape = pads[opening]
+        _pad, _centre, _layers, _net, ref, shape = pads[opening]
         members, blocked = self._junction(layer, swap.far, swap.other_uuid, net)
         if blocked or len(members) != 1 or self._has_fixed_junction_contact(swap.far, layer, net):
             return False
@@ -4092,7 +4136,7 @@ class MaskCopperRepairer(CopperGapRepairer):
                 if not clean_own_pad_entry(
                     aperture.geometry,
                     lead_moved,
-                    pad,
+                    aperture.copper,
                     f"pad:{shape}",
                     lead_width,
                     (new_lead, lead_end),
@@ -5408,7 +5452,7 @@ class MaskCopperRepairer(CopperGapRepairer):
                     elif not clean_own_pad_entry(
                         aperture.geometry,
                         seg_copper,
-                        pad_poly,
+                        aperture.copper,
                         f"pad:{shape}",
                         seg_w,
                         (seg_s, seg_e),
