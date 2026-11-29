@@ -2874,7 +2874,7 @@ def _plan_pour_stubs(
         )
         if via_i is not None:
             plan.remove_vias.append(via_i)
-            plan.via_centres[via_i] = tuple(branch.via.position)
+            plan.via_centres[via_i] = original.vias[via_i].position
     return [by_net[n] for n in sorted(by_net)]
 
 
