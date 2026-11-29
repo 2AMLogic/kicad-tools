@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         BOMEntry,
         DimensionLimits,
         FinishedHoleGuarantee,
+        FinishedSlotTolerance,
         LeadProfile,
         MountingHoleDeclaration,
         ProjectSpec,
@@ -228,12 +229,81 @@ def _lead_record(profile: LeadProfile) -> dict:
     else:
         rec["width_mm"] = profile.width_mm
         rec["thickness_mm"] = profile.thickness_mm
+        if profile.slot_angle_deg is not None:
+            rec["slot_angle_deg"] = profile.slot_angle_deg
     return rec
 
 
 def _wire_record(wire: WireTermination) -> dict:
     """Serialized form of a declared wire termination (prepared diameter + source)."""
     return {"diameter_mm": wire.diameter_mm, "source": wire.source}
+
+
+def _slot_wall_clearance(size: tuple[Decimal, Decimal], profile: LeadProfile) -> Decimal:
+    """Minimum signed distance from the centred lead to a capsule wall."""
+    minor, major = sorted(size)
+    radius = minor / 2
+    if profile.shape == "round":
+        return radius - profile.required_diameter_decimal_mm() / 2
+    width, thickness = (Decimal(str(n)) / 2 for n in profile.max_dimensions_mm())
+    angle = profile.slot_angle_deg
+    assert angle is not None
+    # Avoid trigonometric roundoff for tangent leads on the coordinate axes.
+    if angle in (0, 180):
+        cosine, sine = Decimal(1), Decimal(0)
+    elif angle == 90:
+        cosine, sine = Decimal(0), Decimal(1)
+    else:
+        radians = math.radians(angle)
+        cosine, sine = Decimal(str(math.cos(radians))), Decimal(str(math.sin(radians)))
+    # Central symmetry leaves two distinct rectangle corners. The farthest
+    # corner from the capsule centreline determines the clearance.
+    half_segment = (major - minor) / 2
+    farthest_squared = Decimal(0)
+    for y in (thickness, -thickness):
+        x_rot = width * cosine - y * sine
+        y_rot = width * sine + y * cosine
+        cap_dx = max(Decimal(0), abs(x_rot) - half_segment)
+        farthest_squared = max(farthest_squared, cap_dx**2 + y_rot**2)
+    return radius - farthest_squared.sqrt()
+
+
+def _slot_lead_fit(
+    record: dict, profile: LeadProfile, tolerance: FinishedSlotTolerance | None, reason: str
+) -> dict:
+    first, second = record["hole"]["size_mm"]
+    axes = Decimal(str(first)), Decimal(str(second))
+    gap = _slot_wall_clearance(axes, profile)
+    nominal = "fail" if gap < 0 else "pass"
+    result = {
+        **record,
+        "nominal_wall_clearance_mm": round(float(gap), 3),
+        "nominal_status": nominal,
+        "status": nominal,
+    }
+    if tolerance is None:
+        result["tolerance"] = {"status": "unassessed", "reason": reason}
+        return result
+    lower = Decimal(str(tolerance.lower_mm))
+    smallest = axes[0] + lower, axes[1] + lower
+    if min(smallest) <= 0:
+        result["tolerance"] = {
+            "status": "unassessed",
+            "reason": "finished slot tolerance leaves a nonpositive axis",
+        }
+        return result
+    wall = _slot_wall_clearance(smallest, profile)
+    status = "fail" if wall < 0 else "pass"
+    result["tolerance"] = {
+        "status": status,
+        "source": tolerance.source,
+        "tolerance_mm": tolerance.lower_mm,
+        "minimum_size_mm": [float(d) for d in smallest],
+        "wall_clearance_mm": round(float(wall), 3),
+    }
+    if status == "fail":
+        result["status"] = "fail"
+    return result
 
 
 def _lead_fit_finding(
@@ -246,6 +316,8 @@ def _lead_fit_finding(
     tolerance_reason: str,
     profile_error: str | None,
     wire: WireTermination | None = None,
+    slot_tolerance: FinishedSlotTolerance | None = None,
+    slot_tolerance_reason: str = "no finished plated-slot tolerance declared",
 ) -> dict:
     """Build one per-pad lead-fit record (Issue #10299).
 
@@ -268,22 +340,28 @@ def _lead_fit_finding(
     lead_record = _lead_record(profile) if profile is not None and wire is None else None
     wire_record = _wire_record(wire) if wire is not None else None
 
-    # A slot hole: identify it with both axes and stop -- a slot's long
-    # axis must not be mistaken for a round hole diameter.
     if pad.drill_size is not None:
-        slot_w, slot_h = pad.drill_size
-        return {
+        x, y = pad.drill_size
+        record = {
             "reference": reference,
             "pad": pad.number,
             "mpn": mpn,
-            "hole": {"shape": "slot", "size_mm": [slot_w, slot_h]},
+            "hole": {"shape": "slot", "size_mm": [x, y]},
             "lead": lead_record,
             "wire": wire_record,
+        }
+        if min(x, y) <= 0:
+            reason = "invalid slot dimensions"
+        elif profile is None:
+            reason = profile_error or "no verified lead or prepared-wire dimensions"
+        elif profile.shape == "rectangular" and profile.slot_angle_deg is None:
+            reason = "rectangular lead orientation to the slot long axis is unknown"
+        else:
+            return _slot_lead_fit(record, profile, slot_tolerance, slot_tolerance_reason)
+        return {
+            **record,
             "status": "unassessed",
-            "reason": (
-                f"slot hole {slot_w:.{_LEAD_MARGIN_DECIMALS}f} x "
-                f"{slot_h:.{_LEAD_MARGIN_DECIMALS}f} mm; only round holes are assessed"
-            ),
+            "reason": f"slot hole {x:.3f} x {y:.3f} mm: {reason}",
         }
 
     hole_mm = float(pad.drill)
@@ -397,6 +475,16 @@ def _format_lead_finding(f: dict) -> str:
         )
         source = lead.get("source")
     src = f" per '{source}'" if source else ""
+    if hole["shape"] == "slot":
+        angle = (
+            f" at {lead['slot_angle_deg']:g} deg to long axis" if "slot_angle_deg" in lead else ""
+        )
+        text = f"{tag}: {hole_desc} vs {lead_desc}{angle}{src}; nominal wall clearance {f['nominal_wall_clearance_mm']:+.3f} mm ({f['nominal_status']})"
+        tol = f["tolerance"]
+        if tol["status"] == "unassessed":
+            return f"{text}; tolerance unassessed: {tol['reason']}"
+        x, y = tol["minimum_size_mm"]
+        return f"{text}; minimum slot {x:.3f} x {y:.3f} mm per '{tol['source']}', wall clearance {tol['wall_clearance_mm']:+.3f} mm ({tol['status']})"
     head = (
         f"{tag}: {hole_desc} vs {lead_desc} "
         f"(needs {f['required_diameter_mm']:.{_LEAD_MARGIN_DECIMALS}f} mm dia){src}"
@@ -448,6 +536,7 @@ class _FinishedHoleOrder:
     pitch_tolerance: float | None = None
     pitch_source: str | None = None
     pitch_scope_error: str | None = None
+    slot_tolerance: FinishedSlotTolerance | None = None
 
     @property
     def applicable(self) -> bool:
@@ -2140,6 +2229,7 @@ class PreflightChecker:
         # tolerance applies.
         return replace(
             not_declared,
+            slot_tolerance=mfg.finished_slot_tolerance,
             lower_mm=mfg.finished_hole_tolerance_mm,
             upper_mm=mfg.finished_hole_tolerance_upper_mm,
             source=mfg.finished_hole_tolerance_source,
@@ -2166,7 +2256,7 @@ class PreflightChecker:
         geometric fit -- nominal margin (finished diameter minus required
         diameter) and, when the tolerance is declared, the margin at
         minimum finish.  A negative margin is a confirmed interference
-        and fails preflight.  Missing lead data, slot holes and an
+        and fails preflight.  Missing lead data, an undeclared rectangular slot orientation and an
         unknown tolerance are reported as unassessed, never as a fit;
         one pad's missing data never hides another pad's failure.
 
@@ -2255,6 +2345,10 @@ class PreflightChecker:
                         tolerance_reason,
                         profile_error,
                         wire=wire,
+                        slot_tolerance=order.slot_tolerance,
+                        slot_tolerance_reason=order.fab_mismatch
+                        or spec_errors.slot_tolerance
+                        or "no finished plated-slot tolerance declared",
                     )
                 )
 
