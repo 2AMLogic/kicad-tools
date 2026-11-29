@@ -5359,8 +5359,14 @@ def resolve_current_path(
         )
         if proved is not None:
             parallel_groups = list(proved.groups)
-        elif not parallel_groups and not blockers:
-            blockers.extend(branch_blockers)
+        else:
+            # The requested proof failed. The summed-width reduction of the
+            # same loop is not what was asked for and would credit a split
+            # nobody established, so the path stays ambiguous and carries
+            # the proof's own reason (Issue #10799 review).
+            if not parallel_groups and not blockers:
+                blockers.extend(branch_blockers)
+            parallel_groups = []
     if has_cycle and not parallel_groups:
         witness = _component_cycle_witness(cycle_graph, start, contracted, goal)
         if witness and blockers:

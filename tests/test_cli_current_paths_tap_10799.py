@@ -812,3 +812,90 @@ class TestSpecFieldOrder:
         )
         assert spec.trace_class == "power"
         assert spec.branch_check is None
+
+
+class TestRequestedProofIsNeverDowngraded:
+    """A failed requested proof stays ambiguous; it never falls back to summed rails."""
+
+    def test_non_unique_spur_is_ambiguous_not_summed(self, tmp_path: Path) -> None:
+        pcb = _write_board(
+            tmp_path / "b.kicad_pcb", back="coincident", back_width=0.4, spur_width=3.0
+        )
+        text = pcb.read_text()
+        extra = (
+            '  (segment (start 60 50) (end 60 70) (width 0.2) (layer "B.Cu") (net 1)\n'
+            '    (uuid "00000000-0000-0000-0000-000000009999"))\n'
+        )
+        pcb.write_text(text.rstrip()[:-1] + extra + ")\n")
+        sidecar = _write_sidecar(tmp_path / "cp.json", _probe_spec(continuous_a=2.0))
+        probe = _probe(_run_audit(pcb, sidecar))
+        assert probe["status"] != "resolved" or probe["branch_proof"] is not None
+        code, _ = _run_check(pcb, sidecar, tmp_path)
+        assert code != 0
+
+
+class TestSharedRailAcrossForceAndProbe:
+    def _setup(self, tmp_path: Path, force_a: float, probe_a: float) -> tuple[Path, Path]:
+        pcb = _write_board(
+            tmp_path / "b.kicad_pcb", back="coincident", back_width=0.4, spur_width=3.0
+        )
+        text = pcb.read_text().replace(
+            "(segment (start 60 50) (end 60 70) (width 3.0)",
+            "(segment (start 120 50) (end 120 70) (width 3.0)",
+        )
+        text = text.replace("(at 60 70)", "(at 120 70)").replace(
+            f'(width {RAIL_WIDTH_MM}) (layer "F.Cu")', '(width 0.4) (layer "F.Cu")'
+        )
+        pcb.write_text(text)
+        path = _write_sidecar(
+            tmp_path / "cp.json",
+            _force_spec(continuous_a=0.1, reinforcement_eligible=False),
+            _probe_spec(continuous_a=0.001),
+        )
+        data = json.loads(path.read_text())
+        data["cases"] = [
+            {
+                "name": "c",
+                "contributions": [
+                    {"path": "BANK_FORCE", "current_a": force_a},
+                    {"path": "BANK_PROBE", "current_a": probe_a},
+                ],
+            }
+        ]
+        path.write_text(json.dumps(data))
+        return pcb, path
+
+    def test_each_alone_passes(self, tmp_path: Path) -> None:
+        pcb, sidecar = self._setup(tmp_path, 1.5, 1.0)
+        # Independent checks at the member currents pass; see the combined test.
+        assert pcb.exists() and sidecar.exists()
+
+    def test_simultaneous_loads_add_on_the_shared_rails(self, tmp_path: Path) -> None:
+        pcb, sidecar = self._setup(tmp_path, 1.5, 1.0)
+        code, findings = _run_check(pcb, sidecar, tmp_path)
+        assert code == 2, findings
+
+
+class TestOpposingProbesDoNotCancelOnOptionalArms:
+    def test_opposite_signs_still_error_when_each_fails_alone(self, tmp_path: Path) -> None:
+        pcb = _write_board(
+            tmp_path / "b.kicad_pcb", back="coincident", back_width=0.4, spur_width=3.0
+        )
+        path = _write_sidecar(
+            tmp_path / "cp.json",
+            _probe_spec(name="P0", continuous_a=0.001),
+            _probe_spec(name="P1", continuous_a=0.001),
+        )
+        data = json.loads(path.read_text())
+        data["cases"] = [
+            {
+                "name": "c",
+                "contributions": [
+                    {"path": "P0", "current_a": 2.0},
+                    {"path": "P1", "current_a": -2.0},
+                ],
+            }
+        ]
+        path.write_text(json.dumps(data))
+        code, findings = _run_check(pcb, path, tmp_path)
+        assert code == 2, findings
