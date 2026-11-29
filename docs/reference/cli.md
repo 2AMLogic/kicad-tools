@@ -568,6 +568,23 @@ terminal via protects the whole branch. Prune also keeps the branch when the
 native refill is unavailable, when you use `--no-drc`, or when the trial adds
 a DRC finding.
 
+The default pass never removes a via, so it leaves two kinds of redundant
+signal copper that only a cut *with* its vias can take (Issue #10819): a back
+path that duplicates a front corridor between two vias, and a spur that ends
+in a via. Cutting the tracks alone would leave KiCad's `via_dangling`, so the
+generic pass either cuts the loop's other side or leaves it. Both are reported
+under `uncut_loops` (text: `loop left in place`) with the segments, the vias a
+selected-net run takes and the terminals the surviving copper still reaches.
+Naming the net with `--nets` takes the cut: the vias the cut strands on one
+layer go with it, but only when nothing else depends on them — every surviving
+attachment is a same-layer track that stays anchored without the via, and no
+pad, zone or lock attaches to it — so a stitching via in a pour and a locked
+via are never taken. A via-free loop is still the generic pass's business, a
+net the sidecar declares keeps the declared-current planner (`--wide`,
+ampacity), and every cut still passes the per-net `pcb drc --refill-zones`
+trial. Stubs added to centre an overlap-held end count as a change: a pass
+that only adds stubs is written and re-planned.
+
 When applying edits, prune repeats until a pass makes no changes or it reaches
 the 10-pass limit (#8730). A dry run previews only the first pass, so it can undercount edits
 when that pass exposes more redundant copper. With kicad-cli
@@ -588,7 +605,7 @@ kct pcb prune board.kicad_pcb --voltage-map voltages.json --dry-run --format jso
 | `-o`, `--output` `PATH` | Output file path (default: overwrite the board in place) |
 | `--format` `{text,json}` | Output format (default: `text`) |
 | `--dry-run` | Preview first-pass edits without writing the board |
-| `--nets` `NET[,NET...]` | Only prune these nets (comma-separated names); other copper is untouched |
+| `--nets` `NET[,NET...]` | Only prune these nets (comma-separated names); other copper is untouched. A named net the current-paths sidecar does not declare is also simplified (Issue #10819): a loop closed through vias, or a dead branch ending in a via, is cut together with the vias it leaves stranded or orphaned. The default pass reports but leaves such copper, since cutting the tracks alone would leave a dangling via; without `--nets` those branches are listed under `uncut_loops` |
 | `--region` `x1,y1,x2,y2` | Only apply a net's plan when every edit lies inside this box (board-relative mm); plans straddling it are skipped and reported as `region_skipped` |
 | `--no-drc` | Skip kicad-cli DRC verification |
 | `--project` `PATH.kicad_pro` | Project whose rules (`.kicad_pro` and sibling `.kicad_dru`) DRC verifies under (default: the files beside the board) |
@@ -2220,6 +2237,52 @@ When the duty-cycle requirement is not met, only the steady sum is checked
 and a `warning` reports what is missing. Fusing is never combined: the
 Onderdonk check (`pulse_duration_s`) stays a per-path check at each path's
 own `pulsed_a`.
+
+##### Low-current tap on a verified doubled rail (`branch_check`)
+
+A voltage probe on a power rail that is doubled onto two layers is the one
+loop a path may opt into (issue #10799). Terminals `J1.1` and `J2.1` are
+joined by coincident 5.5 mm `F.Cu` and `B.Cu` rails, a 0.4 mm front-only
+spur leaves the middle of the top rail for `U3.1`, and the declarations are
+30 A from `J1.1` to `J2.1` and 1 mA from `J1.1` to `U3.1`. The 30 A path
+resolves as one parallel group. The 1 mA path has no unique route -- it
+reaches its takeoff by 40 mm of front copper or by 160 mm around the other
+terminal on both layers -- so by default it is `ambiguous`, however little
+current it carries. Declaring the probe `"branch_check": "conservative"` proves
+it instead, arm by arm:
+
+```json
+{"name": "BANK_PROBE", "net": "/BANK_POS",
+ "source": {"ref": "J1", "pad": "1"}, "sink": {"ref": "U3", "pad": "1"},
+ "continuous_a": 0.001, "reinforcement_eligible": false,
+ "branch_check": "conservative"}
+```
+
+The resolver finds the **takeoff** -- the junction where the unique spur leaves
+the doubled trunk. Bends, trace splits and vias along the spur belong to it.
+The trunk must still reduce to proved parallel groups once that spur is set
+aside, which is the same verification the force path's own
+resolution demands of the same copper. Each simple route from the source to
+the takeoff is a **rail arm**, and every arm and the spur are each judged
+**alone** at the path's full declared current: no current is divided among
+the arms, and no widths are added. An undersized arm or spur is an `error`
+naming which one (`rail arm 2 trace on B.Cu too narrow ...`, `spur trace on
+F.Cu too narrow ...`); an `info` finding names the takeoff, so a path that
+resolved only this way is never mistaken for a unique route. The force path
+over the same copper keeps its own declaration's verdict and pulse rating --
+the probe proof neither waives nor downgrades it.
+
+The proof is not made, and the path stays `ambiguous` saying why, when the
+spur is not unique (a second route reaches the sink from the takeoff) or when
+the trunk does not reduce to a parallel group (a rear rail that detours, a
+mesh). A net that carries an arc or a pour stays `ambiguous` for the reason it
+always did, and a broken spur is `unresolved` as before. `kct pcb
+current-paths-audit` reports the proof as a `branch_proof` block (takeoff in
+sheet coordinates, each arm's and the spur's layers, minimum width, length
+and segments) and as `branch check ... takeoff at (x, y)` / `rail arm N:` /
+`spur:` lines in text output. A path that needs no proof (no loop) resolves
+exactly as it would without the option. Any other `branch_check` value is
+rejected when the sidecar loads.
 
 | Option | Description |
 |--------|-------------|
