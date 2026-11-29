@@ -38,18 +38,10 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 EXIT_HV_UNCLASSIFIED = 2
 
 
-def _unique_exception_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    fields = {}
-    for key, value in pairs:
-        if key in fields:
-            raise ValueError(f"duplicate key {key!r}")
-        fields[key] = value
-    return fields
-
-
 def run_creepage_command(args) -> int:
     """Handle the ``creepage`` command.  Returns the process exit code."""
     from kicad_tools._shapely import has_shapely
+    from kicad_tools.creepage._json import unique_fields
     from kicad_tools.creepage.engine import (
         SELV_WORKING_VOLTAGE_V,
         BoardThicknessError,
@@ -255,7 +247,7 @@ def run_creepage_command(args) -> int:
             print(f"Error: creepage-exceptions file not found: {exc_path}", file=sys.stderr)
             return 1
         try:
-            data = json.loads(exc_path.read_text(), object_pairs_hook=_unique_exception_fields)
+            data = json.loads(exc_path.read_text(), object_pairs_hook=unique_fields)
             exceptions = creepage_exceptions_from_dict(data)
         except json.JSONDecodeError as e:
             print(f"Error: parsing creepage-exceptions JSON: {e}", file=sys.stderr)

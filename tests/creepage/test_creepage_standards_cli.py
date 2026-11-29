@@ -1118,3 +1118,31 @@ def test_invalid_pair_groups_never_fall_back_to_census(tmp_path, capsys, data):
     selection.write_text(json.dumps(data))
     assert _run(["creepage", str(pcb), "--min", "1", "--pair-groups", str(selection)]) == 1
     assert "--pair-groups" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("raw_json", "key"),
+    [
+        (
+            '{"groups":{"line":["L_MAINS","SIG"],"line":["L_MAINS"],"controls":["GND","AUX"]},'
+            '"comparisons":[["line","controls"]]}',
+            "line",
+        ),
+        (
+            '{"groups":{"line":["L_MAINS","SIG"],"controls":["GND","AUX"],"ground":["GND"]},'
+            '"comparisons":[["line","controls"]],"comparisons":[["line","ground"]]}',
+            "comparisons",
+        ),
+    ],
+)
+def test_pair_groups_reject_duplicate_keys(tmp_path, capsys, raw_json, key):
+    pcb = _write(tmp_path, board_selected_pairs_source())
+    selection = tmp_path / "groups.json"
+    selection.write_text(raw_json)
+    rc = _run(
+        ["creepage", str(pcb), "--min", "4", "--pair-groups", str(selection), "--format", "json"]
+    )
+    output = capsys.readouterr()
+    assert rc == 1
+    assert f"duplicate key {key!r}" in output.err
+    assert not output.out

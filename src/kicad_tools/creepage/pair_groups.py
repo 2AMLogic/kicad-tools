@@ -5,10 +5,12 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from ._json import unique_fields
+
 
 def load_group_pairs(path: Path) -> list[tuple[str, str]]:
     """Resolve group names to board net names. The engine validates the nets and potentials."""
-    data = json.loads(path.read_text(encoding="utf-8"))
+    data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
     if not isinstance(data, dict) or not isinstance(data.get("groups"), dict):
         raise ValueError("expected an object with a 'groups' mapping and a 'comparisons' list")
     groups = data["groups"]
