@@ -11,6 +11,12 @@ def add_parser(subparsers) -> None:
         help="Screen maximum manufactured track widths against the submitted copper",
     )
     parser.add_argument("pcb", type=Path)
+    parser.add_argument(
+        "--format",
+        choices=["json"],
+        default="json",
+        help="Output format; the receipt is machine output only (default: json)",
+    )
     parser.add_argument("--mfr", default="jlcpcb", help="Manufacturer profile (default: jlcpcb)")
     parser.add_argument(
         "--order", type=Path, help="JSON with the selected order's upper tolerance and source"
