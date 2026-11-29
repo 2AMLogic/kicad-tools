@@ -415,3 +415,56 @@ def test_public_in_stock_package_search(client, monkeypatch, capsys, keyword_tot
             "Examined 4 of 5 keyword hits on this page; coverage incomplete",
             "Excluded 2 zero-stock result(s) on this page; the supplier total includes unfiltered rows",
         ]
+
+
+@pytest.mark.parametrize(
+    ("page", "rows", "total", "has_more"),
+    [
+        (2, 100, 250, True),
+        (3, 1, 201, False),
+    ],
+)
+def test_public_later_page_search_envelope(
+    client, monkeypatch, capsys, page, rows, total, has_more
+):
+    from kicad_tools.cli import main
+
+    components = [{"componentCode": f"C{i}", "stockCount": 10} for i in range(rows)]
+    request = Mock(
+        return_value={
+            "code": 200,
+            "data": {"componentPageInfo": {"list": components, "total": total}},
+        }
+    )
+    monkeypatch.setattr(client, "_make_request", request)
+    monkeypatch.setattr("kicad_tools.parts.LCSCClient", lambda: client)
+    rc = main(
+        ["parts", "search", "resistor", "--page", str(page), "--limit", "250", "--format", "json"]
+    )
+    assert rc == 0
+    assert request.call_args.args[1] == {
+        "keyword": "resistor",
+        "currentPage": page,
+        "pageSize": 100,
+    }
+    result = json.loads(capsys.readouterr().out)
+    assert (result["page"], result["page_size"], result["has_more"]) == (page, 100, has_more)
+    assert len(result["parts"]) == rows
+    assert result["total"] == total
+
+
+def test_later_page_offline_decline_keeps_live_diagnostic(client, monkeypatch):
+    catalog = SimpleNamespace(available=True, search=Mock(return_value=[]))
+    monkeypatch.setattr(client, "_get_catalog", lambda: catalog)
+    monkeypatch.setattr(
+        client, "_make_request", Mock(return_value={"code": 503, "message": "private"})
+    )
+    with pytest.raises(LCSCUnavailableError) as failure:
+        client.search("resistor", page=2)
+    catalog.search.assert_not_called()
+    assert "start an offline search on page 1" in str(failure.value)
+    assert "private" not in str(failure.value)
+    # Page 1 falls back to the catalogue and reports the same sanitized live failure.
+    diagnostic = client.search("resistor").diagnostics[0]
+    assert diagnostic.startswith("anonymous: ")
+    assert diagnostic in str(failure.value)

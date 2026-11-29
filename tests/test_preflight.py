@@ -2823,7 +2823,9 @@ def _create_pcb_with_smd_footprints(
     ``ref``, ``pads`` (list of pad s-expr strings), and optional
     ``lib_id`` (default ``Resistor_SMD:R_2512_6332Metric``),
     ``layer`` (default ``F.Cu``), ``rotation`` (default ``0``),
-    ``attr`` (default ``smd``).
+    ``attr`` (default ``smd``), ``value`` (default ``4k7``) and ``props``
+    (ordered ``(name, value)`` pairs emitted as footprint properties
+    after Reference and Value).
     """
     fp_blocks = []
     for idx, spec in enumerate(footprints):
@@ -2832,13 +2834,19 @@ def _create_pcb_with_smd_footprints(
         layer = spec.get("layer", "F.Cu")
         rot = spec.get("rotation", 0.0)
         attr = spec.get("attr", "smd")
+        value = spec.get("value", "4k7")
         at = f"{10 + idx * 15} 20 {rot}" if rot else f"{10 + idx * 15} 20"
         pad_lines = "\n    ".join(spec["pads"])
+        prop_lines = "".join(
+            f'    (property "{name}" "{prop_value}" (at 0 0) (layer "{layer[0]}.Fab"))\n'
+            for name, prop_value in spec.get("props", ())
+        )
         fp_blocks.append(
             f'  (footprint "{lib_id}" (layer "{layer}")\n'
             f"    (at {at})\n"
             f'    (property "Reference" "{ref}" (at 0 0) (layer "{layer[0]}.SilkS"))\n'
-            f'    (property "Value" "4k7" (at 0 2) (layer "{layer[0]}.Fab"))\n'
+            f'    (property "Value" "{value}" (at 0 2) (layer "{layer[0]}.Fab"))\n'
+            f"{prop_lines}"
             f"    (attr {attr})\n"
             f"    {pad_lines}\n"
             f"  )"
@@ -3646,6 +3654,146 @@ class TestPreflightSmdLandPattern:
         assert [c["reference"] for c in result.data["components"]] == refs
         assert all(c["status"] == "fail" for c in result.data["components"])
         assert "R45 [RHC2512FT4K70]: fail" in result.details
+
+    def test_unassigned_reference_reports_pcb_mpn_with_provenance(self, tmp_path):
+        """An unassigned reference surfaces its placed footprint MPN as PCB-sourced (Issue #10830)."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {
+                    "ref": "R23",
+                    "lib_id": "Resistor_SMD:R_0201_6031Metric",
+                    "pads": _stock_2512_pads(),
+                    "props": [("MPN", "201007F6802T4E")],
+                },
+                {"ref": "R40", "pads": _stackpole_rhc2512_pads()},
+            ],
+        )
+        _write_lead_spec(tmp_path, _STACKPOLE_RHC2512_YAML)
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "WARN"
+        by_ref = {c["reference"]: c for c in result.data["components"]}
+        r23 = by_ref["R23"]
+        assert r23["mpn"] is None
+        assert r23["pcb_mpn"] == "201007F6802T4E"
+        assert r23["mpn_source"] == "pcb_property"
+        assert r23["status"] == "unassessed"
+        assert r23["source"] is None
+        assert "no bom_entries assignment" in r23["reason"]
+        assert "R23 [pcb MPN 201007F6802T4E]: unassessed: " in result.details
+        assert "R23 [201007F6802T4E]" not in result.details
+
+        # Control: the assigned reference with a declared drawing is unchanged.
+        r40 = by_ref["R40"]
+        assert r40["status"] == "pass"
+        assert r40["mpn"] == "RHC2512FT4K70"
+        assert r40["source"] == "Stackpole RHC series, page 2"
+        assert r40["pcb_mpn"] is None
+        assert r40["mpn_source"] == "bom_entries"
+        assert "R40 [RHC2512FT4K70]: pass" in result.details
+        assert result.data["summary"] == {
+            "components": 2,
+            "passed": 1,
+            "failed": 0,
+            "unassessed": 1,
+        }
+
+    @pytest.mark.parametrize(
+        ("props", "expected"),
+        [
+            ([("MPN", "SYN-ALIAS-PN")], "SYN-ALIAS-PN"),
+            ([("mfr_pn", "SYN-ALIAS-PN")], "SYN-ALIAS-PN"),
+            ([("Manufacturer_PN", "SYN-ALIAS-PN")], "SYN-ALIAS-PN"),
+            ([("pn", "SYN-ALIAS-PN")], "SYN-ALIAS-PN"),
+            ([("MPN", "SYN-FIRST"), ("pn", "SYN-SECOND")], "SYN-SECOND"),
+            ([("MPN", "SYN-FIRST"), ("pn", "   ")], "SYN-FIRST"),
+            ([("pn", ""), ("MPN", "SYN-SECOND")], "SYN-SECOND"),
+            ([("MPN", "   ")], None),
+            ([], None),
+        ],
+    )
+    def test_pcb_mpn_aliases_and_precedence_match_bom_reader(self, tmp_path, props, expected):
+        """The PCB MPN shares the BOM reader's aliases and last-populated-wins order."""
+        from kicad_tools.schema.bom import extract_bom_from_pcb
+
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "R44", "pads": _stock_2512_pads(), "props": props}]
+        )
+        _write_lead_spec(tmp_path)
+
+        result = _run_smd_land_pattern(pcb)
+
+        (finding,) = result.data["components"]
+        (item,) = extract_bom_from_pcb(str(pcb)).items
+        assert finding["pcb_mpn"] == expected
+        assert item.mpn == (expected or "")
+        assert finding["mpn_source"] == ("pcb_property" if expected else None)
+
+    @pytest.mark.parametrize("value", ["R_0201_6031Metric", "201007F6802T4E"])
+    def test_footprint_without_mpn_property_never_infers_one(self, tmp_path, value):
+        """A footprint name or value alone never yields an MPN; the finding is otherwise unchanged."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {
+                    "ref": "R44",
+                    "lib_id": "Resistor_SMD:R_0201_6031Metric",
+                    "value": value,
+                    "pads": _stock_2512_pads(),
+                }
+            ],
+        )
+        _write_lead_spec(tmp_path)
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "WARN"
+        (finding,) = result.data["components"]
+        assert finding["mpn"] is None
+        assert finding["pcb_mpn"] is None
+        assert finding["mpn_source"] is None
+        assert finding["status"] == "unassessed"
+        assert "no bom_entries assignment" in finding["reason"]
+        assert result.details.startswith("R44: unassessed: ")
+        assert "R44 [" not in result.details
+
+    def test_pcb_mpn_matching_another_references_drawing_stays_unassessed(self, tmp_path):
+        """A drawing declared for an MPN on another reference never adopts an unassigned one."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {"ref": "R40", "pads": _stackpole_rhc2512_pads()},
+                {
+                    "ref": "R45",
+                    "pads": _stackpole_rhc2512_pads(),
+                    "props": [("MPN", "RHC2512FT4K70")],
+                },
+            ],
+        )
+        _write_lead_spec(tmp_path, _STACKPOLE_RHC2512_YAML)
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "WARN"
+        by_ref = {c["reference"]: c for c in result.data["components"]}
+        assert by_ref["R40"]["status"] == "pass"
+        r45 = by_ref["R45"]
+        assert r45["status"] == "unassessed"
+        assert r45["mpn"] is None
+        assert r45["pcb_mpn"] == "RHC2512FT4K70"
+        assert r45["mpn_source"] == "pcb_property"
+        assert r45["source"] is None
+        assert r45["expected"] is None
+        assert r45["mismatched_fields"] == []
+        assert "no bom_entries assignment" in r45["reason"]
+        assert result.data["summary"] == {
+            "components": 2,
+            "passed": 1,
+            "failed": 0,
+            "unassessed": 1,
+        }
 
 
 # ---------------------------------------------------------------------------

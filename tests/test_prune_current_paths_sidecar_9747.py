@@ -3,7 +3,8 @@
 A 2-layer, 1 oz board whose series power link is drawn as the same wide bar
 on both outer layers between two through-hole pads carries a declared pulsed
 path; either layer alone is about half the IPC-2221 width.  ``kct check``
-counts the two layers as one parallel group and passes, but ``pcb prune``
+counts the two layers as one parallel group (and, since Issue #10803, screens
+that group at JLCPCB's -20% finished track width as well), but ``pcb prune``
 ran its declared-current width test only when ``--current-paths`` was passed
 explicitly -- so the readiness cleanup (and a plain prune) cut one bar and
 the very next check failed with ``path_ampacity`` errors.
@@ -71,22 +72,32 @@ def _doubled_bar_board(directory: Path, *, sidecar: float | None = HIGH_CURRENT_
     return pcb
 
 
-def _write_sidecar(path: Path, current_a: float) -> Path:
-    path.write_text(
-        json.dumps(
+def _write_sidecar(
+    path: Path, current_a: float, *, order_confirmed_pct: float | None = None
+) -> Path:
+    """The one-path sidecar; optionally with an order-confirmed finished-width
+    tolerance (Issue #10803), which ``kct check`` reads and prune ignores."""
+    payload: dict = {
+        "paths": [
             {
-                "paths": [
-                    {
-                        "name": "p",
-                        "net": "PWR",
-                        "source": {"ref": "A", "pad": "1"},
-                        "sink": {"ref": "B", "pad": "1"},
-                        "continuous_a": current_a,
-                    }
-                ]
+                "name": "p",
+                "net": "PWR",
+                "source": {"ref": "A", "pad": "1"},
+                "sink": {"ref": "B", "pad": "1"},
+                "continuous_a": current_a,
             }
-        )
-    )
+        ]
+    }
+    if order_confirmed_pct is not None:
+        payload["trace_width_tolerance"] = {
+            "default": {
+                "minus_pct": order_confirmed_pct,
+                "source": "JLCPCB order 12345 confirmation",
+                "basis": "order_confirmed",
+                "retrieved": "2026-11-29",
+            }
+        }
+    path.write_text(json.dumps(payload))
     return path
 
 
@@ -162,9 +173,32 @@ def _cli_removed(stdout: str) -> int:
 # ---------------------------------------------------------------------------
 
 
-def test_committed_doubled_bar_passes_path_ampacity(tmp_path: Path):
-    """The board as committed passes: the two layers are one parallel group."""
+def test_committed_doubled_bar_is_one_parallel_group_at_the_finished_bound(tmp_path: Path):
+    """The board as committed is judged as ONE parallel group (Issue #9747).
+
+    Since Issue #10803 ``kct check`` also screens that group at JLCPCB's
+    published -20% finished track width: 2 x 5.5 mm passes 13.4 A on paper
+    (11.0 mm against 10.772 mm) but arrives at 8.8 mm, so the board is a
+    single ``finished_width_shortfall`` on the group -- never two
+    per-segment "too narrow" errors, which would mean the layers were not
+    counted together.
+    """
     pcb = _doubled_bar_board(tmp_path / "board")
+    report = tmp_path / "report.json"
+
+    assert _run_check(pcb, report) == 2
+    errors = _path_ampacity_errors(report)
+    assert len(errors) == 1
+    assert errors[0]["margin_status"] == "finished_width_shortfall"
+    assert "parallel group" in errors[0]["message"]
+    assert "passes nominal artwork width" in errors[0]["message"]
+    assert "too narrow" not in errors[0]["message"]
+
+
+def test_an_order_confirmed_tolerance_lets_the_committed_board_pass(tmp_path: Path):
+    """The same board is accepted once the fab confirms a tighter minimum."""
+    pcb = _doubled_bar_board(tmp_path / "board")
+    _write_sidecar(pcb.parent / "current_paths.json", HIGH_CURRENT_A, order_confirmed_pct=1.0)
     report = tmp_path / "report.json"
 
     assert _run_check(pcb, report) == 0
@@ -239,9 +273,17 @@ def test_prune_at_1a_one_bar_suffices_and_the_cut_is_eligible(tmp_path, monkeypa
 
 
 def test_pruned_board_still_passes_path_ampacity(tmp_path: Path):
-    """Prune with declarations leaves a board the check still accepts."""
-    pcb = _doubled_bar_board(tmp_path / "board")
-    specs, declared_nets, required_widths = _declarations(pcb, pcb.parent / "current_paths.json")
+    """Prune with declarations leaves a board the check still accepts.
+
+    The sidecar carries an order-confirmed -1% finished-width tolerance
+    (Issue #10803) so the 2 x 5.5 mm bar is accepted at 13.4 A; prune reads
+    only ``paths`` and must be unaffected by the extra section.
+    """
+    pcb = _doubled_bar_board(tmp_path / "board", sidecar=None)
+    sidecar = _write_sidecar(
+        pcb.parent / "current_paths.json", HIGH_CURRENT_A, order_confirmed_pct=1.0
+    )
+    specs, declared_nets, required_widths = _declarations(pcb, sidecar)
     pruned, result = _prune(
         pcb,
         declared_nets=declared_nets,
@@ -255,10 +297,7 @@ def test_pruned_board_still_passes_path_ampacity(tmp_path: Path):
     assert result.stats["segments_removed"] == 0
 
     report = tmp_path / "report.json"
-    assert (
-        _run_check(out, report, extra=["--current-paths", str(pcb.parent / "current_paths.json")])
-        == 0
-    )
+    assert _run_check(out, report, extra=["--current-paths", str(sidecar)]) == 0
     assert _path_ampacity_errors(report) == []
 
 

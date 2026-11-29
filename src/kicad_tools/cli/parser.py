@@ -24,6 +24,7 @@ from kicad_tools.cli.copper_weight import add_check_copper_argument
 from kicad_tools.cli.export_cmd import (
     STACKUP_ID_CHOICES,
     STACKUP_ID_HELP,
+    USE_PROJECT_RULES_HELP,
     VERIFY_REVIEWED_COPPER_HELP,
 )
 from kicad_tools.cli.format_options import add_format_flag
@@ -957,6 +958,17 @@ def _add_creepage_parser(subparsers) -> None:
             "exit non-zero, as does a measured violation.  Table and JSON output are "
             "marked as a limited diagnostic -- not a complete census and not release "
             "evidence; omit --pair for the full board (as kct audit / readiness do)."
+        ),
+    )
+    creepage_parser.add_argument(
+        "--pair-groups",
+        metavar="FILE",
+        action="append",
+        help=(
+            'JSON selection, e.g. {"groups":{"line":["L1","L2"],"controls":["GND"]},'
+            '"comparisons":[["line","controls"]]}. Each comparison measures every distinct '
+            "net pair across its two groups. Repeatable and combinable with --pair. "
+            "Results use the same limited diagnostic and per-pair voltage validation as --pair."
         ),
     )
     creepage_parser.add_argument(
@@ -10756,6 +10768,12 @@ def _add_export_parser(subparsers) -> None:
         dest="export_no_project_zip",
         action="store_true",
         help="Skip KiCad project ZIP creation",
+    )
+    export_parser.add_argument(
+        "--use-project-rules",
+        dest="export_use_project_rules",
+        action="store_true",
+        help=USE_PROJECT_RULES_HELP,
     )
     export_parser.add_argument(
         "--no-ampacity-rules",
