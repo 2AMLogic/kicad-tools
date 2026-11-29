@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import csv
 import io
+import logging
+import math
 import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
@@ -19,6 +21,8 @@ from kicad_tools.exceptions import ConfigurationError
 if TYPE_CHECKING:
     from ..schema.pcb import Footprint
     from .rotation_overrides import RotationOverrides
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -38,6 +42,20 @@ class PlacementData:
 # Footprint property names that carry the LCSC number; mirrors the PCB-side
 # BOM extraction in ``schema.bom`` so the CPL and BOM agree on the part.
 _LCSC_PROPERTY_NAMES = ("lcsc", "lcsc_pn", "lcsc part", "jlc", "jlcpcb")
+
+# Footprint properties that declare a through-hole part's CPL placement centre
+# (issue #10936), matched case-insensitively like ``_LCSC_PROPERTY_NAMES``.
+# ``CPL Centroid`` holds ``"x,y"`` in footprint-local mm -- the frame the
+# front-side library footprint's pads are authored in -- and ``CPL Centroid
+# Footprint`` the footprint name (``Footprint.name``) that centre was written
+# for, so a centre copied onto another footprint is ignored, not applied.
+_CENTROID_PROPERTY = "cpl centroid"
+_CENTROID_FOOTPRINT_PROPERTY = "cpl centroid footprint"
+
+# Two finite numbers, comma- and/or whitespace-separated, optionally
+# parenthesised: ``"0.4, 2.9"``, ``"0.4 2.9"``, ``"(0.4, 2.9)"``.
+_CENTROID_NUMBER = r"[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?"
+_CENTROID_RE = re.compile(rf"\(?\s*({_CENTROID_NUMBER})\s*(?:,\s*|\s+)({_CENTROID_NUMBER})\s*\)?")
 
 
 def footprint_lcsc(fp: object) -> str:
@@ -414,19 +432,98 @@ def is_through_hole_footprint(footprint: Footprint) -> bool:
     )
 
 
-def _tht_centroid_offset(fp: Footprint) -> tuple[float, float]:
-    """Board-frame offset (Y down) from a THT footprint origin to its pad-bbox centre.
+def _footprint_property(fp: object, name: str) -> str | None:
+    """Value of a footprint property looked up by lower-cased name; ``None`` when absent."""
+    props = getattr(fp, "properties", None) or {}
+    for key, value in props.items():
+        if str(key).strip().lower() == name:
+            return str(value)
+    return None
 
-    JLCPCB defines CPL Mid X / Mid Y as the component centroid, but KiCad
-    through-hole footprints (pin headers, terminal blocks) usually put the
-    origin on pin 1, so the raw origin lands e.g. 8.89 mm off a 1x8 header
+
+def _declared_centroid(fp: Footprint) -> tuple[float, float] | None:
+    """Placement centre a footprint declares through its ``CPL Centroid`` property.
+
+    Footprint-local mm, in the frame the front-side library footprint's pads
+    are authored in, or ``None`` when nothing applicable is declared.  A
+    declaration only applies to the footprint it names: when ``CPL Centroid
+    Footprint`` is missing or is not this footprint's ``name`` it was copied
+    from another part, so it is ignored with a warning and the caller falls
+    back to the #7433 pad-bbox centre.  A value that is not two finite
+    numbers raises instead -- a typo must not silently ship the centre the
+    owner was replacing.
+    """
+    raw = _footprint_property(fp, _CENTROID_PROPERTY)
+    if raw is None:
+        return None
+    ref = getattr(fp, "reference", "")
+    match = _CENTROID_RE.fullmatch(raw.strip())
+    centre = (float(match.group(1)), float(match.group(2))) if match else None
+    if centre is None or not all(math.isfinite(c) for c in centre):
+        raise ConfigurationError(
+            f"Footprint {ref}: 'CPL Centroid' must be two finite numbers in mm ('x,y'), "
+            f"got {raw!r}",
+            context={"reference": ref, "footprint": getattr(fp, "name", ""), "value": raw},
+            suggestions=[
+                "Use the footprint-local body centre, e.g. '0.4, 2.9'",
+                "Remove the property to export the pad-bbox centre",
+            ],
+        )
+    authored_for = _footprint_property(fp, _CENTROID_FOOTPRINT_PROPERTY) or ""
+    name = str(getattr(fp, "name", "")).strip()
+    if not authored_for.strip():
+        logger.warning(
+            "CPL Centroid on %s ignored: no 'CPL Centroid Footprint' names the footprint it "
+            "was authored for; using the pad-bbox centre",
+            ref,
+        )
+        return None
+    if authored_for.strip() != name:
+        logger.warning(
+            "CPL Centroid on %s ignored: its 'CPL Centroid Footprint' is %r, but this footprint "
+            "is %r; using the pad-bbox centre",
+            ref,
+            authored_for.strip(),
+            name,
+        )
+        return None
+    return centre
+
+
+def _tht_centroid_offset(fp: Footprint) -> tuple[float, float]:
+    """Board-frame offset (Y down) from a THT footprint origin to its placement centre.
+
+    A footprint that declares ``CPL Centroid``, with ``CPL Centroid
+    Footprint`` naming itself, is placed at that point.  The declaration is
+    independent of the solder lands, so reshaping a land no longer moves the
+    row (issue #10936).  It is front-authored like the library footprint:
+    mirrored in Y for a back-side placement -- the way KiCad's ``Flip`` stores
+    that side's pads -- then rotated by the footprint rotation.
+
+    Otherwise JLCPCB defines CPL Mid X / Mid Y as the component centroid, but
+    KiCad through-hole footprints (pin headers, terminal blocks) usually put
+    the origin on pin 1, so the raw origin lands e.g. 8.89 mm off a 1x8 header
     (issue #7433).  Surface-mount parts are untouched: their origins already
     follow the placement-file convention.  Only numbered pads count, so
     unnumbered NPTH pegs/mounting holes do not skew the centre.
     """
-    if not is_through_hole_footprint(fp):
+    through_hole = is_through_hole_footprint(fp)
+    declared = _declared_centroid(fp)
+    if not through_hole:
+        if declared is not None:
+            logger.warning(
+                "CPL Centroid on %s ignored: it applies to through-hole footprints; "
+                "SMD rows keep their footprint origin",
+                getattr(fp, "reference", ""),
+            )
         return (0.0, 0.0)
     from ..core.geometry import rotate_pad_offset
+
+    if declared is not None:
+        lx, ly = declared
+        if str(getattr(fp, "layer", "")).startswith("B."):
+            ly = -ly
+        return rotate_pad_offset(lx, ly, fp.rotation)
 
     xs: list[float] = []
     ys: list[float] = []
