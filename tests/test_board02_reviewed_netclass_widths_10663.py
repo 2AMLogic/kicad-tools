@@ -44,7 +44,7 @@ REVIEWED_WIDTHS = {
 }
 EXPECTED_SEGMENTS = {
     "GND": 18,
-    "VCC": 27,
+    "VCC": 25,
     "ISP_SCK": 2,
     "LINE_A": 7,
     "LINE_B": 4,
@@ -197,6 +197,14 @@ def test_committed_routed_project_declares_the_reviewed_widths() -> None:
 
 def test_committed_routed_copper_is_the_reviewed_width() -> None:
     _assert_reviewed_copper(ROUTED_PCB)
+
+
+def test_reissued_vcc_routing_has_no_sharp_junction() -> None:
+    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.validate.rules.sharp_trace_corner import SharpTraceCornerRule
+
+    corners = SharpTraceCornerRule().check(PCB.load(ROUTED_PCB), None).violations
+    assert [corner.location for corner in corners if "VCC" in corner.nets] == []
 
 
 def test_optimizer_reads_the_width_the_committed_copper_uses() -> None:

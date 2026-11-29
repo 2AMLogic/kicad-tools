@@ -611,11 +611,13 @@ class ReviewedCopperExport:
         # that has none saved, so the board offered for adoption is given that
         # same fill: otherwise adopting it would not reproduce the candidate.
         from ..cli.runner import run_fill_zones
+        from ..sidecars import copy_project_sidecars
         from .gerber import _pcb_has_unfilled_zones
 
         if _pcb_has_unfilled_zones(board):
             with tempfile.TemporaryDirectory(prefix="kct-export-reviewed-fill-") as scratch:
                 filled = Path(scratch) / board.name
+                copy_project_sidecars(board, filled)
                 result = run_fill_zones(board, output_path=filled)
                 if result.success and filled.is_file():
                     shutil.copy2(filled, proposed / board.name)

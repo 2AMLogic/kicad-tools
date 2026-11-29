@@ -2,7 +2,7 @@ Manufacturing package for charlieplex_3x3_routed.kicad_pcb
 
 Fabrication tier : jlcpcb
 Mode             : assembly
-Generated        : 2026-11-28T00:00:43Z
+Generated        : 2026-11-29T02:44:11Z
 
 Assembly package: BOM and CPL are included.
 CPL rotations combine the KiCad angle with a catalog-part or footprint table offset.
@@ -54,6 +54,7 @@ Hand-solder / through-hole items
 Warning review (per rule)
 -------------------------
   mask_to_copper: 2
+  sharp_trace_corner: 1
   tht_smd_spacing: 5
   ACCEPTED RISK: tht_smd_spacing (5 warning(s)) explicitly acknowledged via --ack-warnings.
 
@@ -61,8 +62,9 @@ Copper cleanup
 --------------
   copper_cleanup: applied; exact-duplicate copper removed: 0 segment(s), 0 via(s)
   step dedupe: applied (segments=0, vias=0)
+  step redundant_copper: not-needed (findings=0)
   step prune: applied (segments_removed=0, ends_snapped=0)
-  step optimize_traces: applied (segments_before=144, segments_after=144, corners_before=116, corners_after=116, layers=2, copper_oz=1.0)
+  step optimize_traces: applied (segments_before=142, segments_after=142, corners_before=116, corners_after=116, layers=2, copper_oz=1.0)
 
 LCSC stock order
 ----------------

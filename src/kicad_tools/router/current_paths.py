@@ -251,6 +251,7 @@ from kicad_tools.geometry.copper import (
     collinear_overlap_length,
     extends_collinear,
 )
+from kicad_tools.manufacturers.base import TraceWidthTolerance
 from kicad_tools.router.pad_geometry import routing_pad_chamfer
 
 if TYPE_CHECKING:
@@ -272,12 +273,15 @@ __all__ = [
     "THERMAL_BASIS_RMS",
     "BranchProof",
     "CurrentPathAudit",
+    "CurrentPathSidecar",
     "CurrentPathSpec",
+    "OperatingCase",
     "PathEndpoint",
     "PathResolution",
     "ReinforcementPathResolutions",
     "ResolvedEndpoint",
     "ThermalDesignCurrent",
+    "TraceWidthToleranceOverrides",
     "UnmodeledCopper",
     "LayerChange",
     "MinimumWidth",
@@ -466,6 +470,12 @@ class CurrentPathSpec:
             own. No current is divided among the arms and no widths are
             summed; see :func:`_prove_branches`. Any other value is
             rejected at construction.
+        trace_class: Optional name of a trace class this path belongs to
+            (Issue #10803), keyed into the sidecar's top-level
+            ``trace_width_tolerance.trace_classes`` so the finished-width
+            screen can apply a fabricator-confirmed minimum for that class.
+            Never validated at construction -- a class the sidecar does not
+            declare is a visible finding of the check, not a silent skip.
     """
 
     name: str
@@ -479,6 +489,7 @@ class CurrentPathSpec:
     reinforcement_eligible: bool = False
     notes: str = ""
     branch_check: str | None = None
+    trace_class: str | None = None
 
     def __post_init__(self) -> None:
         """Reject incoherent declarations at construction (fail closed).
@@ -489,6 +500,13 @@ class CurrentPathSpec:
         a board condition, so it is raised rather than reported as a DRC
         finding.
         """
+        if self.trace_class is not None and (
+            not isinstance(self.trace_class, str) or not self.trace_class.strip()
+        ):
+            raise ValueError(
+                f"current-path spec {self.name!r}: 'trace_class' must be a non-empty "
+                f"string, got {self.trace_class!r}"
+            )
         if self.continuous_a <= 0:
             raise ValueError(
                 f"current-path spec {self.name!r}: 'continuous_a' must be positive, "
@@ -606,6 +624,7 @@ class CurrentPathSpec:
             "reinforcement_eligible": self.reinforcement_eligible,
             "notes": self.notes,
             "branch_check": self.branch_check,
+            "trace_class": self.trace_class,
         }
 
     @classmethod
@@ -631,6 +650,14 @@ class CurrentPathSpec:
             raise ValueError(
                 f"current-path spec {name!r} has non-string 'branch_check': {branch_check!r}"
             )
+        trace_class = data.get("trace_class")
+        if trace_class is not None and (
+            not isinstance(trace_class, str) or not trace_class.strip()
+        ):
+            raise ValueError(
+                f"current-path spec {name!r}: 'trace_class' must be a non-empty string, "
+                f"got {trace_class!r}"
+            )
         return cls(
             name=name,
             net_name=net_name,
@@ -643,6 +670,7 @@ class CurrentPathSpec:
             reinforcement_eligible=bool(data.get("reinforcement_eligible", False)),
             notes=str(data.get("notes", "")),
             branch_check=branch_check,
+            trace_class=trace_class,
         )
 
 
@@ -749,11 +777,85 @@ class OperatingCase:
 
 
 @dataclass(frozen=True)
+class TraceWidthToleranceOverrides:
+    """Order-level and per-trace-class finished-width tolerances (Issue #10803).
+
+    The sidecar's optional top-level ``trace_width_tolerance`` section. A
+    path's effective tolerance is its ``trace_class`` entry when it names
+    one, else ``default``, else the manufacturer profile's own figure.
+
+    Attributes:
+        default: The order's process-level tolerance, overriding the
+            manufacturer profile's for every path that names no trace class.
+        trace_classes: Tolerances keyed by the ``trace_class`` a
+            :class:`CurrentPathSpec` names. Every entry must be
+            ``order_confirmed`` -- a trace-class figure is a minimum the fab
+            confirmed for that class on this order, never a page lookup.
+    """
+
+    default: TraceWidthTolerance | None = None
+    trace_classes: dict[str, TraceWidthTolerance] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, object]:
+        """The sidecar form; the caller omits the section when this is empty."""
+        data: dict[str, object] = {}
+        if self.default is not None:
+            data["default"] = self.default.to_dict()
+        if self.trace_classes:
+            data["trace_classes"] = {
+                name: tolerance.to_dict() for name, tolerance in self.trace_classes.items()
+            }
+        return data
+
+    def __bool__(self) -> bool:
+        return self.default is not None or bool(self.trace_classes)
+
+
+def _parse_trace_width_tolerance_overrides(raw: object) -> TraceWidthToleranceOverrides:
+    """Parse the sidecar's ``trace_width_tolerance`` section strictly.
+
+    Every malformed or unattributed entry is a ``ValueError`` at parse time
+    (exit 1 for an explicit ``--current-paths``): an out-of-range bound,
+    several bounds at once, a missing ``source``/``retrieved``/``basis``, an
+    unsupported ``basis``, an unknown key, or a trace-class entry that is not
+    ``order_confirmed``. A tolerance nobody can trace to a source must never
+    relax the gate.
+    """
+    where = "current-paths sidecar 'trace_width_tolerance'"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where} must be an object, got {type(raw).__name__}")
+    unknown = sorted(set(raw) - {"default", "trace_classes"})
+    if unknown:
+        raise ValueError(f"{where} has unsupported key(s): {', '.join(unknown)}")
+    default: TraceWidthTolerance | None = None
+    if raw.get("default") is not None:
+        default = TraceWidthTolerance.from_dict(raw["default"], where=f"{where}.default")
+    trace_classes: dict[str, TraceWidthTolerance] = {}
+    raw_classes = raw.get("trace_classes") or {}
+    if not isinstance(raw_classes, dict):
+        raise ValueError(f"{where}.trace_classes must be an object")
+    for name, entry in raw_classes.items():
+        entry_where = f"{where}.trace_classes[{name!r}]"
+        tolerance = TraceWidthTolerance.from_dict(entry, where=entry_where)
+        if tolerance.basis != "order_confirmed":
+            raise ValueError(
+                f"{entry_where}: a trace-class tolerance is a tighter fabricator-confirmed "
+                f"minimum and needs basis 'order_confirmed', got {tolerance.basis!r}"
+            )
+        trace_classes[str(name)] = tolerance
+    return TraceWidthToleranceOverrides(default=default, trace_classes=trace_classes)
+
+
+@dataclass(frozen=True)
 class CurrentPathSidecar:
-    """A parsed current-paths sidecar: declared paths plus operating cases."""
+    """A parsed current-paths sidecar: declared paths plus optional sections."""
 
     specs: list[CurrentPathSpec] = field(default_factory=list)
     cases: list[OperatingCase] = field(default_factory=list)
+    # Issue #10803: order-level / per-trace-class finished-width tolerances.
+    trace_width_tolerances: TraceWidthToleranceOverrides = field(
+        default_factory=TraceWidthToleranceOverrides
+    )
 
 
 def parse_current_path_specs(data: object) -> list[CurrentPathSpec]:
@@ -782,19 +884,26 @@ def parse_current_path_sidecar(data: object) -> CurrentPathSidecar:
 
     Accepts a bare list of path objects (legacy; no cases) or the object
     form ``{"paths": [...], "cases": [...]}`` where ``cases`` is optional
-    (Issue #10361). Duplicate case names are a declaration error.
+    (Issue #10361). Duplicate case names are a declaration error. The
+    optional ``trace_width_tolerance`` section (Issue #10803) holds an
+    order-level ``default`` and per-``trace_classes`` overrides; a malformed
+    or unattributed entry is a declaration error.
     """
     specs = parse_current_path_specs(data)
     cases: list[OperatingCase] = []
-    if isinstance(data, dict) and data.get("cases") is not None:
-        raw = data["cases"]
-        if not isinstance(raw, list):
-            raise ValueError("current-paths sidecar 'cases' key must be a list")
-        cases = [OperatingCase.from_dict(entry) for entry in raw]
-        names = [case.name for case in cases]
-        for name in sorted({n for n in names if names.count(n) > 1}):
-            raise ValueError(f"current-paths sidecar declares case {name!r} more than once")
-    return CurrentPathSidecar(specs=specs, cases=cases)
+    tolerances = TraceWidthToleranceOverrides()
+    if isinstance(data, dict):
+        if data.get("cases") is not None:
+            raw = data["cases"]
+            if not isinstance(raw, list):
+                raise ValueError("current-paths sidecar 'cases' key must be a list")
+            cases = [OperatingCase.from_dict(entry) for entry in raw]
+            names = [case.name for case in cases]
+            for name in sorted({n for n in names if names.count(n) > 1}):
+                raise ValueError(f"current-paths sidecar declares case {name!r} more than once")
+        if data.get("trace_width_tolerance") is not None:
+            tolerances = _parse_trace_width_tolerance_overrides(data["trace_width_tolerance"])
+    return CurrentPathSidecar(specs=specs, cases=cases, trace_width_tolerances=tolerances)
 
 
 def load_current_path_specs(path: str | Path) -> list[CurrentPathSpec]:
@@ -809,12 +918,18 @@ def load_current_path_sidecar(path: str | Path) -> CurrentPathSidecar:
 
 
 def dump_current_path_specs(
-    specs: Sequence[CurrentPathSpec], cases: Sequence[OperatingCase] = ()
+    specs: Sequence[CurrentPathSpec],
+    cases: Sequence[OperatingCase] = (),
+    trace_width_tolerances: TraceWidthToleranceOverrides | None = None,
 ) -> dict[str, object]:
-    """Serialize specs (and any operating cases) back to the sidecar form."""
+    """Serialize specs (and any operating cases / tolerances) back to the sidecar form."""
     payload: dict[str, object] = {"paths": [spec.to_dict() for spec in specs]}
     if cases:
         payload["cases"] = [case.to_dict() for case in cases]
+    if trace_width_tolerances:
+        section = trace_width_tolerances.to_dict()
+        if section:
+            payload["trace_width_tolerance"] = section
     return payload
 
 
@@ -3091,6 +3206,25 @@ def _proved_load_exits(
     return True
 
 
+def _pad_locality_bound(fp: Footprint, pad: Pad) -> float:
+    """Pad-diagonal bound on a fanout's stub length and via span.
+
+    A ``custom`` pad's ``size`` is only its anchor rectangle; the authored
+    copper (a SOT-89 tab, for one) extends past it, so bounding by the
+    anchor reads a local fanout as distant arms (Issue #10824). The authored
+    outline's diameter stands in for the diagonal; shapes without primitives
+    keep the nominal box.
+    """
+    if pad.shape == "custom":
+        from kicad_tools.geometry.copper import custom_pad_board_outline, pad_board_center
+
+        outline = custom_pad_board_outline(pad, pad_board_center(pad, fp.position, fp.rotation))
+        if outline is not None and outline.geom_type == "Polygon" and not outline.is_empty:
+            points = list(outline.exterior.coords)
+            return max(math.dist(a, b) for a in points for b in points)
+    return math.hypot(*pad.size)
+
+
 def _endpoint_via_array(
     graph: _CopperGraph, pcb: PCB, endpoint: PathEndpoint, net_name: str
 ) -> _ViaArray | None:
@@ -3114,7 +3248,7 @@ def _endpoint_via_array(
     arms = graph.adjacency.get(hub, [])
     if len(arms) < 2:
         return None
-    bound = math.hypot(*pad.size)
+    bound = _pad_locality_bound(fp, pad)
     nodes = {hub}
     edges: set[_GraphEdge] = set()
     members: list[Segment] = list(graph.internal.get(hub, []))
@@ -3753,13 +3887,15 @@ def _candidate_via_array_leg_count(
     pad: Pad,
     net_name: str,
     arms: list[tuple[_Node, _GraphEdge]] | None = None,
+    *,
+    fp: Footprint,
 ) -> int:
     """Count intact local via arms; fewer than two does not prove safe branching.
 
     Ordinary single-via branches also require terminal proof for every exit.
     Missing, wrong-net or distant vias must not erase damaged-array evidence.
     """
-    bound = math.hypot(*pad.size)
+    bound = _pad_locality_bound(fp, pad)
     net = pcb.get_net_by_name(net_name)
     count = 0
     for top, edge in graph.adjacency.get(hub, []) if arms is None else arms:
@@ -4560,6 +4696,53 @@ def _pad_covers(pcb: PCB, ref: str, pad_number: str, point: tuple[float, float])
     return len(pads) == 1 and _physical_pad_covers(fp, pads[0], point)
 
 
+def _custom_land_supports_contacts(
+    fp: Footprint, pad: Pad, key: tuple[int, int], contacts: CopperContactGraph
+) -> bool:
+    """Prove that the pad graph can represent every physical bond to a custom land."""
+    from shapely.geometry import Point
+
+    from kicad_tools.geometry.copper import custom_pad_board_outline, pad_board_center
+    from kicad_tools.validate.copper_contact import PAD, TRACK, VIA
+
+    if pad.type != "smd" or pad.drill or pad.drill_offset != (0.0, 0.0):
+        return False
+    outline = custom_pad_board_outline(pad, pad_board_center(pad, fp.position, fp.rotation))
+    if outline is None or outline.geom_type != "Polygon" or not outline.is_valid:
+        return False
+    for index, item in enumerate(contacts.items):
+        if item.kind != PAD or item.key != key:
+            continue
+        if len(item.layers) != 1:
+            return False
+        # The connectivity graph checks a via centre against nonstandard
+        # pads. Its outer ring can touch this land from outside the outline.
+        if any(
+            other.kind == VIA
+            and other.center is not None
+            and not item.layers.isdisjoint(other.layers)
+            and outline.distance(Point(other.center)) <= other.radius + _PAD_EPS
+            for other in contacts.items
+        ):
+            return False
+        for a, b in contacts.bonds:
+            if index not in (a, b):
+                continue
+            other = contacts.items[b if a == index else a]
+            if other.kind != TRACK or not other.straight:
+                return False
+            # The path graph contracts endpoints inside a pad. A lateral
+            # contact, or a track crossing a void between two such endpoints,
+            # cannot be represented by that contraction.
+            inside = sum(outline.covers(Point(point)) for point in other.endpoints)
+            if not inside or (inside == 2 and not outline.covers(other.line)):
+                return False
+            if outline.intersection(other.line).geom_type not in {"Point", "LineString"}:
+                return False
+        return True
+    return False
+
+
 def _physical_pad_covers(fp: Footprint, pad: Pad, point: tuple[float, float]) -> bool:
     """True if ``point`` lies on the named pad's copper.
 
@@ -4578,6 +4761,13 @@ def _physical_pad_covers(fp: Footprint, pad: Pad, point: tuple[float, float]) ->
 
     offset = rotate_pad_offset(pad.position[0], pad.position[1], fp.rotation)
     center = (fp.position[0] + offset[0], fp.position[1] + offset[1])
+    if pad.shape == "custom":
+        from shapely.geometry import Point
+
+        from kicad_tools.geometry.copper import custom_pad_board_outline
+
+        outline = custom_pad_board_outline(pad, center)
+        return outline is not None and bool(outline.covers(Point(point)))
     try:
         half_w = float(pad.size[0]) / 2.0
         half_h = float(pad.size[1]) / 2.0
@@ -4746,20 +4936,34 @@ def resolve_current_path(
             sink=sink,
         )
 
+    net_number = source.net_number
+
+    @cache
+    def physical_contacts() -> CopperContactGraph:
+        from kicad_tools.validate.connectivity import ConnectivityValidator
+        from kicad_tools.validate.copper_contact import build_copper_contact_graph
+
+        return build_copper_contact_graph(ConnectivityValidator(pcb), net_number, with_bonds=True)
+
     # Unknown shapes or repeated physical pad numbers might hide alternate
     # routes. Refuse the net rather than silently ignoring their copper.
     unsupported = None
-    for fp in pcb.footprints:
+    for fp_index, fp in enumerate(pcb.footprints):
         seen_numbers: set[str] = set()
-        for pad in fp.pads:
+        for pad_index, pad in enumerate(fp.pads):
             if pad.net_name != spec.net_name or pad.type == "np_thru_hole":
                 continue
-            if pad.number in seen_numbers or pad.shape not in {
+            supported = pad.shape in {
                 "rect",
                 "roundrect",
                 "circle",
                 "oval",
-            }:
+            }
+            if pad.shape == "custom":
+                supported = _custom_land_supports_contacts(
+                    fp, pad, (fp_index, pad_index), physical_contacts()
+                )
+            if pad.number in seen_numbers or not supported:
                 unsupported = f"unsupported physical pad contact at {fp.reference}.{pad.number}"
             seen_numbers.add(pad.number)
     layers = {layer.name for layer in pcb.copper_layers}
@@ -4778,15 +4982,6 @@ def resolve_current_path(
         return PathResolution(
             spec=spec, status=STATUS_RESOLVED, source=source, sink=sink, segments=(), length_mm=0.0
         )
-
-    net_number = source.net_number
-
-    @cache
-    def physical_contacts() -> CopperContactGraph:
-        from kicad_tools.validate.connectivity import ConnectivityValidator
-        from kicad_tools.validate.copper_contact import build_copper_contact_graph
-
-        return build_copper_contact_graph(ConnectivityValidator(pcb), net_number, with_bonds=True)
 
     row_ports, cap_joints = _via_row_ports(pcb, net_number, physical_contacts)
     adjacency = _build_graph(
@@ -4867,6 +5062,7 @@ def resolve_current_path(
             # barrels or receiving copper turn other arms into dangling ends.
             if (
                 hub is not None
+                and endpoint_fp is not None
                 and endpoint_pad is not None
                 and endpoint_pad.type == "smd"
                 and len(arms) >= 2
@@ -4877,7 +5073,7 @@ def resolve_current_path(
                 )
                 and (
                     _candidate_via_array_leg_count(
-                        adjacency, pcb, hub, endpoint_pad, spec.net_name, arms
+                        adjacency, pcb, hub, endpoint_pad, spec.net_name, arms, fp=endpoint_fp
                     )
                     >= 2
                     or not _proved_load_exits(
