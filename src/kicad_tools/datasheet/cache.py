@@ -112,7 +112,7 @@ class DatasheetCache:
             row = cursor.fetchone()
             if row is None:
                 conn.execute(
-                    "INSERT INTO meta (key, value) VALUES ('schema_version', ?)",
+                    "INSERT OR IGNORE INTO meta (key, value) VALUES ('schema_version', ?)",
                     (str(self.SCHEMA_VERSION),),
                 )
             elif int(row[0]) < self.SCHEMA_VERSION:

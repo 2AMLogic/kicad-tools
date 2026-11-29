@@ -813,6 +813,33 @@ def _project_footprint_files(project_dir: Path) -> list[Path]:
     return sorted(files)
 
 
+def _power_sidecars(board: Path, project_root: Path | None) -> dict[str, bytes]:
+    """Capture the power inputs discovered for the live board before writing the ZIP."""
+    from ..pcb.reinforcement_sidecar import SIDECAR_SUFFIX, sidecar_path
+    from ..router.current_paths import discover_current_paths_sidecar
+
+    board_dir = board.parent.resolve()
+    board = board_dir / board.name
+    current = discover_current_paths_sidecar(board)
+    wire = sidecar_path(board)
+    members = {}
+    for suffix, source in ((".current_paths.json", current), (".kicad_pcb" + SIDECAR_SUFFIX, wire)):
+        if source is None or not source.is_file():
+            continue
+        boundary = project_root.resolve() if project_root is not None else board_dir
+        if (
+            project_root is None
+            and source == current
+            and source.parent == board_dir.parent / "output"
+        ):
+            boundary = board_dir.parent / "output"
+        resolved = source.resolve()
+        if not resolved.is_relative_to(boundary):
+            raise PermissionError(f"Power sidecar {source} resolves outside {boundary}")
+        members[suffix] = resolved.read_bytes()
+    return members
+
+
 def _create_project_zip(
     pcb_path: Path,
     output_dir: Path,
@@ -822,6 +849,7 @@ def _create_project_zip(
     project_root: Path | None = None,
     net_class_map: bytes | None = None,
     current_paths: bytes | None = None,
+    power_sidecars: dict[str, bytes] | None = None,
 ) -> Path:
     """Create a ZIP containing the KiCad project files.
 
@@ -946,6 +974,9 @@ def _create_project_zip(
         lambda source: source.parent.relative_to(archive_base).as_posix(),
         aliases,
     )
+    if power_sidecars is None:
+        power_sidecars = _power_sidecars(pcb_path, project_root)
+    delivered_board = Path(layout.names[identity.pcb])
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for source in project_files:
             real = source.resolve()
@@ -956,6 +987,8 @@ def _create_project_zip(
                 zf.write(source, member)
         for alias in aliases:
             zf.write(alias, layout.names[alias])
+        for suffix, data in power_sidecars.items():
+            zf.writestr(delivered_board.with_suffix(suffix).as_posix(), data)
         if net_class_map is not None:
             zf.writestr(layout.net_class_map_member, net_class_map)
         if current_paths is not None:
@@ -4186,6 +4219,7 @@ class ManufacturingPackage:
         try:
             selected = self._net_class_map_input
             paths = self._current_paths_input if self.config.archive_current_paths else None
+            config = self._reviewed.live_config if self._reviewed is not None else self.config
             result.project_zip_path = _create_project_zip(
                 self.pcb_path,
                 out_dir,
@@ -4194,6 +4228,7 @@ class ManufacturingPackage:
                 project_root=self.config.project_root,
                 net_class_map=selected[1] if selected is not None else None,
                 current_paths=paths[1] if paths is not None else None,
+                power_sidecars=_power_sidecars(self._lookup_pcb_path, config.project_root),
             )
         except Exception as e:
             result.errors.append(f"Project ZIP creation failed: {e}")
