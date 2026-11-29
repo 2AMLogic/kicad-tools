@@ -467,7 +467,9 @@ class TestAmpacityCheck:
         """12 A needs ~9.25 mm: both 5.5 mm arms fail alone, though 11 mm summed would pass."""
         required = width_for_current(SUMMED_ONLY_CURRENT_A, copper_weight_oz=1.0, layer="external")
         assert RAIL_WIDTH_MM < required < 2 * RAIL_WIDTH_MM
-        pcb = _write_board(tmp_path / "b.kicad_pcb", back="coincident", spur_width=10.0)
+        # 12 mm clears the finished-width bound too (-20% -> 9.6 mm >= 9.25 mm),
+        # so the spur stays clean and only the arms fail.
+        pcb = _write_board(tmp_path / "b.kicad_pcb", back="coincident", spur_width=12.0)
         sidecar = _write_sidecar(
             tmp_path / "cp.json",
             _force_spec(continuous_a=3.0),
