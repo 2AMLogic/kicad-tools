@@ -2129,7 +2129,8 @@ class Footprint:
         Call after a *relative* rotation or a left/right flip -- the
         operations KiCad performs through ``FOOTPRINT::Rotate`` -- to match
         what pcbnew writes: each keep-upright text whose angle is 180 or more
-        turns by -180 and swaps its justification.  Absolute placement
+        turns by -180 and swaps its justification -- in :attr:`texts` and in
+        the S-expression tree alike (Issue #10930).  Absolute placement
         writes (``rotation = ...``, ``PCB.update_footprint_position``) follow
         ``SetOrientation`` and skip this.  Returns the number of texts turned
         in the S-expression tree (Issue #6126).
@@ -2138,6 +2139,7 @@ class Footprint:
             angle = _normalize_text_angle(text.rotation)
             if text.keep_upright and angle >= 180.0:
                 text.rotation = _normalize_text_angle(angle - 180.0)
+                text.justify = tuple(_JUSTIFY_SWAP.get(token, token) for token in text.justify)
         sexp_node: SExp | None = self.__dict__.get("_sexp_node")
         if sexp_node is None:
             return 0
