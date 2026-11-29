@@ -47,6 +47,7 @@ if TYPE_CHECKING:
         FinishedHoleGuarantee,
         LeadProfile,
         MountingHoleDeclaration,
+        NoLeadPad,
         ProjectSpec,
         SmdLandPattern,
         WireTermination,
@@ -236,6 +237,11 @@ def _wire_record(wire: WireTermination) -> dict:
     return {"diameter_mm": wire.diameter_mm, "source": wire.source}
 
 
+def _no_lead_record(no_lead: NoLeadPad) -> dict:
+    """Serialized form of a declared no-lead pad (source only, Issue #10812)."""
+    return {"source": no_lead.source}
+
+
 def _lead_fit_finding(
     reference: str,
     pad: Pad,
@@ -246,6 +252,7 @@ def _lead_fit_finding(
     tolerance_reason: str,
     profile_error: str | None,
     wire: WireTermination | None = None,
+    no_lead: NoLeadPad | None = None,
 ) -> dict:
     """Build one per-pad lead-fit record (Issue #10299).
 
@@ -263,10 +270,34 @@ def _lead_fit_finding(
     the round profile built from the declaration, ``mpn`` stays unset
     because no part describes the pad, and the declaration is carried in
     ``wire`` instead of ``lead``.
+
+    A declared no-lead pad (Issue #10812) reports ``status: "no_lead"``
+    with its auditable ``source`` and is never folded into ``unassessed``.
     """
     mpn = entry.part if entry is not None else None
     lead_record = _lead_record(profile) if profile is not None and wire is None else None
     wire_record = _wire_record(wire) if wire is not None else None
+    no_lead_record = _no_lead_record(no_lead) if no_lead is not None else None
+
+    if pad.drill_size is not None:
+        slot_w, slot_h = pad.drill_size
+        hole: dict = {"shape": "slot", "size_mm": [slot_w, slot_h]}
+    else:
+        hole_mm = float(pad.drill)
+        hole = {"shape": "round", "diameter_mm": hole_mm}
+
+    if no_lead is not None:
+        return {
+            "reference": reference,
+            "pad": pad.number,
+            "mpn": mpn,
+            "hole": hole,
+            "lead": None,
+            "wire": None,
+            "no_lead": no_lead_record,
+            "status": "no_lead",
+            "reason": f"no inserted lead declared: {no_lead.source}",
+        }
 
     # A slot hole: identify it with both axes and stop -- a slot's long
     # axis must not be mistaken for a round hole diameter.
@@ -276,9 +307,10 @@ def _lead_fit_finding(
             "reference": reference,
             "pad": pad.number,
             "mpn": mpn,
-            "hole": {"shape": "slot", "size_mm": [slot_w, slot_h]},
+            "hole": hole,
             "lead": lead_record,
             "wire": wire_record,
+            "no_lead": None,
             "status": "unassessed",
             "reason": (
                 f"slot hole {slot_w:.{_LEAD_MARGIN_DECIMALS}f} x "
@@ -286,8 +318,6 @@ def _lead_fit_finding(
             ),
         }
 
-    hole_mm = float(pad.drill)
-    hole: dict = {"shape": "round", "diameter_mm": hole_mm}
     if hole_mm <= 0:
         return {
             "reference": reference,
@@ -296,6 +326,7 @@ def _lead_fit_finding(
             "hole": hole,
             "lead": lead_record,
             "wire": wire_record,
+            "no_lead": None,
             "status": "unassessed",
             "reason": "through-hole pad has no drill diameter",
         }
@@ -322,6 +353,7 @@ def _lead_fit_finding(
             "hole": hole,
             "lead": None,
             "wire": wire_record,
+            "no_lead": None,
             "status": "unassessed",
             "reason": reason,
         }
@@ -337,6 +369,7 @@ def _lead_fit_finding(
         "hole": hole,
         "lead": lead_record,
         "wire": wire_record,
+        "no_lead": None,
         "required_diameter_mm": round(float(required_mm), _LEAD_MARGIN_DECIMALS),
         "nominal_margin_mm": round(float(nominal_margin), _LEAD_MARGIN_DECIMALS),
         "nominal_status": "fail" if nominal_margin < 0 else "pass",
@@ -372,6 +405,9 @@ def _format_lead_finding(f: dict) -> str:
 
     if f["status"] == "unassessed":
         return f"{tag}: unassessed: {f['reason']}"
+
+    if f["status"] == "no_lead":
+        return f"{tag}: {f['reason']}"
 
     hole = f["hole"]
     hole_desc = (
@@ -418,11 +454,11 @@ def _format_lead_finding(f: dict) -> str:
 
 
 def _lead_finding_sort_key(f: dict) -> tuple[int, tuple, tuple[int, int, str]]:
-    """Failures first, then unassessed, then passes; ref/pad order within."""
-    order = {"fail": 0, "unassessed": 1, "pass": 2}
+    """Failures first, then unassessed, then passes, then no-lead; ref/pad order within."""
+    order = {"fail": 0, "unassessed": 1, "pass": 2, "no_lead": 3}
     pad_no = str(f["pad"])
     pad_key: tuple[int, int, str] = (0, int(pad_no), "") if pad_no.isdigit() else (1, 0, pad_no)
-    return (order.get(f["status"], 3), _ref_sort_key(f["reference"]), pad_key)
+    return (order.get(f["status"], 4), _ref_sort_key(f["reference"]), pad_key)
 
 
 _NO_TOLERANCE_REASON = "no finished-hole tolerance declared in requirements.manufacturing"
@@ -2095,6 +2131,12 @@ class PreflightChecker:
         wire land needs no ``bom_entries`` MPN.  Sibling pads keep the
         component lead lookup.
 
+        Issue #10812: a pad named by a ``no_lead_pads`` declaration is
+        reported distinctly as ``status: "no_lead"`` with its auditable
+        source and excluded from ``unassessed``; declarations naming absent
+        or non-plated pads, or conflicting with a declared wire termination
+        or component lead on the same pad, are not applied and warn.
+
         Vias (not pads), SMD pads and non-plated holes are excluded.  The
         result describes a centred geometric fit only -- one input to
         reviewing placement and lead-pitch tolerances.
@@ -2116,14 +2158,22 @@ class PreflightChecker:
         tolerance_mm = order.lower_mm
         tolerance_source = order.source
         wires: dict[tuple[str, str], list[tuple[int, WireTermination]]] = {}
+        no_lead_decls: dict[tuple[str, str], list[tuple[int, NoLeadPad]]] = {}
         if spec is not None:
             from ..spec.schema import LeadProfile
 
             for row, termination in enumerate(spec.wire_terminations or []):
                 wires.setdefault((termination.ref, termination.pad), []).append((row, termination))
+            for row, no_lead_decl in enumerate(spec.no_lead_pads or []):
+                for ref in expand_ref_range(no_lead_decl.ref):
+                    no_lead_decls.setdefault((ref, no_lead_decl.pad), []).append(
+                        (row, no_lead_decl)
+                    )
 
         findings: list[dict] = []
         matched_wires: set[tuple[str, str]] = set()
+        matched_no_lead: set[tuple[str, str]] = set()
+        no_lead_conflicts: list[str] = []
         for fp in self._pcb.footprints:
             if fp.dnp:
                 continue
@@ -2132,13 +2182,16 @@ class PreflightChecker:
                 # (non-plated) pads by type.
                 if pad.type not in ("thru_hole", "through_hole"):
                     continue
+                key = (fp.reference, pad.number)
                 entry = None
                 profile_error = None
                 profile: LeadProfile | None = None
                 wire: WireTermination | None = None
-                declared = wires.get((fp.reference, pad.number))
+                no_lead: NoLeadPad | None = None
+                declared = wires.get(key)
+                declared_no_lead = no_lead_decls.get(key)
                 if declared:
-                    matched_wires.add((fp.reference, pad.number))
+                    matched_wires.add(key)
                     # The prepared wire or ferrule end enters a declared pad,
                     # not its part's lead (Issue #10473).
                     row, wire = declared[0]
@@ -2154,15 +2207,36 @@ class PreflightChecker:
                             diameter_mm=wire.diameter_mm,
                             source=wire.source or "",
                         )
-                elif fp.reference in entries:
-                    row, entry = entries[fp.reference]
-                    profile_error = spec_errors.pad_containers.get(row) or spec_errors.profiles.get(
-                        (row, pad.number)
-                    )
-                    if profile_error is None:
-                        profile = (entry.pad_leads or {}).get(pad.number) or entry.lead
-                        if profile is None:
-                            profile_error = spec_errors.profiles.get((row, None))
+                    if declared_no_lead:
+                        matched_no_lead.add(key)
+                        no_lead_conflicts.append(
+                            f"{fp.reference} pad {pad.number}: conflicts with declared "
+                            "wire termination"
+                        )
+                else:
+                    if fp.reference in entries:
+                        row, entry = entries[fp.reference]
+                        profile_error = spec_errors.pad_containers.get(
+                            row
+                        ) or spec_errors.profiles.get((row, pad.number))
+                        if profile_error is None:
+                            profile = (entry.pad_leads or {}).get(pad.number) or entry.lead
+                            if profile is None:
+                                profile_error = spec_errors.profiles.get((row, None))
+                    if declared_no_lead:
+                        matched_no_lead.add(key)
+                        if profile is not None or profile_error is not None:
+                            no_lead_conflicts.append(
+                                f"{fp.reference} pad {pad.number}: conflicts with declared "
+                                "component lead"
+                            )
+                        elif len(declared_no_lead) > 1:
+                            no_lead_conflicts.append(
+                                f"{fp.reference} pad {pad.number}: {len(declared_no_lead)} "
+                                "no-lead pad declarations for the same pad"
+                            )
+                        else:
+                            _, no_lead = declared_no_lead[0]
                 findings.append(
                     _lead_fit_finding(
                         fp.reference,
@@ -2174,15 +2248,18 @@ class PreflightChecker:
                         tolerance_reason,
                         profile_error,
                         wire=wire,
+                        no_lead=no_lead,
                     )
                 )
 
         failed = [f for f in findings if f["status"] == "fail"]
         unassessed = [f for f in findings if f["status"] == "unassessed"]
+        no_lead_pads = [f for f in findings if f["status"] == "no_lead"]
         tolerance_unassessed = [
             f
             for f in findings
-            if f["status"] != "unassessed" and f["tolerance"]["status"] == "unassessed"
+            if f["status"] not in ("unassessed", "no_lead")
+            and f["tolerance"]["status"] == "unassessed"
         ]
         unmatched_wires = [
             f"{ref} pad {pad}: no matching plated through-hole pad on PCB"
@@ -2190,20 +2267,32 @@ class PreflightChecker:
             if (ref, pad) not in matched_wires
         ]
         not_applied = [*spec_errors.unattached_wires, *unmatched_wires]
+        unmatched_no_lead = [
+            f"{ref} pad {pad}: no matching plated through-hole pad on PCB"
+            for (ref, pad) in no_lead_decls
+            if (ref, pad) not in matched_no_lead
+        ]
+        no_lead_not_applied = [
+            *spec_errors.unattached_no_lead,
+            *no_lead_conflicts,
+            *unmatched_no_lead,
+        ]
         data: dict = {
             "pads": findings,
             "wire_terminations_not_applied": list(not_applied),
+            "no_lead_pads_not_applied": list(no_lead_not_applied),
             "summary": {
                 "pads": len(findings),
                 "failed": len(failed),
                 "unassessed": len(unassessed),
+                "no_lead": len(no_lead_pads),
                 "tolerance_unassessed": len(tolerance_unassessed),
                 "finished_hole_tolerance_mm": tolerance_mm,
                 "finished_hole_tolerance_source": tolerance_source,
             },
         }
 
-        if not findings and not not_applied:
+        if not findings and not not_applied and not no_lead_not_applied:
             return PreflightResult(
                 name=name,
                 status="OK",
@@ -2219,8 +2308,10 @@ class PreflightChecker:
 
         if failed:
             message = f"Through-hole lead fit fails on {len(failed)} pad(s): {_refs(failed)}"
+            if no_lead_pads:
+                message += f" ({len(no_lead_pads)} pad(s) declared no-lead)"
             status: Literal["OK", "WARN", "FAIL"] = "FAIL"
-        elif unassessed or tolerance_unassessed or not_applied:
+        elif unassessed or tolerance_unassessed or not_applied or no_lead_not_applied:
             bits = []
             if unassessed:
                 bits.append(
@@ -2233,19 +2324,37 @@ class PreflightChecker:
                 )
             if not_applied:
                 bits.append(f"{len(not_applied)} wire termination declaration(s) not applied")
+            if no_lead_not_applied:
+                bits.append(f"{len(no_lead_not_applied)} no-lead pad declaration(s) not applied")
+            if no_lead_pads:
+                bits.append(f"{len(no_lead_pads)} pad(s) declared no-lead")
             message = "Through-hole lead fit unverified: " + "; ".join(bits) + "; no failures"
             status = "WARN"
         else:
-            message = (
-                f"Through-hole lead fit verified: all {len(findings)} plated "
-                "through-hole pad(s) fit"
-            )
+            assessed_count = len(findings) - len(no_lead_pads)
+            if no_lead_pads:
+                if assessed_count:
+                    message = (
+                        f"Through-hole lead fit verified: all {assessed_count} assessed plated "
+                        f"through-hole pad(s) fit ({len(no_lead_pads)} pad(s) declared no-lead)"
+                    )
+                else:
+                    message = (
+                        f"Through-hole lead fit verified: {len(no_lead_pads)} plated "
+                        "through-hole pad(s) declared no-lead"
+                    )
+            else:
+                message = (
+                    f"Through-hole lead fit verified: all {len(findings)} plated "
+                    "through-hole pad(s) fit"
+                )
             status = "OK"
 
         lines = [_format_lead_finding(f) for f in sorted(findings, key=_lead_finding_sort_key)]
         if len(lines) > 40:  # pragma: no cover - large boards
             lines = lines[:40] + [f"(and {len(lines) - 40} more pads in data.pads)"]
         lines.extend(f"Wire termination declaration not applied: {note}" for note in not_applied)
+        lines.extend(f"No-lead pad declaration not applied: {note}" for note in no_lead_not_applied)
         lines.append(
             "Assessment covers centred geometric fit only (not lead pitch or placement tolerances)."
         )

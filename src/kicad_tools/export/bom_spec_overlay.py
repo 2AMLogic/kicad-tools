@@ -38,6 +38,8 @@ class AssemblySpecErrors:
     """Invalid prepared diameter or source, keyed by the wire declaration's row (Issue #10473)."""
     unattached_wires: list[str] = field(default_factory=list)
     """Wire declarations that name no usable pad, as ``wire_terminations[<row>]: <reason>``."""
+    unattached_no_lead: list[str] = field(default_factory=list)
+    """Malformed no-lead pad declarations dropped at load time, as ``no_lead_pads[<row>]: <reason>``."""
 
 
 def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
@@ -62,6 +64,7 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
     except ValidationError as exc:
         dropped_guarantees: set[int] = set()
         dropped: set[int] = set()
+        dropped_no_lead: set[int] = set()
         for error in exc.errors():
             loc = error["loc"]
             if loc == ("requirements", "manufacturing", "finished_hole_tolerance_mm"):
@@ -114,6 +117,19 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
                         errors.unattached_wires.append(
                             f"wire_terminations[{row}]: {where + ': ' if where else ''}{error['msg']}"
                         )
+                continue
+            if loc and loc[0] == "no_lead_pads":
+                if len(loc) < 2 or not isinstance(loc[1], int):
+                    if "no_lead_pads" in data:
+                        del data["no_lead_pads"]
+                        errors.unattached_no_lead.append(f"no_lead_pads: {error['msg']}")
+                elif loc[1] not in dropped_no_lead:
+                    row = loc[1]
+                    dropped_no_lead.add(row)
+                    where = ".".join(map(str, loc[2:]))
+                    errors.unattached_no_lead.append(
+                        f"no_lead_pads[{row}]: {where + ': ' if where else ''}{error['msg']}"
+                    )
                 continue
             if len(loc) < 3 or loc[0] != "bom_entries" or not isinstance(loc[1], int):
                 raise
@@ -173,6 +189,12 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
                 kept.append(declaration)
             data["wire_terminations"] = kept
             errors.wires = remapped
+        if dropped_no_lead:
+            data["no_lead_pads"] = [
+                declaration
+                for row, declaration in enumerate(data["no_lead_pads"])
+                if row not in dropped_no_lead
+            ]
     return ProjectSpec.model_validate(data), errors
 
 
