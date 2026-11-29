@@ -105,3 +105,23 @@ def test_board05_manifest_copper_equals_stackup():
     info = resolve_ordered_copper(PCB.load(str(pcb_path)), "jlcpcb")
     assert info["status"] == "match"
     assert (info["ordered_outer_oz"], info["ordered_inner_oz"]) == (1.0, 1.0)
+
+
+@pytest.mark.parametrize("manufacturer", ["jlcpcb", "jlcpcb-tier1"])
+@pytest.mark.parametrize("thickness,order", [(0.030, 1.0), (0.061, 2.0)])
+def test_four_layer_heavy_inner_uses_manufacturer_template(
+    tmp_path, manufacturer, thickness, order
+):
+    from kicad_tools.export.preflight import resolve_ordered_copper
+    from kicad_tools.schema.pcb import PCB
+
+    path = _pcb(tmp_path, 0.070, thickness)
+    record = resolve_ordered_copper(PCB.load(path), manufacturer)
+    assert record["status"] == "match"
+    assert (record["ordered_outer_oz"], record["ordered_inner_oz"]) == (2.0, order)
+    assert record["stackup_inner_oz"] == pytest.approx(thickness / 0.035)
+
+    path.write_text(
+        path.read_text().replace("(general (thickness 1.6))", "(general (thickness 1.37))")
+    )
+    assert resolve_ordered_copper(PCB.load(path), manufacturer)["status"] == "mismatch"

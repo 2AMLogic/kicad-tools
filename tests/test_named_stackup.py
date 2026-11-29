@@ -936,3 +936,21 @@ def test_save_pcb_returns_hash_of_published_bytes(tmp_path):
     target = tmp_path / "board.kicad_pcb"
     digest = save_pcb(parse_string("(kicad_pcb (version 20240108))"), target)
     assert digest == hashlib.sha256(target.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "identifier,prepreg,core,inner,order",
+    [("JLC041621-3313", 0.092, 1.23, 0.030, 1), ("JLC041622-3313", 0.1835, 0.96, 0.061, 2)],
+)
+def test_heavy_stack_distinguishes_finished_dimensions_from_order_weight(
+    identifier, prepreg, core, inner, order
+):
+    from kicad_tools.cli.export_cmd import STACKUP_ID_CHOICES
+
+    assert identifier in STACKUP_ID_CHOICES
+    stack = Stackup.jlcpcb_named(identifier)
+    assert [layer.thickness_mm for layer in stack.layers] == pytest.approx(
+        [0.07, prepreg, inner, core, inner, prepreg, 0.07]
+    )
+    assert stack.construction["outer_copper_oz"] == 2
+    assert stack.construction["inner_copper_oz"] == order

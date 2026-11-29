@@ -182,7 +182,7 @@ def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
         layers = len(pcb.copper_layers)
         info["layers"] = layers
         profile = get_profile(manufacturer)
-        options = profile.copper_options(layers)
+        options = profile.copper_options(layers, pcb.general_thickness)
         info["profile_options"] = [list(o) for o in options]
         derived = Stackup.from_pcb(pcb).outer_inner_copper_oz()
     except Exception as e:  # noqa: BLE001 - preflight must not crash on a stackup quirk

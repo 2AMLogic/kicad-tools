@@ -160,11 +160,17 @@ LCSC_LIBRARY = PartsLibrary(
 )
 
 # Complete JLCPCB Profile
+# Enabled four-layer builds returned by JLCPCB's stackup selector (2026-11-29).
+JLCPCB_HEAVY_INNER_ORDERS = {
+    (4, thickness): ((2.0, 1.0), (2.0, 2.0)) for thickness in (0.8, 1.0, 1.2, 1.6, 2.0)
+}
+
 JLCPCB_PROFILE = ManufacturerProfile(
     id="jlcpcb",
     name="JLCPCB",
     website="https://jlcpcb.com",
     design_rules=_DESIGN_RULES,
+    copper_orders_by_size=JLCPCB_HEAVY_INNER_ORDERS,
     dfm_thresholds=_DFM_THRESHOLDS,
     assembly=JLCPCB_ASSEMBLY,
     assembly_tiers=list(JLCPCB_ASSEMBLY_TIERS),
