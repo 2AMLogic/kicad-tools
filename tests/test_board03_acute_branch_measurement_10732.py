@@ -135,9 +135,10 @@ def test_acute_branch_stage_carries_the_criterion_and_each_residuals_reason():
         (item["net"], item["layer"], *item["location"]) for item in last["unrepaired"]
     }
     assert all(item["reason"] for item in last["unrepaired"])
-    # The tool clears most of what the redundant-copper cleanup leaves.
+    # The tap repair clears every sharp corner left by redundant-copper cleanup.
     before = len(record["stages"]["redundant-copper"]["sharp_trace_corner"])
-    assert (before, last["repaired"], len(residuals)) == (19, 18, 1)
+    assert (before, last["repaired"], len(residuals)) == (19, 19, 0)
+    assert f"cleared {last['repaired']} sharp corners" in NOTE.read_text()
     for stage in (record["stages"]["input"], last):
         for key in ("native_saved", "native_refilled"):
             assert (stage[key]["violations"], stage[key]["opens"]) == (0, 0)
