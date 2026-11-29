@@ -191,3 +191,33 @@ def test_malformed_outline_is_diagnostic_only_for_silkscreen(tmp_path, edge):
     assert "board outline unavailable" in ref.reason
     assert placer.apply(result) == 0
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("position, expected", [((50, 30), "unchanged"), ((10, 10), "moved")])
+def test_rounded_footprint_slot(tmp_path, position, expected):
+    from shapely.geometry import LineString
+
+    slot = (
+        '(footprint "Relay" (layer "F.Cu") (at 10 10)'
+        ' (fp_line (start -2 -1) (end 2 -1) (layer "Edge.Cuts") (stroke (width .05) (type solid)))'
+        ' (fp_arc (start 2 -1) (mid 3 0) (end 2 1) (layer "Edge.Cuts") (stroke (width .05) (type solid)))'
+        ' (fp_line (start 2 1) (end -2 1) (layer "Edge.Cuts") (stroke (width .05) (type solid)))'
+        ' (fp_arc (start -2 1) (mid -3 0) (end -2 -1) (layer "Edge.Cuts") (stroke (width .05) (type solid))))'
+    )
+    path = _board(tmp_path, _rect(0, 0, 100, 60) + slot, position=position)
+    ref = SilkRefPlacer(path).plan(edge_clearance_mm=0.5).placements[0]
+    assert ref.status == expected
+    hole = LineString([(8, 10), (12, 10)]).buffer(1, quad_segs=128)
+    assert _envelope(ref).distance(hole) >= 0.5 - 1e-4
+
+
+def test_collinear_arc_cannot_complete_a_valid_perimeter(tmp_path):
+    edges = (
+        '(gr_arc (start 0 0) (mid 50 0) (end 100 0) (layer "Edge.Cuts") (width .05))'
+        '(gr_line (start 100 0) (end 100 60) (layer "Edge.Cuts") (width .05))'
+        '(gr_line (start 100 60) (end 0 60) (layer "Edge.Cuts") (width .05))'
+        '(gr_line (start 0 60) (end 0 0) (layer "Edge.Cuts") (width .05))'
+    )
+    ref = SilkRefPlacer(_board(tmp_path, edges)).plan().placements[0]
+    assert ref.status == "unplaceable"
+    assert "collinear arc" in ref.reason
