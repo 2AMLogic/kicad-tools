@@ -647,6 +647,24 @@ def test_fusing_derates_only_the_copper_on_a_reinforced_span() -> None:
     assert sum("4.800mm of 2.0oz" in error.message for error in fused) == 2
 
 
+def test_pulse_fusing_reports_zero_limit_when_finished_width_reaches_zero() -> None:
+    pcb = _straight_pcb(0.08)
+    spec = _bank_spec(continuous_a=0.1, duty_cycle=0.001)
+    tolerances = TraceWidthToleranceOverrides(default=_order_confirmed(minus_mm=0.1))
+    rule = PathAmpacityRule([spec], trace_width_tolerances=tolerances, manufacturer_id="jlcpcb")
+
+    results = rule.check(pcb, _jlcpcb())
+
+    assert len(_width_errors(results)) == 1
+    fused = [error for error in results.errors if "would fuse" in error.message]
+    (error,) = fused
+    assert error.required_value == 0.0
+    assert error.actual_value == pytest.approx(PULSE_A)
+    assert "0A adiabatic fusing current" in error.message
+    assert "0.000mm of 1.0oz copper" in error.message
+    assert "minimum finished width (0.080mm nominal effective)" in error.message
+
+
 class TestTraceClassOverrides:
     @pytest.mark.parametrize(
         "bound",
