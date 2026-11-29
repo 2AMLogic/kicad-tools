@@ -452,6 +452,66 @@ def test_each_distinct_lower_tolerance_gets_its_own_staged_geometry(tmp_path, na
     assert receipt["passed"] is True
 
 
+def test_only_the_lower_case_with_a_different_proof_fails(tmp_path, native_screen):
+    board = tmp_path / "clamp.kicad_pcb"
+    board.write_text(clamp_board(FAIL_PITCH_MM))
+    write_sidecar(
+        tmp_path,
+        trace_classes={"SERIES": "bar"},
+        tolerances={
+            "default": _order_confirmed(minus_pct=0.01).to_dict(),
+            "trace_classes": {"bar": _order_confirmed(minus_pct=20.0).to_dict()},
+        },
+    )
+
+    receipt = _screen(board)
+
+    assert receipt["passed"] is False
+    assert receipt["cases"]["lower"]["passed"] is True
+    assert receipt["cases"]["lower_2"]["passed"] is False
+    series = next(row for row in receipt["differing_proofs"] if row["path"] == "SERIES")
+    assert series["geometries"] == {
+        "lower_2": "resolved",
+        "nominal": "ambiguous",
+        "upper": "resolved",
+    }
+    assert "lower_2: resolved" in series["message"]
+
+
+def test_absolute_upper_allowance_keeps_the_lower_path_geometry(
+    tmp_path, native_screen, monkeypatch
+):
+    board = tmp_path / "clamp.kicad_pcb"
+    board.write_text(clamp_board(WIDE_PITCH_MM))
+    write_sidecar(tmp_path)
+    profile_bound = dataclasses.replace(_process(), plus_mm=0.125)
+    monkeypatch.setattr(
+        "kicad_tools.creepage.finished_width.load_trace_width_tolerance", lambda _: profile_bound
+    )
+
+    receipt = _screen(board)
+
+    rail = next(row for row in receipt["tracks"] if row["nominal_mm"] == RAIL_MM)
+    assert receipt["process"]["plus_mm"] == 0.125
+    assert rail["upper_mm"] == 4.625
+    assert rail["lower_mm"] == {"lower": 3.6}
+    assert receipt["passed"] is True
+
+
+@pytest.mark.parametrize("loss", [0.4999999, 0.5, 0.6])
+def test_lower_bound_that_leaves_no_plottable_track_refuses_the_screen(
+    tmp_path, native_screen, capsys, loss
+):
+    from kicad_tools.cli import main
+
+    board = tmp_path / "clamp.kicad_pcb"
+    board.write_text(clamp_board())
+    write_sidecar(tmp_path, tolerances={"default": _order_confirmed(minus_mm=loss).to_dict()})
+    assert main(["finished-width", str(board), "--allow-default-rules"]) == 2
+    assert "0.5 mm" in capsys.readouterr().err
+    assert native_screen == []
+
+
 def test_malformed_sidecar_is_a_declaration_error(tmp_path, native_screen, capsys):
     from kicad_tools.cli import main
 
