@@ -602,18 +602,25 @@ def gate_saved_fill_drc(staged: Path, cfg: rr.BoardConfig) -> bytes:
 
 def parity_drc_findings(report: dict) -> dict[str, int]:
     """Violation, unconnected and schematic-parity counts of a parity DRC report."""
+    for key in ("violations", "unconnected_items", "schematic_parity"):
+        if not isinstance(report.get(key), list):
+            raise GateFailure(f"kicad-cli DRC report has no {key} array")
     return {
-        "violations": len(report.get("violations", [])),
-        "unconnected": len(report.get("unconnected_items", [])),
-        "parity": len(report.get("schematic_parity", [])),
+        "violations": len(report["violations"]),
+        "unconnected": len(report["unconnected_items"]),
+        "parity": len(report["schematic_parity"]),
     }
 
 
 def parity_finding_types(findings: list[dict]) -> str:
     """``type=count`` per kind of schematic-parity finding, sorted (empty when none)."""
     types: dict[str, int] = {}
-    for finding in findings:
-        kind = str(finding.get("type"))
+    for index, finding in enumerate(findings):
+        kind = finding.get("type") if isinstance(finding, dict) else None
+        if not isinstance(kind, str) or not kind.strip():
+            raise GateFailure(
+                f"kicad-cli DRC report schematic_parity[{index}] lacks a nonempty finding type"
+            )
         types[kind] = types.get(kind, 0) + 1
     return ", ".join(f"{kind}={count}" for kind, count in sorted(types.items()))
 
@@ -653,7 +660,8 @@ def gate_parity_drc(staged: Path, cfg: rr.BoardConfig, bundle: BundleConfig) -> 
     differ from the committed copy (kicad-cli stamps a wall-clock ``date``).
     """
     from kicad_tools.cli.kicad_toolchain import finalize_native_drc_report
-    from kicad_tools.cli.runner import drc_report_problem, parity_skipped_in_output
+    from kicad_tools.cli.runner import parity_skipped_in_output
+    from kicad_tools.drc.geometric import describe_returncode, read_kicad_cli_json_report
 
     with tempfile.TemporaryDirectory(prefix="refresh-bundles-parity-") as tmp:
         work = _parity_stage(staged, cfg, Path(tmp) / "board")
@@ -675,30 +683,26 @@ def gate_parity_drc(staged: Path, cfg: rr.BoardConfig, bundle: BundleConfig) -> 
                 str(work),
             ]
         )
-        problem = drc_report_problem(
-            report, proc.returncode, stdout=proc.stdout, stderr=proc.stderr
-        )
-        if problem is not None:
-            detail = proc.stderr.strip()[-500:]
-            raise GateFailure(
-                f"kicad-cli DRC (schematic parity) did not produce a complete report: {problem}"
-                + (f": {detail}" if detail else "")
-            )
+        # This command omits --exit-code-violations, so even findings return zero.
+        failure = "kicad-cli DRC (schematic parity) did not produce a complete report"
+        detail = proc.stderr.strip()[-500:]
+        if proc.returncode:
+            reason = describe_returncode(proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
+            raise GateFailure(f"{failure}: {reason}" + (f": {detail}" if detail else ""))
+        try:
+            data = read_kicad_cli_json_report(report)
+        except ValueError as exc:
+            raise GateFailure(f"{failure}: {exc}" + (f": {detail}" if detail else "")) from exc
         if parity_skipped_in_output(proc.stdout, proc.stderr):
             raise GateFailure(
                 "kicad-cli skipped the schematic parity check (it could not fetch the "
                 f"schematic netlist from {cfg.schematic}); an empty parity array is not a "
                 "clean board"
             )
-        if not isinstance(json.loads(report.read_bytes()).get("schematic_parity"), list):
-            raise GateFailure(
-                "kicad-cli DRC report has no schematic_parity array: the parity comparison "
-                "did not run"
-            )
+        counts = parity_drc_findings(data)
+        types = parity_finding_types(data["schematic_parity"])
         data = finalize_native_drc_report(report)  # Issue #6962: refuses lib findings
         raw = report.read_bytes()
-    counts = parity_drc_findings(data)
-    types = parity_finding_types(data["schematic_parity"])
     found = f" ({types})" if types else ""
     log(
         f"  gate kicad-cli DRC (schematic parity): {counts['violations']} violation(s), "

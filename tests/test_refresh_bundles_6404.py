@@ -1193,29 +1193,57 @@ def test_parity_drc_refuses_a_skipped_comparison(mod, tmp_path, monkeypatch):
     assert len(calls) == 1
 
 
-def test_parity_drc_refuses_a_report_without_a_parity_array(mod, tmp_path, monkeypatch):
+PARITY_RUN_FAULTS = [
+    pytest.param({"rc": 3}, "complete report", id="load-failure"),
+    pytest.param({"rc": 5}, "status 5", id="unexpected-exit-5"),
+    pytest.param({"raw": '{"violations": ['}, "complete report", id="truncated-json"),
+    pytest.param({"stderr": PARITY_SKIPPED_STDERR}, "skipped the schematic parity", id="skipped"),
+    pytest.param(
+        {"reply": {"violations": [], "unconnected_items": []}},
+        "schematic_parity",
+        id="missing-parity",
+    ),
+    pytest.param(
+        {"reply": {"violations": [], "schematic_parity": []}},
+        "unconnected_items",
+        id="missing-opens",
+    ),
+    pytest.param(
+        {"reply": {"unconnected_items": [], "schematic_parity": []}},
+        "violations",
+        id="missing-violations",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_PARITY_REPORT, "unconnected_items": {}}},
+        "unconnected_items",
+        id="object-opens",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_PARITY_REPORT, "unconnected_items": None}},
+        "unconnected_items",
+        id="null-opens",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_PARITY_REPORT, "schematic_parity": [None]}},
+        "schematic_parity",
+        id="null-finding",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_PARITY_REPORT, "schematic_parity": [{}]}},
+        "schematic_parity",
+        id="untyped-finding",
+    ),
+]
+
+
+@pytest.mark.parametrize(("fault", "reason"), PARITY_RUN_FAULTS)
+def test_parity_drc_refuses_invalid_runs_before_writing_staged_evidence(
+    mod, tmp_path, monkeypatch, fault, reason
+):
     board, cfg, bundle, committed = _parity_project(mod, tmp_path)
-    _fake_parity_kicad(mod, monkeypatch, {"date": "new", "violations": [], "unconnected_items": []})
+    _fake_parity_kicad(mod, monkeypatch, **fault)
     before = committed.read_bytes()
-    with pytest.raises(mod.GateFailure, match="no schematic_parity"):
-        mod.gate_parity_drc(board, cfg, bundle)
-    assert committed.read_bytes() == before
-
-
-def test_parity_drc_refuses_a_run_that_failed_but_left_a_report(mod, tmp_path, monkeypatch):
-    board, cfg, bundle, committed = _parity_project(mod, tmp_path)
-    _fake_parity_kicad(mod, monkeypatch, rc=3)
-    before = committed.read_bytes()
-    with pytest.raises(mod.GateFailure, match="complete report"):
-        mod.gate_parity_drc(board, cfg, bundle)
-    assert committed.read_bytes() == before
-
-
-def test_parity_drc_refuses_a_truncated_report(mod, tmp_path, monkeypatch):
-    board, cfg, bundle, committed = _parity_project(mod, tmp_path)
-    _fake_parity_kicad(mod, monkeypatch, raw='{"date": "new", "violations": [')
-    before = committed.read_bytes()
-    with pytest.raises(mod.GateFailure, match="complete report"):
+    with pytest.raises(mod.GateFailure, match=reason):
         mod.gate_parity_drc(board, cfg, bundle)
     assert committed.read_bytes() == before
 
@@ -1245,16 +1273,19 @@ def test_parity_drc_refusal_records_the_actual_findings(mod, tmp_path, monkeypat
 
 
 def test_parity_drc_refuses_a_finding_and_writes_nothing(mod, tmp_path, monkeypatch):
-    seeded = {"date": "new", "violations": [{"type": "clearance", "severity": "error"}]}
     board, cfg, bundle, committed = _parity_project(mod, tmp_path)
-    _fake_parity_kicad(mod, monkeypatch, {**seeded, "schematic_parity": []})
+    violation = {"type": "clearance", "severity": "error"}
+    _fake_parity_kicad(mod, monkeypatch, {**CLEAN_PARITY_REPORT, "violations": [violation]})
     before = committed.read_bytes()
     with pytest.raises(mod.GateFailure, match="schematic parity"):
         mod.gate_parity_drc(board, cfg, bundle)
     assert committed.read_bytes() == before
 
 
-def test_parity_refusal_preserves_the_published_package(mod, tmp_path, monkeypatch):
+@pytest.mark.parametrize(("fault", "reason"), PARITY_RUN_FAULTS)
+def test_parity_refusal_preserves_the_published_package(
+    mod, tmp_path, monkeypatch, capsys, unanchored_clock, fault, reason
+):
     """A refused comparison publishes nothing: the last package stays as committed."""
     board = _fake_board(tmp_path)
     committed = board / "output" / "native-drc.json"
@@ -1279,14 +1310,17 @@ def test_parity_refusal_preserves_the_published_package(mod, tmp_path, monkeypat
     monkeypatch.setattr(
         mod, "stage_refill", lambda staged, cfg: {"changed": False, "fill_identical": True}
     )
-    _fake_parity_kicad(mod, monkeypatch, stderr=PARITY_SKIPPED_STDERR)
+    monkeypatch.setattr(mod, "gate_saved_fill_drc", lambda staged, cfg: b"")
+    _fake_parity_kicad(mod, monkeypatch, **fault)
 
     def must_not_replot(*_, **_kwargs):
         raise AssertionError("went past the parity gate")
 
     monkeypatch.setattr(mod, "stage_replot", must_not_replot)
-    with pytest.raises(mod.GateFailure, match="skipped the schematic parity"):
-        mod.refresh_bundle(board, "2026-11-28T00:00:00+00:00")
+    assert mod.main([str(board), "--checked-at", "2026-11-28T00:00:00+00:00"]) == 1
+    output = capsys.readouterr().out
+    assert "REFUSED:" in output and reason in output
+    assert f"nothing published for {board.name}" in output
     assert {p: p.read_bytes() for p in board.rglob("*") if p.is_file()} == before
 
 
