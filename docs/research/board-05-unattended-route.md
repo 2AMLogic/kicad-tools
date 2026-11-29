@@ -1037,9 +1037,35 @@ annulus joined to the opening through the spreader is covered, and an opening
 on the opposite side never switches a land's keepout off. This differs from
 `078231fc10c6`: `src/kicad_tools/router/link_router.py` and
 `tests/test_link_router.py` have changed since that revision. The pinned
-three-seed boards have **not** been re-measured at this head (the Doctor host
-has KiCad 10.0.8, not the pinned 10.0.6); the earlier measurements stay
-attributed to the revisions named beside them.
+three-seed boards were re-measured at this head's routing code (below); the
+earlier measurements stay attributed to the revisions named beside them.
+
+#### Pinned three-seed re-grade at the per-side revision
+
+Tree `9379ebd88` (`2fe96bec5` plus a merge of `origin/main`; `link_router.py`
+unchanged from `2fe96bec5`). Host `loom-crew-7` (host kicad-cli 10.0.8), run
+with `KCT_KICAD_DOCKER=1` so grading used the pinned image
+(`kicad/kicad@sha256:18693567...`, kicad-cli 10.0.6). C++ router backend 1.0.0.
+Command: `scripts/ci/board_05_unattended.py --seeds 1337,42,7`; exit 0.
+
+| Seed | Nets | Links | Native DRC err / warn / unconnected | ERC | `kct check` (mask skipped) err / warn | LVS | Vias | Wall s |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 1337 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | clean | 122 | 386.4 |
+| 42 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | clean | 122 | 400.8 |
+| 7 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | clean | 122 | 358.5 |
+
+The three graded boards are byte-identical (SHA-256 prefix `cabc77c728f4587e`).
+The `redundant_copper_staircase` warning and the extra U2/14 mask errors
+recorded at `3e030f396ed3` do not appear.
+
+A follow-up `kct check --mfr jlcpcb` with `mask_to_copper` enabled reports
+0 errors / 0 warnings / 30 infos on each board, but the report carries
+`passed: false` because `mask_to_copper` is listed under
+`coverage_blocking_unknown` (no coverage verdict). This is **not** a clean
+full-mask result, so AC3 (remove the mask skip) stays open and the November 23
+ruling keeping the skip still applies. The earlier 10 / 3 and 12 / 4 mask
+counts were produced by a different grading path and are not directly
+comparable to this run.
 
 The latent defect behind the split-aperture change is **not fixed** here:
 a pad whose mask land is opened by a separate aperture can lose its endpoint
