@@ -321,9 +321,7 @@ class TraceWidthTolerance:
                     return fallback.derated_width_bound(artwork_width_mm)
                 return artwork_width_mm, None
             if fallback is not None:
-                fallback_width, fallback_governing = fallback.derated_width_bound(
-                    artwork_width_mm
-                )
+                fallback_width, fallback_governing = fallback.derated_width_bound(artwork_width_mm)
                 if fallback_governing is not None and fallback_width > self.min_finished_width_mm:
                     return fallback_width, fallback_governing
             return self.min_finished_width_mm, self
