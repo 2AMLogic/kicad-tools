@@ -37,6 +37,8 @@ def run_parts_command(args) -> int:
         sub_argv = ["search", args.query]
         if args.format != "table":
             sub_argv.extend(["--format", args.format])
+        if args.page != 1:
+            sub_argv.extend(["--page", str(args.page)])
         if args.limit != 20:
             sub_argv.extend(["--limit", str(args.limit)])
         if args.package is not None:

@@ -936,6 +936,11 @@ class LCSCClient:
         ``page_size`` cap intent while leaving headroom for the caller's
         confidence re-ranking).
         """
+        if page != 1:
+            raise LCSCUnavailableError(
+                f"Cannot retrieve live page {page} from the offline catalogue. "
+                "Retry the live service or start an offline search on page 1."
+            )
         min_stock = 1 if in_stock else 0
         try:
             parts = catalog.search(
