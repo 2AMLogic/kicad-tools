@@ -219,6 +219,40 @@ and can differ from the class for very wide or very short tracks. The class uses
 the track's authored ends. Evidence and per-board counts:
 [mask-to-copper-own-pad-8858](../research/mask-to-copper-own-pad-8858.md).
 
+### One terminal described by two pads
+
+A footprint can describe one terminal as a copper-only pad with a smaller pad of
+the same number — copper and mask — inside it, or as that copper-only pad under
+a separate unnumbered mask-only aperture. Both plot the same films: one land,
+one opening. A mask-only pad that exactly one numbered land of the same
+footprint fully contains is attributed to that land as its electrical owner
+(issue #10323), and the aperture keeps its own UUID in the evidence. The
+own-land classes judge both descriptions against the same copper (issue
+#10758): the opening's pad together with the one copper-only pad of its
+terminal — same footprint, pad number and identified net — whose copper
+contains the aperture and which carries no mask of its own on that side. A
+track ending on that land under mask short of the opening therefore reads
+`within_own_pad` at **info** through either description:
+
+```text
+Mask-to-copper disjoint: within_own_pad; exposed area 0 mm²; beside owner excess
+0 mm²; ...; opening pad:U1/29; exposed copper segment (net GND); same-net
+pass-through
+```
+
+The five numbered conditions above apply unchanged to that copper, under the
+same clearance policy: a different-net track is an error through both
+descriptions, and a pass-through or a track running along the opening's edge
+keeps its verdict. The land is read through the opening's own pad alone, and
+the measured verdict stands, whenever another pad of the footprint touches the
+opening that is not that one copper-only pad of the terminal — a second pad of
+the terminal, a pad of another number, footprint or net, copper that leaves
+part of the aperture overhanging, or a pad with an opening of its own. The
+fab's disposition of a track that stops under mask short of an opening has not
+been observed; the class here follows the separate aperture, whose land the
+same track enters. Evidence:
+[mask-to-copper-own-pad-8858](../research/mask-to-copper-own-pad-8858.md#one-land-two-descriptions-issue-10758).
+
 ### Pads of one footprint: `within_own_footprint`
 
 A footprint can put a rectangular ground pad under circular ground pads
