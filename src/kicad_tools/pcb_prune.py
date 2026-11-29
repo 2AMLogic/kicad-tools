@@ -2114,7 +2114,7 @@ def _expand_cut(
     """
     wider = group | _dangling_remnants(model, group, removed | group, wide)
     for cand in (wider, group) if wider != group else (group,):
-        full = cand
+        full = set(cand)
         ok = True
         for _ in range(len(model.nodes) + 1):
             vias = _via_effects(model, full, removed, take_stranded=take_stranded)
@@ -2874,6 +2874,7 @@ def _plan_pour_stubs(
         )
         if via_i is not None:
             plan.remove_vias.append(via_i)
+            plan.via_centres[via_i] = tuple(branch.via.position)
     return [by_net[n] for n in sorted(by_net)]
 
 
@@ -2895,6 +2896,7 @@ def _pour_plans_outside_region(
                     other,
                     remove=[*other.remove, *pour.remove],
                     remove_vias=[*other.remove_vias, *pour.remove_vias],
+                    via_centres={**other.via_centres, **pour.via_centres},
                     reasons={**other.reasons, **pour.reasons},
                 )
             )
