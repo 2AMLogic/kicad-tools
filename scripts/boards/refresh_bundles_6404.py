@@ -1095,7 +1095,7 @@ def completed_check_report(report: Path, proc: subprocess.CompletedProcess, labe
     if not raw.strip():
         raise GateFailure(f"{failure}: the report is empty{tail}")
     try:
-        data = json.loads(raw)
+        data = json.loads(raw.decode("utf-8-sig"))
     except UnicodeDecodeError as exc:
         raise GateFailure(f"{failure}: the report is not valid UTF-8{tail}") from exc
     except ValueError as exc:

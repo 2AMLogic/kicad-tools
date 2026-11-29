@@ -2069,6 +2069,16 @@ CHECK_WITH_WARNINGS = {
     "violations": [{"rule_id": "pour_slot", "severity": "warning"}] * 4,
     "meta_checks": {"overall": "PASSED"},
 }
+CHECK_ENCODING_FAULTS = [
+    pytest.param(
+        {"raw": json.dumps(CHECK_PASSING).encode("utf-16")}, "not valid UTF-8", id="utf-16"
+    ),
+    pytest.param(
+        {"rc": 2, "raw": json.dumps(CHECK_WITH_WARNINGS).encode("utf-32")},
+        "not valid UTF-8",
+        id="utf-32",
+    ),
+]
 CHECK_RUN_FAULTS = [
     pytest.param({"rc": 1}, "exited with status 1", id="exit-1"),
     pytest.param({"rc": 3}, "exited with status 3", id="exit-3"),
@@ -2077,6 +2087,7 @@ CHECK_RUN_FAULTS = [
     pytest.param({"raw": ""}, "empty", id="empty-report"),
     pytest.param({"raw": '{"summary": {'}, "not valid JSON", id="truncated-json"),
     pytest.param({"raw": b'{"summary": "\xff"}'}, "not valid UTF-8", id="not-utf8"),
+    *CHECK_ENCODING_FAULTS,
     pytest.param({"raw": "[]"}, "summary", id="array-report"),
     pytest.param({"reply": {"violations": []}}, "summary", id="missing-summary"),
     pytest.param({"reply": {"summary": [], "violations": []}}, "summary", id="list-summary"),
@@ -2210,8 +2221,12 @@ def test_check_refuses_a_check_run_that_did_not_complete(
     assert _tree(board) == before
 
 
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [pytest.param({"rc": 1}, "exited with status 1", id="exit-1"), *CHECK_ENCODING_FAULTS],
+)
 def test_replot_refuses_a_check_run_that_did_not_complete(
-    mod, tmp_path, monkeypatch, unanchored_clock, capsys
+    mod, tmp_path, monkeypatch, unanchored_clock, capsys, fault, reason
 ):
     """A re-plot stages its check report through the same gate: a refused run publishes nothing,
     and one that measured findings still publishes it."""
@@ -2225,14 +2240,15 @@ def test_replot_refuses_a_check_run_that_did_not_complete(
     _stub_replot(mod, monkeypatch)
     before = _tree(board)
 
-    _fake_check(mod, monkeypatch, rc=1)  # a crashed checker; its report looks complete
+    _fake_check(mod, monkeypatch, **fault)
     assert mod.main([str(board), "--force-replot", "--checked-at", ANCHOR]) == 1
     output = capsys.readouterr().out
-    assert "REFUSED:" in output and "exited with status 1" in output
+    assert "REFUSED:" in output and reason in output
     assert f"nothing published for {board.name}" in output
     assert _tree(board) == before
 
     findings = {**CHECK_WITH_WARNINGS, "meta_checks": {"overall": "FAILED"}}
-    _fake_check(mod, monkeypatch, reply=findings, rc=2)
+    original = json.dumps(findings, indent=2).encode("utf-8-sig")
+    _fake_check(mod, monkeypatch, raw=original, rc=2)
     assert mod.main([str(board), "--force-replot", "--checked-at", ANCHOR]) == 0
-    assert (board / CHECK_REPORT).read_bytes() == json.dumps(findings).encode()
+    assert (board / CHECK_REPORT).read_bytes() == original
