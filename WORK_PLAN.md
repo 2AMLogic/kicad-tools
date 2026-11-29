@@ -13,6 +13,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — only a h
 
 - **#10427**: Reject incompatible automatic parts in assembly BOM exports
 - **#10474**: feat(export): report revision-bound simulation limits and fault-case evidence
+- **#10520**: fix(route-link): resolve the non-plated hole clearance through the board's rules
 - **#10526**: chore(loom): resync installed Loom to v0.20.37
 - **#10670**: fix(boards): group Board 06 connector headers in the JLCPCB BOM
 - **#10712**: chore: resync installed Loom surfaces
@@ -20,12 +21,14 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — only a h
 - **#10774**: fix(boards): match Board 04 pad identities and rules to its schematic
 - **#10796**: fix(board04): preserve copper contacts when merging fragment runs
 - **#10813**: feat(export): support no_lead_pads in assembly lead-fit preflight
+- **#10841**: fix: stop a min_finished_width floor over-derating wide trunks
 
 ## Very Important
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
 - **#8900**: CI red on main: board 03 gates fail on default-on mask_to_copper (334 errors)
+- **#10854**: Board 03 pre-fill resets Power and Clock routing widths to the 0.1016 mm fabrication minimum
 
 ## Important
 
@@ -38,7 +41,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — only a h
 
 Human-approved issues ready for implementation (`loom:issue`).
 
-- **#10825**: Mounting-hole preflight: check the finished hole-to-hole pitch interval
+_None._
 
 ## In Progress
 
@@ -52,24 +55,26 @@ Issues currently being built (`loom:building`).
 - **#10504**: route-link: non-plated-hole clearance ignores the board's hole_clearance rule
 - **#10510**: create-pr.sh exits 126 on hosts with a config tier over 128 KiB: installed config resolver predates loom#15313
 - **#10611**: Board 03 exporter appends a second rules filename that makes the editable project fail readiness
-- **#10671**: Board 02: the current recipe routes a different board than the committed reviewed PCB (8 power segments at C1)
 - **#10752**: board 04: committed artifact predates #10627's router change (0.5 mm pour welds, stock-size LQFP VSS stitch vias)
 - **#10766**: Board 04 STM32 pads and project rules disagree with the schematic netlist
 - **#10770**: Build/runtime failure on main: Board 04 staircase compression can disconnect a pad at a tapped track
 - **#10781**: Board 04 fragment cleanup disconnects a tap when it shortens the neighbouring track
-- **#10782**: Record every required installation voltage map in the manufacturing readiness receipt
-- **#10784**: clean_own_pad_entry ignores the resolved land the mask checker now uses (two-pad terminals, separate apertures)
 - **#10799**: Current-path audit needs an explicit low-current tap on a verified doubled power rail
-- **#10803**: Screen current paths against the fabricator’s finished trace-width tolerance
+- **#10801**: repair_mask_copper gap checks still refuse a leg ending on a two-pad land short of its opening
+- **#10802**: pad_slits mask_opening_check does not model a separate mask-only aperture, so the optimizer never declines copper across one
 - **#10809**: Check upper finished trace widths for shorts, clearance and creepage
 - **#10811**: Curved Edge.Cuts outlines lose the 0.01mm stitching tolerance board-wide
 - **#10812**: Distinguish bare plated probe points from unverified component leads in assembly preflight
-- **#10818**: Creepage source/sink seeding is now the per-pair cost on many-vertex slots
 - **#10819**: PCB prune misses a redundant back-layer route and three vias on an explicitly selected signal net
 - **#10822**: fix-drc: straighten a two-segment pad escape by relocating its plane via
-- **#10824**: Current-path via-fanout bounds use a custom pad's anchor `size`, not its authored copper extent
-- **#10828**: Investigate the historical Board 02 route moving from 318.78 to 318.87 mm on both platforms
-- **#10830**: SMD land preflight drops the placed MPN from unassessed findings
+- **#10823**: Board publisher's saved-fill DRC and check-report gates still read a failed kicad-cli run as clean
+- **#10835**: path_ampacity: a min_finished_width_mm trace class over-derates artwork wider than the floor
+- **#10839**: path_ampacity: a finding cites the floor entry when the fallback bound actually governed
+- **#10843**: Board 07 coupled route exceeds its TMDS_D2 skew limit after retuning
+- **#10844**: Readiness verification drops the recorded Board 02 assembly gap review
+- **#10847**: Clear a Board 03 acute tap together with its newly exposed JOY_X staircase
+- **#10849**: TMDS_D2 leaves the lattice tuner 4.5 µm under its mm-form skew rule; both tuners judge the warning-severity .kicad_dru rule in ps only
+- **#10854**: Board 03 pre-fill resets Power and Clock routing widths to the 0.1016 mm fabrication minimum
 
 ## PRs Awaiting Review
 
@@ -77,21 +82,16 @@ PRs waiting on Judge (`loom:review-requested`).
 
 - **#9083**: fix(board03): clip silk off drilled holes in the recipe and gate silk_hole_overlap = 0
 - **#10518**: Reject simulation results with undeclared measured inputs
-- **#10544**: perf(router): prove a timed-out connection from its goal side before repeating its search
+- **#10757**: fix(router): pour links land inside the land a pad's mask opens
 - **#10767**: fix(board04): restore the reviewed STM32 ground stitch vias
-- **#10791**: feat: record one HV isolation result per declared readiness installation state
-- **#10792**: Export with authored project rules and verify saved copper
-- **#10794**: fix(boards): reissue Board 02 with the corrected VCC route
-- **#10804**: fix: judge prospective own-pad entries against the resolved mask land
-- **#10815**: feat: screen upper finished track widths against native copper and voltage rules
-- **#10816**: fix: name sub-0.01 mm endpoint gaps when curved board outlines refuse placement
 - **#10817**: feat: prove a low-current tap on a doubled rail arm by arm (`branch_check`)
-- **#10820**: perf: batch creepage endpoint visibility across slot vertices
-- **#10821**: feat: screen path ampacity at the fabricator's finished trace width
-- **#10826**: Check finished hole-to-hole pitch in assembly preflight
-- **#10831**: fix: bound current-path via fanouts by a custom pad's authored copper, not its anchor
-- **#10832**: fix(export): surface placed MPN on unassessed SMD land patterns
-- **#10833**: test: re-pin board 02 route length to 318.87mm after the #9424 mask-opening shortcut guard
+- **#10836**: fix(prune): report via-bound redundant branches and cut them with their vias on --nets nets
+- **#10842**: fix: key the optimizer mask gate's separate aperture by its resolved land
+- **#10845**: fix: cite the bound that gave a finished width in path_ampacity findings and records
+- **#10848**: fix: recognize package-bound assembly spacing reviews during verification
+- **#10850**: fix(board07): mirror the TMDS_D2_N in-via stub onto TMDS_D2_P
+- **#10851**: fix(drc): keep an acute tap with the staircase rewrite its entry uncovers
+- **#10855**: fix(board07): hold TMDS_D2 to its native mm skew rule in the final retune
 
 ## Approved (Awaiting Merge)
 
@@ -101,12 +101,17 @@ PRs that passed review and are queued for Champion auto-merge (`loom:pr`).
 - **#10474**: feat(export): report revision-bound simulation limits and fault-case evidence
 - **#10520**: fix(route-link): resolve the non-plated hole clearance through the board's rules
 - **#10526**: chore(loom): resync installed Loom to v0.20.37
+- **#10544**: perf(router): prove a timed-out connection from its goal side before repeating its search
 - **#10670**: fix(boards): group Board 06 connector headers in the JLCPCB BOM
 - **#10712**: chore: resync installed Loom surfaces
 - **#10771**: fix(boards): preserve tapped tracks during Board 04 staircase repair
 - **#10774**: fix(boards): match Board 04 pad identities and rules to its schematic
 - **#10796**: fix(board04): preserve copper contacts when merging fragment runs
 - **#10813**: feat(export): support no_lead_pads in assembly lead-fit preflight
+- **#10816**: fix: name sub-0.01 mm endpoint gaps when curved board outlines refuse placement
+- **#10837**: feat(fix-drc): straighten two-segment pad escapes by relocating their plane via
+- **#10840**: fix: allow clean resolved-land entries in mask-copper gap checks
+- **#10841**: fix: stop a min_finished_width floor over-derating wide trunks
 
 ## Proposed
 
@@ -139,20 +144,21 @@ Issues carrying `loom:curated`.
 - **#10752**: board 04: committed artifact predates #10627's router change (0.5 mm pour welds, stock-size LQFP VSS stitch vias) *(curated)*
 - **#10770**: Build/runtime failure on main: Board 04 staircase compression can disconnect a pad at a tapped track *(curated)*
 - **#10781**: Board 04 fragment cleanup disconnects a tap when it shortens the neighbouring track *(curated)*
-- **#10782**: Record every required installation voltage map in the manufacturing readiness receipt *(curated)*
-- **#10784**: clean_own_pad_entry ignores the resolved land the mask checker now uses (two-pad terminals, separate apertures) *(curated)*
 - **#10799**: Current-path audit needs an explicit low-current tap on a verified doubled power rail *(curated)*
-- **#10803**: Screen current paths against the fabricator’s finished trace-width tolerance *(curated)*
+- **#10801**: repair_mask_copper gap checks still refuse a leg ending on a two-pad land short of its opening *(curated)*
+- **#10802**: pad_slits mask_opening_check does not model a separate mask-only aperture, so the optimizer never declines copper across one *(curated)*
 - **#10809**: Check upper finished trace widths for shorts, clearance and creepage *(curated)*
 - **#10811**: Curved Edge.Cuts outlines lose the 0.01mm stitching tolerance board-wide *(curated)*
 - **#10812**: Distinguish bare plated probe points from unverified component leads in assembly preflight *(curated)*
-- **#10818**: Creepage source/sink seeding is now the per-pair cost on many-vertex slots *(curated)*
 - **#10819**: PCB prune misses a redundant back-layer route and three vias on an explicitly selected signal net *(curated)*
 - **#10822**: fix-drc: straighten a two-segment pad escape by relocating its plane via *(curated)*
-- **#10824**: Current-path via-fanout bounds use a custom pad's anchor `size`, not its authored copper extent *(curated)*
-- **#10825**: Mounting-hole preflight: check the finished hole-to-hole pitch interval *(curated)*
-- **#10828**: Investigate the historical Board 02 route moving from 318.78 to 318.87 mm on both platforms *(curated)*
-- **#10830**: SMD land preflight drops the placed MPN from unassessed findings *(curated)*
+- **#10823**: Board publisher's saved-fill DRC and check-report gates still read a failed kicad-cli run as clean *(curated)*
+- **#10835**: path_ampacity: a min_finished_width_mm trace class over-derates artwork wider than the floor *(curated)*
+- **#10839**: path_ampacity: a finding cites the floor entry when the fallback bound actually governed *(curated)*
+- **#10843**: Board 07 coupled route exceeds its TMDS_D2 skew limit after retuning *(curated)*
+- **#10844**: Readiness verification drops the recorded Board 02 assembly gap review *(curated)*
+- **#10847**: Clear a Board 03 acute tap together with its newly exposed JOY_X staircase *(curated)*
+- **#10849**: TMDS_D2 leaves the lattice tuner 4.5 µm under its mm-form skew rule; both tuners judge the warning-severity .kicad_dru rule in ps only *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -169,14 +175,14 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 9 |
-| Very important | 1 |
+| Operator merge-risk holds | 11 |
+| Very important | 2 |
 | Important | 2 |
-| Ready (`loom:issue`) | 1 |
-| In Progress (`loom:building`) | 26 |
-| PRs awaiting review | 17 |
-| Approved PRs awaiting merge | 10 |
-| Curated | 41 |
+| Ready (`loom:issue`) | 0 |
+| In Progress (`loom:building`) | 28 |
+| PRs awaiting review | 12 |
+| Approved PRs awaiting merge | 15 |
+| Curated | 42 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 4 |
 <!-- guide:plan-body:end -->
