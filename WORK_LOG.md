@@ -16,6 +16,20 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-29
 
+- **PR #10908**: perf(route-link): precheck drill clearance before writing a simplified route
+- **PR #10902**: fix: make the datasheet cache schema-version insert idempotent
+- **PR #10892**: fix: screen pour-slot cleanup edits against the mask_to_copper rule
+- **PR #10890**: Recognize direct plated rail pairs in remote load branches
+- **PR #10888**: Allow explicit edge measurements in selected creepage and finished-width checks
+- **PR #10880**: fix: retain power inputs in editable manufacturing packages
+- **PR #10875**: fix: evaluate strip region membership on KiCad's 1 nm grid
+- **Issue #10898** (closed): Concurrent first use of the datasheet cache can fail to insert the SQLite schema version
+- **Issue #10889** (closed): Current-path audit attributes a remote plated parallel rail to the via-fed sense pad
+- **Issue #10887** (closed): Measure the board edge in selected creepage pairs and finished-width reviews
+- **Issue #10883** (closed): Pour-slot cleanup can save a new mask-to-copper error during DRC-aware optimization
+- **Issue #10878** (closed): Retain current-path and reinforcement inputs in the editable manufacturing project ZIP
+- **Issue #10871** (closed): Regional PCB strip writes a zero-length track at an inclusive boundary
+- **Issue #10540** (closed): route-link: the collapsed-route pre-check ignores hole_rules, so a drill-floor cut is caught only by the DRC round trip
 - **PR #10893**: docs: correct Board 03 sharp-corner measurements
 - **PR #10884**: feat: support net-pair groups in finished-width screens
 - **PR #10879**: fix: match mask apertures to the copper land on each face
