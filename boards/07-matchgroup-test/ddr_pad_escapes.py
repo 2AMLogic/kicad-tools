@@ -436,8 +436,10 @@ def _escapes():
         [(0, 0), (0, -0.09), (-0.495, -0.585), (-0.495, -0.6607)],
     )
     # Both exits leave their pad straight (#9892). F1 also passes a +1V8
-    # via, so its corner sits 25 µm left of where E1's would; the 45° drop
-    # then lands short of the via and rejoins the original axis inside it.
+    # via, so it starts the diagonal 25 µm earlier along the track than
+    # E1's old straight-into-via exit did (X = 80.750 mm vs X = 80.725 mm,
+    # both travelling toward decreasing X); the 45° drop then lands short
+    # of the via and rejoins the original axis inside it.
     # E1 takes the same shape: KiCad measures a run that bends inside a via
     # as the straight chord to its centre, so a stub on one leg alone
     # shortens that leg and skews the pair (Issue #10843).
