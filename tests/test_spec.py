@@ -612,6 +612,30 @@ class TestLeadProfile:
             LeadProfile(shape="rectangular", width_mm=-1.4, thickness_mm=0.8, source="datasheet")
 
 
+@pytest.mark.parametrize(
+    "width,source",
+    [
+        (-0.05, "process"),
+        (float("nan"), "process"),
+        (float("inf"), "process"),
+        (True, "process"),
+        ("0.05", "process"),
+        (0.05, ""),
+        (0.05, None),
+    ],
+)
+def test_finished_pitch_tolerance_requires_finite_width_and_source(width, source):
+    from pydantic import ValidationError
+
+    from kicad_tools.spec.schema import ManufacturingRequirements
+
+    with pytest.raises(ValidationError):
+        ManufacturingRequirements(
+            hole_to_hole_pitch_tolerance_mm=width,
+            hole_to_hole_pitch_tolerance_source=source,
+        )
+
+
 class TestFinishedHoleTolerance:
     """Fabricator lower finished-hole tolerance (Issue #10299)."""
 

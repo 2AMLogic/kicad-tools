@@ -11,9 +11,15 @@ Baseline measurement at HEAD (worst-of-3 across seeds 42/43/44 with
 - **Routed: 8/8 signal nets (100%)** -- LINE_A-D + NODE_A-D
 - **Connected pads: 34/34 (100%)** including GND/VCC via auto-pour
 - **DRC: 0 errors, 0 warnings** at ``jlcpcb-tier1`` profile
-- **Deterministic output**: 22 routes / 20 vias / 318.78mm total
+- **Deterministic output**: 22 routes / 20 vias / 318.87mm total
   length identical across seeds 42/43/44 -- this small 2-layer board
-  has fully converged.  (315.15mm before the Issue #9909 re-baseline:
+  has fully converged.  (318.78mm before the Issue #10828 re-baseline:
+  the #9424 mask-opening shortcut guard, commit d1cea9060, declines the
+  one NODE_A pad-exit shortcut that parked a bend beside D1/2's mask
+  opening, so that net keeps a 3-leg chain +0.083 mm longer and the
+  board loses one ``mask_to_copper`` error -- see the #10828 note in
+  ``test_routing_output_deterministic_across_seeds``.)  (315.15mm
+  before the Issue #9909 re-baseline:
   the #9734 lattice snap (PR #9785) stopped float32 read-back noise
   from steering board 02's optimizer/negotiated-loop decisions, so the
   four NODE nets re-route +3.63 mm longer on lattice-exact input, on
@@ -1032,7 +1038,41 @@ def test_routing_output_deterministic_across_seeds(unrouted_pcb_path: Path) -> N
     # removed noise is the same defect whose board-05 face (#9734)
     # demoted a net, and every gate the old pin's geometry passed is
     # still clean.
-    EXPECTED_LENGTH = 318.78
+    # Prior pin (22, 89, 20, 318.78) (#9909).
+    #
+    # Re-baselined 2026-11-29 for Issue #10828 (the #9424 mask-opening
+    # shortcut guard, commit d1cea9060 -- the first divergent commit by
+    # bisect between 675d8d72e (#9909's re-pin) and 863955b0c; its parent
+    # 73575b4dd measures the old tuple exactly).  ``kct route`` now arms
+    # ``optimizer/pad_slits.mask_opening_check`` from the manufacturer's
+    # mask policy: the trace optimizer counts (segment, opening) mask
+    # defects on a chain before and after each rewrite and declines the
+    # rewrite when the count grows.  On board 02 that declines exactly
+    # one NODE_A pad-exit shortcut into D1/2: the old 2-leg shortcut
+    # [(133.9,78.3)->(141.5,70.7) diagonal + 0.7 mm straight leg] parked
+    # its bend just outside the pad, leaving copper beside D1/2's mask
+    # opening (a ``mask_to_copper`` error under ``kct check --mfr
+    # jlcpcb-tier1``); the kept 3-leg chain [diagonal -> 0.14 mm chamfer
+    # -> 0.5 mm straight leg] is a clean own-pad entry.  Measured
+    # 2026-11-29 on Linux-x86_64 (native ext 1.0.0 build 79, Python
+    # 3.12, pinned kicad-cli 10.0.6 image): seeds 42/43/44 all yield
+    # (22, 90, 20, 318.87), byte-identical routed PCBs (equal md5).
+    # Per-net diff vs the 318.78 reference (seed 42): ONLY NODE_A
+    # changes, 89.311 -> 89.394 mm (+0.083, 26 -> 27 segments, 8 -> 8
+    # vias); LINE_A-D, NODE_B, NODE_C and NODE_D are geometrically
+    # identical and all 20 via positions are shared.  Physical
+    # acceptance on the final-tree seed-42/43/44 boards: native
+    # kicad-cli pcb drc --refill-zones on the pinned KiCad 10.0.6 image
+    # reports 0 errors and 0 unconnected items on all three seeds (14
+    # ``lib_footprint_issues`` warnings, identical on the 318.78 board:
+    # the bare-PCB scratch run has no fp-lib-table, not the route), and
+    # ``kct check --mfr jlcpcb-tier1`` on the same image reports
+    # mask_to_copper errors 10 -> 9 (the D1/2 NODE_A error is gone,
+    # none added; warnings 4 -> 4).  The new copper is the intended
+    # result, not a regression: the old pin encoded a shortcut the #9424
+    # guard exists to refuse, and every gate the old pin passed is
+    # still clean.
+    EXPECTED_LENGTH = 318.87
     # Re-baselined 2026-09-14 for Issue #5201: the escape router
     # (``EscapeRouter.via_in_pad_supported``) previously resolved
     # via-in-pad eligibility from the bare ``MfrLimits`` capability
@@ -1116,6 +1156,10 @@ def test_routing_output_deterministic_across_seeds(unrouted_pcb_path: Path) -> N
     # #9909 (the #9734 lattice snap, PR #9785): 77 -> 89 observed on BOTH
     # Linux-x86_64 and macOS-arm64 (the four NODE nets genuinely re-route
     # on lattice-exact input; 15 of 20 via positions move), band unchanged.
+    # #10828 (the #9424 mask-opening shortcut guard, d1cea9060): 89 -> 90
+    # observed on Linux-x86_64 (one NODE_A pad-exit shortcut declined, so
+    # its 2-leg chain stays a 3-leg one; via count and positions unchanged),
+    # band unchanged.
     EXPECTED_SEGMENTS_RANGE = (60, 240)
     got_routes, got_segments, got_vias, got_length = ref
     exact = (got_routes, got_vias, got_length)
