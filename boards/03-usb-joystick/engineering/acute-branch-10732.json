@@ -1,7 +1,7 @@
 {
   "schema": "board03-acute-branch-measurement/2",
   "issue": 10732,
-  "measured_at": "2026-11-28T20:59:45Z",
+  "measured_at": "2026-11-29T08:05:42Z",
   "input": {
     "path": "/coordinated/usb_joystick_routed.kicad_pcb",
     "sha256": "28abe0206cc0f39302c0338056bc112d4878abbc9650cec2a80444153fe06bbf"
@@ -11,9 +11,9 @@
     "sha256": "1a061a05d8adb37f54e85bad5d63c8d8ce79ce06a6cbdf0d6a3f8709fc14679b"
   },
   "producer": {
-    "head": "e0e71a8c28b2c663eef50a185f2d4f1031859148",
+    "head": "930c6e39eab7bf29e6f60bf7eaa1d09962465459",
     "dirty": false,
-    "script_sha256": "ecb3ac3bc762e3b985c30e078513d52e785d577ae2b352c3043455f5ecf471be"
+    "script_sha256": "989a5a12b9b78e3fce11feac580dfcae14879640ea3883f42b3ec82097d99767"
   },
   "stages": {
     "input": {
@@ -621,10 +621,20 @@
     },
     "acute-branch": {
       "exit": 2,
-      "sha256": "246281d7ea836090d1f3acba2a0ee14c98daa1a1041d720315a4455056f8705a",
+      "sha256": "42366798b363320414d1750862053e1bcf30082617eefb56d6afd6c7263e75c3",
       "findings": 19,
-      "repaired": 18,
+      "repaired": 19,
       "edits": [
+        {
+          "net": "BTN1",
+          "layer": "F.Cu",
+          "detail": "tap met the BTN1 carrier at 45 deg at (33.600, 29.200); now (33.600, 30.000) -> (33.600, 29.717) -> (33.859, 29.459) at 0.200 mm"
+        },
+        {
+          "net": "BTN1",
+          "layer": "F.Cu",
+          "detail": "replaced 3 segment(s) with 2: (33.859, 29.459) -> (34.259, 29.459) -> (36.000, 31.200)"
+        },
         {
           "net": "BTN2",
           "layer": "F.Cu",
@@ -653,12 +663,32 @@
         {
           "net": "BTN3",
           "layer": "B.Cu",
+          "detail": "tap met the BTN3 carrier at 45 deg at (33.200, 34.800); now (32.000, 33.600) -> (33.200, 33.600) at 0.200 mm"
+        },
+        {
+          "net": "BTN3",
+          "layer": "B.Cu",
+          "detail": "replaced 3 segment(s) with 2: (31.200, 32.400) -> (32.400, 33.600) -> (33.200, 33.600)"
+        },
+        {
+          "net": "BTN3",
+          "layer": "B.Cu",
           "detail": "tap met the BTN3 carrier at 45 deg at (40.400, 46.000); now (45.600, 46.000) -> (40.683, 46.000) -> (40.541, 46.141) at 0.200 mm"
         },
         {
           "net": "BTN4",
           "layer": "F.Cu",
           "detail": "tap met the BTN4 carrier at 45 deg at (44.800, 36.800); now (44.000, 36.800) -> (44.400, 36.400) at 0.200 mm"
+        },
+        {
+          "net": "JOY_X",
+          "layer": "F.Cu",
+          "detail": "tap met the JOY_X carrier at 45 deg at (36.800, 27.200); now (35.200, 28.800) -> (35.200, 27.200) at 0.200 mm"
+        },
+        {
+          "net": "JOY_X",
+          "layer": "F.Cu",
+          "detail": "replaced 3 segment(s) with 2: (35.200, 27.200) -> (36.000, 26.400) -> (43.662, 26.400)"
         },
         {
           "net": "JOY_X",
@@ -683,7 +713,12 @@
         {
           "net": "RESET",
           "layer": "B.Cu",
-          "detail": "tap met the RESET carrier at 45 deg at (34.400, 25.600); now (34.000, 25.200) -> (34.150, 25.350) -> (34.150, 25.600) at 0.200 mm"
+          "detail": "tap met the RESET carrier at 45 deg at (34.400, 25.600); now (34.000, 25.200) -> (34.100, 25.300) -> (34.100, 25.600) at 0.200 mm"
+        },
+        {
+          "net": "RESET",
+          "layer": "B.Cu",
+          "detail": "replaced 3 segment(s) with 2: (33.600, 25.200) -> (33.700, 25.200) -> (34.100, 25.600)"
         },
         {
           "net": "RESET",
@@ -701,48 +736,16 @@
           "detail": "tap met the VBUS carrier at 45 deg at (35.200, 17.200); now (36.000, 16.400) -> (35.200, 16.400) at 0.500 mm"
         },
         {
-          "net": "BTN1",
-          "layer": "F.Cu",
-          "detail": "tap met the BTN1 carrier at 45 deg at (33.600, 29.200); now (33.600, 30.000) -> (33.600, 29.483) -> (33.741, 29.341) at 0.200 mm"
-        },
-        {
-          "net": "BTN3",
-          "layer": "B.Cu",
-          "detail": "tap met the BTN3 carrier at 45 deg at (33.200, 34.800); now (32.000, 33.600) -> (33.000, 34.600) -> (33.200, 34.600) at 0.200 mm"
-        },
-        {
           "net": "VBUS",
           "layer": "F.Cu",
           "detail": "tap met the VBUS carrier at 45 deg at (35.200, 17.600); now (30.400, 12.800) -> (33.500, 15.900) -> (35.200, 15.900) at 0.500 mm"
         }
       ],
-      "unrepaired": [
-        {
-          "rule": "sharp_trace_corner",
-          "uuid": "c5087b5c-a1d6-5124-9a05-a03e5c694a7e",
-          "net": "JOY_X",
-          "reason": "new_redundant_copper_staircase",
-          "detail": "",
-          "layer": "F.Cu",
-          "location": [
-            145.3,
-            84.7
-          ]
-        }
-      ],
-      "sharp_trace_corner": [
-        {
-          "net": "JOY_X",
-          "layer": "F.Cu",
-          "x": 145.3,
-          "y": 84.7,
-          "angle_deg": 45.0,
-          "corner_class": "junction"
-        }
-      ],
+      "unrepaired": [],
+      "sharp_trace_corner": [],
       "kct_check": {
         "errors": 0,
-        "warnings": 115,
+        "warnings": 114,
         "by_rule": {
           "bypass_distance_unassociated": 7,
           "diffpair_routing_continuity": 1,
@@ -750,8 +753,7 @@
           "mask_to_copper_openings": 1,
           "netclass_sidecar_mismatch": 5,
           "plane_split": 2,
-          "pour_slot": 7,
-          "sharp_trace_corner": 1
+          "pour_slot": 7
         },
         "mask_assessment_coverage": [
           "complete"
@@ -772,7 +774,7 @@
         "opens": 0,
         "by_type": {},
         "all_by_type": {},
-        "sha256": "246281d7ea836090d1f3acba2a0ee14c98daa1a1041d720315a4455056f8705a",
+        "sha256": "0347eb972eb6076dd9752b5f44e061d4011c3adfc47c381fdb5fe487805cb7dd",
         "pad_groups": {
           "groups": 27,
           "pads": 142,
@@ -804,7 +806,7 @@
       "strict_manufacturing_check": {
         "summary": {
           "errors": 0,
-          "warnings": 15,
+          "warnings": 14,
           "infos": 19,
           "waived": 0
         },
@@ -812,7 +814,7 @@
         "meta_checks": {
           "drc": {
             "status": "FAILED",
-            "detail": "0 errors, 15 warnings; reviewed 0.45 mm pad-hole floor"
+            "detail": "0 errors, 14 warnings; reviewed 0.45 mm pad-hole floor"
           },
           "erc": {
             "status": "PASSED",
@@ -838,5 +840,5 @@
     "kicad_version": "10.0.6",
     "image": null
   },
-  "elapsed_s": 462
+  "elapsed_s": 496
 }

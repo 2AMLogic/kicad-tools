@@ -1,9 +1,54 @@
 """Upper etch tolerance about the artwork centerlines (Issue #10809)."""
 
 import json
+from itertools import combinations
 from uuid import UUID
 
 import pytest
+
+from tests.test_drc_mfr_not_checked_7170 import KICAD_CLI_10_DRC_TYPES
+
+_INTENTIONALLY_UNMODELLED = {
+    "footprint_symbol_field_mismatch": "footprint-symbol field parity; not assessed",
+    "footprint_symbol_mismatch": "footprint-symbol parity; not assessed",
+    "generic_error": "generic diagnostic; subject unknown",
+    "generic_warning": "generic diagnostic; subject unknown",
+    "item_on_disabled_layer": "layer rule; not shown independent of the width edit",
+    "items_not_allowed": "keepout rule; may constrain copper width or zone fill",
+    "missing_tuning_profile": "tuning profile; not assessed",
+    "padstack_invalid": "padstack definition; not assessed",
+    "text_on_edge_cuts": "text on the board outline; not assessed",
+    "track_angle": "track corner angle; not assessed",
+    "track_not_centered_on_via": "via entry geometry; not assessed",
+    "track_on_post_machined_layer": "post-machined-layer routing; not assessed",
+    "through_hole_pad_without_hole": "pad definition; not assessed",
+    "tuning_profile_track_geometries": "tuning profile geometry; not assessed",
+}
+
+
+def _disposition_problems(copper, non_gating, unmodelled, pinned):
+    """Defects in a three-way disposition of ``pinned`` keys: non-key spellings,
+    overlapping dispositions and keys with no disposition."""
+    groups = {
+        "_COPPER_CHECKS": set(copper),
+        "_NON_GATING": set(non_gating),
+        "unmodelled": set(unmodelled),
+    }
+    pinned = set(pinned)
+    problems = [
+        f"{name} holds the non-key {key!r}"
+        for name, group in groups.items()
+        for key in sorted(group - pinned)
+    ]
+    problems += [
+        f"{a} and {b} both claim {key!r}"
+        for a, b in combinations(groups, 2)
+        for key in sorted(groups[a] & groups[b])
+    ]
+    problems += [
+        f"no disposition for {key!r}" for key in sorted(pinned - set().union(*groups.values()))
+    ]
+    return problems
 
 
 def board_text(width=5.5, pitch=6):
@@ -393,3 +438,114 @@ def test_finished_width_pair_accepts_board_edge_endpoint(tmp_path):
     row = report["pairs"][0]
     assert {row["net_a"], row["net_b"]} == {"L_MAINS", edge}
     assert row["governing_voltage_v"] == 187  # the configured edge voltage, not 307
+
+
+def test_native_type_dispositions_partition_the_pinned_kicad_cli_keys():
+    """Every pinned kicad-cli DRC key has exactly one disposition: a copper
+    finding, non-gating, or intentionally unmodelled (fails closed, by name)."""
+    from kicad_tools.creepage.finished_width import _COPPER_CHECKS, _NON_GATING
+
+    assert (
+        _disposition_problems(
+            _COPPER_CHECKS, _NON_GATING, _INTENTIONALLY_UNMODELLED, KICAD_CLI_10_DRC_TYPES
+        )
+        == []
+    )
+    assert all(_INTENTIONALLY_UNMODELLED.values())
+
+
+@pytest.mark.parametrize(
+    "copper,non_gating,unmodelled,expected",
+    [
+        ({"clearance"}, {"track_width"}, {"items_not_allowed"}, []),
+        ({"clearance"}, {"track_width"}, {}, ["no disposition for 'items_not_allowed'"]),
+        (
+            {"clearance"},
+            {"track_width", "item_not_allowed"},
+            {"items_not_allowed"},
+            ["_NON_GATING holds the non-key 'item_not_allowed'"],
+        ),
+        (
+            {"clearance"},
+            {"track_width", "clearance"},
+            {"items_not_allowed"},
+            ["_COPPER_CHECKS and _NON_GATING both claim 'clearance'"],
+        ),
+    ],
+)
+def test_disposition_check_reports_omitted_extra_and_overlapping_keys(
+    copper, non_gating, unmodelled, expected
+):
+    pinned = {"clearance", "track_width", "items_not_allowed"}
+    assert _disposition_problems(copper, non_gating, unmodelled, pinned) == expected
+
+
+@pytest.mark.parametrize("kind", ["hole_to_hole", "holes_co_located"])
+def test_drill_to_drill_rows_pass_the_width_screen(tmp_path, kind):
+    from kicad_tools.creepage.finished_width import _physical
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    native = {
+        "violations": [{"type": kind, "description": f"{kind} violation", "items": []}],
+        "unconnected_items": [],
+        "ignored_checks": [],
+    }
+    assert _physical(native, PCB.load(board)) == {
+        "passed": True,
+        "unmodelled_native_types": {},
+        "findings": [],
+        "ignored_copper_checks": [],
+        "unconnected_items": [],
+        "mask_bridge_findings": [],
+    }
+
+
+def test_every_pinned_key_reaches_its_declared_disposition(tmp_path):
+    from kicad_tools.creepage.finished_width import _COPPER_CHECKS, _NON_GATING, _physical
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    rows = [{"type": kind, "description": "", "items": []} for kind in KICAD_CLI_10_DRC_TYPES]
+    native = {"violations": rows, "unconnected_items": [], "ignored_checks": []}
+    physical = _physical(native, PCB.load(board))
+    assert {f["type"] for f in physical["findings"]} == _COPPER_CHECKS
+    assert physical["unmodelled_native_types"] == dict.fromkeys(_INTENTIONALLY_UNMODELLED, 1)
+    assert set(KICAD_CLI_10_DRC_TYPES) - _COPPER_CHECKS - set(_INTENTIONALLY_UNMODELLED) == (
+        _NON_GATING
+    )
+    assert physical["passed"] is False
+
+
+def test_unmodelled_rows_fail_closed_and_are_counted_by_name(tmp_path):
+    from kicad_tools.creepage.finished_width import _physical
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    kinds = [
+        "items_not_allowed",
+        "items_not_allowed",
+        "generic_error",
+        "brand_new_native_check",
+        "brand_new_native_check",
+        "brand_new_native_check",
+    ]
+    rows = [{"type": kind, "description": "", "items": []} for kind in kinds]
+    native = {"violations": rows, "unconnected_items": [], "ignored_checks": []}
+    physical = _physical(native, PCB.load(board))
+    assert physical["passed"] is False
+    assert physical["findings"] == []
+    assert physical["unmodelled_native_types"] == {
+        "brand_new_native_check": 3,
+        "generic_error": 1,
+        "items_not_allowed": 2,
+    }
+
+
+def test_item_labels_document_the_arc_form():
+    from kicad_tools.creepage import engine
+
+    assert "``arc:<uuid>``" in engine._net_labelled_geoms_on_layer.__doc__
