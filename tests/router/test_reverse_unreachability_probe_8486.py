@@ -207,14 +207,17 @@ def test_a_wall_clock_stop_arms_the_request() -> None:
     assert _probes(first) == []  # nothing was known about this request yet
     assert [b for _, b in pathfinder._native_timed_out.values()] == [pytest.approx(stop)]
 
-    # A budget that search never had may be one it drains within, so this call
-    # keeps its ordinary search ...
-    larger = 0.8 * drained["native_search_seconds"]
+    # A budget that search never had may be one it drains within, so a call
+    # with a larger cap keeps its ordinary search (no prediction of how long a
+    # second drain takes -- that depends on the machine).
+    larger = 5.0 * stop
     assert pathfinder.route(start, end, per_net_timeout=larger) is None
     (unprobed,) = pathfinder.get_and_clear_per_call_timings()
     assert _probes(unprobed) == []
-    assert [s["failure_reason"] for s in unprobed["searches"]] == ["timeout"]
-    # ... and, having run out of it too, the next call at that budget is proven.
+
+    # Once a search is on record as having run out of that larger budget, the
+    # next call at it is proven from the goal side.
+    _armed(pathfinder, start, end, budget=larger)
     assert pathfinder.route(start, end, per_net_timeout=larger) is None
     (proven,) = pathfinder.get_and_clear_per_call_timings()
     assert proven["reverse_probe"] == {"budget_s": pytest.approx(0.1 * larger), "outcome": "proved"}
@@ -527,9 +530,9 @@ def test_existing_tree_branch_connects_after_blocker_change(
         pathfinder.set_routable_layers([grid.layer_to_index(Layer.F_CU.value)])
         pathfinder.enable_per_call_timing(True)
 
-        assert pathfinder.route(start, end, negotiated_mode=True, per_net_timeout=1.2) is None
-        (first,) = pathfinder.get_and_clear_per_call_timings()
-        assert [s["failure_reason"] for s in first["searches"]] == ["timeout"]
+        # The historical timeout is recorded, not waited for: whether a search
+        # of this size outlasts a fixed wall clock depends on the machine.
+        _armed(pathfinder, start, end, negotiated=True, budget=1.2)
 
         blocker = Route(
             net=FOREIGN,
@@ -633,9 +636,9 @@ def test_direct_pad_pair_connects_via_interior_layer_after_blocker_change(
         pathfinder.set_routable_layers([grid.layer_to_index(Layer.F_CU.value)])
         pathfinder.enable_per_call_timing(True)
 
-        assert pathfinder.route(start, end, negotiated_mode=True, per_net_timeout=1.5) is None
-        (first,) = pathfinder.get_and_clear_per_call_timings()
-        assert [s["failure_reason"] for s in first["searches"]] == ["timeout"]
+        # The historical timeout is recorded, not waited for: whether a search
+        # of this size outlasts a fixed wall clock depends on the machine.
+        _armed(pathfinder, start, end, negotiated=True, budget=1.5)
 
         blocker = Route(
             net=FOREIGN,
@@ -727,3 +730,34 @@ def test_restored_copper_keeps_the_proof_while_changed_copper_and_reset_reopen_s
     assert pathfinder.route(start, end, per_net_timeout=0.3) is None
     (reset_record,) = pathfinder.get_and_clear_per_call_timings()
     assert _probes(reset_record) == []
+
+
+def test_mixed_layer_pads_keep_the_forward_search_when_reverse_cannot_mirror_it() -> None:
+    """A start pad on a non-routable layer can leave it by via; the reverse search cannot enter it."""
+    rules = _rules()
+
+    def run(*, probe: bool, monkeypatch: pytest.MonkeyPatch) -> tuple[Route | None, dict]:
+        if probe:
+            monkeypatch.delenv("KICAD_ROUTER_SKIP_REPEAT_FALLBACK", raising=False)
+        else:
+            monkeypatch.setenv("KICAD_ROUTER_SKIP_REPEAT_FALLBACK", "0")
+        grid = RoutingGrid(40.0, 40.0, rules, layer_stack=LayerStack.four_layer_all_signal())
+        grid.add_keepout(36.0, 36.0, 36.5, 40.0, layers=[Layer.F_CU])
+        grid.add_keepout(36.0, 36.0, 40.0, 36.5, layers=[Layer.F_CU])
+        start, end = _pad(1.0, 1.0, Layer.B_CU), _pad(38.0, 38.0)
+        grid.add_pad(start)
+        grid.add_pad(end)
+        pathfinder = CppPathfinder(CppGrid.from_routing_grid(grid), rules, diagonal_routing=True)
+        pathfinder.set_routable_layers([grid.layer_to_index(Layer.F_CU.value)])
+        pathfinder.enable_per_call_timing(True)
+        _armed(pathfinder, start, end, budget=1e9)
+        route = pathfinder.route(start, end, weight=4.0, per_net_timeout=0.28)
+        (record,) = pathfinder.get_and_clear_per_call_timings()
+        return route, record
+
+    with pytest.MonkeyPatch.context() as mp:
+        expected, _ = run(probe=False, monkeypatch=mp)
+    with pytest.MonkeyPatch.context() as mp:
+        route, record = run(probe=True, monkeypatch=mp)
+    assert _probes(record) == []
+    assert _copper(route) == _copper(expected)

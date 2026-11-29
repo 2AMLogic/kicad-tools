@@ -5757,6 +5757,8 @@ class CppPathfinder:
         py_grid = self._grid._py_grid
         if py_grid is None:
             return None
+        if not self._reverse_search_mirrors_forward(start, end):
+            return None
         key = self._native_request_key(
             start, end, net_class=net_class, negotiated_mode=negotiated_mode
         )
@@ -5772,6 +5774,28 @@ class CppPathfinder:
         return _wall_deadline.clamp_search_timeout(
             min(REVERSE_PROBE_FRACTION * float(per_net_timeout), REVERSE_PROBE_MAX_S)
         )
+
+    def _reverse_search_mirrors_forward(self, start: Pad, end: Pad) -> bool:
+        """Whether a goal-side search can make every transition the start-side one can (#8486).
+
+        The native search seeds a pad on its own layer even when that layer is
+        not routable, but its via loop only enters routable layers.  A forward
+        search can therefore leave a non-routable pad layer through a via; the
+        reverse search starting from the other pad can never enter it, so a
+        drained reverse open set proves nothing.  Probe only when both pads'
+        layers are routable (a through-hole or layer-agnostic pad is reachable
+        on any routable layer).
+        """
+        routable = set(self._routable_layers)
+        for pad in (start, end):
+            if getattr(pad, "through_hole", False) or getattr(pad, "layer_agnostic", False):
+                continue
+            layer = getattr(pad, "layer", None)
+            if not hasattr(layer, "value"):
+                return False
+            if self._grid.layer_to_index(layer.value) not in routable:
+                return False
+        return True
 
     def _probe_outcome(self, probe: router_cpp.RouteResult) -> str:
         """Classify a goal-side probe; only a drained open set is a proof (#8486)."""
