@@ -951,7 +951,9 @@ and never change the export outcome, and native DRC and preflight results are un
 The declaration, decks, results and inputs are copied under `simulation/<case>/` and
 hashed in `files`, so `verify_manifest` works after the bundle leaves the source tree;
 stale cleanup removes only files owned by the prior export manifest and leaves unrelated
-files under `simulation/` untouched.
+files under `simulation/` untouched. If a required evidence path already contains
+an authored file or an edited copy of earlier evidence, the export stops and names
+the conflicting path. The existing file is preserved.
 
 ## Other Manufacturers
 

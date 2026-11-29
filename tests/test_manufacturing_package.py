@@ -4298,6 +4298,67 @@ class TestSimulationEvidence:
         assert not (project / "simulation" / "declaration.json").exists()
         assert not (project / "simulation" / "installed").exists()
 
+    @pytest.mark.parametrize("include_project_zip", [True, False])
+    @pytest.mark.parametrize(
+        "destination", ["simulation/declaration.json", "simulation/installed/sim/installed.cir"]
+    )
+    def test_rejects_existing_simulation_evidence_destinations(
+        self, tmp_path, monkeypatch, include_project_zip, destination
+    ):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        config = ManufacturingConfig(
+            include_report=False,
+            include_project_zip=include_project_zip,
+            bom_source="pcb",
+            preflight=PreflightConfig(skip_all=True),
+        )
+        authored = project / destination
+        authored.parent.mkdir(parents=True)
+        authored.write_bytes(b"authored evidence\n")
+        result = ManufacturingPackage(pcb_path=pcb, config=config).export(project)
+
+        assert not result.success
+        assert any(str(Path(destination)) in error for error in result.errors)
+        assert authored.read_bytes() == b"authored evidence\n"
+        assert not (project / config.manifest_name).exists()
+        assert not (project / "bom_jlcpcb.csv").exists()
+
+    @pytest.mark.parametrize("include_project_zip", [True, False])
+    @pytest.mark.parametrize("edit_during_export", [False, True])
+    def test_reexport_preserves_edited_simulation_evidence(
+        self, tmp_path, monkeypatch, include_project_zip, edit_during_export
+    ):
+        from kicad_tools.export.manufacturing import _PackageOutputs
+
+        project, pcb = self._project(tmp_path, monkeypatch)
+        config = ManufacturingConfig(
+            include_report=False,
+            include_project_zip=include_project_zip,
+            bom_source="pcb",
+            preflight=PreflightConfig(skip_all=True),
+        )
+        package = ManufacturingPackage(pcb_path=pcb, config=config)
+        first = package.export(project)
+        assert first.success, first.errors
+        manifest = first.manifest_path.read_bytes()
+        declaration = project / "simulation/declaration.json"
+        if edit_during_export:
+            seed = _PackageOutputs.seed
+
+            def edit_before_seed(layout, candidate):
+                declaration.write_bytes(b"edited after export\n")
+                return seed(layout, candidate)
+
+            monkeypatch.setattr(_PackageOutputs, "seed", edit_before_seed)
+        else:
+            declaration.write_bytes(b"edited after export\n")
+
+        second = package.export(project)
+        assert not second.success
+        assert any(str(Path("simulation/declaration.json")) in error for error in second.errors)
+        assert declaration.read_bytes() == b"edited after export\n"
+        assert first.manifest_path.read_bytes() == manifest
+
     def test_readme_reserves_native_drc_for_kicad_reports(self, tmp_path, monkeypatch):
         project, pcb = self._project(tmp_path, monkeypatch)
 
