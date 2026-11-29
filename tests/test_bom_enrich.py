@@ -1519,3 +1519,42 @@ def test_review4_explicit_wire_landing_code_not_shared():
     r1.lcsc = "C123456"
     enrich_bom_lcsc([r1, r2])
     assert r1.lcsc == "C123456" and not r2.lcsc
+
+
+# --- Review round 5 (#10424): a model number's "W<digit>" is not a wattage ---
+
+
+def test_review5_model_number_is_not_a_wattage():
+    from kicad_tools.export.lcsc_value_check import _candidate_power, _watts
+
+    # "0805W8F1002T5E" must not read as an 805 W rating (token boundary, #10589).
+    assert _watts("0805W8F1002T5E") is None
+    assert _watts("1206W4F1002T5E") is None
+    assert _watts("125mW") == 0.125
+
+    mpn = "0805W8F1002T5E"
+    assert _candidate_power(_plain_1206_part(mfr_part=mpn, description=mpn)) is None
+    described = _plain_1206_part(mfr_part=mpn, description=f"10kΩ ±1% 125mW 0805 {mpn}")
+    assert _candidate_power(described) == 0.125
+
+
+def _power_item(watts: str):
+    item = _make_item("R1", "10k", _CHIP_1206)
+    item.properties = {"Power": watts}
+    return item
+
+
+@pytest.mark.parametrize(
+    ("requested", "description", "accepted"),
+    [
+        ("1 W", "10kΩ ±1% 0805W8F1002T5E", False),  # model only: no power evidence
+        ("1 W", "10kΩ ±1% 125mW 0805", False),  # 125 mW part vs 1 W row
+        ("1/8 W", "10kΩ ±1% 125mW 0805", True),
+        ("1/8 W", "10kΩ ±1% 125mW 0805 0805W8F1002T5E", True),  # model appended
+    ],
+)
+def test_review5_power_evidence_matrix(requested, description, accepted):
+    from kicad_tools.export.lcsc_value_check import sourcing_problem
+
+    part = _plain_1206_part(mfr_part="0805W8F1002T5E", description=description, package="1206")
+    assert (sourcing_problem(_power_item(requested), part) is None) is accepted

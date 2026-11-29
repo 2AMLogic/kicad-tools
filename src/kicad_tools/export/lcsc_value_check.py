@@ -594,7 +594,7 @@ def is_wire_landing(footprint: str) -> bool:
 
 _NUM = r"(?:\d+(?:\.\d*)?|\.\d+)"
 _PERCENT = re.compile(rf"(?<![\w.])({_NUM})\s*%")
-_WATTS = re.compile(rf"(?<![\w.])({_NUM})(?:\s*/\s*(\d+))?\s*(m?W)(?![a-z])", re.I)
+_WATTS = re.compile(rf"(?<![\w.])({_NUM})(?:\s*/\s*(\d+))?\s*(m?W)(?![a-z\d])", re.I)
 
 
 def _watts(text: str) -> float | None:
