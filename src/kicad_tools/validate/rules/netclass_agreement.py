@@ -257,9 +257,7 @@ def check_netclass_agreement(
         side_width = _number(getattr(entry, "trace_width", None))
         problems: list[str] = []
         if isinstance(side_class, str) and side_class and side_class != resolved_class:
-            problems.append(
-                f"sidecar class {side_class!r} but project resolves {resolved_class!r}"
-            )
+            problems.append(f"sidecar class {side_class!r} but project resolves {resolved_class!r}")
         # Width comparison only for a non-Default class that supplies a width.
         if (
             resolved is not None
