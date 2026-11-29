@@ -222,3 +222,123 @@ def test_ignored_native_short_check_and_trackless_artwork_cannot_pass(tmp_path):
     assert physical["ignored_copper_checks"] == ["shorting_items"]
     with pytest.raises(ValueError, match="No routed"):
         widen_tracks('(kicad_pcb (version 20240108) (net 1 "A"))', 20)
+
+
+def _exposed(text):
+    return text.replace('(layer "F.Cu") (net', '(layers "F.Cu" "F.Mask") (net')
+
+
+def test_exposed_tracks_resolve_their_copper_layer(tmp_path):
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "exposed.kicad_pcb"
+    board.write_text(
+        _exposed(board_text())[:-1]
+        + '(arc (start 0 0) (mid 5 5) (end 10 0) (width 1) (layers "B.Cu" "B.Mask") '
+        '(net 1) (uuid "00000000-0000-0000-0000-000000005555")))'
+    )
+    pcb = PCB.load(board)
+    assert {s.layer for s in pcb.segments} == {"F.Cu"}
+    assert [a.layer for a in pcb.arcs] == ["B.Cu"]
+
+
+def test_exposed_tracks_keep_their_voltage_geometry(tmp_path):
+    from kicad_tools.creepage.finished_width import voltage_states
+    from kicad_tools.schema.pcb import PCB
+
+    # The 6.6 mm upper width at 6.9 mm pitch leaves 0.30 mm, below 0.42 mm.
+    board = tmp_path / "exposed.kicad_pcb"
+    board.write_text(_exposed(board_text(6.6, 6.9)))
+    data = voltage_states(
+        PCB.load(board), board, {"on": {"RAIL": 12, "RETURN": 0}}, [("RAIL", "RETURN")]
+    )
+    row = data["on"]["pairs"][0]
+    assert row["creepage_mm"] == pytest.approx(0.3)
+    assert row["pass"] is False
+
+
+def test_exposed_tracks_are_unsupported_when_widened():
+    from kicad_tools.creepage.finished_width import widen_tracks
+
+    with pytest.raises(ValueError, match="mask"):
+        widen_tracks(_exposed(board_text()), 20)
+
+
+def test_legacy_tstamp_identities_are_read(tmp_path):
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "legacy.kicad_pcb"
+    board.write_text(board_text().replace("(uuid ", "(tstamp "))
+    pcb = PCB.load(board)
+    assert all(s.uuid for s in pcb.segments)
+    assert all(p.uuid for fp in pcb.footprints for p in fp.pads)
+
+
+def test_native_edge_and_hole_clearance_reach_the_verdict(tmp_path):
+    from kicad_tools.creepage.finished_width import _physical
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    rows = [
+        {
+            "type": "copper_edge_clearance",
+            "description": "Board edge clearance violation (board setup constraints edge clearance 0.5 mm; actual 0.1 mm)",
+            "items": [],
+        },
+        {
+            "type": "hole_clearance",
+            "description": "Hole clearance violation (board setup constraints hole clearance 0.25 mm; actual 0.2 mm)",
+            "items": [],
+        },
+    ]
+    native = {"violations": rows, "unconnected_items": [], "ignored_checks": []}
+    physical = _physical(native, PCB.load(board))
+    assert not physical["passed"]
+    assert [
+        (f["type"], f["required_clearance_mm"], f["measured_gap_mm"]) for f in physical["findings"]
+    ] == [
+        ("copper_edge_clearance", 0.5, 0.1),
+        ("hole_clearance", 0.25, 0.2),
+    ]
+    ignored = {
+        "violations": [],
+        "unconnected_items": [],
+        "ignored_checks": [{"key": k} for k in ("copper_edge_clearance", "hole_clearance")],
+    }
+    blocked = _physical(ignored, PCB.load(board))
+    assert not blocked["passed"]
+    assert blocked["ignored_copper_checks"] == ["copper_edge_clearance", "hole_clearance"]
+
+
+def test_screen_discovers_the_project_from_the_original_board(tmp_path, monkeypatch):
+    import contextlib
+    from types import SimpleNamespace
+
+    from kicad_tools.cli import kicad_toolchain, runner
+    from kicad_tools.creepage import finished_width
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+
+    @contextlib.contextmanager
+    def toolchain(_roots):
+        yield SimpleNamespace(kicad_cli="kicad-cli", version="test")
+
+    def drc(stage, out, **_):
+        out.write_text(
+            json.dumps({"violations": [], "unconnected_items": [], "ignored_checks": []})
+        )
+        return SimpleNamespace(success=True)
+
+    seen = []
+
+    def spy(pcb, project_board, *a, **k):
+        seen.append(project_board)
+        return {}
+
+    monkeypatch.setattr(kicad_toolchain, "evidence_toolchain", toolchain)
+    monkeypatch.setattr(runner, "run_drc", drc)
+    monkeypatch.setattr(finished_width, "voltage_states", spy)
+    finished_width.screen(board, "jlc", None, {}, [], allow_default_rules=True)
+    assert seen == [board, board]

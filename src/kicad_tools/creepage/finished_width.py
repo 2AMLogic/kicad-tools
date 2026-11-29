@@ -27,7 +27,14 @@ from kicad_tools.schema.pcb import PCB
 from kicad_tools.sexp import parse_string, source_span
 from kicad_tools.sidecars import resolve_project_rules
 
-_COPPER_CHECKS = {"shorting_items", "clearance", "tracks_crossing", "zones_intersect"}
+_COPPER_CHECKS = {
+    "shorting_items",
+    "clearance",
+    "tracks_crossing",
+    "zones_intersect",
+    "copper_edge_clearance",
+    "hole_clearance",
+}
 _CLEARANCE = re.compile(r"(?:clearance|min)\s+([\d.]+)\s*mm;\s*actual\s+([\d.]+)\s*mm")
 
 
@@ -96,6 +103,17 @@ def widen_tracks(source: str, plus_pct: float) -> str:
         assert item_span is not None  # Direct child of a parsed document.
         start, end = item_span
         item = parse_string(source[start:end])
+        for face in item.find_children("layers"):
+            if any(
+                (name := face.get_string(i)) and name.endswith(".Mask")
+                for i in range(len(face.values))
+            ):
+                # KiCad derives the mask opening from the track width, so
+                # widening would also move the authored opening.
+                raise ValueError(
+                    f"Unsupported model: {node.name} with an exposed mask opening "
+                    "changes its authored mask aperture when widened"
+                )
         widths = item.find_children("width")
         if len(widths) != 1 or widths[0].get_float() is None:
             raise ValueError(f"{node.name} needs exactly one numeric width")
@@ -265,7 +283,7 @@ def screen(
                 native = json.loads(native_path.read_bytes())
                 pcb = PCB.load(stage)
                 physical = _physical(native, pcb)
-                voltages = voltage_states(pcb, stage, states, pairs, **census_options)
+                voltages = voltage_states(pcb, pcb_path, states, pairs, **census_options)
                 audit[name] = {
                     "sha256": hashlib.sha256(artwork.encode()).hexdigest(),
                     "physical": physical,

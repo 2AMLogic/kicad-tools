@@ -1397,7 +1397,10 @@ class Pad:
             pad.zone_connect = zone_connect.get_int(0)
 
         # UUID
-        if uuid := sexp.find("uuid"):
+        uuid = sexp.find("uuid")
+        if uuid is None:
+            uuid = sexp.find("tstamp")
+        if uuid is not None:
             pad.uuid = uuid.get_string(0) or ""
 
         # Schematic pin electrical type (KiCad 6+), e.g. "power_in"
@@ -2453,6 +2456,17 @@ class Segment:
             seg.width = width.get_float(0) or 0.0
         if layer := sexp.find("layer"):
             seg.layer = layer.get_string(0) or ""
+        elif layers := sexp.find("layers"):
+            # A track with an exposed (mask-opened) face is saved as
+            # ``(layers "F.Cu" "F.Mask")``; its copper layer is the ``.Cu`` one.
+            seg.layer = next(
+                (
+                    name
+                    for i in range(len(layers.values))
+                    if (name := layers.get_string(i)) and name.endswith(".Cu")
+                ),
+                "",
+            )
         # Net — handles both (net N "name") and (net "name") formats.
         # KiCad 10 may emit (net "name") without a numeric net number.
         if net := sexp.find("net"):
@@ -2466,7 +2480,11 @@ class Segment:
                 seg.net_number = 0
                 seg.net_name = net.get_string(0) or ""
                 seg.net_name_only = True
-        if uuid := sexp.find("uuid"):
+        # Pre-KiCad-7 boards spell the item KIID ``(tstamp ...)``.
+        uuid = sexp.find("uuid")
+        if uuid is None:
+            uuid = sexp.find("tstamp")
+        if uuid is not None:
             seg.uuid = uuid.get_string(0) or ""
         seg.locked = _copper_item_locked(sexp)
 
@@ -2752,7 +2770,10 @@ class Via:
                 via.net_number = 0
                 via.net_name = net.get_string(0) or ""
                 via.net_name_only = True
-        if uuid := sexp.find("uuid"):
+        uuid = sexp.find("uuid")
+        if uuid is None:
+            uuid = sexp.find("tstamp")
+        if uuid is not None:
             via.uuid = uuid.get_string(0) or ""
 
         return via
