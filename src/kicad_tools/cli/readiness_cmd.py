@@ -99,6 +99,7 @@ from .board_readiness import (
     read_readiness,
     readiness_input_hash,
     readiness_input_hash_matches,
+    validate_source_pcb,
 )
 from .format_options import FORMAT_JSON, add_format_flag, emit_json, stdout_to_stderr_when
 from .kicad_toolchain import (
@@ -2486,6 +2487,88 @@ def _introduced_warning_counts(
     return (dict(sorted(counts.items())), _warning_counts(old)), None
 
 
+def _reviewed_spacing_rows(report: dict) -> list[tuple[str, str, float, float]]:
+    """Return the identified, measured assembly gaps, preserving duplicate findings."""
+    rows = []
+    for item in report.get("violations", []):
+        if not isinstance(item, dict) or item.get("rule_id") != "tht_smd_spacing":
+            continue
+        if item.get("severity") == "info":
+            continue
+        key, evidence = item.get("key"), item.get("evidence_hash")
+        actual, required = item.get("actual_value"), item.get("required_value")
+        if not isinstance(actual, (int, float)) or not isinstance(required, (int, float)):
+            return []
+        if (
+            item.get("severity") != "warning"
+            or item.get("status") != "warning"
+            or item.get("waived") is not False
+            or not isinstance(key, str)
+            or not key
+            or not isinstance(evidence, str)
+            or not evidence
+            or any(isinstance(v, bool) or not math.isfinite(v) for v in (actual, required))
+        ):
+            return []
+        rows.append((key, evidence, actual, required))
+    return sorted(rows)
+
+
+def _matches_packaged_spacing_review(options: ReadinessOptions, current: dict) -> bool:
+    """Verify the prior assembly review against its receipt, manifest and measured gaps."""
+    receipt = read_readiness(options.board_dir, layout=readiness_layout(options))
+    if (
+        receipt.get("status") != "ready"
+        or receipt.get("mode") != "assembly"
+        or receipt.get("manufacturer") != options.manufacturer
+        or current.get("manufacturer") != options.manufacturer
+        or not any(c["name"] == "warning_review" for c in receipt.get("checks", []))
+    ):
+        return False
+    manifest_path = options.output_dir / "manifest.json"
+    try:
+        # read_readiness has checked the recorded input hashes, including the
+        # fab-profile sidecars. Require the selected PCB and the actual manifest.
+        validate_source_pcb(
+            receipt,
+            options.pcb.resolve(),
+            _input_base(options).resolve(),
+            _report_path(options).parent,
+        )
+        pcb_digest = receipt["inputs"][_rel(options, options.pcb)]
+        if _rel(options, manifest_path) not in receipt["inputs"]:
+            return False
+        manifest = _read_json(manifest_path)
+        acknowledged = manifest.get("acknowledged_warning_rules")
+        if (
+            manifest.get("mode") != "assembly"
+            or manifest.get("manufacturer") != options.manufacturer
+            or not isinstance(acknowledged, list)
+            or "tht_smd_spacing" not in acknowledged
+        ):
+            return False
+        record = manifest["files"]["kct-check.json"]
+        raw = (options.output_dir / "kct-check.json").read_bytes()
+        if record["size"] != len(raw) or record["sha256"] != hashlib.sha256(raw).hexdigest():
+            return False
+        saved = json.loads(raw)
+        if (
+            not isinstance(saved, dict)
+            or type(saved.get("layers")) is not int
+            or not isinstance(saved.get("copper_weights"), dict)
+            or current.get("pcb_sha256") != pcb_digest
+            or any(
+                saved[k] != current[k]
+                for k in ("manufacturer", "layers", "copper_weights", "pcb_sha256")
+            )
+        ):
+            return False
+        measured = _reviewed_spacing_rows(current)
+        return bool(measured) and measured == _reviewed_spacing_rows(saved)
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        return False
+
+
 def _gate_warning_review(
     options: ReadinessOptions, check_report: dict, engines: Engines | None = None
 ) -> tuple[CheckOutcome, dict[str, int]]:
@@ -2550,10 +2633,20 @@ def _gate_warning_review(
             ),
             counts,
         )
+    reused_spacing = (
+        options.operation == "verify"
+        and options.assembly
+        and "tht_smd_spacing" in counts
+        and "tht_smd_spacing" not in options.ack_warnings
+        and _matches_packaged_spacing_review(options, check_report)
+    )
+    accepted = (
+        options.ack_warnings | {"tht_smd_spacing"} if reused_spacing else options.ack_warnings
+    )
     unacknowledged = sorted(
         rule
         for rule, count in counts.items()
-        if count and rule in ASSEMBLY_AFFECTING_RULES and rule not in options.ack_warnings
+        if count and rule in ASSEMBLY_AFFECTING_RULES and rule not in accepted
     )
     if unacknowledged:
         named = ", ".join(f"{rule}={counts[rule]}" for rule in unacknowledged)
@@ -2590,6 +2683,8 @@ def _gate_warning_review(
         )
     acked = sorted(options.ack_warnings & set(counts))
     suffix = f" Acknowledged: {', '.join(acked)}." if acked else ""
+    if reused_spacing:
+        suffix += " The measured tht_smd_spacing findings match the reviewed manufacturing package."
     if introduced:
         suffix += (
             " Introduced since baseline (non-blocking): " + _format_warning_table(introduced) + "."
