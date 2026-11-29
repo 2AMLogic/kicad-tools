@@ -621,7 +621,9 @@ def _search(args) -> int:
             print(f"Error: parts search backend unavailable: {e}", file=sys.stderr)
         return 1
 
-    heading = f"Found {results.total_count} results for '{args.query}':"
+    page = results.page
+    page_label = f" (page {page})" if page > 1 else ""
+    heading = f"Found {results.total_count} results for '{args.query}'{page_label}:"
     keyword_total = results.keyword_total
     if args.package:
         heading = (
@@ -629,13 +631,15 @@ def _search(args) -> int:
             f"matching '{args.query}'"
         )
         if keyword_total is not None:
-            heading += f" on this page ({keyword_total} keyword hits total)"
-
-    if results.source == "anonymous" and results.has_more and args.format != "json":
-        print(
-            f"More keyword hits on --page {results.page + 1} (keep the same --limit).",
-            file=sys.stderr,
-        )
+            scope = f"page {page}" if page > 1 else "this page"
+            heading += f" on {scope} ({keyword_total} keyword hits total)"
+        elif page > 1:
+            heading += page_label
+    hint = (
+        f"More keyword hits on --page {page + 1} (keep the same --limit)."
+        if results.source == "anonymous" and results.has_more and args.format != "json"
+        else ""
+    )
     if not results.parts and args.format != "json":
         if args.package:
             print(heading, file=sys.stderr)
@@ -647,7 +651,9 @@ def _search(args) -> int:
                 if results.coverage == "live"
                 else "No candidates in incomplete source coverage; catalog absence not verified"
             )
-            print(f"{label} for: {args.query}", file=sys.stderr)
+            print(f"{label} for: {args.query}{page_label}", file=sys.stderr)
+        if hint:
+            print(hint, file=sys.stderr)
         for diagnostic in results.diagnostics:
             print(diagnostic, file=sys.stderr)
         return 1
@@ -668,6 +674,12 @@ def _search(args) -> int:
 
     if args.format != "json" and any(not p.stock_verified for p in results.parts):
         print("Warning: snapshot/unknown stock is unverified; matches establish identity only.")
+
+    if args.format != "json":
+        print(heading)
+        if hint:
+            print(hint, file=sys.stderr)
+        print()
 
     if args.format == "json":
         data = {
@@ -696,8 +708,6 @@ def _search(args) -> int:
             data.update(compatible_count=len(results.parts), keyword_total=keyword_total)
         print(json.dumps(data, indent=2))
     elif args.format == "table":
-        print(heading)
-        print()
         # Header
         print(
             f"{'LCSC':<10} {'MFR Part':<25} {'Package':<12} {'Stock':>8} {'Price':>8} {'Type':<8} "
@@ -715,8 +725,6 @@ def _search(args) -> int:
                 f"{part.lcsc_part:<10} {mfr:<25} {pkg:<12} {part.stock:>8,} {price_str:>8} {type_str:<8} {desc}"
             )
     else:  # text
-        print(heading)
-        print()
         for part in results.parts:
             price_str = f"${part.best_price:.4f}" if part.best_price else "N/A"
             basic_str = " [Basic]" if part.is_basic else ""
