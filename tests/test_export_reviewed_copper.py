@@ -1054,3 +1054,70 @@ def test_working_copy_restores_only_selected_sheets_inside_an_output(tmp_path):
             assert not source.samefile(target)
     finally:
         workspace.close()
+
+
+@needs_kicad_cli
+def test_use_project_rules_ships_authored_project_and_saved_copper(tmp_path):
+    board = _four_layer_board(tmp_path / "board.kicad_pcb", inner_zone=True)
+    project = board.with_suffix(".kicad_pro")
+    rules = board.with_suffix(".kicad_dru")
+    project.write_text('{"meta":{"version":1}}\n')
+    rules.write_text("(version 1)\n")
+    out = tmp_path / "mfg"
+    args = [
+        "export",
+        str(board),
+        *_EXPORT_ARGS,
+        "--use-project-rules",
+        "--no-silk-fix",
+        "-o",
+        str(out),
+    ]
+    # The fixture's saved inner pour is empty. The plotter fills it in a copy.
+    # The authored export must withhold that package and leave the sources alone.
+    saved = board.read_bytes()
+    assert cli_main(args) == 1
+    assert not list(out.glob("*"))
+    assert _layers(_report(_diagnostics(out)))["In1.Cu"]["added_mm2"] > 1.0
+    assert board.read_bytes() == saved
+    subprocess.run(
+        [
+            str(find_kicad_cli()),
+            "pcb",
+            "drc",
+            "--refill-zones",
+            "--save-board",
+            "-o",
+            str(tmp_path / "refill.rpt"),
+            str(board),
+        ],
+        check=True,
+    )
+    authored = {f.name: f.read_bytes() for f in (board, project, rules)}
+    reference = tmp_path / "reference"
+    reference.mkdir()
+    subprocess.run(
+        [
+            str(find_kicad_cli()),
+            "pcb",
+            "export",
+            "gerbers",
+            "--layers",
+            ",".join(_LAYERS),
+            "-o",
+            str(reference),
+            str(board),
+        ],
+        check=True,
+    )
+    assert cli_main(args) == 0
+    assert (
+        json.loads((out / "manifest.json").read_text())["native_rule_source"]
+        == "existing_project_files"
+    )
+    with zipfile.ZipFile(out / "kicad_project.zip") as project_zip:
+        for name, data in authored.items():
+            assert (board.parent / name).read_bytes() == project_zip.read(name) == data
+    with zipfile.ZipFile(out / "gerbers/gerbers.zip") as gerbers:
+        for member in _MEMBERS:
+            assert _geometry(reference, member).equals(_geometry(gerbers, member))
