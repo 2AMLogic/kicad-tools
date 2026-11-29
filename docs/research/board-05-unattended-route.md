@@ -1017,3 +1017,25 @@ The later three-seed exports at 0 errors and 0 warnings used experimental
 VM via placement, additional copper changes and five pad-specific pour
 clearances. #9424 still requires the unattended route to produce a passing
 board on every seed. [Scratch export verification](https://github.com/2AMLogic/kicad-tools/issues/9424#issuecomment-7247735385)
+
+### Increment split: split-aperture scoping deferred, 2026-11-29 UTC
+
+The `3e030f396ed3` measurements above show that scoping the endpoint guard
+to a pad exposed by a separate mask aperture (`_stack_mask_layers`) moves
+Board 05 away from the zero-error, zero-warning bar: the full JLCPCB check
+goes from 10 errors / 3 warnings to 12 / 4, and the nightly check from 0 / 0
+to 0 / 1 on every seed. The cause is the U2/14 detour recorded above (a
+three-segment path replaces one straight 0.50 mm F.Cu `GND` segment).
+
+This increment therefore leaves that change out. The router, tests and
+changelog fragment are byte-identical to `078231fc10c6`: the U2.29 landing
+repair and the copper-layer guard in `route_link`. That revision measured
+10 errors / 3 warnings on the full check and a clean nightly check on seeds 42
+and 7, against 11 / 3 on the base. It was **not** re-measured at this head,
+and the seed-1337 stock-control anomaly recorded above stays open.
+
+The latent defect behind the split-aperture change is **not fixed** here:
+a pad whose mask land is opened by a separate aperture can lose its endpoint
+guard. It needs its own increment, with the U2/14 routing consequence repaired
+and regraded on all three seeds. The `3e030f396ed3` commit is the starting
+point for that work.
