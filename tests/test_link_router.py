@@ -192,11 +192,12 @@ class TestMaskLands:
         )
         assert land.mask_layers == {"F.Cu"}
 
-    def test_a_through_hole_pad_opens_both_sides(self, tmp_path):
+    @pytest.mark.parametrize("mask", ["*.Mask", "F&B.Mask"])
+    def test_a_through_hole_pad_opens_both_sides(self, tmp_path, mask):
         (pad,) = self._pads(
             tmp_path,
             '(pad "2" thru_hole circle (at 0 0) (size 1.7 1.7) (drill 1) '
-            '(layers "*.Cu" "*.Mask") (net 1 "GND"))\n',
+            f'(layers "*.Cu" "{mask}") (net 1 "GND"))\n',
         )
         assert pad.mask_layers == {"F.Cu", "B.Cu"}
 
@@ -242,13 +243,13 @@ class TestMaskLands:
         assert land.mask_layers == {"F.Cu"}
         assert far.mask_layers == {"F.Cu"}
 
-    @pytest.mark.parametrize("aperture_number", ["", "1"])
+    @pytest.mark.parametrize("aperture_number", ["", "1", "99"])
     def test_opposite_side_or_edge_touching_sibling_keeps_the_land(self, tmp_path, aperture_number):
         """Review of #10757: an aperture is judged on its own physical side.
 
         A coincident sibling that opens only the other side, or one that only
         touches the land's edge on the same side, must not switch the land's
-        keepout off.  The land is exposed by its own unnumbered aperture.
+        keepout off. The separate aperture physically exposes the land.
         """
         aperture = f'(pad "{aperture_number}" smd rect (at 0 0) (size 0.5 0.9) (layers "F.Mask"))\n'
         land = '(pad "1" smd rect (at 0 0) (size 0.3 0.7) (layers "F.Cu") (net 1 "GND"))\n'
@@ -262,6 +263,27 @@ class TestMaskLands:
         assert first.mask_layers == {"F.Cu"}
         first, _ = self._pads(tmp_path, land + aperture + touching)
         assert first.mask_layers == {"F.Cu"}
+
+    def test_separate_aperture_also_exposes_a_spreader_on_the_open_side(self, tmp_path):
+        central, spreader = self._pads(
+            tmp_path,
+            '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "GND"))\n'
+            '(pad "1" smd rect (at 0 0) (size 4 1) (layers "F.Cu") (net 1 "GND"))\n'
+            '(pad "99" smd rect (at 1.5 0) (size 0.4 0.4) (layers "F.Mask"))\n',
+        )
+        assert central.mask_layers == spreader.mask_layers == {"F.Cu"}
+
+    @pytest.mark.parametrize("mode", ["front_inner_back", "custom"])
+    @pytest.mark.parametrize("x,exposed", [(0, True), (0.5, False), (0.7, False)])
+    def test_aperture_uses_the_copper_land_on_its_side(self, tmp_path, mode, x, exposed):
+        (land,) = self._pads(
+            tmp_path,
+            '(pad "1" thru_hole rect (at 0 0) (size 2 2) (drill 0.2) '
+            '(layers "*.Cu" "F.Mask") (net 1 "GND") '
+            f'(padstack (mode {mode}) (layer "B.Cu" (shape rect) (size 0.6 0.6))))\n'
+            f'(pad "" smd rect (at {x} 0) (size 0.4 0.4) (layers "B.Mask"))\n',
+        )
+        assert land.mask_layers == ({"F.Cu", "B.Cu"} if exposed else {"F.Cu"})
 
     def test_a_bare_copper_land_keeps_its_copper(self, tmp_path):
         """Control: no shape of the pad opens a mask, so its copper stays the land, as before."""

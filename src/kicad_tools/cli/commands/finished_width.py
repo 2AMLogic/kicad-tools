@@ -42,6 +42,14 @@ def add_parser(subparsers) -> None:
         metavar=("NET_A", "NET_B"),
         help="Pair to measure in every state, repeatable",
     )
+    parser.add_argument(
+        "--pair-groups",
+        type=Path,
+        action="append",
+        default=[],
+        metavar="FILE",
+        help="Creepage net-pair group selection, repeatable and combinable with --pair",
+    )
     parser.add_argument("--standard", choices=("iec60664", "iec62368"), default="iec60664")
     parser.add_argument("--pollution-degree", type=int, choices=(1, 2, 3), default=2)
     parser.add_argument("--material-group", choices=("I", "II", "IIIa", "IIIb"), default="IIIa")
@@ -58,6 +66,7 @@ def run(args) -> int:
     from kicad_tools.cli.kicad_toolchain import KiCadEnvironmentError
     from kicad_tools.creepage.engine import load_voltage_sidecar
     from kicad_tools.creepage.finished_width import screen
+    from kicad_tools.creepage.pair_groups import load_group_pairs
 
     try:
         states = {}
@@ -68,8 +77,16 @@ def run(args) -> int:
                     "Each --state requires a unique name and a voltage-map file, NAME=FILE"
                 )
             states[name] = load_voltage_sidecar(file)
-        if bool(states) != bool(args.pair):
-            raise ValueError("Supply both --state and --pair for electrical screening")
+        pairs = [tuple(pair) for pair in args.pair]
+        for group_file in args.pair_groups:
+            try:
+                pairs.extend(load_group_pairs(group_file))
+            except (OSError, ValueError) as exc:
+                raise ValueError(f"--pair-groups {group_file}: {exc}") from exc
+        if bool(states) != bool(pairs):
+            raise ValueError(
+                "Electrical screening requires --state and a --pair or --pair-groups selection"
+            )
         order = json.loads(args.order.read_bytes()) if args.order is not None else None
         if args.order is not None and not isinstance(order, dict):
             raise ValueError("--order requires a JSON object")
@@ -78,7 +95,7 @@ def run(args) -> int:
             args.mfr,
             order,
             states,
-            args.pair,
+            pairs,
             project=args.project,
             allow_default_rules=args.allow_default_rules,
             standard=args.standard,
