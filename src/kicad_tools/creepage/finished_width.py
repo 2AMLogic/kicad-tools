@@ -19,7 +19,7 @@ from kicad_tools.creepage.engine import (
     pair_bounds_unmapped_nets,
     voltage_map_from_dict,
 )
-from kicad_tools.creepage.standards import get_standard
+from kicad_tools.creepage.standards import CreepageStandard, get_standard
 from kicad_tools.geometry.copper import segment_centerline_distance
 from kicad_tools.manufacturers import get_profile
 from kicad_tools.manufacturers.base import load_capability_flags
@@ -184,6 +184,29 @@ def widen_tracks(source: str, plus_pct: float) -> str:
     return "".join(pieces)
 
 
+def _prepare_voltage_states(
+    pcb: PCB | Path, states: dict, pairs: list[tuple[str, str]], standard: str
+) -> tuple[CreepageStandard, dict]:
+    """Validate all electrical inputs before measuring any state."""
+    if bool(states) != bool(pairs):
+        raise ValueError(
+            "Electrical screening requires --state and a --pair or --pair-groups selection"
+        )
+    std = get_standard(standard)
+    if not states:
+        return std, {}
+    key = board_net_key(PCB.load(pcb) if isinstance(pcb, Path) else pcb)
+    prepared = {}
+    for name, raw in states.items():
+        mapping, edge = voltage_map_from_dict(raw)
+        bounds = pair_bounds_from_dict(raw, net_key=key)
+        unmapped = pair_bounds_unmapped_nets(bounds, mapping, net_key=key)
+        if unmapped:
+            raise ValueError(f"{name}: pair bounds refer to unmapped nets {sorted(unmapped)}")
+        prepared[name] = mapping, edge, bounds
+    return std, prepared
+
+
 def voltage_states(
     pcb: PCB,
     project_board: Path,
@@ -198,17 +221,9 @@ def voltage_states(
     order_thickness_mm: float | None = None,
 ) -> dict:
     """Run the existing selected-pair census separately for each named state."""
-    if bool(states) != bool(pairs):
-        raise ValueError("Supply both --state and --pair for electrical screening")
+    std, prepared = _prepare_voltage_states(pcb, states, pairs, standard)
     audited = {}
-    std = get_standard(standard)
-    key = board_net_key(pcb)
-    for name, raw in states.items():
-        mapping, edge = voltage_map_from_dict(raw)
-        bounds = pair_bounds_from_dict(raw, net_key=key)
-        unmapped = pair_bounds_unmapped_nets(bounds, mapping, net_key=key)
-        if unmapped:
-            raise ValueError(f"{name}: pair bounds refer to unmapped nets {sorted(unmapped)}")
+    for name, (mapping, edge, bounds) in prepared.items():
         report = compute_creepage_census(
             pcb,
             {},
@@ -306,6 +321,7 @@ def screen(
     from kicad_tools.cli.kicad_toolchain import evidence_toolchain
     from kicad_tools.cli.runner import run_drc
 
+    _prepare_voltage_states(pcb_path, states, pairs, census_options.get("standard", "iec60664"))
     bound = upper_bound(manufacturer, order)
     raw = pcb_path.read_bytes()
     rules = {
