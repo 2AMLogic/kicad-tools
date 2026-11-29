@@ -821,9 +821,28 @@ class ManufacturingRequirements(SpecModel):
         ge=0,
         strict=True,
         allow_inf_nan=False,
-        description="Maximum deviation of the relative PTH centre distance for all assessed pairs at target_fab.",
+        description=(
+            "Issue #10825: the fabricator's maximum deviation, in millimetres, "
+            "of the relative PTH centre distance between two holes drilled in "
+            "the same pass (a symmetric +/- band applied to every assessed "
+            "mounting-hole pitch pair).  E.g. 0.05 turns a 10.08 mm nominal "
+            "pitch into a finished 10.03-10.13 mm interval.  An individual "
+            "hole's position tolerance is not this value.  Applies only to "
+            "the spec's target fab (which must be a registered manufacturer "
+            "profile), is read by the ``assembly_mounting_hole_fit`` preflight "
+            "check, and requires ``hole_to_hole_pitch_tolerance_source``."
+        ),
     )
-    hole_to_hole_pitch_tolerance_source: str | None = Field(default=None, validate_default=True)
+    hole_to_hole_pitch_tolerance_source: str | None = Field(
+        default=None,
+        validate_default=True,
+        description=(
+            "Issue #10825: citation for ``hole_to_hole_pitch_tolerance_mm`` -- "
+            "the fabricator document, version, page and table row.  Required "
+            "(non-empty) whenever the tolerance is set; recorded in the "
+            "export manifest."
+        ),
+    )
 
     @field_validator("hole_to_hole_pitch_tolerance_source")
     @classmethod

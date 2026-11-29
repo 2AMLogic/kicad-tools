@@ -46,8 +46,9 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
 
     Profile errors identify the BOM row and pad (None for the part-level lead).
     Land-pattern errors identify the BOM row. Wire errors identify the termination row.
-    A malformed mounting declaration, upper finished-hole tolerance or
-    finished-hole guarantee (Issue #10476) is dropped alone, so the valid
+    A malformed mounting declaration, upper finished-hole tolerance,
+    finished-hole guarantee (Issue #10476) or hole-to-hole pitch tolerance
+    and source pair (Issue #10825) is dropped alone, so the valid
     declarations beside it keep their effect.  Other schema errors retain
     the regular spec loader's strict behavior.
     """

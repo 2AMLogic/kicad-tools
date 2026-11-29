@@ -1878,6 +1878,7 @@ class TestPreflightMountingHoleFit:
         assert interval["basis"] == "artwork_only"
         assert interval["source"] == "PTH pitch drawing"
         assert "finished pitch" in result.details
+        assert "(artwork only)" in result.details
         if side is None:
             assert result.status == "OK"
             assert interval["status"] == "pass"

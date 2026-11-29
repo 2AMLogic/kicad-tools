@@ -45,12 +45,14 @@ For a part with a `bom_entries[].mounting_holes.pitch` drawing limit, preflight 
 ```yaml
 requirements:
   manufacturing:
-    target_fab: multi-cb
+    target_fab: jlcpcb
     hole_to_hole_pitch_tolerance_mm: 0.05
-    hole_to_hole_pitch_tolerance_source: "Multi-CB Basic Design Rules v2.7, p. 3, PTH-to-PTH in one pass"
+    hole_to_hole_pitch_tolerance_source: "<fabricator document, version, page and table row for PTH-to-PTH distance in one pass>"
 ```
 
-This example covers the mounting pattern. For a 10.08 mm pitch with a 10.10 mm drawing maximum, preflight reports a finished upper limit of 10.13 mm and a 0.03 mm overrun. The export manifest records both ends and the source under `assembly_mounting_hole_fit.data.pitch[].fabricated`. An absent or inapplicable tolerance leaves the finished pitch unassessed and keeps the nominal result visible. Verify finished pitch on the physical boards according to the order's inspection requirements. [Multi-CB tolerance table, p. 3](https://www.multi-circuit-boards.eu/fileadmin/user_upload/downloads/leiterplatten_design-hilfe/Multi-CB-Leiterplatten_Basic-Design-Rules_en.pdf#page=3)
+`target_fab` must be one of the registered `--mfr` profiles (for example `jlcpcb`, `pcbway`, `oshpark`), and the finished pitch is assessed only when the export runs at that same fab. An unregistered name is dropped with a `ignoring project.kct target_fab` warning, the export falls back to the default profile, and the pitch stays unassessed. A fabricator without a manufacturer profile therefore needs one added before its published tolerance can be used here. The tolerance and its source must be the figure published or quoted by the fab you name; the 0.05 mm above is illustrative.
+
+This example covers the mounting pattern. For a 10.08 mm pitch with a 10.10 mm drawing maximum, preflight reports a finished upper limit of 10.13 mm and a 0.03 mm overrun. The export manifest records both ends and the source under `assembly_mounting_hole_fit.data.pitch[].fabricated`. An absent or inapplicable tolerance leaves the finished pitch unassessed and keeps the nominal result visible. Verify finished pitch on the physical boards according to the order's inspection requirements.
 
 ## The Editable Project: One Basename, One Working Revision
 
