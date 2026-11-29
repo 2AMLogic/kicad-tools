@@ -110,7 +110,7 @@ physical junctions for a return around that piece.
 A low-current voltage probe tapping a verified doubled power rail is the one
 loop a declaration may opt into (Issue #10799). With
 ``"branch_check": "conservative"`` the resolver finds the takeoff -- the
-junction nearest the sink that every source-to-sink route crosses -- and
+trunk junction where the unique spur begins -- and
 proves the tap arm by arm instead of refusing it as ``"ambiguous"``: exactly
 one spur must leave the takeoff to the sink, the trunk must reduce to proved
 parallel groups once that spur is set aside, and every rail arm from the
@@ -1914,6 +1914,10 @@ class PathResolution:
         as that via, and the change is dropped on its centreline vias'
         verdict alone.
         """
+        # Each conservative arm must carry the full load on its own, including
+        # a layer change at a via that also stitches the doubled trunk.
+        if self.branch_proof is not None:
+            return self.layer_changes
         grouped = {id(seg) for group in self.parallel_groups for seg in group.segments}
         if not grouped:
             return self.layer_changes
@@ -4274,17 +4278,14 @@ def _contracted_adjacency(
     return adjacency
 
 
-def _last_common_junction(
+def _spur_takeoff(
     adjacency: dict[_Node, list[tuple[_Node, _GraphEdge]]], start: _Node, goal: _Node
 ) -> _Node | None:
-    """The junction nearest ``goal`` that every ``start`` -> ``goal`` route crosses.
+    """Follow bridges back from the sink to the first vertex on a cycle.
 
-    Depth-first from ``start`` with articulation low-links: an ancestor of
-    ``goal`` whose subtree holding ``goal`` sends no edge back above it is
-    one every route must pass through, and the deepest such ancestor is the
-    takeoff. ``start`` itself when ``goal`` hangs directly off it; ``None``
-    when ``goal`` is unreachable. Edge identity, not node identity, tells the
-    arriving tree edge from a parallel edge closing a cycle.
+    A bend, trace split or via along the unique spur can introduce another
+    bridge. Edge identity distinguishes the DFS parent edge from a parallel
+    edge that closes a cycle.
     """
     disc: dict[_Node, int] = {start: 0}
     low: dict[_Node, int] = {start: 0}
@@ -4314,14 +4315,13 @@ def _last_common_junction(
             low[above] = min(low[above], low[node])
     if goal not in disc:
         return None
-    junction, node = start, goal
+    node = goal
     while node != start:
         above = previous[node]
-        if low[node] >= disc[above]:
-            junction = above
+        if low[node] <= disc[above]:
             break
         node = above
-    return junction
+    return node
 
 
 def _simple_routes(
@@ -4384,7 +4384,7 @@ def _prove_branches(
     known: it is enough that each arm and the spur carry the whole declared
     current on their own. The proof is made only when
 
-    * the takeoff -- the junction nearest the sink that every route crosses
+    * the takeoff -- the junction where the spur leaves the doubled trunk
       -- exists, and exactly one simple route leaves it to the sink;
     * the trunk still reduces to a tree of proved parallel groups once the
       spur is pruned as the dead end it is, which is the verification the
@@ -4404,9 +4404,13 @@ def _prove_branches(
     contracted = {edge for array in arrays for edge in array.edges}
     adjacency = _contracted_adjacency(graph, roots, contracted)
     source, sink = roots.get(start, start), roots.get(goal, goal)
-    takeoff = _last_common_junction(adjacency, source, sink)
+    takeoff = _spur_takeoff(adjacency, source, sink)
     if takeoff is None:
         return None, "no route reaches the sink from the source"
+    if takeoff == sink:
+        return None, "the sink lies on a cycle, so the spur is not unique"
+    if takeoff == source:
+        return None, "no rail arms precede the spur"
     spurs = _simple_routes(adjacency, takeoff, sink, 1)
     if spurs is None or len(spurs) != 1:
         return (

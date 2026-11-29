@@ -82,6 +82,8 @@ def _board(
     back_width: float = RAIL_WIDTH_MM,
     spur_gap_mm: float = 0.0,
     feeds: int = 1,
+    bent_spur: bool = False,
+    via_at: tuple[int, int] | None = None,
 ) -> str:
     """The issue's node: J1.1 and J2.1 plated terminals 100 mm apart on y = 50,
     a front rail with a vertex at (60, 50), and a spur from that vertex to U3.1.
@@ -92,12 +94,13 @@ def _board(
     from the rail (every 10 mm from x = 60) joined by a bus along y = 70 into
     the gauge node U3.1 -- several routes to the sink, no unique spur.
     """
+    rail_end = (90, 50) if via_at == (90, 50) else (120, 50)
     segments: list[tuple[tuple[float, float], tuple[float, float], float, str]] = [
         ((20, 50), (60, 50), RAIL_WIDTH_MM, "F.Cu"),
-        ((60, 50), (120, 50), RAIL_WIDTH_MM, "F.Cu"),
+        ((60, 50), rail_end, RAIL_WIDTH_MM, "F.Cu"),
     ]
     if back == "coincident":
-        segments.append(((20, 50), (120, 50), back_width, "B.Cu"))
+        segments.append(((20, 50), rail_end, back_width, "B.Cu"))
     elif back == "detour":
         y = 54
         segments += [
@@ -109,16 +112,27 @@ def _board(
         xs = [60 + 10 * i for i in range(feeds)]
         segments += [((x, 50), (x, 70), spur_width, "F.Cu") for x in xs]
         segments.append(((xs[0], 70), (xs[-1], 70), spur_width, "F.Cu"))
+    elif bent_spur:
+        segments.append(((60, 50), (65, 60), spur_width, "F.Cu"))
+        layer = "B.Cu" if via_at == (65, 60) else "F.Cu"
+        segments.append(((65, 60), (60, 70), PROBE_WIDTH_MM, layer))
     elif spur_gap_mm:
         segments.append(((60, 50), (60, 60), spur_width, "F.Cu"))
         segments.append(((60, 60 + spur_gap_mm), (60, 70), spur_width, "F.Cu"))
     else:
         segments.append(((60, 50), (60, 70), spur_width, "F.Cu"))
+    if rail_end == (90, 50):
+        segments.append((rail_end, (120, 50), RAIL_WIDTH_MM, "F.Cu"))
+        if back == "coincident":
+            segments.append((rail_end, (120, 50), back_width, "B.Cu"))
     copper = "\n".join(
         f'  (segment (start {start[0]} {start[1]}) (end {end[0]} {end[1]}) (width {width}) (layer "{layer}") (net 1)\n'
         f'    (uuid "00000000-0000-0000-0000-{index:012d}"))'
         for index, (start, end, width, layer) in enumerate(segments, start=1)
     )
+    if via_at is not None:
+        x, y = via_at
+        copper += f'\n  (via (at {x} {y}) (size 0.6) (drill 0.2) (layers "F.Cu" "B.Cu") (net 1))'
     return _BOARD_TEMPLATE.format(copper=copper)
 
 
@@ -394,6 +408,44 @@ class TestAmpacityCheck:
         assert "spur trace on F.Cu too narrow for 1A continuous" in error["message"]
         assert error["actual_value"] == pytest.approx(0.2)
         assert error["required_value"] == pytest.approx(0.3004, abs=1e-3)
+
+    @pytest.mark.parametrize("via_at", [None, (65, 60)], ids=["bend", "bend-with-via"])
+    def test_multisegment_spur_starts_at_the_rail(self, tmp_path: Path, via_at) -> None:
+        pcb = _write_board(
+            tmp_path / "b.kicad_pcb",
+            back="coincident",
+            bent_spur=True,
+            via_at=via_at,
+            spur_width=0.2,
+        )
+        sidecar = _write_sidecar(tmp_path / "cp.json", _probe_spec(continuous_a=1.0))
+        proof = _probe(_run_audit(pcb, sidecar))["branch_proof"]
+        assert proof["takeoff"] == [60, 50]
+        assert proof["takeoff_layer"] == "F.Cu"
+        assert [arm["length_mm"] for arm in proof["arms"]] == [40, 160]
+        first, last = proof["spur"]["segments"]
+        assert first["start"] == [60, 50]
+        assert first["end"] == last["start"] == [65, 60]
+        assert last["end"] == [60, 70]
+        assert last["layer"] == ("B.Cu" if via_at else "F.Cu")
+        code, findings = _run_check(pcb, sidecar, tmp_path)
+        assert code == 2
+        (error,) = [v for v in findings if v["severity"] == "error"]
+        assert "spur trace on F.Cu too narrow for 1A continuous" in error["message"]
+
+    def test_probe_checks_a_trunk_stitching_via_at_full_current(self, tmp_path: Path) -> None:
+        pcb = _write_board(
+            tmp_path / "b.kicad_pcb", back="coincident", via_at=(90, 50), spur_width=2
+        )
+        sidecar = _write_sidecar(tmp_path / "cp.json", _probe_spec(continuous_a=2.0))
+        assert _probe(_run_audit(pcb, sidecar))["branch_proof"]["takeoff"] == [60, 50]
+        _, findings = _run_check(pcb, sidecar, tmp_path)
+        (via,) = [
+            v for v in findings if "BANK_PROBE" in v["items"] and "changes layer" in v["message"]
+        ]
+        assert via["location"] == [90, 50]
+        assert via["actual_value"] == pytest.approx(1.22, abs=0.01)
+        assert via["required_value"] == 2.0
 
     def test_insufficient_arm_is_reported_as_that_arm(self, tmp_path: Path) -> None:
         """Only the rear rail is thin; the direct front arm and the spur are fine."""

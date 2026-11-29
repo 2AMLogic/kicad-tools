@@ -2107,10 +2107,10 @@ it instead, arm by arm:
  "branch_check": "conservative"}
 ```
 
-The resolver finds the **takeoff** -- the junction nearest the sink that every
-source-to-sink route crosses -- and requires that exactly one spur leaves it
-to the sink. The trunk must then still reduce to proved parallel groups once
-that spur is set aside, which is the same verification the force path's own
+The resolver finds the **takeoff** -- the junction where the unique spur leaves
+the doubled trunk. Bends, trace splits and vias along the spur belong to it.
+The trunk must still reduce to proved parallel groups once that spur is set
+aside, which is the same verification the force path's own
 resolution demands of the same copper. Each simple route from the source to
 the takeoff is a **rail arm**, and every arm and the spur are each judged
 **alone** at the path's full declared current: no current is divided among
