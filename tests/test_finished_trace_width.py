@@ -206,6 +206,37 @@ def test_missing_project_and_duplicate_state_fail_before_native_drc(tmp_path, ca
     assert "unique" in capsys.readouterr().err
 
 
+def test_pair_groups_feed_the_same_electrical_screen(tmp_path, monkeypatch, capsys):
+    from kicad_tools.cli import main
+    from kicad_tools.creepage import finished_width
+
+    board = tmp_path / "board.kicad_pcb"
+    state = tmp_path / "run.json"
+    state.write_text('{"HV": 100, "REF": 0, "SENSE": 3}')
+    groups = tmp_path / "pairs.json"
+    groups.write_text(
+        '{"groups":{"high":["HV"],"low":["REF","SENSE"]},"comparisons":[["high","low"]]}'
+    )
+    selections = []
+
+    def record(pcb, mfr, order, states, pairs, **options):
+        selections.append(pairs)
+        return {"passed": True}
+
+    monkeypatch.setattr(finished_width, "screen", record)
+    args = ["finished-width", str(board), "--state", f"run={state}", "--pair-groups", str(groups)]
+    assert main(args) == 0
+    pair_list = [("HV", "REF"), ("HV", "SENSE")]
+    assert selections.pop() == pair_list
+
+    assert main([*args, "--pair", "REF", "SENSE", "--pair-groups", str(groups)]) == 0
+    assert selections.pop() == [("REF", "SENSE"), *pair_list, *pair_list]
+    groups.write_text('{"groups":{},"comparisons":[["absent","missing"]]}')
+    assert main(args) == 2
+    assert str(groups) in capsys.readouterr().err
+    assert not selections
+
+
 def test_ignored_native_short_check_and_trackless_artwork_cannot_pass(tmp_path):
     from kicad_tools.creepage.finished_width import _physical, widen_tracks
     from kicad_tools.schema.pcb import PCB
