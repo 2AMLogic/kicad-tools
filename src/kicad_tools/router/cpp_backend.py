@@ -5791,7 +5791,7 @@ class CppPathfinder:
             if getattr(pad, "through_hole", False) or getattr(pad, "layer_agnostic", False):
                 continue
             layer = getattr(pad, "layer", None)
-            if not hasattr(layer, "value"):
+            if layer is None or not hasattr(layer, "value"):
                 return False
             if self._grid.layer_to_index(layer.value) not in routable:
                 return False
