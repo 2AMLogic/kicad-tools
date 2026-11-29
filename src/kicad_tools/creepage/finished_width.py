@@ -22,7 +22,7 @@ from kicad_tools.creepage.engine import (
 from kicad_tools.creepage.standards import get_standard
 from kicad_tools.geometry.copper import segment_centerline_distance
 from kicad_tools.manufacturers import get_profile
-from kicad_tools.manufacturers.base import load_capability_flags
+from kicad_tools.manufacturers.base import load_trace_width_tolerance
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.sexp import parse_string, source_span
 from kicad_tools.sidecars import resolve_project_rules
@@ -94,20 +94,27 @@ def upper_bound(manufacturer: str, order: dict | None) -> dict:
     """A lower-only tolerance never supplies a finished-width upper bound."""
     profile = get_profile(manufacturer).id
     if order is None:
-        cap = load_capability_flags(profile.replace("-", "_")).get("trace_width_upper")
-        if cap is None:
+        tolerance = load_trace_width_tolerance(profile.replace("-", "_"))
+        if tolerance is None or tolerance.upper_bound is None:
             raise ValueError(
                 f"No verified upper trace-width tolerance for {profile}. Supply --order"
             )
-        bound = {**cap, "manufacturer": profile}
-    else:
-        if not isinstance(order, dict) or order.get("manufacturer") != profile:
-            raise ValueError(f"The order must name the selected manufacturer {profile!r}")
-        unknown = order.keys() - {"manufacturer", "plus_pct", "basis", "source", "retrieved"}
-        if unknown:
-            raise ValueError(f"Unsupported upper-bound order fields: {sorted(unknown)}")
-        bound = dict(order)
-    basis = "capability_page" if order is None else "order_confirmed"
+        if tolerance.basis != "capability_page":
+            raise ValueError("The profile upper bound requires basis='capability_page'")
+        return {
+            "manufacturer": profile,
+            tolerance.upper_bound: getattr(tolerance, tolerance.upper_bound),
+            "basis": tolerance.basis,
+            "source": tolerance.source,
+            "retrieved": tolerance.retrieved,
+        }
+    if not isinstance(order, dict) or order.get("manufacturer") != profile:
+        raise ValueError(f"The order must name the selected manufacturer {profile!r}")
+    unknown = order.keys() - {"manufacturer", "plus_pct", "basis", "source", "retrieved"}
+    if unknown:
+        raise ValueError(f"Unsupported upper-bound order fields: {sorted(unknown)}")
+    bound = dict(order)
+    basis = "order_confirmed"
     if (
         bound.get("basis") != basis
         or not isinstance(bound.get("source"), str)
@@ -129,20 +136,24 @@ def upper_bound(manufacturer: str, order: dict | None) -> dict:
     return bound
 
 
-def _width_mm(nominal: Decimal, percent: Decimal) -> Decimal:
+def _width_mm(nominal: Decimal, percent: Decimal, extra_mm: Decimal) -> Decimal:
     try:
-        return (nominal * (1 + percent / 100)).quantize(Decimal("0.000001"), rounding=ROUND_CEILING)
+        upper = nominal * (1 + percent / 100) + extra_mm
+        return upper.quantize(Decimal("0.000001"), rounding=ROUND_CEILING)
     except InvalidOperation as exc:
-        raise ValueError(
-            f"Unrepresentable finished track width for {nominal} mm and +{percent}%"
-        ) from exc
+        raise ValueError(f"Unrepresentable finished track width for {nominal} mm") from exc
 
 
-def widen_tracks(source: str, plus_pct: float) -> str:
+def widen_tracks(
+    source: str, plus_pct: float | None = None, *, plus_mm: float | None = None
+) -> str:
     """Replace only the width forms of top-level routed segments and copper arcs."""
-    percent = Decimal(str(plus_pct))
-    if not percent.is_finite() or percent < 0:
-        raise ValueError("The finished-width upper percentage must be finite and nonnegative")
+    if (plus_pct is None) == (plus_mm is None):
+        raise ValueError("Specify exactly one finished-width increase in percent or mm")
+    percent = Decimal(str(plus_pct)) if plus_pct is not None else Decimal(0)
+    extra_mm = Decimal(str(plus_mm)) if plus_mm is not None else Decimal(0)
+    if any(not value.is_finite() or value < 0 for value in (percent, extra_mm)):
+        raise ValueError("The finished-width increase must be finite and nonnegative")
     root = parse_string(source)
     if root.name != "kicad_pcb":
         raise ValueError("Expected a KiCad PCB")
@@ -175,7 +186,7 @@ def widen_tracks(source: str, plus_pct: float) -> str:
         width_span = source_span(widths[0])
         assert width_span is not None
         left, right = width_span
-        finished = format(_width_mm(nominal, percent), "f").rstrip("0").rstrip(".")
+        finished = format(_width_mm(nominal, percent, extra_mm), "f").rstrip("0").rstrip(".")
         pieces.extend((source[cursor : start + left], f"(width {finished})"))
         cursor = start + right
     if not pieces:
@@ -313,7 +324,9 @@ def screen(
         for path in resolve_project_rules(pcb_path, project, allow_default=allow_default_rules)
     }
     source = raw.decode("utf-8")
-    upper = widen_tracks(source, bound["plus_pct"])
+    upper = widen_tracks(source, bound.get("plus_pct"), plus_mm=bound.get("plus_mm"))
+    percent = Decimal(str(bound.get("plus_pct", 0)))
+    extra_mm = Decimal(str(bound.get("plus_mm", 0)))
     audit = {}
     with tempfile.TemporaryDirectory(prefix="kct-finished-width-") as temp:
         base = Path(temp).resolve()
@@ -356,7 +369,7 @@ def screen(
                             "layer": seg.layer,
                             "nominal_mm": seg.width,
                             "upper_mm": float(
-                                _width_mm(Decimal(str(seg.width)), Decimal(str(bound["plus_pct"])))
+                                _width_mm(Decimal(str(seg.width)), percent, extra_mm)
                             ),
                         }
                         for kind, tracks in (("segment", pcb.segments), ("arc", pcb.arcs))
