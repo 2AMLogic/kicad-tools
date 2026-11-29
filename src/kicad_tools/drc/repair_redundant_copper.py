@@ -54,7 +54,7 @@ Usage:
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -72,6 +72,7 @@ if TYPE_CHECKING:
     from kicad_tools.manufacturers.base import DesignRules
 
 Point2 = tuple[float, float]
+FindingKey = tuple[str, tuple[str, ...]]
 
 #: Chain rules this module repairs; the other ``redundant_copper_*`` findings
 #: (duplicates, fragments, off-centre via ends) are other tools' and are
@@ -142,6 +143,7 @@ class CopperEdit:
     template: str = ""
     witnesses: tuple[str, ...] = ()
     duplicate_copper: bool = False
+    finding_site: str = ""
 
     @property
     def uuid(self) -> str:
@@ -151,9 +153,10 @@ class CopperEdit:
         return self.added[0].uuid if self.added else ""
 
     @property
-    def finding(self) -> tuple[str, tuple[str, ...]]:
-        """``(rule, witnesses)``: the finding the edit clears."""
-        return self.rule_id, self.witnesses
+    def finding(self) -> FindingKey:
+        """Identify the finding, including which end of a tap the edit repairs."""
+        witnesses = self.witnesses + (self.finding_site,) if self.finding_site else self.witnesses
+        return self.rule_id, witnesses
 
     @property
     def uuids(self) -> frozenset[str]:
@@ -209,15 +212,25 @@ class CopperUnrepaired:
     net_name: str
     reason: str
     detail: str = ""
+    witnesses: tuple[str, ...] = ()
+    layer: str = ""
+    location: Point2 | None = None
+
+    @property
+    def finding(self) -> FindingKey:
+        return self.rule_id, self.witnesses
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        record: dict[str, Any] = {
             "rule": self.rule_id,
             "uuid": self.uuid,
             "net": self.net_name,
             "reason": self.reason,
             "detail": self.detail,
         }
+        if self.location is not None:
+            record.update(layer=self.layer, location=self.location)
+        return record
 
 
 @dataclass
@@ -232,10 +245,26 @@ class RedundantCopperResult:
     def repaired(self) -> int:
         return len(self.edits)
 
-    def skip(self, rule_id: str, uuid: str, net_name: str, reason: str, detail: str = "") -> None:
+    def skip(
+        self,
+        rule_id: str,
+        uuid: str,
+        net_name: str,
+        reason: str,
+        detail: str = "",
+        *,
+        layer: str = "",
+        location: Point2 | None = None,
+    ) -> None:
         self.unrepaired.append(
             CopperUnrepaired(
-                rule_id=rule_id, uuid=uuid, net_name=net_name, reason=reason, detail=detail
+                rule_id=rule_id,
+                uuid=uuid,
+                net_name=net_name,
+                reason=reason,
+                detail=detail,
+                layer=layer,
+                location=location,
             )
         )
 
@@ -489,23 +518,30 @@ class RedundantCopperRepairer:
                     declined[(rule_id, witnesses)] = edit
             if not progressed:
                 break
-        for finding in self._live_findings():
-            witnesses = tuple(finding.witnesses)
-            result.unrepaired.append(
-                CopperUnrepaired(
-                    rule_id=finding.rule_id,
-                    uuid=witnesses[0] if witnesses else "",
-                    net_name=finding.nets[0] if finding.nets else "",
-                    reason=declined.get((finding.rule_id, witnesses), "not_planned"),
-                )
-            )
+        result.unrepaired.extend(self.remaining_findings(declined))
         return result
 
-    def live_findings(self) -> set[tuple[str, tuple[str, ...]]]:
-        """Identities of the repairable findings the rule reports on the board
-        as it stands -- ``CopperEdit.finding`` tuples, so a caller can tell a
-        finding the kept edits cleared from one they did not."""
-        return {(v.rule_id, tuple(v.witnesses)) for v in self._live_findings()}
+    def _residuals(self) -> Iterator[CopperUnrepaired]:
+        for finding in self._live_findings():
+            witnesses = tuple(finding.witnesses)
+            yield CopperUnrepaired(
+                rule_id=finding.rule_id,
+                uuid=witnesses[0] if witnesses else "",
+                net_name=finding.nets[0] if finding.nets else "",
+                reason="not_planned",
+                witnesses=witnesses,
+            )
+
+    def remaining_findings(self, reasons: Mapping[FindingKey, str]) -> list[CopperUnrepaired]:
+        """Read the current board and attach any planning or verification refusal."""
+        remaining = sorted(self._residuals(), key=lambda item: item.finding)
+        for item in remaining:
+            item.reason = reasons.get(item.finding, item.reason)
+        return remaining
+
+    def live_findings(self) -> set[FindingKey]:
+        """Identities of the findings the rule still reports on the current board."""
+        return {item.finding for item in self._residuals()}
 
     def _live_findings(self) -> list[Any]:
         """What the rule reports on the board as it stands now."""
@@ -874,6 +910,7 @@ class RedundantCopperRepairer:
                 uuid=e.uuid,
                 net_name=e.net_name,
                 reason=reason if e is edit else "replanned",
+                witnesses=e.finding[1],
             )
             for e in dropped
         ]
