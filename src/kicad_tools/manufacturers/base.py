@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import fnmatch
 from dataclasses import dataclass, field, replace
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -53,10 +54,12 @@ def load_design_rules_from_yaml(manufacturer_id: str) -> dict[str, DesignRules]:
     # Issue #10803: one process-level finished trace-width tolerance per
     # profile, attached to every stackup config the file defines.
     tolerance = load_trace_width_tolerance(manufacturer_id)
+    # DesignRules exposes the lower bound used by ampacity and its receipts.
+    lower = tolerance.lower_only() if tolerance is not None else None
 
     for config_name, config_data in data.get("design_rules", {}).items():
         config = dict(config_data)
-        config.setdefault("trace_width_tolerance", tolerance)
+        config.setdefault("trace_width_tolerance", lower)
         rules[config_name] = DesignRules(**config)
 
     return rules
@@ -163,13 +166,14 @@ TRACE_WIDTH_TOLERANCE_BASES: tuple[str, ...] = ("capability_page", "order_confir
 
 @dataclass(frozen=True)
 class TraceWidthTolerance:
-    """The lower bound on a trace's *finished* width, with provenance (Issue #10803).
+    """Finished trace-width bounds sharing one source and retrieval date.
 
     IPC-2221 ampacity is checked against the width drawn in the artwork, but
     the fab etches to a tolerance: JLCPCB publishes +/-20 % on track width,
     so a bar drawn at 5.50 mm may arrive at 4.40 mm. This model carries that
     bound so ``path_ampacity`` can screen a nominal pass against the copper
-    the board will actually have. Exactly one bound form is set:
+    the board will actually have. Each declaration has one lower bound and
+    can also specify an upper bound for etch and spacing checks.
 
     Attributes:
         minus_pct: Relative reduction, in percent of the artwork width
@@ -177,12 +181,16 @@ class TraceWidthTolerance:
         minus_mm: Absolute reduction in mm. Never negative.
         min_finished_width_mm: A confirmed finished-width floor in mm. It
             never inflates copper: a segment narrower than the floor falls
-            back to ``fallback`` (the process/order tolerance) instead.
+            back to ``fallback`` (the process/order tolerance) instead. Nor
+            does it make the screen stricter than that fallback: a segment
+            at or above the floor is held to the looser of the two.
         source: Where the figure comes from (a capability-page URL or an
             order-confirmation reference). Mandatory.
         basis: One of :data:`TRACE_WIDTH_TOLERANCE_BASES`.
         retrieved: ISO date the source was read. Mandatory.
         label: Optional short name of the fabricator or order, for messages.
+        plus_pct: Optional upper increase in percent of the artwork width.
+        plus_mm: Optional upper increase in mm, as an alternative to ``plus_pct``.
     """
 
     source: str
@@ -192,13 +200,13 @@ class TraceWidthTolerance:
     minus_mm: float | None = None
     min_finished_width_mm: float | None = None
     label: str = ""
+    plus_pct: float | None = None
+    plus_mm: float | None = None
 
     def __post_init__(self) -> None:
         """Reject a malformed or unattributed tolerance (fail closed).
 
-        Mirrors :class:`DfmThreshold`: provenance is mandatory per number, and
-        a tolerance with no bound, two bounds, or an out-of-range one is a
-        declaration error rather than something to coerce or ignore.
+        Require provenance, one lower bound and at most one upper bound.
         """
         import math
 
@@ -245,6 +253,24 @@ class TraceWidthTolerance:
                 "trace_width_tolerance 'min_finished_width_mm' must be positive, "
                 f"got {self.min_finished_width_mm}"
             )
+        if self.plus_pct is not None and self.plus_mm is not None:
+            raise ValueError("trace_width_tolerance may set only one of 'plus_pct' and 'plus_mm'")
+        if (upper := self.upper_bound) is not None:
+            if _finite(upper) < 0:
+                raise ValueError(f"trace_width_tolerance {upper!r} must be nonnegative")
+            if date.fromisoformat(self.retrieved).isoformat() != self.retrieved:
+                raise ValueError("retrieved must be a YYYY-MM-DD date")
+
+    @property
+    def upper_bound(self) -> str | None:
+        """Return the declared upper bound form, if the source gives one."""
+        if self.plus_pct is not None:
+            return "plus_pct"
+        return "plus_mm" if self.plus_mm is not None else None
+
+    def lower_only(self) -> TraceWidthTolerance:
+        """The declaration used by ampacity, including the source of its lower bound."""
+        return self if self.upper_bound is None else replace(self, plus_pct=None, plus_mm=None)
 
     @property
     def bound(self) -> str:
@@ -262,9 +288,14 @@ class TraceWidthTolerance:
         A ``min_finished_width_mm`` floor never inflates copper: a segment
         narrower than the floor is derated by ``fallback`` (the active
         process/order tolerance) instead, or left at its artwork width when
-        there is none. The other two forms reduce the artwork width and never
-        return a negative figure. :meth:`derated_width_bound` returns the same
-        figure together with the tolerance that gave it.
+        there is none. At or above the floor both figures are valid lower
+        bounds, so the looser one governs and a confirmation can only ever
+        relax the screen, never hold a wide trunk to the floor (Issue
+        #10835); with no ``fallback``, or one whose own floor does not apply
+        to this artwork, the floor alone is the bound. The other two forms
+        reduce the artwork width and never return a negative figure.
+        :meth:`derated_width_bound` returns the same figure together with the
+        tolerance that gave it.
         """
         return self.derated_width_bound(artwork_width_mm, fallback=fallback)[0]
 
@@ -274,20 +305,28 @@ class TraceWidthTolerance:
         """:meth:`derated_width_mm`'s figure, and the tolerance whose bound gave it.
 
         A finding cites the second element, so it names the data a reader has
-        to check (Issue #10839). A ``min_finished_width_mm`` floor holds a
-        segment at or above the floor, and there the floor governs. A narrower
-        segment's figure is ``fallback``'s, and the fallback governs in turn:
-        through its own form or, if it is a floor this segment is below as
-        well, not at all. With no fallback the segment keeps its artwork
-        width, which no tolerance gave (``None``). ``minus_pct`` and
-        ``minus_mm`` always govern their own figure.
+        to check (Issue #10839). Below a ``min_finished_width_mm`` floor the
+        figure is ``fallback``'s, and the fallback governs in turn: through its
+        own form or, if it is a floor this segment is below as well, not at
+        all. With no fallback the segment keeps its artwork width, which no
+        tolerance gave (``None``). At or above the floor the looser of the
+        floor and an *applicable* fallback bound governs (Issue #10835); a
+        fallback whose governing tolerance is ``None`` is inapplicable here
+        and cannot displace the floor. ``minus_pct`` and ``minus_mm`` always
+        govern their own figure.
         """
         if self.min_finished_width_mm is not None:
-            if artwork_width_mm >= self.min_finished_width_mm:
-                return self.min_finished_width_mm, self
+            if artwork_width_mm < self.min_finished_width_mm:
+                if fallback is not None:
+                    return fallback.derated_width_bound(artwork_width_mm)
+                return artwork_width_mm, None
             if fallback is not None:
-                return fallback.derated_width_bound(artwork_width_mm)
-            return artwork_width_mm, None
+                fallback_width, fallback_governing = fallback.derated_width_bound(
+                    artwork_width_mm
+                )
+                if fallback_governing is not None and fallback_width > self.min_finished_width_mm:
+                    return fallback_width, fallback_governing
+            return self.min_finished_width_mm, self
         if self.minus_pct is not None:
             return max(0.0, artwork_width_mm * (1.0 - self.minus_pct / 100.0)), self
         return max(0.0, artwork_width_mm - float(self.minus_mm or 0.0)), self
@@ -304,7 +343,7 @@ class TraceWidthTolerance:
         return f"{bound} track-width tolerance ({where}: {self.source}, retrieved {self.retrieved})"
 
     def to_dict(self) -> dict[str, object]:
-        """The bound that is set plus its provenance, in the sidecar/YAML form."""
+        """Serialize the declared bounds and their shared provenance."""
         data: dict[str, object] = {
             self.bound: getattr(self, self.bound),
             "source": self.source,
@@ -313,6 +352,8 @@ class TraceWidthTolerance:
         }
         if self.label:
             data["label"] = self.label
+        if (upper := self.upper_bound) is not None:
+            data[upper] = getattr(self, upper)
         return data
 
     @classmethod
@@ -328,6 +369,8 @@ class TraceWidthTolerance:
             "minus_pct",
             "minus_mm",
             "min_finished_width_mm",
+            "plus_pct",
+            "plus_mm",
             "source",
             "basis",
             "retrieved",
@@ -352,6 +395,8 @@ class TraceWidthTolerance:
                 minus_mm=data.get("minus_mm"),
                 min_finished_width_mm=data.get("min_finished_width_mm"),
                 label=_text("label"),
+                plus_pct=data.get("plus_pct"),
+                plus_mm=data.get("plus_mm"),
             )
         except ValueError as e:
             raise ValueError(f"{where}: {e}") from e
