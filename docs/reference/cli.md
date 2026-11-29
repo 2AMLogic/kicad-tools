@@ -1333,6 +1333,43 @@ declares an `HV` net class) runs the same measured creepage/clearance audit
 of the requirement is recorded in the report but can never by itself produce
 `passed`; only a thresholded census bound to that PCB and net-class-map can.
 
+**Several installation states, one receipt (Issue #10782).** A board that is
+installed more than once — once with its negative terminal referenced, once
+with its positive terminal referenced — is reviewed under one voltage map per
+state, and a receipt covering only one of them can sign off a board that fails
+under the other. Declare the states in the project TOML (`.kicad-tools.toml` or
+`kicad-tools.toml`, found the same way as `[readiness] output_root`):
+
+```toml
+[readiness]
+output_root = "output"
+
+[[readiness.hv_state]]
+name = "negative_ref"
+voltage_map = "hv/vmap_negative.json"
+
+[[readiness.hv_state]]
+name = "positive_ref"
+voltage_map = "hv/vmap_positive.json"
+```
+
+`kct readiness <board> --hv-standard iec60664 --hv-pollution-degree 2` then
+audits every state against the same checked PCB and settings and records one
+entry per state (name, map path, map SHA-256 and that state's isolation result)
+in `output/readiness/hv-isolation.json`. `hv_isolation` passes only when every
+declared state passes; a failing or unreadable state fails the check (`not_run`
+when its map cannot be read) and is named in the detail and blockers.
+Declared states run even without an HV net-class sidecar. A state whose map
+resolves no HV nets on the checked board cannot pass. Every state's map is
+hash-bound in the receipt's `inputs`. A board-local receipt
+with an explicit `--project-root` records sibling maps under `external_inputs`
+using project-relative paths. `--verify` checks the saved HV evidence against
+the generated receipt and compares each state's map path and hash. A map or
+declaration that changed since sign-off fails even when the changed map would have passed
+on its own. Declared states replace `--voltage-map`; the two cannot be
+combined. A project that passes a single `--voltage-map` keeps its existing
+receipt and evidence format.
+
 **Cross-face creepage.** Use `kct creepage board.kicad_pcb --min 3.3
 --order-thickness-mm 0.80` when ordering a board with a nominal finished
 thickness of 0.80 mm. The census uses this value for paths through a bore or
@@ -1978,6 +2015,103 @@ Declaring `duty_cycle` or `pulse_duration_s` without `pulsed_a`, or a
 half-declared waveform reads like modeled intent while leaving the checker
 to guess. Omitting all three leaves a purely continuous declaration whose
 results are unchanged.
+
+##### Finished trace-width tolerance (`trace_class`, `trace_width_tolerance`)
+
+The IPC-2221 check runs on the width drawn in the artwork, but the fab
+etches to a tolerance. JLCPCB publishes a ±20 % track-width tolerance, so a
+5.50 mm bar may arrive at 4.40 mm: a pair of matched front/back bars that
+carries 13.47 A RMS passes on paper at 1 oz (2 × 5.50 = 11.0 mm against the
+10.848 mm requirement) yet is 8.80 mm finished (issue #10803). Every width
+judgement `path_ampacity` makes -- a parallel group (each layer on its
+own), a single segment, a cap joint and an operating-case element -- is
+therefore made twice: at the artwork width and at the finished-width lower
+bound of the active tolerance, and the two ways of missing are reported
+apart:
+
+| Outcome | `margin_status` | Finding |
+|---------|-----------------|---------|
+| artwork width below the requirement | `nominal_shortfall` | `error`: "too narrow"; names the finished width and the tolerance when one is active |
+| artwork width passes, finished-width lower bound does not | `finished_width_shortfall` | `error`: "passes nominal artwork width but fails at the finished-width lower bound" |
+| both pass | — | nothing; the screening record below shows the six values |
+
+Both are errors, so `kct check` fails either way; `margin_status` rides on
+the finding in `--format json` and is never part of its waiver key, so an
+existing waiver for the copper keeps matching whichever class it is. The
+message of either finding states the artwork width, the tolerance assumed
+and its provenance, the copper weight and layer class, the derated width and
+the required width together. Only the PCB copper is derated: a buttress
+wire's cross-section credit (`reinforcement_eligible` with a placed wire) is
+added whole.
+
+The tolerance in force for a path is resolved in this order:
+
+1. the entry for the path's `trace_class` under `trace_width_tolerance.trace_classes`
+   (a class the sidecar does not declare is an `error`, and the path is then
+   screened at the next available data);
+2. the sidecar's order-level `trace_width_tolerance.default`;
+3. the `--mfr` profile's own figure (`jlcpcb` and `jlcpcb-tier1` record
+   JLCPCB's published −20 %, citing the capability page);
+4. nothing: `oshpark`, `pcbway`, `seeed` and `flashpcb` record no tolerance
+   data, so under those profiles the check runs at nominal width only and
+   adds a `warning` per resolved path saying so -- it never borrows another
+   fab's number.
+
+```json
+{
+  "paths": [
+    {"name": "VBUS_BANK", "net": "/VBUS",
+     "source": {"ref": "J1", "pad": "1"}, "sink": {"ref": "J2", "pad": "1"},
+     "continuous_a": 1.32, "pulsed_a": 30.0, "duty_cycle": 0.2, "pulse_duration_s": 0.5,
+     "reinforcement_eligible": true, "trace_class": "power_bar"}
+  ],
+  "trace_width_tolerance": {
+    "default": {"minus_pct": 15.0, "basis": "capability_page",
+                "source": "https://example-fab.example/capabilities", "retrieved": "2026-11-29"},
+    "trace_classes": {
+      "power_bar": {"min_finished_width_mm": 5.45, "basis": "order_confirmed",
+                    "source": "JLCPCB order 12345 confirmation", "retrieved": "2026-11-29"}}
+  }
+}
+```
+
+- **A tolerance sets exactly one bound.** `minus_pct` (percent of the
+  artwork width, in `[0, 100)`), `minus_mm` (an absolute reduction, never
+  negative) or `min_finished_width_mm` (a confirmed finished-width floor,
+  positive). A floor never inflates copper: a segment at or above the floor
+  is held to the floor, and a narrower one -- a single-sided neck -- falls
+  back to the order default, else the profile's tolerance, else its own
+  artwork width.
+- **Provenance is mandatory.** Every entry carries `source`, `retrieved`
+  (an ISO date) and `basis`, one of `capability_page` (the fab's published
+  figure) or `order_confirmed` (a minimum the fab confirmed for this
+  order). A `trace_classes` entry must be `order_confirmed`: it is a
+  tighter, fabricator-confirmed minimum for that class, and that is the
+  only basis that may relax the screen.
+- **Malformed data fails at load time.** An out-of-range or non-finite
+  bound, two bounds at once, a missing `source` / `retrieved` / `basis`, an
+  unknown `basis` or key, or a `trace_classes` entry that is not
+  `order_confirmed` is rejected when the sidecar loads, exactly like a
+  malformed path: exit 1 for an explicit `--current-paths`, a stderr
+  warning and no paths for an auto-discovered file.
+- **Where it is judged.** `kct route`'s post-route DRC and `kct check`
+  screen at the finished-width bound, and `kct route` re-emits the
+  `trace_width_tolerance` section and each path's `trace_class` next to
+  the paths. `kct pcb reinforce` and `kct pcb prune` read only `paths`.
+  `kct route-link` sizes its links to the nominal requirement and its own
+  commit gate judges nominal width only; the finished-width shortfall, if
+  any, is the final `kct check`'s finding.
+- **Passing paths are on the record too.** `kct check --format json` (and
+  the `--output` file) carries a top-level `path_ampacity_screenings` list
+  whenever a path was screened -- omitted otherwise -- with one record per
+  resolved path (plus one per path of an operating-case element that fails):
+  the path, its `trace_class`, the tolerance and its provenance, where the
+  tolerance came from (`trace_class`, `order_default` or
+  `manufacturer_profile`), the worst `status`, and one `elements` entry per
+  piece of copper judged holding `artwork_width_mm`, `wire_credit_mm`,
+  `derated_width_mm`, `required_width_mm`, `copper_weight_oz`,
+  `layer_class` and `location` (a group's layers under `members`).
+  `kct check --verbose` prints the same figures as a table.
 
 ##### Operating cases: paths active at the same time (`cases`)
 

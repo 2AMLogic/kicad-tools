@@ -17,7 +17,8 @@ class _ReadinessVoltageMap(argparse.Action):
         if getattr(namespace, self.dest, None) is not None:
             raise argparse.ArgumentError(
                 self,
-                "a readiness receipt supports one voltage map. Run each installation separately.",
+                "--voltage-map accepts one voltage map. Declare multiple installation states "
+                "in the project TOML using [[readiness.hv_state]].",
             )
         setattr(namespace, self.dest, values)
 

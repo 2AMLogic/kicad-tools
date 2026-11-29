@@ -24,6 +24,7 @@ from kicad_tools.cli.copper_weight import add_check_copper_argument
 from kicad_tools.cli.export_cmd import (
     STACKUP_ID_CHOICES,
     STACKUP_ID_HELP,
+    USE_PROJECT_RULES_HELP,
     VERIFY_REVIEWED_COPPER_HELP,
 )
 from kicad_tools.cli.format_options import add_format_flag
@@ -10769,6 +10770,12 @@ def _add_export_parser(subparsers) -> None:
         dest="export_no_project_zip",
         action="store_true",
         help="Skip KiCad project ZIP creation",
+    )
+    export_parser.add_argument(
+        "--use-project-rules",
+        dest="export_use_project_rules",
+        action="store_true",
+        help=USE_PROJECT_RULES_HELP,
     )
     export_parser.add_argument(
         "--no-ampacity-rules",

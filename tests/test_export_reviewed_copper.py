@@ -1054,3 +1054,130 @@ def test_working_copy_restores_only_selected_sheets_inside_an_output(tmp_path):
             assert not source.samefile(target)
     finally:
         workspace.close()
+
+
+@needs_kicad_cli
+def test_use_project_rules_ships_authored_project_and_saved_copper(tmp_path):
+    board = _four_layer_board(tmp_path / "board.kicad_pcb", inner_zone=True)
+    project = board.with_suffix(".kicad_pro")
+    rules = board.with_suffix(".kicad_dru")
+    project.write_text('{"meta":{"version":1}}\n')
+    rules.write_text("(version 1)\n")
+    out = tmp_path / "mfg"
+    args = [
+        "export",
+        str(board),
+        *_EXPORT_ARGS,
+        "--use-project-rules",
+        "--no-silk-fix",
+        "-o",
+        str(out),
+    ]
+    # The fixture's saved inner pour is empty. The plotter fills it in a copy.
+    # The authored export must withhold that package and leave the sources alone.
+    saved = board.read_bytes()
+    assert cli_main(args) == 1
+    assert not list(out.glob("*"))
+    assert _layers(_report(_diagnostics(out)))["In1.Cu"]["added_mm2"] > 1.0
+    assert board.read_bytes() == saved
+    subprocess.run(
+        [
+            str(find_kicad_cli()),
+            "pcb",
+            "drc",
+            "--refill-zones",
+            "--save-board",
+            "-o",
+            str(tmp_path / "refill.rpt"),
+            str(board),
+        ],
+        check=True,
+    )
+    authored = {f.name: f.read_bytes() for f in (board, project, rules)}
+    reference = tmp_path / "reference"
+    reference.mkdir()
+    subprocess.run(
+        [
+            str(find_kicad_cli()),
+            "pcb",
+            "export",
+            "gerbers",
+            "--layers",
+            ",".join(_LAYERS),
+            "-o",
+            str(reference),
+            str(board),
+        ],
+        check=True,
+    )
+    assert cli_main(args) == 0
+    assert (
+        json.loads((out / "manifest.json").read_text())["native_rule_source"]
+        == "existing_project_files"
+    )
+    with zipfile.ZipFile(out / "kicad_project.zip") as project_zip:
+        for name, data in authored.items():
+            assert (board.parent / name).read_bytes() == project_zip.read(name) == data
+    with zipfile.ZipFile(out / "gerbers/gerbers.zip") as gerbers:
+        for member in _MEMBERS:
+            assert _geometry(reference, member).equals(_geometry(gerbers, member))
+
+
+@needs_kicad_cli
+def test_scratch_fill_ships_the_native_project_clearance(tmp_path):
+    board = _four_layer_board(tmp_path / "board.kicad_pcb", inner_zone=True)
+    # A keepout triggers the scratch fill but contributes no polygon copper.
+    board.write_text(
+        board.read_text().replace("(priority 0)", "(keepout (copperpour not_allowed))")
+    )
+    project = json.loads((Path(__file__).parent / "fixtures/pcbnew_default.kicad_pro").read_text())
+    project["board"]["design_settings"]["rules"]["min_clearance"] = 0.42
+    project["net_settings"]["classes"][0]["clearance"] = 0.42
+    board.with_suffix(".kicad_pro").write_text(json.dumps(project))
+    board.with_suffix(".kicad_dru").write_text("(version 1)\n")
+
+    reference = tmp_path / "reference"
+    subprocess.run(
+        [str(find_kicad_cli()), "pcb", "export", "gerbers", "-o", str(reference), str(board)],
+        check=True,
+    )
+    expected = json.loads(next(reference.glob("*.gbrjob")).read_text())["DesignRules"]
+    assert {row["Layers"]: row["PadToPad"] for row in expected} == {"Outer": 0.42, "Inner": 0.42}
+
+    out = tmp_path / "mfg"
+    assert (
+        cli_main(
+            [
+                "export",
+                str(board),
+                *_EXPORT_ARGS,
+                "--use-project-rules",
+                "--no-silk-fix",
+                "-o",
+                str(out),
+            ]
+        )
+        == 0
+    )
+    with zipfile.ZipFile(out / "gerbers/gerbers.zip") as archive:
+        job = next(name for name in archive.namelist() if name.endswith(".gbrjob"))
+        assert json.loads(archive.read(job))["DesignRules"] == expected
+
+
+@needs_kicad_cli
+def test_standalone_library_export_records_kicad_defaults(tmp_path):
+    board = _four_layer_board(tmp_path / "board.kicad_pcb")
+    out = tmp_path / "mfg"
+    config = ManufacturingConfig(
+        output_dir=out,
+        emit_drc_constraints=False,
+        preflight=PreflightConfig(skip_all=True),
+        silk_fix=False,
+        bom_source="pcb",
+        include_report=False,
+    )
+    result = ManufacturingPackage(board, manufacturer="jlcpcb", config=config).export()
+    assert result.success, result.errors
+    assert json.loads((out / "manifest.json").read_text())["native_rule_source"] == "kicad_defaults"
+    with zipfile.ZipFile(out / "kicad_project.zip") as archive:
+        assert archive.namelist() == [board.name]
