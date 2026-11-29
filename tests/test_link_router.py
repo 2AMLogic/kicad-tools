@@ -212,6 +212,21 @@ class TestMaskLands:
         assert spreader.mask_layers == frozenset()
         assert back.mask_layers == frozenset()
 
+    def test_a_separately_exposed_land_ignores_a_distant_same_numbered_pad(self, tmp_path):
+        """Issue #9424: a land exposed by its own unnumbered aperture keeps its keepout.
+
+        A distant pad that merely shares the number must not turn the land's
+        endpoint protection off (it is not part of the same physical stack).
+        """
+        land, far = self._pads(
+            tmp_path,
+            '(pad "1" smd rect (at 0 0) (size 0.3 0.7) (layers "F.Cu") (net 1 "GND"))\n'
+            '(pad "" smd rect (at 0 0) (size 0.5 0.9) (layers "F.Mask"))\n'
+            '(pad "1" smd rect (at 4 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "GND"))\n',
+        )
+        assert land.mask_layers == {"F.Cu"}
+        assert far.mask_layers == {"F.Cu"}
+
     def test_a_bare_copper_land_keeps_its_copper(self, tmp_path):
         """Control: no shape of the pad opens a mask, so its copper stays the land, as before."""
         (pad,) = self._pads(
