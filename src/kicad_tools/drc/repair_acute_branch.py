@@ -31,11 +31,18 @@ differential-pair length skew, foreign clearance at the pair requirement, pad
 mask-opening zones, the physical-gap slit oracle (the ``redundant_copper``
 rule's gates), ``sharp_trace_corner``'s own test at every new vertex, and no
 ``redundant_copper`` finding naming a new leg -- and the first legal candidate
-in that order is kept.  What the gates cannot see is the calling
-transaction's (``kct fix-drc --only acute-branch``): it re-checks the saved,
-refilled board with ``kct check``'s rule set and native DRC and hands a
-failing edit back to :meth:`veto`, which refuses the landing so the next
-planning round takes the tap's next candidate.
+in that order is kept.  A finding the entry *uncovers* is different: a
+right-angle landing turns Board 03's JOY_X trunk into a staircase the rule
+could not report under a 45-degree tap.  That staircase is the
+redundant-copper repairer's to rewrite, so the tap and its rewrite are one
+candidate (Issue #10847): kept together when the rewrite, planned by that
+repairer's own gates on the tap's net and layer, clears every finding the tap
+exposed, and refused together when it cannot -- a locked track, a path the
+board cannot reproduce -- leaving the copper as it was.  What the gates cannot
+see is the calling transaction's (``kct fix-drc --only acute-branch``): it
+re-checks the saved, refilled board with ``kct check``'s rule set and native
+DRC and hands a failing edit back to :meth:`veto`, which refuses the landing
+so the next planning round takes the tap's next candidate.
 
 An edit is a value, not a mutation: the board is the input plus the edits kept
 so far, so a veto puts the tap back exactly as it was written, without an
@@ -72,6 +79,10 @@ from ..validate.rules.sharp_trace_corner import (
     sharp_vertex,
 )
 from .repair_redundant_copper import (
+    _MAX_PLAN_ROUNDS as _CLEANUP_ROUNDS,
+)
+from .repair_redundant_copper import (
+    REPAIRED_RULES,
     AddedSegment,
     CopperEdit,
     CopperUnrepaired,
@@ -103,8 +114,14 @@ class AcuteBranchResult(RedundantCopperResult):
     """What one planning run kept and what it could not clear.
 
     The redundant-copper result's shape (Issue #10667): ``kct fix-drc`` reads
-    either edit pass the same way.
+    either edit pass the same way.  ``edits`` also carries the staircase
+    rewrites kept with a tap (Issue #10847); ``repaired`` counts the sharp
+    corners cleared, one per tap edit, as the pass's ``N/M`` accounts them.
     """
+
+    @property
+    def repaired(self) -> int:
+        return sum(edit.rule_id == REPAIRED_RULE for edit in self.edits)
 
 
 @dataclass(frozen=True)
@@ -600,9 +617,10 @@ class AcuteBranchRepairer(RedundantCopperRepairer):
                     declined.pop((REPAIRED_RULE, witnesses), None)
                 if not site.tasks:
                     continue
-                kept = self._plan_site(site, pairs.get(site.net_number), declined)
-                result.edits.extend(kept)
-                progressed = progressed or bool(kept)
+                taps, cleanup = self._plan_site(site, pairs.get(site.net_number), declined)
+                result.edits.extend(taps)
+                result.edits.extend(cleanup)
+                progressed = progressed or bool(taps)
             if not progressed:
                 break
         result.unrepaired.extend(self.remaining_findings(declined))
@@ -613,14 +631,15 @@ class AcuteBranchRepairer(RedundantCopperRepairer):
         site: _Site,
         partner: int | None,
         declined: dict[tuple[str, tuple[str, ...]], str],
-    ) -> list[CopperEdit]:
+    ) -> tuple[list[CopperEdit], list[CopperEdit]]:
         """Rewrite as many of the vertex's taps as can be, in the order that rewrites the most.
 
         Two taps of one vertex compete for the carrier: planned first, one can
         take the landing the other needs (Board 03's VBUS trunk).  With more
         than one tap every order is tried on the board, and the one that keeps
         the most edits is applied again.  ``declined`` receives why each tap
-        that got no edit has none.
+        that got no edit has none.  Returns the taps' edits and the
+        redundant-copper edits cleared up after them, both in board order.
         """
         tasks = tuple(site.tasks)
         orders: Iterable[tuple[_Task, ...]] = (tasks,)
@@ -629,8 +648,9 @@ class AcuteBranchRepairer(RedundantCopperRepairer):
         best: tuple[_Task, ...] | None = None
         best_count = -1
         for order in orders:
-            count = len(self._apply_order(site, order, partner))
-            self._unapply(count)
+            taps, cleanup = self._apply_order(site, order, partner)
+            self._unapply(len(taps) + len(cleanup))
+            count = len(taps)
             if count > best_count:
                 best, best_count = order, count
                 if best_count == len(tasks):
@@ -644,15 +664,18 @@ class AcuteBranchRepairer(RedundantCopperRepairer):
         order: tuple[_Task, ...],
         partner: int | None,
         declined: dict[tuple[str, tuple[str, ...]], str] | None = None,
-    ) -> list[CopperEdit]:
-        """Plan and apply ``order``'s taps in turn: the edits kept, in order.
+    ) -> tuple[list[CopperEdit], list[CopperEdit]]:
+        """Plan and apply ``order``'s taps in turn: their edits, then the
+        redundant-copper edits that clear what the taps uncovered.
 
         Once the whole order is on the board, no ``redundant_copper`` finding
         may have appeared: not one a new leg is part of, and not one a
         right-angle entry uncovers on the carrier it lands on (Board 03's
         JOY_X trunk is a staircase the rule cannot report under a 45-degree
-        tap).  The order's last edit is put back until none is left, so the
-        next plan takes that tap's next landing.
+        tap).  The uncovered ones go to the redundant-copper repairer's own
+        planner first; when it clears them all, its edits stay with the taps
+        (Issue #10847).  Otherwise the order's last edit is put back until
+        none is left, so the next plan takes that tap's next landing.
         """
         baseline = self._redundant_census(site.net_number)
         kept: list[CopperEdit] = []
@@ -671,11 +694,16 @@ class AcuteBranchRepairer(RedundantCopperRepairer):
                 kept.append(edit)
             elif declined is not None:
                 declined[key] = edit
+        cleanup: list[CopperEdit] = []
         while kept:
             fresh = sorted(
                 rule for rule, _message in self._redundant_census(site.net_number) - baseline
             )
             if not fresh:
+                break
+            cleared = self._clear_exposed(site, partner, baseline)
+            if cleared is not None:
+                cleanup = cleared
                 break
             edit = kept.pop()
             self.veto(edit, f"new_{fresh[0]}")
@@ -684,7 +712,60 @@ class AcuteBranchRepairer(RedundantCopperRepairer):
         if declined is not None:
             for edit in kept:
                 declined.pop(edit.finding, None)
-        return kept
+        return kept, cleanup
+
+    def _clear_exposed(
+        self, site: _Site, partner: int | None, baseline: set[tuple[str, str]]
+    ) -> list[CopperEdit] | None:
+        """Clear the ``redundant_copper`` findings the taps just exposed, with
+        the redundant-copper repairer's own planner and gates.
+
+        Only this net's fresh findings on the tap's layer are planned: copper
+        a finding does not name is not this edit's to change.  Each edit goes
+        on the board at once, so the next one's gates see it, and the findings
+        are re-read after every round as that repairer's own plan does.  When
+        a finding stays, the edits are taken off again and ``None`` is
+        returned: the taps that exposed it are vetoed, not left beside it.
+        """
+        pairs = {} if partner is None else {site.net_number: partner}
+
+        def fresh() -> list[Any]:
+            return [
+                v
+                for v in self._redundant_findings(site.net_number)
+                if (v.rule_id, v.message) not in baseline
+            ]
+
+        cleanup: list[CopperEdit] = []
+        pending = fresh()
+        for _round in range(_CLEANUP_ROUNDS):
+            if not pending:
+                return cleanup
+            progressed = False
+            for finding in pending:
+                if finding.layer != site.layer or finding.rule_id not in REPAIRED_RULES:
+                    continue
+                witnesses = tuple(finding.witnesses)
+                first = self._segment(witnesses[0]) if witnesses else None
+                if first is None:
+                    continue
+                self._bind_gates()  # an earlier edit of this round changed the copper
+                if finding.rule_id == "redundant_copper_covered":
+                    edit: CopperEdit | str = self._plan_covered(
+                        first, finding.rule_id, witnesses, partner
+                    )
+                else:
+                    edit = self._plan_chain(finding.rule_id, witnesses, first, pairs)
+                if isinstance(edit, CopperEdit):
+                    self._edits.append(edit)
+                    self._apply(edit)
+                    cleanup.append(edit)
+                    progressed = True
+            if not progressed:
+                break
+            pending = fresh()
+        self._unapply(len(cleanup))
+        return None
 
     def _unapply(self, count: int) -> None:
         """Take the last ``count`` kept edits off the board, refusing nothing."""
@@ -698,6 +779,10 @@ class AcuteBranchRepairer(RedundantCopperRepairer):
             self._rule_bound = True
 
     def _redundant_census(self, net_number: int) -> set[tuple[str, str]]:
+        """The ``redundant_copper`` findings on one net's tracks, by rule and message."""
+        return {(v.rule_id, v.message) for v in self._redundant_findings(net_number)}
+
+    def _redundant_findings(self, net_number: int) -> list[Any]:
         """The ``redundant_copper`` findings on one net's tracks, as the rule reports them.
 
         The rule's own detectors, run on the net's per-layer groups only: an
@@ -720,7 +805,7 @@ class AcuteBranchRepairer(RedundantCopperRepairer):
             rule._check_chains(group, results)  # noqa: SLF001
             rule._check_covered(group, results)  # noqa: SLF001
         rule._check_via_offcentre(self.pcb, mine, results)  # noqa: SLF001
-        return {(v.rule_id, v.message) for v in results.violations}
+        return list(results.violations)
 
     def _plan_tap(self, site: _Site, task: _Task, partner: int | None) -> CopperEdit | str:
         """The edit that rewrites ``task``'s tap, or why none can."""

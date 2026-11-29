@@ -1309,6 +1309,43 @@ declares an `HV` net class) runs the same measured creepage/clearance audit
 of the requirement is recorded in the report but can never by itself produce
 `passed`; only a thresholded census bound to that PCB and net-class-map can.
 
+**Several installation states, one receipt (Issue #10782).** A board that is
+installed more than once — once with its negative terminal referenced, once
+with its positive terminal referenced — is reviewed under one voltage map per
+state, and a receipt covering only one of them can sign off a board that fails
+under the other. Declare the states in the project TOML (`.kicad-tools.toml` or
+`kicad-tools.toml`, found the same way as `[readiness] output_root`):
+
+```toml
+[readiness]
+output_root = "output"
+
+[[readiness.hv_state]]
+name = "negative_ref"
+voltage_map = "hv/vmap_negative.json"
+
+[[readiness.hv_state]]
+name = "positive_ref"
+voltage_map = "hv/vmap_positive.json"
+```
+
+`kct readiness <board> --hv-standard iec60664 --hv-pollution-degree 2` then
+audits every state against the same checked PCB and settings and records one
+entry per state (name, map path, map SHA-256 and that state's isolation result)
+in `output/readiness/hv-isolation.json`. `hv_isolation` passes only when every
+declared state passes; a failing or unreadable state fails the check (`not_run`
+when its map cannot be read) and is named in the detail and blockers.
+Declared states run even without an HV net-class sidecar. A state whose map
+resolves no HV nets on the checked board cannot pass. Every state's map is
+hash-bound in the receipt's `inputs`. A board-local receipt
+with an explicit `--project-root` records sibling maps under `external_inputs`
+using project-relative paths. `--verify` checks the saved HV evidence against
+the generated receipt and compares each state's map path and hash. A map or
+declaration that changed since sign-off fails even when the changed map would have passed
+on its own. Declared states replace `--voltage-map`; the two cannot be
+combined. A project that passes a single `--voltage-map` keeps its existing
+receipt and evidence format.
+
 **Cross-face creepage.** Use `kct creepage board.kicad_pcb --min 3.3
 --order-thickness-mm 0.80` when ordering a board with a nominal finished
 thickness of 0.80 mm. The census uses this value for paths through a bore or

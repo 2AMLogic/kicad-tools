@@ -19,4 +19,6 @@ def test_readiness_voltage_map_must_be_unambiguous(build, prefix, field, capsys)
     with pytest.raises(SystemExit) as exc:
         parser.parse_args([*args, "--voltage-map", "negative.json"])
     assert exc.value.code == 2
-    assert "one voltage map" in capsys.readouterr().err
+    message = capsys.readouterr().err
+    assert "one voltage map" in message
+    assert "[[readiness.hv_state]]" in message

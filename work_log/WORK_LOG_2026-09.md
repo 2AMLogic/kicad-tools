@@ -2,6 +2,24 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-09-29
+
+- **PR #5806**: chore(loom): pin #5783's lease-guard files so resync stops failing
+- **PR #5799**: docs(research): benchmark KRT on boards 04/05/07 and fix the harness timeout leak
+- **Issue #5790** (closed): research: extend KRT benchmark to boards 04/05/07 (fanout, length-matching, dense bundles) + fix reproduce command
+- **PR #5797**: fix(router): default kct route to reserve declared plane layers from signal
+- **PR #5796**: chore(claude): fix malformed ./scripts/** Bash permission rules
+- **PR #5794**: fix(router): exclude already-connected nets from --preserve-existing route set
+- **PR #5793**: chore(loom): discover_epic_children gains a title-prefix epic-child source
+- **PR #5792**: chore(loom): scope sweep-lease peer check to same-issue, add worktree co-occupancy guard
+- **Issue #5791** (closed): champion-common.md: discover_epic_children misses title-prefix-only phase issues (recurred on #5774 and #5784)
+- **Issue #5789** (closed): kct route routes signals on declared reference-plane layers by default (board 06: 22.8 mm on In1.Cu); default --reserve-plane-layers on
+- **Issue #5788** (closed): kct route --preserve-existing re-routes already-complete nets and drops their copper (board 06a: 64/64 LVDS segments lost)
+- **Issue #5783** (closed): loom: sweep-lease mechanism failed to prevent 4-way concurrent claim + worktree collision on issue #5781
+- **PR #5780**: ci(release): tag merged release SHA, GitHub Release, PyPI check (#5777)
+- **Issue #5777** (closed): [Epic #5774] Phase 3: tag merged SHA, publish via workflow_call, GitHub Release on release-PR merge
+- **Issue #5774** (closed): Epic: automated daily releases through CI
+
 ### 2026-09-28
 
 - **PR #5782**: docs(research): compare and benchmark KiCadRoutingTools vs kct route (#5781)
