@@ -267,7 +267,8 @@ class TraceWidthTolerance:
         there is none. At or above the floor both figures are valid lower
         bounds, so the looser one governs and a confirmation can only ever
         relax the screen, never hold a wide trunk to the floor (Issue
-        #10835); with no ``fallback`` the floor alone is the bound. The
+        #10835); with no ``fallback``, or one whose own floor does not apply
+        to this artwork, the floor alone is the bound. The
         other two forms reduce the artwork width and never return a
         negative figure.
         """
@@ -277,7 +278,17 @@ class TraceWidthTolerance:
             )
             if artwork_width_mm < self.min_finished_width_mm:
                 return fallback_width if fallback_width is not None else artwork_width_mm
-            if fallback_width is None:
+            # A floor-form fallback guarantees nothing for artwork narrower
+            # than its own floor (it would return the raw artwork width), so
+            # only a bound that applies to this artwork may relax the screen.
+            if (
+                fallback_width is None
+                or fallback is None
+                or (
+                    fallback.min_finished_width_mm is not None
+                    and artwork_width_mm < fallback.min_finished_width_mm
+                )
+            ):
                 return self.min_finished_width_mm
             return max(self.min_finished_width_mm, fallback_width)
         if self.minus_pct is not None:

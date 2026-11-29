@@ -191,6 +191,11 @@ class TestTraceWidthTolerance:
         assert floor.derated_width_mm(20.0, fallback=process) == pytest.approx(16.0)
         # Where the two bounds meet (5.45 mm = 80 % of 6.8125 mm) either governs.
         assert floor.derated_width_mm(6.8125, fallback=process) == pytest.approx(5.45)
+        # A floor-form fallback whose own floor does not apply (6.0 mm < 8.0 mm)
+        # guarantees nothing: it must not credit the raw artwork width.
+        order_floor = _order_confirmed(min_finished_width_mm=8.0)
+        assert floor.derated_width_mm(6.0, fallback=order_floor) == pytest.approx(5.45)
+        assert floor.derated_width_mm(20.0, fallback=order_floor) == pytest.approx(8.0)
         # With no fallback the floor alone is the bound, however wide the artwork.
         assert floor.derated_width_mm(6.0) == pytest.approx(5.45)
         assert floor.derated_width_mm(20.0) == pytest.approx(5.45)
@@ -744,6 +749,21 @@ class TestTraceClassOverrides:
         (element,) = record["elements"]
         assert element["artwork_width_mm"] == 20.0
         assert element["derated_width_mm"] == pytest.approx(16.0)
+
+    def test_an_inapplicable_order_floor_does_not_credit_artwork_width(self) -> None:
+        # 6.00 mm artwork: the class guarantees 5.45 mm; the 8.00 mm order
+        # default floor does not apply to it and must not credit 6.00 mm.
+        rule = PathAmpacityRule(
+            [_bank_spec(trace_class="power_bar")],
+            trace_width_tolerances=TraceWidthToleranceOverrides(
+                trace_classes={"power_bar": _order_confirmed(min_finished_width_mm=5.45)},
+                default=_order_confirmed(min_finished_width_mm=8.0),
+            ),
+            manufacturer_id="jlcpcb",
+        )
+        rule.check(_straight_pcb(6.0), _jlcpcb(1.0))
+        (element,) = _screening(rule)["elements"]
+        assert element["derated_width_mm"] == pytest.approx(5.45)
 
     def test_an_undeclared_trace_class_fails_closed(self) -> None:
         rule = PathAmpacityRule(
