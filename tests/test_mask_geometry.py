@@ -5,11 +5,33 @@ import json
 import re
 import subprocess
 import uuid
+from types import SimpleNamespace
 
 import pytest
 from shapely.geometry import Point
 
-from kicad_tools.validate.mask_geometry import inspect_mask_geometry
+from kicad_tools.validate.mask_geometry import inspect_mask_geometry, pad_mask_sides
+
+
+@pytest.mark.parametrize(
+    ("layers", "sides"),
+    [
+        (["*.Mask"], ["F", "B"]),
+        (["F&B.Mask"], ["F", "B"]),
+        (["B.Mask", "F.Mask"], ["F", "B"]),
+        (["F.Mask"], ["F"]),
+        (["B.Mask"], ["B"]),
+        (["F.Cu"], []),
+        ([], []),
+        (None, []),
+    ],
+)
+def test_pad_mask_sides(layers, sides):
+    assert pad_mask_sides(SimpleNamespace(layers=layers)) == sides
+
+
+def test_pad_without_layers_opens_no_mask():
+    assert pad_mask_sides(SimpleNamespace()) == []
 
 
 @pytest.fixture

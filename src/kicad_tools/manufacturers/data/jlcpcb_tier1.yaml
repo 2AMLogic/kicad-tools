@@ -275,3 +275,10 @@ trace_width_tolerance:
   basis: capability_page
   source: https://jlcpcb.com/capabilities/pcb-capabilities/
   retrieved: '2026-11-29'
+
+capabilities:
+  trace_width_upper:
+    plus_pct: 20
+    basis: capability_page
+    source: https://jlcpcb.com/capabilities/pcb-capabilities/
+    retrieved: '2026-11-29'

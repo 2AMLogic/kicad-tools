@@ -59,7 +59,7 @@ from kicad_tools.router.pad_geometry import routing_pad_chamfer
 from kicad_tools.router.via_clearance import COORD_WRITE_GUARD_MM
 
 if TYPE_CHECKING:
-    from kicad_tools.router.board_clearance_rules import BoardClearanceRules
+    from kicad_tools.router.board_clearance_rules import BoardClearanceRules, ItemProps
     from kicad_tools.schema.pcb import PCB, Segment
 
 __all__ = [
@@ -109,7 +109,9 @@ class LinkRouteRules:
     hole_to_hole: float = 0.5
     #: Issue #10393: copper-to-hole clearance (mm) kept between a track or via
     #: and the edge of a non-plated hole (KiCad's board-setup default
-    #: ``min_hole_clearance``, ``KICAD_DEFAULT_HOLE_CLEARANCE_MM``).
+    #: ``min_hole_clearance``, ``KICAD_DEFAULT_HOLE_CLEARANCE_MM``).  A floor:
+    #: with project rules attached the board's own ``hole_clearance`` raises
+    #: it (Issue #10504).
     hole_clearance: float = 0.25
     edge_clearance: float = 0.5
     grid: float = 0.05
@@ -147,6 +149,11 @@ class LinkRouteRules:
 
     # Clearance from a wide link endpoint or via to neighbouring surface-pad lands.
     pad_entry_gap: float = 0.0
+    #: Issue #10504: the project rules the drill floor resolves against
+    #: (``min_hole_clearance``, custom ``hole_clearance`` rules).  Attached on
+    #: its own when the board declares no copper rule: ``board_rules`` present
+    #: is what makes the CLI drop its authored netclass floors.
+    hole_rules: BoardClearanceRules | None = None
 
     def width_for(self, layer: str) -> float:
         return self.width_by_layer.get(layer, self.trace_width)
@@ -170,29 +177,34 @@ class LinkRouteRules:
 
         Inside a shared attach zone, a map-derived floor may relax to the
         larger of the base clearance and the applicable KiCad copper rule.
+        A bare drill keeps the board's ``hole_clearance`` instead of a copper
+        rule (Issue #10504).
         """
         floor = self.clearance
         if item is not None and item.hole:
             # Issue #10393: a bare non-plated drill is no copper item, so the
-            # copper-pair rules do not apply; it keeps the hole clearance.
-            return [(geom, max(self.hole_clearance, self.clearance_for(net_number)))]
+            # copper-pair rules do not apply; it keeps the hole clearance,
+            # raised to the board's own ``hole_clearance`` where project rules
+            # are attached (Issue #10504).
+            floor = max(self.hole_clearance, self.clearance_for(net_number))
+            hole_rules = self.hole_rules if self.hole_rules is not None else self.board_rules
+            if hole_rules is not None:
+                other = _pad_props(item, (self.net_names or {}).get(net_number, ""))
+                floor = max(
+                    floor,
+                    hole_rules.hole_clearance(
+                        _mover_props(link_net_name, layer, moving), other, layer
+                    ),
+                )
+            return [(geom, floor)]
         if self.board_rules is not None and self.net_names is not None:
-            from .board_clearance_rules import PAD_TYPE_NAMES, ItemProps
+            from .board_clearance_rules import ItemProps
 
             other_name = self.net_names.get(net_number, "")
             if item is None:
                 other = ItemProps(None, other_name)
             elif item.is_pad:
-                other = ItemProps(
-                    "Pad",
-                    other_name,
-                    plated=item.pad_type == "thru_hole" if item.pad_type else bool(item.drill),
-                    pad_type=PAD_TYPE_NAMES.get(item.pad_type or "")
-                    or ("Through-hole" if item.drill else "SMD"),
-                    layer=item.footprint_layer,
-                    footprint_ref=item.ref,
-                    footprint_lib_id=item.lib_id,
-                )
+                other = _pad_props(item, other_name)
             elif len(item.layers) > 1:
                 other = ItemProps(
                     "Via", other_name, plated=True, footprint_ref="", footprint_lib_id=""
@@ -206,22 +218,7 @@ class LinkRouteRules:
                     footprint_ref="",
                     footprint_lib_id="",
                 )
-            # ``moving`` is the item being placed: a track mask and a via mask
-            # resolve separately, so a ``A.Type == 'Via'`` rule never leaks
-            # onto tracks (or the reverse).
-            if moving == "Via":
-                mover = ItemProps(
-                    "Via", link_net_name, plated=True, footprint_ref="", footprint_lib_id=""
-                )
-            else:
-                mover = ItemProps(
-                    "Track",
-                    link_net_name,
-                    plated=False,
-                    layer=layer,
-                    footprint_ref="",
-                    footprint_lib_id="",
-                )
+            mover = _mover_props(link_net_name, layer, moving)
             floor = max(floor, self.board_rules.clearance(mover, other, layer))
         full = max(floor, self.clearance_for(net_number))
         if (
@@ -500,8 +497,49 @@ class _Item:
     #: Schema pad ``type`` (``smd`` / ``thru_hole`` / ``connect`` / ...).
     pad_type: str | None = None
     #: Issue #10393: the opening of a non-plated hole -- it pierces every copper
-    #: layer and demands ``LinkRouteRules.hole_clearance`` from tracks and vias.
+    #: layer and demands ``LinkRouteRules.hole_clearance`` from tracks and vias,
+    #: raised to the board's resolved ``hole_clearance`` (Issue #10504).
     hole: bool = False
+    #: Issue #9424: the copper layers on which ``layers[layer]`` is this pad's
+    #: mask opening -- the land ``route_link``'s endpoint and via keepouts
+    #: measure.  A pad shape that carries a mask layer on a side is one; a
+    #: copper-only shape beside a sibling that does (board 05's U2.29: a
+    #: 3.4 mm heat spreader around a 3.1 mm land) is not.  A pad with no
+    #: mask-bearing shape at all keeps its copper, as before; ``None`` (an
+    #: item built outside :func:`_build_model`) reads as its copper on every
+    #: layer.
+    mask_layers: frozenset[str] | None = None
+
+
+def _mover_props(link_net_name: str, layer: str, moving: str) -> ItemProps:
+    """The item being placed, as a rule condition sees it.
+
+    A track mask and a via mask resolve separately, so a ``A.Type == 'Via'``
+    rule never leaks onto tracks (or the reverse).
+    """
+    from .board_clearance_rules import ItemProps
+
+    if moving == "Via":
+        return ItemProps("Via", link_net_name, plated=True, footprint_ref="", footprint_lib_id="")
+    return ItemProps(
+        "Track", link_net_name, plated=False, layer=layer, footprint_ref="", footprint_lib_id=""
+    )
+
+
+def _pad_props(item: _Item, net_name: str) -> ItemProps:
+    """A pad's -- or a bare drill's NPTH pad's -- identity for the project rules."""
+    from .board_clearance_rules import PAD_TYPE_NAMES, ItemProps
+
+    return ItemProps(
+        "Pad",
+        net_name,
+        plated=item.pad_type == "thru_hole" if item.pad_type else bool(item.drill),
+        pad_type=PAD_TYPE_NAMES.get(item.pad_type or "")
+        or ("Through-hole" if item.drill else "SMD"),
+        layer=item.footprint_layer,
+        footprint_ref=item.ref,
+        footprint_lib_id=item.lib_id,
+    )
 
 
 @dataclass
@@ -518,6 +556,13 @@ class _BoardModel:
     extra_vias: list[tuple[float, float, float, int]] = field(default_factory=list)
 
 
+def _mask_copper_layers(pad: Any, copper: list[str]) -> frozenset[str]:
+    """Board copper layers opened by this pad shape's mask layers."""
+    from kicad_tools.validate.mask_geometry import pad_mask_sides
+
+    return frozenset(f"{side}.Cu" for side in pad_mask_sides(pad)).intersection(copper)
+
+
 def _build_model(pcb: PCB) -> _BoardModel:
     from shapely.geometry import LineString, Point, Polygon
 
@@ -526,6 +571,64 @@ def _build_model(pcb: PCB) -> _BoardModel:
     drills: list[tuple[float, float, float]] = []
     pad_geoms: list[Any] = []
     for fp in pcb.footprints:
+        # Issue #9424: the copper layers a numbered pad's mask opening covers.
+        # A thermal pad can be a stack of shapes sharing one number, so shapes
+        # are grouped into stacks: same-numbered shapes joined by overlapping
+        # *area* (an edge touch does not join them, and a distant sibling that
+        # merely shares the number is a separate stack with its own keepout).
+        numbered: list[tuple[str, Any, frozenset[str]]] = []
+        index_of: dict[int, int] = {}
+        apertures: list[tuple[Any, frozenset[str]]] = []
+        for pad in fp.pads:
+            number = str(getattr(pad, "number", "") or "")
+            if (getattr(pad, "type", "") or "") == "np_thru_hole":
+                continue
+            opened = _mask_copper_layers(pad, copper)
+            has_copper = any(str(n).endswith(".Cu") for n in (getattr(pad, "layers", []) or []))
+            # A mask-only shape opens the plotted mask regardless of its pad number.
+            if not has_copper:
+                if opened:
+                    apertures.append((_pad_geometry(fp, pad), opened))
+                continue
+            if not number:
+                continue
+            index_of[id(pad)] = len(numbered)
+            numbered.append((number, _pad_geometry(fp, pad), opened))
+
+        # Union-find over the numbered shapes, joined by overlapping area.
+        parent = list(range(len(numbered)))
+
+        def _find(i: int, parent: list[int] = parent) -> int:
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        for i, (ni, gi, _oi) in enumerate(numbered):
+            for j in range(i + 1, len(numbered)):
+                nj, gj, _oj = numbered[j]
+                if ni == nj and gi.intersects(gj) and gi.intersection(gj).area > 1e-9:
+                    parent[_find(j)] = _find(i)
+        stacks_with_mask = {_find(i) for i, (_, _, opened) in enumerate(numbered) if opened}
+
+        def _mask_lands(pad: Any, lands: dict[str, Any], own: frozenset[str]) -> frozenset[str]:
+            """Layers where this shape supplies exposed copper for the endpoint guard."""
+            i = index_of.get(id(pad))
+            if i is None or _find(i) not in stacks_with_mask:
+                # No shape of the stack opens the mask: its copper stays the land.
+                return frozenset(lands)
+            return frozenset(
+                layer
+                for layer, land in lands.items()
+                if layer in own
+                or any(
+                    layer in sides
+                    and aperture.intersects(land)
+                    and aperture.intersection(land).area > 1e-9
+                    for aperture, sides in apertures
+                )
+            )
+
         for pad in fp.pads:
             if (getattr(pad, "type", "") or "") == "np_thru_hole":
                 drill = float(getattr(pad, "drill", 0.0) or 0.0)
@@ -574,6 +677,10 @@ def _build_model(pcb: PCB) -> _BoardModel:
             if stack is not None:
                 lands.update(stack)
             pad_geoms.extend(lands.values() if stack is not None else (geom,))
+            # A numbered pad that opens the mask somewhere is judged by the
+            # shapes that open it; any other pad keeps its copper as its land.
+            own = _mask_copper_layers(pad, copper)
+            mask_layers = _mask_lands(pad, lands, own)
             items.append(
                 _Item(
                     int(getattr(pad, "net_number", 0) or 0),
@@ -584,6 +691,7 @@ def _build_model(pcb: PCB) -> _BoardModel:
                     getattr(fp, "name", None) or "",
                     fp.layer,
                     getattr(pad, "type", None) or None,
+                    mask_layers=mask_layers,
                 )
             )
             drill = pad_drill
@@ -1163,6 +1271,10 @@ def route_link(
     # Island terminals can contain both pads and tracks. A track endpoint
     # beside a same-net pad tip can expose copper through its mask opening.
     # Either land the endpoint inside the pad or keep the whole cap clear.
+    # Issue #9424: the land is the pad's mask opening, not any copper of the
+    # pad.  Board 05's U2.29 is a 3.1 mm land inside a 3.4 mm copper-only
+    # spreader; an endpoint on that 0.15 mm margin is inside the pad's copper
+    # and 0.035 mm from its opening -- a disjoint pass-through.
     endpoint_keepouts = {}
     if rules.pad_entry_gap:
         gap = max(rules.pad_entry_gap + COORD_WRITE_GUARD_MM, band_edge_mm)
@@ -1175,6 +1287,7 @@ def route_link(
                 if it.is_pad
                 and it.net == net_number
                 and layer in it.layers
+                and (it.mask_layers is None or layer in it.mask_layers)
                 and it.layers[layer].intersects(window)
             ]
             if lands:
@@ -1356,8 +1469,12 @@ def route_clears_floors(route: LinkRoute, model: _BoardModel, rules: LinkRouteRu
 
 
 def _via_site_blocker(
-    model: _BoardModel, net_number: int, site: tuple[float, float], rules: LinkRouteRules
-) -> str | None:
+    model: _BoardModel,
+    net_number: int,
+    net_name: str,
+    site: tuple[float, float],
+    rules: LinkRouteRules,
+) -> dict[str, Any] | None:
     """Why a through via cannot sit at ``site`` (board-relative), or ``None``.
 
     The same legality :func:`route_link` applies to its own vias: clear of
@@ -1370,15 +1487,28 @@ def _via_site_blocker(
     for it in model.items:
         if it.net == net_number:
             continue
-        link_name = (rules.net_names or {}).get(net_number, "")
         for layer, geom in it.layers.items():
-            for part, c in rules.clearance_parts(link_name, it.net, layer, geom, it, "Via"):
+            for part, c in rules.clearance_parts(net_name, it.net, layer, geom, it, "Via"):
                 need = c + rules.via_size / 2
-                if p.distance(part) < need - 1e-4:
-                    return f"via site is {p.distance(part):.3f} mm from foreign copper on {layer} (needs {need:.3f} mm)"
+                distance = p.distance(part)
+                if distance < need - 1e-4:
+                    obstacle = "non-plated hole" if it.hole else "foreign copper"
+                    if it.ref:
+                        obstacle += f" ({it.ref})"
+                    return {
+                        "reason": f"via site is {distance:.3f} mm from {obstacle} on {layer} "
+                        f"(needs {need:.3f} mm)",
+                        "blocker": {
+                            "kind": "hole" if it.hole else "pad" if it.is_pad else "copper",
+                            "net": (rules.net_names or {}).get(it.net) or f"net {it.net}",
+                            "layer": layer,
+                            "distance_mm": round(distance, 3),
+                            "required_mm": round(need, 3),
+                        },
+                    }
     for geom in model.pad_geoms:
         if p.distance(geom) < rules.via_size / 2 + 0.05 - 1e-4:
-            return "via site is inside or against a pad (no via-in-pad)"
+            return {"reason": "via site is inside or against a pad (no via-in-pad)"}
     # Issue #8974: the same-net slit band route_link's mask enforces -- a
     # seat whose annulus parks inside ``(0, band_edge_mm)`` beside its own
     # SMD pad is a fab-view ``physical_copper_gap`` error even same-net.
@@ -1396,18 +1526,20 @@ def _via_site_blocker(
             if it.is_pad and it.net == net_number and it.drill <= 0
         ]
         if not same_net_pad_gap_acceptable(p.x, p.y, rules.via_size, own_pad_boxes, band_edge_mm):
-            return (
-                f"via site annulus sits inside the {band_edge_mm:.2f} mm "
-                f"fab-view slit band beside its own SMD pad (#8974)"
-            )
+            return {
+                "reason": (
+                    f"via site annulus sits inside the {band_edge_mm:.2f} mm "
+                    f"fab-view slit band beside its own SMD pad (#8974)"
+                )
+            }
     for dx, dy, dd in model.drills:
         need = dd / 2 + rules.via_drill / 2 + rules.hole_to_hole + COORD_WRITE_GUARD_MM
         if p.distance(Point(dx, dy)) < need - 1e-4:
-            return "via site violates the hole-to-hole rule against an existing drill"
+            return {"reason": "via site violates the hole-to-hole rule against an existing drill"}
     if model.outline is not None and not model.outline.buffer(
         -(rules.edge_clearance + rules.via_size / 2)
     ).covers(p):
-        return "via site is too close to the board edge"
+        return {"reason": "via site is too close to the board edge"}
     return None
 
 
@@ -1437,7 +1569,10 @@ def route_link_via(
 
     model = model or _build_model(pcb)
     site = (round(via_at[0], 2), round(via_at[1], 2))
-    if _via_site_blocker(model, net_number, site, rules) is not None:
+    site_failure = _via_site_blocker(model, net_number, net_name, site, rules)
+    if site_failure is not None:
+        if failure is not None:
+            failure.update(site_failure)
         return None
     layers = [layer for layer in model.copper if allowed_layers is None or layer in allowed_layers]
     if len(layers) < 2:
@@ -1904,7 +2039,7 @@ def explain_link_failure(
                         {
                             "net": name,
                             "layer": layer,
-                            "kind": "pad" if it.is_pad else "copper",
+                            "kind": "hole" if it.hole else "pad" if it.is_pad else "copper",
                             "distance_mm": round(d, 3),
                             "required_mm": round(need, 3),
                         },

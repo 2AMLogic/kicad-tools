@@ -816,6 +816,46 @@ class ManufacturingRequirements(SpecModel):
             "side unassessed.  Requires ``finished_hole_tolerance_source``."
         ),
     )
+    hole_to_hole_pitch_tolerance_mm: float | None = Field(
+        default=None,
+        ge=0,
+        strict=True,
+        allow_inf_nan=False,
+        description=(
+            "Issue #10825: the fabricator's maximum deviation, in millimetres, "
+            "of the relative PTH centre distance between two holes drilled in "
+            "the same pass (a symmetric +/- band applied to every assessed "
+            "mounting-hole pitch pair).  E.g. 0.05 turns a 10.08 mm nominal "
+            "pitch into a finished 10.03-10.13 mm interval.  An individual "
+            "hole's position tolerance is not this value.  Applies only to "
+            "the spec's target fab (which must be a registered manufacturer "
+            "profile), is read by the ``assembly_mounting_hole_fit`` preflight "
+            "check, and requires ``hole_to_hole_pitch_tolerance_source``."
+        ),
+    )
+    hole_to_hole_pitch_tolerance_source: str | None = Field(
+        default=None,
+        validate_default=True,
+        description=(
+            "Issue #10825: citation for ``hole_to_hole_pitch_tolerance_mm`` -- "
+            "the fabricator document, version, page and table row.  Required "
+            "(non-empty) whenever the tolerance is set; recorded in the "
+            "export manifest."
+        ),
+    )
+
+    @field_validator("hole_to_hole_pitch_tolerance_source")
+    @classmethod
+    def validate_pitch_tolerance_source(
+        cls, source: str | None, info: ValidationInfo
+    ) -> str | None:
+        if (
+            info.data.get("hole_to_hole_pitch_tolerance_mm") is not None
+            and not (source or "").strip()
+        ):
+            raise ValueError("hole-to-hole pitch tolerance requires a non-empty process source")
+        return source
+
     finished_hole_guarantees: list[FinishedHoleGuarantee] | None = Field(
         default=None,
         description=(
