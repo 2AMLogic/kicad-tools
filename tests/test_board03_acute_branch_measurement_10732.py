@@ -40,10 +40,8 @@ def test_note_names_the_measured_board_plan_and_each_taps_disposition():
     record["input"] = {"path": "candidate/rebuilt.kicad_pcb", "sha256": "board-digest"}
     record["routing_plan"] = {"path": "candidate/reviewed.json", "sha256": "plan-digest"}
     stage = record["stages"]["acute-branch"]
-    src = stage["sharp_trace_corner"][0]
-    stage["sharp_trace_corner"] = [
-        {**src, "net": "SIG", "layer": "F.Cu", "x": x, "y": 2.0} for x in (5.0, 8.0)
-    ]
+    seed = {"layer": "F.Cu", "y": 2.0, "angle_deg": 45.0, "corner_class": "junction"}
+    stage["sharp_trace_corner"] = [{**seed, "net": "SIG", "x": x} for x in (5.0, 8.0)]
     stage["unrepaired"] = [
         {"net": "SIG", "layer": "F.Cu", "location": [x, 2.0], "uuid": uid, "reason": reason}
         for x, uid, reason in [
@@ -67,6 +65,17 @@ def test_note_names_the_measured_board_plan_and_each_taps_disposition():
     ]:
         assert any(f"({x}." in row and uid in row and reason in row for row in note.splitlines())
     assert "public stand-in" not in note and "Each residual is a tap" not in note
+
+
+def test_note_renders_a_record_whose_acute_branch_stage_cleared_every_corner():
+    record = json.loads(RECORD.read_text())
+    stage = record["stages"]["acute-branch"]
+    stage["sharp_trace_corner"] = []
+    stage["unrepaired"] = []
+    note = _script().render_note(record)
+    assert "| `acute-branch` | 0 |" in note
+    residual_table = note.split("| Residual site", 1)[1].split("## Saved and refilled copper", 1)[0]
+    assert not any(line.startswith("| `") for line in residual_table.splitlines())
 
 
 def test_explicit_routing_plan_is_checked_against_the_physical_board(tmp_path):
