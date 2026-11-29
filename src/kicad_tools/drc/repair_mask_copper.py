@@ -66,7 +66,7 @@ from __future__ import annotations
 import math
 import re
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from decimal import Decimal, localcontext
 from functools import cached_property
@@ -3977,6 +3977,43 @@ class MaskCopperRepairer(CopperGapRepairer):
                 return self._apply_nudge(action, result, dry_run) is None
         return False
 
+    @staticmethod
+    def _resolved_land_clean_entry(
+        aperture: MaskOpening,
+        copper: BaseGeometry,
+        shape: str,
+        width: float,
+        endpoints: tuple[tuple[float, float], tuple[float, float]],
+        required: float,
+    ) -> bool:
+        """Whether disjoint copper near ``aperture`` is a clean entry on a resolved land.
+
+        An ordinary pad's copper never extends past a non-mask-defined opening,
+        so disjoint copper cannot overlap the pad and stays refused on the gap
+        alone.  When ``aperture.copper`` is a resolved enclosing land extending
+        outside ``aperture.geometry`` (issues #10758, #10801), a leg ending on
+        that land under mask short of the opening is judged by
+        ``clean_own_pad_entry`` against ``aperture.copper``, matching
+        ``mask_to_copper``'s ``within_own_pad`` class.
+        """
+        from ..validate.mask_copper import clean_own_pad_entry
+
+        if aperture.mask_defined:
+            return False
+        if aperture.copper.difference(aperture.geometry.buffer(1e-5)).area <= 0:
+            return False
+        return clean_own_pad_entry(
+            aperture.geometry,
+            copper,
+            aperture.copper,
+            f"pad:{shape}",
+            width,
+            endpoints,
+            clearance_mm=required,
+            uncertainty_mm=_MASK_UNCERTAINTY_MM,
+            margin_mm=aperture.margin_mm,
+        )
+
     def _swapped_elbow_unclear(
         self,
         swap: _SwappedElbow,
@@ -3991,9 +4028,10 @@ class MaskCopperRepairer(CopperGapRepairer):
         A leg that overlaps the pad's opening has to be one clean entry by the
         rule's own measure: an authored end strictly inside the pad, and no
         more copper beside the opening than one crossing leaves.  A leg that
-        misses the opening has to clear it by the policy gap plus ``margin_mm``.
-        Nothing is refused without a modelled opening; the verified re-check
-        judges that swap instead.
+        misses the opening has to clear it by the policy gap plus ``margin_mm``,
+        unless ``aperture.copper`` is a resolved enclosing land and the leg is
+        one clean entry into it (issue #10801).  Nothing is refused without a
+        modelled opening; the verified re-check judges that swap instead.
         """
         from ..validate.mask_copper import clean_own_pad_entry
 
@@ -4008,7 +4046,9 @@ class MaskCopperRepairer(CopperGapRepairer):
             copper = LineString([start, end]).buffer(width / 2, quad_segs=16)
             gap = copper.distance(aperture.geometry)
             if gap > 0:
-                if gap < required + margin_mm - 1e-9:
+                if gap < required + margin_mm - 1e-9 and not self._resolved_land_clean_entry(
+                    aperture, copper, shape, width, (start, end), required
+                ):
                     return True
                 continue
             if not clean_own_pad_entry(
@@ -4128,8 +4168,17 @@ class MaskCopperRepairer(CopperGapRepairer):
                     swap.other_width / 2, quad_segs=16
                 )
                 if any(
-                    copper.distance(aperture.geometry) < gap + margin_mm - 1e-9
-                    for copper in (first_moved, second_moved)
+                    (dist := copper.distance(aperture.geometry)) < gap + margin_mm - 1e-9
+                    and not (
+                        0 < dist < required + margin_mm - 1e-9
+                        and self._resolved_land_clean_entry(
+                            aperture, copper, shape, leg_width, leg_ends, required
+                        )
+                    )
+                    for copper, leg_ends, leg_width in (
+                        (first_moved, (swap.anchor, new_corner), swap.width),
+                        (second_moved, (new_other, new_far), swap.other_width),
+                    )
                 ):
                     continue
                 lead_moved = LineString([new_lead, lead_end]).buffer(lead_width / 2, quad_segs=16)
@@ -5447,7 +5496,12 @@ class MaskCopperRepairer(CopperGapRepairer):
                 if aperture is not None:
                     gap = seg_copper.distance(aperture.geometry)
                     if gap > 0:
-                        if gap < required + margin_mm - 1e-9:
+                        if (
+                            gap < required + margin_mm - 1e-9
+                            and not self._resolved_land_clean_entry(
+                                aperture, seg_copper, shape, seg_w, (seg_s, seg_e), required
+                            )
+                        ):
                             return None
                     elif not clean_own_pad_entry(
                         aperture.geometry,
@@ -6701,6 +6755,15 @@ class MaskCopperRepairer(CopperGapRepairer):
                     )
         return None
 
+    @staticmethod
+    def _pad_has_mask_on_layer(pad_layers: Sequence[str], copper_layer: str) -> bool:
+        """Whether a pad's authored layers open a mask on ``copper_layer``."""
+        if copper_layer == "F.Cu":
+            return "F.Mask" in pad_layers or "*.Mask" in pad_layers
+        if copper_layer == "B.Cu":
+            return "B.Mask" in pad_layers or "*.Mask" in pad_layers
+        return False
+
     def _other_opening_reason(
         self,
         openings: list[str],
@@ -6718,6 +6781,12 @@ class MaskCopperRepairer(CopperGapRepairer):
         inside another pad's opening must stay inside it -- pulling an
         own-pad entry out of its opening merely re-creates the finding as a
         pass-through (``would_leave_own_pad``).
+
+        Only pads that actually open a mask on the judged layer are considered
+        openings, so a copper-only enclosing land (issue #10758) does not act
+        as a second opening beside its own terminal's aperture (issue #10801);
+        ``would_leave_own_pad`` measures each other masked pad against its
+        resolved land ``MaskOpening.copper`` when modelled.
         """
         threshold = required + _MASK_UNCERTAINTY_MM
         reach = required + displacement + 0.3
@@ -6728,6 +6797,8 @@ class MaskCopperRepairer(CopperGapRepairer):
                 if pad_uuid in openings:
                     continue
                 if item_layer not in pad_layers and "*.Cu" not in pad_layers:
+                    continue
+                if not self._pad_has_mask_on_layer(pad_layers, item_layer):
                     continue
                 post = new_shape.distance(poly)
                 if post > reach:
@@ -6745,17 +6816,22 @@ class MaskCopperRepairer(CopperGapRepairer):
                     f"would clear opening {pads[pad_uuid][4]} by only "
                     f"{post:.3f}mm (was {pre:.3f}mm)",
                 )
+        apertures = self._pad_mask_openings
         for old_xy, new_xy, point_layers in moved_points:
             for pad_uuid, entry in pads.items():
                 poly, _centre, pad_layers, _net, pad_ref, _shape = entry
                 if pad_uuid in openings:
                     continue
-                compatible = bool(point_layers & set(pad_layers)) or "*.Cu" in pad_layers
-                if not compatible:
-                    continue
-                grown = poly.buffer(_INSIDE_EPS_MM)
-                if grown.contains(Point(old_xy)) and not grown.contains(Point(new_xy)):
-                    return "would_leave_own_pad", f"moved end would leave pad {pad_ref}"
+                for layer in point_layers:
+                    if (
+                        layer not in pad_layers and "*.Cu" not in pad_layers
+                    ) or not self._pad_has_mask_on_layer(pad_layers, layer):
+                        continue
+                    aperture = apertures.get((pad_uuid, layer))
+                    land = aperture.copper if aperture is not None else poly
+                    grown = land.buffer(_INSIDE_EPS_MM)
+                    if grown.contains(Point(old_xy)) and not grown.contains(Point(new_xy)):
+                        return "would_leave_own_pad", f"moved end would leave pad {pad_ref}"
         return None
 
     def _via_by_uuid(self, uuid: str) -> SExp | None:
