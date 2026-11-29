@@ -47,6 +47,98 @@ def recipe() -> dict:
     return runpy.run_path(str(RECIPE), run_name="recipe_9097")
 
 
+@pytest.fixture(
+    params=[
+        pytest.param((104.90, False), id="shortened-tap"),
+        pytest.param((104.72, False), id="tangent-caps"),
+        pytest.param((104.10, True), id="retained-tap"),
+        pytest.param((None, True), id="two-pads"),
+    ]
+)
+def fragment_board(request, tmp_path: Path) -> tuple[Path, float | None, bool]:
+    """The corner at (104.52, 100) shortens the first neighbour by 0.48 mm (#10781)."""
+    tap_x, can_merge = request.param
+    jog = [(105 - i * 0.06, 100 + i * 0.06) for i in range(9)]
+    trunk = [(100, 100), *jog, (104.52, 105)]
+    items = [_seg(a, b) for a, b in zip(trunk, trunk[1:], strict=False)]
+    pads = [trunk[0], trunk[-1]]
+    if tap_x is not None:
+        pads.append((tap_x, 97))
+        items.append(_seg(pads[-1], (tap_x, 100)))
+    for index, (x, y) in enumerate(pads, 1):
+        items.append(
+            f'(footprint "TestPoint" (layer "F.Cu") (at {x} {y}) '
+            f'(property "Reference" "TP{index}" (at 0 -2) (layer "F.SilkS")) '
+            '(pad "1" smd circle (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "BOOT0")))'
+        )
+    items.append(
+        "(gr_rect (start 95 95) (end 110 110) (stroke (width 0.05) (type default)) "
+        '(fill none) (layer "Edge.Cuts"))'
+    )
+    path = tmp_path / "fragment.kicad_pcb"
+    path.write_text(_BOARD.format(items="\n".join(items)))
+    return path, tap_x, can_merge
+
+
+def test_fragment_merge_keeps_taps(recipe, fragment_board, capsys) -> None:
+    from kicad_tools.analysis.net_status import NetStatusAnalyzer
+    from kicad_tools.schema.pcb import PCB
+
+    path, tap_x, can_merge = fragment_board
+    original = path.read_bytes()
+    merged = recipe["merge_fragment_runs"](path)
+    pcb = PCB.load(path)
+    (status,) = NetStatusAnalyzer(pcb).analyze_nets({"BOOT0"}).nets
+    assert status.open_connections == 0
+    assert status.connected_count == (2 if tap_x is None else 3)
+    assert merged is can_merge
+    if can_merge:
+        assert len(pcb.segments) == (2 if tap_x is None else 3)
+    else:
+        assert path.read_bytes() == original
+        assert "lose contact" in capsys.readouterr().out
+
+
+def test_pinned_drc_on_saved_fragment_merge(recipe, fragment_board) -> None:
+    from kicad_tools.cli.kicad_toolchain import KiCadEnvironmentError, evidence_toolchain
+    from kicad_tools.drc.geometric import run_geometric_drc
+
+    path, _, _ = fragment_board
+
+    def check_saved_copper(cli: Path) -> None:
+        drc = run_geometric_drc(path, kicad_cli=cli, refill_zones=False)
+        assert drc.ran, drc.note
+        assert drc.unconnected_items == []
+
+    try:
+        with evidence_toolchain([path.parent]) as toolchain:
+            cli = Path(toolchain.kicad_cli)
+            check_saved_copper(cli)
+            recipe["merge_fragment_runs"](path)
+            check_saved_copper(cli)
+    except KiCadEnvironmentError as exc:
+        pytest.skip(str(exc))
+
+
+@pytest.mark.parametrize("fragment_board", [(104.90, False)], indirect=True)
+def test_refused_fragment_keeps_original_board_with_a_second_safe_run(
+    recipe, fragment_board, capsys
+) -> None:
+    from kicad_tools.schema.pcb import PCB
+
+    path, _, _ = fragment_board
+    pcb = PCB.load(path)
+    jog = [(1, 1), (5, 1), (4.94, 1.06), (4.88, 1.12), (4.82, 1.18), (4.82, 5)]
+    for a, b in zip(jog, jog[1:], strict=False):
+        pcb.add_trace(a, b, width=0.2, layer="F.Cu", net="BOOT0")
+    pcb.save(path)
+    original = path.read_bytes()
+
+    assert not recipe["merge_fragment_runs"](path)
+    assert "segments -> 2" in capsys.readouterr().out
+    assert path.read_bytes() == original
+
+
 def test_line_intersection_extends_both_lines(recipe) -> None:
     hit = recipe["_line_intersection"]((0.0, 0.0), (0.0, 1.0), (1.0, 0.0), (-1.0, 1.0))
     assert hit is not None
@@ -56,7 +148,9 @@ def test_line_intersection_extends_both_lines(recipe) -> None:
     assert recipe["_line_intersection"]((0, 0), (1, 0), (0, 1), (2, 0)) is None
 
 
-def test_merge_fragment_runs_replaces_jog_with_45_corner(recipe, tmp_path: Path) -> None:
+def test_merge_fragment_runs_replaces_jog_with_45_corner(
+    recipe, tmp_path: Path, monkeypatch
+) -> None:
     """The BOOT0 shape: vertical run, a 0.05 mm jog made of sub-0.1 mm segments, then a 45 degree leg."""
     from kicad_tools.schema.pcb import PCB
 
@@ -74,7 +168,10 @@ def test_merge_fragment_runs_replaces_jog_with_45_corner(recipe, tmp_path: Path)
         _BOARD.format(items="\n".join(_seg(a, b) for a, b in zip(pts, pts[1:], strict=False)))
     )
 
-    assert recipe["merge_fragment_runs"](pcb_path) is True
+    # This one edit uses the final allowed merge. It must still be checked and saved.
+    merge = recipe["merge_fragment_runs"]
+    monkeypatch.setitem(merge.__globals__, "_STAIRCASE_MAX_ROUNDS", 1)
+    assert merge(pcb_path) is True
 
     segments = PCB.load(pcb_path).segments
     ends = {(round(s.start[0], 4), round(s.start[1], 4)) for s in segments} | {

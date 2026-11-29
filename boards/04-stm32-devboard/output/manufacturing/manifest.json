@@ -45,8 +45,8 @@
       "size": 3393
     },
     "design-source/generate_design.py": {
-      "sha256": "e7c7a3cce6a78d05de9fd896491d49898d2edeeeffccbd1606f2308dc42820ed",
-      "size": 177710
+      "sha256": "3b07c7093466a0357024429931e475eacbc664bec8fd2866bfeb1097456edc0e",
+      "size": 177809
     },
     "design-source/manufacturing_process.py": {
       "sha256": "ef4f0c259a93cd234afab7ec0e8d7ff3d530bc5f52a9989f1612adbbbbded2ef",

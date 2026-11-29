@@ -2317,17 +2317,13 @@ def merge_fragment_runs(routed_path: Path) -> bool:
     three sub-0.1 mm segments).  ``cleanup_copper`` (#8399) cannot merge them
     because that would bend the track off the 0/45/90/135 grid.
 
-    The fix keeps the grid by construction: the segment before the run and the
-    segment after it are each *extended along their own direction* to where the
-    two lines meet, and that corner replaces the jog.  Both neighbours keep
-    their angle and their far end, so every node outside the run is unchanged;
-    the new corner is validated with the rule's own clearance oracle (the one
-    that decided the finding was reportable) before any copper is touched.  A
-    run it cannot merge that way (no neighbour on a side, parallel neighbours,
-    a via inside the run, or no clear corner) is reported and fails the recipe,
-    rather than guessed at.
+    Both replacement legs follow their neighbours' directions to the new
+    corner, which can shorten either neighbour. Check clearance along both
+    legs and preserve every same-net contact with the original run (#10781).
+    Save only after every flagged run has a safe replacement.
     """
-    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.schema.pcb import PCB, Segment
+    from kicad_tools.validate.copper_contact import track_replacement_keeps_contacts
     from kicad_tools.validate.rules.redundant_copper import (
         FRAGMENT_MAX_MM,
         FRAGMENT_RUN_MIN,
@@ -2353,14 +2349,18 @@ def merge_fragment_runs(routed_path: Path) -> bool:
     print("=" * 60)
 
     reviewed_rules = _reviewed_design_rules()
+    pcb = PCB.load(routed_path)
     merged = 0
-    for round_number in range(1, _STAIRCASE_MAX_ROUNDS + 1):
-        pcb = PCB.load(routed_path)
+    while True:
         rule = _Chains()
         rule.check(pcb, reviewed_rules)
         if not rule.flagged:
+            if merged:
+                pcb.save(routed_path)
             print(f"   No fragment runs ({merged} merged)")
             return True
+        if merged == _STAIRCASE_MAX_ROUNDS:
+            break
 
         vias = [v.position for v in pcb.vias]
         changed = False
@@ -2423,9 +2423,14 @@ def merge_fragment_runs(routed_path: Path) -> bool:
                 if not rule._path_clear(legs, net, layer, width):
                     print(f"   run in chain on {layer}: no clear corner at {corner}")
                     continue
-                pcb.remove_segments([step[0] for step in chain[start - 1 : stop + 2]])
-                for point_a, point_b in legs:
-                    pcb.add_trace(point_a, point_b, width=width, layer=layer, net=net)
+                removed = [step[0] for step in chain[start - 1 : stop + 2]]
+                replacement = [Segment(a, b, width, layer, net) for a, b in legs]
+                if not track_replacement_keeps_contacts(pcb, removed, replacement):
+                    print(f"   run in chain on {layer}: would lose contact with same-net copper")
+                    continue
+                pcb.remove_segments(removed)
+                for seg in replacement:
+                    pcb.add_trace(seg.start, seg.end, width=seg.width, layer=seg.layer, net=net)
                 print(
                     f"   run of {stop - start + 1} on {layer}: {stop - start + 3} segments -> "
                     f"2 meeting at corner ({corner[0]:.4f}, {corner[1]:.4f}) at {width} mm"
@@ -2438,7 +2443,6 @@ def merge_fragment_runs(routed_path: Path) -> bool:
             break  # chains are stale after an edit; re-flag
         if not changed:
             break
-        pcb.save(routed_path)
 
     print("\n   FAILED: fragment runs remain after merging")
     return False
