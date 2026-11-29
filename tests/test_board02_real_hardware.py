@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.lvs.board_lvs import compare_netlists
+from kicad_tools.schema.pcb import PCB
+from kicad_tools.schema.schematic import Schematic
 
 BOARD_DIR = Path(__file__).resolve().parents[1] / "boards" / "02-charlieplex-led"
 
@@ -68,3 +70,9 @@ def test_generated_real_schematic_and_pcb_agree(hardware, tmp_path):
     result = compare_netlists(schematic, pcb)
     assert result.clean, result.mismatches
     assert not result.vacuous
+
+    symbol = Schematic.load(schematic).get_symbol("U1")
+    footprint = PCB.load(pcb).get_footprint("U1")
+    assert symbol is not None and footprint is not None
+    assert symbol.datasheet.startswith(("http://", "https://"))
+    assert footprint.properties.get("Datasheet") == symbol.datasheet

@@ -342,6 +342,17 @@
 			)
 		)
 		(uuid "9e59ccc1-4281-503d-8dbb-2867e6a304e1")
+		(property "Datasheet" "http://ww1.microchip.com/downloads/en/DeviceDoc/atmel-2586-avr-8-bit-microcontroller-attiny25-attiny45-attiny85_datasheet.pdf"
+			(at 0 0)
+			(layer "F.Fab")
+			(hide yes)
+			(uuid "e76bbd69-4455-5569-a892-30421f5f7b61")
+			(effects
+				(font
+					(size 1 1)
+				)
+			)
+		)
 	)
 	(footprint "Connector_PinHeader_2.54mm:PinHeader_1x02_P2.54mm_Vertical"
 		(version 20260206)
