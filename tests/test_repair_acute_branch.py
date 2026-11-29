@@ -604,10 +604,11 @@ def test_board03_acute_branches_are_rerouted_from_the_committed_copper(tmp_path)
 
     The published copper still carries the staircases the redundant-copper
     cleanup rewrites, so a right-angle entry here often turns its own feeding
-    tracks into a reportable staircase (22 sites to 3 in its verified
-    cleanup): each is rewritten with the tap, and the plan leaves the net with
-    no ``redundant_copper`` finding it did not have.  The coordinated reissue
-    input has its own measurement in ``engineering/acute-branch-10732.json``.
+    tracks into a reportable staircase. The verified acute-branch cleanup
+    cleared all 22 sharp junctions left on the published copper. Each staircase
+    is rewritten with its tap, and the plan leaves the net with no additional
+    ``redundant_copper`` finding. The coordinated reissue input has its own
+    measurement in ``engineering/acute-branch-10732.json``.
     """
     board, pcb = _board03(tmp_path)
     findings = _sharp(pcb)
