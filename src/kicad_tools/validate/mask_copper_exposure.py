@@ -85,10 +85,19 @@ def opening_inventory(components, openings, objects, attributed_lands, layer, me
             status, reason = "unresolved", "multi_component_source"
         else:
             status, reason = _ownership(item, component, layer)
+        covers_opening = None
+        land_border = None
+        if status == "matched":
+            land = item["layers_geometry"][layer]
+            covers_opening = land.covers(component)
+            if covers_opening:
+                land_border = component.distance(land.boundary)
         inventory.append(
             {
                 "opening_uuids": uuids,
                 "bounds_mm": list(component.bounds),
+                "land_covers_opening": covers_opening,
+                "minimum_land_border_mm": land_border,
                 "status": status,
                 "reason": reason,
                 "owner_ref": item.get("pad_ref"),

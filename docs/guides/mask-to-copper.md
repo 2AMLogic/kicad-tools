@@ -464,6 +464,13 @@ with their bounds in mm, source instance UUIDs, land reference and net. Merged
 regions and mask-only pads without a proven land are unresolved. Exclusions list
 the source UUID and reason, including unnetted pads, mechanical holes and graphics.
 
+For a matched land, `land_covers_opening` describes full containment.
+`minimum_land_border_mm` gives the shortest distance from the contained opening
+to any edge of the owning pad copper, including an interior cutout. Coincident
+edges give zero. An opening extending beyond the land has a null border.
+Both fields are null for unavailable ownership. Compare these nominal dimensions
+with the selected fabricator’s registration allowance and intended pad style.
+
 `finding_counts` counts opening–conductor measurements. Follow the zero-based
 `measurement_indices` on an opening or in a face's category to the assessment's
 full `measurements` array. Two traces on one land can contribute two findings.
