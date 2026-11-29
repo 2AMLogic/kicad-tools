@@ -4328,7 +4328,7 @@ class TestSimulationEvidence:
         kct_result = ManufacturingPackage(pcb_path=pcb, config=kct_cfg).export(tmp_path / "b_kct")
         assert kct_result.success, kct_result.errors
         kct_drc_pr = next(pr for pr in kct_result.preflight_results if pr.name == "drc")
-        assert kct_drc_pr.data == {"report_source": "kct-check"}
+        assert kct_drc_pr.drc_report_source == "kct-check"
         kct_readme = kct_result.readme_path.read_text()
         assert "Native DRC: OK" not in kct_readme
         assert (
@@ -4373,7 +4373,7 @@ class TestSimulationEvidence:
         )
         assert kicad_result.success, kicad_result.errors
         kicad_drc_pr = next(pr for pr in kicad_result.preflight_results if pr.name == "drc")
-        assert kicad_drc_pr.data == {"report_source": "kicad-cli"}
+        assert kicad_drc_pr.drc_report_source == "kicad-cli"
         kicad_readme = kicad_result.readme_path.read_text()
         assert "Native DRC: WARN (DRC passed with 2 warning(s))" in kicad_readme
 
@@ -4394,8 +4394,13 @@ class TestSimulationEvidence:
         rpt_result = ManufacturingPackage(pcb_path=pcb, config=rpt_cfg).export(tmp_path / "b_rpt")
         assert rpt_result.success, rpt_result.errors
         rpt_drc_pr = next(pr for pr in rpt_result.preflight_results if pr.name == "drc")
-        assert rpt_drc_pr.data == {"report_source": "kicad-cli"}
+        assert rpt_drc_pr.drc_report_source == "kicad-cli"
         assert "Native DRC: OK (DRC: 0 errors, 0 warnings)" in rpt_result.readme_path.read_text()
+
+        for result in (kct_result, kicad_result, rpt_result):
+            manifest = json.loads(result.manifest_path.read_text())
+            drc = next(check for check in manifest["preflight"] if check["name"] == "drc")
+            assert set(drc) == {"name", "status", "message"}
 
     @pytest.mark.parametrize("deck_alias", ["sim/installed.cir", "./sim/installed.cir"])
     def test_deck_repeated_in_inputs_is_rejected_even_with_replacement_digest(
