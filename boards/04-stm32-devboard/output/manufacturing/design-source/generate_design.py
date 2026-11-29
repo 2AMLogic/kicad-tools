@@ -50,6 +50,10 @@ from kicad_tools.schematic.blocks import (
     create_mcu_decoupling_array,
 )
 from kicad_tools.schematic.models.schematic import Schematic
+from kicad_tools.sidecars import (
+    NET_CLASS_MAP_SIDECAR_BASENAME,
+    first_existing_net_class_map_sidecar,
+)
 
 # Warn if running source scripts with stale pipx install
 warn_if_stale()
@@ -1451,21 +1455,23 @@ def create_stm32_pcb(output_dir: Path) -> Path:
 AMPACITY_TARGETS_A = {"+5V": 0.5, "+3.3V": 0.3}
 
 
-def declare_ampacity_targets(output_dir: Path) -> None:
+def declare_ampacity_targets(routed_path: Path) -> None:
     """Declare the spec's supply currents as ``target_ampacity`` (Issue #7206).
 
     project.kct declares these currents; kct never infers which net carries
     them, so the net-class-map sidecar must map them or ``kct check`` reports
     ``ampacity: unknown``.
     """
-    import json
-
     # Issue #7539: runs right after route_pcb, before anything else is
     # guaranteed to have created output_dir (a stubbed or partial route never
     # writes the routed PCB), so create it rather than masking the
     # route_success fast-fail gate's message with an ENOENT.
+    output_dir = routed_path.parent
     output_dir.mkdir(parents=True, exist_ok=True)
-    sidecar = output_dir / "net_class_map.json"
+    # Amend the same board-local map that check and editable-project export select.
+    sidecar = first_existing_net_class_map_sidecar([output_dir], routed_path.stem)
+    if sidecar is None:
+        sidecar = output_dir / NET_CLASS_MAP_SIDECAR_BASENAME
     data = json.loads(sidecar.read_text()) if sidecar.exists() else {}
     for net, amps in AMPACITY_TARGETS_A.items():
         entry = data.setdefault(net, {"name": "Power", "priority": 1, "trace_width": 0.25})
@@ -3403,7 +3409,7 @@ def main() -> int:
         # Step 5: Route PCB
         routed_path = output_dir / "stm32_devboard_routed.kicad_pcb"
         route_success = route_pcb(pcb_path, routed_path)
-        declare_ampacity_targets(output_dir)
+        declare_ampacity_targets(routed_path)
 
         # Step 5.5a: route_success fast-fail gate (#4066, mirrors board 03's
         # ``route_success`` gate after ``route_pcb`` in
