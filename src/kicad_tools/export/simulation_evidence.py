@@ -46,6 +46,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -188,8 +189,17 @@ def _sha256(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
-def _finite(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+def _finite_float(value: Any, label: str) -> float:
+    """Convert *value* to a finite IEEE-754 float, rejecting bools, NaN/Inf and overflow."""
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise ValueError(f"{label} must be a finite number")
+    try:
+        numeric = float(value)
+    except OverflowError as exc:
+        raise ValueError(f"{label} is outside the finite float range") from exc
+    if not math.isfinite(numeric):
+        raise ValueError(f"{label} must be a finite number")
+    return numeric
 
 
 def _project_file(root: Path, rel: Any) -> tuple[str, Path]:
@@ -201,7 +211,7 @@ def _project_file(root: Path, rel: Any) -> tuple[str, Path]:
     if not isinstance(rel, str) or not rel or "\\" in rel or "\x00" in rel:
         raise ValueError(f"path {rel!r} is not a project-relative path")
     posix = Path(rel)
-    if posix.is_absolute() or ".." in posix.parts:
+    if posix.is_absolute() or ".." in posix.parts or not posix.parts:
         raise ValueError(f"path {rel!r} is outside the project root")
     resolved = (root / posix).resolve()
     if not resolved.is_relative_to(root):
@@ -234,10 +244,7 @@ def _reject_constant(token: str) -> float:
 def _bound(case: dict, key: str) -> float | None:
     if key not in case:
         return None
-    value = case[key]
-    if not _finite(value):
-        raise ValueError(f"{key} must be a finite number")
-    return float(value)
+    return _finite_float(case[key], key)
 
 
 def _evaluate_case(root: Path, case: Any, index: int) -> CaseVerdict:
@@ -269,6 +276,13 @@ def _evaluate_case(root: Path, case: Any, index: int) -> CaseVerdict:
         deck_rel, deck_path = _project_file(root, case.get("deck"))
         result_rel, result_path = _project_file(root, case.get("result"))
         input_refs = [_project_file(root, ref) for ref in extras]
+        seen_inputs: set[str] = set()
+        for rel, _ in input_refs:
+            if rel == deck_rel:
+                raise ValueError(f"'inputs' must not repeat the declared deck {deck_rel!r}")
+            if rel in seen_inputs:
+                raise ValueError(f"'inputs' lists {rel!r} more than once")
+            seen_inputs.add(rel)
     except ValueError as exc:
         verdict.diagnostic = str(exc)
         return verdict
@@ -326,26 +340,27 @@ def _evaluate_case(root: Path, case: Any, index: int) -> CaseVerdict:
             )
         if record.get("unit") != verdict.unit:
             raise ValueError(f"result unit {record.get('unit')!r} != declared {verdict.unit!r}")
-        if not _finite(record.get("value")):
-            raise ValueError("result 'value' must be a finite number")
-        verdict.measured = float(record["value"])
-        tested = {deck_rel: record.get("deck_sha256")}
+        verdict.measured = _finite_float(record.get("value"), "result 'value'")
         if not isinstance(recorded_inputs, dict):
             raise ValueError("result 'inputs' must map path to sha256")
         if undeclared:
             raise ValueError(
                 "result lists undeclared simulation inputs: " + ", ".join(sorted(undeclared))
             )
+        deck_digest = record.get("deck_sha256")
+        if not isinstance(deck_digest, str) or not _SHA_RE.match(deck_digest):
+            raise ValueError(f"result lacks a sha256 digest for tested input {deck_rel}")
+        tested: dict[str, str] = {deck_rel: deck_digest}
         for rel, _ in input_refs:
-            tested[rel] = recorded_inputs.get(rel)
-        for rel, digest in tested.items():
+            digest = recorded_inputs.get(rel)
             if not isinstance(digest, str) or not _SHA_RE.match(digest):
                 raise ValueError(f"result lacks a sha256 digest for tested input {rel}")
+            tested[rel] = digest
     except ValueError as exc:
         verdict.diagnostic = str(exc)
         return verdict
 
-    verdict.tested_sha256 = tested  # type: ignore[assignment]
+    verdict.tested_sha256 = tested
     changed = [rel for rel, digest in tested.items() if digest != current[rel]]
     if changed:
         verdict.status = STALE
@@ -367,12 +382,17 @@ def collect_simulation_evidence(
 ) -> SimulationEvidence | None:
     """Evaluate a board's declared simulation cases, or ``None`` when it has none."""
     declaration = declaration_path(pcb_path)
-    if not declaration.is_file():
+    if not os.path.lexists(declaration):
         return None
     root = (project_root or pcb_path.parent).resolve()
     evidence = SimulationEvidence(declaration_name=declaration.name)
     try:
-        evidence.declaration_bytes = _read(declaration, _MAX_JSON_BYTES)
+        resolved_declaration = declaration.resolve()
+        if not resolved_declaration.is_relative_to(root):
+            raise ValueError("path is outside the project root")
+        if not resolved_declaration.is_file():
+            raise ValueError("not a regular file")
+        evidence.declaration_bytes = _read(resolved_declaration, _MAX_JSON_BYTES)
         assert evidence.declaration_bytes is not None
         parsed = _load_json(evidence.declaration_bytes, declaration.name)
         cases = parsed.get("cases")
@@ -396,11 +416,29 @@ def collect_simulation_evidence(
     return evidence
 
 
-def readme_lines(evidence: SimulationEvidence, native_drc: str | None) -> list[str]:
+def readme_lines(
+    evidence: SimulationEvidence,
+    native_drc: str | None,
+    *,
+    non_native_drc: tuple[str | None, str] | None = None,
+) -> list[str]:
     """README section: one row per case, native DRC reported on its own line."""
     title = "Simulation evidence (supplied by an external producer; not native DRC):"
     lines = [title, "-" * len(title)]
-    lines.append(f"  Native DRC: {native_drc or 'not run'}  (independent of the rows below)")
+    if native_drc is not None:
+        lines.append(f"  Native DRC: {native_drc}  (independent of the rows below)")
+    elif non_native_drc is not None:
+        producer, verdict = non_native_drc
+        if producer:
+            lines.append(
+                f"  Native DRC: not provided (preflight read a {producer} report, not kicad-cli)"
+                "  (independent of the rows below)"
+            )
+            lines.append(f"  Preflight DRC ({producer}): {verdict}")
+        else:
+            lines.append(f"  Native DRC: not run ({verdict})  (independent of the rows below)")
+    else:
+        lines.append("  Native DRC: not run  (independent of the rows below)")
     if evidence.diagnostic:
         lines.append(f"  INVALID declaration: {evidence.diagnostic}")
     else:
@@ -409,6 +447,7 @@ def readme_lines(evidence: SimulationEvidence, native_drc: str | None) -> list[s
             "  Summary: " + ", ".join(f"{n} {k.replace('_', ' ')}" for k, n in counts.items() if n)
         )
     lines.extend(f"  {case.describe()}" for case in evidence.cases)
-    lines.append(f"  Evidence files: {EVIDENCE_DIR}/ (hashed in manifest.json)")
+    if evidence.evidence_files():
+        lines.append(f"  Evidence files: {EVIDENCE_DIR}/ (hashed in manifest.json)")
     lines.append("")
     return lines

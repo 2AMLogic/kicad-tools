@@ -714,25 +714,83 @@ class TestMfrCliOverride:
         assert "jlcpcb-tier1" in out
 
 
-@pytest.mark.parametrize("meta_status", ["PASSED", "FAILED"])
-def test_reviewed_paid_drill_gate_requires_complete_meta_checks(monkeypatch, meta_status):
-    module = _load_internal_module()
+def _stub_paid_drill_gate(monkeypatch, module, *, meta_status, mask_payload: str):
+    """Answer the board04 dispatch's two subprocesses: the reviewed checker and
+    the public ``kct check`` whose ``mask_to_copper`` population the gate adds."""
 
     def run(cmd, **kwargs):
         assert cmd[0] == sys.executable
-        assert Path(cmd[1]).name == "check_manufacturing.py"
-        assert Path(cmd[2]) == module.PAID_DRILL_BOARD
-        data = json.loads(_make_kct_json([]))
-        data["meta_checks"] = {"overall": meta_status}
-        Path(cmd[-1]).write_text(json.dumps(data))
-        return subprocess.CompletedProcess(cmd, 0, "", "")
+        if Path(cmd[1]).name == "check_manufacturing.py":
+            assert Path(cmd[2]) == module.PAID_DRILL_BOARD
+            data = json.loads(_make_kct_json([]))
+            data["meta_checks"] = {"overall": meta_status}
+            Path(cmd[-1]).write_text(json.dumps(data))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        assert cmd[1:5] == ["-m", "kicad_tools.cli", "check", str(module.PAID_DRILL_BOARD)]
+        return subprocess.CompletedProcess(
+            cmd, 2 if '"severity": "error"' in mask_payload else 0, mask_payload, ""
+        )
 
     monkeypatch.setattr(module.subprocess, "run", run)
+
+
+@pytest.mark.parametrize("meta_status", ["PASSED", "FAILED"])
+def test_reviewed_paid_drill_gate_requires_complete_meta_checks(monkeypatch, meta_status):
+    module = _load_internal_module()
+    _stub_paid_drill_gate(
+        monkeypatch, module, meta_status=meta_status, mask_payload=_make_kct_json([])
+    )
     if meta_status == "PASSED":
         assert module.count_errors(module.PAID_DRILL_BOARD, "jlcpcb-tier1")[0] == 0
     else:
         with pytest.raises(RuntimeError, match="meta-checks"):
             module.count_errors(module.PAID_DRILL_BOARD, "jlcpcb-tier1")
+
+
+def test_reviewed_paid_drill_gate_counts_the_public_mask_population(monkeypatch):
+    """Issue #10740: the reviewed validator does not select ``mask_to_copper``.
+
+    The gate adds the public check's mask errors to the reviewed count and
+    reads nothing else from that report: its stock-tier1 via dimensions are
+    the paid process's reviewed override, not a regression.
+    """
+    module = _load_internal_module()
+    payload = _make_kct_json(
+        [
+            _make_violation("mask_to_copper", message="Mask-to-copper overlap: opening pad:U2/25"),
+            _make_violation("mask_to_copper", severity="warning"),
+            _make_violation("dimension_via_drill"),
+        ]
+    )
+    _stub_paid_drill_gate(monkeypatch, module, meta_status="PASSED", mask_payload=payload)
+    blocking, advisory, outcome = module.count_errors(module.PAID_DRILL_BOARD, "jlcpcb-tier1")
+    assert blocking == 1 and outcome.raw_blocking == 1 and not outcome.applied
+    assert advisory == {}
+
+
+@pytest.mark.parametrize(
+    "incomplete",
+    [
+        {"violations": [_make_violation("mask_to_copper_incomplete", severity="info")]},
+        {
+            "violations": [],
+            "mask_copper_assessments": [
+                {"coverage": "incomplete", "reasons": ["F.Mask: unattributed native mask region"]}
+            ],
+        },
+    ],
+    ids=["incomplete_record", "incomplete_assessment"],
+)
+def test_reviewed_paid_drill_gate_fails_closed_when_the_mask_pass_did_not_run(
+    monkeypatch, incomplete
+):
+    """Zero findings from a pass that measured nothing are not a clean board."""
+    module = _load_internal_module()
+    _stub_paid_drill_gate(
+        monkeypatch, module, meta_status="PASSED", mask_payload=json.dumps(incomplete)
+    )
+    with pytest.raises(RuntimeError, match="mask_to_copper did not run to completion"):
+        module.count_errors(module.PAID_DRILL_BOARD, "jlcpcb-tier1")
 
 
 def test_reviewed_paid_drill_gate_rejects_wrong_process():
