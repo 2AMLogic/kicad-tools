@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pytest
 
-BOARD = Path(__file__).resolve().parent.parent / "boards" / "03-usb-joystick"
+ROOT = Path(__file__).resolve().parent.parent
+BOARD = ROOT / "boards" / "03-usb-joystick"
 ENGINEERING = BOARD / "engineering"
 SCRIPT = ENGINEERING / "acute_branch_10732.py"
 RECORD = ENGINEERING / "acute-branch-10732.json"
@@ -33,6 +34,21 @@ def _script():
 def test_committed_note_is_what_the_script_renders_from_the_committed_record():
     record = json.loads(RECORD.read_text())
     assert _script().render_note(record) == NOTE.read_text()
+
+
+def test_unreleased_fragment_reports_the_coordinated_input_counts():
+    fragment = ROOT / "changelog.d" / "10732.added.md"
+    if not fragment.exists():
+        # The release assembler freezes the entry and removes the fragment.
+        assert "(Issue #10732)" in (ROOT / "CHANGELOG.md").read_text()
+        return
+
+    stage = json.loads(RECORD.read_text())["stages"]["acute-branch"]
+    expected = (
+        "On the coordinated Board 03 reissue input it repaired "
+        f"{stage['repaired']} of {stage['findings']} junctions."
+    )
+    assert expected in " ".join(fragment.read_text().split())
 
 
 def test_note_names_the_measured_board_plan_and_each_taps_disposition():
