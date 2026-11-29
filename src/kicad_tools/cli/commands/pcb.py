@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import math
 import stat
 import sys
 from pathlib import Path
@@ -2384,6 +2385,55 @@ def _run_current_paths_audit_command(args, pcb_path: Path) -> int:
             "min_width_parallel_group": found.parallel_group,
         }
 
+    def _branch_run(segments) -> dict[str, Any]:
+        """One rail arm or the spur of a branch proof: its copper, in sheet coordinates."""
+        return {
+            "layers": sorted({s.layer for s in segments}),
+            "min_width_mm": round(min((s.width for s in segments), default=0.0), 4),
+            "length_mm": round(sum(math.dist(s.start, s.end) for s in segments), 4),
+            "segments": [
+                {
+                    "layer": s.layer,
+                    "start": _sheet(s.start),
+                    "end": _sheet(s.end),
+                    "width": s.width,
+                }
+                for s in segments
+            ],
+        }
+
+    def _branch_proof_fields(resolution) -> dict[str, Any]:
+        """How a conservative branch check was proved, or that none was (#10799).
+
+        The takeoff and every piece of checked copper -- each rail arm into
+        the takeoff, then the unique spur -- so a reader can see what the
+        ``resolved`` status rests on. ``branch_proof`` is ``null`` for every
+        path that was not proved this way.
+        """
+        proof = resolution.branch_proof
+        if proof is None:
+            return {"branch_check": resolution.spec.branch_check, "branch_proof": None}
+        return {
+            "branch_check": resolution.spec.branch_check,
+            "branch_proof": {
+                "takeoff": _sheet(proof.takeoff),
+                "takeoff_layer": proof.takeoff_layer,
+                "arms": [_branch_run(arm) for arm in proof.arms],
+                "spur": _branch_run(proof.spur),
+            },
+        }
+
+    def _branch_run_text(segments) -> str:
+        run = f"{len(segments)} segment(s), "
+        run += f"{sum(math.dist(s.start, s.end) for s in segments):.2f} mm"
+        if not segments:
+            return run
+        widths = " + ".join(
+            f"{layer} {min(s.width for s in segments if s.layer == layer):.3f}mm"
+            for layer in sorted({s.layer for s in segments})
+        )
+        return f"{widths}, {run}"
+
     result: dict[str, Any] = {
         "input": str(pcb_path),
         "current_paths": current_paths_arg,
@@ -2416,6 +2466,7 @@ def _run_current_paths_audit_command(args, pcb_path: Path) -> int:
                 "segment_count": len(r.segments),
                 "length_mm": round(r.length_mm, 4),
                 **_min_width_fields(r),
+                **_branch_proof_fields(r),
                 "layer_changes": [
                     {
                         "position": _sheet(c.position),
@@ -2483,6 +2534,20 @@ def _run_current_paths_audit_command(args, pcb_path: Path) -> int:
                     f"sized for {thermal.description}, "
                     f"reinforcement_eligible={r.spec.reinforcement_eligible}"
                 )
+                if r.branch_proof is not None:
+                    proof = r.branch_proof
+                    tx, ty = _sheet(proof.takeoff)
+                    print(
+                        f"      branch check ({r.spec.branch_check}): takeoff at "
+                        f"({tx:.3f}, {ty:.3f}) on {proof.takeoff_layer}"
+                    )
+                    for index, arm in enumerate(proof.arms, start=1):
+                        print(f"        rail arm {index}: {_branch_run_text(arm)}")
+                    print(f"        spur: {_branch_run_text(proof.spur)}")
+                    print(
+                        "      each rail arm and the spur is judged alone at the full "
+                        "declared current"
+                    )
                 if thermal.assumption:
                     print(f"      assumption: {thermal.assumption}")
                 narrowest = r.min_width
