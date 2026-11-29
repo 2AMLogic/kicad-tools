@@ -226,6 +226,7 @@ def check_netclass_agreement(
     from kicad_tools.core.project_clearance import (
         authored_netclass_clearances,
         authored_netclass_widths,
+        resolved_netclass_names,
     )
 
     from .netclass_clearance_copper import load_project
@@ -236,31 +237,32 @@ def check_netclass_agreement(
 
     net_names = {num: net.name for num, net in pcb.nets.items() if net.name}
     try:
-        authored = authored_netclass_widths(
-            project, net_names.values(), include_unassigned_default=True
-        )
+        authored = authored_netclass_widths(project, net_names.values())
+        resolved_names = resolved_netclass_names(project, net_names.values())
         clearances = authored_netclass_clearances(project, net_names.values())
     except Exception:  # noqa: BLE001 - a project the resolver can't model is a silent pass
         return results
-    if not authored:
+    if not authored and not resolved_names:
         return results
 
     findings: list[tuple[tuple[str, str], DRCViolation]] = []
 
     # --- sidecar vs project -------------------------------------------------
-    for net, resolved in authored.items():
+    for net, resolved_class in resolved_names.items():
         entry = net_class_map.get(net)
         if entry is None:
             continue
+        resolved = authored.get(net)
         side_class = getattr(entry, "name", None)
         side_width = _number(getattr(entry, "trace_width", None))
         problems: list[str] = []
-        if isinstance(side_class, str) and side_class and side_class != resolved.source_class:
+        if isinstance(side_class, str) and side_class and side_class != resolved_class:
             problems.append(
-                f"sidecar class {side_class!r} but project resolves {resolved.source_class!r}"
+                f"sidecar class {side_class!r} but project resolves {resolved_class!r}"
             )
+        # Width comparison only for a non-Default class that supplies a width.
         if (
-            resolved.source_class != "Default"
+            resolved is not None
             and side_width is not None
             and abs(side_width - resolved.width) > DRC_TOLERANCE
         ):
@@ -270,6 +272,7 @@ def check_netclass_agreement(
             )
         if not problems:
             continue
+        width_problem = resolved is not None and side_width is not None
         findings.append(
             (
                 (RULE_SIDECAR_MISMATCH, net),
@@ -277,9 +280,9 @@ def check_netclass_agreement(
                     rule_id=RULE_SIDECAR_MISMATCH,
                     severity="warning",
                     message=f"Net {net!r}: " + "; ".join(problems),
-                    actual_value=side_width if resolved.source_class != "Default" else None,
-                    required_value=resolved.width if resolved.source_class != "Default" else None,
-                    items=(f"net:{net}", f"netclass:{resolved.source_class}"),
+                    actual_value=side_width if width_problem else None,
+                    required_value=resolved.width if width_problem and resolved else None,
+                    items=(f"net:{net}", f"netclass:{resolved_class}"),
                     nets=(net,),
                 ),
             )
@@ -289,7 +292,7 @@ def check_netclass_agreement(
     by_net: dict[str, list[Segment]] = {}
     for seg in (*pcb.segments, *pcb.arcs):
         name = net_names.get(seg.net_number)
-        if name is not None and name in authored and authored[name].source_class != "Default":
+        if name is not None and name in authored:
             by_net.setdefault(name, []).append(seg)
 
     for net, segs in by_net.items():

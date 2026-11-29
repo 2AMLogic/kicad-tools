@@ -302,6 +302,33 @@ class TestSilentPasses:
         assert _run(pcb, {"VCC": NetClassRouting(name="Default", trace_width=12)}).violations == []
         assert _run(pcb, {"GHOST": NetClassRouting(name="Power", trace_width=0.5)}).violations == []
 
+    def test_default_only_project_without_track_width(self, tmp_path: Path):
+        pcb = self._bad_board(tmp_path)
+        project = _project()
+        default = {"name": "Default", "clearance": 0.15, "priority": 2**31 - 1}
+        project["net_settings"]["classes"] = [default]
+        project["net_settings"]["netclass_assignments"] = {}
+        _write_project(pcb, project)
+        results = _run(pcb, _ncm())
+        assert _ids(results) == [RULE_SIDECAR_MISMATCH]
+        assert "'Power' but project resolves 'Default'" in results.violations[0].message
+        assert _run(pcb, {"VCC": NetClassRouting(name="Default")}).violations == []
+
+    def test_unassigned_net_flagged_when_default_has_no_width_but_other_nets_have(
+        self, tmp_path: Path
+    ):
+        pcb = self._bad_board(tmp_path)
+        project = _project(assignments={"SIG": "Power"})
+        del project["net_settings"]["classes"][0]["track_width"]
+        _write_project(pcb, project)
+        ncm = {
+            "VCC": NetClassRouting(name="Power", trace_width=0.5),
+            "SIG": NetClassRouting(name="Power", trace_width=0.5),
+        }
+        results = _run(pcb, ncm)
+        assert [v.nets for v in results.violations] == [("VCC",)]
+        assert "'Power' but project resolves 'Default'" in results.violations[0].message
+
     def test_named_class_without_track_width(self, tmp_path: Path):
         pcb = self._bad_board(tmp_path)
         _write_project(pcb, _project(power_width=None))
