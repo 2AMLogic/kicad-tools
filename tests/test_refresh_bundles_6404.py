@@ -141,7 +141,8 @@ def _fake_drc(mod, monkeypatch, violations: list[dict]) -> None:
     def run(cmd, **_):
         out = Path(cmd[cmd.index("--output") + 1])
         out.write_text(json.dumps({"violations": violations, "unconnected_items": []}))
-        return type("Proc", (), {"returncode": 5 if violations else 0, "stderr": ""})()
+        # The gate omits --exit-code-violations, so real kicad-cli exits 0 on findings.
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr(mod, "run", run)
 
@@ -1147,15 +1148,25 @@ def _parity_project(mod, tmp_path):
     return board, cfg, bundle, committed
 
 
-def _fake_parity_kicad(mod, monkeypatch, reply=CLEAN_PARITY_REPORT, *, raw=None, stderr="", rc=0):
-    """Stand in for kicad-cli; returns the commands it was asked to run."""
+def _fake_run(
+    mod, monkeypatch, reply=CLEAN_PARITY_REPORT, *, raw=None, stderr="", rc=0, write=True
+):
+    """Stand in for a gated tool run: kicad-cli, ``kct check`` or a board's check script.
+
+    Writes *raw* (or the JSON of *reply*, clean for both DRC gates by default) to the
+    command's ``--output`` path, or its last argument, unless ``write`` is false.
+    Returns the commands it was asked to run.
+    """
     calls: list[list[str]] = []
 
     def run(cmd, **_):
         calls.append(cmd)
-        Path(cmd[cmd.index("--output") + 1]).write_text(
-            raw if raw is not None else json.dumps(reply)
-        )
+        if write:
+            report = Path(cmd[cmd.index("--output") + 1] if "--output" in cmd else cmd[-1])
+            if isinstance(raw, bytes):
+                report.write_bytes(raw)
+            else:
+                report.write_text(raw if raw is not None else json.dumps(reply))
         return subprocess.CompletedProcess(cmd, rc, stdout="", stderr=stderr)
 
     monkeypatch.setattr(mod, "run", run)
@@ -1199,7 +1210,7 @@ def test_parity_drc_refuses_a_skipped_comparison(mod, tmp_path, monkeypatch):
     still writes ``"schematic_parity": []`` (Issue #7077).
     """
     board, cfg, bundle, committed = _parity_project(mod, tmp_path)
-    calls = _fake_parity_kicad(mod, monkeypatch, stderr=PARITY_SKIPPED_STDERR)
+    calls = _fake_run(mod, monkeypatch, stderr=PARITY_SKIPPED_STDERR)
     before = committed.read_bytes()
     with pytest.raises(mod.GateFailure, match="skipped the schematic parity"):
         mod.gate_parity_drc(board, cfg, bundle)
@@ -1255,7 +1266,7 @@ def test_parity_drc_refuses_invalid_runs_before_writing_staged_evidence(
     mod, tmp_path, monkeypatch, fault, reason
 ):
     board, cfg, bundle, committed = _parity_project(mod, tmp_path)
-    _fake_parity_kicad(mod, monkeypatch, **fault)
+    _fake_run(mod, monkeypatch, **fault)
     before = committed.read_bytes()
     with pytest.raises(mod.GateFailure, match=reason):
         mod.gate_parity_drc(board, cfg, bundle)
@@ -1265,7 +1276,7 @@ def test_parity_drc_refuses_invalid_runs_before_writing_staged_evidence(
 def test_parity_drc_refuses_a_board_without_its_root_schematic(mod, tmp_path, monkeypatch):
     board, cfg, bundle, committed = _parity_project(mod, tmp_path)
     (board / cfg.schematic).unlink()
-    calls = _fake_parity_kicad(mod, monkeypatch)
+    calls = _fake_run(mod, monkeypatch)
     before = committed.read_bytes()
     with pytest.raises(mod.GateFailure, match="root schematic"):
         mod.gate_parity_drc(board, cfg, bundle)
@@ -1279,7 +1290,7 @@ def test_parity_drc_refusal_records_the_actual_findings(mod, tmp_path, monkeypat
     parity = [{"type": "net_conflict", "severity": "warning"}] * 51 + [
         {"type": "footprint_symbol_field_mismatch", "severity": "warning"}
     ]
-    _fake_parity_kicad(mod, monkeypatch, {**CLEAN_PARITY_REPORT, "schematic_parity": parity})
+    _fake_run(mod, monkeypatch, {**CLEAN_PARITY_REPORT, "schematic_parity": parity})
     with pytest.raises(mod.GateFailure) as refused:
         mod.gate_parity_drc(board, cfg, bundle)
     assert "'parity': 52" in str(refused.value)
@@ -1289,7 +1300,7 @@ def test_parity_drc_refusal_records_the_actual_findings(mod, tmp_path, monkeypat
 def test_parity_drc_refuses_a_finding_and_writes_nothing(mod, tmp_path, monkeypatch):
     board, cfg, bundle, committed = _parity_project(mod, tmp_path)
     violation = {"type": "clearance", "severity": "error"}
-    _fake_parity_kicad(mod, monkeypatch, {**CLEAN_PARITY_REPORT, "violations": [violation]})
+    _fake_run(mod, monkeypatch, {**CLEAN_PARITY_REPORT, "violations": [violation]})
     before = committed.read_bytes()
     with pytest.raises(mod.GateFailure, match="schematic parity"):
         mod.gate_parity_drc(board, cfg, bundle)
@@ -1325,7 +1336,7 @@ def test_parity_refusal_preserves_the_published_package(
         mod, "stage_refill", lambda staged, cfg: {"changed": False, "fill_identical": True}
     )
     monkeypatch.setattr(mod, "gate_saved_fill_drc", lambda staged, cfg: b"")
-    _fake_parity_kicad(mod, monkeypatch, **fault)
+    _fake_run(mod, monkeypatch, **fault)
 
     def must_not_replot(*_, **_kwargs):
         raise AssertionError("went past the parity gate")
@@ -1935,3 +1946,293 @@ def test_drift_workflow_checks_every_bundle_and_never_runs_per_pr(mod):
     assert {Path(word).name for word in run.split() if word.startswith("boards/")} == set(
         mod.BUNDLES
     )
+
+
+# --------------------------------------------------------------------------- saved-fill and check gates (#10823)
+CLEAN_SAVED_FILL_REPORT = {"violations": [], "unconnected_items": []}
+SAVED_FILL_RUN_FAULTS = [
+    pytest.param({"rc": 1}, "status 1", id="exit-1"),
+    pytest.param({"rc": 3}, "could not load the board", id="exit-3-load-failure"),
+    pytest.param({"rc": 5}, "status 5", id="exit-5"),
+    pytest.param({"rc": -9}, "SIGKILL", id="killed"),
+    pytest.param({"raw": ""}, "empty", id="empty-report"),
+    pytest.param({"raw": '{"violations": ['}, "not valid JSON", id="truncated-json"),
+    pytest.param({"raw": b'{"violations": "\xff"}'}, "not valid UTF-8", id="not-utf8"),
+    pytest.param({"reply": {"unconnected_items": []}}, "violations", id="missing-violations"),
+    pytest.param({"reply": {"violations": []}}, "unconnected_items", id="missing-opens"),
+    pytest.param(
+        {"reply": {**CLEAN_SAVED_FILL_REPORT, "unconnected_items": None}},
+        "unconnected_items",
+        id="null-opens",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_SAVED_FILL_REPORT, "unconnected_items": {}}},
+        "unconnected_items",
+        id="object-opens",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_SAVED_FILL_REPORT, "violations": {}}},
+        "violations",
+        id="object-violations",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_SAVED_FILL_REPORT, "violations": [None]}},
+        r"violations\[0\]",
+        id="null-violation",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_SAVED_FILL_REPORT, "violations": ["clearance"]}},
+        r"violations\[0\]",
+        id="string-violation",
+    ),
+]
+
+
+@pytest.mark.parametrize(("fault", "reason"), SAVED_FILL_RUN_FAULTS)
+def test_saved_fill_drc_refuses_invalid_runs(mod, tmp_path, monkeypatch, fault, reason):
+    """A non-zero exit or an incomplete report is a refusal, never a clean board.
+
+    The gate read the exit status not at all, let a truncated report raise
+    ``JSONDecodeError`` past the driver's handler and counted a report without
+    its ``unconnected_items`` array as zero unconnected (Issue #10823).
+    """
+    board, cfg = _staged(tmp_path)
+    _fake_run(mod, monkeypatch, **fault)
+    with pytest.raises(mod.GateFailure, match=reason):
+        mod.gate_saved_fill_drc(board, cfg)
+
+
+def test_saved_fill_findings_refuses_malformed_entries(mod):
+    """Every violation must be an object; ``items`` is only inspected for the zone match."""
+    for entry in (None, "clearance", ["clearance"], 3):
+        with pytest.raises(mod.GateFailure, match=r"violations\[0\] is not an object"):
+            mod.saved_fill_findings({"violations": [entry], "unconnected_items": []})
+    violation = {"type": "clearance", "severity": "error", "items": None}
+    findings = mod.saved_fill_findings({"violations": [violation], "unconnected_items": []})
+    assert findings == {"errors": 1, "zone_clearance": 0, "unconnected": 0}
+    violation["items"] = ["Zone [GND]", {"description": None}, {"description": "Zone [GND] on In1"}]
+    assert (
+        mod.saved_fill_findings({"violations": [violation], "unconnected_items": []})[
+            "zone_clearance"
+        ]
+        == 1
+    )
+
+
+@pytest.mark.parametrize(("fault", "reason"), SAVED_FILL_RUN_FAULTS)
+def test_saved_fill_refusal_preserves_the_published_package(
+    mod, tmp_path, monkeypatch, capsys, unanchored_clock, fault, reason
+):
+    """A refused saved-fill DRC publishes nothing: the last package stays as committed."""
+    board = _fake_board(tmp_path)
+    before = _tree(board)
+    monkeypatch.setitem(
+        mod.rr.BOARDS,
+        board.name,
+        mod.rr.BoardConfig(
+            routed_pcb="output/board_routed.kicad_pcb",
+            schematic="output/board.kicad_sch",
+            tier="jlcpcb",
+            erc=(),
+            archives=(("output/manufacturing/kicad_project.zip", ("output",)),),
+        ),
+    )
+    monkeypatch.setitem(mod.BUNDLES, board.name, mod.BundleConfig(manufacturer="jlcpcb"))
+    monkeypatch.setattr(
+        mod, "stage_refill", lambda staged, cfg: {"changed": False, "fill_identical": True}
+    )
+    _fake_run(mod, monkeypatch, **fault)
+
+    def must_not_replot(*_, **_kwargs):
+        raise AssertionError("went past the saved-fill gate")
+
+    monkeypatch.setattr(mod, "stage_replot", must_not_replot)
+    assert mod.main([str(board), "--checked-at", "2026-11-28T00:00:00+00:00"]) == 1
+    output = capsys.readouterr().out
+    assert "REFUSED:" in output and re.search(reason, output)
+    assert f"nothing published for {board.name}" in output
+    assert _tree(board) == before
+
+
+#: A passing report as ``kct check --output`` writes it, verdict and all.
+CHECK_PASSING = {
+    "summary": {"errors": 0, "warnings": 0, "infos": 0, "passed": True},
+    "violations": [],
+    "meta_checks": {"overall": "PASSED"},
+    "verdict": "pass",
+    "exit_code": 0,
+}
+#: Board 04's check script records no ``verdict``; its accepted warnings ride
+#: under a PASSED rollup and it exits 0 (``check_manufacturing.py``).
+CHECK_WITH_WARNINGS = {
+    "summary": {"errors": 0, "warnings": 4, "infos": 0, "passed": True},
+    "violations": [{"rule_id": "pour_slot", "severity": "warning"}] * 4,
+    "meta_checks": {"overall": "PASSED"},
+}
+CHECK_RUN_FAULTS = [
+    pytest.param({"rc": 1}, "exited with status 1", id="exit-1"),
+    pytest.param({"rc": 3}, "exited with status 3", id="exit-3"),
+    pytest.param({"rc": -9}, "killed by signal 9", id="killed"),
+    pytest.param({"write": False}, "did not produce a report", id="no-report"),
+    pytest.param({"raw": ""}, "empty", id="empty-report"),
+    pytest.param({"raw": '{"summary": {'}, "not valid JSON", id="truncated-json"),
+    pytest.param({"raw": b'{"summary": "\xff"}'}, "not valid UTF-8", id="not-utf8"),
+    pytest.param({"raw": "[]"}, "summary", id="array-report"),
+    pytest.param({"reply": {"violations": []}}, "summary", id="missing-summary"),
+    pytest.param({"reply": {"summary": [], "violations": []}}, "summary", id="list-summary"),
+    pytest.param({"reply": {"summary": {}}}, "violations", id="missing-violations"),
+    pytest.param(
+        {"reply": {"summary": {}, "violations": {}}}, "violations", id="object-violations"
+    ),
+    pytest.param({"rc": 2}, "claims a pass", id="exit-2-verdict-pass"),
+    pytest.param(
+        {
+            "rc": 2,
+            "reply": {
+                "summary": {"errors": 0, "warnings": 0},
+                "violations": [],
+                "meta_checks": {"overall": "PASSED"},
+            },
+        },
+        "claims a pass",
+        id="exit-2-script-pass",
+    ),
+]
+
+
+def _check_cfg(mod, check_script: str | None = None):
+    return mod.rr.BoardConfig(
+        routed_pcb="output/board_routed.kicad_pcb",
+        schematic="output/board.kicad_sch",
+        tier="jlcpcb",
+        erc=(),
+        archives=(),
+        check_script=check_script,
+    )
+
+
+def _fake_check(mod, monkeypatch, **fault):
+    """``_fake_run`` for the check gate: a fault without a ``reply`` starts from a pass."""
+    _fake_run(mod, monkeypatch, fault.pop("reply", CHECK_PASSING), **fault)
+
+
+@pytest.mark.parametrize("check_script", [None, "check_board.py"], ids=["kct", "script"])
+@pytest.mark.parametrize(("fault", "reason"), CHECK_RUN_FAULTS)
+def test_run_check_report_refuses_invalid_runs(
+    mod, tmp_path, monkeypatch, check_script, fault, reason
+):
+    """A crashed checker, or a report that is unreadable or contradicts its exit, is refused.
+
+    The run status used to be discarded and only the report's existence checked,
+    so a checker that died after a partial write read as having run (Issue #10823).
+    """
+    board, _ = _staged(tmp_path)
+    _fake_check(mod, monkeypatch, **fault)
+    with pytest.raises(mod.GateFailure, match=reason):
+        mod.run_check_report(board, _check_cfg(mod, check_script))
+
+
+@pytest.mark.parametrize(
+    ("rc", "reply"),
+    [
+        pytest.param(0, CHECK_PASSING, id="kct-pass"),
+        pytest.param(0, CHECK_WITH_WARNINGS, id="script-pass-with-accepted-warnings"),
+        pytest.param(
+            2, {**CHECK_PASSING, "verdict": "fail", "summary": {"errors": 1}}, id="kct-fail"
+        ),
+        pytest.param(2, {**CHECK_PASSING, "verdict": "incomplete"}, id="kct-incomplete"),
+        pytest.param(
+            2, {**CHECK_WITH_WARNINGS, "meta_checks": {"overall": "FAILED"}}, id="script-findings"
+        ),
+        pytest.param(
+            2,
+            {
+                "summary": {"errors": 0, "warnings": 0},
+                "violations": [],
+                "meta_checks": {"overall": "FAILED"},
+            },
+            id="script-meta-failure-without-findings",
+        ),
+    ],
+)
+def test_run_check_report_returns_the_report_of_a_completed_check(
+    mod, tmp_path, monkeypatch, rc, reply
+):
+    """Exit 2 with measured findings is a completed check: its report is returned so
+    ``publish_blocked`` (Issue #10662) and the ``--check`` comparison (Issue #10692) read it."""
+    board, _ = _staged(tmp_path)
+    _fake_run(mod, monkeypatch, reply, rc=rc)
+    assert mod.run_check_report(board, _check_cfg(mod)) == json.dumps(reply).encode()
+
+
+@pytest.mark.parametrize(("rc", "refused"), [(0, False), (2, False), (1, True)])
+def test_run_check_report_judges_a_real_check_script(mod, tmp_path, rc, refused):
+    """End to end through ``subprocess``: the script's own exit status and bytes are judged."""
+    board, _ = _staged(tmp_path)
+    reply = CHECK_WITH_WARNINGS if rc == 2 else CHECK_PASSING
+    # A checker that dies leaves whatever it had written so far.
+    written = json.dumps(reply) if rc != 1 else '{"summary": {'
+    (board / "check_board.py").write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        f"Path(sys.argv[2]).write_text({written!r})\n"
+        f"sys.exit({rc})\n"
+    )
+    cfg = _check_cfg(mod, "check_board.py")
+    if refused:
+        with pytest.raises(mod.GateFailure, match="exited with status 1"):
+            mod.run_check_report(board, cfg)
+        return
+    assert json.loads(mod.run_check_report(board, cfg)) == reply
+
+
+@pytest.mark.parametrize(("fault", "reason"), CHECK_RUN_FAULTS)
+def test_check_refuses_a_check_run_that_did_not_complete(
+    mod, tmp_path, monkeypatch, unanchored_clock, capsys, fault, reason
+):
+    """``--check`` reports REFUSED, never DRIFT, when the fresh check run cannot be read.
+
+    ``stale_check_reports`` read an unreadable fresh report as ``None`` and
+    listed every committed report as drifted, naming a re-plot as the repair
+    (Issue #10823).
+    """
+    board = _repin_board(mod, tmp_path, monkeypatch)
+    assert mod.main([str(board), "--checked-at", ANCHOR]) == 0
+    (board / CHECK_REPORT).write_bytes(_check_report({"pour_slot": 5}))
+    before = _tree(board)
+    _fake_check(mod, monkeypatch, **fault)
+
+    assert mod.main([str(board), "--check"]) == 1
+    output = capsys.readouterr().out
+    assert f"== --check REFUSED {board.name}" in output and re.search(reason, output)
+    assert "DRIFT" not in output and "nothing to publish" not in output
+    assert DRIVER not in output
+    assert _tree(board) == before
+
+
+def test_replot_refuses_a_check_run_that_did_not_complete(
+    mod, tmp_path, monkeypatch, unanchored_clock, capsys
+):
+    """A re-plot stages its check report through the same gate: a refused run publishes nothing,
+    and one that measured findings still publishes it."""
+    board = _repin_board(mod, tmp_path, monkeypatch)
+    assert mod.main([str(board), "--checked-at", ANCHOR]) == 0
+    # The re-plot branch rewrites these; the fake board has neither.
+    for name in (CHECK_REPORT, "output/manufacturing/fill-consistency.json"):
+        (board / name).write_text("committed")
+    for suffix in (".kicad_pro", ".kicad_dru"):
+        (board / "output" / f"board_routed{suffix}").write_text("rules")
+    _stub_replot(mod, monkeypatch)
+    before = _tree(board)
+
+    _fake_check(mod, monkeypatch, rc=1)  # a crashed checker; its report looks complete
+    assert mod.main([str(board), "--force-replot", "--checked-at", ANCHOR]) == 1
+    output = capsys.readouterr().out
+    assert "REFUSED:" in output and "exited with status 1" in output
+    assert f"nothing published for {board.name}" in output
+    assert _tree(board) == before
+
+    findings = {**CHECK_WITH_WARNINGS, "meta_checks": {"overall": "FAILED"}}
+    _fake_check(mod, monkeypatch, reply=findings, rc=2)
+    assert mod.main([str(board), "--force-replot", "--checked-at", ANCHOR]) == 0
+    assert (board / CHECK_REPORT).read_bytes() == json.dumps(findings).encode()
