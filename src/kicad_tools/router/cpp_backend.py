@@ -3309,6 +3309,8 @@ class CppPathfinder:
                 negotiated_mode=negotiated_mode,
                 per_net_timeout=per_net_timeout,
                 extra_goal_cells=extra_goal_cells,
+                start_layers=start_layers,
+                end_layers=end_layers,
             )
             if probe_budget is not None:
                 probe = _run_fresh_search(
@@ -3434,6 +3436,8 @@ class CppPathfinder:
                     net_class=net_class,
                     negotiated_mode=negotiated_mode,
                     budget=timeout_seconds,
+                    start_layers=start_layers,
+                    end_layers=end_layers,
                     result=result,
                 )
                 self._capture_failure_info(result)
@@ -3523,7 +3527,12 @@ class CppPathfinder:
                             "exhausted": False,
                         }
                     self._forget_native_timeout(
-                        start, end, net_class=net_class, negotiated_mode=negotiated_mode
+                        start,
+                        end,
+                        net_class=net_class,
+                        negotiated_mode=negotiated_mode,
+                        start_layers=start_layers,
+                        end_layers=end_layers,
                     )
                     return route
 
@@ -3657,6 +3666,8 @@ class CppPathfinder:
                         net_class=net_class,
                         negotiated_mode=negotiated_mode,
                         budget=timeout_seconds,
+                        start_layers=start_layers,
+                        end_layers=end_layers,
                         result=result,
                     )
                     self._capture_failure_info(result)
@@ -3821,6 +3832,8 @@ class CppPathfinder:
                         net_class=net_class,
                         negotiated_mode=negotiated_mode,
                         budget=timeout_seconds,
+                        start_layers=start_layers,
+                        end_layers=end_layers,
                         result=result,
                     )
                     self._capture_failure_info(result)
@@ -5703,13 +5716,22 @@ class CppPathfinder:
                 del failures[key]
 
     def _native_request_key(
-        self, start: Pad, end: Pad, *, net_class: NetClassRouting | None, negotiated_mode: bool
+        self,
+        start: Pad,
+        end: Pad,
+        *,
+        net_class: NetClassRouting | None,
+        negotiated_mode: bool,
+        start_layers: list[int] | None = None,
+        end_layers: list[int] | None = None,
     ) -> tuple:
         """Identify one native search request, in its search direction (#8486).
 
-        The two pads, the net class, the active routable-layer set and the
-        sharing mode: every input outside the grid that decides which cells
-        the native A* may pass.
+        The two pads, the net class, the active routable-layer set, the
+        effective seed layers of both pads (a public ``start_layers`` override
+        or the default through-hole expansion changes where the search may
+        begin) and the sharing mode: every input outside the grid that decides
+        which cells the native A* may pass.
         """
         return (
             start.net,
@@ -5717,6 +5739,8 @@ class CppPathfinder:
             repr(end),
             repr(net_class),
             tuple(self._routable_layers),
+            tuple(sorted(start_layers)) if start_layers is not None else None,
+            tuple(sorted(end_layers)) if end_layers is not None else None,
             bool(negotiated_mode),
             bool(self._relief_mode),
         )
@@ -5730,6 +5754,8 @@ class CppPathfinder:
         negotiated_mode: bool,
         per_net_timeout: float | None,
         extra_goal_cells: set[tuple[int, int, int]] | None = None,
+        start_layers: list[int] | None = None,
+        end_layers: list[int] | None = None,
     ) -> float | None:
         """The goal-side probe's seconds for this call, or ``None`` for no probe (#8486).
 
@@ -5757,10 +5783,15 @@ class CppPathfinder:
         py_grid = self._grid._py_grid
         if py_grid is None:
             return None
-        if not self._reverse_search_mirrors_forward(start, end):
+        if not self._reverse_search_mirrors_forward(start, end, start_layers, end_layers):
             return None
         key = self._native_request_key(
-            start, end, net_class=net_class, negotiated_mode=negotiated_mode
+            start,
+            end,
+            net_class=net_class,
+            negotiated_mode=negotiated_mode,
+            start_layers=start_layers,
+            end_layers=end_layers,
         )
         recorded = self._native_timed_out.get(key)
         if recorded is None:
@@ -5775,25 +5806,36 @@ class CppPathfinder:
             min(REVERSE_PROBE_FRACTION * float(per_net_timeout), REVERSE_PROBE_MAX_S)
         )
 
-    def _reverse_search_mirrors_forward(self, start: Pad, end: Pad) -> bool:
+    def _reverse_search_mirrors_forward(
+        self,
+        start: Pad,
+        end: Pad,
+        start_layers: list[int] | None = None,
+        end_layers: list[int] | None = None,
+    ) -> bool:
         """Whether a goal-side search can make every transition the start-side one can (#8486).
 
-        The native search seeds a pad on its own layer even when that layer is
-        not routable, but its via loop only enters routable layers.  A forward
-        search can therefore leave a non-routable pad layer through a via; the
-        reverse search starting from the other pad can never enter it, so a
-        drained reverse open set proves nothing.  Probe only when both pads'
-        layers are routable (a through-hole or layer-agnostic pad is reachable
-        on any routable layer).
+        The native search seeds a pad on each effective seed layer even when
+        that layer is not routable, but its via loop only enters routable
+        layers.  A forward search can therefore leave a non-routable seed
+        layer through a via; the reverse search starting from the other pad
+        can never enter it, so a drained reverse open set proves nothing.
+        Probe only when every effective seed layer actually handed to the
+        native search (both pads, after any ``start_layers`` override, the
+        through-hole/layer-agnostic expansion and layer filters) is routable.
+        ``None`` falls back to the pad's own layer.
         """
         routable = set(self._routable_layers)
-        for pad in (start, end):
-            if getattr(pad, "through_hole", False) or getattr(pad, "layer_agnostic", False):
-                continue
-            layer = getattr(pad, "layer", None)
-            if layer is None or not hasattr(layer, "value"):
-                return False
-            if self._grid.layer_to_index(layer.value) not in routable:
+        for pad, layers in ((start, start_layers), (end, end_layers)):
+            if layers is None:
+                if getattr(pad, "through_hole", False) or getattr(pad, "layer_agnostic", False):
+                    layers = list(self._grid.get_routable_indices())
+                else:
+                    layer = getattr(pad, "layer", None)
+                    if layer is None or not hasattr(layer, "value"):
+                        return False
+                    layers = [self._grid.layer_to_index(layer.value)]
+            if not layers or any(l not in routable for l in layers):
                 return False
         return True
 
@@ -5823,6 +5865,8 @@ class CppPathfinder:
         negotiated_mode: bool,
         budget: float,
         result: router_cpp.RouteResult,
+        start_layers: list[int] | None = None,
+        end_layers: list[int] | None = None,
     ) -> None:
         """Remember a native search that ended on the wall clock; forget any other end.
 
@@ -5840,7 +5884,12 @@ class CppPathfinder:
             if py_grid is None:
                 return
             key = self._native_request_key(
-                start, end, net_class=net_class, negotiated_mode=negotiated_mode
+                start,
+                end,
+                net_class=net_class,
+                negotiated_mode=negotiated_mode,
+                start_layers=start_layers,
+                end_layers=end_layers,
             )
             stamp = self._py_grid_state_stamp(py_grid)
             prior = self._native_timed_out.get(key)
@@ -5848,17 +5897,34 @@ class CppPathfinder:
             self._native_timed_out[key] = (stamp, max(prev_budget, float(budget)))
         else:
             self._forget_native_timeout(
-                start, end, net_class=net_class, negotiated_mode=negotiated_mode
+                start,
+                end,
+                net_class=net_class,
+                negotiated_mode=negotiated_mode,
+                start_layers=start_layers,
+                end_layers=end_layers,
             )
 
     def _forget_native_timeout(
-        self, start: Pad, end: Pad, *, net_class: NetClassRouting | None, negotiated_mode: bool
+        self,
+        start: Pad,
+        end: Pad,
+        *,
+        net_class: NetClassRouting | None,
+        negotiated_mode: bool,
+        start_layers: list[int] | None = None,
+        end_layers: list[int] | None = None,
     ) -> None:
         """A route was found, so the request needs no proof next time (#8486)."""
         if self._native_timed_out:
             self._native_timed_out.pop(
                 self._native_request_key(
-                    start, end, net_class=net_class, negotiated_mode=negotiated_mode
+                    start,
+                    end,
+                    net_class=net_class,
+                    negotiated_mode=negotiated_mode,
+                    start_layers=start_layers,
+                    end_layers=end_layers,
                 ),
                 None,
             )

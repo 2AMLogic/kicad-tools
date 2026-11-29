@@ -148,6 +148,8 @@ def _armed(
     *,
     budget: float = 1e9,
     negotiated: bool = False,
+    start_layers: list[int] | None = None,
+    end_layers: list[int] | None = None,
 ) -> None:
     """Record this request as one whose start-side search ran out of ``budget``.
 
@@ -158,8 +160,26 @@ def _armed(
     """
     py_grid = pathfinder._grid._py_grid
     assert py_grid is not None
+    grid = pathfinder._grid
+
+    def effective(pad: Pad, given: list[int] | None) -> list[int]:
+        # What route() hands the native search: the public override, else every
+        # routable layer for a through-hole / layer-agnostic pad, else its own.
+        if given is not None:
+            return given
+        if getattr(pad, "through_hole", False) or getattr(pad, "layer_agnostic", False):
+            return grid.get_routable_indices()
+        return [grid.layer_to_index(pad.layer.value)]
+
     pathfinder._native_timed_out[
-        pathfinder._native_request_key(start, end, net_class=None, negotiated_mode=negotiated)
+        pathfinder._native_request_key(
+            start,
+            end,
+            net_class=None,
+            negotiated_mode=negotiated,
+            start_layers=effective(start, start_layers),
+            end_layers=effective(end, end_layers),
+        )
     ] = (pathfinder._py_grid_state_stamp(py_grid), budget)
 
 
@@ -732,32 +752,82 @@ def test_restored_copper_keeps_the_proof_while_changed_copper_and_reset_reopen_s
     assert _probes(reset_record) == []
 
 
-def test_mixed_layer_pads_keep_the_forward_search_when_reverse_cannot_mirror_it() -> None:
-    """A start pad on a non-routable layer can leave it by via; the reverse search cannot enter it."""
+def _mixed_layer_run(
+    *,
+    probe: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    start_extra: dict | None = None,
+    start_layer: Layer = Layer.F_CU,
+    start_layers: list[int] | None = None,
+    arm_with: list[int] | None = None,
+    timeout: float = 0.28,
+) -> tuple[Route | None, dict]:
+    """Four layers, only F.Cu routable, F.Cu keepouts walling the goal corner."""
     rules = _rules()
+    if probe:
+        monkeypatch.delenv("KICAD_ROUTER_SKIP_REPEAT_FALLBACK", raising=False)
+    else:
+        monkeypatch.setenv("KICAD_ROUTER_SKIP_REPEAT_FALLBACK", "0")
+    grid = RoutingGrid(40.0, 40.0, rules, layer_stack=LayerStack.four_layer_all_signal())
+    grid.add_keepout(36.0, 36.0, 36.5, 40.0, layers=[Layer.F_CU])
+    grid.add_keepout(36.0, 36.0, 40.0, 36.5, layers=[Layer.F_CU])
+    start = _pad(1.0, 1.0, start_layer, **(start_extra or {}))
+    end = _pad(38.0, 38.0)
+    grid.add_pad(start)
+    grid.add_pad(end)
+    pathfinder = CppPathfinder(CppGrid.from_routing_grid(grid), rules, diagonal_routing=True)
+    pathfinder.set_routable_layers([grid.layer_to_index(Layer.F_CU.value)])
+    pathfinder.enable_per_call_timing(True)
+    _armed(pathfinder, start, end, budget=1e9, start_layers=arm_with or start_layers)
+    route = pathfinder.route(
+        start, end, weight=4.0, per_net_timeout=timeout, start_layers=start_layers
+    )
+    (record,) = pathfinder.get_and_clear_per_call_timings()
+    return route, record
 
-    def run(*, probe: bool, monkeypatch: pytest.MonkeyPatch) -> tuple[Route | None, dict]:
-        if probe:
-            monkeypatch.delenv("KICAD_ROUTER_SKIP_REPEAT_FALLBACK", raising=False)
-        else:
-            monkeypatch.setenv("KICAD_ROUTER_SKIP_REPEAT_FALLBACK", "0")
-        grid = RoutingGrid(40.0, 40.0, rules, layer_stack=LayerStack.four_layer_all_signal())
-        grid.add_keepout(36.0, 36.0, 36.5, 40.0, layers=[Layer.F_CU])
-        grid.add_keepout(36.0, 36.0, 40.0, 36.5, layers=[Layer.F_CU])
-        start, end = _pad(1.0, 1.0, Layer.B_CU), _pad(38.0, 38.0)
-        grid.add_pad(start)
-        grid.add_pad(end)
-        pathfinder = CppPathfinder(CppGrid.from_routing_grid(grid), rules, diagonal_routing=True)
-        pathfinder.set_routable_layers([grid.layer_to_index(Layer.F_CU.value)])
-        pathfinder.enable_per_call_timing(True)
-        _armed(pathfinder, start, end, budget=1e9)
-        route = pathfinder.route(start, end, weight=4.0, per_net_timeout=0.28)
-        (record,) = pathfinder.get_and_clear_per_call_timings()
-        return route, record
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        pytest.param({"start_layer": Layer.B_CU}, id="non-routable-start-pad"),
+        pytest.param(
+            {"start_extra": {"through_hole": True, "drill": 0.4}}, id="through-hole-start"
+        ),
+        pytest.param({"start_extra": {"layer_agnostic": True}}, id="layer-agnostic-start"),
+        pytest.param({"start_layers": [3]}, id="explicit-start-layers-override"),
+    ],
+)
+def test_reverse_cannot_mirror_forward_keeps_the_forward_search(case: dict) -> None:
+    """Seed layers the reverse search cannot enter must keep the forward retry.
+
+    Control: the same request with the probe off and an ample budget has to
+    return copper, so equal results below mean a real connection, not two
+    ``None`` answers.
+    """
+    with pytest.MonkeyPatch.context() as mp:
+        expected, _ = _mixed_layer_run(probe=False, monkeypatch=mp, timeout=20.0, **case)
+    assert expected is not None, "forward control must connect"
+    assert _copper(expected)
 
     with pytest.MonkeyPatch.context() as mp:
-        expected, _ = run(probe=False, monkeypatch=mp)
-    with pytest.MonkeyPatch.context() as mp:
-        route, record = run(probe=True, monkeypatch=mp)
+        route, record = _mixed_layer_run(probe=True, monkeypatch=mp, timeout=20.0, **case)
     assert _probes(record) == []
+    assert route is not None
     assert _copper(route) == _copper(expected)
+
+
+def test_timeout_identity_includes_the_effective_seed_layers() -> None:
+    """A timeout recorded for one seed-layer set must not arm a request with another."""
+    rules = _rules()
+    grid = RoutingGrid(40.0, 40.0, rules, layer_stack=LayerStack.four_layer_all_signal())
+    start, end = _pad(1.0, 1.0), _pad(38.0, 38.0)
+    grid.add_pad(start)
+    grid.add_pad(end)
+    pathfinder = CppPathfinder(CppGrid.from_routing_grid(grid), rules, diagonal_routing=True)
+    key_a = pathfinder._native_request_key(
+        start, end, net_class=None, negotiated_mode=False, start_layers=[0], end_layers=[0]
+    )
+    key_b = pathfinder._native_request_key(
+        start, end, net_class=None, negotiated_mode=False, start_layers=[3], end_layers=[0]
+    )
+    assert key_a != key_b
