@@ -17,7 +17,9 @@ from shapely.geometry import LineString, Point, Polygon
 from kicad_tools.validate.mask_copper import (
     MaskCopperPolicy,
     MaskEscapeIntent,
+    assessment_results,
     check_mask_to_copper,
+    default_request_for_manufacturer,
 )
 from tests._mask_gerbonara_oracle import read_native_gerber
 from tests.test_mask_export_geometry import NATIVE_CASES, _board
@@ -945,6 +947,230 @@ def test_native_repeated_pad_numbers_do_not_share_owner_exclusion(tmp_path, nati
     assert ((first,), second) in pairs
     assert ((second,), first) in pairs
     assert all(m.exposed_area_mm2 > 0.59 for m in result.measurements)
+
+
+#: Issue #10758: U1's grounded thermal land as the public fine-pitch fixture
+#: authors it (``_fine_pitch_board(thermal=True)``,
+#: tests/test_pour_completion_neck_9424.py) -- 1.00 x 4.00 mm at (118.1875, 110)
+#: -- inside a 1.30 x 4.30 mm copper-only pad. The opening is either a second
+#: pad "29" with copper and mask, or a separate unnumbered mask-only aperture
+#: (#10323). ``form -> the central pad``.
+_COPPER_MASK_CENTRAL = "copper_mask_central"
+_SEPARATE_APERTURE = "separate_aperture"
+_COMPOUND_LAND_FORMS = {
+    _COPPER_MASK_CENTRAL: (
+        '(pad "29" smd rect (at -1.8125 0) (size 1 4) (layers "F.Cu" "F.Mask") (net 1 "GND")'
+        ' (uuid "00000000-0000-0000-0000-0000000000c3"))'
+    ),
+    _SEPARATE_APERTURE: (
+        '(pad "" smd rect (at -1.8125 0) (size 1 4) (layers "F.Mask")'
+        ' (uuid "00000000-0000-0000-0000-0000000000c3"))'
+    ),
+}
+#: (segment end x, relation, clearance mm, exposed mm², own-pad entry).
+_COMPOUND_LAND_TRACK_ENDS = {
+    118.80: ("disjoint", 0.0375, 0.0, False),
+    118.65: ("overlap", 0.0, 0.0144605, True),
+}
+_COMPOUND_LAND_OPENING = "00000000-0000-0000-0000-0000000000c3"
+_COMPOUND_LAND_SEGMENT = "00000000-0000-0000-0000-0000000000c4"
+_COMPOUND_LAND_RECT_PAD = (
+    '(pad "29" smd rect (at -1.8125 0) (size 1.3 4.3) (layers "F.Cu") (net 1 "GND")'
+    ' (uuid "00000000-0000-0000-0000-0000000000c8"))'
+)
+_COMPOUND_LAND_CHAMFER_PAD = (
+    '(pad "29" smd roundrect (at -1.8125 0) (size 1.3 4.3) (layers "F.Cu")'
+    ' (roundrect_rratio 0) (chamfer_ratio 0.1) (chamfer top_left) (net 1 "GND")'
+    ' (uuid "00000000-0000-0000-0000-0000000000c8"))'
+)
+
+
+def _compound_land_board(
+    central: str, end_x: float, land_pad: str = _COMPOUND_LAND_RECT_PAD
+) -> str:
+    """The fixture's U1 with its thermal land in one description, and one track."""
+    return f"""(kicad_pcb (version 20241229) (generator "pcbnew")
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (36 "B.SilkS" user) (37 "F.SilkS" user)
+        (38 "B.Mask" user) (39 "F.Mask" user) (44 "Edge.Cuts" user))
+      (setup (pad_to_mask_clearance 0))
+      (net 0 "")
+      (net 1 "GND")
+      (net 2 "V3P3")
+      (net 3 "SIG")
+      (footprint "Test:FinePitch" (layer "F.Cu") (at 120 110)
+        (uuid "00000000-0000-0000-0000-0000000000c1")
+        (property "Reference" "U1" (at 0 0) (layer "F.SilkS")
+          (uuid "00000000-0000-0000-0000-0000000000c2"))
+        (pad "1" smd rect (at 0 -0.65) (size 1.575 0.5) (layers "F.Cu" "F.Mask") (net 2 "V3P3")
+          (uuid "00000000-0000-0000-0000-0000000000c5"))
+        (pad "2" smd rect (at 0 0) (size 1.575 0.4) (layers "F.Cu" "F.Mask") (net 1 "GND")
+          (uuid "00000000-0000-0000-0000-0000000000c6"))
+        (pad "3" smd rect (at 0 0.65) (size 1.575 0.5) (layers "F.Cu" "F.Mask") (net 3 "SIG")
+          (uuid "00000000-0000-0000-0000-0000000000c7"))
+        {land_pad}
+        {central})
+      (footprint "Test:Backside" (layer "B.Cu") (at 103 93)
+        (uuid "00000000-0000-0000-0000-0000000000c9")
+        (pad "1" smd rect (at 0 0) (size 1 1) (layers "B.Cu" "B.Mask")
+          (uuid "00000000-0000-0000-0000-0000000000ca")))
+      (segment (start 120 110) (end {end_x:g} 110) (width 0.15) (layer "F.Cu") (net 1)
+        (uuid "{_COMPOUND_LAND_SEGMENT}"))
+      (gr_rect (start 100 90) (end 140 130) (stroke (width 0.1) (type default)) (fill none)
+        (layer "Edge.Cuts") (uuid "00000000-0000-0000-0000-0000000000cb"))
+    )
+    """
+
+
+@pytest.mark.parametrize("end_x", sorted(_COMPOUND_LAND_TRACK_ENDS))
+def test_native_compound_land_and_separate_aperture_are_one_land(tmp_path, native_options, end_x):
+    """Issue #10758: how a footprint describes one land does not decide the verdict.
+
+    Both descriptions plot the same four films on the pinned image, so the
+    same GND track must measure the same against both, at the issue's two
+    track ends: under mask short of the opening, and inside it.
+    """
+    from shapely.geometry import box
+
+    relation, clearance, area, entry = _COMPOUND_LAND_TRACK_ENDS[end_x]
+    opening, segment = (_COMPOUND_LAND_OPENING, _COMPOUND_LAND_SEGMENT)
+    films = {}
+    profiles = {}
+    for form, central in _COMPOUND_LAND_FORMS.items():
+        path = tmp_path / f"{form}.kicad_pcb"
+        path.write_text(_compound_land_board(central, end_x))
+        result = check_mask_to_copper(
+            path, default_request_for_manufacturer("jlcpcb").policy, **native_options
+        )
+        assert result.coverage == "complete", result.reasons
+        assert result.passed, result.to_dict()
+        measurement = next(
+            m for m in result.measurements if m.conductor_uuid == segment and m.owner_ref == "U1/29"
+        )
+        assert (measurement.opening_uuids, measurement.opening_kind) == ((opening,), "pad:rect")
+        assert measurement.relation == relation
+        assert measurement.clearance_mm == pytest.approx(clearance, abs=1e-5)
+        assert measurement.exposed_area_mm2 == pytest.approx(area, abs=1e-5)
+        assert measurement.disposition == "within_own_pad"
+        assert measurement.within_own_pad_failed_condition is None
+        assert (measurement.owner_net, measurement.owner_nets, measurement.same_net) == (
+            "GND",
+            ("GND",),
+            True,
+        )
+        assert (measurement.conductor_kind, measurement.conductor_net) == ("segment", "GND")
+        assert measurement.own_pad_entry is entry
+        findings = [
+            v
+            for v in assessment_results(result).violations
+            if v.rule_id == "mask_to_copper" and segment in v.items and opening in v.items
+        ]
+        assert len(findings) == 1 and findings[0].severity == "info"
+        assert all(
+            v.severity == "info"
+            for v in assessment_results(result).violations
+            if v.rule_id == "mask_to_copper"
+        )
+        films[form] = {
+            layer: read_native_gerber(
+                native_options["artifact_dir"] / f"{form}-{layer.replace('.', '_')}.gbr"
+            )
+            for layer in ("F.Cu", "B.Cu", "F.Mask", "B.Mask")
+        }
+        profiles[form] = sorted(
+            (
+                m.relation,
+                round(m.clearance_mm, 6),
+                round(m.exposed_area_mm2, 6),
+                m.disposition,
+                m.opening_kind,
+                m.conductor_kind,
+                m.owner_ref,
+                m.owner_nets,
+                m.conductor_net,
+                m.same_net,
+                m.own_pad_entry,
+                m.within_own_pad_failed_condition,
+            )
+            for m in result.measurements
+        )
+    assert profiles[_COPPER_MASK_CENTRAL] == profiles[_SEPARATE_APERTURE]
+    # The films are the issue's: the same land, opening and track on every
+    # layer, whichever way the footprint describes the opening.
+    land = box(118.1875 - 0.65, 110 - 2.15, 118.1875 + 0.65, 110 + 2.15)
+    aperture = box(118.1875 - 0.5, 108, 118.1875 + 0.5, 112)
+    for layer in films[_COPPER_MASK_CENTRAL]:
+        assert films[_COPPER_MASK_CENTRAL][layer].symmetric_difference(
+            films[_SEPARATE_APERTURE][layer]
+        ).area == pytest.approx(0.0, abs=1e-9)
+    for form in films:
+        assert films[form]["F.Cu"].intersection(land).symmetric_difference(land).area == (
+            pytest.approx(0.0, abs=1e-7)
+        )
+        assert films[form]["F.Mask"].intersection(land).symmetric_difference(aperture).area == (
+            pytest.approx(0.0, abs=1e-7)
+        )
+        assert films[form]["F.Cu"].covers(
+            LineString([(120, 110), (end_x, 110)]).buffer(0.075, quad_segs=4096)
+        )
+
+
+def test_native_chamfered_compound_land_and_separate_aperture_keep_shape_error(
+    tmp_path, native_options
+):
+    """A chamfered enclosing land fails shape eligibility in both descriptions."""
+    opening, segment = (_COMPOUND_LAND_OPENING, _COMPOUND_LAND_SEGMENT)
+    films = {}
+    profiles = {}
+    for form, central in _COMPOUND_LAND_FORMS.items():
+        path = tmp_path / f"{form}_chamfer.kicad_pcb"
+        path.write_text(_compound_land_board(central, 118.80, _COMPOUND_LAND_CHAMFER_PAD))
+        result = check_mask_to_copper(
+            path, default_request_for_manufacturer("jlcpcb").policy, **native_options
+        )
+        assert result.coverage == "complete", result.reasons
+        assert not result.passed, result.to_dict()
+        measurement = next(
+            m for m in result.measurements if m.conductor_uuid == segment and m.owner_ref == "U1/29"
+        )
+        assert (measurement.opening_uuids, measurement.opening_kind) == ((opening,), "pad:rect")
+        assert measurement.clearance_mm == pytest.approx(0.0375, abs=1e-5)
+        assert measurement.disposition == "violation"
+        assert measurement.within_own_pad_failed_condition == 1
+        findings = [
+            v
+            for v in assessment_results(result).violations
+            if v.rule_id == "mask_to_copper" and v.items == (opening, segment)
+        ]
+        assert len(findings) == 1 and findings[0].severity == "error"
+        films[form] = {
+            layer: read_native_gerber(
+                native_options["artifact_dir"] / f"{form}_chamfer-{layer.replace('.', '_')}.gbr"
+            )
+            for layer in ("F.Cu", "B.Cu", "F.Mask", "B.Mask")
+        }
+        profiles[form] = sorted(
+            (
+                m.relation,
+                round(m.clearance_mm, 6),
+                round(m.exposed_area_mm2, 6),
+                m.disposition,
+                m.opening_kind,
+                m.conductor_kind,
+                m.owner_ref,
+                m.owner_nets,
+                m.conductor_net,
+                m.same_net,
+                m.own_pad_entry,
+                m.within_own_pad_failed_condition,
+            )
+            for m in result.measurements
+        )
+    assert profiles[_COPPER_MASK_CENTRAL] == profiles[_SEPARATE_APERTURE]
+    for layer in films[_COPPER_MASK_CENTRAL]:
+        assert films[_COPPER_MASK_CENTRAL][layer].symmetric_difference(
+            films[_SEPARATE_APERTURE][layer]
+        ).area == pytest.approx(0.0, abs=1e-9)
 
 
 def _reinforced_board_with_foreign_copper(tmp_path):
