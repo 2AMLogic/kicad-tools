@@ -91,6 +91,10 @@ def test_modeled_widths_change_only_routed_track_width_tokens():
     assert actual == source.replace("(width 5.5)", "(width 6.6)").replace(
         "(width 1)", "(width 1.2)"
     )
+    absolute = widen_tracks(source, plus_mm=0.1000001)
+    assert absolute == source.replace("(width 5.5)", "(width 5.600001)").replace(
+        "(width 1)", "(width 1.100001)"
+    )
 
 
 @pytest.mark.parametrize(
@@ -134,10 +138,61 @@ def test_process_bound_requires_provenance_for_the_selected_order():
         {"plus_pct": -3},
         {"plus_pct": True},
         {"plus_pct": float("nan")},
+        {"plus_mm": 0.1},
         {"retrieved": "0"},
     ):
         with pytest.raises(ValueError):
             upper_bound("oshpark", {**order, **change})
+
+
+def test_upper_screen_reads_only_the_explicit_profile_bound(tmp_path, monkeypatch):
+    from kicad_tools.creepage.finished_width import upper_bound
+    from kicad_tools.manufacturers import base
+
+    for profile in ("jlcpcb", "jlcpcb-tier1"):
+        tolerance = base.load_trace_width_tolerance(profile.replace("-", "_"))
+        assert tolerance.minus_pct == tolerance.plus_pct == 20
+        assert upper_bound(profile, None) == {
+            "manufacturer": profile,
+            "basis": tolerance.basis,
+            "source": tolerance.source,
+            "retrieved": tolerance.retrieved,
+            "plus_pct": 20,
+        }
+    monkeypatch.setattr(base, "_DATA_DIR", tmp_path)
+    profile_file = tmp_path / "jlcpcb.yaml"
+    data = {"minus_pct": 15, "basis": "capability_page", "source": "fab", "retrieved": "2026-11-29"}
+    profile_file.write_text(json.dumps({"trace_width_tolerance": data}))
+    with pytest.raises(ValueError, match="No verified upper"):
+        upper_bound("jlc", None)
+    data["plus_mm"] = 0.125
+    profile_file.write_text(json.dumps({"trace_width_tolerance": data}))
+    assert base.load_trace_width_tolerance("jlcpcb").to_dict() == data
+    assert upper_bound("jlc", None) == {
+        "manufacturer": "jlcpcb",
+        "basis": "capability_page",
+        "source": "fab",
+        "retrieved": "2026-11-29",
+        "plus_mm": 0.125,
+    }
+
+
+@pytest.mark.parametrize(
+    "upper",
+    [
+        {"plus_pct": 3, "plus_mm": 0},
+        {"plus_pct": -1},
+        {"plus_mm": False},
+        {"plus_mm": float("inf")},
+        {"plus_pct": 5, "retrieved": "20261129"},
+    ],
+)
+def test_invalid_upper_profile_declarations_fail_closed(upper):
+    from kicad_tools.manufacturers.base import TraceWidthTolerance
+
+    data = {"minus_mm": 0.1, "basis": "capability_page", "source": "fab", "retrieved": "2026-11-29"}
+    with pytest.raises(ValueError):
+        TraceWidthTolerance.from_dict({**data, **upper}, where="test profile")
 
 
 def test_voltage_witness_follows_the_curved_track_on_its_layer(tmp_path):
@@ -450,6 +505,25 @@ def test_unmodelled_native_type_fails_closed_and_creepage_is_measured(tmp_path):
         "ignored_checks": [],
     }
     assert _physical(clean, PCB.load(board))["passed"]
+
+
+def test_finished_width_pair_accepts_board_edge_endpoint(tmp_path):
+    from kicad_tools.creepage.finished_width import voltage_states
+    from kicad_tools.schema.pcb import PCB
+
+    from .creepage.fixtures import board_source
+
+    path = tmp_path / "edge.kicad_pcb"
+    path.write_text(board_source(with_slot=True))
+    edge = "<board edge>"
+    state = {"L_MAINS": 307, "GND": 0, "_edge_voltage": 120}
+    # `--pair` arrives from argparse as a list of two-item lists.
+    data = voltage_states(PCB.load(path), path, {"run": state}, [["L_MAINS", edge]])
+    report = data["run"]
+    assert not report["unresolved_pairs"] and report["pair_count"] == 1
+    row = report["pairs"][0]
+    assert {row["net_a"], row["net_b"]} == {"L_MAINS", edge}
+    assert row["governing_voltage_v"] == 187  # the configured edge voltage, not 307
 
 
 def test_native_type_dispositions_partition_the_pinned_kicad_cli_keys():
