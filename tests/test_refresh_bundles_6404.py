@@ -509,7 +509,10 @@ def _board07_release_board(
             "status": "ready",
             "blockers": [],
             "metrics": {},
-            "inputs": {},
+            "inputs": {
+                p.relative_to(board).as_posix(): mod.sha256(p)
+                for p in (routed.with_suffix(".kicad_pro"), routed.with_suffix(".kicad_dru"))
+            },
             "checked_at": BOARD07_BUNDLE_CHECKED_AT,
         }
     )
@@ -585,6 +588,17 @@ def test_board07_stale_summaries_repaired_on_a_current_bundle(mod, tmp_path, mon
     )
 
     assert mod.refresh_bundle(board, BOARD07_BUNDLE_CHECKED_AT, build_dir=build) == []
+
+
+def test_board07_refresh_binds_a_new_native_rules_file(mod, tmp_path, monkeypatch):
+    board, build = _board07_release_board(mod, tmp_path, monkeypatch)
+    rules = board / "output/board.kicad_dru"
+    rules.write_text('(version 1)\n(rule "signal width" (constraint track_width (min 0.18mm)))\n')
+
+    mod.refresh_bundle(board, BOARD07_BUNDLE_CHECKED_AT, build_dir=build)
+
+    receipt = json.loads((board / "output/readiness.json").read_bytes())
+    assert receipt["inputs"]["output/board.kicad_dru"] == mod.sha256(rules)
 
 
 def test_board07_rules_refusal_preserves_the_release_byte_for_byte(mod, tmp_path, monkeypatch):

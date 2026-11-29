@@ -36,8 +36,13 @@ from kicad_tools.router.current_paths import CurrentPathSpec, PathEndpoint, dump
 # IPC-2221 external 1oz floor for the trunk's declared 15A is ~12.585mm
 # (matches tests/test_cli_check_ampacity_net_class_map.py's own 1oz-external
 # reference value) and for the sense spec's declared 0.01A is ~0.0005mm --
-# negligible next to any physically routable trace.
-ADEQUATE_TRUNK_WIDTH_MM = 13.0
+# negligible next to any physically routable trace.  Since Issue #10803 the
+# jlcpcb profile carries JLCPCB's published +/-20% finished track-width
+# tolerance, so a trunk must clear the floor at 80% of its artwork width:
+# 13.0mm passes nominally (13.0 >= 12.585) but arrives at 10.40mm, and only
+# >= 16.0mm (12.80mm finished) is a full finished-width pass.
+ADEQUATE_TRUNK_WIDTH_MM = 16.0
+NOMINAL_ONLY_TRUNK_WIDTH_MM = 13.0
 NARROW_TRUNK_WIDTH_MM = 2.0
 SENSE_WIDTH_MM = 0.2
 
@@ -165,6 +170,14 @@ def adequate_pcb(tmp_path: Path) -> Path:
 @pytest.fixture
 def narrow_trunk_pcb(tmp_path: Path) -> Path:
     return _write_t_network_pcb(tmp_path / "board.kicad_pcb", trunk_width=NARROW_TRUNK_WIDTH_MM)
+
+
+@pytest.fixture
+def nominal_only_trunk_pcb(tmp_path: Path) -> Path:
+    """A trunk that clears the IPC-2221 floor only on paper (Issue #10803)."""
+    return _write_t_network_pcb(
+        tmp_path / "board.kicad_pcb", trunk_width=NOMINAL_ONLY_TRUNK_WIDTH_MM
+    )
 
 
 class TestGracefulDegradation:
@@ -606,10 +619,14 @@ class TestPulsedDeclarationsThroughCheck:
 
     def test_fusing_error_surfaces_through_the_cli(self, narrow_trunk_pcb: Path, tmp_path: Path):
         """A 25A pulse held for a full second melts 2.0mm of 1oz copper
-        (~20.2A Onderdonk limit) even though its ~3.67A RMS is fine."""
+        (~20.2A Onderdonk limit) even though its ~2.69A RMS (1% duty) is
+        fine -- at the artwork width and at JLCPCB's -20% finished bound."""
         sidecar = _write_sidecar(
             tmp_path / "cp.json",
-            [_pulsed_trunk_spec(pulsed_a=25.0, pulse_duration_s=1.0), _sense_spec(0.01)],
+            [
+                _pulsed_trunk_spec(pulsed_a=25.0, duty_cycle=0.01, pulse_duration_s=1.0),
+                _sense_spec(0.01),
+            ],
         )
         report = tmp_path / "report.json"
 
@@ -617,8 +634,7 @@ class TestPulsedDeclarationsThroughCheck:
 
         assert result == 2
         errors = [v for v in _path_ampacity_violations(report) if v["severity"] == "error"]
-        assert any("would fuse" in v["message"] for v in errors)
-        assert not any("too narrow" in v["message"] for v in errors)
+        assert errors and all("would fuse" in v["message"] for v in errors)
 
     def test_unchecked_fusing_mode_is_reported_as_a_warning(
         self, narrow_trunk_pcb: Path, tmp_path: Path
@@ -708,9 +724,9 @@ class TestInPadBranchIsNotPathEvidence:
         (fp_text reference "R1" (at 0 -3) (layer "F.SilkS"))
         (pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu") (net 1 "NET1"))
       )
-      (segment (start 20 50) (end 60 50) (width 13) (layer "F.Cu") (net 1)
+      (segment (start 20 50) (end 60 50) (width 16) (layer "F.Cu") (net 1)
         (uuid "00000000-0000-0000-0000-000000000001"))
-      (segment (start 60 50) (end 120 50) (width 13) (layer "F.Cu") (net 1)
+      (segment (start 60 50) (end 120 50) (width 16) (layer "F.Cu") (net 1)
         (uuid "00000000-0000-0000-0000-000000000002"))
       (segment (start 120 50) (end 121 51) (width 0.3) (layer "F.Cu") (net 1)
         (uuid "00000000-0000-0000-0000-000000000003"))
@@ -1194,3 +1210,340 @@ class TestOperatingCaseSidecarModel:
 
         with pytest.raises(ValueError):
             parse_current_path_sidecar({"paths": [], "cases": cases})
+
+
+# --------------------------------------------------------------------------
+# Finished trace-width screening (Issue #10803)
+# --------------------------------------------------------------------------
+
+JLCPCB_PAGE = "https://jlcpcb.com/capabilities/pcb-capabilities/"
+
+
+def _trunk_sidecar_dict(**extra: object) -> dict:
+    return {
+        "paths": [
+            {
+                "name": "TRUNK",
+                "net": "NET1",
+                "source": {"ref": "J1", "pad": "1"},
+                "sink": {"ref": "J2", "pad": "1"},
+                "continuous_a": 15.0,
+                "reinforcement_eligible": True,
+            }
+        ],
+        **extra,
+    }
+
+
+def _trunk_errors(report: Path) -> list[dict]:
+    return [
+        v
+        for v in _path_ampacity_violations(report)
+        if v["severity"] == "error" and "TRUNK" in v.get("items", [])
+    ]
+
+
+def _two_paths() -> list[CurrentPathSpec]:
+    return [_trunk_spec(15.0), _sense_spec(0.01)]
+
+
+def _trunk_screenings(report: Path) -> list[dict]:
+    return [
+        s
+        for s in json.loads(report.read_text())["path_ampacity_screenings"]
+        if s["path"] == "TRUNK"
+    ]
+
+
+class TestFinishedWidthScreenThroughCheck:
+    """JLCPCB's published +/-20% on track width, applied by ``kct check``."""
+
+    @pytest.fixture
+    def two_path_sidecar(self, tmp_path: Path) -> Path:
+        """The trunk and its sense spur, so no uncovered-copper warning distracts."""
+        return _write_sidecar(tmp_path / "cp.json", _two_paths())
+
+    def test_nominal_pass_is_a_finished_width_shortfall_error(
+        self, nominal_only_trunk_pcb: Path, tmp_path: Path, capsys
+    ):
+        sidecar = _write_sidecar(tmp_path / "cp.json", [_trunk_spec(15.0)])
+        report = tmp_path / "report.json"
+
+        result = _run_check(nominal_only_trunk_pcb, report, extra=["--current-paths", str(sidecar)])
+
+        assert result == 2
+        errors = _trunk_errors(report)
+        assert len(errors) == 2  # both trunk segments
+        assert {v["margin_status"] for v in errors} == {"finished_width_shortfall"}
+        message = errors[0]["message"]
+        assert "passes nominal artwork width but fails at the finished-width lower bound" in message
+        for token in ("13.000mm", "-20%", JLCPCB_PAGE, "1oz external", "10.400mm", "12.585mm"):
+            assert token in message
+        assert errors[0]["actual_value"] == pytest.approx(10.4)
+        assert errors[0]["required_value"] == pytest.approx(12.585, rel=1e-3)
+        out = capsys.readouterr().out
+        assert "passes nominal artwork width" in out
+
+    def test_full_finished_width_pass_is_clean_and_reports_the_screening(
+        self, adequate_pcb: Path, two_path_sidecar: Path, tmp_path: Path
+    ):
+        report = tmp_path / "report.json"
+
+        result = _run_check(adequate_pcb, report, extra=["--current-paths", str(two_path_sidecar)])
+
+        assert result == 0
+        assert _path_ampacity_violations(report) == []
+        (screening,) = _trunk_screenings(report)
+        assert {s["path"] for s in json.loads(report.read_text())["path_ampacity_screenings"]} == {
+            "TRUNK",
+            "SENSE",
+        }
+        assert screening["status"] == "pass"
+        assert screening["tolerance"] == {
+            "minus_pct": 20.0,
+            "source": JLCPCB_PAGE,
+            "basis": "capability_page",
+            "retrieved": "2026-11-29",
+        }
+        assert screening["tolerance_source"] == "manufacturer_profile"
+        assert len(screening["elements"]) == 2
+        for element in screening["elements"]:
+            assert element["copper_weight_oz"] == 1.0
+            assert element["layer_class"] == "external"
+            assert element["artwork_width_mm"] == pytest.approx(16.0)
+            assert element["derated_width_mm"] == pytest.approx(12.8)
+            assert element["required_width_mm"] == pytest.approx(12.585, rel=1e-3)
+            assert element["status"] == "pass"
+
+    def test_json_stdout_carries_the_screening_too(
+        self, adequate_pcb: Path, two_path_sidecar: Path, capsys
+    ):
+        from kicad_tools.cli.check_cmd import main
+
+        argv = [
+            str(adequate_pcb),
+            "--mfr",
+            "jlcpcb",
+            "--only",
+            "path_ampacity",
+            "--format",
+            "json",
+            "--allow-incomplete",
+            "--current-paths",
+            str(two_path_sidecar),
+        ]
+        assert main(argv) == 0
+        data = json.loads(capsys.readouterr().out)
+        assert {s["path"] for s in data["path_ampacity_screenings"]} == {"TRUNK", "SENSE"}
+        assert all(s["status"] == "pass" for s in data["path_ampacity_screenings"])
+
+    def test_verbose_table_lists_each_screened_element(
+        self, adequate_pcb: Path, two_path_sidecar: Path, tmp_path: Path, capsys
+    ):
+        from kicad_tools.cli.check_cmd import main
+
+        report = tmp_path / "report.json"
+        argv = [
+            str(adequate_pcb),
+            "--mfr",
+            "jlcpcb",
+            "--only",
+            "path_ampacity",
+            "--output",
+            str(report),
+            "--allow-incomplete",
+            "--current-paths",
+            str(two_path_sidecar),
+            "--verbose",
+        ]
+        assert main(argv) == 0
+        out = capsys.readouterr().out
+        assert "Path ampacity finished-width screening:" in out
+        assert "'TRUNK' on NET1 (15A): pass, tolerance -20% (manufacturer profile)" in out
+        assert (
+            "track F.Cu (1oz external): artwork 16.000mm, derated 12.800mm, "
+            "requires 12.585mm -> pass"
+        ) in out
+        assert f"provenance: capability_page {JLCPCB_PAGE} (retrieved 2026-11-29)" in out
+        assert "'SENSE' on NET1 (0.01A): pass" in out
+
+    @pytest.mark.parametrize("manufacturer", ["oshpark", "pcbway", "seeed", "flashpcb"])
+    def test_a_fab_without_tolerance_data_warns_and_passes_nominally(
+        self,
+        nominal_only_trunk_pcb: Path,
+        two_path_sidecar: Path,
+        tmp_path: Path,
+        manufacturer: str,
+    ):
+        """13.0mm clears 12.585mm on paper; without recorded data that is all
+        the check can say, and it says so rather than borrowing JLCPCB's -20%."""
+        report = tmp_path / "report.json"
+
+        result = _run_check(
+            nominal_only_trunk_pcb,
+            report,
+            extra=["--current-paths", str(two_path_sidecar), "--mfr", manufacturer],
+        )
+
+        assert result == 0
+        violations = _path_ampacity_violations(report)
+        assert not [v for v in violations if v["severity"] == "error"]
+        warnings = [v for v in violations if v["severity"] == "warning"]
+        assert len(warnings) == 2  # one per resolved path
+        assert all(
+            f"unsupported/unavailable for manufacturer '{manufacturer}'" in w["message"]
+            for w in warnings
+        )
+        assert all("-20%" not in w["message"] for w in warnings)
+        (screening,) = _trunk_screenings(report)
+        assert screening["tolerance"] is None
+        assert screening["status"] == "pass"
+        assert screening["elements"][0]["derated_width_mm"] == pytest.approx(13.0)
+
+    def test_an_undeclared_trace_class_is_an_error_not_a_skip(
+        self, adequate_pcb: Path, tmp_path: Path
+    ):
+        sidecar = tmp_path / "cp.json"
+        sidecar.write_text(
+            json.dumps(
+                _trunk_sidecar_dict(
+                    trace_width_tolerance={
+                        "trace_classes": {
+                            "signal": {
+                                "minus_pct": 1.0,
+                                "source": "PO 1",
+                                "basis": "order_confirmed",
+                                "retrieved": "2026-11-29",
+                            }
+                        }
+                    }
+                )
+            )
+        )
+        # The path names a class the section does not declare.
+        data = json.loads(sidecar.read_text())
+        data["paths"][0]["trace_class"] = "power_bar"
+        sidecar.write_text(json.dumps(data))
+        report = tmp_path / "report.json"
+
+        result = _run_check(adequate_pcb, report, extra=["--current-paths", str(sidecar)])
+
+        assert result == 2
+        (error,) = _trunk_errors(report)
+        assert "names trace class 'power_bar'" in error["message"]
+
+    def test_an_order_confirmed_trace_class_clears_a_nominal_only_trunk(
+        self, nominal_only_trunk_pcb: Path, tmp_path: Path
+    ):
+        sidecar = tmp_path / "cp.json"
+        sidecar.write_text(
+            json.dumps(
+                _trunk_sidecar_dict(
+                    trace_width_tolerance={
+                        "trace_classes": {
+                            "power_bar": {
+                                "minus_pct": 1.0,
+                                "source": "JLCPCB order 7 confirmation",
+                                "basis": "order_confirmed",
+                                "retrieved": "2026-11-29",
+                            }
+                        }
+                    }
+                )
+            )
+        )
+        data = json.loads(sidecar.read_text())
+        data["paths"][0]["trace_class"] = "power_bar"
+        sidecar.write_text(json.dumps(data))
+        report = tmp_path / "report.json"
+
+        result = _run_check(nominal_only_trunk_pcb, report, extra=["--current-paths", str(sidecar)])
+
+        assert result == 0
+        assert not [v for v in _path_ampacity_violations(report) if v["severity"] == "error"]
+        (screening,) = _trunk_screenings(report)
+        assert screening["trace_class"] == "power_bar"
+        assert screening["tolerance_source"] == "trace_class"
+        assert screening["tolerance"]["source"] == "JLCPCB order 7 confirmation"
+
+    @pytest.mark.parametrize(
+        "section",
+        [
+            {
+                "default": {
+                    "minus_pct": 100.0,
+                    "source": "s",
+                    "retrieved": "r",
+                    "basis": "capability_page",
+                }
+            },
+            {"default": {"minus_pct": 20.0, "source": "s", "basis": "capability_page"}},
+            {
+                "default": {
+                    "minus_pct": 20.0,
+                    "source": "s",
+                    "retrieved": "r",
+                    "basis": "capability_page",
+                    "minus_mm": 0.1,
+                }
+            },
+            {
+                "trace_classes": {
+                    "power_bar": {
+                        "minus_pct": 20.0,
+                        "source": "s",
+                        "retrieved": "r",
+                        "basis": "capability_page",
+                    }
+                }
+            },
+        ],
+        ids=["out-of-range", "no-retrieved", "two-bounds", "class-not-order-confirmed"],
+    )
+    def test_a_malformed_tolerance_section_exits_1_on_an_explicit_sidecar(
+        self, adequate_pcb: Path, tmp_path: Path, capsys, section: dict
+    ):
+        sidecar = tmp_path / "cp.json"
+        sidecar.write_text(json.dumps(_trunk_sidecar_dict(trace_width_tolerance=section)))
+        report = tmp_path / "report.json"
+
+        result = _run_check(adequate_pcb, report, extra=["--current-paths", str(sidecar)])
+
+        assert result == 1
+        assert "parsing current-paths JSON" in capsys.readouterr().err
+
+    def test_a_malformed_tolerance_section_in_an_auto_discovered_sidecar_degrades(
+        self, adequate_pcb: Path, tmp_path: Path, capsys
+    ):
+        (tmp_path / "current_paths.json").write_text(
+            json.dumps(_trunk_sidecar_dict(trace_width_tolerance={"default": {"minus_pct": 100.0}}))
+        )
+        report = tmp_path / "report.json"
+
+        result = _run_check(adequate_pcb, report)
+
+        assert result == 0
+        assert "malformed" in capsys.readouterr().err.lower()
+        assert _path_ampacity_violations(report) == []
+
+    def test_nominal_shortfall_and_finished_width_shortfall_are_told_apart(self, tmp_path: Path):
+        narrow = _write_t_network_pcb(
+            tmp_path / "narrow.kicad_pcb", trunk_width=NARROW_TRUNK_WIDTH_MM
+        )
+        nominal_only = _write_t_network_pcb(
+            tmp_path / "nominal.kicad_pcb", trunk_width=NOMINAL_ONLY_TRUNK_WIDTH_MM
+        )
+        sidecar = _write_sidecar(tmp_path / "cp.json", _two_paths())
+        report = tmp_path / "report.json"
+
+        assert _run_check(narrow, report, extra=["--current-paths", str(sidecar)]) == 2
+        nominal = _trunk_errors(report)
+        assert {v["margin_status"] for v in nominal} == {"nominal_shortfall"}
+        assert all("too narrow" in v["message"] for v in nominal)
+        assert all("finished width 1.600mm after -20%" in v["message"] for v in nominal)
+
+        assert _run_check(nominal_only, report, extra=["--current-paths", str(sidecar)]) == 2
+        finished = _trunk_errors(report)
+        assert {v["margin_status"] for v in finished} == {"finished_width_shortfall"}
+        # Same waiver identity either way: the class is a label, not a key.
+        assert {v["key"] for v in nominal} == {v["key"] for v in finished}
