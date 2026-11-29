@@ -1,11 +1,11 @@
 {
   "file": "output/charlieplex_3x3_routed.kicad_pcb",
   "manufacturer": "jlcpcb",
-  "pcb_sha256": "3717d1ac6504f0098646bc4eac56e1cf1b938595a8aebd0d7ac4a3d78be349ab",
+  "pcb_sha256": "69c1d2b1d99c3393748808146ad81f4dfb9cfc04233accb92d585435633fdf85",
   "layers": 2,
   "summary": {
     "errors": 0,
-    "warnings": 7,
+    "warnings": 8,
     "infos": 78,
     "waived": 0,
     "rules_checked": 87,
@@ -186,6 +186,31 @@
       "waived": false,
       "key": "bypass_distance_unassociated|C2|VCC|",
       "evidence_hash": "ev4:8eb489c9e9c277c7"
+    },
+    {
+      "rule_id": "sharp_trace_corner",
+      "type": "unknown",
+      "severity": "warning",
+      "message": "Sharp trace corner of 45.0 deg on NODE_B (F.Cu); 3-way junction; reroute with 45/90 deg corners",
+      "location": [
+        137.562,
+        86.612
+      ],
+      "layer": "F.Cu",
+      "actual_value": 45.0,
+      "required_value": null,
+      "items": [],
+      "nets": [
+        "NODE_B"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": "junction",
+      "status": "warning",
+      "waived": false,
+      "key": "sharp_trace_corner||NODE_B|F.Cu",
+      "evidence_hash": "ev4:58e11c128863f11c"
     },
     {
       "rule_id": "silk_hole_overlap",
@@ -1525,35 +1550,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.460674225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 43; opening pad:C1/1; exposed copper segment (net VCC); same-net own-pad entry",
-      "location": [
-        153.55,
-        117.1375
-      ],
-      "layer": "F.Cu",
-      "actual_value": 0.0,
-      "required_value": 0.09,
-      "items": [
-        "90c61153-9acf-58ca-8451-6aff8d392c1c",
-        "0a7bd000-186a-5573-b6d5-fbf57d10033c"
-      ],
-      "nets": [
-        "VCC"
-      ],
-      "witnesses": [],
-      "same_net": null,
-      "fab_band": null,
-      "corner_class": null,
-      "status": "info",
-      "waived": false,
-      "key": "mask_to_copper|0a7bd000-186a-5573-b6d5-fbf57d10033c,90c61153-9acf-58ca-8451-6aff8d392c1c|VCC|F.Cu",
-      "evidence_hash": "ev4:0172029b3c1af014"
-    },
-    {
-      "rule_id": "mask_to_copper",
-      "type": "mask_to_copper",
-      "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.254188412 mm\u00b2; beyond owner pad copper 3.34581648e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 44; opening pad:C1/1; exposed copper segment (net VCC); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.254188412 mm\u00b2; beyond owner pad copper 3.34581648e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 43; opening pad:C1/1; exposed copper segment (net VCC); same-net own-pad entry",
       "location": [
         153.289231,
         117.1484885
@@ -1576,6 +1573,34 @@
       "waived": false,
       "key": "mask_to_copper|73a53e35-cdd9-5cda-bb9f-eb1cc9a9b765,90c61153-9acf-58ca-8451-6aff8d392c1c|VCC|F.Cu",
       "evidence_hash": "ev4:4428e784725fcb05"
+    },
+    {
+      "rule_id": "mask_to_copper",
+      "type": "mask_to_copper",
+      "severity": "info",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.460674225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 44; opening pad:C1/1; exposed copper segment (net VCC); same-net own-pad entry",
+      "location": [
+        153.55,
+        117.1375
+      ],
+      "layer": "F.Cu",
+      "actual_value": 0.0,
+      "required_value": 0.09,
+      "items": [
+        "90c61153-9acf-58ca-8451-6aff8d392c1c",
+        "ef8167a0-88e9-5671-8d18-bebd7f44eb58"
+      ],
+      "nets": [
+        "VCC"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "mask_to_copper|90c61153-9acf-58ca-8451-6aff8d392c1c,ef8167a0-88e9-5671-8d18-bebd7f44eb58|VCC|F.Cu",
+      "evidence_hash": "ev4:6dc413281e8878d5"
     },
     {
       "rule_id": "mask_to_copper",
@@ -2273,6 +2298,34 @@
       "rule_id": "tht_smd_spacing",
       "type": "tht_smd_spacing",
       "severity": "warning",
+      "message": "THT/via to SMD pad (J1.1 to C2.1) spacing 2.4250mm < 3.050mm (copper edge to copper edge) on F.Cu; closest points (129.350000, 122.650000) and (129.350000, 120.225000)",
+      "location": [
+        129.35,
+        121.438
+      ],
+      "layer": "F.Cu",
+      "actual_value": 2.424999999999997,
+      "required_value": 3.05,
+      "items": [
+        "952137cb-6367-589a-bf72-41ce1a9f8f41",
+        "c4ebcd42-772c-5e63-88bf-c3fccec88356"
+      ],
+      "nets": [
+        "8"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "warning",
+      "waived": false,
+      "key": "tht_smd_spacing|952137cb-6367-589a-bf72-41ce1a9f8f41,c4ebcd42-772c-5e63-88bf-c3fccec88356|8|F.Cu",
+      "evidence_hash": "ev4:7a5b22af7a05c489"
+    },
+    {
+      "rule_id": "tht_smd_spacing",
+      "type": "tht_smd_spacing",
+      "severity": "warning",
       "message": "THT/via to SMD pad (J1.1 to C2.2) spacing 3.0024mm < 3.050mm (copper edge to copper edge) on F.Cu; closest points (129.350000, 122.650000) and (131.061107, 120.182867)",
       "location": [
         130.206,
@@ -2297,34 +2350,6 @@
       "waived": false,
       "key": "tht_smd_spacing|92fcdf7c-5c83-5053-8cae-03107bf2bd19,952137cb-6367-589a-bf72-41ce1a9f8f41|4,8|F.Cu",
       "evidence_hash": "ev4:fe4b474c900c1be5"
-    },
-    {
-      "rule_id": "tht_smd_spacing",
-      "type": "tht_smd_spacing",
-      "severity": "warning",
-      "message": "THT/via to SMD pad (J1.1 to C2.1) spacing 2.4250mm < 3.050mm (copper edge to copper edge) on F.Cu; closest points (129.350000, 122.650000) and (129.350000, 120.225000)",
-      "location": [
-        129.35,
-        121.438
-      ],
-      "layer": "F.Cu",
-      "actual_value": 2.424999999999997,
-      "required_value": 3.05,
-      "items": [
-        "952137cb-6367-589a-bf72-41ce1a9f8f41",
-        "c4ebcd42-772c-5e63-88bf-c3fccec88356"
-      ],
-      "nets": [
-        "8"
-      ],
-      "witnesses": [],
-      "same_net": null,
-      "fab_band": null,
-      "corner_class": null,
-      "status": "warning",
-      "waived": false,
-      "key": "tht_smd_spacing|952137cb-6367-589a-bf72-41ce1a9f8f41,c4ebcd42-772c-5e63-88bf-c3fccec88356|8|F.Cu",
-      "evidence_hash": "ev4:7a5b22af7a05c489"
     },
     {
       "rule_id": "tht_smd_spacing",
@@ -2426,10 +2451,10 @@
         "warning_clearance_mm": 0.15
       },
       "binding": {
-        "source_sha256": "3717d1ac6504f0098646bc4eac56e1cf1b938595a8aebd0d7ac4a3d78be349ab",
+        "source_sha256": "69c1d2b1d99c3393748808146ad81f4dfb9cfc04233accb92d585435633fdf85",
         "project_sha256": "5ea235d2344128ba7d00b691dc988b000f7ab4da9e0853ebce3eef4b4f765f32",
         "rules_sha256": "b995a131e858fc9f81150ce3eab2b8da1a1403e59a66f6d6d69dac52826f5191",
-        "export_profile_sha256": "91fd17e2a8939eb76db3680efd9b759eac781acbca256926feb14c2796ed1aff"
+        "export_profile_sha256": "af19a42c082c07153f3dde45b9a35c2e8e582e76cc859a6558673b3ef1e59e15"
       },
       "measurements": [
         {
@@ -4070,44 +4095,6 @@
           "opening_uuids": [
             "90c61153-9acf-58ca-8451-6aff8d392c1c"
           ],
-          "conductor_uuid": "0a7bd000-186a-5573-b6d5-fbf57d10033c",
-          "mask_side": "F.Mask",
-          "copper_layer": "F.Cu",
-          "location_mm": [
-            153.55,
-            117.1375
-          ],
-          "clearance_mm": 0.0,
-          "exposed_area_mm2": 0.460674225239997,
-          "relation": "overlap",
-          "disposition": "within_own_pad",
-          "uncertainty_mm": 0.010004,
-          "opening_kind": "pad:roundrect",
-          "mask_defined": false,
-          "margin_provenance": "board:pad_to_mask_clearance=0",
-          "rationale": null,
-          "negative_expansion": false,
-          "owner_net": "VCC",
-          "conductor_net": "VCC",
-          "conductor_kind": "segment",
-          "same_net": true,
-          "own_pad_entry": true,
-          "owner_ref": "C1/1",
-          "exposed_beyond_owner_mm2": 0.0,
-          "beside_owner_excess_mm2": 0.0,
-          "owner_run": null,
-          "pour_spokes": null,
-          "pour_relief_gap_mm": null,
-          "pour_spoke_width_mm": null,
-          "owner_nets": [
-            "VCC"
-          ],
-          "within_own_pad_failed_condition": null
-        },
-        {
-          "opening_uuids": [
-            "90c61153-9acf-58ca-8451-6aff8d392c1c"
-          ],
           "conductor_uuid": "73a53e35-cdd9-5cda-bb9f-eb1cc9a9b765",
           "mask_side": "F.Mask",
           "copper_layer": "F.Cu",
@@ -4132,6 +4119,44 @@
           "own_pad_entry": true,
           "owner_ref": "C1/1",
           "exposed_beyond_owner_mm2": 3.3458164833631e-08,
+          "beside_owner_excess_mm2": 0.0,
+          "owner_run": null,
+          "pour_spokes": null,
+          "pour_relief_gap_mm": null,
+          "pour_spoke_width_mm": null,
+          "owner_nets": [
+            "VCC"
+          ],
+          "within_own_pad_failed_condition": null
+        },
+        {
+          "opening_uuids": [
+            "90c61153-9acf-58ca-8451-6aff8d392c1c"
+          ],
+          "conductor_uuid": "ef8167a0-88e9-5671-8d18-bebd7f44eb58",
+          "mask_side": "F.Mask",
+          "copper_layer": "F.Cu",
+          "location_mm": [
+            153.55,
+            117.1375
+          ],
+          "clearance_mm": 0.0,
+          "exposed_area_mm2": 0.460674225239997,
+          "relation": "overlap",
+          "disposition": "within_own_pad",
+          "uncertainty_mm": 0.010004,
+          "opening_kind": "pad:roundrect",
+          "mask_defined": false,
+          "margin_provenance": "board:pad_to_mask_clearance=0",
+          "rationale": null,
+          "negative_expansion": false,
+          "owner_net": "VCC",
+          "conductor_net": "VCC",
+          "conductor_kind": "segment",
+          "same_net": true,
+          "own_pad_entry": true,
+          "owner_ref": "C1/1",
+          "exposed_beyond_owner_mm2": 0.0,
           "beside_owner_excess_mm2": 0.0,
           "owner_run": null,
           "pour_spokes": null,
@@ -4838,7 +4863,7 @@
             95.29160511114372
           ],
           "clearance_mm": 0.0,
-          "exposed_area_mm2": 0.15111684163511324,
+          "exposed_area_mm2": 0.1511168416351133,
           "relation": "overlap",
           "disposition": "within_own_pad",
           "uncertainty_mm": 0.010004,
@@ -4853,7 +4878,7 @@
           "same_net": true,
           "own_pad_entry": true,
           "owner_ref": "D5/2",
-          "exposed_beyond_owner_mm2": 2.8499304975190687e-08,
+          "exposed_beyond_owner_mm2": 2.849930497519069e-08,
           "beside_owner_excess_mm2": 0.0,
           "owner_run": null,
           "pour_spokes": null,
@@ -5058,7 +5083,7 @@
       "intent_audit": [],
       "geometry_provenance": {
         "export": {
-          "source_sha256": "3717d1ac6504f0098646bc4eac56e1cf1b938595a8aebd0d7ac4a3d78be349ab",
+          "source_sha256": "69c1d2b1d99c3393748808146ad81f4dfb9cfc04233accb92d585435633fdf85",
           "project_sha256": "5ea235d2344128ba7d00b691dc988b000f7ab4da9e0853ebce3eef4b4f765f32",
           "rules_sha256": "b995a131e858fc9f81150ce3eab2b8da1a1403e59a66f6d6d69dac52826f5191",
           "native_version": "10.0.6",
@@ -5083,7 +5108,7 @@
             "profile": "macro-free-native-gerber",
             "board_plot_params": false,
             "variables": [],
-            "plot_profile_source_sha256": "3717d1ac6504f0098646bc4eac56e1cf1b938595a8aebd0d7ac4a3d78be349ab",
+            "plot_profile_source_sha256": "69c1d2b1d99c3393748808146ad81f4dfb9cfc04233accb92d585435633fdf85",
             "stdout": "Plotted to '<scratch>/gerbers/charlieplex_3x3_routed-F_Cu.gbr'.\nPlotted to '<scratch>/gerbers/charlieplex_3x3_routed-B_Cu.gbr'.\nPlotted to '<scratch>/gerbers/charlieplex_3x3_routed-F_Mask.gbr'.\nPlotted to '<scratch>/gerbers/charlieplex_3x3_routed-B_Mask.gbr'.\n",
             "stderr": ""
           },
@@ -5201,18 +5226,6 @@
               "parent_placement": null
             },
             {
-              "source_uuid": "0a7bd000-186a-5573-b6d5-fbf57d10033c",
-              "parent_uuid": "",
-              "kind": "segment",
-              "layers": [
-                "F.Cu"
-              ],
-              "authored_at": null,
-              "position_frame": "board",
-              "angle_frame": null,
-              "parent_placement": null
-            },
-            {
               "source_uuid": "0bed1106-5ca0-5c21-9f3c-94ba42b54447",
               "parent_uuid": "",
               "kind": "segment",
@@ -5226,6 +5239,18 @@
             },
             {
               "source_uuid": "0d8d3406-c3c5-51a9-b0da-d7e4eb1f1e2f",
+              "parent_uuid": "",
+              "kind": "segment",
+              "layers": [
+                "F.Cu"
+              ],
+              "authored_at": null,
+              "position_frame": "board",
+              "angle_frame": null,
+              "parent_placement": null
+            },
+            {
+              "source_uuid": "0e38660b-49d0-58cc-9867-4e595bd16d37",
               "parent_uuid": "",
               "kind": "segment",
               "layers": [
@@ -5450,18 +5475,6 @@
               "parent_placement": null
             },
             {
-              "source_uuid": "1e1514dd-12cf-51d9-a7da-a2cc10175449",
-              "parent_uuid": "",
-              "kind": "segment",
-              "layers": [
-                "F.Cu"
-              ],
-              "authored_at": null,
-              "position_frame": "board",
-              "angle_frame": null,
-              "parent_placement": null
-            },
-            {
               "source_uuid": "1f678dae-89c3-59d1-ad84-0d9984141c7b",
               "parent_uuid": "",
               "kind": "segment",
@@ -5475,7 +5488,7 @@
             },
             {
               "source_uuid": "2058a994-85c2-5a89-aed0-bba7442a9e9a",
-              "parent_uuid": "5cba0a15-5aaa-5bf4-b2a4-1e421b5681e8",
+              "parent_uuid": "cba5ae62-7d26-5b00-9c2a-4886d7ea9db3",
               "kind": "pad:circle",
               "layers": [
                 "F.Cu",
@@ -5613,7 +5626,7 @@
             },
             {
               "source_uuid": "2a762dac-9e64-504e-967e-5e0c65cff1af",
-              "parent_uuid": "4f73f41d-0f9c-5cb3-b188-39d7631ecb87",
+              "parent_uuid": "9b0c4182-8491-5aa0-ab13-1ac2c35a0f3b",
               "kind": "pad:circle",
               "layers": [
                 "F.Cu",
@@ -7846,7 +7859,7 @@
             },
             {
               "source_uuid": "dbfa4d2b-73ed-5d16-a93a-f54be5a7753c",
-              "parent_uuid": "389c043f-cc2e-5062-9cbd-2d3d351845f1",
+              "parent_uuid": "f6c7a4a7-39bc-5e23-855f-56617f4d0654",
               "kind": "pad:circle",
               "layers": [
                 "F.Cu",
@@ -8239,6 +8252,18 @@
               "parent_placement": null
             },
             {
+              "source_uuid": "ef8167a0-88e9-5671-8d18-bebd7f44eb58",
+              "parent_uuid": "",
+              "kind": "segment",
+              "layers": [
+                "F.Cu"
+              ],
+              "authored_at": null,
+              "position_frame": "board",
+              "angle_frame": null,
+              "parent_placement": null
+            },
+            {
               "source_uuid": "f1e2d2c3-765d-54ed-81ae-9cc1a19b4dec",
               "parent_uuid": "",
               "kind": "via",
@@ -8343,18 +8368,6 @@
               "parent_placement": null
             },
             {
-              "source_uuid": "f92e9e19-5db9-5dfc-9a55-7ca74defdea1",
-              "parent_uuid": "",
-              "kind": "segment",
-              "layers": [
-                "F.Cu"
-              ],
-              "authored_at": null,
-              "position_frame": "board",
-              "angle_frame": null,
-              "parent_placement": null
-            },
-            {
               "source_uuid": "f9def7c1-71e4-53f1-aa05-4b9deeb7b6a0",
               "parent_uuid": "8203d34b-9d33-5622-aacd-3b74659d9f0f",
               "kind": "pad:circle",
@@ -8412,18 +8425,6 @@
                 "layer": "F.Cu",
                 "coordinate_frame": "board"
               }
-            },
-            {
-              "source_uuid": "fcd5a0d2-88ce-5e11-8ab7-1e52bac50202",
-              "parent_uuid": "",
-              "kind": "segment",
-              "layers": [
-                "F.Cu"
-              ],
-              "authored_at": null,
-              "position_frame": "board",
-              "angle_frame": null,
-              "parent_placement": null
             },
             {
               "source_uuid": "fcea6fc4-ab20-591a-a445-7692625b0cfa",
@@ -8492,27 +8493,27 @@
           "curve_error_mm_per_construction": 1e-06,
           "layers_wkt": {
             "B.Cu": {
-              "sha256": "f6b844b2f6c597f5e0ad108e967f6a8b8b9ba36c821264d2aaf69c6c9c0252c4",
-              "bytes": 2304560
+              "sha256": "36ff115102e30bbf7d7e88575ce3c731116b6e3e8e7ded0ba3bf65b7caef9fcf",
+              "bytes": 2304562
             },
             "B.Mask": {
               "sha256": "ab299a871b38a48cae8360c7326ef9c01df95d6adbb0852a8689d3ecc0c70c8b",
               "bytes": 1052376
             },
             "F.Cu": {
-              "sha256": "2350c4bc656eb0b265fa8009bf3373b6d809a30ef4ed28a0ff4a163a4e826c13",
-              "bytes": 3842579
+              "sha256": "305aca634e8a7c63ff32c01021fb5399ae70561729998ad779508391fe2f4708",
+              "bytes": 3849580
             },
             "F.Mask": {
-              "sha256": "59b16aeb9e2286991bcd23bcd3e5af7c4a5db32ae222f51d26c8137ae6cbf306",
+              "sha256": "7e0110eb3d1443aed9f970067a3b996440d16e3d82f266bada65ccd02a01e4a0",
               "bytes": 2657806
             }
           },
           "gerber_sha256": {
-            "F.Mask": "4ad6d97e5b4dd5f2e9381d2a2405f6bcf1a82d1c8523a99c26129f846175a3ec",
-            "B.Mask": "6f1b9d58833cf1483b8d33ed38c1b304ffe9e9e317792019698af84952bf50ab",
-            "F.Cu": "d44a5e191b0296dee81d29672b7f7cfd2d9b0fc96bad7d6237e341f555c8d57d",
-            "B.Cu": "f8c2ed86e9b6b5a99df69eafe800426c4fd66edc2f08a0b60b886fa983b4f2c0"
+            "F.Mask": "220107c72b6d01537bb82d42ae6b2ab7cffb33ecfaf331c886587bc36d1eb672",
+            "B.Mask": "80e554de34c586254064985834e27c2d9735a5faae3c262b59b59305a8396620",
+            "F.Cu": "a5917dd52c577431a33e8422f05764001443a1b66e70f42cd2e6c663de5e0131",
+            "B.Cu": "a8d7c2925a728bfa6790c4ee4cc798ef7bd41e4a58133fa9fe1bbbea038c04bd"
           },
           "unsupported": [],
           "source_geometries": {}
@@ -8526,7 +8527,7 @@
             "python3"
           ],
           "native_version": "10.0.6",
-          "objects_sha256": "13ef5dc7d7754350893af0178da8c3cdb5a2621a4549954db29450388ddbe49c",
+          "objects_sha256": "45f97ffd47cb50486204bcf052122ef82945c4f0330e3b0c1ba757599707f0d8",
           "max_error_mm_per_construction": 0.005,
           "attribution": "native full-board object UUID; no neighbor removal"
         },
@@ -8603,24 +8604,6 @@
               }
             }
           },
-          "dbfa4d2b-73ed-5d16-a93a-f54be5a7753c": {
-            "kind": "pad:circle",
-            "net": "",
-            "margin_mm": {
-              "F.Mask": 0.5
-            },
-            "margin_source": "object:dbfa4d2b-73ed-5d16-a93a-f54be5a7753c:solder_mask_margin=0.5",
-            "layers_wkt": {
-              "F.Cu": {
-                "sha256": "4409e980bb4ba9bd845ca5779cae4968f65c728cf290ccd900d239301a3ff5bb",
-                "bytes": 34304
-              },
-              "F.Mask": {
-                "sha256": "3a2236c915fc005f4c4252068fbc654fed507eba89fdd4ea70a0ff52944afd9e",
-                "bytes": 48320
-              }
-            }
-          },
           "a3875f2b-829c-54ba-a612-f4227053bec3": {
             "kind": "pad:roundrect",
             "net": "NODE_B",
@@ -8693,24 +8676,6 @@
               }
             }
           },
-          "2a762dac-9e64-504e-967e-5e0c65cff1af": {
-            "kind": "pad:circle",
-            "net": "",
-            "margin_mm": {
-              "F.Mask": 0.5
-            },
-            "margin_source": "object:2a762dac-9e64-504e-967e-5e0c65cff1af:solder_mask_margin=0.5",
-            "layers_wkt": {
-              "F.Cu": {
-                "sha256": "25da575be6a227c5b2315ad745c38b4c530344acd0fbdf4c5c515af78fdfd552",
-                "bytes": 35881
-              },
-              "F.Mask": {
-                "sha256": "6416d89770ff2a0d24beff2d70554a0bff5644c0f8375c1a3def148c22ecec9c",
-                "bytes": 50545
-              }
-            }
-          },
           "4d4ce5a3-0090-5150-90c6-22402369d02b": {
             "kind": "pad:roundrect",
             "net": "LINE_C",
@@ -8780,24 +8745,6 @@
               "F.Mask": {
                 "sha256": "89bf736db4ce9f145c05750d818c23acf18586e23d26db97744980c169d7dedb",
                 "bytes": 25394
-              }
-            }
-          },
-          "2058a994-85c2-5a89-aed0-bba7442a9e9a": {
-            "kind": "pad:circle",
-            "net": "",
-            "margin_mm": {
-              "F.Mask": 0.5
-            },
-            "margin_source": "object:2058a994-85c2-5a89-aed0-bba7442a9e9a:solder_mask_margin=0.5",
-            "layers_wkt": {
-              "F.Cu": {
-                "sha256": "7ba8949ec586d885057b0a08ea4377b19c107ea7909d49dcdac01614ebe98974",
-                "bytes": 35881
-              },
-              "F.Mask": {
-                "sha256": "1f3b62ce6b94b7defdc588dee210c1d2ff0615efbab48c8c364872feec7ec2e9",
-                "bytes": 50545
               }
             }
           },
@@ -9251,6 +9198,24 @@
               }
             }
           },
+          "2a762dac-9e64-504e-967e-5e0c65cff1af": {
+            "kind": "pad:circle",
+            "net": "",
+            "margin_mm": {
+              "F.Mask": 0.5
+            },
+            "margin_source": "object:2a762dac-9e64-504e-967e-5e0c65cff1af:solder_mask_margin=0.5",
+            "layers_wkt": {
+              "F.Cu": {
+                "sha256": "25da575be6a227c5b2315ad745c38b4c530344acd0fbdf4c5c515af78fdfd552",
+                "bytes": 35881
+              },
+              "F.Mask": {
+                "sha256": "6416d89770ff2a0d24beff2d70554a0bff5644c0f8375c1a3def148c22ecec9c",
+                "bytes": 50545
+              }
+            }
+          },
           "90c61153-9acf-58ca-8451-6aff8d392c1c": {
             "kind": "pad:roundrect",
             "net": "VCC",
@@ -9356,6 +9321,24 @@
               "F.Mask": {
                 "sha256": "0f89ace0ef523913ed5c66c6cd2058cf5d23cd51201068632b281d32cb88daf3",
                 "bytes": 25170
+              }
+            }
+          },
+          "2058a994-85c2-5a89-aed0-bba7442a9e9a": {
+            "kind": "pad:circle",
+            "net": "",
+            "margin_mm": {
+              "F.Mask": 0.5
+            },
+            "margin_source": "object:2058a994-85c2-5a89-aed0-bba7442a9e9a:solder_mask_margin=0.5",
+            "layers_wkt": {
+              "F.Cu": {
+                "sha256": "7ba8949ec586d885057b0a08ea4377b19c107ea7909d49dcdac01614ebe98974",
+                "bytes": 35881
+              },
+              "F.Mask": {
+                "sha256": "1f3b62ce6b94b7defdc588dee210c1d2ff0615efbab48c8c364872feec7ec2e9",
+                "bytes": 50545
               }
             }
           },
@@ -9554,6 +9537,24 @@
               "B.Mask": {
                 "sha256": "d92e1273639d564c886b5a5778ed37aae8e9abcbd0772e865cfdbe75597f9754",
                 "bytes": 46649
+              }
+            }
+          },
+          "dbfa4d2b-73ed-5d16-a93a-f54be5a7753c": {
+            "kind": "pad:circle",
+            "net": "",
+            "margin_mm": {
+              "F.Mask": 0.5
+            },
+            "margin_source": "object:dbfa4d2b-73ed-5d16-a93a-f54be5a7753c:solder_mask_margin=0.5",
+            "layers_wkt": {
+              "F.Cu": {
+                "sha256": "4409e980bb4ba9bd845ca5779cae4968f65c728cf290ccd900d239301a3ff5bb",
+                "bytes": 34304
+              },
+              "F.Mask": {
+                "sha256": "3a2236c915fc005f4c4252068fbc654fed507eba89fdd4ea70a0ff52944afd9e",
+                "bytes": 48320
               }
             }
           },
@@ -10369,15 +10370,15 @@
               }
             }
           },
-          "0a7bd000-186a-5573-b6d5-fbf57d10033c": {
+          "0e38660b-49d0-58cc-9867-4e595bd16d37": {
             "kind": "segment",
             "net": "VCC",
             "margin_mm": {},
             "margin_source": "board:pad_to_mask_clearance=0",
             "layers_wkt": {
               "F.Cu": {
-                "sha256": "7df443dfbe6a0f516c8c1228c9095edd5513d7cd1bf951853ebddbf65b8e7ed2",
-                "bytes": 25341
+                "sha256": "2c63970e322dec0fa5f522c163b96a239436041b13c3103a162080bbde30e128",
+                "bytes": 25419
               }
             }
           },
@@ -10390,18 +10391,6 @@
               "F.Cu": {
                 "sha256": "59adcbc2afb235d6fd6e693f877b05ac2b0d1fd97c3de3331e97ae14775dd198",
                 "bytes": 25355
-              }
-            }
-          },
-          "1e1514dd-12cf-51d9-a7da-a2cc10175449": {
-            "kind": "segment",
-            "net": "VCC",
-            "margin_mm": {},
-            "margin_source": "board:pad_to_mask_clearance=0",
-            "layers_wkt": {
-              "F.Cu": {
-                "sha256": "16119d90505bd40a111c918e6c8c790afa7d953c53bf996c7707a756193fabb3",
-                "bytes": 25343
               }
             }
           },
@@ -10537,27 +10526,15 @@
               }
             }
           },
-          "f92e9e19-5db9-5dfc-9a55-7ca74defdea1": {
+          "ef8167a0-88e9-5671-8d18-bebd7f44eb58": {
             "kind": "segment",
             "net": "VCC",
             "margin_mm": {},
             "margin_source": "board:pad_to_mask_clearance=0",
             "layers_wkt": {
               "F.Cu": {
-                "sha256": "5bb3e9a42278572b30c16377058c4d3f7a29aa8edba8fd8ed92e16f7cd4bed36",
+                "sha256": "7ed99fa4c0380304521968924f763f8167dbeb47b253c256cd3aa25ce035aa58",
                 "bytes": 25343
-              }
-            }
-          },
-          "fcd5a0d2-88ce-5e11-8ab7-1e52bac50202": {
-            "kind": "segment",
-            "net": "VCC",
-            "margin_mm": {},
-            "margin_source": "board:pad_to_mask_clearance=0",
-            "layers_wkt": {
-              "F.Cu": {
-                "sha256": "4b5a2b05e9a3daf262a40b75114fc09329df2a9eda96b14cb4c6b92c62695ae8",
-                "bytes": 25349
               }
             }
           },
@@ -11787,7 +11764,7 @@
           }
         }
       },
-      "evaluated_pairs": 10887,
+      "evaluated_pairs": 10785,
       "nominal_exposure": {
         "artwork_source": "internal_replot",
         "status": "complete",
@@ -11817,8 +11794,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "F.Mask": "4ad6d97e5b4dd5f2e9381d2a2405f6bcf1a82d1c8523a99c26129f846175a3ec",
-              "F.Cu": "d44a5e191b0296dee81d29672b7f7cfd2d9b0fc96bad7d6237e341f555c8d57d"
+              "F.Mask": "220107c72b6d01537bb82d42ae6b2ab7cffb33ecfaf331c886587bc36d1eb672",
+              "F.Cu": "a5917dd52c577431a33e8422f05764001443a1b66e70f42cd2e6c663de5e0131"
             },
             "openings": [
               {
@@ -11920,25 +11897,6 @@
               },
               {
                 "opening_uuids": [
-                  "8ca2c009-383b-5834-8c6e-c153aab144fd"
-                ],
-                "bounds_mm": [
-                  139.9,
-                  116.8,
-                  140.925,
-                  118.2
-                ],
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "R5/2",
-                "owner_net": "RESET",
-                "footprint_ref": "R5",
-                "measurement_indices": [
-                  2
-                ]
-              },
-              {
-                "opening_uuids": [
                   "5bc43742-56d2-5a67-826d-4d77b7201071"
                 ],
                 "bounds_mm": [
@@ -11959,21 +11917,40 @@
               },
               {
                 "opening_uuids": [
-                  "06539d6b-117f-5e88-b14a-4d1e8c58ce00"
+                  "8ca2c009-383b-5834-8c6e-c153aab144fd"
                 ],
                 "bounds_mm": [
-                  142.075,
+                  139.9,
+                  116.8,
+                  140.925,
+                  118.2
+                ],
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "R5/2",
+                "owner_net": "RESET",
+                "footprint_ref": "R5",
+                "measurement_indices": [
+                  2
+                ]
+              },
+              {
+                "opening_uuids": [
+                  "cae03adf-0f73-5264-9fff-c525042fa672"
+                ],
+                "bounds_mm": [
+                  132.075,
                   112.8,
-                  143.1,
+                  133.1,
                   114.2
                 ],
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "R2/1",
-                "owner_net": "LINE_B",
-                "footprint_ref": "R2",
+                "owner_ref": "R1/1",
+                "owner_net": "LINE_A",
+                "footprint_ref": "R1",
                 "measurement_indices": [
-                  36
+                  3
                 ]
               },
               {
@@ -11997,21 +11974,21 @@
               },
               {
                 "opening_uuids": [
-                  "cae03adf-0f73-5264-9fff-c525042fa672"
+                  "06539d6b-117f-5e88-b14a-4d1e8c58ce00"
                 ],
                 "bounds_mm": [
-                  132.075,
+                  142.075,
                   112.8,
-                  133.1,
+                  143.1,
                   114.2
                 ],
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "R1/1",
-                "owner_net": "LINE_A",
-                "footprint_ref": "R1",
+                "owner_ref": "R2/1",
+                "owner_net": "LINE_B",
+                "footprint_ref": "R2",
                 "measurement_indices": [
-                  3
+                  36
                 ]
               },
               {
@@ -12318,6 +12295,25 @@
               },
               {
                 "opening_uuids": [
+                  "a1201363-6ede-57d1-89ca-388813c86de9"
+                ],
+                "bounds_mm": [
+                  143.9,
+                  112.8,
+                  144.925,
+                  114.2
+                ],
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "R2/2",
+                "owner_net": "NODE_B",
+                "footprint_ref": "R2",
+                "measurement_indices": [
+                  37
+                ]
+              },
+              {
+                "opening_uuids": [
                   "4d4ce5a3-0090-5150-90c6-22402369d02b"
                 ],
                 "bounds_mm": [
@@ -12338,21 +12334,21 @@
               },
               {
                 "opening_uuids": [
-                  "a1201363-6ede-57d1-89ca-388813c86de9"
+                  "4c1ec54f-5f55-507d-b76c-c024c42777a3"
                 ],
                 "bounds_mm": [
-                  143.9,
-                  112.8,
-                  144.925,
-                  114.2
+                  147.075,
+                  104.8,
+                  148.05,
+                  106.2
                 ],
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "R2/2",
+                "owner_ref": "D8/1",
                 "owner_net": "NODE_B",
-                "footprint_ref": "R2",
+                "footprint_ref": "D8",
                 "measurement_indices": [
-                  37
+                  8
                 ]
               },
               {
@@ -12377,44 +12373,6 @@
               },
               {
                 "opening_uuids": [
-                  "4c1ec54f-5f55-507d-b76c-c024c42777a3"
-                ],
-                "bounds_mm": [
-                  147.075,
-                  104.8,
-                  148.05,
-                  106.2
-                ],
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "D8/1",
-                "owner_net": "NODE_B",
-                "footprint_ref": "D8",
-                "measurement_indices": [
-                  8
-                ]
-              },
-              {
-                "opening_uuids": [
-                  "3411ddf8-b42d-5ffa-98e9-adf82f9caab4"
-                ],
-                "bounds_mm": [
-                  148.95,
-                  94.8,
-                  149.925,
-                  96.2
-                ],
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "D5/2",
-                "owner_net": "NODE_A",
-                "footprint_ref": "D5",
-                "measurement_indices": [
-                  63
-                ]
-              },
-              {
-                "opening_uuids": [
                   "22233338-c210-5c27-a3f3-f118f4e20b92"
                 ],
                 "bounds_mm": [
@@ -12434,21 +12392,21 @@
               },
               {
                 "opening_uuids": [
-                  "e3bcc308-9453-5f33-8614-608c4a4416c2"
+                  "3411ddf8-b42d-5ffa-98e9-adf82f9caab4"
                 ],
                 "bounds_mm": [
                   148.95,
-                  84.8,
+                  94.8,
                   149.925,
-                  86.2
+                  96.2
                 ],
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "D2/2",
-                "owner_net": "NODE_B",
-                "footprint_ref": "D2",
+                "owner_ref": "D5/2",
+                "owner_net": "NODE_A",
+                "footprint_ref": "D5",
                 "measurement_indices": [
-                  20
+                  63
                 ]
               },
               {
@@ -12474,22 +12432,21 @@
               },
               {
                 "opening_uuids": [
-                  "ad500ed4-915b-56bd-9286-1e5de8f76529"
+                  "e3bcc308-9453-5f33-8614-608c4a4416c2"
                 ],
                 "bounds_mm": [
-                  168.19,
-                  126.73,
-                  169.89,
-                  128.43
+                  148.95,
+                  84.8,
+                  149.925,
+                  86.2
                 ],
                 "status": "matched",
                 "reason": null,
-                "owner_ref": "J2/6",
-                "owner_net": "GND",
-                "footprint_ref": "J2",
+                "owner_ref": "D2/2",
+                "owner_net": "NODE_B",
+                "footprint_ref": "D2",
                 "measurement_indices": [
-                  60,
-                  61
+                  20
                 ]
               },
               {
@@ -12509,6 +12466,26 @@
                 "footprint_ref": "J2",
                 "measurement_indices": [
                   59
+                ]
+              },
+              {
+                "opening_uuids": [
+                  "ad500ed4-915b-56bd-9286-1e5de8f76529"
+                ],
+                "bounds_mm": [
+                  168.19,
+                  126.73,
+                  169.89,
+                  128.43
+                ],
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "J2/6",
+                "owner_net": "GND",
+                "footprint_ref": "J2",
+                "measurement_indices": [
+                  60,
+                  61
                 ]
               },
               {
@@ -12759,6 +12736,25 @@
               },
               {
                 "opening_uuids": [
+                  "70ee7e6b-4bab-5b14-bd3c-957e1d5103be"
+                ],
+                "bounds_mm": [
+                  157.075,
+                  84.8,
+                  158.05,
+                  86.2
+                ],
+                "status": "matched",
+                "reason": null,
+                "owner_ref": "D3/1",
+                "owner_net": "NODE_C",
+                "footprint_ref": "D3",
+                "measurement_indices": [
+                  33
+                ]
+              },
+              {
+                "opening_uuids": [
                   "e14e3a13-e76d-5b29-9d7b-fe3e5bce3572"
                 ],
                 "bounds_mm": [
@@ -12775,25 +12771,6 @@
                 "measurement_indices": [
                   34,
                   35
-                ]
-              },
-              {
-                "opening_uuids": [
-                  "70ee7e6b-4bab-5b14-bd3c-957e1d5103be"
-                ],
-                "bounds_mm": [
-                  157.075,
-                  84.8,
-                  158.05,
-                  86.2
-                ],
-                "status": "matched",
-                "reason": null,
-                "owner_ref": "D3/1",
-                "owner_net": "NODE_C",
-                "footprint_ref": "D3",
-                "measurement_indices": [
-                  33
                 ]
               }
             ],
@@ -12837,7 +12814,7 @@
                 38,
                 39,
                 41,
-                44,
+                43,
                 53,
                 57,
                 58,
@@ -12871,7 +12848,7 @@
                 36,
                 40,
                 42,
-                43,
+                44,
                 45,
                 46,
                 47,
@@ -12899,8 +12876,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "B.Mask": "6f1b9d58833cf1483b8d33ed38c1b304ffe9e9e317792019698af84952bf50ab",
-              "B.Cu": "f8c2ed86e9b6b5a99df69eafe800426c4fd66edc2f08a0b60b886fa983b4f2c0"
+              "B.Mask": "80e554de34c586254064985834e27c2d9735a5faae3c262b59b59305a8396620",
+              "B.Cu": "a8d7c2925a728bfa6790c4ee4cc798ef7bd41e4a58133fa9fe1bbbea038c04bd"
             },
             "openings": [
               {
@@ -13313,6 +13290,24 @@
       ],
       "bbox": null,
       "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "sharp_trace_corner",
+      "severity": "warning",
+      "message": "Sharp trace corner of 45.0 deg on NODE_B (F.Cu); 3-way junction; reroute with 45/90 deg corners",
+      "refs": [],
+      "pads": [],
+      "nets": [
+        "NODE_B"
+      ],
+      "point": [
+        137.562,
+        86.612
+      ],
+      "bbox": null,
+      "layer": "F.Cu",
       "waived": false
     },
     {
@@ -14173,15 +14168,15 @@
       "schema_version": 1,
       "rule_id": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.460674225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 43; opening pad:C1/1; exposed copper segment (net VCC); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.254188412 mm\u00b2; beyond owner pad copper 3.34581648e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 43; opening pad:C1/1; exposed copper segment (net VCC); same-net own-pad entry",
       "refs": [],
       "pads": [],
       "nets": [
         "VCC"
       ],
       "point": [
-        153.55,
-        117.1375
+        153.289231,
+        117.1484885
       ],
       "bbox": null,
       "layer": "F.Cu",
@@ -14191,15 +14186,15 @@
       "schema_version": 1,
       "rule_id": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.254188412 mm\u00b2; beyond owner pad copper 3.34581648e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 44; opening pad:C1/1; exposed copper segment (net VCC); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.460674225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 44; opening pad:C1/1; exposed copper segment (net VCC); same-net own-pad entry",
       "refs": [],
       "pads": [],
       "nets": [
         "VCC"
       ],
       "point": [
-        153.289231,
-        117.1484885
+        153.55,
+        117.1375
       ],
       "bbox": null,
       "layer": "F.Cu",
@@ -14654,6 +14649,24 @@
       "schema_version": 1,
       "rule_id": "tht_smd_spacing",
       "severity": "warning",
+      "message": "THT/via to SMD pad (J1.1 to C2.1) spacing 2.4250mm < 3.050mm (copper edge to copper edge) on F.Cu; closest points (129.350000, 122.650000) and (129.350000, 120.225000)",
+      "refs": [],
+      "pads": [],
+      "nets": [
+        "8"
+      ],
+      "point": [
+        129.35,
+        121.438
+      ],
+      "bbox": null,
+      "layer": "F.Cu",
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "tht_smd_spacing",
+      "severity": "warning",
       "message": "THT/via to SMD pad (J1.1 to C2.2) spacing 3.0024mm < 3.050mm (copper edge to copper edge) on F.Cu; closest points (129.350000, 122.650000) and (131.061107, 120.182867)",
       "refs": [],
       "pads": [],
@@ -14664,24 +14677,6 @@
       "point": [
         130.206,
         121.416
-      ],
-      "bbox": null,
-      "layer": "F.Cu",
-      "waived": false
-    },
-    {
-      "schema_version": 1,
-      "rule_id": "tht_smd_spacing",
-      "severity": "warning",
-      "message": "THT/via to SMD pad (J1.1 to C2.1) spacing 2.4250mm < 3.050mm (copper edge to copper edge) on F.Cu; closest points (129.350000, 122.650000) and (129.350000, 120.225000)",
-      "refs": [],
-      "pads": [],
-      "nets": [
-        "8"
-      ],
-      "point": [
-        129.35,
-        121.438
       ],
       "bbox": null,
       "layer": "F.Cu",
@@ -14813,7 +14808,7 @@
   "meta_checks": {
     "drc": {
       "status": "PASSED",
-      "detail": "87 rules checked, 0 error(s), 7 warning(s)"
+      "detail": "87 rules checked, 0 error(s), 8 warning(s)"
     },
     "erc": {
       "status": "PASSED",
@@ -14841,18 +14836,18 @@
     }
   },
   "routing_quality": {
-    "total_segments": 144,
+    "total_segments": 142,
     "nets_with_copper": 12,
-    "segments_per_net": 12.0,
+    "segments_per_net": 11.833333333333334,
     "zero_length_count": 0,
-    "median_length_mm": 1.926865978733348,
+    "median_length_mm": 1.9622213177926735,
     "fragment_count": 10,
-    "fragment_fraction": 0.06944444444444445,
-    "orthogonal_count": 84,
-    "diagonal_45_count": 60,
+    "fragment_fraction": 0.07042253521126761,
+    "orthogonal_count": 81,
+    "diagonal_45_count": 61,
     "off_axis_count": 0,
-    "staircase_step_count": 2,
-    "staircase_fraction": 0.013888888888888888,
+    "staircase_step_count": 0,
+    "staircase_fraction": 0.0,
     "off_axis_length_fraction": 0.0,
     "off_axis_length_fraction_by_layer": {
       "B.Cu": 0.0,
