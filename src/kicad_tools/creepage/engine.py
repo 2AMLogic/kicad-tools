@@ -2498,7 +2498,8 @@ def _shortest_detour(geom_a: Any, geom_b: Any, obstacles: list[Any]) -> float:
     slot boundary are allowed -- that is the surface path hugging the milled
     edge).  Returns ``inf`` when no path is found.
     """
-    from shapely.geometry import LineString
+    import numpy as np
+    import shapely
 
     obstacles = _flatten_polygons(obstacles)
     interiors = _obstacle_interiors(obstacles)
@@ -2517,12 +2518,27 @@ def _shortest_detour(geom_a: Any, geom_b: Any, obstacles: list[Any]) -> float:
         adj[i].append((j, w))
         adj[j].append((i, w))
 
-    # Dense O(n^2) adjacency -- n is tiny (a handful of slot corners).
-    for i in range(len(verts)):
-        for j in range(i + 1, len(verts)):
-            seg = LineString([verts[i], verts[j]])
-            if not _crosses_any_obstacle(seg, obstacles):
-                _add(i + 2, j + 2, math.dist(verts[i], verts[j]))
+    # Rounded slots can have hundreds of vertices. Reuse the eroded interiors
+    # and test a row at a time, retaining the scalar positive-length criterion.
+    coords = np.asarray(verts)
+    for interior in interiors:
+        shapely.prepare(interior)
+    for i, start in enumerate(coords[:-1]):
+        ends = coords[i + 1 :]
+        lines = shapely.linestrings(np.stack([np.broadcast_to(start, ends.shape), ends], axis=1))
+        # A covered middle third proves an intersection longer than epsilon
+        # without constructing the intersection geometry of a long slot chord.
+        step = (ends - start) / 3.0
+        middle = shapely.linestrings(np.stack([start + step, ends - step], axis=1))
+        long_middle = shapely.length(middle) > _EPS
+        visible = np.ones(len(ends), dtype=bool)
+        for interior in interiors:
+            visible &= ~(long_middle & shapely.covers(interior, middle))
+            hits = np.flatnonzero(visible & shapely.intersects(interior, lines))
+            visible[hits] = shapely.length(shapely.intersection(lines[hits], interior)) <= _EPS
+        for offset in np.flatnonzero(visible):
+            j = i + 1 + int(offset)
+            _add(i + 2, j + 2, math.dist(verts[i], verts[j]))
     for i, vert in enumerate(verts):
         wa = _seed_length(geom_a, segs_a, vert, interiors)
         if wa != math.inf:

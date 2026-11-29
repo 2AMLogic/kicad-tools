@@ -79,6 +79,29 @@ def test_slot_on_path_lengthens_creepage():
     assert creepage == pytest.approx(expected, abs=0.05)
 
 
+def test_rounded_slot_visibility_reuses_obstacle_interiors(monkeypatch):
+    from shapely.geometry import LineString
+    from shapely.geometry.base import BaseGeometry
+
+    a = _box(-1.5, -0.2, -1.0, 0.2)
+    b = _box(1.0, -0.2, 1.5, 0.2)
+    slot = LineString([(0, -1), (0, 1)]).buffer(0.5, quad_segs=16)
+    calls = 0
+    buffer = BaseGeometry.buffer
+
+    def counted_buffer(self, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return buffer(self, *args, **kwargs)
+
+    monkeypatch.setattr(BaseGeometry, "buffer", counted_buffer)
+    clearance, creepage = surface_path_length(a, b, [slot], dimension_x_mm=0)
+    assert clearance == pytest.approx(2.0)
+    # Reference result from the original scalar, positive-length edge test.
+    assert creepage == pytest.approx(3.4333759396433754, abs=1e-9)
+    assert calls <= 2  # nearest segment and graph construction
+
+
 def test_offset_cutout_not_between_pair_does_not_lengthen():
     # A mounting-hole cutout well above the straight path must not detour it.
     a = _box(0.0, -0.5, 1.0, 0.5)
