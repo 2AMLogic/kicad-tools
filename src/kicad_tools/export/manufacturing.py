@@ -1192,29 +1192,29 @@ def _has_symlink_component(root: Path, rel: Path) -> bool:
     return False
 
 
-def _previous_simulation_files(out_dir: Path, manifest_name: str) -> set[Path]:
-    """Return bundle-relative simulation evidence paths verified from the prior manifest.
+def _previous_simulation_files(out_dir: Path, manifest_name: str) -> dict[Path, str]:
+    """Return the verified paths and digests of previously packaged simulation evidence.
 
     Only files explicitly listed under the previous manifest's ``simulation``
     section whose bytes still match the recorded SHA-256 and size are owned for
-    stale-evidence cleanup. Unrelated authored files under ``simulation/`` are
+    replacement or cleanup. Unrelated authored files under ``simulation/`` are
     never claimed or deleted.
     """
     from .simulation_evidence import EVIDENCE_DIR
 
     manifest_path = out_dir / manifest_name
     if not manifest_path.is_file() or manifest_path.is_symlink():
-        return set()
+        return {}
     try:
         manifest = json.loads(manifest_path.read_bytes())
     except (OSError, ValueError):
-        return set()
+        return {}
     if not isinstance(manifest, dict):
-        return set()
+        return {}
     simulation = manifest.get("simulation")
     files = manifest.get("files")
     if not isinstance(simulation, dict) or not isinstance(files, dict):
-        return set()
+        return {}
 
     candidates: list[str] = []
     decl = simulation.get("declaration")
@@ -1230,7 +1230,7 @@ def _previous_simulation_files(out_dir: Path, manifest_name: str) -> set[Path]:
                 candidates.extend(item for item in ev if isinstance(item, str))
 
     out_resolved = out_dir.resolve()
-    owned: set[Path] = set()
+    owned: dict[Path, str] = {}
     for rel in candidates:
         if not rel or "\\" in rel or "\x00" in rel:
             continue
@@ -1264,8 +1264,24 @@ def _previous_simulation_files(out_dir: Path, manifest_name: str) -> set[Path]:
                 continue
         except OSError:
             continue
-        owned.add(rel_path)
+        owned[rel_path] = expected_sha
     return owned
+
+
+def _check_simulation_destinations(
+    out_dir: Path, members: Iterable[Path], previously_owned: dict[Path, str]
+) -> None:
+    """Allow new evidence at free paths and replacement of verified exporter output."""
+    for rel in sorted(members):
+        path = out_dir / rel
+        if _has_symlink_component(out_dir, rel):
+            raise OSError(f"Cannot write simulation evidence through symlink: {path}")
+        expected = previously_owned.get(rel)
+        if expected is None:
+            if os.path.lexists(path):
+                raise OSError(f"Simulation evidence conflicts with an existing file at {path}")
+        elif not path.is_file() or _sha256_file(path) != expected:
+            raise OSError(f"Previously packaged simulation evidence changed at {path}")
 
 
 def _remove_simulation_files(out_dir: Path, files: Iterable[Path]) -> None:
@@ -1669,7 +1685,7 @@ class ManufacturingPackage:
         # against the prior manifest) and the current export's collected
         # simulation evidence, kept file-scoped so unrelated files under
         # ``simulation/`` are never disturbed.
-        self._prior_simulation_files: set[Path] = set()
+        self._prior_simulation_files: dict[Path, str] = {}
         self._staged_simulation_evidence: Any | None = None
         self._simulation_evidence_prepared: bool = False
 
@@ -1738,6 +1754,8 @@ class ManufacturingPackage:
                 self._lookup_pcb_path, self._simulation_project_root()
             )
             self._simulation_evidence_prepared = True
+            simulation_paths = self._simulation_member_paths()
+            _check_simulation_destinations(out_dir, simulation_paths, self._prior_simulation_files)
             manage_purchasing = bool(self._purchasing or self._prior_purchasing_digest)
             layout = (
                 _PackageOutputs(
@@ -1745,9 +1763,9 @@ class ManufacturingPackage:
                     self.config,
                     self.manufacturer,
                     purchasing=manage_purchasing,
-                    simulation_files=self._simulation_member_paths(),
+                    simulation_files=simulation_paths,
                 )
-                if self.config.include_project_zip or manage_purchasing
+                if self.config.include_project_zip or manage_purchasing or simulation_paths
                 else None
             )
             purchasing_path = out_dir / PURCHASING_FILENAME
@@ -4451,19 +4469,16 @@ class ManufacturingPackage:
         # Remove only previously generated evidence files that are no longer
         # part of this export, preserving unrelated authored files under
         # ``simulation/`` (including when exporting into the project directory).
-        obsolete_prior = self._prior_simulation_files - new_rel_paths
-        if obsolete_prior:
-            _remove_simulation_files(out_dir, obsolete_prior)
-        if evidence is None:
-            return
         try:
+            prior = self._prior_simulation_files
+            # Recheck the seeded candidate in case someone edited a destination
+            # after preflight. Publication protects later edits against the seed.
+            _check_simulation_destinations(out_dir, prior.keys() | new_rel_paths, prior)
+            _remove_simulation_files(out_dir, prior.keys() - new_rel_paths)
+            if evidence is None:
+                return
             for rel, data in new_files.items():
-                rel_path = Path(rel)
-                if _has_symlink_component(out_dir, rel_path):
-                    raise OSError(
-                        f"Cannot write simulation evidence through symlink: {out_dir / rel_path}"
-                    )
-                path = out_dir / rel_path
+                path = out_dir / rel
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_bytes(data)
                 result.simulation_paths.append(path)
