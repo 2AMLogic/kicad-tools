@@ -5,6 +5,8 @@ from pathlib import Path
 
 
 def test_reviewed_physical_source_matches_fresh_circuit(tmp_path):
+    import json
+
     root = Path(__file__).resolve().parents[1] / "boards/07-matchgroup-test/real_design"
     spec = importlib.util.spec_from_file_location("board07_source", root / "build_source.py")
     module = importlib.util.module_from_spec(spec)
@@ -13,7 +15,13 @@ def test_reviewed_physical_source_matches_fresh_circuit(tmp_path):
     assert result["electrical_identity_verified"]
     assert (result["parts"], result["bound_pads"]) == (43, 216)
     assert not result["manufacturing_ready"]
-    import json
+
+    candidate = tmp_path / "sdram_demo.kicad_pcb"
+    staged_rules = candidate.with_suffix(".kicad_dru")
+    published_rules = (root.parent / "output/matchgroup_test.kicad_dru").read_bytes()
+    assert staged_rules.read_bytes() == published_rules
+    _load_record("validate").write_reviewed_rules(candidate, tmp_path / "net_class_map.json")
+    assert staged_rules.read_bytes() == published_rules
 
     rules = json.loads((tmp_path / "net_class_map.json").read_text())
     for name, rule in rules.items():

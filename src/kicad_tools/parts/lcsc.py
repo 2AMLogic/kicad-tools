@@ -845,7 +845,15 @@ class LCSCClient:
         except (LCSCForbiddenError, LCSCUnavailableError, _request_exception_type()) as exc:
             diagnostic = _source_failure("anonymous", exc)
             if catalog is not None and catalog.available:
-                result = self._catalog_search(query, page, page_size, in_stock, package, catalog)
+                result = self._catalog_search(
+                    query,
+                    page,
+                    page_size,
+                    in_stock,
+                    package,
+                    catalog,
+                    live_diagnostic=diagnostic,
+                )
                 result.diagnostics.insert(0, diagnostic)
                 return result
             if isinstance(exc, LCSCForbiddenError):
@@ -926,6 +934,8 @@ class LCSCClient:
         in_stock: bool,
         package: str | None,
         catalog: JlcpartsCatalog,
+        *,
+        live_diagnostic: str | None = None,
     ) -> SearchResult:
         """Serve a :meth:`search` from the offline jlcparts catalog.
 
@@ -935,10 +945,15 @@ class LCSCClient:
         Results are capped at ``page_size * 5`` (matching the live API's
         ``page_size`` cap intent while leaving headroom for the caller's
         confidence re-ranking).
+
+        ``live_diagnostic`` is the sanitized reason the live search failed;
+        it is carried into the refusal raised for a page other than 1, which
+        the offline catalogue cannot serve.
         """
         if page != 1:
+            cause = f" Live search failed: {live_diagnostic}." if live_diagnostic else ""
             raise LCSCUnavailableError(
-                f"Cannot retrieve live page {page} from the offline catalogue. "
+                f"Cannot retrieve live page {page} from the offline catalogue.{cause} "
                 "Retry the live service or start an offline search on page 1."
             )
         min_stock = 1 if in_stock else 0

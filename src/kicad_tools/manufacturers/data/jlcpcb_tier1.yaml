@@ -266,3 +266,12 @@ design_rules:
     inner_copper_oz: 0.5
     via_in_pad_supported: true      # Capability Plus tier offers via-in-pad
     via_in_pad_process_id: jlcpcb-tier1-pofv-4l  # #5009: real 6L POFV process
+
+# Finished trace-width tolerance (Issue #10803).  Mirrors jlcpcb.yaml: the
+# Capability Plus tier is the same physical fab, whose capability page
+# (Traces section) publishes a +/-20% track width tolerance.
+trace_width_tolerance:
+  minus_pct: 20.0
+  basis: capability_page
+  source: https://jlcpcb.com/capabilities/pcb-capabilities/
+  retrieved: '2026-11-29'
