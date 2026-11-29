@@ -557,15 +557,20 @@ def _build_model(pcb: PCB) -> _BoardModel:
         # merely shares the number is a separate stack with its own keepout).
         numbered: list[tuple[str, Any, frozenset[str]]] = []
         index_of: dict[int, int] = {}
-        apertures: list[tuple[Any, frozenset[str]]] = []
+        apertures: list[tuple[Any, frozenset[str], str]] = []
         for pad in fp.pads:
             number = str(getattr(pad, "number", "") or "")
             if (getattr(pad, "type", "") or "") == "np_thru_hole":
                 continue
             opened = _mask_copper_layers(list(getattr(pad, "layers", []) or []), copper)
-            if not number:
+            has_copper = any(str(n).endswith(".Cu") for n in (getattr(pad, "layers", []) or []))
+            # A mask-only shape (no copper layer) is an aperture, whether it is
+            # unnumbered or carries the number of the pad it exposes.
+            if not has_copper:
                 if opened:
-                    apertures.append((_pad_geometry(fp, pad), opened))
+                    apertures.append((_pad_geometry(fp, pad), opened, number))
+                continue
+            if not number:
                 continue
             index_of[id(pad)] = len(numbered)
             numbered.append((number, _pad_geometry(fp, pad), opened))
@@ -592,6 +597,7 @@ def _build_model(pcb: PCB) -> _BoardModel:
             """The copper layers of ``pad`` whose copper is the opening it exposes."""
             i = index_of.get(id(pad))
             opened = stack_open.get(_find(i), set()) if i is not None else set()
+            own_number = numbered[i][0] if i is not None else ""
             if not opened:
                 # No shape of the stack opens the mask: its copper stays the land.
                 return frozenset(lands)
@@ -602,8 +608,11 @@ def _build_model(pcb: PCB) -> _BoardModel:
                 elif layer in opened:
                     continue  # copper beside this side's opening: a tented margin
                 elif any(
-                    layer in ap_layers and g.intersects(geom) and g.intersection(geom).area > 1e-9
-                    for g, ap_layers in apertures
+                    layer in ap_layers
+                    and ap_number in ("", own_number)
+                    and g.intersects(geom)
+                    and g.intersection(geom).area > 1e-9
+                    for g, ap_layers, ap_number in apertures
                 ):
                     out.add(layer)  # an independently authored aperture on this side
                 # else: no aperture on this side; the stack's other-side opening

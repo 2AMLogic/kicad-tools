@@ -242,14 +242,15 @@ class TestMaskLands:
         assert land.mask_layers == {"F.Cu"}
         assert far.mask_layers == {"F.Cu"}
 
-    def test_opposite_side_or_edge_touching_sibling_keeps_the_land(self, tmp_path):
+    @pytest.mark.parametrize("aperture_number", ["", "1"])
+    def test_opposite_side_or_edge_touching_sibling_keeps_the_land(self, tmp_path, aperture_number):
         """Review of #10757: an aperture is judged on its own physical side.
 
         A coincident sibling that opens only the other side, or one that only
         touches the land's edge on the same side, must not switch the land's
         keepout off.  The land is exposed by its own unnumbered aperture.
         """
-        aperture = '(pad "" smd rect (at 0 0) (size 0.5 0.9) (layers "F.Mask"))\n'
+        aperture = f'(pad "{aperture_number}" smd rect (at 0 0) (size 0.5 0.9) (layers "F.Mask"))\n'
         land = '(pad "1" smd rect (at 0 0) (size 0.3 0.7) (layers "F.Cu") (net 1 "GND"))\n'
         opposite = (
             '(pad "1" smd rect (at 0 0) (size 0.3 0.7) (layers "B.Cu" "B.Mask") (net 1 "GND"))\n'
