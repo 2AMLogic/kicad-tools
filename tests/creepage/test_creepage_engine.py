@@ -102,6 +102,28 @@ def test_rounded_slot_visibility_reuses_obstacle_interiors(monkeypatch):
     assert calls <= 2  # nearest segment and graph construction
 
 
+def test_census_slot_graph_reused_with_independent_source_and_sink_edges(monkeypatch):
+    from kicad_tools.creepage import engine
+
+    slot = _box(-0.2, -1, 0.2, 1)
+    cutouts = engine._CensusCutouts([slot])
+    build = engine._slot_visibility
+    builds = []
+
+    def counted(obstacles):
+        builds.append(len(obstacles))
+        return build(obstacles)
+
+    left = _box(-3, -0.2, -2.8, 0.2)
+    right = _box(2.8, -0.2, 3, 0.2)
+    lower = _box(2.8, -0.7, 3, -0.6)
+    expected = [surface_path_length(left, pad, [slot], _bridged=True) for pad in (right, lower)]
+    monkeypatch.setattr(engine, "_slot_visibility", counted)
+    actual = [surface_path_length(left, pad, cutouts, _bridged=True) for pad in (right, lower)]
+    assert actual == expected
+    assert builds == [1]
+
+
 def test_offset_cutout_not_between_pair_does_not_lengthen():
     # A mounting-hole cutout well above the straight path must not detour it.
     a = _box(0.0, -0.5, 1.0, 0.5)

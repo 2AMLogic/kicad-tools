@@ -37,6 +37,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -2419,7 +2420,7 @@ def _first_admissible(
         lines = shapely.linestrings(np.stack([starts[idx], ends[idx]], axis=1))
         ok = np.ones(idx.size, dtype=bool)
         for interior in interiors:
-            ok &= ~shapely.intersects(lines, interior)
+            ok &= ~shapely.intersects(interior, lines)
         if ok.any():
             return float(lengths[idx[int(np.argmax(ok))]])
     return math.inf
@@ -2484,20 +2485,22 @@ def _best_direct_hop(
     return best
 
 
-def _shortest_detour(geom_a: Any, geom_b: Any, obstacles: list[Any]) -> float:
-    """Shortest visibility-graph path from ``geom_a`` to ``geom_b`` around obstacles.
+class _VisibilityGraph(NamedTuple):
+    vertices: list[tuple[float, float]]
+    interiors: list[Any]
+    neighbors: list[list[tuple[int, float]]]
 
-    Nodes are a super-source (``geom_a``), a super-sink (``geom_b``) and every
-    obstacle-polygon exterior vertex.  Source/sink edges use the shortest
-    admissible segment from the whole shape -- any point of any part, not one
-    fixed nearest-point pair or only its vertices -- so the path may leave and
-    enter each shape wherever is shortest.  The direct source -> sink edge
-    likewise considers every vertex-to-edge foot of both shapes.  An edge
-    between two nodes is admissible when the connecting segment does not pass
-    through the interior of any obstacle (segments that merely run along a
-    slot boundary are allowed -- that is the surface path hugging the milled
-    edge).  Returns ``inf`` when no path is found.
-    """
+
+class _CensusCutouts(list[Any]):
+    """Fixed cutouts shared by every measurement in one board census."""
+
+    @cached_property
+    def visibility(self) -> _VisibilityGraph:
+        return _slot_visibility(self)
+
+
+def _slot_visibility(obstacles: list[Any]) -> _VisibilityGraph:
+    """Construct the graph of visible slot vertices, independent of the measured nets."""
     import numpy as np
     import shapely
 
@@ -2508,15 +2511,8 @@ def _shortest_detour(geom_a: Any, geom_b: Any, obstacles: list[Any]) -> float:
         for x, y in list(obs.exterior.coords)[:-1]:
             verts.append((x, y))
 
-    segs_a = _boundary_segments(geom_a)
-    segs_b = _boundary_segments(geom_b)
-
     n = len(verts) + 2  # node 0 = source, node 1 = sink
     adj: list[list[tuple[int, float]]] = [[] for _ in range(n)]
-
-    def _add(i: int, j: int, w: float) -> None:
-        adj[i].append((j, w))
-        adj[j].append((i, w))
 
     # Rounded slots can have hundreds of vertices. Reuse the eroded interiors
     # and test a row at a time, retaining the scalar positive-length criterion.
@@ -2534,11 +2530,47 @@ def _shortest_detour(geom_a: Any, geom_b: Any, obstacles: list[Any]) -> float:
         visible = np.ones(len(ends), dtype=bool)
         for interior in interiors:
             visible &= ~(long_middle & shapely.covers(interior, middle))
-            hits = np.flatnonzero(visible & shapely.intersects(interior, lines))
+            candidates = np.flatnonzero(visible)
+            hits = candidates[shapely.intersects(interior, lines[candidates])]
             visible[hits] = shapely.length(shapely.intersection(lines[hits], interior)) <= _EPS
         for offset in np.flatnonzero(visible):
             j = i + 1 + int(offset)
-            _add(i + 2, j + 2, math.dist(verts[i], verts[j]))
+            distance = math.dist(verts[i], verts[j])
+            adj[i + 2].append((j + 2, distance))
+            adj[j + 2].append((i + 2, distance))
+    return _VisibilityGraph(verts, interiors, adj)
+
+
+def _shortest_detour(geom_a: Any, geom_b: Any, obstacles: list[Any]) -> float:
+    """Shortest visibility-graph path from ``geom_a`` to ``geom_b`` around obstacles.
+
+    Nodes are a super-source (``geom_a``), a super-sink (``geom_b``) and every
+    obstacle-polygon exterior vertex.  Source/sink edges use the shortest
+    admissible segment from the whole shape -- any point of any part, not one
+    fixed nearest-point pair or only its vertices -- so the path may leave and
+    enter each shape wherever is shortest.  The direct source -> sink edge
+    likewise considers every vertex-to-edge foot of both shapes.  An edge
+    between two nodes is admissible when the connecting segment does not pass
+    through the interior of any obstacle (segments that merely run along a
+    slot boundary are allowed -- that is the surface path hugging the milled
+    edge).  Returns ``inf`` when no path is found.
+    """
+    graph = (
+        obstacles.visibility
+        if isinstance(obstacles, _CensusCutouts)
+        else _slot_visibility(obstacles)
+    )
+    verts, interiors = graph.vertices, graph.interiors
+    # Each measured shape adds its own source/sink edges to the shared slot graph.
+    adj = [row.copy() for row in graph.neighbors]
+    n = len(adj)
+    segs_a = _boundary_segments(geom_a)
+    segs_b = _boundary_segments(geom_b)
+
+    def _add(i: int, j: int, w: float) -> None:
+        adj[i].append((j, w))
+        adj[j].append((i, w))
+
     for i, vert in enumerate(verts):
         wa = _seed_length(geom_a, segs_a, vert, interiors)
         if wa != math.inf:
@@ -2945,7 +2977,7 @@ def compute_creepage_census(
     # Bridge sub-dimension-X cutouts once per census (#7058).
     x_mm = dimension_x_mm(pollution_degree)
     report.dimension_x_mm = x_mm
-    obstacles = _bridge_narrow_cutouts(board_slot_obstacles(pcb), x_mm)
+    obstacles = _CensusCutouts(_bridge_narrow_cutouts(board_slot_obstacles(pcb), x_mm))
 
     # Per-layer per-net copper unions.
     from shapely.ops import unary_union as _unary_union
