@@ -26,7 +26,7 @@ import logging
 import math
 import re
 from collections.abc import Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -67,6 +67,9 @@ class PreflightResult:
     # its per-part observations so a later ``--verify`` can re-evaluate them,
     # and (Issue #10386) where on this host its lookups reached.
     data: dict | None = None
+    # The simulation README identifies the DRC producer from the parsed report.
+    # Keep that context out of the published preflight record.
+    drc_report_source: str | None = field(default=None, kw_only=True, repr=False, compare=False)
 
     def to_dict(self) -> dict:
         """Convert to dictionary for JSON serialization."""
@@ -3587,7 +3590,6 @@ class PreflightChecker:
             from ..drc.report import DRCReport
 
             report = DRCReport.load(report_path)
-            report_data = {"report_source": report.report_source} if report.report_source else None
 
             # Issue #7091: a report generated for a different PCB (e.g. the
             # ``*_routed`` sibling's report auto-discovered next to the
@@ -3603,7 +3605,7 @@ class PreflightChecker:
                         f"{report_path} was generated for another board; re-run DRC "
                         "on this PCB or pass --drc-report"
                     ),
-                    data=report_data,
+                    drc_report_source=report.report_source,
                 )
 
             # Issue #7153: a kct-check report records the manufacturer/tier
@@ -3640,7 +3642,7 @@ class PreflightChecker:
                     status="FAIL",
                     message=message,
                     details=details,
-                    data=report_data,
+                    drc_report_source=report.report_source,
                 )
 
             if mfr_mismatch is not None:
@@ -3650,7 +3652,7 @@ class PreflightChecker:
                     status="FAIL" if self.config.strict_report_source else "WARN",
                     message=message,
                     details=details,
-                    data=report_data,
+                    drc_report_source=report.report_source,
                 )
 
             # Issue #7190: a passing verdict counts only when the report is
@@ -3661,23 +3663,21 @@ class PreflightChecker:
                     "drc", report_path, self.pcb_path, report.pcb_sha256
                 )
                 if unbound is not None:
-                    if report_data is not None:
-                        return replace(unbound, data={**(unbound.data or {}), **report_data})
-                    return unbound
+                    return replace(unbound, drc_report_source=report.report_source)
 
             if warning_count > 0:
                 return PreflightResult(
                     name="drc",
                     status="WARN",
                     message=f"DRC passed with {warning_count} warning(s)",
-                    data=report_data,
+                    drc_report_source=report.report_source,
                 )
 
             return PreflightResult(
                 name="drc",
                 status="OK",
                 message="DRC: 0 errors, 0 warnings",
-                data=report_data,
+                drc_report_source=report.report_source,
             )
         except Exception as e:
             return PreflightResult(

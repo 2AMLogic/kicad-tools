@@ -4330,11 +4330,7 @@ class ManufacturingPackage:
             from .simulation_evidence import readme_lines
 
             drc = next((pr for pr in result.preflight_results if pr.name == "drc"), None)
-            drc_source = (
-                drc.data.get("report_source")
-                if drc is not None and isinstance(drc.data, dict)
-                else None
-            )
+            drc_source = drc.drc_report_source if drc is not None else None
             drc_verdict = f"{drc.status} ({drc.message})" if drc is not None else None
             native_drc = drc_verdict if drc_source == "kicad-cli" else None
             non_native_drc = (

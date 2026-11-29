@@ -13,12 +13,8 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — only a h
 
 - **#9711**: fix: routed-DRC identity gate fails on incomplete mask_to_copper pass, CI runs it pinned
 - **#10427**: Reject incompatible automatic parts in assembly BOM exports
-- **#10474**: feat(export): report revision-bound simulation limits and fault-case evidence
 - **#10497**: ci: retry the pinned actionlint download on a transient 504
-- **#10520**: fix(route-link): resolve the non-plated hole clearance through the board's rules
 - **#10526**: chore(loom): resync installed Loom to v0.20.37
-- **#10532**: Expand BOM reference intervals with matching designator suffixes
-- **#10544**: perf(router): prove a timed-out connection from its goal side before repeating its search
 - **#10670**: fix(boards): group Board 06 connector headers in the JLCPCB BOM
 - **#10712**: chore: resync installed Loom surfaces
 
@@ -58,21 +54,31 @@ Issues currently being built (`loom:building`).
 - **#10504**: route-link: non-plated-hole clearance ignores the board's hole_clearance rule
 - **#10510**: create-pr.sh exits 126 on hosts with a config tier over 128 KiB: installed config resolver predates loom#15313
 - **#10611**: Board 03 exporter appends a second rules filename that makes the editable project fail readiness
-- **#10727**: refresh_bundles_6404.py --check prints a remediation that does not repair the drift it detects
+- **#10671**: Board 02: the current recipe routes a different board than the committed reviewed PCB (8 power segments at C1)
 - **#10732**: Repair acute branch entries without opening the carrier on Board 03
-- **#10740**: board 04: fresh regen on a Linux x86-64 dispatch host misses the reviewed USER_LED/SWCLK mask escapes (4 mask_to_copper errors)
+- **#10735**: Re-port the pinned Champion files onto the 2AMLogic/loom base (held back by the divergence guard in PR #10712)
+- **#10752**: board 04: committed artifact predates #10627's router change (0.5 mm pour welds, stock-size LQFP VSS stitch vias)
 - **#10758**: Build/runtime failure on main: equivalent copper and solder mask give different pad-entry verdicts
+- **#10760**: Board 04 staircase compression uses zero mask clearance on the USER_LED repair
+- **#10764**: Build/runtime failure on main: Board 04 parity publisher omits the root schematic
+- **#10766**: Board 04 STM32 pads and project rules disagree with the schematic netlist
+- **#10770**: Build/runtime failure on main: Board 04 staircase compression can disconnect a pad at a tapped track
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#9083**: fix(board03): clip silk off drilled holes in the recipe and gate silk_hole_overlap = 0
-- **#10507**: fix(boards): declare Board 07's reviewed class widths and re-pin its SDRAM evidence
-- **#10730**: fix: name a working repair for check-report-only drift in --check
+- **#10474**: feat(export): report revision-bound simulation limits and fault-case evidence
+- **#10520**: fix(route-link): resolve the non-plated hole clearance through the board's rules
+- **#10532**: Expand BOM reference intervals with matching designator suffixes
 - **#10749**: feat(drc): add fix-drc --only acute-branch to reroute taps that meet a carrier acutely
-- **#10753**: fix(drc): keep a staircase chain whole through its own tight jog
 - **#10757**: fix(router): pour links land inside the land a pad's mask opens
+- **#10763**: fix: judge mask_to_copper own-pad entry against a terminal's whole copper
+- **#10767**: fix(board04): restore the reviewed STM32 ground stitch vias
+- **#10769**: fix(boards): judge board 04's staircase replacements under the board's mask policy
+- **#10771**: fix(boards): preserve tapped tracks during Board 04 staircase repair
+- **#10772**: fix(boards): stage the root schematic for the bundle publisher's parity gate
 
 ## Approved (Awaiting Merge)
 
@@ -80,13 +86,9 @@ PRs that passed review and are queued for Champion auto-merge (`loom:pr`).
 
 - **#9711**: fix: routed-DRC identity gate fails on incomplete mask_to_copper pass, CI runs it pinned
 - **#10427**: Reject incompatible automatic parts in assembly BOM exports
-- **#10474**: feat(export): report revision-bound simulation limits and fault-case evidence
 - **#10497**: ci: retry the pinned actionlint download on a transient 504
 - **#10518**: Reject simulation results with undeclared measured inputs
-- **#10520**: fix(route-link): resolve the non-plated hole clearance through the board's rules
 - **#10526**: chore(loom): resync installed Loom to v0.20.37
-- **#10532**: Expand BOM reference intervals with matching designator suffixes
-- **#10544**: perf(router): prove a timed-out connection from its goal side before repeating its search
 - **#10670**: fix(boards): group Board 06 connector headers in the JLCPCB BOM
 - **#10712**: chore: resync installed Loom surfaces
 
@@ -123,9 +125,10 @@ Issues carrying `loom:curated`.
 - **#10575**: Preserve Board 03’s connector and MCU USB widths in the routed KiCad project *(curated)*
 - **#10611**: Board 03 exporter appends a second rules filename that makes the editable project fail readiness *(curated)*
 - **#10647**: config-resolver.sh passes config tiers as single jq arguments, so a >128 KiB defaults tier breaks create-issue.sh on Linux *(curated)*
-- **#10727**: refresh_bundles_6404.py --check prints a remediation that does not repair the drift it detects *(curated)*
 - **#10732**: Repair acute branch entries without opening the carrier on Board 03 *(curated)*
-- **#10740**: board 04: fresh regen on a Linux x86-64 dispatch host misses the reviewed USER_LED/SWCLK mask escapes (4 mask_to_copper errors) *(curated)*
+- **#10752**: board 04: committed artifact predates #10627's router change (0.5 mm pour welds, stock-size LQFP VSS stitch vias) *(curated)*
+- **#10760**: Board 04 staircase compression uses zero mask clearance on the USER_LED repair *(curated)*
+- **#10770**: Build/runtime failure on main: Board 04 staircase compression can disconnect a pad at a tapped track *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -142,14 +145,14 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 10 |
+| Operator merge-risk holds | 6 |
 | Very important | 1 |
 | Important | 4 |
 | Ready (`loom:issue`) | 0 |
-| In Progress (`loom:building`) | 15 |
-| PRs awaiting review | 6 |
-| Approved PRs awaiting merge | 11 |
-| Curated | 32 |
+| In Progress (`loom:building`) | 20 |
+| PRs awaiting review | 11 |
+| Approved PRs awaiting merge | 7 |
+| Curated | 33 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 4 |
 <!-- guide:plan-body:end -->
