@@ -16,6 +16,13 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-29
 
+- **PR #10831**: fix: bound current-path via fanouts by a custom pad's authored copper, not its anchor
+- **PR #10791**: feat: record one HV isolation result per declared readiness installation state
+- **PR #10794**: fix(boards): reissue Board 02 with the corrected VCC route
+- **PR #10792**: Export with authored project rules and verify saved copper
+- **PR #10821**: feat: screen path ampacity at the fabricator's finished trace width
+- **PR #10820**: perf: batch creepage endpoint visibility across slot vertices
+- **PR #10804**: fix: judge prospective own-pad entries against the resolved mask land
 - **PR #10814**: fix(parts): label later search pages and keep the live diagnostic on the offline page decline
 - **PR #10808**: fix(drc): accept exact physical gap band edges
 - **PR #10786**: Select creepage comparisons from named net groups
@@ -30,6 +37,13 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - **PR #10783**: Reject ambiguous voltage maps in single-state readiness receipts
 - **PR #10776**: feat(parts): page through live component searches
 - **PR #10780**: Support rounded Edge.Cuts slots in reference placement
+- **Issue #10824** (closed): Current-path via-fanout bounds use a custom pad's anchor `size`, not its authored copper extent
+- **Issue #10782** (closed): Record every required installation voltage map in the manufacturing readiness receipt
+- **Issue #10671** (closed): Board 02: the current recipe routes a different board than the committed reviewed PCB (8 power segments at C1)
+- **Issue #10790** (closed): Expose the authored KiCad project and rules as the rule source for manufacturing exports
+- **Issue #10803** (closed): Screen current paths against the fabricator’s finished trace-width tolerance
+- **Issue #10818** (closed): Creepage source/sink seeding is now the per-pair cost on many-vertex slots
+- **Issue #10784** (closed): clean_own_pad_entry ignores the resolved land the mask checker now uses (two-pad terminals, separate apertures)
 - **Issue #10810** (closed): parts search --page: untested currentPage wiring, lost live diagnostic on the offline decline, and unlabelled later pages in text output
 - **Issue #10807** (closed): Exact 0.150 mm pad gaps fail the 2 oz fabrication band after coordinate subtraction
 - **Issue #10785** (closed): creepage: select and report comparisons between named net groups in an operating state
