@@ -772,6 +772,36 @@ class TestCurrentPathsSidecarEmission:
         assert reloaded == [pulsed]
         assert reloaded[0].thermal_design_current().basis == "rms"
 
+    def test_branch_check_survives_the_emitted_sidecar(self, tmp_path, monkeypatch):
+        """A conservative branch check is re-declared verbatim (issue #10799).
+
+        Without this, a later bare ``kct check`` would judge the tap as an
+        ordinary unique-route declaration -- the ambiguous one the author
+        opted out of -- instead of the branch proof the route gate ran.
+        """
+        _patch_geometric_absent(monkeypatch)
+        _capture_drc_results(monkeypatch)
+        out_dir = tmp_path / "output"
+        out_dir.mkdir()
+        board = _write_t_network_pcb(
+            out_dir / "routed.kicad_pcb", trunk_width=ADEQUATE_TRUNK_WIDTH_MM
+        )
+        spec = CurrentPathSpec(
+            name="SENSE",
+            net_name="NET1",
+            source=PathEndpoint("J1", "1"),
+            sink=PathEndpoint("U3", "1"),
+            continuous_a=0.001,
+            reinforcement_eligible=False,
+            branch_check="conservative",
+        )
+
+        _run_gate(board, [spec])
+
+        reloaded = load_current_path_specs(out_dir / "current_paths.json")
+        assert reloaded == [spec]
+        assert reloaded[0].branch_check == "conservative"
+
     def test_no_sidecar_written_when_nothing_declared(self, tmp_path, monkeypatch):
         """An empty sidecar would read as 'declared and clean' -- never write one."""
         _patch_geometric_absent(monkeypatch)

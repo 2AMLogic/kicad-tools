@@ -2087,6 +2087,52 @@ and a `warning` reports what is missing. Fusing is never combined: the
 Onderdonk check (`pulse_duration_s`) stays a per-path check at each path's
 own `pulsed_a`.
 
+##### Low-current tap on a verified doubled rail (`branch_check`)
+
+A voltage probe on a power rail that is doubled onto two layers is the one
+loop a path may opt into (issue #10799). Terminals `J1.1` and `J2.1` are
+joined by coincident 5.5 mm `F.Cu` and `B.Cu` rails, a 0.4 mm front-only
+spur leaves the middle of the top rail for `U3.1`, and the declarations are
+30 A from `J1.1` to `J2.1` and 1 mA from `J1.1` to `U3.1`. The 30 A path
+resolves as one parallel group. The 1 mA path has no unique route -- it
+reaches its takeoff by 40 mm of front copper or by 160 mm around the other
+terminal on both layers -- so by default it is `ambiguous`, however little
+current it carries. Declaring the probe `"branch_check": "conservative"` proves
+it instead, arm by arm:
+
+```json
+{"name": "BANK_PROBE", "net": "/BANK_POS",
+ "source": {"ref": "J1", "pad": "1"}, "sink": {"ref": "U3", "pad": "1"},
+ "continuous_a": 0.001, "reinforcement_eligible": false,
+ "branch_check": "conservative"}
+```
+
+The resolver finds the **takeoff** -- the junction nearest the sink that every
+source-to-sink route crosses -- and requires that exactly one spur leaves it
+to the sink. The trunk must then still reduce to proved parallel groups once
+that spur is set aside, which is the same verification the force path's own
+resolution demands of the same copper. Each simple route from the source to
+the takeoff is a **rail arm**, and every arm and the spur are each judged
+**alone** at the path's full declared current: no current is divided among
+the arms, and no widths are added. An undersized arm or spur is an `error`
+naming which one (`rail arm 2 trace on B.Cu too narrow ...`, `spur trace on
+F.Cu too narrow ...`); an `info` finding names the takeoff, so a path that
+resolved only this way is never mistaken for a unique route. The force path
+over the same copper keeps its own declaration's verdict and pulse rating --
+the probe proof neither waives nor downgrades it.
+
+The proof is not made, and the path stays `ambiguous` saying why, when the
+spur is not unique (a second route reaches the sink from the takeoff) or when
+the trunk does not reduce to a parallel group (a rear rail that detours, a
+mesh). A net that carries an arc or a pour stays `ambiguous` for the reason it
+always did, and a broken spur is `unresolved` as before. `kct pcb
+current-paths-audit` reports the proof as a `branch_proof` block (takeoff in
+sheet coordinates, each arm's and the spur's layers, minimum width, length
+and segments) and as `branch check ... takeoff at (x, y)` / `rail arm N:` /
+`spur:` lines in text output. A path that needs no proof (no loop) resolves
+exactly as it would without the option. Any other `branch_check` value is
+rejected when the sidecar loads.
+
 | Option | Description |
 |--------|-------------|
 | `--current-paths PATH` | Declared branch current-path sidecar. Auto-discovered next to the board as `<board-stem>.current_paths.json` or `current_paths.json` (board dir, then `output/`, then `../output/`) when omitted. |
