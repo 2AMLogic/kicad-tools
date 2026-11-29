@@ -191,9 +191,13 @@ A board installed more than once, for example once with its negative terminal
 referenced and once with its positive terminal referenced, is reviewed under one
 voltage map per state. A readiness receipt covering a single map can sign off a
 board that fails under the other one. Declare every required state in the
-project TOML; the maps are relative to the file that declares them.
+project TOML. The map paths are relative to that file. In this example
+the editable PCB is in `kicad/` and the receipt is written under `output/`.
 
 ```toml
+[readiness]
+output_root = "output"
+
 [[readiness.hv_state]]
 name = "negative_ref"
 voltage_map = "hv/vmap_negative.json"
@@ -213,6 +217,10 @@ kct readiness kicad/controller.kicad_pcb --sch kicad/controller.kicad_sch --mfr 
 kct readiness kicad/controller.kicad_pcb --sch kicad/controller.kicad_sch --mfr jlcpcb \
   --verify --hv-standard iec60664 --hv-pollution-degree 2
 ```
+
+To keep a board-local receipt with the same sibling `hv/` directory, omit
+`output_root` and pass `--project-root .` to both commands. The receipt
+records the sibling maps in `external_inputs`, relative to that root.
 
 `--verify` re-checks every state's map hash against the generated receipt and
 fails when any map, or the declaration itself, changed since sign-off.

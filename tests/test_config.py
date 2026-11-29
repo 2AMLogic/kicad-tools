@@ -412,6 +412,21 @@ class TestFindReadinessOutputRoot:
 class TestFindReadinessHvStates:
     """Project-local ``[[readiness.hv_state]]`` discovery (Issue #10782)."""
 
+    def test_symlinked_state_map_must_remain_in_the_declaring_project(self, tmp_path):
+        from kicad_tools.config import ConfigError, find_readiness_hv_states
+
+        project = tmp_path / "project"
+        project.mkdir()
+        outside = tmp_path / "outside.json"
+        outside.write_text("{}")
+        (project / "voltage.json").symlink_to(outside)
+        (project / ".kicad-tools.toml").write_text(
+            '[[readiness.hv_state]]\nname = "powered"\nvoltage_map = "voltage.json"\n'
+        )
+
+        with pytest.raises(ConfigError, match="powered.*inside the project"):
+            find_readiness_hv_states(project)
+
     def test_no_declaration_returns_none(self, tmp_path):
         from kicad_tools.config import find_readiness_hv_states
 

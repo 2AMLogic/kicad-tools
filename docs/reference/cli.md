@@ -1317,6 +1317,9 @@ under the other. Declare the states in the project TOML (`.kicad-tools.toml` or
 `kicad-tools.toml`, found the same way as `[readiness] output_root`):
 
 ```toml
+[readiness]
+output_root = "output"
+
 [[readiness.hv_state]]
 name = "negative_ref"
 voltage_map = "hv/vmap_negative.json"
@@ -1331,10 +1334,14 @@ audits every state against the same checked PCB and settings and records one
 entry per state (name, map path, map SHA-256 and that state's isolation result)
 in `output/readiness/hv-isolation.json`. `hv_isolation` passes only when every
 declared state passes; a failing or unreadable state fails the check (`not_run`
-when its map cannot be read) and is named in the detail and blockers. Every
-state's map is hash-bound in the receipt's `inputs`, and `--verify` compares
-each state's map hash with the generated receipt, so a map — or a declaration —
-that changed since sign-off fails even when the changed map would have passed
+when its map cannot be read) and is named in the detail and blockers.
+Declared states run even without an HV net-class sidecar. A state whose map
+resolves no HV nets on the checked board cannot pass. Every state's map is
+hash-bound in the receipt's `inputs`. A board-local receipt
+with an explicit `--project-root` records sibling maps under `external_inputs`
+using project-relative paths. `--verify` checks the saved HV evidence against
+the generated receipt and compares each state's map path and hash. A map or
+declaration that changed since sign-off fails even when the changed map would have passed
 on its own. Declared states replace `--voltage-map`; the two cannot be
 combined. A project that passes a single `--voltage-map` keeps its existing
 receipt and evidence format.

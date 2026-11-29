@@ -98,6 +98,7 @@ from .board_readiness import (
     declared_readiness_layout,
     read_readiness,
     readiness_input_hash,
+    readiness_input_hash_matches,
 )
 from .format_options import FORMAT_JSON, add_format_flag, emit_json, stdout_to_stderr_when
 from .kicad_toolchain import (
@@ -2621,19 +2622,23 @@ def _gate_hv_isolation(options: ReadinessOptions) -> CheckOutcome | None:
     (:func:`_gate_hv_states`); the single ``--voltage-map`` path keeps its
     one-audit evidence document unchanged.
 
-    Returns ``None`` for boards that declare no HV net class, so the check is
-    omitted entirely rather than recorded as a vacuous pass.
+    Boards with neither named states nor HV-class nets omit this check.
+    Verification also checks for states removed since the generated receipt.
     """
-    if options.net_class_map is None or not options.net_class_map.is_file():
-        return None
-    classes = _read_json(options.net_class_map)
+    class_map = options.net_class_map
+    classes = _read_json(class_map) if class_map is not None and class_map.is_file() else {}
     hv_nets = sorted(
         net
         for net, spec in classes.items()
         if isinstance(spec, dict)
         and str(spec.get("name", "")).strip().lower() == options.hv_net_class.strip().lower()
     )
-    if not hv_nets:
+    reference_error = None
+    try:
+        recorded = _recorded_hv_states(options)
+    except ValueError as exc:
+        recorded, reference_error = {}, str(exc)
+    if not hv_nets and not options.hv_states and not recorded:
         return None
 
     from kicad_tools.audit import check_isolation
@@ -2675,14 +2680,19 @@ def _gate_hv_isolation(options: ReadinessOptions) -> CheckOutcome | None:
             waive_attach_zone=options.hv_waive_attach_zone,
         )
 
-    if options.hv_states:
+    class_map_hash = (
+        _sha256_file(class_map) if class_map is not None and class_map.is_file() else None
+    )
+    if options.hv_states or recorded:
         return _gate_hv_states(
             options,
             audit,
             evidence_path,
             evidence_rel,
-            net_class_map_sha256=_sha256_file(options.net_class_map),
+            net_class_map_sha256=class_map_hash,
             hv_net_count=len(hv_nets),
+            recorded=recorded,
+            reference_error=reference_error,
         )
 
     status = audit(options.hv_voltage_map)
@@ -2690,7 +2700,7 @@ def _gate_hv_isolation(options: ReadinessOptions) -> CheckOutcome | None:
         json.dumps(
             {
                 "pcb_sha256": _sha256_file(options.pcb),
-                "net_class_map_sha256": _sha256_file(options.net_class_map),
+                "net_class_map_sha256": class_map_hash,
                 "hv_net_class": options.hv_net_class,
                 "hv_min_mm": options.hv_min,
                 "hv_standard": options.hv_standard,
@@ -2736,6 +2746,9 @@ def _isolation_verdict(status: IsolationStatus, hv_net_count: int) -> tuple[str,
     if status.mains_suspected_unclassified:
         return FAILED, status.details, [status.details]
     if not status.hv_present:
+        if not hv_net_count:
+            detail = "The state's voltage map resolved no HV nets on the checked PCB."
+            return NOT_RUN, detail, [detail]
         # The sidecar declares an HV class but the audited PCB resolved none —
         # a net-class-map/PCB mismatch (e.g. a sidecar left over from a
         # different board revision).  Never a silent skip once we got this far.
@@ -2767,34 +2780,73 @@ def _isolation_verdict(status: IsolationStatus, hv_net_count: int) -> tuple[str,
     return PASSED, status.details, []
 
 
-def _recorded_hv_states(options: ReadinessOptions) -> tuple[bool, dict[str, str | None]]:
-    """``(has_reference, {state: map sha256})`` bound by the generated receipt (Issue #10782).
+def _recorded_hv_states(options: ReadinessOptions) -> dict[str, tuple[str, str]] | None:
+    """Read state names, map paths and digests from receipt-bound evidence.
 
-    ``--verify`` re-checks every declared state's map hash against the receipt
-    it verifies.  The reference is the HV evidence the generated receipt names
-    in its ``evidence`` map, which that receipt's ``inputs`` hash-bind.  No
-    generated receipt means there is nothing to compare against; a reference
-    that recorded no states is an empty mapping, which no declared state can
-    match.
+    None means there is no generated receipt to compare. An existing receipt
+    without named states supplies an empty reference. Unreadable receipts and
+    unbound evidence cannot establish a reference for verification.
     """
     if options.operation != "verify":
-        return False, {}
-    receipt = _read_json(_report_path(options))
-    if not receipt:
-        return False, {}
+        return None
+    try:
+        receipt = json.loads(_report_path(options).read_bytes())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise ValueError("generated readiness receipt is unreadable or malformed") from exc
+    if not isinstance(receipt, dict) or not receipt:
+        raise ValueError("generated readiness receipt is malformed")
     evidence = receipt.get("evidence")
     rel = evidence.get("hv_isolation") if isinstance(evidence, dict) else None
-    recorded: dict = {}
-    if isinstance(rel, str) and not Path(rel).is_absolute() and ".." not in Path(rel).parts:
-        recorded = _read_json(_input_base(options) / rel)
-    states = recorded.get("states")
+    if rel is None:
+        return {}
+    base = _input_base(options).resolve()
+    if (
+        not isinstance(rel, str)
+        or Path(rel).is_absolute()
+        or ".." in Path(rel).parts
+        or "\\" in rel
+    ):
+        raise ValueError("generated receipt has an invalid HV evidence path")
+    path = (base / rel).resolve()
+    if not path.is_relative_to(base):
+        raise ValueError("generated receipt HV evidence path leaves the package")
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise ValueError("generated receipt HV evidence is unreadable") from exc
+    inputs = receipt.get("inputs")
+    if not isinstance(inputs, dict) or not readiness_input_hash_matches(rel, raw, inputs.get(rel)):
+        raise ValueError("HV evidence does not match the generated receipt's input hash")
+    try:
+        document = json.loads(raw)
+    except ValueError as exc:
+        raise ValueError("generated receipt HV evidence is malformed") from exc
+    states = document.get("states", []) if isinstance(document, dict) else None
     if not isinstance(states, list):
-        return True, {}
-    return True, {
-        entry["name"]: entry.get("voltage_map_sha256")
-        for entry in states
-        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
-    }
+        raise ValueError("generated receipt HV state evidence is malformed")
+    external = receipt.get("external_inputs", {})
+    if not isinstance(external, dict):
+        raise ValueError("generated receipt external input hashes are malformed")
+    recorded: dict[str, tuple[str, str]] = {}
+    for entry in states:
+        if not isinstance(entry, dict):
+            raise ValueError("generated receipt HV state is malformed")
+        name = entry.get("name")
+        voltage_map = entry.get("voltage_map")
+        digest = entry.get("voltage_map_sha256")
+        if (
+            not isinstance(name, str)
+            or not isinstance(voltage_map, str)
+            or not isinstance(digest, str)
+            or name in recorded
+        ):
+            raise ValueError("generated receipt HV state names or map bindings are invalid")
+        if digest not in (inputs.get(voltage_map), external.get(voltage_map)):
+            raise ValueError(f"generated receipt has no matching input hash for HV state '{name}'")
+        recorded[name] = (voltage_map, digest)
+    return recorded
 
 
 def _gate_hv_states(
@@ -2803,8 +2855,10 @@ def _gate_hv_states(
     evidence_path: Path,
     evidence_rel: str,
     *,
-    net_class_map_sha256: str,
+    net_class_map_sha256: str | None,
     hv_net_count: int,
+    recorded: dict[str, tuple[str, str]] | None,
+    reference_error: str | None,
 ) -> CheckOutcome:
     """Gate 4 for declared installation states (Issue #10782).
 
@@ -2815,7 +2869,6 @@ def _gate_hv_states(
     -- that changed since sign-off fails even when the drifted map would have
     passed on its own.
     """
-    has_reference, recorded = _recorded_hv_states(options)
     binding = {
         "pcb_sha256": _sha256_file(options.pcb),
         "net_class_map_sha256": net_class_map_sha256,
@@ -2835,15 +2888,24 @@ def _gate_hv_states(
     for state in options.hv_states:
         status = audit(state.voltage_map)
         verdict, detail, reasons = _isolation_verdict(status, hv_net_count)
-        map_rel = _rel(options, state.voltage_map)
+        # Receipt inputs are board-local, or project-relative in a declared
+        # output layout. A sibling uses the project-relative external_inputs key.
+        base = _input_base(options)
+        if not state.voltage_map.is_relative_to(base):
+            base = options.root
+        map_rel = state.voltage_map.relative_to(base).as_posix()
         map_sha = _sha256_file(state.voltage_map)
         drift = None
-        if has_reference:
+        if recorded is not None:
             expected = recorded.get(state.name)
-            if expected is None:
+            if reference_error:
+                drift = reference_error
+            elif expected is None:
                 drift = "not recorded in the generated receipt"
-            elif expected != map_sha:
-                drift = f"voltage map changed since the generated receipt (sha256 {expected} -> {map_sha})"
+            elif expected[0] != map_rel:
+                drift = f"voltage map path changed since the generated receipt ({expected[0]} -> {map_rel})"
+            elif expected[1] != map_sha:
+                drift = f"voltage map changed since the generated receipt (sha256 {expected[1]} -> {map_sha})"
             if drift is not None:
                 # Drift is a definite failure, whatever the drifted map's own audit said.
                 verdict = FAILED
@@ -2859,15 +2921,17 @@ def _gate_hv_states(
             "gate_passed": status.passed if status.threshold_supplied else None,
             "isolation": status.to_dict(),
         }
-        if has_reference:
+        if recorded is not None:
             entry["drift"] = drift
         entries.append(entry)
         detail_parts.append(f"{state.name}: {verdict} - {detail}")
         blockers.extend(f"HV state '{state.name}': {reason}" for reason in reasons)
 
     declaration_drift: list[str] = []
-    if has_reference:
-        if not recorded:
+    if recorded is not None:
+        if reference_error:
+            declaration_drift.append(reference_error)
+        elif not recorded:
             declaration_drift.append("generated receipt recorded no HV state evidence")
         declaration_drift.extend(
             f"generated receipt covered HV state '{name}' that the project no longer declares"
@@ -2891,7 +2955,7 @@ def _gate_hv_states(
         "waived_count": sum(entry["waived_count"] for entry in entries),
         "states": entries,
     }
-    if has_reference:
+    if recorded is not None:
         evidence["declaration_drift"] = declaration_drift
     evidence_path.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
     return CheckOutcome(

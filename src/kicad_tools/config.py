@@ -549,12 +549,17 @@ def find_readiness_hv_states(start_dir: Path) -> tuple[list[DeclaredHvState], Pa
         if not isinstance(raw, str) or not raw.strip():
             raise ConfigError(f"{where} ({name}) needs a non-empty relative 'voltage_map' path")
         declared = Path(raw.strip())
-        if declared.is_absolute() or ".." in declared.parts:
+        resolved = (project_dir / declared).resolve()
+        if (
+            declared.is_absolute()
+            or ".." in declared.parts
+            or not resolved.is_relative_to(project_dir)
+        ):
             raise ConfigError(
                 f"{where} ({name}) voltage_map must be a relative path inside the "
                 f"project; got {raw!r}"
             )
-        states.append(DeclaredHvState(name=name, voltage_map=(project_dir / declared).resolve()))
+        states.append(DeclaredHvState(name=name, voltage_map=resolved))
     return states, config_path
 
 

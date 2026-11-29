@@ -209,6 +209,32 @@ def test_swapping_the_declaration_order_fails_the_same_map(tmp_path):
 
 
 @needs_creepage
+@pytest.mark.parametrize("sidecar", [None, {"GND": {"name": "Signal"}}])
+def test_declared_states_run_without_a_declared_hv_class(tmp_path, sidecar):
+    board = hv_board(tmp_path)
+    pcb = board / "output" / PCB_NAME
+    pcb.write_text(board_close_hv_source().replace("L_MAINS", "RAIL_A"))
+    classes = board / "output/net_class_map.json"
+    if sidecar is None:
+        classes.unlink()
+    else:
+        classes.write_text(json.dumps(sidecar))
+    write_map(board, "energized", {"RAIL_A": 150, "GND": 0})
+    write_map(board, "idle", {"RAIL_A": 0, "GND": 0})
+    declare_states(board, "energized", "idle")
+
+    code, report = run_generate(board)
+
+    assert code != 0
+    assert check_status(report, "hv_isolation") == "failed"
+    energized, idle = hv_evidence(board, code)["states"]
+    assert (energized["name"], energized["status"]) == ("energized", "failed")
+    assert (idle["name"], idle["status"]) == ("idle", "not_run")
+    assert "voltage map" in hv_check(report)["detail"]
+    assert energized["net_class_map_sha256"] == (_sha256(classes) if sidecar else None)
+
+
+@needs_creepage
 def test_every_passing_state_is_bound_to_the_board_settings_and_its_own_map(tmp_path):
     board = hv_board(tmp_path)
     maps = {
@@ -461,12 +487,15 @@ def test_declared_states_require_the_standard_and_pollution_degree(tmp_path, cap
 
 
 @needs_creepage
-def test_states_beside_a_sibling_board_are_staged_and_bound_to_the_project(tmp_path):
+@pytest.mark.parametrize("declared_output", [True, False])
+def test_states_beside_a_sibling_board_are_staged_and_bound_to_the_project(
+    tmp_path, declared_output
+):
     project = make_project(
         tmp_path,
         declaration=(
-            '[readiness]\noutput_root = "output"\n\n'
-            '[[readiness.hv_state]]\nname = "negative_ref"\nvoltage_map = "hv/vmap_negative.json"\n'
+            ('[readiness]\noutput_root = "output"\n\n' if declared_output else "")
+            + '[[readiness.hv_state]]\nname = "negative_ref"\nvoltage_map = "hv/vmap_negative.json"\n'
         ),
     )
     (project / "kicad" / "board.kicad_pcb").write_text(board_close_hv_source())
@@ -475,18 +504,99 @@ def test_states_beside_a_sibling_board_are_staged_and_bound_to_the_project(tmp_p
     vmap = project / "hv" / "vmap_negative.json"
     vmap.write_text(json.dumps(SAME_POTENTIAL))
 
-    code, _ = run_project(
-        project, "--generate", *VMAP_ARGS, fake=_KeptBoardEngines(project / "kicad")
-    )
+    args = VMAP_ARGS if declared_output else (*VMAP_ARGS, "--project-root", str(project))
+    code, _ = run_project(project, "--generate", *args, fake=_KeptBoardEngines(project / "kicad"))
     assert code == 0
 
-    report = json.loads((project / "output" / "readiness.json").read_text())
-    assert report["inputs"]["hv/vmap_negative.json"] == _sha256(vmap)
-    evidence = json.loads((project / "output" / "readiness" / "hv-isolation.json").read_text())
+    release = project / "output" if declared_output else project / "kicad/output"
+    report = json.loads((release / "readiness.json").read_text())
+    hashes = report["inputs"] if declared_output else report["external_inputs"]
+    assert hashes["hv/vmap_negative.json"] == _sha256(vmap)
+    evidence = json.loads((release / "readiness" / "hv-isolation.json").read_text())
     assert evidence["states"][0]["voltage_map"] == "hv/vmap_negative.json"
-    assert read_readiness(project / "kicad", layout=layout_for(project))["status"] == "ready"
+    layout = layout_for(project) if declared_output else None
+    assert read_readiness(project / "kicad", layout=layout)["status"] == "ready"
 
-    code, _ = run_project(
-        project, "--verify", *VMAP_ARGS, fake=_KeptBoardEngines(project / "kicad")
-    )
+    code, _ = run_project(project, "--verify", *args, fake=_KeptBoardEngines(project / "kicad"))
     assert code == 0
+
+    vmap.write_text(json.dumps({**SAME_POTENTIAL, "UNUSED": 12}))
+    assert read_readiness(project / "kicad", layout=layout)["status"] == "unverified"
+    code, _ = run_project(project, "--verify", *args, fake=_KeptBoardEngines(project / "kicad"))
+    assert code != 0
+    diagnostic = json.loads((release / "readiness-verification/readiness.json").read_text())
+    assert any(
+        "negative_ref" in msg and "voltage map changed" in msg for msg in diagnostic["blockers"]
+    )
+
+
+@needs_creepage
+@pytest.mark.parametrize("corrupt_receipt", [False, True])
+def test_verify_requires_hash_bound_hv_evidence_from_a_readable_receipt(tmp_path, corrupt_receipt):
+    board = hv_board(tmp_path)
+    write_map(board, "negative_ref", SAME_POTENTIAL)
+    voltage_map = write_map(board, "positive_ref", SAME_POTENTIAL)
+    declare_states(board, "negative_ref", "positive_ref")
+    assert run_generate(board)[0] == 0
+    if corrupt_receipt:
+        (board / "output/readiness.json").write_text("{")
+    else:
+        voltage_map.write_text(json.dumps({**SAME_POTENTIAL, "UNUSED": 99}))
+        evidence_path = board / "output/readiness/hv-isolation.json"
+        evidence = json.loads(evidence_path.read_text())
+        evidence["states"][1]["voltage_map_sha256"] = _sha256(voltage_map)
+        evidence_path.write_text(json.dumps(evidence))
+
+    code, report = run_verify(board)
+
+    assert code != 0
+    assert check_status(report, "hv_isolation") == "failed"
+    assert any(("receipt" if corrupt_receipt else "evidence") in msg for msg in report["blockers"])
+
+
+@needs_creepage
+def test_verify_detects_removal_of_every_signed_off_state(tmp_path):
+    board = hv_board(tmp_path)
+    write_map(board, "negative_ref", SAME_POTENTIAL)
+    declare_states(board, "negative_ref")
+    assert run_generate(board)[0] == 0
+    (board / ".kicad-tools.toml").write_text("[readiness]\n")
+
+    code, report = run_verify(board)
+
+    assert code != 0
+    assert check_status(report, "hv_isolation") == "failed"
+    assert any("no longer declares" in msg and "negative_ref" in msg for msg in report["blockers"])
+
+
+@needs_creepage
+def test_verify_requires_the_map_binding_in_the_receipt(tmp_path):
+    board = hv_board(tmp_path)
+    write_map(board, "active", SAME_POTENTIAL)
+    declare_states(board, "active")
+    assert run_generate(board)[0] == 0
+    path = board / "output/readiness.json"
+    receipt = json.loads(path.read_text())
+    del receipt["inputs"]["output/vmap_active.json"]
+    path.write_text(json.dumps(receipt))
+
+    code, report = run_verify(board)
+
+    assert code != 0
+    assert any("no matching input hash for HV state 'active'" in msg for msg in report["blockers"])
+
+
+@needs_creepage
+def test_verify_detects_a_different_map_path_with_the_same_bytes(tmp_path):
+    board = hv_board(tmp_path)
+    write_map(board, "active", SAME_POTENTIAL)
+    declare_states(board, "active")
+    assert run_generate(board)[0] == 0
+    write_map(board, "alternate", SAME_POTENTIAL)
+    config = board / ".kicad-tools.toml"
+    config.write_text(config.read_text().replace("vmap_active.json", "vmap_alternate.json"))
+
+    code, report = run_verify(board)
+
+    assert code != 0
+    assert any("voltage map path changed" in msg for msg in report["blockers"])
