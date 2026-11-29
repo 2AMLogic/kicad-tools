@@ -2728,8 +2728,8 @@ def compute_creepage_census(
     When ``selected_pairs`` (``[(net_a, net_b), ...]`` board net names) is
     supplied the census is replaced by a *limited diagnostic*: ``hv_nets`` is
     ignored, only the requested unordered pairs are measured (neither endpoint
-    needs to be HV; a reversed duplicate is measured once), board-edge rows are
-    skipped, and a passing cross-face-only path is reported.  The geometry, the
+    needs to be HV; a reversed duplicate is measured once). Request the board edge
+    explicitly with BOARD_EDGE_LABEL. A passing cross-face-only path is reported.  The geometry, the
     distance / voltage-interval / pair-bound / rule / witness calculations are
     the census's own.  A pair that cannot be measured (unknown net, net with no
     copper, no path, or -- with a ``voltage_map`` -- an endpoint absent from the
@@ -2985,14 +2985,15 @@ def compute_creepage_census(
 
     sel_partners: dict[int, list[int]] = {}
     sel_keys: list[tuple[int, int]] = []
+    selected_edges: set[int] = set()
     if selected_pairs is not None:
-        hv_nets, sel_partners, sel_keys = _resolve_selected_pairs(
+        hv_nets, sel_partners, sel_keys, selected_edges = _resolve_selected_pairs(
             pcb,
             selected_pairs,
             set(norm_vmap) if map_mode else None,
             report,
             net_key,
-            _pair_requirement if map_mode else None,
+            (lambda a, b: _pair_requirement(a, b, edge=b is None)) if map_mode else None,
         )
         report.hv_nets = []
 
@@ -3550,13 +3551,24 @@ def compute_creepage_census(
             report.unresolved_pairs.append({"nets": [na, nb], "reason": reason, "detail": detail})
 
     # --- HV-vs-board-edge pairs (copper union across all layers) ---
-    edge_geom = None if selected_mode else board_edge_geometry(pcb)
-    if edge_geom is not None and not edge_geom.is_empty:
+    edge_nets = selected_edges if selected_mode else hv_nets.keys()
+    if edge_nets:
         from shapely.ops import unary_union
 
-        for hv_num in hv_nets:
+        edge_geom = board_edge_geometry(pcb)
+        for hv_num in edge_nets:
             parts = [unions[hv_num] for unions in layer_unions.values() if hv_num in unions]
-            if not parts:
+            if not parts or edge_geom is None or edge_geom.is_empty:
+                if selected_mode:
+                    report.unresolved_pairs.append(
+                        {
+                            "nets": [hv_nets[hv_num], BOARD_EDGE_LABEL],
+                            "reason": "no_copper" if not parts else "no_board_edge",
+                            "detail": "no measurable copper"
+                            if not parts
+                            else "no Edge.Cuts geometry",
+                        }
+                    )
                 continue
             hv_all = unary_union(parts)
             clearance, creepage = surface_path_length(hv_all, edge_geom, obstacles, _bridged=True)
@@ -3620,19 +3632,27 @@ def _resolve_selected_pairs(
     mapped_keys: set[str] | None,
     report: CreepageReport,
     net_key: Callable[[str], str],
-    requirement: Callable[[str, str], tuple[float, float, dict[str, Any]]] | None,
-) -> tuple[dict[int, str], dict[int, list[int]], list[tuple[int, int]]]:
+    requirement: Callable[[str, str | None], tuple[float, float, dict[str, Any]]] | None,
+) -> tuple[dict[int, str], dict[int, list[int]], list[tuple[int, int]], set[int]]:
     """Resolve requested net-name pairs to board net numbers (#10342).
 
     Records the de-duplicated request on ``report.selected_pairs`` and every pair
     that cannot be measured on ``report.unresolved_pairs`` (``unknown_net``,
     ``identical_nets``, ``no_potential``).  ``mapped_keys`` is the board-resolved
     voltage-map key set, or ``None`` when no per-net potentials are in play.
-    Returns ``(first_endpoint_nets, partners, ordered (a, b) number pairs)``;
+    Returns first endpoint nets, partners, ordered copper pairs and edge-selection net numbers;
     each unordered pair appears once, oriented as first requested.
     """
     by_name = {net.name: net.number for net in pcb.nets.values() if net.number and net.name}
     number_to_name = {num: name for name, num in by_name.items()}
+
+    # KiCad net numbers are nonnegative. This token is local to resolving requests.
+    edge_token = -1
+    number_to_name[edge_token] = BOARD_EDGE_LABEL
+    edge_nets: set[int] = set()
+
+    def resolve(name: str) -> int | None:
+        return edge_token if name == BOARD_EDGE_LABEL else by_name.get(net_key(name))
 
     first_nets: dict[int, str] = {}
     partners: dict[int, list[int]] = {}
@@ -3640,7 +3660,7 @@ def _resolve_selected_pairs(
     seen: set[frozenset[Any]] = set()
     report.selected_pairs = []
     for raw_a, raw_b in selected_pairs:
-        a_num, b_num = by_name.get(net_key(raw_a)), by_name.get(net_key(raw_b))
+        a_num, b_num = resolve(raw_a), resolve(raw_b)
         ident = frozenset(
             (a_num if a_num is not None else ("?", _norm_net_key(raw_a)),)
             + (b_num if b_num is not None else ("?", _norm_net_key(raw_b)),)
@@ -3669,9 +3689,13 @@ def _resolve_selected_pairs(
                 }
             )
             continue
+        if a_num == edge_token:
+            a_num, b_num = b_num, a_num
         if mapped_keys is not None:
             absent = [
-                number_to_name[n] for n in (a_num, b_num) if number_to_name[n] not in mapped_keys
+                number_to_name[n]
+                for n in (a_num, b_num)
+                if n != edge_token and number_to_name[n] not in mapped_keys
             ]
             if absent:
                 report.unresolved_pairs.append(
@@ -3687,16 +3711,21 @@ def _resolve_selected_pairs(
                 continue
         if requirement is not None:
             try:
-                requirement(number_to_name[a_num], number_to_name[b_num])
+                requirement(
+                    number_to_name[a_num], None if b_num == edge_token else number_to_name[b_num]
+                )
             except StandardLookupError as exc:
                 report.unresolved_pairs.append(
                     {"nets": [raw_a, raw_b], "reason": "standard_lookup", "detail": str(exc)}
                 )
                 continue
         first_nets[a_num] = number_to_name[a_num]
+        if b_num == edge_token:
+            edge_nets.add(a_num)
+            continue
         partners.setdefault(a_num, []).append(b_num)
         ordered.append((a_num, b_num))
-    return first_nets, partners, ordered
+    return first_nets, partners, ordered, edge_nets
 
 
 def apply_census_waivers(report: CreepageReport, *, waive_same_footprint: bool = False) -> None:
