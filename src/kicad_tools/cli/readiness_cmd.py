@@ -65,6 +65,7 @@ from kicad_tools.analysis.routing_quality import (
     RULE_OFF_AXIS_LENGTH_WARNING,
     off_axis_layer_warning_count,
 )
+from kicad_tools.cli.commands.readiness import add_readiness_voltage_map
 from kicad_tools.core.package_publication import (
     PUBLICATION_HOLD_PREFIX,
     PublicationRegion,
@@ -5942,17 +5943,7 @@ def add_readiness_arguments(parser: argparse.ArgumentParser) -> None:
         default="IIIa",
         help="Insulation material group by CTI (default: IIIa, conservative for FR-4).",
     )
-    parser.add_argument(
-        "--voltage-map",
-        dest="voltage_map",
-        default=None,
-        help=(
-            "Per-net voltage map JSON (as `kct creepage --voltage-map`): derive the "
-            "HV requirement per pair from |V_a - V_b| instead of one flat working "
-            "voltage. Requires --hv-standard and --hv-pollution-degree. The map's "
-            "sha256 is recorded in the HV evidence."
-        ),
-    )
+    add_readiness_voltage_map(parser, dest="voltage_map")
     parser.add_argument(
         "--waive-same-footprint",
         dest="hv_waive_same_footprint",

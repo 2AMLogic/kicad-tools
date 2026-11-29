@@ -2610,7 +2610,7 @@ def _outline_material(pcb: PCB) -> _Geometry | None:
 
     Reuses the place-refs resolver so ``kct check`` and ``kct place-silk-refs``
     agree on what counts as board.  Any outline the resolver cannot prove
-    (curves, open contours, synthetic PCBs without a parse tree) yields
+    (unsupported curves, open contours, synthetic PCBs without a parse tree) yields
     ``None`` and the off-board test is skipped rather than guessed.
     """
     from shapely.geometry import Polygon
@@ -2688,7 +2688,7 @@ def check_silk_edge_clearance(
     for _side, geom, silk_label, location, layer, uuid, silk_item in _iter_silk_elements(pcb):
         if (silk_item, uuid) in off_board:
             continue
-        distance = geom.distance(outline)
+        distance = max(0.0, geom.distance(outline) - getattr(outline_segments, "max_error_mm", 0.0))
         if distance < SILK_EDGE_CLEARANCE_MM - _CLEARANCE_EPSILON_MM:
             results.add(
                 DRCViolation(
