@@ -61,6 +61,18 @@ a net that also has declared paths is usually deliberate (an unmodeled
 low-current branch the designer hasn't gotten around to declaring yet),
 not necessarily a defect -- but it must never be silent.
 
+A declared conservative branch check (Issue #10799) is the one way an
+``ambiguous`` loop becomes a verdict. A low-current tap on a verified doubled
+trunk may declare ``"branch_check": "conservative"``; the resolver then finds
+the takeoff and lists every rail arm from the source to it and the unique spur
+beyond it. Each of those is judged **alone** at the declaration's full
+current -- an undersized arm or spur is an ``error`` naming which one it is --
+and the trunk's summed cross-section is deliberately never consulted: the
+proof divides no current among the arms and adds no widths. An ``info``
+finding names the takeoff, so a path that resolved only this way is never
+mistaken for a unique route. The force path over the same copper keeps its
+own declaration's verdict, pulse rating included.
+
 Similarly, a routed arc or a non-keepout same-net zone/pour is real
 current-carrying copper :func:`~kicad_tools.router.current_paths
 .resolve_current_path`'s graph never sees at all (Issue #5273). Either can
@@ -133,6 +145,7 @@ if TYPE_CHECKING:
 
     from kicad_tools.manufacturers import DesignRules, TraceWidthTolerance
     from kicad_tools.router.current_paths import (
+        BranchProof,
         CurrentPathAudit,
         CurrentPathSpec,
         LayerChange,
@@ -509,12 +522,29 @@ class PathAmpacityRule(DRCRule):
                     results.add(self._layer_change_violation(spec, thermal, change, capacity_a))
 
             required_cache: dict[bool, float] = {}
-            grouped_ids = {
-                id(seg) for group in resolution.parallel_groups for seg in group.segments
-            }
+            branch = resolution.branch_proof
+            if branch is None:
+                grouped_ids = {
+                    id(seg) for group in resolution.parallel_groups for seg in group.segments
+                }
+            else:
+                # A proved branch check (Issue #10799) judges every rail arm and
+                # the spur on their own at the full declared current. The
+                # groups' summed cross-section is exactly what it must not
+                # lean on, so no segment is exempt as "judged by its group".
+                grouped_ids = set()
+                results.add(self._branch_proof_notice(spec, thermal, branch))
+            roles: dict[int, str] = {}
+            if branch is not None:
+                for index, arm in enumerate(branch.arm_spans, start=1):
+                    for arm_span in arm:
+                        roles.setdefault(id(arm_span.segment), f"rail arm {index} ")
+                for spur_span in branch.spur_spans:
+                    roles.setdefault(id(spur_span.segment), "spur ")
             net_has_wired_leg = any(leg.net == spec.net_name for leg, _ in wire_areas)
             elements: list[_WidthRow] = []
-            for group in resolution.parallel_groups:
+            # A proved branch check never consults a group's summed section.
+            for group in resolution.parallel_groups if branch is None else ():
                 violation, row = self._parallel_group_violation(
                     spec,
                     thermal,
@@ -592,6 +622,7 @@ class PathAmpacityRule(DRCRule):
                                     credit_leg=credit_leg,
                                     net_has_wired_leg=net_has_wired_leg,
                                     location=location,
+                                    role=roles.get(id(segment), ""),
                                     margin_status=row.status,
                                     derated_width_mm=derated_width_mm,
                                     tolerance=governing,
@@ -1666,11 +1697,16 @@ class PathAmpacityRule(DRCRule):
         credit_leg: WiredLeg | None = None,
         net_has_wired_leg: bool = False,
         location: tuple[float, float] | None = None,
+        role: str = "",
         margin_status: str = MARGIN_NOMINAL_SHORTFALL,
         derated_width_mm: float | None = None,
         tolerance: TraceWidthTolerance | None = None,
     ) -> DRCViolation:
         """A segment below its IPC-2221 floor, nominally or at the finished bound.
+
+        ``role`` names the copper's part in a proved branch check (Issue
+        #10799) -- ``"rail arm 2 "`` or ``"spur "`` -- so an undersized arm is
+        reported as that arm; empty for every other path.
 
         ``margin_status`` says which (Issue #10803): the artwork itself is
         too narrow, or it passes nominally and only the finished-width lower
@@ -1685,7 +1721,7 @@ class PathAmpacityRule(DRCRule):
         loc_x, loc_y = location
         head = (
             f"Current path {spec.name!r} ({spec.source.label()} -> "
-            f"{spec.sink.label()}) trace on {layer}"
+            f"{spec.sink.label()}) {role}trace on {layer}"
         )
 
         if credit_leg is not None:
@@ -1731,6 +1767,37 @@ class PathAmpacityRule(DRCRule):
             required_value=required_width_mm,
             items=(spec.name, spec.net_name),
             margin_status=margin_status,
+        )
+
+    def _branch_proof_notice(
+        self, spec: CurrentPathSpec, thermal: ThermalDesignCurrent, branch: BranchProof
+    ) -> DRCViolation:
+        """Say how a conservatively checked tap was judged (Issue #10799).
+
+        ``info`` severity: the author opted into the branch check, so nothing
+        is assumed on their behalf. But a path that resolves only through it
+        reads like a unique route in a summary, so the finding states the
+        takeoff's location and that every arm and the spur were judged alone
+        at the full declared current -- never a divided current or a summed
+        width. ``layer`` stays empty, like every path-level finding: keyed on
+        the takeoff's layer, a waiver meant for this notice would also name
+        an undersized spur on that same layer.
+        """
+        return DRCViolation(
+            rule_id=self.rule_id,
+            severity="info",
+            message=(
+                f"Current path {spec.name!r} ({spec.source.label()} -> "
+                f"{spec.sink.label()}) is checked branch by branch from the takeoff on "
+                f"{branch.takeoff_layer}: {len(branch.arm_spans)} rail arm(s) to it and the "
+                f"unique spur beyond it are each judged alone at {thermal.description}; "
+                f"no current is divided among the arms and no widths are summed"
+            ),
+            location=(round(branch.takeoff[0], 3), round(branch.takeoff[1], 3)),
+            layer="",
+            actual_value=None,
+            required_value=None,
+            items=(spec.name, spec.net_name),
         )
 
     def _fusing_violation(
