@@ -5209,11 +5209,11 @@ def resolve_current_path(
     goal = adjacency.pads.get((sink.ref, sink.pad, 0))
 
     if start is None or goal is None:
-        role, endpoint = ("source", source) if start is None else ("sink", sink)
+        role, unattached = ("source", source) if start is None else ("sink", sink)
         return PathResolution(
             spec=spec,
             status=STATUS_UNRESOLVED,
-            reason=_unattached_terminal_reason(pcb, endpoint, role, physical_contacts()),
+            reason=_unattached_terminal_reason(pcb, unattached, role, physical_contacts()),
             source=source,
             sink=sink,
         )
