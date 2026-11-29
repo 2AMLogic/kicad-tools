@@ -835,7 +835,18 @@ class TestRequestedProofIsNeverDowngraded:
 
 
 class TestSharedRailAcrossForceAndProbe:
-    def _setup(self, tmp_path: Path, force_a: float, probe_a: float) -> tuple[Path, Path]:
+    def _setup(
+        self,
+        tmp_path: Path,
+        force_a: float,
+        probe_a: float,
+        active: tuple[str, ...] = ("BANK_FORCE", "BANK_PROBE"),
+    ) -> tuple[Path, Path]:
+        """The shared-rail board and a sidecar whose one case lists only ``active``.
+
+        A path left out of ``active`` is still declared, but contributes zero
+        to the case.
+        """
         pcb = _write_board(
             tmp_path / "b.kicad_pcb", back="coincident", back_width=0.4, spur_width=3.0
         )
@@ -853,22 +864,22 @@ class TestSharedRailAcrossForceAndProbe:
             _probe_spec(continuous_a=0.001),
         )
         data = json.loads(path.read_text())
+        currents = {"BANK_FORCE": force_a, "BANK_PROBE": probe_a}
         data["cases"] = [
             {
                 "name": "c",
-                "contributions": [
-                    {"path": "BANK_FORCE", "current_a": force_a},
-                    {"path": "BANK_PROBE", "current_a": probe_a},
-                ],
+                "contributions": [{"path": name, "current_a": currents[name]} for name in active],
             }
         ]
         path.write_text(json.dumps(data))
         return pcb, path
 
-    def test_each_alone_passes(self, tmp_path: Path) -> None:
-        pcb, sidecar = self._setup(tmp_path, 1.5, 1.0)
+    @pytest.mark.parametrize("alone", ["BANK_FORCE", "BANK_PROBE"])
+    def test_each_alone_passes(self, tmp_path: Path, alone: str) -> None:
+        pcb, sidecar = self._setup(tmp_path, 1.5, 1.0, active=(alone,))
         # Independent checks at the member currents pass; see the combined test.
-        assert pcb.exists() and sidecar.exists()
+        code, findings = _run_check(pcb, sidecar, tmp_path)
+        assert code == 0, (alone, findings)
 
     def test_simultaneous_loads_add_on_the_shared_rails(self, tmp_path: Path) -> None:
         pcb, sidecar = self._setup(tmp_path, 1.5, 1.0)
