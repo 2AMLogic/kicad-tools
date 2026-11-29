@@ -212,6 +212,21 @@ class TestMaskLands:
         assert spreader.mask_layers == frozenset()
         assert back.mask_layers == frozenset()
 
+    def test_tented_barrel_inside_spreader_outside_central_mask(self, tmp_path):
+        """Review of #10757: a via barrel joined to the opening through the spreader is tented."""
+        central, spreader, barrel, distant = self._pads(
+            tmp_path,
+            '(pad "29" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "GND"))\n'
+            '(pad "29" smd rect (at 0 0) (size 4 1.5) (layers "F.Cu") (net 1 "GND"))\n'
+            '(pad "29" thru_hole circle (at 1.5 0) (size 0.5 0.5) (drill 0.25) '
+            '(layers "*.Cu") (net 1 "GND"))\n'
+            '(pad "29" smd rect (at 5 0) (size 1 1) (layers "F.Cu") (net 1 "GND"))\n',
+        )
+        assert central.mask_layers == {"F.Cu"}
+        assert spreader.mask_layers == frozenset()
+        assert barrel.mask_layers == frozenset()
+        assert distant.mask_layers == {"F.Cu"}
+
     def test_a_separately_exposed_land_ignores_a_distant_same_numbered_pad(self, tmp_path):
         """Issue #9424: a land exposed by its own unnumbered aperture keeps its keepout.
 
@@ -226,6 +241,26 @@ class TestMaskLands:
         )
         assert land.mask_layers == {"F.Cu"}
         assert far.mask_layers == {"F.Cu"}
+
+    def test_opposite_side_or_edge_touching_sibling_keeps_the_land(self, tmp_path):
+        """Review of #10757: an aperture is judged on its own physical side.
+
+        A coincident sibling that opens only the other side, or one that only
+        touches the land's edge on the same side, must not switch the land's
+        keepout off.  The land is exposed by its own unnumbered aperture.
+        """
+        aperture = '(pad "" smd rect (at 0 0) (size 0.5 0.9) (layers "F.Mask"))\n'
+        land = '(pad "1" smd rect (at 0 0) (size 0.3 0.7) (layers "F.Cu") (net 1 "GND"))\n'
+        opposite = (
+            '(pad "1" smd rect (at 0 0) (size 0.3 0.7) (layers "B.Cu" "B.Mask") (net 1 "GND"))\n'
+        )
+        touching = (
+            '(pad "1" smd rect (at 0.3 0) (size 0.3 0.7) (layers "F.Cu" "F.Mask") (net 1 "GND"))\n'
+        )
+        first, _ = self._pads(tmp_path, land + aperture + opposite)
+        assert first.mask_layers == {"F.Cu"}
+        first, _ = self._pads(tmp_path, land + aperture + touching)
+        assert first.mask_layers == {"F.Cu"}
 
     def test_a_bare_copper_land_keeps_its_copper(self, tmp_path):
         """Control: no shape of the pad opens a mask, so its copper stays the land, as before."""

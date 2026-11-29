@@ -551,24 +551,63 @@ def _build_model(pcb: PCB) -> _BoardModel:
     pad_geoms: list[Any] = []
     for fp in pcb.footprints:
         # Issue #9424: the copper layers a numbered pad's mask opening covers.
-        # A thermal pad can be a stack of shapes sharing one number, so a shape
-        # is judged only by the openings of same-numbered shapes that overlap
-        # it -- never a distant sibling that merely shares the number (a
-        # separately exposed land keeps its full endpoint keepout).
+        # A thermal pad can be a stack of shapes sharing one number, so shapes
+        # are grouped into stacks: same-numbered shapes joined by overlapping
+        # *area* (an edge touch does not join them, and a distant sibling that
+        # merely shares the number is a separate stack with its own keepout).
         numbered: list[tuple[str, Any, frozenset[str]]] = []
+        index_of: dict[int, int] = {}
+        apertures: list[tuple[Any, frozenset[str]]] = []
         for pad in fp.pads:
             number = str(getattr(pad, "number", "") or "")
-            if not number or (getattr(pad, "type", "") or "") == "np_thru_hole":
+            if (getattr(pad, "type", "") or "") == "np_thru_hole":
                 continue
             opened = _mask_copper_layers(list(getattr(pad, "layers", []) or []), copper)
+            if not number:
+                if opened:
+                    apertures.append((_pad_geometry(fp, pad), opened))
+                continue
+            index_of[id(pad)] = len(numbered)
             numbered.append((number, _pad_geometry(fp, pad), opened))
 
-        def _opened_for(pad: Any, geom: Any, numbered: Any = numbered) -> frozenset[str]:
-            number = str(getattr(pad, "number", "") or "")
+        # Union-find over the numbered shapes, joined by overlapping area.
+        parent = list(range(len(numbered)))
+
+        def _find(i: int, parent: list[int] = parent) -> int:
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        for i, (ni, gi, _oi) in enumerate(numbered):
+            for j in range(i + 1, len(numbered)):
+                nj, gj, _oj = numbered[j]
+                if ni == nj and gi.intersects(gj) and gi.intersection(gj).area > 1e-9:
+                    parent[_find(j)] = _find(i)
+        stack_open: dict[int, set[str]] = {}
+        for i, (_n, _g, opened) in enumerate(numbered):
+            stack_open.setdefault(_find(i), set()).update(opened)
+
+        def _mask_lands(pad: Any, geom: Any, lands: Any, own: frozenset[str]) -> frozenset[str]:
+            """The copper layers of ``pad`` whose copper is the opening it exposes."""
+            i = index_of.get(id(pad))
+            opened = stack_open.get(_find(i), set()) if i is not None else set()
+            if not opened:
+                # No shape of the stack opens the mask: its copper stays the land.
+                return frozenset(lands)
             out: set[str] = set()
-            for n, g, opened in numbered:
-                if n == number and opened and g.intersects(geom):
-                    out.update(opened)
+            for layer in lands:
+                if layer in own:
+                    out.add(layer)
+                elif layer in opened:
+                    continue  # copper beside this side's opening: a tented margin
+                elif any(
+                    layer in ap_layers and g.intersects(geom) and g.intersection(geom).area > 1e-9
+                    for g, ap_layers in apertures
+                ):
+                    out.add(layer)  # an independently authored aperture on this side
+                # else: no aperture on this side; the stack's other-side opening
+                # tents it (a thermal pad's back copper, a via barrel).
             return frozenset(out)
 
         for pad in fp.pads:
@@ -622,10 +661,7 @@ def _build_model(pcb: PCB) -> _BoardModel:
             # A numbered pad that opens the mask somewhere is judged by the
             # shapes that open it; any other pad keeps its copper as its land.
             own = _mask_copper_layers(list(getattr(pad, "layers", []) or []), copper)
-            if _opened_for(pad, geom):
-                mask_layers = own.intersection(lands)
-            else:
-                mask_layers = frozenset(lands)
+            mask_layers = _mask_lands(pad, geom, lands, own)
             items.append(
                 _Item(
                     int(getattr(pad, "net_number", 0) or 0),

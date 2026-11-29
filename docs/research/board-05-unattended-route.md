@@ -1027,12 +1027,19 @@ goes from 10 errors / 3 warnings to 12 / 4, and the nightly check from 0 / 0
 to 0 / 1 on every seed. The cause is the U2/14 detour recorded above (a
 three-segment path replaces one straight 0.50 mm F.Cu `GND` segment).
 
-This increment therefore leaves that change out. The router, tests and
-changelog fragment are byte-identical to `078231fc10c6`: the U2.29 landing
-repair and the copper-layer guard in `route_link`. That revision measured
-10 errors / 3 warnings on the full check and a clean nightly check on seeds 42
-and 7, against 11 / 3 on the base. It was **not** re-measured at this head,
-and the seed-1337 stock-control anomaly recorded above stays open.
+This increment leaves the whole-pad split-aperture scoping out. It keeps the
+U2.29 landing repair and the copper-layer guard in `route_link`, and scopes
+mask lands per physical side: a shape is a land on a copper side when it opens
+that side, or when an unnumbered aperture on that side overlaps it, and is a
+tented margin when a same-numbered stack opens that side elsewhere. Stacks join
+shapes by overlapping area (an edge touch does not join), so a tented via
+annulus joined to the opening through the spreader is covered, and an opening
+on the opposite side never switches a land's keepout off. This differs from
+`078231fc10c6`: `src/kicad_tools/router/link_router.py` and
+`tests/test_link_router.py` have changed since that revision. The pinned
+three-seed boards have **not** been re-measured at this head (the Doctor host
+has KiCad 10.0.8, not the pinned 10.0.6); the earlier measurements stay
+attributed to the revisions named beside them.
 
 The latent defect behind the split-aperture change is **not fixed** here:
 a pad whose mask land is opened by a separate aperture can lose its endpoint
