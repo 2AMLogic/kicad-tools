@@ -16,6 +16,14 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-29
 
+- **PR #10851**: fix(drc): keep an acute tap with the staircase rewrite its entry uncovers
+- **PR #10850**: fix(board07): mirror the TMDS_D2_N in-via stub onto TMDS_D2_P
+- **PR #10848**: fix: recognize package-bound assembly spacing reviews during verification
+- **PR #10838**: fix: refuse incomplete saved-fill DRC and check reports in the bundle publisher
+- **Issue #10847** (closed): Clear a Board 03 acute tap together with its newly exposed JOY_X staircase
+- **Issue #10844** (closed): Readiness verification drops the recorded Board 02 assembly gap review
+- **Issue #10843** (closed): Board 07 coupled route exceeds its TMDS_D2 skew limit after retuning
+- **Issue #10823** (closed): Board publisher's saved-fill DRC and check-report gates still read a failed kicad-cli run as clean
 - **PR #10837**: feat(fix-drc): straighten two-segment pad escapes by relocating their plane via
 - **PR #10840**: fix: allow clean resolved-land entries in mask-copper gap checks
 - **PR #10816**: fix: name sub-0.01 mm endpoint gaps when curved board outlines refuse placement
