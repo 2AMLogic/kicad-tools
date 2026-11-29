@@ -16,6 +16,14 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-29
 
+- **PR #10826**: Check finished hole-to-hole pitch in assembly preflight
+- **PR #10833**: test: re-pin board 02 route length to 318.87mm after the #9424 mask-opening shortcut guard
+- **PR #10832**: fix(export): surface placed MPN on unassessed SMD land patterns
+- **Issue #10853** (closed): Curved-outline gap diagnostic names only one gap when a board has several
+- **Issue #10825** (closed): Mounting-hole preflight: check the finished hole-to-hole pitch interval
+- **Issue #10852** (closed): Dead "nominal" arm in the mounting-hole-fit OK message after #10825
+- **Issue #10828** (closed): Investigate the historical Board 02 route moving from 318.78 to 318.87 mm on both platforms
+- **Issue #10830** (closed): SMD land preflight drops the placed MPN from unassessed findings
 - **PR #10831**: fix: bound current-path via fanouts by a custom pad's authored copper, not its anchor
 - **PR #10791**: feat: record one HV isolation result per declared readiness installation state
 - **PR #10794**: fix(boards): reissue Board 02 with the corrected VCC route
