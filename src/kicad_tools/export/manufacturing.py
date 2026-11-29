@@ -4221,7 +4221,12 @@ class ManufacturingPackage:
         try:
             manifest = _build_manifest(result, self.pcb_path, self.manufacturer)
             if not self.config.emit_drc_constraints:
-                manifest["native_rule_source"] = "existing_project_files"
+                from ..sidecars import resolve_project_rules
+
+                rules = resolve_project_rules(self.pcb_path, allow_default=True)
+                manifest["native_rule_source"] = (
+                    "existing_project_files" if rules else "kicad_defaults"
+                )
             manifest_path = out_dir / self.config.manifest_name
             manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
             result.manifest_path = manifest_path
