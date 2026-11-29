@@ -855,7 +855,13 @@ class CreepagePair:
     # Closest-point witness of the binding measurement (#8301): ``{"point_a_mm",
     # "point_b_mm", "item_a", "item_b"}`` in board mm.  Straight-line closest
     # points -- for slot-detour rows (creepage > clearance) they mark the
-    # clearance gap, not the detour path.
+    # clearance gap, not the detour path.  A board-edge row also carries
+    # ``contour`` (``{"kind", "id"[, "diagnostic"]}``: the Edge.Cuts contour
+    # ``point_b_mm`` lies on -- ``exterior``, ``internal_cutout`` or
+    # ``unidentified``, see :func:`board_edge_contours`) and, when a cutout
+    # governs, ``nearest_exterior`` (``{"gap_mm", "point_a_mm", "point_b_mm"}``:
+    # the straight-line HV-copper-to-perimeter gap).  Both are attribution
+    # only; the measurement is unchanged (#10891).
     witness: dict[str, Any] | None = None
     # Floating-island hop (#8548): label of the net-0 (netless) copper item whose
     # ``HV->island + island->other`` path is shorter than the direct gap and so
@@ -1028,12 +1034,24 @@ class CreepagePair:
         if self.governing_voltage_v is not None:
             base["governing_voltage_v"] = round(self.governing_voltage_v, 4)
         if self.witness is not None:
-            base["witness"] = {
+            w: dict[str, Any] = {
                 "point_a_mm": [round(v, 4) for v in self.witness["point_a_mm"]],
                 "point_b_mm": [round(v, 4) for v in self.witness["point_b_mm"]],
                 "item_a": self.witness["item_a"],
                 "item_b": self.witness["item_b"],
             }
+            # Edge-row contour attribution (#10891): additive, edge rows only.
+            contour = self.witness.get("contour")
+            if contour is not None:
+                w["contour"] = dict(contour)
+            nearest_exterior = self.witness.get("nearest_exterior")
+            if nearest_exterior is not None:
+                w["nearest_exterior"] = {
+                    "gap_mm": round(nearest_exterior["gap_mm"], 4),
+                    "point_a_mm": [round(v, 4) for v in nearest_exterior["point_a_mm"]],
+                    "point_b_mm": [round(v, 4) for v in nearest_exterior["point_b_mm"]],
+                }
+            base["witness"] = w
         if self.relationship == "attach_zone":
             base["residual_pass"] = self.residual_passed
             if self.residual_creepage_mm is not None:
@@ -2079,6 +2097,181 @@ def board_edge_geometry(pcb: PCB) -> Any | None:
     if not lines:
         return None
     return unary_union(lines)
+
+
+# Edge-contour kinds of a board-edge witness (#10891).
+EDGE_CONTOUR_EXTERIOR = "exterior"
+EDGE_CONTOUR_CUTOUT = "internal_cutout"
+EDGE_CONTOUR_UNIDENTIFIED = "unidentified"
+
+_OPEN_CHAIN_DIAGNOSTIC = "Edge.Cuts linework does not close into a face"
+_AMBIGUOUS_OUTLINE_DIAGNOSTIC = (
+    "Edge.Cuts outline does not close, so perimeter and cutout cannot be told apart"
+)
+_NO_CONTOUR_DIAGNOSTIC = "no Edge.Cuts contour could be classified"
+
+
+class EdgeContour(NamedTuple):
+    """One classified Edge.Cuts contour (#10891).
+
+    ``kind`` is ``exterior`` (a chassis-facing perimeter), ``internal_cutout``
+    (the wall of a milled void) or ``unidentified`` (linework that closes no
+    face, or a closed ring on a board whose outline did not close); ``id`` is
+    a stable label; ``geom`` is the ring or linework it runs along;
+    ``diagnostic`` is set only for ``unidentified``.
+    """
+
+    kind: str
+    id: str
+    geom: Any
+    diagnostic: str | None = None
+
+
+def _contour_label(prefix: str, geom: Any) -> str:
+    """``prefix@(x,y)`` at the geometry's bounds centre (the ``slot@(x,y)`` style)."""
+    minx, miny, maxx, maxy = geom.bounds
+    return f"{prefix}@({(minx + maxx) / 2:.1f},{(miny + maxy) / 2:.1f})"
+
+
+def board_edge_contours(pcb: PCB) -> list[EdgeContour]:
+    """Classify every Edge.Cuts contour: exterior first, then cutouts, then open.
+
+    The polygonized faces (:func:`_edge_faces`) supply the closed contours.
+    The largest face is the board body: its exterior ring is the chassis-facing
+    ``perimeter``; every other ring inside it -- an interior ring of the board
+    face, a slot drawn as its own closed loop, an island inside a slot -- is
+    the wall of a milled void (``internal_cutout``); a ring outside it is a
+    second, disjoint board body (``exterior``).  A slot loop polygonizes both
+    as an interior ring of the board face and as the exterior of its own face;
+    the two are one physical wall and are reported once.
+
+    Linework that closes no face -- an unclosed outline, a dangling line -- is
+    ``unidentified``.  When such open linework encloses the largest face the
+    outline itself did not close, so no closed ring can be called perimeter or
+    cutout and every one of them is ``unidentified`` too, with a diagnostic.
+    Nothing here raises on ambiguous input; the result is ``[]`` only when
+    shapely is unavailable or Edge.Cuts carries no linework.
+    """
+    if not has_shapely():
+        return []
+    from shapely.geometry import LineString, Polygon
+    from shapely.ops import linemerge, unary_union
+
+    faces = _edge_faces(pcb)
+    lines = [LineString([a, b]) for a, b in _edge_line_segments(pcb) if math.dist(a, b) > _EPS]
+    if not lines:
+        return []
+
+    # Linework outside every face boundary is the part that closes no face.
+    noded = unary_union(lines)
+    residual = noded
+    if faces:
+        residual = noded.difference(unary_union([f.boundary for f in faces]))
+    pieces = [
+        g
+        for g in getattr(residual, "geoms", [residual])
+        if g.geom_type == "LineString" and g.length > _EPS
+    ]
+    chains: list[Any] = []
+    if pieces:
+        merged = linemerge(pieces) if len(pieces) > 1 else pieces[0]
+        chains = [g for g in getattr(merged, "geoms", [merged]) if g.length > _EPS]
+
+    contours: list[EdgeContour] = []
+    if faces:
+        board = max(faces, key=lambda f: f.area)
+        outer = Polygon(board.exterior)
+        rings = list(board.interiors)
+        for face in faces:
+            if face is board:
+                continue
+            rings.append(face.exterior)
+            rings.extend(face.interiors)
+        unique: list[Any] = []
+        seen: set[bytes] = set()
+        for ring in rings:
+            key = ring.normalize().wkb
+            if key not in seen:
+                seen.add(key)
+                unique.append(ring)
+        if chains and unary_union(chains).convex_hull.contains(outer):
+            contours.extend(
+                EdgeContour(
+                    EDGE_CONTOUR_UNIDENTIFIED,
+                    _contour_label("contour", ring),
+                    ring,
+                    _AMBIGUOUS_OUTLINE_DIAGNOSTIC,
+                )
+                for ring in [board.exterior, *unique]
+            )
+        else:
+            contours.append(EdgeContour(EDGE_CONTOUR_EXTERIOR, "perimeter", board.exterior))
+            for ring in unique:
+                if outer.contains(Polygon(ring).representative_point()):
+                    contours.append(
+                        EdgeContour(EDGE_CONTOUR_CUTOUT, _contour_label("cutout", ring), ring)
+                    )
+                else:
+                    contours.append(
+                        EdgeContour(EDGE_CONTOUR_EXTERIOR, _contour_label("exterior", ring), ring)
+                    )
+    for chain in chains:
+        contours.append(
+            EdgeContour(
+                EDGE_CONTOUR_UNIDENTIFIED,
+                _contour_label("open", chain),
+                chain,
+                _OPEN_CHAIN_DIAGNOSTIC,
+            )
+        )
+    return contours
+
+
+def _edge_witness(
+    geom_a: Any,
+    edge_geom: Any,
+    items_a: Sequence[tuple[Any, str]],
+    contours: Sequence[EdgeContour],
+) -> dict[str, Any] | None:
+    """Board-edge witness, enriched with the contour ``point_b`` lies on (#10891).
+
+    ``point_a_mm`` / ``point_b_mm`` / ``item_a`` / ``item_b`` are exactly
+    :func:`_witness`'s, so the governing measurement does not change.
+    ``contour`` names the :func:`board_edge_contours` entry nearest
+    ``point_b`` (nearest by distance, since the point lies on it).  When a
+    cutout governs, ``nearest_exterior`` carries the straight-line
+    HV-copper-to-perimeter gap with its closest points, so slot geometry can be
+    told from enclosure clearance.
+    """
+    from shapely.geometry import Point
+    from shapely.ops import nearest_points, unary_union
+
+    witness = _witness(geom_a, edge_geom, items_a, "Edge.Cuts")
+    if witness is None:
+        return None
+    point_b = Point(*witness["point_b_mm"])
+    contour = min(contours, key=lambda c: c.geom.distance(point_b), default=None)
+    if contour is None:
+        meta: dict[str, Any] = {
+            "kind": EDGE_CONTOUR_UNIDENTIFIED,
+            "id": EDGE_CONTOUR_UNIDENTIFIED,
+            "diagnostic": _NO_CONTOUR_DIAGNOSTIC,
+        }
+    else:
+        meta = {"kind": contour.kind, "id": contour.id}
+        if contour.diagnostic:
+            meta["diagnostic"] = contour.diagnostic
+    witness["contour"] = meta
+    if contour is not None and contour.kind == EDGE_CONTOUR_CUTOUT:
+        exterior = unary_union([c.geom for c in contours if c.kind == EDGE_CONTOUR_EXTERIOR])
+        if not exterior.is_empty:
+            pa, pb = nearest_points(geom_a, exterior)
+            witness["nearest_exterior"] = {
+                "gap_mm": geom_a.distance(exterior),
+                "point_a_mm": (pa.x, pa.y),
+                "point_b_mm": (pb.x, pb.y),
+            }
+    return witness
 
 
 # ---------------------------------------------------------------------------
@@ -3554,6 +3747,7 @@ def compute_creepage_census(
     if edge_geom is not None and not edge_geom.is_empty:
         from shapely.ops import unary_union
 
+        edge_contours = board_edge_contours(pcb)
         for hv_num in hv_nets:
             parts = [unions[hv_num] for unions in layer_unions.values() if hv_num in unions]
             if not parts:
@@ -3561,7 +3755,7 @@ def compute_creepage_census(
             hv_all = unary_union(parts)
             clearance, creepage = surface_path_length(hv_all, edge_geom, obstacles, _bridged=True)
             hv_items = [it for li in layer_items.values() for it in li.get(hv_num, [])]
-            edge_witness = _witness(hv_all, edge_geom, hv_items, "Edge.Cuts")
+            edge_witness = _edge_witness(hv_all, edge_geom, hv_items, edge_contours)
             if map_mode:
                 req_creep, req_clear, prov = _pair_requirement(hv_nets[hv_num], None, edge=True)
                 report.pairs.append(

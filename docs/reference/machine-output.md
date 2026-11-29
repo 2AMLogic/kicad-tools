@@ -429,10 +429,23 @@ measured distance was taken:
 - An item can sit a few µm from its point (the masked-variant boundary of the
   #8232 difference geometry), so the label is the right item to inspect, not a
   containment guarantee.
+- **Board-edge rows** (`kind: "edge"`) additively name the Edge.Cuts contour
+  `point_b_mm` lies on (Issue #10891): `contour: {kind, id}` with `kind`
+  `exterior` (chassis-facing perimeter, `id: "perimeter"`),
+  `internal_cutout` (the wall of a milled slot or cutout, `id:
+  "cutout@(x,y)"` at the contour's bounds centre) or `unidentified` (linework
+  that closes no face, e.g. an unclosed outline: `id: "open@(x,y)"` plus a
+  `diagnostic` string; the row is still emitted). When a cutout governs,
+  `nearest_exterior: {gap_mm, point_a_mm, point_b_mm}` gives the straight-line
+  nearest HV-copper-to-perimeter gap with its closest points, so slot geometry
+  can be told from enclosure clearance. Both keys are attribution only: the
+  row's `clearance_mm`, `creepage_mm` and `pass` do not change, and every
+  conductor row's witness keeps the four keys above.
 
 The table output is unchanged by default; `--witness` adds a
-`x,y item_a -> item_b` column to both table renderers. With `witness` removed,
-the JSON is identical to the pre-#8301 shape.
+`x,y item_a -> item_b` column to both table renderers, and a board-edge row's
+cell appends `[contour: kind id]` with the exterior gap when a cutout governs.
+With `witness` removed, the JSON is identical to the pre-#8301 shape.
 
 ### `--lint-gate` verdict (`kct route`, `kct route-auto`)
 

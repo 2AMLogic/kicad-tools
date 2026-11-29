@@ -777,3 +777,43 @@ def scoped_dual_face_source(*, repeated_pads: bool) -> str:
             '  (segment (start 120.7 110) (end 122 110) (width 0.2) (layer "B.Cu") (net 4))\n)\n'
         )
     return source.rstrip()[:-1] + slot + ")\n"
+
+
+def _edge_rect(x0: float, y0: float, x1: float, y1: float) -> str:
+    """Four ``gr_line`` s closing a rectangle on Edge.Cuts."""
+    corners = ((x0, y0), (x1, y0), (x1, y1), (x0, y1))
+    return "".join(
+        f'  (gr_line (start {a[0]} {a[1]}) (end {b[0]} {b[1]}) (layer "Edge.Cuts") (width 0.1))\n'
+        for a, b in zip(corners, corners[1:] + corners[:1], strict=True)
+    )
+
+
+def board_edge_contour_source(
+    *, pad_x: float, with_slot: bool = True, open_outline: bool = False
+) -> str:
+    """One relay pad ``K1.14`` on ``/CHG`` in a 50x30 board with an interior slot (#10891).
+
+    Outline (100,100) -> (150,130); milled slot x in [123, 125], y in [108, 122]
+    (2 mm wide, so wider than dimension X).  The 2x2 mm F.Cu pad is centred at
+    ``(pad_x, 112)``: ``pad_x=121.16`` puts its copper 0.84 mm from the slot
+    wall (x=123) and 11 mm from the bottom perimeter (y=100), so a cutout
+    governs the edge row; ``pad_x=103`` puts it 2 mm from the left wall (x=100),
+    so the exterior governs.  ``open_outline=True`` drops the left wall, so the
+    outline closes no face while the slot still does.
+    """
+    header = _HEADER.replace('(net 1 "L_MAINS")', '(net 1 "/CHG")')
+    parts = [header]
+    outline = _edge_rect(100, 100, 150, 130).splitlines(keepends=True)
+    # Open: the fourth line (the left wall) is dropped, so three walls remain.
+    parts.extend(outline[:3] if open_outline else outline)
+    if with_slot:
+        parts.append(_edge_rect(123, 108, 125, 122))
+    parts.append(
+        f'  (footprint "test:relay" (layer "F.Cu") (at {pad_x} 112)\n'
+        '    (property "Reference" "K1" (at 0 0 0) (layer "F.SilkS"))\n'
+        '    (pad "14" smd rect (at 0 0) (size 2 2) (layers "F.Cu")\n'
+        '      (net 1 "/CHG"))\n'
+        "  )\n"
+    )
+    parts.append(")\n")
+    return "".join(parts)

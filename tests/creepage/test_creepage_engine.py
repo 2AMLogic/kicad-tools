@@ -31,6 +31,7 @@ from kicad_tools.creepage.engine import (
 )
 
 from .fixtures import (
+    board_edge_contour_source,
     board_mains_named_source,
     board_net0_island_source,
     board_net0_npth_source,
@@ -1398,6 +1399,141 @@ def test_segment_and_zone_item_labels_and_missing_uuid_fallback():
     assert _item_label("segment", "abc") == "segment:abc"
     assert _item_label("via", "") == "via"
     assert _item_label("zone", None) == "zone"
+
+
+# ---------------------------------------------------------------------------
+# Edge-row witness contour attribution (Issue #10891)
+# ---------------------------------------------------------------------------
+
+# ``PCB.load`` recentres a board on its Edge.Cuts minimum corner, so every
+# coordinate below is relative to the fixture's (100, 100) outline corner.
+
+
+def _edge_row(tmp_path, source, *, min_mm=1.0):
+    from kicad_tools.router.rules import net_class_map_from_dict
+
+    pcb = _load(tmp_path, source)
+    hv = resolve_hv_nets(pcb, "HV", net_class_map_from_dict({"/CHG": {"name": "HV"}}))
+    assert set(hv.values()) == {"/CHG"}
+    report = compute_creepage_census(pcb, hv, min_mm=min_mm)
+    edge_rows = [p for p in report.pairs if p.kind == "edge"]
+    assert len(edge_rows) == 1
+    return edge_rows[0]
+
+
+def test_edge_row_governed_by_internal_cutout_names_it_and_the_exterior_gap(tmp_path):
+    edge = _edge_row(tmp_path, board_edge_contour_source(pad_x=121.16))
+    # The measurement itself is the issue's: 0.84 mm pad copper to slot wall.
+    assert edge.clearance_mm == pytest.approx(0.84, abs=1e-3)
+    assert edge.creepage_mm == pytest.approx(0.84, abs=1e-3)
+    assert edge.passed is False
+    w = edge.witness
+    assert w["item_a"] == "K1.14"
+    assert w["item_b"] == "Edge.Cuts"
+    # The pad side faces the slot wall: x is pinned, y is a tie along the side.
+    assert w["point_a_mm"][0] == pytest.approx(22.16, abs=1e-6)
+    assert w["point_b_mm"][0] == pytest.approx(23.0, abs=1e-6)
+    assert w["point_b_mm"][1] == pytest.approx(w["point_a_mm"][1])
+    assert w["contour"] == {"kind": "internal_cutout", "id": "cutout@(24.0,15.0)"}
+    ext = w["nearest_exterior"]
+    assert ext["gap_mm"] == pytest.approx(11.0, abs=1e-3)
+    assert ext["point_a_mm"][1] == pytest.approx(11.0, abs=1e-6)
+    assert ext["point_b_mm"][1] == pytest.approx(0.0, abs=1e-6)
+    assert ext["point_b_mm"][0] == pytest.approx(ext["point_a_mm"][0])
+    d = edge.to_dict()["witness"]
+    assert set(d) == {
+        "point_a_mm",
+        "point_b_mm",
+        "item_a",
+        "item_b",
+        "contour",
+        "nearest_exterior",
+    }
+    assert d["contour"] == {"kind": "internal_cutout", "id": "cutout@(24.0,15.0)"}
+    assert d["nearest_exterior"]["gap_mm"] == 11.0
+    assert d["nearest_exterior"]["point_a_mm"][1] == pytest.approx(11.0, abs=1e-6)
+    assert d["nearest_exterior"]["point_b_mm"][1] == 0.0
+    assert d["point_b_mm"][0] == pytest.approx(23.0, abs=1e-6)
+
+
+def test_edge_row_governed_by_exterior_has_no_nearest_exterior(tmp_path):
+    edge = _edge_row(tmp_path, board_edge_contour_source(pad_x=103.0))
+    assert edge.clearance_mm == pytest.approx(2.0, abs=1e-3)
+    assert edge.creepage_mm == pytest.approx(2.0, abs=1e-3)
+    assert edge.passed is True
+    # The whole pad side faces the left wall (x=0); only its x is pinned.
+    assert edge.witness["point_b_mm"][0] == pytest.approx(0.0, abs=1e-6)
+    assert edge.witness["contour"] == {"kind": "exterior", "id": "perimeter"}
+    assert "nearest_exterior" not in edge.witness
+    assert set(edge.to_dict()["witness"]) == {
+        "point_a_mm",
+        "point_b_mm",
+        "item_a",
+        "item_b",
+        "contour",
+    }
+
+
+def test_edge_row_on_unclosed_outline_is_unidentified_but_still_emitted(tmp_path):
+    edge = _edge_row(tmp_path, board_edge_contour_source(pad_x=103.0, open_outline=True))
+    assert edge.kind == "edge"
+    assert edge.clearance_mm == pytest.approx(11.0, abs=1e-3)
+    assert edge.creepage_mm == pytest.approx(11.0, abs=1e-3)
+    contour = edge.witness["contour"]
+    assert contour["kind"] == "unidentified"
+    assert contour["id"] == "open@(25.0,15.0)"
+    assert contour["diagnostic"]
+    assert "nearest_exterior" not in edge.witness
+
+
+def test_edge_row_on_unclosed_outline_with_slot_does_not_call_the_slot_perimeter(tmp_path):
+    # The slot is the only closed face here; without a closed outline the
+    # largest-face-is-the-body rule cannot say whether it is a perimeter or a
+    # cutout, so the row says so instead of guessing.
+    edge = _edge_row(tmp_path, board_edge_contour_source(pad_x=121.16, open_outline=True))
+    assert edge.clearance_mm == pytest.approx(0.84, abs=1e-3)
+    contour = edge.witness["contour"]
+    assert contour["kind"] == "unidentified"
+    assert contour["id"] == "contour@(24.0,15.0)"
+    assert "perimeter" in contour["diagnostic"]
+    assert "nearest_exterior" not in edge.witness
+
+
+def test_edge_row_contour_on_slot_fixture_is_additive(tmp_path):
+    pcb = _load(tmp_path, board_source(with_slot=True))
+    report = compute_creepage_census(pcb, resolve_hv_nets(pcb, "HV", _hv_map()), min_mm=1.5)
+    edge = next(p for p in report.pairs if p.kind == "edge")
+    # L_MAINS copper spans x in [9, 11]: 8 mm to the slot wall (x=19) and
+    # 9 mm to the perimeter, so the slot governs exactly as before.
+    assert edge.clearance_mm == pytest.approx(8.0, abs=1e-3)
+    assert edge.creepage_mm == pytest.approx(8.0, abs=1e-3)
+    assert edge.passed is True
+    assert edge.witness["contour"] == {"kind": "internal_cutout", "id": "cutout@(20.0,10.0)"}
+    assert edge.witness["nearest_exterior"]["gap_mm"] == pytest.approx(9.0, abs=1e-3)
+    # Conductor rows carry no contour attribution.
+    assert "contour" not in _conductor_pair(report, "GND").witness
+    # Stripping the additive keys leaves the pre-#10891 witness shape.
+    legacy = {
+        k: v
+        for k, v in edge.to_dict()["witness"].items()
+        if k not in ("contour", "nearest_exterior")
+    }
+    assert set(legacy) == {"point_a_mm", "point_b_mm", "item_a", "item_b"}
+
+
+def test_board_edge_contours_dedupes_slot_loop_and_orders_exterior_first(tmp_path):
+    from kicad_tools.creepage.engine import board_edge_contours
+
+    pcb = _load(tmp_path, board_source(with_slot=True))
+    contours = board_edge_contours(pcb)
+    # A slot loop polygonizes both as a board interior ring and as its own
+    # face; it is one physical wall.
+    assert [(c.kind, c.id) for c in contours] == [
+        ("exterior", "perimeter"),
+        ("internal_cutout", "cutout@(20.0,10.0)"),
+    ]
+    bare = _load(tmp_path, board_source(with_slot=False), name="bare.kicad_pcb")
+    assert [(c.kind, c.id) for c in board_edge_contours(bare)] == [("exterior", "perimeter")]
 
 
 # ---------------------------------------------------------------------------

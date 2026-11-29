@@ -9,6 +9,7 @@ path (clean exit 0, no crash).
 from __future__ import annotations
 
 import json
+import re
 
 import pytest
 
@@ -19,6 +20,7 @@ from kicad_tools.cli.parser import create_parser
 from .fixtures import (
     board_attach_zone_source,
     board_benign_suspect_names_source,
+    board_edge_contour_source,
     board_mains_named_source,
     board_no_hv_source,
     board_other_layer_board_gap_source,
@@ -767,22 +769,115 @@ def test_json_rows_all_carry_witness(tmp_path, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["pairs"]
     for row in payload["pairs"]:
-        assert set(row["witness"]) == {"point_a_mm", "point_b_mm", "item_a", "item_b"}
+        keys = set(row["witness"])
+        assert {"point_a_mm", "point_b_mm", "item_a", "item_b"} <= keys
+        if row["kind"] == "edge":
+            # #10891: an edge row additively names the contour its point lies on.
+            assert keys == {"point_a_mm", "point_b_mm", "item_a", "item_b", "contour"}
+            assert row["witness"]["contour"] == {"kind": "exterior", "id": "perimeter"}
+        else:
+            assert keys == {"point_a_mm", "point_b_mm", "item_a", "item_b"}
 
 
-def test_witness_column_only_with_flag(tmp_path, capsys):
-    pcb = _write(tmp_path, board_source(with_slot=False))
-    ncm = _hv_map_file(tmp_path)
-    base = ["creepage", str(pcb), "--net-class-map", str(ncm), "--min", "1.5"]
-    _run(base)
-    plain = capsys.readouterr().out
-    _run([*base, "--witness"])
-    with_w = capsys.readouterr().out
-    assert "Witness" not in plain
-    assert "Edge.Cuts" not in plain
-    assert "Witness" in with_w
-    assert "11.000," in with_w
-    assert "Edge.Cuts" in with_w
+def _contour_witness_output(tmp_path, capsys, source):
+    pcb = _write(tmp_path, source)
+    ncm = tmp_path / "net_class_map.json"
+    ncm.write_text(json.dumps({"/CHG": {"name": "HV"}}))
+    argv = ["creepage", str(pcb), "--net-class-map", str(ncm), "--min", "1.0"]
+    _run(argv)
+    assert "contour" not in capsys.readouterr().out
+    rc = _run([*argv, "--witness"])
+    out = capsys.readouterr().out
+    return rc, next(line for line in out.splitlines() if "K1.14 -> Edge.Cuts" in line)
+
+
+def test_witness_column_names_cutout_and_exterior_gap(tmp_path, capsys):
+    rc, line = _contour_witness_output(tmp_path, capsys, board_edge_contour_source(pad_x=121.16))
+    assert rc == 1
+    assert (
+        "K1.14 -> Edge.Cuts [contour: internal_cutout cutout@(24.0,15.0); exterior gap 11.000 mm ("
+        in line
+    )
+    # Pad bottom (y=11) to the bottom wall (y=0); x is a tie along the pad side.
+    assert re.search(r"\(\d+\.\d{3},11\.000 -> \d+\.\d{3},0\.000\)\]$", line)
+
+
+def test_witness_column_names_exterior_without_gap(tmp_path, capsys):
+    rc, line = _contour_witness_output(tmp_path, capsys, board_edge_contour_source(pad_x=103.0))
+    assert rc == 0
+    assert line.endswith("K1.14 -> Edge.Cuts [contour: exterior perimeter]")
+    assert "exterior gap" not in line
+
+
+def test_witness_column_names_unidentified_open_outline(tmp_path, capsys):
+    rc, line = _contour_witness_output(
+        tmp_path, capsys, board_edge_contour_source(pad_x=103.0, open_outline=True)
+    )
+    assert rc == 0
+    assert line.endswith(
+        "K1.14 -> Edge.Cuts [contour: unidentified open@(25.0,15.0); "
+        "Edge.Cuts linework does not close into a face]"
+    )
+
+
+def test_witness_cell_renders_contour_kinds():
+    from kicad_tools.cli.commands.creepage import _witness_cell
+    from kicad_tools.creepage.engine import BOARD_EDGE_LABEL, CreepagePair
+
+    def pair(witness):
+        return CreepagePair(
+            net_a="/CHG",
+            net_b=BOARD_EDGE_LABEL,
+            kind="edge",
+            layer="*",
+            clearance_mm=1.0,
+            creepage_mm=1.0,
+            min_mm=1.0,
+            witness=witness,
+        )
+
+    base = {
+        "point_a_mm": (1.0, 2.0),
+        "point_b_mm": (3.0, 4.0),
+        "item_a": "K1.14",
+        "item_b": "Edge.Cuts",
+    }
+    assert _witness_cell(pair({**base, "contour": {"kind": "exterior", "id": "perimeter"}})) == (
+        "1.000,2.000 K1.14 -> Edge.Cuts [contour: exterior perimeter]"
+    )
+    assert _witness_cell(
+        pair(
+            {
+                **base,
+                "contour": {"kind": "internal_cutout", "id": "cutout@(24.0,15.0)"},
+                "nearest_exterior": {
+                    "gap_mm": 11.0,
+                    "point_a_mm": (21.16, 11.0),
+                    "point_b_mm": (21.16, 0.0),
+                },
+            }
+        )
+    ) == (
+        "1.000,2.000 K1.14 -> Edge.Cuts [contour: internal_cutout cutout@(24.0,15.0); "
+        "exterior gap 11.000 mm (21.160,11.000 -> 21.160,0.000)]"
+    )
+    assert _witness_cell(
+        pair(
+            {
+                **base,
+                "contour": {
+                    "kind": "unidentified",
+                    "id": "open@(25.0,15.0)",
+                    "diagnostic": "Edge.Cuts linework does not close into a face",
+                },
+            }
+        )
+    ) == (
+        "1.000,2.000 K1.14 -> Edge.Cuts [contour: unidentified open@(25.0,15.0); "
+        "Edge.Cuts linework does not close into a face]"
+    )
+    # Rows without a contour (every conductor row) render exactly as before.
+    assert _witness_cell(pair(dict(base))) == "1.000,2.000 K1.14 -> Edge.Cuts"
 
 
 # ---------------------------------------------------------------------------

@@ -543,12 +543,30 @@ def _print_gate_summary(report: CreepageReport, unit_desc: str) -> None:
 
 
 def _witness_cell(p: CreepagePair) -> str:
-    """``x,y item_a -> item_b`` for the ``--witness`` column (#8301)."""
+    """``x,y item_a -> item_b`` for the ``--witness`` column (#8301).
+
+    A board-edge row appends the Edge.Cuts contour its ``item_b`` point lies
+    on, ``[contour: kind id]`` (plus a diagnostic when unidentified), and,
+    when a cutout governs, the nearest exterior-perimeter gap with its closest
+    points (#10891).
+    """
     w = p.witness
     if not w:
         return "-"
     x, y = w["point_a_mm"]
-    return f"{x:.3f},{y:.3f} {w['item_a']} -> {w['item_b']}"
+    cell = f"{x:.3f},{y:.3f} {w['item_a']} -> {w['item_b']}"
+    contour = w.get("contour")
+    if not contour:
+        return cell
+    cell += f" [contour: {contour['kind']} {contour['id']}"
+    if contour.get("diagnostic"):
+        cell += f"; {contour['diagnostic']}"
+    ext = w.get("nearest_exterior")
+    if ext:
+        ax, ay = ext["point_a_mm"]
+        bx, by = ext["point_b_mm"]
+        cell += f"; exterior gap {ext['gap_mm']:.3f} mm ({ax:.3f},{ay:.3f} -> {bx:.3f},{by:.3f})"
+    return cell + "]"
 
 
 def _render_table_selected(report: CreepageReport, *, show_witness: bool = False) -> None:
