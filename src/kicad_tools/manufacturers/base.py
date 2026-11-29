@@ -263,17 +263,34 @@ class TraceWidthTolerance:
         narrower than the floor is derated by ``fallback`` (the active
         process/order tolerance) instead, or left at its artwork width when
         there is none. The other two forms reduce the artwork width and never
-        return a negative figure.
+        return a negative figure. :meth:`derated_width_bound` returns the same
+        figure together with the tolerance that gave it.
+        """
+        return self.derated_width_bound(artwork_width_mm, fallback=fallback)[0]
+
+    def derated_width_bound(
+        self, artwork_width_mm: float, *, fallback: TraceWidthTolerance | None = None
+    ) -> tuple[float, TraceWidthTolerance | None]:
+        """:meth:`derated_width_mm`'s figure, and the tolerance whose bound gave it.
+
+        A finding cites the second element, so it names the data a reader has
+        to check (Issue #10839). A ``min_finished_width_mm`` floor holds a
+        segment at or above the floor, and there the floor governs. A narrower
+        segment's figure is ``fallback``'s, and the fallback governs in turn:
+        through its own form or, if it is a floor this segment is below as
+        well, not at all. With no fallback the segment keeps its artwork
+        width, which no tolerance gave (``None``). ``minus_pct`` and
+        ``minus_mm`` always govern their own figure.
         """
         if self.min_finished_width_mm is not None:
             if artwork_width_mm >= self.min_finished_width_mm:
-                return self.min_finished_width_mm
+                return self.min_finished_width_mm, self
             if fallback is not None:
-                return fallback.derated_width_mm(artwork_width_mm)
-            return artwork_width_mm
+                return fallback.derated_width_bound(artwork_width_mm)
+            return artwork_width_mm, None
         if self.minus_pct is not None:
-            return max(0.0, artwork_width_mm * (1.0 - self.minus_pct / 100.0))
-        return max(0.0, artwork_width_mm - float(self.minus_mm or 0.0))
+            return max(0.0, artwork_width_mm * (1.0 - self.minus_pct / 100.0)), self
+        return max(0.0, artwork_width_mm - float(self.minus_mm or 0.0)), self
 
     def describe(self) -> str:
         """The bound and its provenance, concisely, for findings and reports."""

@@ -5178,7 +5178,9 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
     One line per screened element of every declared current path, passing
     ones included: artwork width, the tolerance assumed and where it came
     from, copper weight, derated width and the required width together --
-    the same six values a finished-width finding states. Purely
+    the same six values a finished-width finding states. An element whose
+    figure came from another bound than the record's own is marked with it
+    (Issue #10839), and every bound named gets its provenance line. Purely
     descriptive; the findings above are what the verdict is built from.
     """
     if not screenings:
@@ -5198,6 +5200,7 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
             f"  {record['path']!r} on {record['net']} ({scope}{current:.4g}A): "
             f"{record['status']}, tolerance {tolerance_label}"
         )
+        named = [tolerance] if tolerance else []
         for element in record.get("elements", ()):
             weight = element.get("copper_weight_oz")
             weight_clause = (
@@ -5212,13 +5215,23 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
                 if required is not None
                 else "requires per layer (see JSON)"
             )
-            print(
+            line = (
                 f"    {element['kind']} {element['layer']} ({weight_clause}): {artwork}, "
-                f"derated {element['derated_width_mm']:.3f}mm, {required_clause} -> {element['status']}"
+                f"derated {element['derated_width_mm']:.3f}mm, {required_clause} -> "
+                f"{element['status']}"
             )
-        if tolerance:
+            element_tolerance = element.get("tolerance")
+            if element_tolerance and element_tolerance != tolerance:
+                where = (element.get("tolerance_source") or "").replace("_", " ")
+                line += f" after {_screening_tolerance_label(element_tolerance)} ({where})"
+                if element_tolerance not in named:
+                    named.append(element_tolerance)
+            print(line)
+        for item in named:
+            bound = f"{_screening_tolerance_label(item)}: " if len(named) > 1 else ""
             print(
-                f"    provenance: {tolerance['basis']} {tolerance['source']} (retrieved {tolerance['retrieved']})"
+                f"    provenance: {bound}{item['basis']} {item['source']} "
+                f"(retrieved {item['retrieved']})"
             )
 
 
