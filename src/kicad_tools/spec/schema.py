@@ -816,6 +816,27 @@ class ManufacturingRequirements(SpecModel):
             "side unassessed.  Requires ``finished_hole_tolerance_source``."
         ),
     )
+    hole_to_hole_pitch_tolerance_mm: float | None = Field(
+        default=None,
+        ge=0,
+        strict=True,
+        allow_inf_nan=False,
+        description="Maximum deviation of the relative PTH centre distance for all assessed pairs at target_fab.",
+    )
+    hole_to_hole_pitch_tolerance_source: str | None = Field(default=None, validate_default=True)
+
+    @field_validator("hole_to_hole_pitch_tolerance_source")
+    @classmethod
+    def validate_pitch_tolerance_source(
+        cls, source: str | None, info: ValidationInfo
+    ) -> str | None:
+        if (
+            info.data.get("hole_to_hole_pitch_tolerance_mm") is not None
+            and not (source or "").strip()
+        ):
+            raise ValueError("hole-to-hole pitch tolerance requires a non-empty process source")
+        return source
+
     finished_hole_guarantees: list[FinishedHoleGuarantee] | None = Field(
         default=None,
         description=(

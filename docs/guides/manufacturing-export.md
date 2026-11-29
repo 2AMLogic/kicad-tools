@@ -38,6 +38,20 @@ The named directory must contain the selected board. Omitting the option uses
 the board directory. An explicitly supplied `--spec` selects BOM information
 independently of that choice.
 
+## Finished pitch of snap-in mounting holes
+
+For a part with a `bom_entries[].mounting_holes.pitch` drawing limit, preflight reports the nominal distance and the range the fabrication process can deliver. Specify the relative tolerance between two holes drilled in the same pass. Use the value published or quoted for the order's fabricator. An individual hole's position tolerance does not establish that value.
+
+```yaml
+requirements:
+  manufacturing:
+    target_fab: multi-cb
+    hole_to_hole_pitch_tolerance_mm: 0.05
+    hole_to_hole_pitch_tolerance_source: "Multi-CB Basic Design Rules v2.7, p. 3, PTH-to-PTH in one pass"
+```
+
+This example covers the mounting pattern. For a 10.08 mm pitch with a 10.10 mm drawing maximum, preflight reports a finished upper limit of 10.13 mm and a 0.03 mm overrun. The export manifest records both ends and the source under `assembly_mounting_hole_fit.data.pitch[].fabricated`. An absent or inapplicable tolerance leaves the finished pitch unassessed and keeps the nominal result visible. Verify finished pitch on the physical boards according to the order's inspection requirements. [Multi-CB tolerance table, p. 3](https://www.multi-circuit-boards.eu/fileadmin/user_upload/downloads/leiterplatten_design-hilfe/Multi-CB-Leiterplatten_Basic-Design-Rules_en.pdf#page=3)
+
 ## The Editable Project: One Basename, One Working Revision
 
 KiCad opens a project through one basename: `board.kicad_pro` pairs with

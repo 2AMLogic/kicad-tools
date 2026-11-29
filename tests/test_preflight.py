@@ -1750,11 +1750,15 @@ def _create_mounting_pcb(
     )
 
 
-def _snap_in_order_yaml(upper_mm: str | None = "0.13", lower_mm: str = "-0.08") -> str:
+def _snap_in_order_yaml(
+    upper_mm: str | None = "0.13", lower_mm: str = "-0.08", *, pitch_mm: str | None = "0.05"
+) -> str:
     """JLCPCB's ordinary -0.08/+0.13 mm through-hole tolerance for the spec."""
     text = f"    target_fab: jlcpcb\n    finished_hole_tolerance_mm: {lower_mm}\n"
     if upper_mm is not None:
         text += f"    finished_hole_tolerance_upper_mm: {upper_mm}\n"
+    if pitch_mm is not None:
+        text += f"    hole_to_hole_pitch_tolerance_mm: {pitch_mm}\n    hole_to_hole_pitch_tolerance_source: PTH pitch drawing\n"
     return text + f"    finished_hole_tolerance_source: {_MOUNTING_ORDER_SOURCE}\n"
 
 
@@ -1855,6 +1859,71 @@ def _export_project(tmp_path, order: str | None = None, c1: list[str] | None = N
 
 class TestPreflightMountingHoleFit:
     """Snap-in mounting holes vs a sourced drawing and the fab's finished-hole interval."""
+
+    @pytest.mark.parametrize(
+        ("second_y", "side"),
+        [(5.08, "upper"), (4.92, "lower"), (5.05, None), (4.95, None)],
+    )
+    def test_finished_pitch_interval(self, tmp_path, second_y, side):
+        pcb = _create_mounting_pcb(tmp_path, c1=_snap_in_pads(second_y=second_y))
+        order = _snap_in_order_yaml(upper_mm="0.1")
+        _write_snap_in_spec(tmp_path, order=order)
+        result = _run_mounting_fit(pcb)
+        by_ref = {p["reference"]: p for p in result.data["pitch"]}
+        assert by_ref["C1"]["nominal"]["status"] == "pass"
+        assert by_ref["C2"]["fabricated"]["status"] == "pass"
+        interval = by_ref["C1"]["fabricated"]
+        assert interval["min_mm"] == pytest.approx(second_y + 5 - 0.05)
+        assert interval["max_mm"] == pytest.approx(second_y + 5 + 0.05)
+        assert interval["basis"] == "artwork_only"
+        assert interval["source"] == "PTH pitch drawing"
+        assert "finished pitch" in result.details
+        if side is None:
+            assert result.status == "OK"
+            assert interval["status"] == "pass"
+        else:
+            assert result.status == "FAIL"
+            end = "min" if side == "lower" else "max"
+            assert interval[end] == {"status": "fail", "side": side, "overrun_mm": 0.03}
+
+    @pytest.mark.parametrize(
+        ("field", "target", "manufacturer", "reason"),
+        [
+            ("", "jlcpcb", "jlcpcb", "no finished hole-to-hole pitch tolerance declared"),
+            ("-0.1\n    hole_to_hole_pitch_tolerance_source: spec", "jlcpcb", "jlcpcb", "invalid"),
+            ("0.1\n    hole_to_hole_pitch_tolerance_source: '  '", "jlcpcb", "jlcpcb", "invalid"),
+            (
+                "0.1\n    hole_to_hole_pitch_tolerance_source: spec",
+                "",
+                "jlcpcb",
+                "requires a target_fab",
+            ),
+            (
+                "0.1\n    hole_to_hole_pitch_tolerance_source: spec",
+                "jlcpcb",
+                "pcbway",
+                "no applicable",
+            ),
+        ],
+    )
+    def test_finished_pitch_needs_applicable_evidence(
+        self, tmp_path, field, target, manufacturer, reason
+    ):
+        pcb = _create_mounting_pcb(tmp_path)
+        order = _snap_in_order_yaml(upper_mm="0.1", pitch_mm=None).replace(
+            "    target_fab: jlcpcb\n", f"    target_fab: {target}\n" if target else ""
+        )
+        if field:
+            order += f"    hole_to_hole_pitch_tolerance_mm: {field}\n"
+        _write_snap_in_spec(tmp_path, order=order)
+        result = _run_mounting_fit(pcb, manufacturer=manufacturer)
+        assert len(result.data["diameters"]) == 4
+        assert result.status == "WARN"
+        assert result.data["summary"]["pitch_order_unassessed"] == 2
+        for pitch in result.data["pitch"]:
+            assert pitch["nominal"]["status"] == "pass"
+            assert pitch["fabricated"]["status"] == "unassessed"
+            assert reason in pitch["fabricated"]["reason"]
 
     def test_snap_in_holes_report_upper_order_overrun(self, tmp_path):
         """The reported case: four nominally correct 2.00 mm holes overrun 2.10 mm by 0.03 mm."""
@@ -2027,7 +2096,9 @@ class TestPreflightMountingHoleFit:
         ]
         pcb = _create_mounting_pcb(tmp_path, c1=pads)
         _write_snap_in_spec(
-            tmp_path, order=_snap_in_order_yaml() + _guarantee_yaml(_guarantee_item(refs="C1, C2"))
+            tmp_path,
+            order=_snap_in_order_yaml(pitch_mm="0.0")
+            + _guarantee_yaml(_guarantee_item(refs="C1, C2")),
         )
 
         result = _run_mounting_fit(pcb)
@@ -2062,7 +2133,8 @@ class TestPreflightMountingHoleFit:
             entries=_snap_in_entry_yaml().replace(
                 "{min_mm: 9.90, max_mm: 10.10}", "{min_mm: 5.08, max_mm: 5.18}"
             ),
-            order=_snap_in_order_yaml() + _guarantee_yaml(_guarantee_item(refs="C1, C2")),
+            order=_snap_in_order_yaml(pitch_mm="0.0")
+            + _guarantee_yaml(_guarantee_item(refs="C1, C2")),
         )
 
         result = _run_mounting_fit(pcb)
@@ -2258,7 +2330,8 @@ class TestPreflightMountingHoleFit:
             assert finding["order"]["status"] == "unassessed"
             assert reason in json.dumps(finding["order"])
             assert finding["status"] == "unassessed"
-        assert [f["status"] for f in result.data["pitch"]] == ["pass", "pass"]
+        assert all(f["nominal"]["status"] == "pass" for f in result.data["pitch"])
+        assert [f["status"] for f in result.data["pitch"]] == ["unassessed", "unassessed"]
         expected = (
             "order unassessed: no applicable tolerance for pcbway"
             if manufacturer == "pcbway"
@@ -2653,6 +2726,15 @@ class TestPreflightMountingHoleFit:
         ]
         assert recorded["status"] == "FAIL"
         return recorded
+
+    def test_finished_pitch_survives_manifest_serialization(self, tmp_path, monkeypatch):
+        order = _snap_in_order_yaml(upper_mm="0.10")
+        pcb = _export_project(tmp_path, order=order, c1=_snap_in_pads(second_y=5.08))
+        record = self._export_mounting_record(pcb, tmp_path / "out", monkeypatch)
+        pitch = next(p for p in record["data"]["pitch"] if p["reference"] == "C1")
+        assert record["status"] == "FAIL"
+        assert pitch["fabricated"]["max_mm"] == 10.13
+        assert pitch["fabricated"]["max"]["overrun_mm"] == 0.03
 
     def test_small_overruns_survive_manifest_serialization(self, tmp_path, monkeypatch):
         order = _snap_in_order_yaml() + _guarantee_yaml(_guarantee_item(high="2.1004"))
