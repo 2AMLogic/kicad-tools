@@ -1395,8 +1395,8 @@ def _net_labelled_geoms_on_layer(pcb: PCB, layer_name: str) -> dict[int, list[tu
 
     Reuses ``segment_copper_polygon`` (traces), ``_pad_polygon`` (pads, true
     outline), a buffered point (vias), and ``_fill_solid_region`` (zone fills).
-    Labels (#8301): pad ``REF.pin``; ``segment:<uuid>`` / ``via:<uuid>`` /
-    ``zone:<uuid>``.
+    Labels (#8301): pad ``REF.pin``; ``segment:<uuid>`` / ``arc:<uuid>`` /
+    ``via:<uuid>`` / ``zone:<uuid>``.
     """
     from shapely.geometry import LineString, Point  # type: ignore[import-untyped]
 
