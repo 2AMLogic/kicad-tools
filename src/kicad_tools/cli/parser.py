@@ -959,6 +959,17 @@ def _add_creepage_parser(subparsers) -> None:
         ),
     )
     creepage_parser.add_argument(
+        "--pair-groups",
+        metavar="FILE",
+        action="append",
+        help=(
+            'JSON selection, e.g. {"groups":{"line":["L1","L2"],"controls":["GND"]},'
+            '"comparisons":[["line","controls"]]}. Each comparison measures every distinct '
+            "net pair across its two groups. Repeatable and combinable with --pair. "
+            "Results use the same limited diagnostic and per-pair voltage validation as --pair."
+        ),
+    )
+    creepage_parser.add_argument(
         "--format",
         choices=["table", "json"],
         default="table",

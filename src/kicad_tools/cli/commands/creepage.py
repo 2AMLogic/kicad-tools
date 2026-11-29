@@ -103,7 +103,16 @@ def run_creepage_command(args) -> int:
 
     pcb = PCB.load(pcb_path)
     net_class = getattr(args, "net_class", "HV") or "HV"
-    selected_pairs = [(a, b) for a, b in (getattr(args, "pairs", None) or [])] or None
+    from kicad_tools.creepage.pair_groups import load_group_pairs
+
+    pairs = [(a, b) for a, b in (getattr(args, "pairs", None) or [])]
+    for group_file in getattr(args, "pair_groups", None) or []:
+        try:
+            pairs.extend(load_group_pairs(Path(group_file)))
+        except (OSError, ValueError) as exc:
+            print(f"Error reading --pair-groups {group_file}: {exc}", file=sys.stderr)
+            return 1
+    selected_pairs = pairs or None
 
     # --- Optional per-net voltage map (#4371) --------------------------------
     # When supplied, the required creepage/clearance is derived PER PAIR from

@@ -1054,3 +1054,67 @@ def test_pair_waiver_summary(tmp_path, capsys, extra, rc):
         == rc
     )
     assert "1 measured row(s) clear their bound, 1 failing row(s) waived" in capsys.readouterr().out
+
+
+def test_pair_groups_match_explicit_pairs_and_keep_late_failure(tmp_path, capsys):
+    pcb = _write(tmp_path, board_selected_pairs_source())
+    base = ["creepage", str(pcb), "--min", "4", "--format", "json"]
+    selection = tmp_path / "groups.json"
+    selection.write_text(
+        json.dumps(
+            {
+                "groups": {"line": ["L_MAINS", "SIG"], "control": ["GND", "AUX"]},
+                "comparisons": [["line", "control"]],
+            }
+        )
+    )
+    explicit = [
+        token for a in ("L_MAINS", "SIG") for b in ("GND", "AUX") for token in ("--pair", a, b)
+    ]
+    rc, expected = _json_run([*base, *explicit], capsys)
+    grouped = [*base, "--pair-groups", str(selection)]
+    grouped_rc, report = _json_run(grouped, capsys)
+    assert rc == grouped_rc == 1
+    assert report["pairs"] == expected["pairs"] and report["pair_count"] == 4
+    assert report["diagnostic"]["limited"] is True
+    failed = [r for r in report["pairs"] if not r["pass"]]
+    assert len(failed) == 1 and {failed[0]["net_a"], failed[0]["net_b"]} == {"SIG", "AUX"}
+    rc, duplicate = _json_run([*grouped, "--pair", "AUX", "SIG"], capsys)
+    assert rc == 1 and duplicate["pair_count"] == 4
+
+    # A state that omits the second control net cannot pass the expanded diagnostic.
+    state = _state(tmp_path, {"L_MAINS": 50, "SIG": 50, "GND": 0})
+    rc, missing = _json_run(
+        [
+            "creepage",
+            str(pcb),
+            *_STD,
+            "--voltage-map",
+            state,
+            "--pair-groups",
+            str(selection),
+            "--format",
+            "json",
+        ],
+        capsys,
+    )
+    assert rc == 1 and len(missing["unresolved_pairs"]) == 2
+    assert all(row["reason"] == "no_potential" for row in missing["unresolved_pairs"])
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        {},
+        {"groups": {"x": []}, "comparisons": [["x", "x"]]},
+        {"groups": {"x": ["SIG"]}, "comparisons": [["x", "unknown"]]},
+        {"groups": {"x": ["SIG"]}, "comparisons": [["x", "x"]]},
+        {"groups": {"x": ["SIG"]}, "comparisons": []},
+    ],
+)
+def test_invalid_pair_groups_never_fall_back_to_census(tmp_path, capsys, data):
+    pcb = _write(tmp_path, board_selected_pairs_source())
+    selection = tmp_path / "groups.json"
+    selection.write_text(json.dumps(data))
+    assert _run(["creepage", str(pcb), "--min", "1", "--pair-groups", str(selection)]) == 1
+    assert "--pair-groups" in capsys.readouterr().err
