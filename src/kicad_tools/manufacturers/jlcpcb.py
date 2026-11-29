@@ -161,7 +161,7 @@ LCSC_LIBRARY = PartsLibrary(
 
 # Complete JLCPCB Profile
 # Enabled four-layer builds returned by JLCPCB's stackup selector (2026-11-29).
-JLCPCB_HEAVY_INNER_ORDERS = {
+JLCPCB_HEAVY_INNER_ORDERS: dict[tuple[int, float], tuple[tuple[float, float], ...]] = {
     (4, thickness): ((2.0, 1.0), (2.0, 2.0)) for thickness in (0.8, 1.0, 1.2, 1.6, 2.0)
 }
 
