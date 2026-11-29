@@ -33,6 +33,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `drc` | Parse DRC reports with manufacturer rules |
 | | `check` | Pure Python DRC (no kicad-cli) |
 | | `creepage` | HV creepage/clearance census (surface-path distance) |
+| | `finished-width` | Screen nominal and maximum finished track widths for physical and voltage-dependent spacing |
 | | `creepage-export-rules` | Export voltage-domain netclasses + pairwise HV clearance rules so kicad-cli DRC enforces creepage |
 | | `validate` | Validation tools (schematic-to-PCB sync) |
 | | `validate-footprints` | Validate footprints for pad spacing issues |
@@ -568,6 +569,23 @@ terminal via protects the whole branch. Prune also keeps the branch when the
 native refill is unavailable, when you use `--no-drc`, or when the trial adds
 a DRC finding.
 
+The default pass never removes a via, so it leaves two kinds of redundant
+signal copper that only a cut *with* its vias can take (Issue #10819): a back
+path that duplicates a front corridor between two vias, and a spur that ends
+in a via. Cutting the tracks alone would leave KiCad's `via_dangling`, so the
+generic pass either cuts the loop's other side or leaves it. Both are reported
+under `uncut_loops` (text: `loop left in place`) with the segments, the vias a
+selected-net run takes and the terminals the surviving copper still reaches.
+Naming the net with `--nets` takes the cut: the vias the cut strands on one
+layer go with it, but only when nothing else depends on them — every surviving
+attachment is a same-layer track that stays anchored without the via, and no
+pad, zone or lock attaches to it — so a stitching via in a pour and a locked
+via are never taken. A via-free loop is still the generic pass's business, a
+net the sidecar declares keeps the declared-current planner (`--wide`,
+ampacity), and every cut still passes the per-net `pcb drc --refill-zones`
+trial. Stubs added to centre an overlap-held end count as a change: a pass
+that only adds stubs is written and re-planned.
+
 When applying edits, prune repeats until a pass makes no changes or it reaches
 the 10-pass limit (#8730). A dry run previews only the first pass, so it can undercount edits
 when that pass exposes more redundant copper. With kicad-cli
@@ -588,7 +606,7 @@ kct pcb prune board.kicad_pcb --voltage-map voltages.json --dry-run --format jso
 | `-o`, `--output` `PATH` | Output file path (default: overwrite the board in place) |
 | `--format` `{text,json}` | Output format (default: `text`) |
 | `--dry-run` | Preview first-pass edits without writing the board |
-| `--nets` `NET[,NET...]` | Only prune these nets (comma-separated names); other copper is untouched |
+| `--nets` `NET[,NET...]` | Only prune these nets (comma-separated names); other copper is untouched. A named net the current-paths sidecar does not declare is also simplified (Issue #10819): a loop closed through vias, or a dead branch ending in a via, is cut together with the vias it leaves stranded or orphaned. The default pass reports but leaves such copper, since cutting the tracks alone would leave a dangling via; without `--nets` those branches are listed under `uncut_loops` |
 | `--region` `x1,y1,x2,y2` | Only apply a net's plan when every edit lies inside this box (board-relative mm); plans straddling it are skipped and reported as `region_skipped` |
 | `--no-drc` | Skip kicad-cli DRC verification |
 | `--project` `PATH.kicad_pro` | Project whose rules (`.kicad_pro` and sibling `.kicad_dru`) DRC verifies under (default: the files beside the board) |
@@ -808,6 +826,29 @@ kct drc board-drc.json --mfr jlcpcb --format json --allow-incomplete
 kct drc board-drc.json --waivers .kct_waivers.json --allow-incomplete   # 0 unwaived errors gate
 kct mfr compare  # Show all manufacturer rules side by side
 ```
+
+---
+
+### `finished-width`
+
+Compare the submitted copper with an upper finished trace-width model. KiCad checks shorts and clearance independently of voltage. Each named voltage map also runs the selected-pair creepage and air-clearance census. The JSON receipt goes to standard output.
+
+```bash
+kct finished-width board.kicad_pcb --mfr jlcpcb \
+  --pair RAIL RETURN --state operating=operating.json --state idle=idle.json
+```
+
+Each voltage map uses the `kct creepage --voltage-map` format. Repeat `--pair` for additional net pairs. Omit both `--state` and `--pair` for a physical-only screen. Use `--project` to select a different KiCad project and its sibling rules, or `--allow-default-rules` to explicitly screen a board without rule sidecars. Standard, pollution degree, material group, insulation, overvoltage category and order thickness are configurable.
+
+JLCPCB's published +20% upper width applies to the standard and Capability Plus profiles. An order-confirmed upper tolerance can be supplied with `--order order.json`. For example, an order that guarantees a 5% upper bound can record this contract as follows. [JLCPCB capabilities](https://jlcpcb.com/capabilities/pcb-capabilities/)
+
+```json
+{"manufacturer":"jlcpcb","plus_pct":5,"basis":"order_confirmed","source":"Fabricator confirmation for order 123","retrieved":"2026-11-28"}
+```
+
+The screen widens straight and curved track copper equally on both sides of each centerline on its own layer. It copies the board and project rules to temporary directories. Pads, vias, copper artwork, saved zone fills and mask apertures retain their submitted sizes. Mask bridges and opens are reported separately. Pad etch, mask registration, plating and lower-width ampacity require separate checks.
+
+The receipt includes the process and source, each track's widths and identity, the board and rule hashes, native witnesses, and distances and requirements for each state. A negative signed gap between two straight tracks records overlap in millimetres. Exit 0 means both cases passed the selected screens, exit 1 means a case failed, and exit 2 means the screen could not run. The native receipt uses the pinned KiCad release. On a host with a different release, run with `KCT_KICAD_DOCKER=1`.
 
 ---
 
@@ -1308,6 +1349,43 @@ declares an `HV` net class) runs the same measured creepage/clearance audit
 (`kicad_tools.audit.check_isolation`) against the checked PCB — a description
 of the requirement is recorded in the report but can never by itself produce
 `passed`; only a thresholded census bound to that PCB and net-class-map can.
+
+**Several installation states, one receipt (Issue #10782).** A board that is
+installed more than once — once with its negative terminal referenced, once
+with its positive terminal referenced — is reviewed under one voltage map per
+state, and a receipt covering only one of them can sign off a board that fails
+under the other. Declare the states in the project TOML (`.kicad-tools.toml` or
+`kicad-tools.toml`, found the same way as `[readiness] output_root`):
+
+```toml
+[readiness]
+output_root = "output"
+
+[[readiness.hv_state]]
+name = "negative_ref"
+voltage_map = "hv/vmap_negative.json"
+
+[[readiness.hv_state]]
+name = "positive_ref"
+voltage_map = "hv/vmap_positive.json"
+```
+
+`kct readiness <board> --hv-standard iec60664 --hv-pollution-degree 2` then
+audits every state against the same checked PCB and settings and records one
+entry per state (name, map path, map SHA-256 and that state's isolation result)
+in `output/readiness/hv-isolation.json`. `hv_isolation` passes only when every
+declared state passes; a failing or unreadable state fails the check (`not_run`
+when its map cannot be read) and is named in the detail and blockers.
+Declared states run even without an HV net-class sidecar. A state whose map
+resolves no HV nets on the checked board cannot pass. Every state's map is
+hash-bound in the receipt's `inputs`. A board-local receipt
+with an explicit `--project-root` records sibling maps under `external_inputs`
+using project-relative paths. `--verify` checks the saved HV evidence against
+the generated receipt and compares each state's map path and hash. A map or
+declaration that changed since sign-off fails even when the changed map would have passed
+on its own. Declared states replace `--voltage-map`; the two cannot be
+combined. A project that passes a single `--voltage-map` keeps its existing
+receipt and evidence format.
 
 **Cross-face creepage.** Use `kct creepage board.kicad_pcb --min 3.3
 --order-thickness-mm 0.80` when ordering a board with a nominal finished
@@ -2187,6 +2265,52 @@ When the duty-cycle requirement is not met, only the steady sum is checked
 and a `warning` reports what is missing. Fusing is never combined: the
 Onderdonk check (`pulse_duration_s`) stays a per-path check at each path's
 own `pulsed_a`.
+
+##### Low-current tap on a verified doubled rail (`branch_check`)
+
+A voltage probe on a power rail that is doubled onto two layers is the one
+loop a path may opt into (issue #10799). Terminals `J1.1` and `J2.1` are
+joined by coincident 5.5 mm `F.Cu` and `B.Cu` rails, a 0.4 mm front-only
+spur leaves the middle of the top rail for `U3.1`, and the declarations are
+30 A from `J1.1` to `J2.1` and 1 mA from `J1.1` to `U3.1`. The 30 A path
+resolves as one parallel group. The 1 mA path has no unique route -- it
+reaches its takeoff by 40 mm of front copper or by 160 mm around the other
+terminal on both layers -- so by default it is `ambiguous`, however little
+current it carries. Declaring the probe `"branch_check": "conservative"` proves
+it instead, arm by arm:
+
+```json
+{"name": "BANK_PROBE", "net": "/BANK_POS",
+ "source": {"ref": "J1", "pad": "1"}, "sink": {"ref": "U3", "pad": "1"},
+ "continuous_a": 0.001, "reinforcement_eligible": false,
+ "branch_check": "conservative"}
+```
+
+The resolver finds the **takeoff** -- the junction where the unique spur leaves
+the doubled trunk. Bends, trace splits and vias along the spur belong to it.
+The trunk must still reduce to proved parallel groups once that spur is set
+aside, which is the same verification the force path's own
+resolution demands of the same copper. Each simple route from the source to
+the takeoff is a **rail arm**, and every arm and the spur are each judged
+**alone** at the path's full declared current: no current is divided among
+the arms, and no widths are added. An undersized arm or spur is an `error`
+naming which one (`rail arm 2 trace on B.Cu too narrow ...`, `spur trace on
+F.Cu too narrow ...`); an `info` finding names the takeoff, so a path that
+resolved only this way is never mistaken for a unique route. The force path
+over the same copper keeps its own declaration's verdict and pulse rating --
+the probe proof neither waives nor downgrades it.
+
+The proof is not made, and the path stays `ambiguous` saying why, when the
+spur is not unique (a second route reaches the sink from the takeoff) or when
+the trunk does not reduce to a parallel group (a rear rail that detours, a
+mesh). A net that carries an arc or a pour stays `ambiguous` for the reason it
+always did, and a broken spur is `unresolved` as before. `kct pcb
+current-paths-audit` reports the proof as a `branch_proof` block (takeoff in
+sheet coordinates, each arm's and the spur's layers, minimum width, length
+and segments) and as `branch check ... takeoff at (x, y)` / `rail arm N:` /
+`spur:` lines in text output. A path that needs no proof (no loop) resolves
+exactly as it would without the option. Any other `branch_check` value is
+rejected when the sidecar loads.
 
 | Option | Description |
 |--------|-------------|

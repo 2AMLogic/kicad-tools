@@ -38,7 +38,10 @@ from kicad_tools.router.current_paths import (
     CurrentPathSidecar,
     CurrentPathSpec,
     OperatingCase,
+    PathEndpoint,
     parse_current_path_sidecar,
+    parse_current_path_specs,
+    resolve_current_path,
 )
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.validate.rules.path_ampacity import PathAmpacityRule
@@ -399,6 +402,74 @@ def test_pulse_overlap_is_read_only_where_two_pulsed_members_share_copper(
     """Only one of the two paths pulses, so nothing about the feed is left open."""
     findings = _case_findings(_pulsed((4.0, None), (0.7, None)), [_burst_case(overlap)])
     assert not any("NOT determined" in v.message for v in findings)
+
+
+TAP_HEADING = "##### Low-current tap on a verified doubled rail (`branch_check`)"
+
+
+def _tap_section() -> str:
+    return _section(CLI_MD.read_text(encoding="utf-8"), TAP_HEADING)
+
+
+def _published_tap_spec() -> CurrentPathSpec:
+    blocks = _JSON_BLOCK.findall(_tap_section())
+    assert len(blocks) == 1, f"expected the probe declaration, got {len(blocks)}"
+    (spec,) = parse_current_path_specs([json.loads(blocks[0])])
+    return spec
+
+
+def _doubled_rail_board() -> PCB:
+    """The example's node: coincident 5.5 mm rails between J1.1 and J2.1, a 0.4 mm spur to U3.1."""
+    pcb = PCB.create(width=200, height=120, center=False)
+    for ref, x, y in (("J1", 20, 50), ("J2", 120, 50), ("U3", 60, 70)):
+        _add_pad_footprint(pcb, ref=ref, x=x, y=y, net=NET)
+    pcb.add_trace(("J1", "1"), (60, 50), width=5.5, layer="F.Cu", net=NET)
+    pcb.add_trace((60, 50), ("J2", "1"), width=5.5, layer="F.Cu", net=NET)
+    pcb.add_trace(("J1", "1"), ("J2", "1"), width=5.5, layer="B.Cu", net=NET)
+    pcb.add_trace((60, 50), ("U3", "1"), width=0.4, layer="F.Cu", net=NET)
+    return pcb
+
+
+def test_branch_check_example_parses() -> None:
+    spec = _published_tap_spec()
+    assert spec.branch_check == "conservative"
+    assert (spec.source.label(), spec.sink.label()) == ("J1.1", "U3.1")
+    assert spec.continuous_a == 0.001
+    assert spec.reinforcement_eligible is False
+
+
+def test_branch_check_section_states_what_the_resolver_does() -> None:
+    """The section's 40 mm / 160 mm arms and takeoff are what the resolver finds (issue #10799)."""
+    text = " ".join(_tap_section().split())
+    assert "40 mm of front copper or by 160 mm" in text
+    assert "stays `ambiguous` saying why" in text
+    board = _doubled_rail_board()
+    probe = dataclasses.replace(_published_tap_spec(), net_name=NET)
+    published = resolve_current_path(board, probe)
+    assert published.status == "resolved"
+    assert published.branch_proof is not None
+    assert published.branch_proof.takeoff == (60.0, 50.0)
+    assert [
+        round(sum(math.dist(s.start, s.end) for s in arm)) for arm in published.branch_proof.arms
+    ] == [40, 160]
+    assert sum(math.dist(s.start, s.end) for s in published.branch_proof.spur) == pytest.approx(
+        20.0
+    )
+    # Without the option the same declaration is the ambiguous one the section opens with.
+    plain = dataclasses.replace(probe, branch_check=None)
+    assert resolve_current_path(board, plain).status == "ambiguous"
+    # ...and the 30 A declaration over the same copper resolves as one parallel group.
+    force = dataclasses.replace(
+        probe,
+        name="BANK_FORCE",
+        sink=PathEndpoint("J2", "1"),
+        continuous_a=30.0,
+        reinforcement_eligible=True,
+        branch_check=None,
+    )
+    resolved = resolve_current_path(board, force)
+    assert resolved.status == "resolved"
+    assert len(resolved.parallel_groups) == 1
 
 
 def _heading_slugs(markdown: str) -> set[str]:

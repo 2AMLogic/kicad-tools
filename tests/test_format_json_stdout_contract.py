@@ -75,6 +75,7 @@ CONTRACT_ARGV: dict[str, list[str]] = {
     "creepage": ["{pcb}", "--min", "1.0"],
     "creepage-export-rules": ["{pro}"],
     "repair-creepage": ["{pcb}", "--min", "1.0", "--dry-run"],
+    "finished-width": ["{pcb}"],
     # Issue #9582: deliberately-absent inputs walk the JSON error path
     # ({"error": ..., "success": false}); no fixture files needed.
     "voltage-map-merge": ["{dir}/missing_a.json", "{dir}/missing_b.json", "-o", "{dir}/env.json"],
@@ -514,6 +515,7 @@ NEEDS_KICAD_CLI: frozenset[str] = frozenset(
     {
         "erc parse",
         "drc",
+        "finished-width",
         "fix-drc",
         "repair-clearance",
         "fix-erc",

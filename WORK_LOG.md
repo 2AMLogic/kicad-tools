@@ -16,6 +16,70 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-29
 
+- **PR #10851**: fix(drc): keep an acute tap with the staircase rewrite its entry uncovers
+- **PR #10850**: fix(board07): mirror the TMDS_D2_N in-via stub onto TMDS_D2_P
+- **PR #10848**: fix: recognize package-bound assembly spacing reviews during verification
+- **PR #10838**: fix: refuse incomplete saved-fill DRC and check reports in the bundle publisher
+- **Issue #10847** (closed): Clear a Board 03 acute tap together with its newly exposed JOY_X staircase
+- **Issue #10844** (closed): Readiness verification drops the recorded Board 02 assembly gap review
+- **Issue #10843** (closed): Board 07 coupled route exceeds its TMDS_D2 skew limit after retuning
+- **Issue #10823** (closed): Board publisher's saved-fill DRC and check-report gates still read a failed kicad-cli run as clean
+- **PR #10837**: feat(fix-drc): straighten two-segment pad escapes by relocating their plane via
+- **PR #10840**: fix: allow clean resolved-land entries in mask-copper gap checks
+- **PR #10816**: fix: name sub-0.01 mm endpoint gaps when curved board outlines refuse placement
+- **PR #10544**: perf(router): prove a timed-out connection from its goal side before repeating its search
+- **Issue #10822** (closed): fix-drc: straighten a two-segment pad escape by relocating its plane via
+- **Issue #10801** (closed): repair_mask_copper gap checks still refuse a leg ending on a two-pad land short of its opening
+- **Issue #10811** (closed): Curved Edge.Cuts outlines lose the 0.01mm stitching tolerance board-wide
+- **PR #10826**: Check finished hole-to-hole pitch in assembly preflight
+- **PR #10833**: test: re-pin board 02 route length to 318.87mm after the #9424 mask-opening shortcut guard
+- **PR #10832**: fix(export): surface placed MPN on unassessed SMD land patterns
+- **Issue #10853** (closed): Curved-outline gap diagnostic names only one gap when a board has several
+- **Issue #10825** (closed): Mounting-hole preflight: check the finished hole-to-hole pitch interval
+- **Issue #10852** (closed): Dead "nominal" arm in the mounting-hole-fit OK message after #10825
+- **Issue #10828** (closed): Investigate the historical Board 02 route moving from 318.78 to 318.87 mm on both platforms
+- **Issue #10830** (closed): SMD land preflight drops the placed MPN from unassessed findings
+- **PR #10831**: fix: bound current-path via fanouts by a custom pad's authored copper, not its anchor
+- **PR #10791**: feat: record one HV isolation result per declared readiness installation state
+- **PR #10794**: fix(boards): reissue Board 02 with the corrected VCC route
+- **PR #10792**: Export with authored project rules and verify saved copper
+- **PR #10821**: feat: screen path ampacity at the fabricator's finished trace width
+- **PR #10820**: perf: batch creepage endpoint visibility across slot vertices
+- **PR #10804**: fix: judge prospective own-pad entries against the resolved mask land
+- **PR #10814**: fix(parts): label later search pages and keep the live diagnostic on the offline page decline
+- **PR #10808**: fix(drc): accept exact physical gap band edges
+- **PR #10786**: Select creepage comparisons from named net groups
+- **PR #10829**: docs(changelog): cite the mask-opening border report
+- **PR #10507**: fix(boards): declare Board 07's reviewed class widths and re-pin its SDRAM evidence
+- **PR #10805**: test(route): isolate deadline cases from shared output locks
+- **PR #10795**: Measure the copper border around each matched mask opening
+- **PR #10800**: Resolve current paths on authored custom SMD lands
+- **PR #10772**: fix(boards): stage the root schematic for the bundle publisher's parity gate
+- **PR #10532**: Expand BOM reference intervals with matching designator suffixes
+- **PR #10789**: Reuse cutout interiors in the creepage visibility graph
+- **PR #10783**: Reject ambiguous voltage maps in single-state readiness receipts
+- **PR #10776**: feat(parts): page through live component searches
+- **PR #10780**: Support rounded Edge.Cuts slots in reference placement
+- **Issue #10824** (closed): Current-path via-fanout bounds use a custom pad's anchor `size`, not its authored copper extent
+- **Issue #10782** (closed): Record every required installation voltage map in the manufacturing readiness receipt
+- **Issue #10671** (closed): Board 02: the current recipe routes a different board than the committed reviewed PCB (8 power segments at C1)
+- **Issue #10790** (closed): Expose the authored KiCad project and rules as the rule source for manufacturing exports
+- **Issue #10803** (closed): Screen current paths against the fabricator’s finished trace-width tolerance
+- **Issue #10818** (closed): Creepage source/sink seeding is now the per-pair cost on many-vertex slots
+- **Issue #10784** (closed): clean_own_pad_entry ignores the resolved land the mask checker now uses (two-pad terminals, separate apertures)
+- **Issue #10810** (closed): parts search --page: untested currentPage wiring, lost live diagnostic on the offline decline, and unlabelled later pages in text output
+- **Issue #10807** (closed): Exact 0.150 mm pad gaps fail the 2 oz fabrication band after coordinate subtraction
+- **Issue #10785** (closed): creepage: select and report comparisons between named net groups in an operating state
+- **Issue #10385** (closed): Refresh maintained board schematics after the instance Datasheet fix
+- **Issue #10451** (closed): Restore Board 07 SDRAM validation and evidence publication under the reviewed net classes
+- **Issue #10797** (closed): test flake: test_finite_main_is_supervised_without_resetting_budget shares its output lock
+- **Issue #10793** (closed): Report the minimum copper border around attributed solder-mask openings
+- **Issue #10798** (closed): Current-path audit rejects an ordinary trace landed on a SOT-89 custom collector tab
+- **Issue #10764** (closed): Build/runtime failure on main: Board 04 parity publisher omits the root schematic
+- **Issue #10530** (closed): Expand BOM numeric reference ranges with a shared suffix such as Q1A-Q4A
+- **Issue #10787** (closed): Avoid re-buffering every cutout for each edge of the creepage visibility graph
+- **Issue #10775** (closed): Let parts search inspect later catalogue pages when package filtering is incomplete
+- **Issue #10777** (closed): A rounded relay slot makes every silkscreen designator unplaceable
 - **PR #10769**: fix(boards): judge board 04's staircase replacements under the board's mask policy
 - **PR #10788**: docs: correct Board 03 acute-junction count in the changelog
 - **PR #9711**: fix: routed-DRC identity gate fails on incomplete mask_to_copper pass, CI runs it pinned
@@ -4615,24 +4679,6 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - **PR #5822**: fix(readiness): bind the HV isolation gate to a measured audit, not free text
 - **Issue #5808** (closed): create-pcb: ignores project fp-lib-table and exits successfully after omitting required components
 - **PR #5819**: fix: create-pcb resolves footprints via project fp-lib-table, fails loudly on drops
-
-### 2026-09-29
-
-- **PR #5806**: chore(loom): pin #5783's lease-guard files so resync stops failing
-- **PR #5799**: docs(research): benchmark KRT on boards 04/05/07 and fix the harness timeout leak
-- **Issue #5790** (closed): research: extend KRT benchmark to boards 04/05/07 (fanout, length-matching, dense bundles) + fix reproduce command
-- **PR #5797**: fix(router): default kct route to reserve declared plane layers from signal
-- **PR #5796**: chore(claude): fix malformed ./scripts/** Bash permission rules
-- **PR #5794**: fix(router): exclude already-connected nets from --preserve-existing route set
-- **PR #5793**: chore(loom): discover_epic_children gains a title-prefix epic-child source
-- **PR #5792**: chore(loom): scope sweep-lease peer check to same-issue, add worktree co-occupancy guard
-- **Issue #5791** (closed): champion-common.md: discover_epic_children misses title-prefix-only phase issues (recurred on #5774 and #5784)
-- **Issue #5789** (closed): kct route routes signals on declared reference-plane layers by default (board 06: 22.8 mm on In1.Cu); default --reserve-plane-layers on
-- **Issue #5788** (closed): kct route --preserve-existing re-routes already-complete nets and drops their copper (board 06a: 64/64 LVDS segments lost)
-- **Issue #5783** (closed): loom: sweep-lease mechanism failed to prevent 4-way concurrent claim + worktree collision on issue #5781
-- **PR #5780**: ci(release): tag merged release SHA, GitHub Release, PyPI check (#5777)
-- **Issue #5777** (closed): [Epic #5774] Phase 3: tag merged SHA, publish via workflow_call, GitHub Release on release-PR merge
-- **Issue #5774** (closed): Epic: automated daily releases through CI
 
 ### 2026-07-20 (evening)
 

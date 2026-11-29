@@ -401,6 +401,11 @@ def _dispatch_command(args) -> int:
 
         return run_creepage_command(args)
 
+    elif args.command == "finished-width":
+        from .commands.finished_width import run
+
+        return run(args)
+
     elif args.command == "creepage-export-rules":
         from .commands.creepage_export_rules import run_creepage_export_rules_command
 

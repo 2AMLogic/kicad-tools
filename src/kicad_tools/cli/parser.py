@@ -239,6 +239,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_bom_parser(subparsers)
     _add_check_parser(subparsers)
     _add_creepage_parser(subparsers)
+    _add_finished_width_parser(subparsers)
     _add_creepage_export_rules_parser(subparsers)
     _add_voltage_map_merge_parser(subparsers)
     _add_sch_parser(subparsers)
@@ -691,6 +692,12 @@ def _add_bom_parser(subparsers) -> None:
         default=1,
         help="Number of boards (for availability check or validation)",
     )
+
+
+def _add_finished_width_parser(subparsers) -> None:
+    from .commands.finished_width import add_parser
+
+    add_parser(subparsers)
 
 
 def _add_creepage_parser(subparsers) -> None:
@@ -3123,7 +3130,12 @@ def _add_pcb_parser(subparsers) -> None:
     pcb_prune.add_argument(
         "--nets",
         metavar="NET[,NET...]",
-        help="Only prune these nets (comma-separated names); other copper is untouched",
+        help="Only prune these nets (comma-separated names); other copper is untouched. "
+        "A named net the current-paths sidecar does not declare is also simplified "
+        "(Issue #10819): a loop closed through vias, or a dead branch ending in a via, "
+        "is cut together with the vias it leaves stranded or orphaned. The default pass "
+        "reports but leaves such copper, since cutting the tracks alone would leave a "
+        "dangling via; without --nets those branches are listed under uncut_loops",
     )
     pcb_prune.add_argument(
         "--region",

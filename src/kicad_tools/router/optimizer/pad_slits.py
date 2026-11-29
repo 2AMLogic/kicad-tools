@@ -547,8 +547,8 @@ def mask_opening_check(
     The check counts such ``(segment, opening)`` defects on the chain before
     and after the rewrite and declines it only when the count grows.  Defects
     the incoming chain already carries are not charged to the rewrite, so a
-    shortcut that trades one for a cleaner shape is kept.  Pads without a net
-    or a standard shape and vias are not modelled.  *mask_margin* is the
+    shortcut that trades one for a cleaner shape is kept.  Vias and pads
+    without a standard shape or a net are not modelled.  *mask_margin* is the
     board's solder-mask expansion (0 when the board declares none); openings
     and copper are compared with the plot's construction budget
     (``_MASK_UNCERTAINTY_MM``, the one ``drc.repair_mask_copper`` judges
@@ -558,7 +558,12 @@ def mask_opening_check(
     same number inside it (Issue #10758) is judged against the whole land, as
     the checker judges it (:func:`kicad_tools.validate.mask_copper.resolve_mask_land`):
     a leg that ends on the land under mask, short of the opening, is its own
-    pad's entry there, not copper beside the opening (Issue #10784).
+    pad's entry there, not copper beside the opening (Issue #10784).  A
+    separate, unnumbered mask-only aperture over a numbered land (Issue
+    #10323) is likewise judged against the land it resolves to and keyed by
+    that land's net and copper layer, so same-net copper laid across it is
+    declined as the checker flags it (Issue #10802); an aperture that is not
+    exactly one land's is not modelled.
     """
     if (
         grid is None
@@ -586,19 +591,35 @@ def mask_opening_check(
             return [layer for _side, layer in sides if layer.kicad_name in names or "*.Cu" in names]
         return [layer for _side, layer in sides] if pad.through_hole else [pad.layer]
 
+    def mask_layers(authored) -> list[Layer]:
+        return [layer for side, layer in sides if side in authored or "*.Mask" in authored]
+
     # Every pad on each copper layer, as the own-land resolver reads it: the
     # copper-only land under a masked pad has no opening of its own to model.
     lands: dict[Layer, list[LandPad]] = defaultdict(list)
-    pads: list[tuple[Pad, tuple[str, ...], dict[Layer, LandPad]]] = []
+    pads: list[tuple[Pad, tuple[str, ...], dict[Layer, LandPad], bool]] = []
     for pad_index, pad in enumerate(grid.pads):
         if pad.steiner_point:
+            continue
+        authored = tuple(pad.authored_layers)
+        # The routing layer defaults to F.Cu even for a paste-only pad. Such
+        # a pad contributes neither copper nor an opening to the mask check.
+        if authored and not any(name.endswith((".Cu", ".Mask")) for name in authored):
             continue
         copper = _contact_outline(pad, plotted=True)
         if copper is None or copper.is_empty:
             continue
-        authored = tuple(pad.authored_layers)
+        # A separate mask-only aperture (Issue #10323) is unnumbered, netless
+        # and on no copper layer: the resolver reads it as a mask-only owner
+        # with no copper of its own.
+        aperture = (
+            not pad.pin
+            and not pad.net_name
+            and not any(name.endswith(".Cu") for name in authored)
+            and any(name.endswith(".Mask") for name in authored)
+        )
         entries: dict[Layer, LandPad] = {}
-        for layer in copper_layers(pad, authored):
+        for layer in mask_layers(authored) if aperture else copper_layers(pad, authored):
             masked = (
                 f"{layer.kicad_name.replace('.Cu', '.Mask')}" in authored or "*.Mask" in authored
             )
@@ -613,19 +634,20 @@ def mask_opening_check(
                 pad.component_id or pad.ref,
                 pad.pin or None,
                 pad.net_name,
-                copper,
+                None if aperture else copper,
                 opening if masked else None,
                 authored,
-                True,
+                not aperture,
             )
-            lands[layer].append(entries[layer])
-        pads.append((pad, authored, entries))
+            if not aperture:
+                lands[layer].append(entries[layer])
+        pads.append((pad, authored, entries, aperture))
     openings: dict[tuple[int, Layer], list[tuple[BaseGeometry, BaseGeometry, str]]] = defaultdict(
         list
     )
-    for pad, authored, entries in pads:
+    for pad, authored, entries, aperture in pads:
         kind = f"pad:{pad.shape}"
-        if not pad.net or kind not in _MASK_ENTRY_PAD_KINDS:
+        if kind not in _MASK_ENTRY_PAD_KINDS or not (pad.net or aperture):
             continue
         for layer, entry in entries.items():
             if entry.mask is None or entry.mask.is_empty:
@@ -633,9 +655,18 @@ def mask_opening_check(
             # The copper the checker judges this opening against: the pad's
             # own, unless its footprint describes a larger land under it.
             owner_copper, land = resolve_mask_land(entry, entry.mask, lands[layer])
+            if owner_copper is None:
+                continue
+            # A separate aperture has no net of its own: its opening is keyed
+            # by the numbered land the resolver found under it.
+            net = pad.net
+            if not net:
+                if land is None:
+                    continue
+                net = grid.pads[land.identity].net
             # Eligibility is judged on the enclosing land's own kind, as the
             # checker does (``eligibility_owner``).
-            openings[pad.net, layer].append(
+            openings[net, layer].append(
                 (entry.mask, owner_copper, land.kind if land is not None else entry.kind)
             )
     if not openings:
