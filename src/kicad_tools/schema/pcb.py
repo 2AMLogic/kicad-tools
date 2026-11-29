@@ -12,7 +12,7 @@ import os
 import re
 import tempfile
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
 from inspect import getattr_static
@@ -776,11 +776,11 @@ def flip_footprint_children_to_back(
                 _negate_node_y(at_node)
                 local = at_node.get_float(2) or 0.0
                 _set_text_at_angle(at_node, _normalize_text_angle(180.0 + rotation - local), None)
-            _mirror_text_effects(child)
+            toggle_text_mirror_effects(child)
         elif tag is not None and tag.startswith(_FP_GRAPHIC_TAG_PREFIXES):
             _flip_layer_children(child, copper_layers)
             if tag == "fp_text_box":
-                _mirror_text_effects(child)
+                toggle_text_mirror_effects(child)
             _mirror_local_y(child)
         elif tag == "zone":
             _flip_layer_children(child, copper_layers)
@@ -804,8 +804,51 @@ def _flip_layer_children(node: SExp, copper_layers: int = 2) -> None:
             ]
 
 
-def _mirror_text_effects(text_node: SExp) -> None:
-    """Add ``mirror`` to a text's ``(effects (justify ...))`` (creating it)."""
+def _layer_toggles_text_mirror(layer: str) -> bool:
+    """Whether KiCad's footprint flip toggles ``mirror`` on a text in *layer*.
+
+    Measured black-box against the CI-pinned ``pcbnew`` 10.0.6 across the
+    standard board layers (Issue #10918): ``F.*``, ``B.*`` and every inner
+    copper layer ``In1.Cu``..``In30.Cu`` toggle -- ``In<N>.Cu`` even on a board
+    with too few copper layers for the flip to rename the layer -- while the
+    side-neutral ``*.User``, ``Edge.Cuts``, ``Margin``, ``Rescue`` and
+    ``User.N`` layers keep their text exactly as authored.
+    """
+    return layer.startswith(("F.", "B.")) or bool(re.fullmatch(r"In\d+\.Cu", layer))
+
+
+def toggle_text_mirror_tokens(layer: str, justify: Iterable[str]) -> tuple[str, ...]:
+    """Toggle ``mirror`` in a text's justify *tokens* iff *layer* is side-specific.
+
+    The in-memory counterpart of :func:`toggle_text_mirror_effects`, for the
+    parsed ``FootprintText.justify`` tuple: ``mirror`` is appended when absent
+    and removed when present, other tokens keeping their order.  A text on a
+    side-neutral layer (:func:`_layer_toggles_text_mirror`) comes back as it
+    went in.
+    """
+    tokens = tuple(justify)
+    if not _layer_toggles_text_mirror(layer):
+        return tokens
+    if "mirror" in tokens:
+        return tuple(token for token in tokens if token != "mirror")
+    return (*tokens, "mirror")
+
+
+def toggle_text_mirror_effects(text_node: SExp) -> bool:
+    """Toggle ``mirror`` in a text's ``(effects (justify ...))`` as KiCad's flip does.
+
+    Only a text on a side-specific layer (:func:`_layer_toggles_text_mirror`)
+    is touched (Issue #10918).  There an absent ``mirror`` is added -- creating
+    the ``(effects)`` node, the ``(justify)`` node or both when missing -- and
+    a present one is removed with the other justify tokens surviving; a
+    ``(justify)`` left empty by the removal is dropped entirely, so a
+    flip-flip restores the authored byte shape (#4736).  Returns whether the
+    flag was toggled.
+    """
+    layer_node = text_node.find_child("layer")
+    layer = layer_node.get_string(0) if layer_node is not None else None
+    if layer is None or not _layer_toggles_text_mirror(layer):
+        return False
     effects = text_node.find_child("effects")
     if effects is None:
         effects = SExp.list("effects")
@@ -813,8 +856,15 @@ def _mirror_text_effects(text_node: SExp) -> None:
     justify = effects.find_child("justify")
     if justify is None:
         effects.append(SExp.list("justify", "mirror"))
-    elif not any(c.is_atom and c.value == "mirror" for c in justify.children):
+    elif any(c.is_atom and c.value == "mirror" for c in justify.children):
+        kept = [c for c in justify.children if not (c.is_atom and c.value == "mirror")]
+        if kept:
+            justify.children = kept
+        else:
+            effects.remove(justify)
+    else:
         justify.append(SExp.atom("mirror"))
+    return True
 
 
 def transform_footprint_zone_nodes(
@@ -6839,7 +6889,7 @@ class PCB:
                 SExp.list("effects", SExp.list("font", SExp.list("size", 1, 1))),
             )
             if fp.layer == "B.Cu":
-                _mirror_text_effects(prop)
+                toggle_text_mirror_effects(prop)
             fp._sexp_node.append(prop)
         fp.properties[name] = value
         return True
@@ -7606,7 +7656,7 @@ class PCB:
             effects.append(font)
             ref_prop.append(effects)
             if is_back:
-                _mirror_text_effects(ref_prop)
+                toggle_text_mirror_effects(ref_prop)
             fp_sexp.append(ref_prop)
 
         if not val_updated:
@@ -7622,7 +7672,7 @@ class PCB:
             effects.append(font)
             val_prop.append(effects)
             if is_back:
-                _mirror_text_effects(val_prop)
+                toggle_text_mirror_effects(val_prop)
             fp_sexp.append(val_prop)
 
         # Append footprint to PCB S-expression tree
