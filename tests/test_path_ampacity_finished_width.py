@@ -174,13 +174,26 @@ class TestTraceWidthTolerance:
     def test_min_finished_width_never_inflates_a_narrower_segment(self) -> None:
         floor = _order_confirmed(min_finished_width_mm=5.45)
         process = _tolerance(minus_pct=20.0)
-        # At or above the floor the confirmed figure is the bound ...
-        assert floor.derated_width_mm(5.5) == pytest.approx(5.45)
-        assert floor.derated_width_mm(6.0) == pytest.approx(5.45)
-        # ... a narrower neck is NOT inflated to it: it falls back to the
+        # A narrower neck is NOT inflated to the floor: it falls back to the
         # process tolerance, or keeps its artwork width when there is none.
         assert floor.derated_width_mm(5.0) == pytest.approx(5.0)
         assert floor.derated_width_mm(5.0, fallback=process) == pytest.approx(4.0)
+
+    def test_min_finished_width_never_derates_below_the_fallback(self) -> None:
+        floor = _order_confirmed(min_finished_width_mm=5.45)
+        process = _tolerance(minus_pct=20.0)
+        # At or above the floor the confirmed figure is the bound while it is
+        # the looser of the two ...
+        assert floor.derated_width_mm(5.5, fallback=process) == pytest.approx(5.45)
+        assert floor.derated_width_mm(6.0, fallback=process) == pytest.approx(5.45)
+        # ... but a 20 mm trunk is held to the process bound (16 mm), not
+        # over-derated to the floor (Issue #10835).
+        assert floor.derated_width_mm(20.0, fallback=process) == pytest.approx(16.0)
+        # Where the two bounds meet (5.45 mm = 80 % of 6.8125 mm) either governs.
+        assert floor.derated_width_mm(6.8125, fallback=process) == pytest.approx(5.45)
+        # With no fallback the floor alone is the bound, however wide the artwork.
+        assert floor.derated_width_mm(6.0) == pytest.approx(5.45)
+        assert floor.derated_width_mm(20.0) == pytest.approx(5.45)
 
     @pytest.mark.parametrize(
         "bound",
@@ -710,6 +723,27 @@ class TestTraceClassOverrides:
         assert element["artwork_width_mm"] == 5.0
         assert element["derated_width_mm"] == pytest.approx(4.0)
         assert element["derated_width_mm"] < floor.min_finished_width_mm
+
+    def test_a_floor_does_not_over_derate_a_trunk_wider_than_the_floor(self) -> None:
+        floor = _order_confirmed(min_finished_width_mm=5.45)
+        rule = PathAmpacityRule(
+            [_bank_spec(trace_class="power_bar")],
+            trace_width_tolerances=TraceWidthToleranceOverrides(trace_classes={"power_bar": floor}),
+            manufacturer_id="jlcpcb",
+        )
+        # A 20 mm trunk in a class whose bars are 5.50 mm: at the profile's
+        # -20% it finishes at 16 mm, clear of the 10.848 mm requirement. Held
+        # to the 5.45 mm floor it would fail -- more strictly than the same
+        # trunk with no order confirmation at all (Issue #10835).
+        results = rule.check(_straight_pcb(20.0), _jlcpcb(1.0))
+        assert _width_errors(results) == []
+        assert results.warnings == []
+        record = _screening(rule)
+        assert record["tolerance_source"] == "trace_class"
+        assert record["status"] == "pass"
+        (element,) = record["elements"]
+        assert element["artwork_width_mm"] == 20.0
+        assert element["derated_width_mm"] == pytest.approx(16.0)
 
     def test_an_undeclared_trace_class_fails_closed(self) -> None:
         rule = PathAmpacityRule(

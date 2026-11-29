@@ -2017,10 +2017,14 @@ The tolerance in force for a path is resolved in this order:
 - **A tolerance sets exactly one bound.** `minus_pct` (percent of the
   artwork width, in `[0, 100)`), `minus_mm` (an absolute reduction, never
   negative) or `min_finished_width_mm` (a confirmed finished-width floor,
-  positive). A floor never inflates copper: a segment at or above the floor
-  is held to the floor, and a narrower one -- a single-sided neck -- falls
-  back to the order default, else the profile's tolerance, else its own
-  artwork width.
+  positive). A floor never inflates copper and never makes the screen
+  stricter than the tolerance it falls back to (issue #10835): a segment at
+  or above the floor is held to the looser of the floor and that fallback's
+  bound -- the order default, else the profile's tolerance -- so a 20 mm
+  trunk in a class confirmed at 5.45 mm is screened at 16 mm under JLCPCB's
+  −20 %, not over-derated to 5.45 mm; a narrower one, a single-sided neck,
+  takes the fallback bound outright, or its own artwork width when there is
+  none. With no fallback at all the floor alone is the bound.
 - **Provenance is mandatory.** Every entry carries `source`, `retrieved`
   (an ISO date) and `basis`, one of `capability_page` (the fab's published
   figure) or `order_confirmed` (a minimum the fab confirmed for this
