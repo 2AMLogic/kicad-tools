@@ -166,6 +166,9 @@ class ManufacturingConfig(AssemblyConfig):
     # Append configuration fields to preserve positional callers.
     readme_text: str | None = None
 
+    # Readiness supplies its check gate's selected file during normalization.
+    archive_current_paths: bool = True
+
 
 @dataclass
 class ManufacturingResult:
@@ -818,6 +821,7 @@ def _create_project_zip(
     *,
     project_root: Path | None = None,
     net_class_map: bytes | None = None,
+    current_paths: bytes | None = None,
 ) -> Path:
     """Create a ZIP containing the KiCad project files.
 
@@ -954,6 +958,8 @@ def _create_project_zip(
             zf.write(alias, layout.names[alias])
         if net_class_map is not None:
             zf.writestr(layout.net_class_map_member, net_class_map)
+        if current_paths is not None:
+            zf.writestr(layout.current_paths_member, current_paths)
         if layout.record is not None:
             zf.writestr(layout.record_name, layout.record)
 
@@ -3000,14 +3006,11 @@ class ManufacturingPackage:
             logger.warning(msg)
             result.warnings.append(msg)
         try:
-            from ..router.current_paths import (
-                discover_current_paths_sidecar,
-                load_current_path_specs,
-            )
+            from ..router.current_paths import parse_current_path_specs
 
-            cpath = discover_current_paths_sidecar(pcb_path)
-            if cpath is not None:
-                exempt |= {spec.net_name for spec in load_current_path_specs(cpath)}
+            if self._current_paths_input is not None:
+                _, raw = self._current_paths_input
+                exempt |= {spec.net_name for spec in parse_current_path_specs(json.loads(raw))}
         except Exception as e:  # noqa: BLE001
             msg = f"ignoring unreadable current-paths sidecar for ampacity rules: {e}"
             logger.warning(msg)
@@ -3081,17 +3084,32 @@ class ManufacturingPackage:
         pcb = self._lookup_pcb_path
         board_dir = pcb.parent.resolve()
         path = config.net_class_map_path or _discover_net_class_map_sidecar(board_dir / pcb.name)
+        return self._read_sidecar_input(path, "Net-class map", config.net_class_map_path is None)
+
+    @cached_property
+    def _current_paths_input(self) -> tuple[Path, bytes] | None:
+        from ..router.current_paths import discover_current_paths_sidecar
+
+        pcb = self._lookup_pcb_path
+        path = discover_current_paths_sidecar(pcb.parent.resolve() / pcb.name)
+        return self._read_sidecar_input(path, "Current paths", True)
+
+    def _read_sidecar_input(
+        self, path: Path | None, label: str, discovered: bool
+    ) -> tuple[Path, bytes] | None:
         if path is None:
             return None
+        config = self._reviewed.live_config if self._reviewed is not None else self.config
+        board_dir = self._lookup_pcb_path.parent.resolve()
         boundary = (config.project_root or board_dir).resolve()
-        if config.project_root is None and config.net_class_map_path is None:
+        if config.project_root is None and discovered:
             # Discovery also supports a sibling output directory. Keep the
             # literal directory as the boundary so a symlink cannot move it.
             if path.parent == board_dir.parent / "output":
                 boundary = board_dir.parent / "output"
         resolved = path.resolve()
         if not resolved.is_relative_to(boundary):
-            raise PermissionError(f"Net-class map {path} resolves outside {boundary}")
+            raise PermissionError(f"{label} {path} resolves outside {boundary}")
         return resolved, resolved.read_bytes()
 
     def _load_net_classes(self, result: ManufacturingResult) -> list | None:
@@ -4167,6 +4185,7 @@ class ManufacturingPackage:
         """Create ZIP of KiCad project files."""
         try:
             selected = self._net_class_map_input
+            paths = self._current_paths_input if self.config.archive_current_paths else None
             result.project_zip_path = _create_project_zip(
                 self.pcb_path,
                 out_dir,
@@ -4174,6 +4193,7 @@ class ManufacturingPackage:
                 schematic_path=self.schematic_path,
                 project_root=self.config.project_root,
                 net_class_map=selected[1] if selected is not None else None,
+                current_paths=paths[1] if paths is not None else None,
             )
         except Exception as e:
             result.errors.append(f"Project ZIP creation failed: {e}")
