@@ -75,7 +75,7 @@ class ManufacturingConfig(AssemblyConfig):
     board (``kct export --verify-reviewed-copper``, Issue #10492); it is off by
     default. An export of that kind prepares rules, refill and silk on a
     private working copy, so the checked-out board and its siblings are never
-    written, and it needs ``include_gerbers`` and ``emit_drc_constraints``.
+    written. It needs Gerbers and either generated rules or a sibling KiCad project.
     """
 
     # Report settings
@@ -2042,10 +2042,13 @@ class ManufacturingPackage:
                 "the saved board, so it cannot be combined with --no-gerbers"
             )
             return False
-        if not self.config.emit_drc_constraints:
+        if (
+            not self.config.emit_drc_constraints
+            and not self.pcb_path.with_suffix(".kicad_pro").is_file()
+        ):
             result.errors.append(
-                "Reviewed-copper verification keeps the manufacturer rule generation "
-                "(emit_drc_constraints), so the two cannot be combined"
+                "Reviewed-copper verification needs a sibling .kicad_pro when native "
+                "rule generation (emit_drc_constraints) is disabled"
             )
             return False
         return True
@@ -4217,6 +4220,13 @@ class ManufacturingPackage:
         """Write manifest.json with SHA256 checksums."""
         try:
             manifest = _build_manifest(result, self.pcb_path, self.manufacturer)
+            if not self.config.emit_drc_constraints:
+                from ..sidecars import resolve_project_rules
+
+                rules = resolve_project_rules(self.pcb_path, allow_default=True)
+                manifest["native_rule_source"] = (
+                    "existing_project_files" if rules else "kicad_defaults"
+                )
             manifest_path = out_dir / self.config.manifest_name
             manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
             result.manifest_path = manifest_path
