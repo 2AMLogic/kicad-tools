@@ -124,6 +124,100 @@ def test_census_slot_graph_reused_with_independent_source_and_sink_edges(monkeyp
     assert builds == [1]
 
 
+def _reference_seed(geom, segments, node, interiors):
+    """Scalar endpoint search used before the batched implementation (#10818)."""
+    import numpy as np
+    from shapely.geometry import Point
+
+    from kicad_tools.creepage import engine
+
+    if geom.distance(Point(node)) <= 0.0:
+        return 0.0
+    if len(segments) == 0:
+        return math.inf
+    feet = engine._feet_on_segments(node[None, :], segments)[0]
+    starts = np.concatenate([feet, segments[:, 0, :], segments[:, 1, :]])
+    lengths = np.hypot(starts[:, 0] - node[0], starts[:, 1] - node[1])
+    return engine._first_admissible(
+        lengths, starts, np.broadcast_to(node, starts.shape), interiors, math.inf
+    )
+
+
+def test_batched_seeds_match_scalar_for_random_shapes_and_slots(monkeypatch):
+    import numpy as np
+    from shapely.geometry import GeometryCollection, LineString, MultiPolygon, Point, Polygon
+
+    from kicad_tools.creepage import engine
+
+    # Exercise multiple chunks and progressive candidate batches on these small fixtures.
+    monkeypatch.setattr(engine, "_SEED_BATCH_CANDIDATES", 32)
+    rng = np.random.default_rng(10818)
+    for _ in range(12):
+        x, y = rng.uniform(-2, 2, size=2)
+        slot = LineString([(x, -1), (y, 1)]).buffer(0.5, quad_segs=8)
+        interiors = engine._obstacle_interiors([slot, _box(3, -3, 4, -2)])
+        nodes = np.vstack([np.asarray(slot.exterior.coords)[:-1], rng.uniform(-5, 5, size=(12, 2))])
+        shapes = [
+            Point(x - 2, y),
+            LineString([(x - 3, y), (x, y + 1)]),
+            MultiPolygon([_box(-5, -4, -4, -3), _box(x, y, x + 1, y + 1)]),
+            Polygon([(-5, -5), (-5, 5), (5, 5), (5, -5)], [list(slot.exterior.coords)]),
+            GeometryCollection(),
+        ]
+        for geom in shapes:
+            segments = engine._boundary_segments(geom)
+            expected = [_reference_seed(geom, segments, node, interiors) for node in nodes]
+            actual = engine._seed_lengths(geom, segments, nodes, interiors)
+            assert actual.tobytes() == np.asarray(expected, dtype=float).tobytes()
+
+
+def test_detour_batches_seed_visibility_on_a_warm_slot(monkeypatch):
+    import shapely
+    from shapely.geometry import LineString
+
+    from kicad_tools.creepage import engine
+
+    slot = LineString([(0, -1), (0, 1)]).buffer(0.5, quad_segs=16)
+    cutouts = engine._CensusCutouts([slot])
+    vertex_count = len(cutouts.visibility.vertices)
+    intersects = shapely.intersects
+    calls = 0
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return intersects(*args, **kwargs)
+
+    monkeypatch.setattr(shapely, "intersects", counted)
+    a, b = _box(-1.5, -0.2, -1.0, 0.2), _box(1.0, -0.2, 1.5, 0.2)
+    assert engine._shortest_detour(a, b, cutouts) == pytest.approx(3.4333759396433754, abs=1e-9)
+    assert calls < vertex_count  # The scalar seeder called intersects once per vertex per end.
+
+
+def test_seed_boundary_contact_and_occlusion():
+    import numpy as np
+    from shapely.geometry import Point, Polygon
+
+    from kicad_tools.creepage import engine
+
+    shape = _box(-2, -1, -1, 1)
+    nodes = np.asarray([(-1.5, 0), (-1, 1), (0, 0), (2, 0)], dtype=float)
+    barrier = _box(-0.5, -2, 0.5, 2)
+    segments = engine._boundary_segments(shape)
+    expected = [0.0, 0.0, math.inf, math.inf]
+    assert engine._seed_lengths(shape, segments, nodes, [barrier]).tolist() == expected
+    assert engine._seed_lengths(shape, segments[:0], nodes, []).tolist() == expected
+    assert engine._seed_lengths(shape, segments, nodes[:0], []).size == 0
+
+    # A single point of contact with the shrunk interior blocks an endpoint seed.
+    point = Point(-1, 0)
+    tangent = Polygon([(0, 0), (1, 1), (-1, 1)])
+    tangent_seed = engine._seed_lengths(
+        point, engine._boundary_segments(point), np.array([[1.0, 0.0]]), [tangent]
+    )
+    assert tangent_seed[0] == math.inf
+
+
 def test_offset_cutout_not_between_pair_does_not_lengthen():
     # A mounting-hole cutout well above the straight path must not detour it.
     a = _box(0.0, -0.5, 1.0, 0.5)
