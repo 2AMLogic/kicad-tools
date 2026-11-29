@@ -81,6 +81,7 @@ from kicad_tools.drc.repair_drill_clearance import DrillClearanceRepairer, Drill
 from kicad_tools.drc.repair_mask_copper import (
     PASS_THROUGH_MARGIN_MM,
     MaskCopperRepairer,
+    MaskEscapeAction,
     MaskFragmentAction,
     MaskNudgeAction,
     MaskPourReliefAction,
@@ -2233,21 +2234,52 @@ def _run_mask_pass(
                         raise CreepageVerificationError(message)
                     raise RuntimeError(message)
 
-            def lost_contacts() -> set[str]:
+            def lost_planes(checker: MaskCopperRepairer) -> set[str]:
+                """Escape actions whose via no longer touches the plane it left.
+
+                The refill is what rejoins a relocated plane via to its zone
+                (issue #10822), so the contact the repair verified before the
+                move is read again from the saved fills here.
+                """
+                return {
+                    act.uuid
+                    for act in result.actions
+                    if isinstance(act, MaskEscapeAction)
+                    and not set(act.plane_zones) <= checker.plane_contact_zones(act.uuid)
+                }
+
+            def lost_contacts(checker: MaskCopperRepairer, *, planes: bool = False) -> set[str]:
                 if not contact_nets:
                     return set()
-                checker = MaskCopperRepairer(candidate)
                 removed = {
                     act.uuid for act in result.actions if isinstance(act, MaskFragmentAction)
                 }
+                # A straightened escape folds one leg into the other on
+                # purpose (issue #10822); that leg has no successor to compare.
+                removed |= {
+                    uid for act in result.actions for uid in getattr(act, "removed_uuids", ())
+                }
                 if removed:
-                    return checker.disconnected_copper_nets(before, contact_nets, removed=removed)
-                return checker.disconnected_copper_nets(before, contact_nets)
+                    lost = checker.disconnected_copper_nets(before, contact_nets, removed=removed)
+                else:
+                    lost = checker.disconnected_copper_nets(before, contact_nets)
+                if planes:
+                    # Only the fail-closed check after the final refill treats a
+                    # lost plane as the net's lost contact; the per-action
+                    # grading reverts the escape alone, under its own reason.
+                    lost |= {
+                        net
+                        for act in result.actions
+                        if isinstance(act, MaskEscapeAction) and act.uuid in lost_planes(checker)
+                        for net in _mask_action_nets(act)
+                    }
+                return lost
 
             # Refill zone pours before grading so moved tracks and via antipads
             # are checked against the copper that will actually be published (#9939).
             if has_zones:
                 refill_candidate()
+            checker = MaskCopperRepairer(candidate) if result.actions else None
             _verify_mask_actions(
                 result,
                 report,
@@ -2257,13 +2289,14 @@ def _run_mask_pass(
                 pad_islands,
                 creepage_before=load_path if audit else None,
                 pass_number=pass_number,
-                lost_contacts=lost_contacts(),
+                lost_contacts=lost_contacts(checker) if checker is not None else set(),
+                lost_planes=lost_planes(checker) if checker is not None else set(),
                 guard_baseline=guard_baseline,
             )
             if result.actions and result.repaired < proposed:
                 if has_zones:
                     refill_candidate()
-                lost = lost_contacts()
+                lost = lost_contacts(MaskCopperRepairer(candidate), planes=True)
                 if lost:
                     raise _MaskPadConnectionLost(
                         f"saved repair disconnected copper on {', '.join(sorted(lost))}"
@@ -2412,6 +2445,7 @@ _VERIFY_DISPOSITIONS = frozenset(
         "creepage_worse",
         "new_drc_error",
         "would_bend_trace",
+        "plane_contact_lost",
     }
 )
 
@@ -2821,8 +2855,13 @@ def _action_finding_persists(
 
     A pour relief edits one pad of a zone (issue #10664), so for it only an
     error on that pad counts; every other action owns its whole conductor.
+    An escape straightening (issue #10822) owns the via it moved and the
+    reused leg the reported segment became, so an error naming either counts.
     """
     persisting = _persisting_mask_conductors(violations, parents)
+    if isinstance(action, MaskEscapeAction):
+        owned = {action.uuid, *(uuid for _kind, uuid, *_ in action.points)}
+        return bool(owned & persisting)
     if action.uuid not in persisting:
         return False
     if isinstance(action, MaskPourReliefAction):
@@ -2839,6 +2878,7 @@ def _verify_mask_actions(
     pad_islands: dict[str, list[frozenset]],
     *,
     lost_contacts: set[str] | None = None,
+    lost_planes: set[str] | frozenset[str] = frozenset(),
     guard_baseline: DRCReport | None = None,
     creepage_before: Path | None = None,
     pass_number: int = 1,
@@ -2911,6 +2951,10 @@ def _verify_mask_actions(
     for act in result.actions:
         if after is None:
             revert.append((act, "recheck_unavailable"))
+        elif act.uuid in lost_planes:
+            # The refilled plane no longer reaches the relocated via; put the
+            # via and both original legs back before any other grading.
+            revert.append((act, "plane_contact_lost"))
         elif _mask_action_nets(act) & disconnected:
             revert.append((act, "pad_connection_lost"))
         elif unattributed_mask_finding or _mask_action_touches(act, touched):
@@ -3631,6 +3675,17 @@ def _print_json(
                     "displacement_mm": round(a.displacement_mm, 4),
                     "connections": len(getattr(a, "added_segments", ())) + len(a.bends),
                     "reverted": (bool(rolled_back) or (a.uuid in reverted_uuids)),
+                    # An escape straightening (issue #10822) reports the via it
+                    # moved and both original legs beside the common fields.
+                    **(
+                        {
+                            "via_uuid": a.uuid,
+                            "segments": list(a.segments),
+                            "plane_zones": list(a.plane_zones),
+                        }
+                        if isinstance(a, MaskEscapeAction)
+                        else {}
+                    ),
                 }
                 for a in mask_result.actions
             ],
@@ -4031,6 +4086,11 @@ def _print_text(
                 f"({mask_act.new_x:.4f}, {mask_act.new_y:.4f}) "
                 f"{mask_act.displacement_mm:.4f}mm"
             )
+            if isinstance(mask_act, MaskEscapeAction):
+                print(
+                    f"    via {mask_act.uuid}; segments {', '.join(mask_act.segments)} "
+                    "-> one straight escape"
+                )
         if len(mask_result.actions) > 5:
             print(f"  ... and {len(mask_result.actions) - 5} more")
         if mask_result.unrepaired:

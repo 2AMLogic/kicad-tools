@@ -47,6 +47,19 @@ Three further shapes the same-net error population takes (issue #10664):
   keep its approach lines with connections inside the land it sweeps between
   its old and new centres.  Those are cleared against the board like a track.
 
+A fifth shape (issue #10822): a two-segment **pad escape into a plane via** --
+a pad-centre-to-elbow leg and an elbow-to-via leg whose elbow sits at the
+pad's opening and whose through via touches nothing but that leg and a filled
+plane -- is straightened.  The via takes the nearest axial (or else 45-degree)
+position on a ray from the pad centre, within ``max_displacement``, and both
+legs become one straight trace from the pad centre to it.  Every destination
+is gated on the mask rule's own clean-entry verdict, the via's mask and slit
+gaps to its pad, the authored project rules on every layer the via bridges
+(inner layers included), drilled holes of every net, rule areas, other mask
+openings and coverage by the plane zone; the caller then re-verifies, after
+the refill, that the same plane still reaches the via (``plane_contact_lost``
+otherwise) and that collapsing the two legs into one lost no connection.
+
 A jog or chamfer slide that needs the end of a run an earlier action of the
 same pass already moved is deferred to the next pass (``fix-drc`` with
 ``--max-passes``) instead of being translated into a skew.
@@ -88,7 +101,7 @@ from .violation import DRCViolation, ViolationType
 
 if TYPE_CHECKING:
     from kicad_tools.manufacturers.base import DesignRules
-    from kicad_tools.router.board_clearance_rules import BoardClearanceRules
+    from kicad_tools.router.board_clearance_rules import BoardClearanceRules, ItemProps
     from kicad_tools.schema.pcb import PCB, Pad
     from kicad_tools.validate.mask_geometry import MaskOpening
 
@@ -141,6 +154,16 @@ _MIN_RUN_MM = 0.05
 # Verdict of ``_bridge_aligned_pads`` for a topology it does not apply to; the
 # finding then keeps its ordinary ``not_own_pad_entry`` decline.
 _NOT_A_BRIDGE = "not_a_bridge"
+# Verdict of ``_straighten_escape`` for a segment that is not a two-segment
+# pad-to-plane-via escape; the finding then takes the ordinary repair path.
+_NOT_AN_ESCAPE = "not_an_escape"
+# Escape straightening (issue #10822) places the plane via on a ray from the
+# pad centre: the four axial directions and the four 45-degree ones (unit
+# vectors, so the via's projection on a ray is its nearest point on it).
+_ESCAPE_AXIAL_RAYS = ((1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0))
+_ESCAPE_DIAGONAL_RAYS = tuple(
+    (sx * math.sqrt(0.5), sy * math.sqrt(0.5)) for sx, sy in ((1, 1), (-1, 1), (1, -1), (-1, -1))
+)
 # Perpendicular offset (mm) within which a second pad's centre is treated as a
 # near-aligned bridge candidate; ``is_45_aligned`` then gates the pad-to-pad
 # angle before any copper is moved (issue #10601).
@@ -301,6 +324,39 @@ class MaskBridgeAction(MaskNudgeAction):
 
 
 @dataclass
+class MaskEscapeAction(MaskNudgeAction):
+    """Straighten a two-segment pad escape by relocating its plane via (issue #10822).
+
+    The via (``uuid``) moves onto an axial or 45-degree ray from its pad's
+    centre, and the two escape legs -- pad centre to elbow, elbow to via --
+    become one straight trace from the pad centre to the new via centre.  The
+    pad leg's node is reused for that trace, so both of its ends move and
+    ``shifts`` carries each end's own displacement; the via leg is taken away.
+    ``plane_zones`` names the zone(s) whose filled copper the via's annulus
+    touched before the move: the caller re-verifies that contact once the
+    board is refilled, since the refill is what rejoins via and plane.
+    """
+
+    #: ``(segment uuid, end tag, old_x, old_y, new_x, new_y)`` per moved end of
+    #: the reused pad leg.
+    end_moves: list[tuple[str, str, float, float, float, float]] = field(default_factory=list)
+    #: Uuids of the two original escape legs, pad leg first.
+    segments: list[str] = field(default_factory=list)
+    #: The via leg, collapsed into the straight trace (no successor to compare).
+    removed_uuids: list[str] = field(default_factory=list)
+    #: The removed ``(segment ...)`` node as text, so undo can put it back.
+    node_text: str = ""
+    #: Zone uuids whose filled copper the via's annulus contacted before the move.
+    plane_zones: list[str] = field(default_factory=list)
+
+    def __str__(self) -> str:
+        return (
+            f"straighten_escape: via [{self.net_name}] ({self.old_x:.4f}, {self.old_y:.4f}) -> "
+            f"({self.new_x:.4f}, {self.new_y:.4f}) clear of {self.pad_ref} - {self.detail}"
+        )
+
+
+@dataclass
 class MaskPourReliefAction(MaskRepairAction):
     """Widen one pad's thermal relief to its own pour (issue #10664).
 
@@ -436,6 +492,34 @@ class _ForeignJog:
     @property
     def moved_uuids(self) -> frozenset[str]:
         return frozenset([*(u for u, *_ in self.copies), *(u for u, *_ in self.runs)])
+
+
+@dataclass(frozen=True)
+class _EscapeChain:
+    """A two-segment pad escape into a plane via, before anything moves."""
+
+    pad_uuid: str
+    pad_ref: str
+    centre: tuple[float, float]
+    net_name: str
+    layer: str
+    width: float
+    pad_leg_uuid: str
+    pad_leg_node: SExp
+    pad_end_tag: str  # the pad leg's end inside the pad
+    pad_end: tuple[float, float]
+    elbow: tuple[float, float]
+    pad_elbow_tag: str  # the pad leg's end at the elbow
+    via_leg_uuid: str
+    via_leg_node: SExp
+    via_tag: str  # the via leg's end at the via
+    via_uuid: str
+    via_node: SExp
+    at: tuple[float, float]
+    size: float
+    drill: float
+    span: frozenset[str]  # every copper layer the via physically bridges
+    plane_zones: frozenset[str]
 
 
 def _num(node: SExp | None) -> float:
@@ -1155,6 +1239,38 @@ class MaskCopperRepairer(CopperGapRepairer):
             and self._via_by_uuid(uuids[-1]) is not None
         }
 
+        def straighten(
+            seg: SExp, conductor: str, pad_uuid: str, members: list[DRCViolation]
+        ) -> bool:
+            """Try the escape straightening (issue #10822); ``True`` once the
+            finding(s) are settled, ``False`` when the ordinary repairs apply."""
+            outcome = self._straighten_escape(
+                seg,
+                conductor,
+                pad_uuid,
+                pads,
+                result,
+                max_displacement,
+                dry_run,
+                clearance_mm,
+                design_rules,
+                margin_mm,
+                members[0].required_value_mm,
+                touched_by_action,
+            )
+            if outcome is None:
+                moved.add(conductor)
+                action = result.actions[-1]
+                if isinstance(action, MaskEscapeAction):
+                    touched_by_action.update(action.segments)
+                    touched_by_action.add(action.uuid)
+                return True
+            if outcome[0] != _NOT_AN_ESCAPE:
+                for violation in members:
+                    result.skip(outcome[0], violation, conductor, outcome[1])
+                return True
+            return False
+
         for violation in findings:
             uuids = _item_uuids(violation)
             if len(uuids) < 2:
@@ -1192,9 +1308,23 @@ class MaskCopperRepairer(CopperGapRepairer):
                     if reason is not None:
                         result.skip(reason, violation, conductor)
                     continue
+                # An overlapping pass-through beside its own pad's opening can
+                # be the same two-segment escape (issue #10822) seen from the
+                # other leg; straighten it before any elbow flip or bridge.
+                escape_seg = segments.get(conductor)
+                if (
+                    PASS_THROUGH_MARKER in violation.message
+                    and escape_seg is not None
+                    and len(openings) == 1
+                    and openings[0] in pads
+                    and conductor not in moved
+                    and conductor not in touched_by_action
+                    and straighten(escape_seg, conductor, openings[0], [violation])
+                ):
+                    continue
                 # An overlapping pass-through track that hugs the pad edge and
                 # turns in at its corner may take the mirror elbow (#9939).
-                flip_seg = segments.get(conductor)
+                flip_seg = escape_seg
                 if (
                     PASS_THROUGH_MARKER in violation.message
                     and flip_seg is not None
@@ -1287,6 +1417,11 @@ class MaskCopperRepairer(CopperGapRepairer):
                 continue
             if conductor in touched_by_action:
                 result.skip("segment_end_already_moved", violation, conductor)
+                continue
+            # A two-segment escape into a plane via (issue #10822) is
+            # straightened by moving the via before any single-end move; a
+            # recentre of its elbow would only skew the outer leg.
+            if straighten(seg, conductor, openings[0], [violation]):
                 continue
             if self._slide_jog_along_runs(
                 seg,
@@ -1387,6 +1522,17 @@ class MaskCopperRepairer(CopperGapRepairer):
                 # and aborts the whole batch in verification (issue #9958).
                 for violation in members:
                     result.skip("segment_end_already_moved", violation, conductor)
+                continue
+            # A disjoint pass-through beside its own pad's opening can be the
+            # same two-segment escape (issue #10822) seen from the other leg.
+            escape_openings = {tuple(_item_uuids(v)[:-1]) for v in members}
+            if (
+                conductor in segments
+                and len(escape_openings) == 1
+                and len(next(iter(escape_openings))) == 1
+                and (opening := next(iter(escape_openings))[0]) in pads
+                and straighten(segments[conductor], conductor, opening, members)
+            ):
                 continue
             refusal = self._repair_pass_through(
                 conductor,
@@ -6924,6 +7070,868 @@ class MaskCopperRepairer(CopperGapRepairer):
         return frozenset(names)
 
     # ------------------------------------------------------------------
+    # Escape straightening (issue #10822)
+    # ------------------------------------------------------------------
+
+    def _via_bridged_layers(self, via_node: SExp) -> frozenset[str]:
+        """Every copper layer a via physically bridges, inner layers included.
+
+        ``_via_span_layer_set`` names only the ``(layers ...)`` endpoints; a
+        through via on a four-layer board joins ``In1.Cu``/``In2.Cu`` as well,
+        which is where the plane it terminates on lives.
+        """
+        from kicad_tools.schema.pcb import PCB
+        from kicad_tools.validate.connectivity import ConnectivityValidator
+
+        names = sorted(self._via_span_layer_set(via_node))
+        if len(names) < 2:
+            return frozenset(names)
+        return ConnectivityValidator(PCB(self.doc))._via_bridged_layers(names)
+
+    def plane_contact_zones(self, via_uuid: str) -> set[str]:
+        """Uuids of the non-keepout zones whose filled copper the via's annulus touches.
+
+        The contact is :mod:`kicad_tools.validate.copper_contact`'s
+        ``(VIA, FILL)`` bond on a shared copper layer -- the same one
+        connectivity counts -- so a zone named here is one the saved board
+        reads as joined to the via.
+        """
+        from kicad_tools.schema.pcb import PCB
+        from kicad_tools.validate.connectivity import ConnectivityValidator
+        from kicad_tools.validate.copper_contact import FILL, VIA, _bonded, collect_copper_items
+
+        pcb = PCB(self.doc)
+        index = next((i for i, via in enumerate(pcb.vias) if _bare(via.uuid) == via_uuid), None)
+        if index is None:
+            return set()
+        items = collect_copper_items(ConnectivityValidator(pcb), pcb.vias[index].net_number)
+        via_item = next((item for item in items if item.kind == VIA and item.key == index), None)
+        if via_item is None:
+            return set()
+        zones: set[str] = set()
+        for item in items:
+            if item.kind != FILL or item.key[0] >= len(pcb.zones):
+                continue
+            zone = pcb.zones[item.key[0]]
+            if zone.keepout is None and item.layers & via_item.layers and _bonded(via_item, item):
+                zones.add(_bare(zone.uuid))
+        return zones
+
+    def _zone_outline(self, pcb: PCB, uuid: str) -> BaseGeometry | None:
+        """A zone's authored outline in file coordinates (``None`` when unreadable).
+
+        The first contour is the boundary and any further ones are cutouts.
+        """
+        from shapely.geometry import Polygon
+
+        zone = next((z for z in pcb.zones if _bare(z.uuid) == uuid), None)
+        if zone is None:
+            return None
+        rings = [ring for ring in (zone.rule_area_contours or [zone.polygon]) if len(ring) >= 3]
+        if not rings:
+            return None
+        outline = Polygon(rings[0], rings[1:])
+        ox, oy = pcb._board_origin
+        if ox or oy:
+            outline = translate(outline, ox, oy)
+        return outline if outline.is_valid else outline.buffer(0)
+
+    def _escape_ends(
+        self, point: tuple[float, float], layer: str, exclude: set[str]
+    ) -> list[tuple[str, SExp, str]]:
+        """Every segment end at ``point`` on ``layer`` besides ``exclude``'s."""
+        found: list[tuple[str, SExp, str]] = []
+        for uuid, node in self._segment_nodes().items():
+            if uuid in exclude:
+                continue
+            layer_node = node.find("layer")
+            if layer_node is None or _bare(layer_node.get_first_atom()) != layer:
+                continue
+            for tag in ("start", "end"):
+                xy = self._xy(node.find(tag))
+                if xy is not None and math.dist(xy, point) < _TOLERANCE_MM:
+                    found.append((uuid, node, tag))
+        return found
+
+    def _via_other_contacts(
+        self,
+        at: tuple[float, float],
+        size: float,
+        span: frozenset[str],
+        via_uuid: str,
+        via_leg_uuid: str,
+        pad_uuid: str,
+        pads: dict,
+    ) -> list[str]:
+        """Copper touching the via disc other than its one escape leg.
+
+        Every segment and arc on a layer the via bridges is tested by copper
+        contact, not only by endpoint, so a track meeting the annulus mid-run
+        -- a back-layer exit, a tap -- counts as a connection as well.
+        """
+        from kicad_tools.schema.pcb import PCB
+
+        disc = Point(at).buffer(size / 2, quad_segs=32)
+        found: list[str] = []
+        for uuid, node in self._segment_nodes().items():
+            if uuid == via_leg_uuid:
+                continue
+            layer_node = node.find("layer")
+            layer = _bare(layer_node.get_first_atom()) if layer_node is not None else ""
+            start, end = self._xy(node.find("start")), self._xy(node.find("end"))
+            width = _num(node.find("width"))
+            if layer not in span or start is None or end is None or width <= 0:
+                continue
+            if LineString([start, end]).buffer(width / 2, quad_segs=16).intersects(disc):
+                found.append(f"track {uuid} on {layer}")
+        pcb = PCB(self.doc)
+        ox, oy = pcb._board_origin
+        for arc in pcb.arcs:
+            if arc.layer not in span or arc.width <= 0:
+                continue
+            line = LineString([(x + ox, y + oy) for x, y in arc.centerline_points()])
+            if line.buffer(arc.width / 2, quad_segs=16).intersects(disc):
+                found.append(f"arc {_bare(arc.uuid)} on {arc.layer}")
+        for other in self.doc.find_all("via"):
+            other_at = self._xy(other.find("at"))
+            if (
+                self._via_uuid(other) != via_uuid
+                and other_at is not None
+                and self._via_span_layer_set(other) & span
+                and Point(other_at)
+                .buffer(_num(other.find("size")) / 2, quad_segs=32)
+                .intersects(disc)
+            ):
+                found.append(f"via {self._via_uuid(other)}")
+        for uid, (poly, _c, pad_layers, _n, ref, _s) in pads.items():
+            if uid == pad_uuid:
+                continue
+            meets = (
+                bool(span & set(pad_layers))
+                or "*.Cu" in pad_layers
+                or ("F&B.Cu" in pad_layers and bool(span & {"F.Cu", "B.Cu"}))
+            )
+            if meets and poly.intersects(disc):
+                found.append(f"pad {ref}")
+        return found
+
+    def _elbow_other_contacts(
+        self, elbow: tuple[float, float], layer: str, exclude: set[str], pad_uuid: str, pads: dict
+    ) -> list[str]:
+        """Copper meeting the escape's elbow besides its two legs."""
+        from kicad_tools.schema.pcb import PCB
+
+        point = Point(elbow)
+        found: list[str] = []
+        for uuid, node in self._segment_nodes().items():
+            if uuid in exclude:
+                continue
+            layer_node = node.find("layer")
+            if layer_node is None or _bare(layer_node.get_first_atom()) != layer:
+                continue
+            start, end = self._xy(node.find("start")), self._xy(node.find("end"))
+            width = _num(node.find("width"))
+            if start is None or end is None or width <= 0:
+                continue
+            if LineString([start, end]).distance(point) <= width / 2 + _TOLERANCE_MM:
+                found.append(f"track {uuid}")
+        pcb = PCB(self.doc)
+        ox, oy = pcb._board_origin
+        for arc in pcb.arcs:
+            if arc.layer != layer or arc.width <= 0:
+                continue
+            line = LineString([(x + ox, y + oy) for x, y in arc.centerline_points()])
+            if line.distance(point) <= arc.width / 2 + _TOLERANCE_MM:
+                found.append(f"arc {_bare(arc.uuid)}")
+        for via_node in self.doc.find_all("via"):
+            at = self._xy(via_node.find("at"))
+            if (
+                at is not None
+                and math.dist(at, elbow) <= _num(via_node.find("size")) / 2 + _TOLERANCE_MM
+            ):
+                found.append(f"via {self._via_uuid(via_node)}")
+        for uid, (poly, _c, _l, _n, ref, _s) in pads.items():
+            if uid != pad_uuid and poly.distance(point) <= _TOLERANCE_MM:
+                found.append(f"pad {ref}")
+        return found
+
+    def _escape_chain(
+        self, seg: SExp, seg_uuid: str, pad_uuid: str, pads: dict, touched: set[str]
+    ) -> tuple[_EscapeChain | None, tuple[str, str]]:
+        """The two-segment pad-to-via escape ``seg`` belongs to, or why not.
+
+        Returns ``(chain, ("", ""))`` when ``seg`` is one leg of a pad-centre
+        to elbow to via chain whose via terminates on a plane. ``(_,
+        (_NOT_AN_ESCAPE, ""))`` means the topology is something else -- not
+        two legs, no via, or a via with no plane -- and the caller's ordinary
+        repairs apply; any other reason means it *is* a plane-via escape but
+        straightening must decline.
+        """
+        poly, centre, pad_layers, pad_net, pad_ref, shape = pads[pad_uuid]
+        net_name = self._net_name(seg)
+        layer_node = seg.find("layer")
+        layer = _bare(layer_node.get_first_atom()) if layer_node is not None else ""
+        if (
+            shape == "unsupported"
+            or not net_name
+            or net_name != pad_net
+            or not layer
+            or (layer not in pad_layers and "*.Cu" not in pad_layers)
+            or self._pad_mask_openings.get((pad_uuid, layer)) is None
+        ):
+            return None, (_NOT_AN_ESCAPE, "")
+        start, end = self._xy(seg.find("start")), self._xy(seg.find("end"))
+        width = _num(seg.find("width"))
+        if start is None or end is None or width <= 0:
+            return None, (_NOT_AN_ESCAPE, "")
+
+        def via_at(point: tuple[float, float]) -> SExp | None:
+            for via_node in self.doc.find_all("via"):
+                at = self._xy(via_node.find("at"))
+                if at is not None and math.dist(at, point) < _TOLERANCE_MM:
+                    return via_node
+            return None
+
+        ends = (("start", start), ("end", end))
+        via_ends = [(tag, point) for tag, point in ends if via_at(point) is not None]
+        grown = poly.buffer(_INSIDE_EPS_MM)
+        inside = [tag for tag, point in ends if grown.contains(Point(point))]
+        not_escape = (None, (_NOT_AN_ESCAPE, ""))
+
+        def point_of(entry: tuple[str, SExp, str]) -> tuple[float, float]:
+            return self._xy(entry[1].find(entry[2])) or (math.nan, math.nan)
+
+        def far_end(entry: tuple[str, SExp, str]) -> tuple[float, float] | None:
+            _uuid, node, tag = entry
+            other = self._xy(node.find("end" if tag == "start" else "start"))
+            if other is None or math.dist(other, point_of(entry)) < _TOLERANCE_MM:
+                return None
+            return other
+
+        branches: list[tuple[str, SExp, str]] = []
+        if len(via_ends) == 1:
+            # ``seg`` is the via leg; among the ends at its elbow exactly one
+            # must be the pad leg (its other end inside the pad, at no via).
+            via_tag, via_point = via_ends[0]
+            via_elbow_tag = "end" if via_tag == "start" else "start"
+            elbow = start if via_elbow_tag == "start" else end
+            via_node = via_at(via_point)
+            pad_legs: list[tuple[str, SExp, str]] = []
+            for entry in self._escape_ends(elbow, layer, {seg_uuid}):
+                far = far_end(entry)
+                if far is not None and via_at(far) is None and grown.contains(Point(far)):
+                    pad_legs.append(entry)
+                else:
+                    branches.append(entry)
+            if via_node is None or via_at(elbow) is not None or len(pad_legs) != 1:
+                return not_escape
+            pad_leg_uuid, pad_leg_node, pad_elbow_tag = pad_legs[0]
+            pad_end_tag = "end" if pad_elbow_tag == "start" else "start"
+            via_leg_uuid, via_leg_node = seg_uuid, seg
+        elif len(via_ends) == 0 and inside:
+            # ``seg`` is the pad leg; its end nearer the pad centre is the pad
+            # end and the other the elbow (an elbow at the opening's edge reads
+            # as inside too, so both ends can be inside).  The via leg is the
+            # one end at the elbow whose far end is a via.
+            pad_end_tag = min(inside, key=lambda tag: math.dist(dict(ends)[tag], centre))
+            pad_elbow_tag = "end" if pad_end_tag == "start" else "start"
+            elbow = start if pad_elbow_tag == "start" else end
+            via_legs: list[tuple[str, SExp, str]] = []
+            for entry in self._escape_ends(elbow, layer, {seg_uuid}):
+                far = far_end(entry)
+                if far is not None and via_at(far) is not None:
+                    via_legs.append(entry)
+                else:
+                    branches.append(entry)
+            if via_at(elbow) is not None or len(via_legs) != 1:
+                return not_escape
+            via_leg_uuid, via_leg_node, via_elbow_tag = via_legs[0]
+            via_tag = "end" if via_elbow_tag == "start" else "start"
+            via_node = via_at(self._xy(via_leg_node.find(via_tag)) or (math.nan, math.nan))
+            if via_node is None:
+                return not_escape
+            pad_leg_uuid, pad_leg_node = seg_uuid, seg
+        else:
+            return not_escape
+        pad_end = self._xy(pad_leg_node.find(pad_end_tag))
+        at = self._xy(via_node.find("at"))
+        size = _num(via_node.find("size"))
+        drill = _num(via_node.find("drill"))
+        if at is None or size <= 0 or drill <= 0:
+            return not_escape
+        if pad_end is None or via_at(pad_end) is not None or not grown.contains(Point(pad_end)):
+            return not_escape
+        if self._net_name(via_node) != net_name:
+            return not_escape
+        span = self._via_bridged_layers(via_node)
+        if layer not in span:
+            return not_escape
+        via_uuid = self._via_uuid(via_node)
+
+        # Only a via that terminates on a plane is this repair's topology; a
+        # signal via keeps the ordinary repairs below.
+        plane_zones = self.plane_contact_zones(via_uuid)
+        if not plane_zones:
+            return not_escape
+
+        # From here the topology is a two-leg pad-to-plane-via escape.
+        if {pad_leg_uuid, via_leg_uuid, via_uuid} & touched:
+            return None, ("segment_end_already_moved", "")
+        for node in (pad_leg_node, via_leg_node):
+            if self._locks.is_locked(node) or self._locks.is_generator_owned(node):
+                return None, ("locked_segment", "")
+        if self._locks.is_locked(via_node) or self._locks.is_generator_owned(via_node):
+            return None, ("locked_via", "")
+        if abs(_num(via_leg_node.find("width")) - width) > 1e-6:
+            return None, ("escape_legs_differ", "the two escape legs have different widths")
+        others = self._via_other_contacts(at, size, span, via_uuid, via_leg_uuid, pad_uuid, pads)
+        if others:
+            return None, ("via_has_other_connection", "; ".join(others))
+        named = [f"track {uuid}" for uuid, _node, _tag in branches]
+        named += self._elbow_other_contacts(
+            elbow,
+            layer,
+            {pad_leg_uuid, via_leg_uuid, *(uuid for uuid, _n, _t in branches)},
+            pad_uuid,
+            pads,
+        )
+        if named:
+            return None, ("elbow_has_branch", "; ".join(named))
+        return (
+            _EscapeChain(
+                pad_uuid=pad_uuid,
+                pad_ref=pad_ref,
+                centre=centre,
+                net_name=net_name,
+                layer=layer,
+                width=width,
+                pad_leg_uuid=pad_leg_uuid,
+                pad_leg_node=pad_leg_node,
+                pad_end_tag=pad_end_tag,
+                pad_end=pad_end,
+                elbow=elbow,
+                pad_elbow_tag=pad_elbow_tag,
+                via_leg_uuid=via_leg_uuid,
+                via_leg_node=via_leg_node,
+                via_tag=via_tag,
+                via_uuid=via_uuid,
+                via_node=via_node,
+                at=at,
+                size=size,
+                drill=drill,
+                span=span,
+                plane_zones=frozenset(plane_zones),
+            ),
+            ("", ""),
+        )
+
+    def _escape_trace_project_refusal(
+        self, project: tuple, trace: BaseGeometry, layer: str
+    ) -> str | None:
+        """Detail string when the straight trace newly sits below a project rule.
+
+        Both replaced legs are the baseline: the trace is refused only when it
+        sits closer than the nearer leg did (``old[1]`` and ``old[2]`` are the
+        pad leg's and the via leg's pre-move gaps, in the order
+        ``_via_project_obstacles`` recorded them).
+        """
+        copper, _holes = project
+        for geom, required, layers, desc, old in copper:
+            if layer not in layers or len(old) < 3:
+                continue
+            gap = trace.distance(geom)
+            if gap < required - 1e-6 and gap < min(old[1], old[2]) - 1e-6:
+                return (
+                    f"project rules need {required:.3f}mm to {desc}; "
+                    f"the straight escape leaves {gap:.3f}mm on {layer}"
+                )
+        return None
+
+    def _escape_hole_refusal(self, chain: _EscapeChain, new_at: tuple[float, float]) -> str | None:
+        """Detail string when the relocated drill newly crowds a drilled hole.
+
+        ``_via_project_obstacles`` skips same-net vias and pads and every
+        NPTH pad; hole-to-hole is net-agnostic and a drilled hole still needs
+        its copper clearance, so those are measured here against the authored
+        rules and refused only when the move makes a gap newly fall short.
+        """
+        from kicad_tools.cli.relocate_in_pad_vias import _pad_drill_focus
+        from kicad_tools.router.board_clearance_rules import item_props_for_type
+        from kicad_tools.schema.pcb import PCB
+
+        rules = self._board_rules
+        via_props = item_props_for_type("via", chain.net_name, True)
+        old_disc = Point(chain.at).buffer(chain.size / 2, quad_segs=32)
+        new_disc = Point(new_at).buffer(chain.size / 2, quad_segs=32)
+        old_point, new_point = Point(chain.at), Point(new_at)
+
+        def refusal(
+            hole: BaseGeometry, other_props: ItemProps, description: str, foreign: bool
+        ) -> str | None:
+            required = rules.hole_to_hole(via_props, other_props)
+            old_gap = old_point.distance(hole) - chain.drill / 2
+            new_gap = new_point.distance(hole) - chain.drill / 2
+            if required > 0 and new_gap < required - 1e-6 and new_gap < old_gap - 1e-6:
+                return (
+                    f"project rules need {required:.3f}mm hole spacing to {description}; "
+                    f"the move leaves {new_gap:.3f}mm"
+                )
+            if not foreign:
+                return None
+            required = rules.hole_clearance(via_props, other_props)
+            old_gap, new_gap = old_disc.distance(hole), new_disc.distance(hole)
+            if required > 0 and new_gap < required - 1e-6 and new_gap < old_gap - 1e-6:
+                return (
+                    f"project rules need {required:.3f}mm from copper to {description}; "
+                    f"the move leaves {new_gap:.3f}mm"
+                )
+            return None
+
+        for other in self.doc.find_all("via"):
+            other_drill = _num(other.find("drill"))
+            other_at = self._xy(other.find("at"))
+            if self._via_uuid(other) == chain.via_uuid or other_at is None or other_drill <= 0:
+                continue
+            other_net = self._net_name(other)
+            reason = refusal(
+                Point(other_at).buffer(other_drill / 2, quad_segs=32),
+                item_props_for_type("via", other_net, True),
+                f"via at ({other_at[0]:.2f}, {other_at[1]:.2f})",
+                other_net != chain.net_name,
+            )
+            if reason is not None:
+                return reason
+        pcb = PCB(self.doc)
+        ox, oy = pcb._board_origin
+        for fp in pcb.footprints:
+            for pad in fp.pads:
+                if pad.type not in ("thru_hole", "np_thru_hole"):
+                    continue
+                if pad.drill <= 0 and pad.drill_size is None:
+                    continue
+                slot = _pad_drill_focus(pad, fp)
+                if slot is None:
+                    return f"unmodeled drill at pad {fp.reference}/{pad.number}"
+                focus, radius = slot
+                net = pcb.get_net(pad.net_number)
+                pad_net = pad.net_name or (net.name if net is not None else "")
+                reason = refusal(
+                    translate(focus.buffer(radius), ox, oy),
+                    item_props_for_type(
+                        "pad",
+                        pad_net,
+                        pad.type == "thru_hole",
+                        pad.type,
+                        fp.layer,
+                        fp.reference,
+                        fp.name,
+                    ),
+                    f"pad {fp.reference}/{pad.number} hole",
+                    pad_net != chain.net_name,
+                )
+                if reason is not None:
+                    return reason
+        return None
+
+    def _escape_keepout_reason(
+        self,
+        old_disc: BaseGeometry,
+        new_disc: BaseGeometry,
+        old_legs: BaseGeometry,
+        trace: BaseGeometry,
+        layer: str,
+        span: frozenset[str],
+    ) -> str | None:
+        """Detail string when the via or the straight trace would newly enter a rule area."""
+        from shapely.geometry import Polygon
+
+        from kicad_tools.router.rule_area_resolve import all_rule_area_zones
+        from kicad_tools.schema.pcb import PCB
+
+        pcb = PCB(self.doc)
+        ox, oy = pcb._board_origin
+        copper = [item.name for item in pcb.copper_layers]
+
+        def concrete(layers: list[str]) -> set[str]:
+            out: set[str] = set()
+            for name in layers:
+                if name == "*.Cu":
+                    out.update(copper)
+                elif name == "F&B.Cu":
+                    out.update(("F.Cu", "B.Cu"))
+                elif name == "*.In.Cu":
+                    out.update(name for name in copper if name.startswith("In"))
+                elif name.endswith(".Cu"):
+                    out.add(name)
+            return out
+
+        for zone in all_rule_area_zones(pcb):
+            if zone.keepout is None:
+                continue
+            rings = [ring for ring in (zone.rule_area_contours or [zone.polygon]) if len(ring) >= 3]
+            if not rings:
+                return "a rule area's outline could not be read"
+            area = Polygon(rings[0], rings[1:])
+            if not area.is_valid:
+                area = area.buffer(0)
+            if ox or oy:
+                area = translate(area, ox, oy)
+            layers = concrete(zone.layers or [zone.layer])
+            if not zone.keepout.vias_allowed and layers & span:
+                if new_disc.intersects(area) and not old_disc.intersects(area):
+                    return "the via would enter a rule area that forbids vias"
+            if not zone.keepout.tracks_allowed and layer in layers:
+                if trace.intersects(area) and not old_legs.intersects(area):
+                    return "the straight escape would enter a rule area that forbids tracks"
+        return None
+
+    def _escape_pad_props(self, pcb: PCB, chain: _EscapeChain) -> ItemProps:
+        """``ItemProps`` of the escape's owning pad, for same-net physical rules."""
+        from kicad_tools.router.board_clearance_rules import ItemProps, item_props_for_type
+
+        for fp in pcb.footprints:
+            for pad in fp.pads:
+                if _bare(pad.uuid) == chain.pad_uuid:
+                    net = pcb.get_net(pad.net_number)
+                    return item_props_for_type(
+                        "pad",
+                        pad.net_name or (net.name if net is not None else ""),
+                        pad.type == "thru_hole",
+                        pad.type,
+                        fp.layer,
+                        fp.reference,
+                        fp.name,
+                    )
+        return ItemProps("Pad", chain.net_name)
+
+    def _straighten_escape(
+        self,
+        seg: SExp,
+        seg_uuid: str,
+        pad_uuid: str,
+        pads: dict,
+        result: MaskRepairResult,
+        max_displacement: float,
+        dry_run: bool,
+        clearance_mm: float | None,
+        design_rules: DesignRules | None,
+        margin_mm: float,
+        required_gap_mm: float | None,
+        touched_by_action: set[str],
+    ) -> tuple[str, str] | None:
+        """Straighten a two-segment pad escape by relocating its plane via.
+
+        The via takes the nearest axial (or else 45-degree) position on a ray
+        from the pad centre, within ``max_displacement`` of where it sits, and
+        both legs become one straight trace from the pad centre to the new via
+        centre.  Every destination is gated on the mask rule's own clean-entry
+        verdict, the via's mask and slit gaps to its pad, the authored project
+        rules on every layer the via bridges, the shared clearance engine,
+        drilled holes of every net, rule areas, other mask openings and
+        coverage by the plane zone it currently touches.
+
+        Returns ``None`` when an action was recorded, ``(_NOT_AN_ESCAPE, "")``
+        when the segment is not such an escape (the caller's ordinary repairs
+        then apply), or the reason no destination was offered.
+        """
+        from kicad_tools.router.board_clearance_rules import item_props_for_type
+        from kicad_tools.schema.pcb import PCB
+
+        chain, refusal = self._escape_chain(seg, seg_uuid, pad_uuid, pads, touched_by_action)
+        if chain is None:
+            return refusal
+        poly, _centre, _pad_layers, _pad_net, _pad_ref, shape = pads[chain.pad_uuid]
+        aperture = self._pad_mask_openings[(chain.pad_uuid, chain.layer)]
+        if required_gap_mm is None:
+            return "escape_unverified", "the finding carries no required mask clearance"
+        pcb = PCB(self.doc)
+        pad_leg_copper = LineString([chain.pad_end, chain.elbow]).buffer(
+            chain.width / 2, quad_segs=16
+        )
+        via_leg_copper = LineString([chain.elbow, chain.at]).buffer(chain.width / 2, quad_segs=16)
+        old_legs = unary_union([pad_leg_copper, via_leg_copper])
+        old_disc = Point(chain.at).buffer(chain.size / 2, quad_segs=32)
+        # Every point of the straight trace lies within one trace length of the
+        # pad centre, itself on the old pad leg, so that length (plus the via's
+        # own travel) bounds how far new copper can sit from old copper.
+        reach = 2 * max_displacement + math.dist(chain.centre, chain.at)
+        project = self._via_project_obstacles(
+            chain.via_node,
+            chain.net_name,
+            chain.at,
+            chain.size,
+            chain.span,
+            [
+                (chain.pad_leg_uuid, chain.pad_leg_node, chain.pad_elbow_tag, chain.elbow),
+                (chain.via_leg_uuid, chain.via_leg_node, chain.via_tag, chain.at),
+            ],
+            pads,
+            reach,
+        )
+        if project is None:
+            return "project_rules_unreadable", "the authored clearance rules could not be read"
+        via_props = item_props_for_type("via", chain.net_name, True)
+        slit_floor = self._board_rules.physical_clearance(
+            via_props, self._escape_pad_props(pcb, chain), chain.layer
+        )
+        if design_rules is not None:
+            slit_floor = max(slit_floor, design_rules.min_smd_pad_clearance_mm or 0.0)
+
+        # Destinations: the via's projection on each ray from the pad centre,
+        # nearest first; within a junction tolerance of the nearest, an axial
+        # exit wins over a 45-degree one (the issue's preference).
+        centre = (round(chain.centre[0], 4), round(chain.centre[1], 4))
+        candidates: list[tuple[tuple[float, float], float, bool]] = []
+        for rays, diagonal in ((_ESCAPE_AXIAL_RAYS, False), (_ESCAPE_DIAGONAL_RAYS, True)):
+            for ux, uy in rays:
+                reach = (chain.at[0] - centre[0]) * ux + (chain.at[1] - centre[1]) * uy
+                if reach <= _TOLERANCE_MM:
+                    continue
+                target = (round(centre[0] + reach * ux, 4), round(centre[1] + reach * uy, 4))
+                within, displacement = _coord_displacement_within(
+                    chain.at, target, max_displacement
+                )
+                if within:
+                    candidates.append((target, displacement, diagonal))
+        if not candidates:
+            return (
+                "exceeds_max_displacement",
+                "no axial or 45-degree destination lies within the displacement limit",
+            )
+        candidates.sort(key=lambda item: (item[1], item[2]))
+        nearest = candidates[0][1]
+        ordered = sorted(
+            (item for item in candidates if item[1] <= nearest + _TOLERANCE_MM),
+            key=lambda item: (item[2], item[1]),
+        )
+        ordered += [item for item in candidates if item[1] > nearest + _TOLERANCE_MM]
+
+        first: tuple[str, str] | None = None
+        for target, displacement, _diagonal in ordered:
+            verdict = self._escape_candidate_reason(
+                chain,
+                centre,
+                target,
+                displacement,
+                poly,
+                shape,
+                aperture,
+                required_gap_mm,
+                margin_mm,
+                clearance_mm,
+                design_rules,
+                slit_floor,
+                project,
+                old_legs,
+                old_disc,
+                pads,
+                pcb,
+            )
+            if verdict is not None:
+                if first is None:
+                    first = verdict
+                continue
+            failure = self._apply_escape(chain, centre, target, displacement, result, dry_run)
+            if failure is None:
+                return None
+            if first is None:
+                first = failure
+        return first
+
+    def _escape_candidate_reason(
+        self,
+        chain: _EscapeChain,
+        centre: tuple[float, float],
+        target: tuple[float, float],
+        displacement: float,
+        poly: BaseGeometry,
+        shape: str,
+        aperture: MaskOpening,
+        required_gap_mm: float,
+        margin_mm: float,
+        clearance_mm: float | None,
+        design_rules: DesignRules | None,
+        slit_floor: float,
+        project: tuple,
+        old_legs: BaseGeometry,
+        old_disc: BaseGeometry,
+        pads: dict,
+        pcb: PCB,
+    ) -> tuple[str, str] | None:
+        """Why one via destination is refused; ``None`` when it passes every gate."""
+        from kicad_tools.router.quantize import is_45_aligned
+        from kicad_tools.validate.mask_copper import clean_own_pad_entry
+
+        trace = LineString([centre, target]).buffer(chain.width / 2, quad_segs=16)
+        if not is_45_aligned(target[0] - centre[0], target[1] - centre[1]):
+            return "no_aligned_contact", "the straight escape is not on the 45-degree grid"
+        if not clean_own_pad_entry(
+            aperture.geometry,
+            trace,
+            poly,
+            f"pad:{shape}",
+            chain.width,
+            (centre, target),
+            clearance_mm=required_gap_mm,
+            uncertainty_mm=_MASK_UNCERTAINTY_MM,
+            margin_mm=aperture.margin_mm,
+        ):
+            return "escape_entry_unclean", "the straight escape would not read as a clean entry"
+        disc = Point(target).buffer(chain.size / 2, quad_segs=32)
+        gap = disc.distance(aperture.geometry)
+        if gap < required_gap_mm + margin_mm - 1e-9:
+            return (
+                "would_approach_opening",
+                f"the via would clear opening {chain.pad_ref} by only {gap:.3f}mm",
+            )
+        slit = disc.distance(poly)
+        if slit_floor > 0 and slit < slit_floor - 1e-6 and slit < old_disc.distance(poly) - 1e-6:
+            return (
+                "would_open_slit",
+                f"the via would leave a {slit:.3f}mm slit to pad {chain.pad_ref} "
+                f"(floor {slit_floor:.3f}mm)",
+            )
+        detail = self._via_project_refusal(project, disc, [], target)
+        if detail is None:
+            detail = self._escape_trace_project_refusal(project, trace, chain.layer)
+        if detail is not None:
+            return "would_violate_clearance", detail
+        if design_rules is not None:
+            reason = self._target_clearance_reason(
+                *chain.at, *target, design_rules, before_refill=self._will_refill
+            )
+            if reason is not None and self._fail_closed_reason_is_local(
+                reason, target, chain.size, pads
+            ):
+                return "would_violate_clearance", reason
+        reason = self._escape_hole_refusal(chain, target)
+        if reason is not None:
+            return "would_violate_clearance", reason
+        for span_layer in sorted(chain.span):
+            refusal = self._copper_floor_reason(
+                [(old_disc, disc, span_layer)],
+                span_layer,
+                chain.net_name,
+                chain.via_uuid,
+                pads,
+                clearance_mm,
+            )
+            if refusal is not None:
+                return refusal
+        refusal = self._copper_floor_reason(
+            [(old_legs, trace, chain.layer)],
+            chain.layer,
+            chain.net_name,
+            chain.via_leg_uuid,
+            pads,
+            clearance_mm,
+            pairwise_rules=self._board_rules,
+        )
+        if refusal is not None:
+            return refusal
+        if self._pull_in_crowds_pad(pcb, chain.layer, chain.net_name, pads, [(old_legs, trace)]):
+            return "would_violate_clearance", "the straight escape would crowd a pad"
+        reason = self._escape_keepout_reason(
+            old_disc, disc, old_legs, trace, chain.layer, chain.span
+        )
+        if reason is not None:
+            return "would_violate_keepout", reason
+        outer = sorted(chain.span & {"F.Cu", "B.Cu"})
+        refusal = self._other_opening_reason(
+            [chain.pad_uuid],
+            [(old_disc, disc, name) for name in outer] + [(old_legs, trace, chain.layer)],
+            [(chain.at, target, chain.span)],
+            pads,
+            required_gap_mm,
+            displacement,
+        )
+        if refusal is not None:
+            return refusal
+        for zone_uuid in sorted(chain.plane_zones):
+            outline = self._zone_outline(pcb, zone_uuid)
+            if outline is None or not outline.contains(Point(target)):
+                return "would_leave_plane", f"the via would leave plane zone {zone_uuid}"
+        return None
+
+    def _apply_escape(
+        self,
+        chain: _EscapeChain,
+        centre: tuple[float, float],
+        target: tuple[float, float],
+        displacement: float,
+        result: MaskRepairResult,
+        dry_run: bool,
+    ) -> tuple[str, str] | None:
+        """Record one escape straightening and, unless ``dry_run``, edit the board."""
+        via_at = chain.via_node.find("at")
+        pad_end_node = chain.pad_leg_node.find(chain.pad_end_tag)
+        pad_elbow_node = chain.pad_leg_node.find(chain.pad_elbow_tag)
+        pad_end = self._xy(pad_end_node)
+        elbow = self._xy(pad_elbow_node)
+        via_xy = self._xy(via_at)
+        if via_at is None or pad_end_node is None or pad_elbow_node is None:
+            return "malformed_segment", ""
+        if pad_end is None or elbow is None or via_xy is None:
+            return "malformed_segment", ""
+        if not dry_run and (
+            math.dist(via_xy, chain.at) > _TOLERANCE_MM
+            or math.dist(pad_end, chain.pad_end) > _TOLERANCE_MM
+            or math.dist(elbow, chain.elbow) > _TOLERANCE_MM
+        ):
+            return "stale_geometry", ""
+        action = MaskEscapeAction(
+            action="straighten_escape",
+            uuid=chain.via_uuid,
+            kind="via",
+            pad_uuid=chain.pad_uuid,
+            pad_ref=chain.pad_ref,
+            net_name=chain.net_name,
+            layer=chain.layer,
+            old_x=chain.at[0],
+            old_y=chain.at[1],
+            new_x=target[0],
+            new_y=target[1],
+            dx=target[0] - chain.at[0],
+            dy=target[1] - chain.at[1],
+            displacement_mm=displacement,
+            detail=(
+                f"moved the plane via {displacement:.4f}mm onto a straight escape from pad "
+                f"{chain.pad_ref}, replacing segments {chain.pad_leg_uuid} and {chain.via_leg_uuid}"
+            ),
+            openings=[chain.pad_uuid],
+            points=[
+                ("via", chain.via_uuid, None, chain.at[0], chain.at[1]),
+                ("segment", chain.pad_leg_uuid, chain.pad_end_tag, pad_end[0], pad_end[1]),
+                ("segment", chain.pad_leg_uuid, chain.pad_elbow_tag, elbow[0], elbow[1]),
+            ],
+            shifts=[
+                (target[0] - chain.at[0], target[1] - chain.at[1]),
+                (centre[0] - pad_end[0], centre[1] - pad_end[1]),
+                (target[0] - elbow[0], target[1] - elbow[1]),
+            ],
+            end_moves=[
+                (chain.pad_leg_uuid, chain.pad_end_tag, pad_end[0], pad_end[1], *centre),
+                (chain.pad_leg_uuid, chain.pad_elbow_tag, elbow[0], elbow[1], target[0], target[1]),
+            ],
+            segments=[chain.pad_leg_uuid, chain.via_leg_uuid],
+            removed_uuids=[chain.via_leg_uuid],
+            node_text=chain.via_leg_node.to_string(compact=True),
+            plane_zones=sorted(chain.plane_zones),
+        )
+        result.actions.append(action)
+        if not dry_run:
+            via_at.set_value(0, target[0])
+            via_at.set_value(1, target[1])
+            pad_end_node.set_value(0, centre[0])
+            pad_end_node.set_value(1, centre[1])
+            pad_elbow_node.set_value(0, target[0])
+            pad_elbow_node.set_value(1, target[1])
+            self.doc.remove(chain.via_leg_node)
+            self.modified = True
+        result.repaired += 1
+        return None
+
+    # ------------------------------------------------------------------
     # Undo / save
     # ------------------------------------------------------------------
 
@@ -6946,6 +7954,8 @@ class MaskCopperRepairer(CopperGapRepairer):
             restored = self._undo_bridge(action)
         elif isinstance(action, MaskViaRelocateAction):
             restored = self._undo_via_relocate(action)
+        elif isinstance(action, MaskEscapeAction):
+            restored = self._undo_escape(action)
         elif isinstance(action, MaskNudgeAction):
             restored = self._undo_nudge(action)
         else:
@@ -7009,6 +8019,26 @@ class MaskCopperRepairer(CopperGapRepairer):
             end_node.set_value(0, old_x)
             end_node.set_value(1, old_y)
         self.modified = True
+        return True
+
+    def _undo_escape(self, action: MaskEscapeAction) -> bool:
+        """Reverse one escape straightening: restore the via and pad leg, then
+        put the via leg back.
+
+        Returns ``False`` when the via leg is already present, a node is gone
+        or a point no longer sits at its post-move position (callers fall back
+        to a snapshot restore).
+        """
+        if not action.node_text:
+            return False
+        for uid in action.removed_uuids:
+            if self._segment_by_uuid(uid) is not None:
+                return False
+        if not self._undo_nudge(action):
+            return False
+        from kicad_tools.sexp import parse_string
+
+        self._insert_segment_after_last(parse_string(action.node_text))
         return True
 
     def moved_geometry(self, action: MaskRepairAction | MaskNudgeAction) -> BaseGeometry | None:
