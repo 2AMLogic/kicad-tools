@@ -7,6 +7,7 @@ import json
 import math
 import re
 import tempfile
+from collections import Counter
 from datetime import date
 from decimal import ROUND_CEILING, Decimal, InvalidOperation
 from pathlib import Path
@@ -88,6 +89,20 @@ _NON_GATING = {
     "too_many_vias",
 }
 _CLEARANCE = re.compile(r"(?:clearance|creepage|min)\s+([\d.]+)\s*mm;\s*actual\s+([\d.]+)\s*mm")
+# Order fields naming the two copper-gap thresholds (Issue #10917).  Neither is
+# resolved from a profile: the profile's figures disagree per stackup, and an
+# artwork limit is not a finished-gap contract.
+_ORDER_GAP_FIELDS = ("min_artwork_gap_mm", "min_finished_gap_mm")
+_GAP_RESULTS = ("artwork_gap", "finished_gap_observed", "finished_gap_requirement")
+
+
+def _is_gap(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value) and value > 0
+    except OverflowError:
+        return False
 
 
 def upper_bound(manufacturer: str, order: dict | None) -> dict:
@@ -110,7 +125,14 @@ def upper_bound(manufacturer: str, order: dict | None) -> dict:
         }
     if not isinstance(order, dict) or order.get("manufacturer") != profile:
         raise ValueError(f"The order must name the selected manufacturer {profile!r}")
-    unknown = order.keys() - {"manufacturer", "plus_pct", "basis", "source", "retrieved"}
+    unknown = order.keys() - {
+        "manufacturer",
+        "plus_pct",
+        "basis",
+        "source",
+        "retrieved",
+        *_ORDER_GAP_FIELDS,
+    }
     if unknown:
         raise ValueError(f"Unsupported upper-bound order fields: {sorted(unknown)}")
     bound = dict(order)
@@ -133,6 +155,9 @@ def upper_bound(manufacturer: str, order: dict | None) -> dict:
         or pct < 0
     ):
         raise ValueError("plus_pct must be a finite, nonnegative percentage")
+    for field in _ORDER_GAP_FIELDS:
+        if field in bound and not _is_gap(bound[field]):
+            raise ValueError(f"{field} must be a finite, positive gap in millimetres")
     return bound
 
 
@@ -303,6 +328,108 @@ def _physical(report: dict, pcb: PCB) -> dict:
     }
 
 
+def _copper_gap(pcb: PCB, bound: dict, stage: str) -> dict:
+    """Census the open slits on one staged copy against the order's gap thresholds.
+
+    The scan is net-independent (``check_physical_copper_gap``): every gap below
+    the larger supplied threshold is listed, same-net or not, zone fills
+    included.  ``artwork_gap`` judges the nominal artwork against the fab's
+    submitted-artwork minimum and gates the nominal case only;
+    ``finished_gap_requirement`` judges the upper geometry against an
+    independently confirmed finished-gap minimum and gates the upper case only.
+    ``finished_gap_observed`` lists upper-case same-net gaps below the artwork
+    minimum and never gates: an artwork minimum is not a finished-gap contract.
+    """
+    from kicad_tools.validate.rules.physical_gap import check_physical_copper_gap
+
+    thresholds = {name: bound[name] for name in _ORDER_GAP_FIELDS if bound.get(name) is not None}
+    if not thresholds:
+        return {"status": "not_supplied"}
+    scan = max(float(value) for value in thresholds.values())
+    results = check_physical_copper_gap(pcb, scan)
+    incomplete = sorted(
+        v.message for v in results.violations if v.rule_id == "physical_copper_gap_incomplete"
+    )
+    # The scan measures in the board-relative frame; witnesses go out in the
+    # sheet frame, like every other location in the receipt.
+    ox, oy = getattr(pcb, "board_origin", (0.0, 0.0))
+
+    def finding(v: Any) -> dict[str, Any]:
+        return {
+            "layer": v.layer,
+            "nets": list(v.nets),
+            "same_net": v.same_net,
+            "distance_mm": round(float(v.actual_value or 0.0), 9),
+            "items": list(v.items),
+            "witnesses": list(v.witnesses),
+            "closest_locations": [
+                [round(x + ox, 6), round(y + oy, 6)] for x, y in v.closest_locations
+            ],
+        }
+
+    findings: list[dict[str, Any]] = sorted(
+        (finding(v) for v in results.violations if v.rule_id == "physical_copper_gap"),
+        key=lambda f: (f["distance_mm"], str(f["layer"]), f["items"]),
+    )
+
+    def verdict(field: str, stage_name: str, *, gates: bool, same_net_only: bool) -> dict:
+        if field not in thresholds:
+            return {"status": "not_supplied", "gates": False}
+        applicable = stage == stage_name
+        result = {
+            "gates": gates and applicable,
+            "threshold_mm": thresholds[field],
+            "order_field": field,
+        }
+        if not applicable:
+            return {"status": "not_applicable", **result}
+        hits = [f for f in findings if f["distance_mm"] < float(thresholds[field])]
+        if same_net_only:
+            hits = [f for f in hits if f["same_net"] is True]
+            histogram = Counter(f"{f['distance_mm']:.4f}" for f in hits)
+            result.update(count=len(hits), histogram=dict(sorted(histogram.items())))
+        else:
+            result.update(
+                same_net_below=sum(f["same_net"] is True for f in hits),
+                unlike_net_below=sum(f["same_net"] is not True for f in hits),
+            )
+        if incomplete:
+            status = "incomplete"
+        elif not gates:
+            status = "observed" if hits else "none"
+        else:
+            status = "failed" if hits else "passed"
+        return {"status": status, **result}
+
+    return {
+        "status": "supplied",
+        "applied_width_tolerance": (
+            {"plus_pct": 0, "plus_mm": 0}
+            if stage == "nominal"
+            else {name: bound.get(name) or 0 for name in ("plus_pct", "plus_mm")}
+        ),
+        "scan_threshold_mm": scan,
+        "artwork_gap": verdict("min_artwork_gap_mm", "nominal", gates=True, same_net_only=False),
+        "finished_gap_observed": verdict(
+            "min_artwork_gap_mm", "upper", gates=False, same_net_only=True
+        ),
+        "finished_gap_requirement": verdict(
+            "min_finished_gap_mm", "upper", gates=True, same_net_only=False
+        ),
+        "incomplete": incomplete,
+        "findings": findings,
+    }
+
+
+def _gap_gate_failed(block: dict) -> bool:
+    """True when a gating copper-gap result of *block* did not pass."""
+    return any(
+        block[name]["gates"] and block[name]["status"] != "passed"
+        for name in _GAP_RESULTS
+        if name in block
+    )
+
+
 def screen(
     pcb_path: Path,
     manufacturer: str,
@@ -353,12 +480,15 @@ def screen(
                 pcb = PCB.load(stage)
                 physical = _physical(native, pcb)
                 voltages = voltage_states(pcb, pcb_path, states, pairs, **census_options)
+                copper_gap = _copper_gap(pcb, bound, name)
                 audit[name] = {
                     "sha256": hashlib.sha256(artwork.encode()).hexdigest(),
                     "physical": physical,
                     "states": voltages,
+                    "copper_gap": copper_gap,
                     "passed": physical["passed"]
-                    and all(r["gate_passed"] for r in voltages.values()),
+                    and all(r["gate_passed"] for r in voltages.values())
+                    and not _gap_gate_failed(copper_gap),
                 }
                 if name == "nominal":
                     widths = [
@@ -385,13 +515,14 @@ def screen(
         "model": {
             "varied": "Finished width of routed segments and arcs about their authored centerlines, rounded upward to 1 nm.",
             "fixed": "Pads, vias, copper graphics, saved zone fills and mask apertures retain their artwork geometry.",
-            "physical_scope": "Copper shorts and spacing under KiCad project rules and exclusions. Opens and mask bridges are reported separately. Negative signed track gaps measure straight-track overlap.",
+            "physical_scope": "Copper shorts and spacing under KiCad project rules and exclusions. Opens and mask bridges are reported separately. Negative signed track gaps measure straight-track overlap. Each case's copper_gap block censuses the open slits on the unioned per-layer copper with check_physical_copper_gap, net-independent and including zone fills, scanned below scan_threshold_mm, the larger of the two order thresholds. artwork_gap measures the nominal artwork against min_artwork_gap_mm, the fabricator's submitted-artwork minimum, and gates the nominal case only. finished_gap_observed lists upper-case same-net gaps below that artwork minimum and never gates. finished_gap_requirement measures the upper geometry against min_finished_gap_mm, an independently confirmed minimum finished gap, and gates the upper case only. Both thresholds are order fields sharing the order's provenance; without them copper_gap is not_supplied.",
             "voltage_scope": "Selected conductor pairs in each declared state, using the creepage census surface and cross-face model.",
             "outside_scope": [
                 "pad etch",
                 "copper plating",
                 "mask registration",
                 "lower-width ampacity",
+                "a finished-gap contract inferred from the submitted-artwork minimum",
             ],
         },
         "tracks": widths,

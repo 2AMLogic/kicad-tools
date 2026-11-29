@@ -616,3 +616,340 @@ def test_item_labels_document_the_arc_form():
     from kicad_tools.creepage import engine
 
     assert "``arc:<uuid>``" in engine._net_labelled_geoms_on_layer.__doc__
+
+
+# --- Same-net copper-gap census (Issue #10917) ---------------------------------
+
+NETS = {1: "A", 2: "B"}
+_ORDER = {
+    "manufacturer": "jlcpcb",
+    "plus_pct": 20,
+    "basis": "order_confirmed",
+    "source": "order 123",
+    "retrieved": "2026-11-28",
+}
+
+
+def slit_board(*slits, gap=0.18, width=0.5, dx=0, dy=0, extra=""):
+    """Pads with a track parallel to one edge.
+
+    Each *slits* entry is ``(layer, pad_net, track_net)``. On one net the pad is
+    joined to that track far away through two more segments; on different nets
+    the track stands alone. Widening the track about its centerline shrinks the
+    pad-to-track gap by 10% of the width while the pad keeps its artwork.
+    """
+
+    def at(x, y):
+        return f"{x + dx:g} {y + dy:g}"
+
+    x = 10.5 + gap + width / 2
+    items = []
+    for index, (layer, pad_net, track_net) in enumerate(slits):
+        uid = [f"{UUID(int=0xAA00 + 10 * index + n)}" for n in range(5)]
+        side = layer[0]
+        items.append(
+            f'(footprint "Pad{index}" (layer "{layer}") (at {at(10, 10)}) (uuid "{uid[0]}") '
+            f'(property "Reference" "R{index}" (at 0 0) (layer "{side}.Fab")) '
+            f'(pad "1" smd rect (at 0 0) (size 1 1) (layers "{layer}" "{side}.Mask") '
+            f'(net {pad_net} "{NETS[pad_net]}") (uuid "{uid[1]}")))'
+        )
+        joins = [((10, 9.5), (10, 5)), ((10, 5), (x, 5))] if pad_net == track_net else []
+        for n, (a, b) in enumerate([*joins, ((x, 5), (x, 15))]):
+            items.append(
+                f'(segment (start {at(*a)}) (end {at(*b)}) (width {width}) (layer "{layer}") '
+                f'(net {track_net}) (uuid "{uid[4 - len(joins) + n]}"))'
+            )
+    return (
+        '(kicad_pcb (version 20240108) (generator "pcbnew") (general (thickness 1.6)) '
+        '(layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user)) '
+        '(net 0 "") (net 1 "A") (net 2 "B") '
+        f"(gr_rect (start {at(0, 0)}) (end {at(40, 40)}) (stroke (width 0.05) (type default)) "
+        '(fill none) (layer "Edge.Cuts"))\n' + "\n".join(items) + extra + "\n)"
+    )
+
+
+def stub_kicad(monkeypatch, violations=()):
+    """Stage DRC without kicad-cli: the toolchain is stubbed, DRC rows are canned."""
+    import contextlib
+    from types import SimpleNamespace
+
+    from kicad_tools.cli import kicad_toolchain, runner
+
+    @contextlib.contextmanager
+    def toolchain(_roots):
+        yield SimpleNamespace(kicad_cli="kicad-cli", version="test")
+
+    def drc(_stage, out, **_):
+        out.write_text(
+            json.dumps(
+                {"violations": list(violations), "unconnected_items": [], "ignored_checks": []}
+            )
+        )
+        return SimpleNamespace(success=True)
+
+    monkeypatch.setattr(kicad_toolchain, "evidence_toolchain", toolchain)
+    monkeypatch.setattr(runner, "run_drc", drc)
+
+
+def screen_without_kicad(tmp_path, monkeypatch, text, order, violations=()):
+    from kicad_tools.creepage.finished_width import screen
+
+    stub_kicad(monkeypatch, violations)
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(text)
+    return screen(board, "jlcpcb", order, {}, [], allow_default_rules=True)
+
+
+def test_upper_bound_accepts_optional_gap_thresholds():
+    from kicad_tools.creepage.finished_width import upper_bound
+
+    order = {**_ORDER, "min_artwork_gap_mm": 0.15, "min_finished_gap_mm": 0.1}
+    assert upper_bound("jlcpcb", order) == order
+    assert "min_finished_gap_mm" not in upper_bound(
+        "jlcpcb", {**_ORDER, "min_artwork_gap_mm": 0.15}
+    )
+    with pytest.raises(ValueError, match="Unsupported upper-bound order fields"):
+        upper_bound("jlcpcb", {**_ORDER, "min_artwork_gap_mm": 0.15, "other": 1})
+    for change in (
+        {"min_artwork_gap_mm": 0},
+        {"min_artwork_gap_mm": -0.1},
+        {"min_artwork_gap_mm": True},
+        {"min_artwork_gap_mm": float("nan")},
+        {"min_artwork_gap_mm": float("inf")},
+        {"min_artwork_gap_mm": "0.15"},
+        {"min_artwork_gap_mm": None},
+        {"min_finished_gap_mm": 0},
+        {"min_finished_gap_mm": 10**400},
+    ):
+        with pytest.raises(ValueError, match="finite, positive gap"):
+            upper_bound("jlcpcb", {**_ORDER, **change})
+
+
+def test_copper_gap_is_not_supplied_without_order_thresholds(tmp_path, monkeypatch):
+    board = slit_board(("F.Cu", 1, 1))
+    plain = screen_without_kicad(tmp_path, monkeypatch, board, _ORDER)
+    for receipt in (
+        plain,
+        screen_without_kicad(tmp_path, monkeypatch, board, None),
+    ):
+        for case in receipt["cases"].values():
+            assert case["copper_gap"] == {"status": "not_supplied"}
+            assert case["passed"] is True
+    supplied = screen_without_kicad(
+        tmp_path,
+        monkeypatch,
+        board,
+        {**_ORDER, "min_artwork_gap_mm": 0.15, "min_finished_gap_mm": 0.12},
+    )
+    assert supplied["passed"] is True
+    for name, case in supplied["cases"].items():
+        strip = lambda c: {k: v for k, v in c.items() if k != "copper_gap"}  # noqa: E731
+        assert strip(case) == strip(plain["cases"][name])
+    assert {k: v for k, v in supplied["process"].items() if k in _ORDER} == _ORDER
+
+
+def test_upper_same_net_gap_is_an_observation_not_a_gate(tmp_path, monkeypatch):
+    receipt = screen_without_kicad(
+        tmp_path, monkeypatch, slit_board(("F.Cu", 1, 1)), {**_ORDER, "min_artwork_gap_mm": 0.15}
+    )
+    nominal, upper = (receipt["cases"][n]["copper_gap"] for n in ("nominal", "upper"))
+    assert nominal["status"] == "supplied"
+    assert nominal["applied_width_tolerance"] == {"plus_pct": 0, "plus_mm": 0}
+    assert nominal["scan_threshold_mm"] == 0.15
+    assert nominal["artwork_gap"] == {
+        "status": "passed",
+        "gates": True,
+        "threshold_mm": 0.15,
+        "order_field": "min_artwork_gap_mm",
+        "same_net_below": 0,
+        "unlike_net_below": 0,
+    }
+    assert nominal["findings"] == []
+    assert nominal["incomplete"] == []
+    assert nominal["finished_gap_observed"] == {
+        "status": "not_applicable",
+        "gates": False,
+        "threshold_mm": 0.15,
+        "order_field": "min_artwork_gap_mm",
+    }
+    assert nominal["finished_gap_requirement"] == {"status": "not_supplied", "gates": False}
+    assert upper["applied_width_tolerance"] == {"plus_pct": 20, "plus_mm": 0}
+    assert upper["scan_threshold_mm"] == 0.15
+    assert upper["artwork_gap"]["status"] == "not_applicable"
+    observed = upper["finished_gap_observed"]
+    assert (observed["status"], observed["gates"], observed["threshold_mm"]) == (
+        "observed",
+        False,
+        0.15,
+    )
+    assert (observed["count"], observed["histogram"]) == (1, {"0.1300": 1})
+    assert upper["finished_gap_requirement"] == {"status": "not_supplied", "gates": False}
+    (finding,) = upper["findings"]
+    assert (finding["layer"], finding["nets"], finding["same_net"]) == ("F.Cu", ["A"], True)
+    assert finding["distance_mm"] == pytest.approx(0.13)
+    assert {tuple(point) for point in finding["closest_locations"]} == {(10.63, 9.5), (10.5, 9.5)}
+    assert f"{UUID(int=0xAA01)}" in finding["items"] + finding["witnesses"]
+    assert f"{UUID(int=0xAA04)}" in finding["witnesses"]
+    assert receipt["cases"]["upper"]["passed"] is True
+    assert receipt["passed"] is True
+    scope = receipt["model"]["physical_scope"]
+    assert "never gates" in scope and "min_finished_gap_mm" in scope
+    assert any("artwork minimum" in item for item in receipt["model"]["outside_scope"])
+
+
+@pytest.mark.parametrize(
+    "field,expected",
+    [
+        ("min_finished_gap_mm", ("not_supplied", "not_supplied", "failed", True, False)),
+        ("min_artwork_gap_mm", ("failed", "observed", "not_supplied", False, True)),
+    ],
+)
+def test_each_threshold_gates_only_its_own_stage(tmp_path, monkeypatch, field, expected):
+    value = 0.2 if field == "min_artwork_gap_mm" else 0.14
+    receipt = screen_without_kicad(
+        tmp_path, monkeypatch, slit_board(("F.Cu", 1, 1)), {**_ORDER, field: value}
+    )
+    nominal, upper = receipt["cases"]["nominal"], receipt["cases"]["upper"]
+    statuses = (
+        nominal["copper_gap"]["artwork_gap"]["status"],
+        upper["copper_gap"]["finished_gap_observed"]["status"],
+        upper["copper_gap"]["finished_gap_requirement"]["status"],
+    )
+    assert statuses == expected[:3]
+    assert (nominal["passed"], upper["passed"]) == expected[3:]
+    assert receipt["passed"] is False
+
+
+def test_finished_gap_requirement_gates_the_upper_case(tmp_path, monkeypatch):
+    receipt = screen_without_kicad(
+        tmp_path, monkeypatch, slit_board(("F.Cu", 1, 1)), {**_ORDER, "min_finished_gap_mm": 0.14}
+    )
+    nominal, upper = (receipt["cases"][n]["copper_gap"] for n in ("nominal", "upper"))
+    assert nominal["findings"] == []
+    assert nominal["finished_gap_requirement"]["threshold_mm"] == 0.14
+    assert upper["scan_threshold_mm"] == 0.14
+    assert upper["finished_gap_requirement"] == {
+        "status": "failed",
+        "gates": True,
+        "threshold_mm": 0.14,
+        "order_field": "min_finished_gap_mm",
+        "same_net_below": 1,
+        "unlike_net_below": 0,
+    }
+    (finding,) = upper["findings"]
+    assert finding["same_net"] is True
+    assert receipt["cases"]["nominal"]["passed"] is True
+    assert receipt["cases"]["upper"]["passed"] is False
+    assert receipt["passed"] is False
+
+
+def test_nominal_gap_below_the_artwork_minimum_fails(tmp_path, monkeypatch):
+    receipt = screen_without_kicad(
+        tmp_path,
+        monkeypatch,
+        slit_board(("F.Cu", 1, 1), gap=0.14),
+        {**_ORDER, "min_artwork_gap_mm": 0.15},
+    )
+    nominal = receipt["cases"]["nominal"]["copper_gap"]
+    assert nominal["artwork_gap"]["status"] == "failed"
+    assert nominal["artwork_gap"]["same_net_below"] == 1
+    (finding,) = nominal["findings"]
+    assert finding["distance_mm"] == pytest.approx(0.14)
+    assert receipt["cases"]["nominal"]["passed"] is False
+    assert receipt["passed"] is False
+
+
+def test_unlike_net_gap_keeps_native_results_and_gates(tmp_path, monkeypatch):
+    row = {
+        "type": "clearance",
+        "description": "Clearance violation (clearance 0.2000 mm; actual 0.1400 mm)",
+        "items": [{"uuid": f"{UUID(int=0xAA04)}", "pos": [10.93, 5]}],
+    }
+    board = slit_board(("F.Cu", 1, 2), gap=0.14)
+    order = {**_ORDER, "min_artwork_gap_mm": 0.15}
+    plain = screen_without_kicad(tmp_path, monkeypatch, board, _ORDER, [row])
+    receipt = screen_without_kicad(tmp_path, monkeypatch, board, order, [row])
+    nominal, upper = (receipt["cases"][n] for n in ("nominal", "upper"))
+    for name, case in (("nominal", nominal), ("upper", upper)):
+        assert case["physical"] == plain["cases"][name]["physical"]
+        assert case["states"] == plain["cases"][name]["states"]
+        assert [f["type"] for f in case["physical"]["findings"]] == ["clearance"]
+        (finding,) = case["copper_gap"]["findings"]
+        assert (finding["nets"], finding["same_net"]) == (["A", "B"], False)
+    artwork = nominal["copper_gap"]["artwork_gap"]
+    assert (artwork["status"], artwork["same_net_below"], artwork["unlike_net_below"]) == (
+        "failed",
+        0,
+        1,
+    )
+    assert upper["copper_gap"]["artwork_gap"]["status"] == "not_applicable"
+    observed = upper["copper_gap"]["finished_gap_observed"]
+    assert (observed["status"], observed["count"], observed["histogram"]) == ("none", 0, {})
+    assert nominal["passed"] is False and upper["passed"] is False
+    assert receipt["passed"] is False
+
+
+def test_copper_gap_retains_layer_witness_and_sheet_frame(tmp_path, monkeypatch):
+    receipt = screen_without_kicad(
+        tmp_path,
+        monkeypatch,
+        slit_board(("F.Cu", 1, 1), ("B.Cu", 1, 1), dx=100, dy=50),
+        {**_ORDER, "min_artwork_gap_mm": 0.15},
+    )
+    upper = receipt["cases"]["upper"]["copper_gap"]
+    assert upper["finished_gap_observed"]["count"] == 2
+    assert upper["finished_gap_observed"]["histogram"] == {"0.1300": 2}
+    assert {f["layer"] for f in upper["findings"]} == {"F.Cu", "B.Cu"}
+    for finding in upper["findings"]:
+        assert {tuple(point) for point in finding["closest_locations"]} == {
+            (110.63, 59.5),
+            (110.5, 59.5),
+        }
+        assert finding["witnesses"] and finding["items"]
+    assert [f["distance_mm"] for f in upper["findings"]] == pytest.approx([0.13, 0.13])
+
+
+def test_incomplete_gap_coverage_fails_closed(tmp_path, monkeypatch):
+    unfilled = (
+        ' (zone (net 1) (net_name "A") (layer "F.Cu") (uuid "z") '
+        "(polygon (pts (xy 20 20) (xy 30 20) (xy 30 30) (xy 20 30))))"
+    )
+    receipt = screen_without_kicad(
+        tmp_path,
+        monkeypatch,
+        slit_board(("F.Cu", 1, 1), extra=unfilled),
+        {**_ORDER, "min_artwork_gap_mm": 0.15, "min_finished_gap_mm": 0.12},
+    )
+    for name, case in receipt["cases"].items():
+        gap = case["copper_gap"]
+        assert gap["incomplete"] == ["Physical gap coverage incomplete: unfilled zone: z"]
+        stage = "nominal" if name == "nominal" else "upper"
+        assert gap["artwork_gap"]["status"] == (
+            "incomplete" if stage == "nominal" else "not_applicable"
+        )
+        assert gap["finished_gap_observed"]["status"] == (
+            "incomplete" if stage == "upper" else "not_applicable"
+        )
+        assert gap["finished_gap_requirement"]["status"] == (
+            "incomplete" if stage == "upper" else "not_applicable"
+        )
+        assert case["passed"] is False
+    assert receipt["passed"] is False
+
+
+def test_cli_reports_order_gap_thresholds(tmp_path, monkeypatch, capsys):
+    from kicad_tools.cli import main
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(slit_board(("F.Cu", 1, 1)))
+    order = tmp_path / "order.json"
+    order.write_text(json.dumps({**_ORDER, "min_finished_gap_mm": 0.14}))
+    stub_kicad(monkeypatch)
+    args = ["finished-width", str(board), "--allow-default-rules", "--order", str(order)]
+    assert main(args) == 1
+    data = json.loads(capsys.readouterr().out)
+    assert data["process"]["min_finished_gap_mm"] == 0.14
+    assert data["cases"]["upper"]["copper_gap"]["finished_gap_requirement"]["status"] == "failed"
+    order.write_text(json.dumps({**_ORDER, "min_finished_gap_mm": -1}))
+    assert main(args) == 2
+    assert "min_finished_gap_mm" in capsys.readouterr().err
