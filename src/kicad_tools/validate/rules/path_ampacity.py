@@ -536,11 +536,11 @@ class PathAmpacityRule(DRCRule):
                 results.add(self._branch_proof_notice(spec, thermal, branch))
             roles: dict[int, str] = {}
             if branch is not None:
-                for index, arm in enumerate(branch.arms, start=1):
-                    for seg in arm:
-                        roles.setdefault(id(seg), f"rail arm {index} ")
-                for seg in branch.spur:
-                    roles.setdefault(id(seg), "spur ")
+                for index, arm in enumerate(branch.arm_spans, start=1):
+                    for arm_span in arm:
+                        roles.setdefault(id(arm_span.segment), f"rail arm {index} ")
+                for spur_span in branch.spur_spans:
+                    roles.setdefault(id(spur_span.segment), "spur ")
             net_has_wired_leg = any(leg.net == spec.net_name for leg, _ in wire_areas)
             elements: list[_WidthRow] = []
             # A proved branch check never consults a group's summed section.
@@ -1789,7 +1789,7 @@ class PathAmpacityRule(DRCRule):
             message=(
                 f"Current path {spec.name!r} ({spec.source.label()} -> "
                 f"{spec.sink.label()}) is checked branch by branch from the takeoff on "
-                f"{branch.takeoff_layer}: {len(branch.arms)} rail arm(s) to it and the "
+                f"{branch.takeoff_layer}: {len(branch.arm_spans)} rail arm(s) to it and the "
                 f"unique spur beyond it are each judged alone at {thermal.description}; "
                 f"no current is divided among the arms and no widths are summed"
             ),

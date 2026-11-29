@@ -84,6 +84,9 @@ def _board(
     feeds: int = 1,
     bent_spur: bool = False,
     via_at: tuple[int, int] | None = None,
+    joint_pads: tuple[float, ...] = (),
+    tail_width: float = RAIL_WIDTH_MM,
+    single_front: bool = False,
 ) -> str:
     """The issue's node: J1.1 and J2.1 plated terminals 100 mm apart on y = 50,
     a front rail with a vertex at (60, 50), and a spur from that vertex to U3.1.
@@ -94,12 +97,19 @@ def _board(
     from the rail (every 10 mm from x = 60) joined by a bus along y = 70 into
     the gauge node U3.1 -- several routes to the sink, no unique spur.
     """
-    rail_end = (90, 50) if via_at == (90, 50) else (120, 50)
+    rail_end = (90, 50) if via_at == (90, 50) or 90 in joint_pads else (120, 50)
     segments: list[tuple[tuple[float, float], tuple[float, float], float, str]] = [
         ((20, 50), (60, 50), RAIL_WIDTH_MM, "F.Cu"),
         ((60, 50), rail_end, RAIL_WIDTH_MM, "F.Cu"),
     ]
-    if back == "coincident":
+    if single_front:
+        segments = [((20, 50), (120, 50), RAIL_WIDTH_MM, "F.Cu")]
+    if back == "coincident" and 60 in joint_pads:
+        segments += [
+            ((20, 50), (60, 50), back_width, "B.Cu"),
+            ((60, 50), rail_end, back_width, "B.Cu"),
+        ]
+    elif back == "coincident":
         segments.append(((20, 50), rail_end, back_width, "B.Cu"))
     elif back == "detour":
         y = 54
@@ -122,9 +132,9 @@ def _board(
     else:
         segments.append(((60, 50), (60, 70), spur_width, "F.Cu"))
     if rail_end == (90, 50):
-        segments.append((rail_end, (120, 50), RAIL_WIDTH_MM, "F.Cu"))
+        segments.append((rail_end, (120, 50), tail_width, "F.Cu"))
         if back == "coincident":
-            segments.append((rail_end, (120, 50), back_width, "B.Cu"))
+            segments.append((rail_end, (120, 50), tail_width, "B.Cu"))
     copper = "\n".join(
         f'  (segment (start {start[0]} {start[1]}) (end {end[0]} {end[1]}) (width {width}) (layer "{layer}") (net 1)\n'
         f'    (uuid "00000000-0000-0000-0000-{index:012d}"))'
@@ -133,7 +143,14 @@ def _board(
     if via_at is not None:
         x, y = via_at
         copper += f'\n  (via (at {x} {y}) (size 0.6) (drill 0.2) (layers "F.Cu" "B.Cu") (net 1))'
-    return _BOARD_TEMPLATE.format(copper=copper)
+    pads = "".join(
+        f'  (footprint "TH:Pad" (layer "F.Cu") (at {x} 50) '
+        f'(fp_text reference "JP{int(x)}" (at 0 -3) (layer "F.SilkS")) '
+        f'(pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu") '
+        f'(net 1 "NET1")))\n'
+        for x in joint_pads
+    )
+    return _BOARD_TEMPLATE.format(copper=pads + copper)
 
 
 def _write_board(path: Path, **variant) -> Path:
@@ -615,3 +632,183 @@ class TestDeclaration:
         assert code == 0, findings
         assert not any("cannot be evaluated" in v["message"] for v in findings)
         assert [v["severity"] for v in findings] == ["info"]
+
+
+# ---------------------------------------------------------------------------
+# Review of the first head: the opt-in is honoured everywhere (Issue #10799)
+# ---------------------------------------------------------------------------
+
+
+def _errors(findings: list[dict]) -> list[dict]:
+    return [v for v in findings if v["severity"] == "error"]
+
+
+class TestOptInIsHonoured:
+    def test_plated_joint_at_the_takeoff_still_checks_each_arm(self, tmp_path: Path) -> None:
+        """An ordinary parallel reduction no longer skips the requested arm check."""
+        pcb = _write_board(
+            tmp_path / "b.kicad_pcb",
+            back="coincident",
+            back_width=0.4,
+            spur_width=3.0,
+            joint_pads=(60,),
+        )
+        sidecar = _write_sidecar(tmp_path / "cp.json", _probe_spec(continuous_a=2.0))
+        assert _probe(_run_audit(pcb, sidecar))["branch_proof"] is not None
+        code, findings = _run_check(pcb, sidecar, tmp_path)
+        assert code == 2
+        assert any("rail arm" in v["message"] and "B.Cu" in v["message"] for v in _errors(findings))
+
+    def test_spur_off_the_far_terminal_still_checks_each_arm(self, tmp_path: Path) -> None:
+        pcb = _write_board(
+            tmp_path / "b.kicad_pcb", back="coincident", back_width=0.4, spur_width=3.0
+        )
+        text = pcb.read_text().replace(
+            "(segment (start 60 50) (end 60 70) (width 3.0)",
+            "(segment (start 120 50) (end 120 70) (width 3.0)",
+        )
+        pcb.write_text(text.replace("(at 60 70)", "(at 120 70)"))
+        sidecar = _write_sidecar(tmp_path / "cp.json", _probe_spec(continuous_a=2.0))
+        code, findings = _run_check(pcb, sidecar, tmp_path)
+        assert code == 2
+        assert any("rail arm" in v["message"] for v in _errors(findings))
+
+    def test_declarations_without_the_option_keep_ordinary_groups(self, tmp_path: Path) -> None:
+        pcb = _write_board(
+            tmp_path / "b.kicad_pcb", back="coincident", back_width=0.4, joint_pads=(60,)
+        )
+        sidecar = _write_sidecar(
+            tmp_path / "cp.json", _probe_spec(continuous_a=2.0, branch_check=None)
+        )
+        assert _probe(_run_audit(pcb, sidecar))["branch_proof"] is None
+
+
+class TestCasesKeepArmCoverage:
+    def _case_sidecar(self, tmp_path: Path, *members: tuple[str, float], probes: int = 1) -> Path:
+        specs = [_probe_spec(name=f"P{i}", continuous_a=0.001) for i in range(probes)]
+        path = _write_sidecar(tmp_path / "cp.json", *specs)
+        data = json.loads(path.read_text())
+        data["cases"] = [
+            {
+                "name": "c",
+                "contributions": [{"path": n, "current_a": a} for n, a in members],
+            }
+        ]
+        path.write_text(json.dumps(data))
+        return path
+
+    def test_single_member_case_current_is_judged_on_the_arms(self, tmp_path: Path) -> None:
+        pcb = _write_board(
+            tmp_path / "b.kicad_pcb", back="coincident", back_width=0.4, spur_width=3.0
+        )
+        sidecar = self._case_sidecar(tmp_path, ("P0", 2.0))
+        code, findings = _run_check(pcb, sidecar, tmp_path)
+        assert code == 2, findings
+        assert any(v["severity"] == "error" for v in findings)
+
+    def test_two_probes_sharing_arms_add_in_a_simultaneous_case(self, tmp_path: Path) -> None:
+        pcb = _write_board(
+            tmp_path / "b.kicad_pcb", back="coincident", back_width=0.4, spur_width=3.0
+        )
+        alone = self._case_sidecar(tmp_path, ("P0", 1.0), probes=2)
+        code, findings = _run_check(pcb, alone, tmp_path)
+        assert code == 0, findings
+        both = self._case_sidecar(tmp_path, ("P0", 1.0), ("P1", 1.0), probes=2)
+        code, findings = _run_check(pcb, both, tmp_path)
+        assert code == 2, findings
+
+
+class TestProofCopper:
+    def test_probe_is_not_assigned_trunk_copper_it_never_traverses(self, tmp_path: Path) -> None:
+        """Narrow rail beyond a junction past the takeoff is not the probe's copper."""
+        pcb = _write_board(
+            tmp_path / "b.kicad_pcb",
+            back="coincident",
+            spur_width=2.0,
+            joint_pads=(90,),
+            tail_width=0.2,
+        )
+        sidecar = _write_sidecar(tmp_path / "cp.json", _probe_spec(continuous_a=1.0))
+        code, findings = _run_check(pcb, sidecar, tmp_path)
+        assert code == 0, findings
+
+    def test_split_edge_reports_only_the_traversed_interval(self, tmp_path: Path) -> None:
+        split = _run_audit(
+            _write_board(tmp_path / "a.kicad_pcb", back="coincident"),
+            _write_sidecar(tmp_path / "a.json", _probe_spec()),
+        )
+        whole = _run_audit(
+            _write_board(tmp_path / "b.kicad_pcb", back="coincident", single_front=True),
+            _write_sidecar(tmp_path / "b.json", _probe_spec()),
+        )
+
+        def lengths(report: dict) -> list[float]:
+            proof = _probe(report)["branch_proof"]
+            return sorted(round(arm["length_mm"], 3) for arm in proof["arms"])
+
+        assert lengths(whole) == lengths(split)
+
+
+class TestBoundedProof:
+    def test_search_work_is_not_exponential_in_trunk_sections(self) -> None:
+        from kicad_tools.router.current_paths import (
+            _GraphEdge,
+            _route_blocks,
+            _simple_routes,
+            _spur_takeoff,
+        )
+
+        class Counting(list):
+            lookups = 0
+
+            def __iter__(self):
+                Counting.lookups += 1
+                return super().__iter__()
+
+        def chain(sections: int):
+            adjacency: dict = {}
+            nodes = [(float(i), 0.0, "F.Cu") for i in range(sections + 2)]
+            for i in range(sections):
+                for _ in range(2):
+                    edge = _GraphEdge()
+                    adjacency.setdefault(nodes[i], Counting()).append((nodes[i + 1], edge))
+                    adjacency.setdefault(nodes[i + 1], Counting()).append((nodes[i], edge))
+            tail = _GraphEdge()
+            adjacency[nodes[sections]].append((nodes[sections + 1], tail))
+            adjacency.setdefault(nodes[sections + 1], Counting()).append((nodes[sections], tail))
+            return adjacency, nodes
+
+        counts = []
+        for sections in (6, 9, 12, 15):
+            adjacency, nodes = chain(sections)
+            Counting.lookups = 0
+            takeoff, spur = _spur_takeoff(adjacency, nodes[0], nodes[-1])
+            assert takeoff == nodes[sections] and len(spur) == 1
+            _simple_routes(
+                adjacency,
+                nodes[0],
+                takeoff,
+                64,
+                allowed=_route_blocks(adjacency, nodes[0], takeoff),
+            )
+            counts.append(Counting.lookups)
+        assert counts[-1] < 2000
+
+
+class TestSpecFieldOrder:
+    def test_trace_class_keeps_its_positional_slot(self) -> None:
+        spec = CurrentPathSpec(
+            "p",
+            "NET1",
+            PathEndpoint("J1", "1"),
+            PathEndpoint("J2", "1"),
+            1.0,
+            None,
+            None,
+            None,
+            False,
+            "",
+            "power",
+        )
+        assert spec.trace_class == "power"
+        assert spec.branch_check is None

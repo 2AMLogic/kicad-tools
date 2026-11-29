@@ -488,8 +488,8 @@ class CurrentPathSpec:
     pulse_duration_s: float | None = None
     reinforcement_eligible: bool = False
     notes: str = ""
-    branch_check: str | None = None
     trace_class: str | None = None
+    branch_check: str | None = None
 
     def __post_init__(self) -> None:
         """Reject incoherent declarations at construction (fail closed).
@@ -1806,17 +1806,61 @@ class BranchProof:
         takeoff: Board ``(x, y)`` of the junction where the spur leaves the
             trunk -- the one nearest the sink that every route crosses.
         takeoff_layer: Copper layer of the takeoff.
-        arms: One tuple of segments per rail arm: each simple route from the
-            declared source to the takeoff, in route order, shortest first.
-            Empty segments (a via barrel hop) are not listed.
-        spur: The one route from the takeoff to the declared sink, in route
-            order.
+        arm_spans: One tuple of :class:`TraversedSpan` per rail arm: each
+            simple route from the declared source to the takeoff, in route
+            order, shortest first. Each span names the authored track and
+            only the interval the route traverses of it. Via barrel hops are
+            not listed.
+        spur_spans: The one route from the takeoff to the declared sink, in
+            route order, as traversed intervals.
     """
 
     takeoff: tuple[float, float]
     takeoff_layer: str
-    arms: tuple[tuple[Segment, ...], ...]
-    spur: tuple[Segment, ...]
+    arm_spans: tuple[tuple[TraversedSpan, ...], ...]
+    spur_spans: tuple[TraversedSpan, ...]
+
+    @property
+    def arms(self) -> tuple[tuple[Segment, ...], ...]:
+        """Each rail arm as copper clipped to the traversed intervals."""
+        return tuple(tuple(_clipped(span) for span in arm) for arm in self.arm_spans)
+
+    @property
+    def spur(self) -> tuple[Segment, ...]:
+        """The spur as copper clipped to the traversed intervals."""
+        return tuple(_clipped(span) for span in self.spur_spans)
+
+    def spans(self) -> tuple[TraversedSpan, ...]:
+        """Every traversed interval of every arm and the spur, once each."""
+        seen: dict[tuple[int, float, float], TraversedSpan] = {}
+        for span in (*(s for arm in self.arm_spans for s in arm), *self.spur_spans):
+            key = (id(span.segment), round(span.lo, 6), round(span.hi, 6))
+            known = seen.get(key)
+            if known is None:
+                seen[key] = span
+            elif known.sign != span.sign:
+                # Two arms cross the same copper in opposite directions: no
+                # direction is established for it.
+                seen[key] = replace(known, sign=0)
+        return tuple(seen.values())
+
+
+def _clipped(span: TraversedSpan) -> Segment:
+    """The traversed part of ``span.segment``, oriented along the route."""
+    seg = span.segment
+    length = _seg_length(seg)
+    if length <= 0:
+        return seg
+
+    def at(t: float) -> tuple[float, float]:
+        f = t / length
+        return (
+            seg.start[0] + (seg.end[0] - seg.start[0]) * f,
+            seg.start[1] + (seg.end[1] - seg.start[1]) * f,
+        )
+
+    a, b = (span.lo, span.hi) if span.sign >= 0 else (span.hi, span.lo)
+    return replace(seg, start=at(a), end=at(b))
 
 
 @dataclass(frozen=True)
@@ -4416,16 +4460,21 @@ def _contracted_adjacency(
 
 def _spur_takeoff(
     adjacency: dict[_Node, list[tuple[_Node, _GraphEdge]]], start: _Node, goal: _Node
-) -> _Node | None:
+) -> tuple[_Node, list[tuple[_Node, _Node, _GraphEdge]]] | None:
     """Follow bridges back from the sink to the first vertex on a cycle.
 
     A bend, trace split or via along the unique spur can introduce another
     bridge. Edge identity distinguishes the DFS parent edge from a parallel
     edge that closes a cycle.
+
+    Returns the takeoff and the spur as route steps ``(from, to, edge)`` in
+    takeoff -> sink order. Every step is a bridge separating the sink from
+    ``start``, so a simple route from the takeoff to the sink must cross
+    them in order and the spur is unique without searching for it.
     """
     disc: dict[_Node, int] = {start: 0}
     low: dict[_Node, int] = {start: 0}
-    previous: dict[_Node, _Node] = {}
+    previous: dict[_Node, tuple[_Node, _GraphEdge]] = {}
     stack: list[tuple[_Node, _GraphEdge | None, Iterator[tuple[_Node, _GraphEdge]]]] = [
         (start, None, iter(adjacency.get(start, ())))
     ]
@@ -4439,7 +4488,7 @@ def _spur_takeoff(
                 low[node] = min(low[node], disc[nxt])
                 continue
             disc[nxt] = low[nxt] = len(disc)
-            previous[nxt] = node
+            previous[nxt] = (node, edge)
             stack.append((nxt, edge, iter(adjacency.get(nxt, ()))))
             descended = True
             break
@@ -4452,12 +4501,101 @@ def _spur_takeoff(
     if goal not in disc:
         return None
     node = goal
+    steps: list[tuple[_Node, _Node, _GraphEdge]] = []
     while node != start:
-        above = previous[node]
+        above, edge = previous[node]
         if low[node] <= disc[above]:
             break
+        steps.append((above, node, edge))
         node = above
-    return node
+    steps.reverse()
+    return node, steps
+
+
+def _route_blocks(
+    adjacency: dict[_Node, list[tuple[_Node, _GraphEdge]]], start: _Node, goal: _Node
+) -> set[_Node]:
+    """Nodes of the biconnected blocks on the ``start`` -> ``goal`` block path.
+
+    Only these nodes lie on a simple ``start`` -> ``goal`` route, so the arm
+    search never wanders into a dead-end branch hanging off the trunk.
+    """
+    disc: dict[_Node, int] = {start: 0}
+    low: dict[_Node, int] = {start: 0}
+    parent: dict[_Node, _Node | None] = {start: None}
+    blocks: list[set[_Node]] = []
+    edge_stack: list[tuple[_Node, _Node]] = []
+    stack: list[tuple[_Node, _GraphEdge | None, Iterator[tuple[_Node, _GraphEdge]]]] = [
+        (start, None, iter(adjacency.get(start, ())))
+    ]
+    while stack:
+        node, by, edges = stack[-1]
+        descended = False
+        for nxt, edge in edges:
+            if edge is by:
+                continue
+            if nxt in disc:
+                if disc[nxt] < disc[node]:
+                    edge_stack.append((node, nxt))
+                    low[node] = min(low[node], disc[nxt])
+                continue
+            disc[nxt] = low[nxt] = len(disc)
+            parent[nxt] = node
+            edge_stack.append((node, nxt))
+            stack.append((nxt, edge, iter(adjacency.get(nxt, ()))))
+            descended = True
+            break
+        if descended:
+            continue
+        stack.pop()
+        if stack:
+            above = stack[-1][0]
+            low[above] = min(low[above], low[node])
+            if low[node] >= disc[above]:
+                block: set[_Node] = set()
+                while edge_stack:
+                    u, v = edge_stack.pop()
+                    block.update((u, v))
+                    if (u, v) == (above, node):
+                        break
+                blocks.append(block)
+    if goal not in disc:
+        return set()
+    if start == goal:
+        return {start}
+    # The block-cut structure is a tree: walk it from ``goal`` to ``start``.
+    owners: dict[_Node, list[int]] = {}
+    for index, block in enumerate(blocks):
+        for node in block:
+            owners.setdefault(node, []).append(index)
+    came: dict[int, int | None] = {}
+    seen_nodes = {goal}
+    queue: list[tuple[_Node, int | None]] = [(goal, None)]
+    found: int | None = None
+    for node, via in queue:
+        if node == start:
+            found = via
+            break
+        for index in owners.get(node, ()):
+            if index in came:
+                continue
+            came[index] = via
+            for other in blocks[index]:
+                if other not in seen_nodes:
+                    seen_nodes.add(other)
+                    queue.append((other, index))
+    if found is None:
+        return set()
+    route_nodes: set[_Node] = set()
+    walk: int | None = found
+    while walk is not None:
+        route_nodes.update(blocks[walk])
+        walk = came[walk]
+    return route_nodes
+
+
+# Adjacency lookups the arm search may spend before refusing (Issue #10799).
+_MAX_BRANCH_SEARCH = 20_000
 
 
 def _simple_routes(
@@ -4465,29 +4603,35 @@ def _simple_routes(
     start: _Node,
     goal: _Node,
     limit: int,
-) -> list[list[_GraphEdge]] | None:
-    """Every simple ``start`` -> ``goal`` route, as edges in route order.
+    allowed: set[_Node] | None = None,
+) -> list[list[tuple[_Node, _Node, _GraphEdge]]] | None:
+    """Every simple ``start`` -> ``goal`` route, as steps in route order.
 
-    ``None`` once more than ``limit`` routes are found, so a mesh can neither
-    be enumerated nor mistaken for a handful of arms.
+    ``None`` once more than ``limit`` routes are found or the search budget
+    is spent, so a mesh can neither be enumerated nor mistaken for a handful
+    of arms. ``allowed`` confines the search to those nodes.
     """
-    routes: list[list[_GraphEdge]] = []
+    routes: list[list[tuple[_Node, _Node, _GraphEdge]]] = []
     visited = {start}
     nodes = [start]
-    route: list[_GraphEdge] = []
+    route: list[tuple[_Node, _Node, _GraphEdge]] = []
     stack = [iter(adjacency.get(start, ()))]
+    work = 0
     while stack:
         for nxt, edge in stack[-1]:
-            if nxt in visited:
+            work += 1
+            if work > _MAX_BRANCH_SEARCH:
+                return None
+            if nxt in visited or (allowed is not None and nxt not in allowed):
                 continue
             if nxt == goal:
-                routes.append([*route, edge])
+                routes.append([*route, (nodes[-1], nxt, edge)])
                 if len(routes) > limit:
                     return None
                 continue
             visited.add(nxt)
+            route.append((nodes[-1], nxt, edge))
             nodes.append(nxt)
-            route.append(edge)
             stack.append(iter(adjacency.get(nxt, ())))
             break
         else:
@@ -4496,6 +4640,22 @@ def _simple_routes(
                 visited.discard(nodes.pop())
                 route.pop()
     return routes
+
+
+def _step_spans(steps: Sequence[tuple[_Node, _Node, _GraphEdge]]) -> tuple[TraversedSpan, ...]:
+    """Traversed track intervals of route ``steps``, split edges included.
+
+    An edge without end bookkeeping keeps its whole track: over-reporting a
+    track is the safe direction for a width check.
+    """
+    out: list[TraversedSpan] = []
+    for step in steps:
+        spans, _ = _route_traversal([step])
+        if spans:
+            out.extend(spans)
+        elif step[2].segment is not None and step[2].ends is None:
+            out.append(TraversedSpan(step[2].segment, 0.0, _seg_length(step[2].segment), 1))
+    return tuple(out)
 
 
 @dataclass(frozen=True)
@@ -4540,41 +4700,38 @@ def _prove_branches(
     contracted = {edge for array in arrays for edge in array.edges}
     adjacency = _contracted_adjacency(graph, roots, contracted)
     source, sink = roots.get(start, start), roots.get(goal, goal)
-    takeoff = _spur_takeoff(adjacency, source, sink)
-    if takeoff is None:
+    found_takeoff = _spur_takeoff(adjacency, source, sink)
+    if found_takeoff is None:
         return None, "no route reaches the sink from the source"
+    takeoff, spur_steps = found_takeoff
     if takeoff == sink:
         return None, "the sink lies on a cycle, so the spur is not unique"
     if takeoff == source:
         return None, "no rail arms precede the spur"
-    spurs = _simple_routes(adjacency, takeoff, sink, 1)
-    if spurs is None or len(spurs) != 1:
-        return (
-            None,
-            "more than one route reaches the sink from the takeoff, so the spur is not unique",
-        )
-    spur = spurs[0]
     found = _reduce_parallel_groups(graph, start, None, arrays, blockers)
     if not found:
         return None, (
             "the rail arms do not form a verified parallel group once the spur is set aside"
         )
-    arms = _simple_routes(adjacency, source, takeoff, _MAX_BRANCH_ARMS)
+    arms = _simple_routes(
+        adjacency,
+        source,
+        takeoff,
+        _MAX_BRANCH_ARMS,
+        allowed=_route_blocks(adjacency, source, takeoff),
+    )
     if arms is None:
         return None, f"more than {_MAX_BRANCH_ARMS} rail arms reach the takeoff"
 
-    def pieces(route: list[_GraphEdge]) -> tuple[Segment, ...]:
-        return tuple(edge.segment for edge in route if edge.segment is not None)
-
     ordered = sorted(
-        (pieces(route) for route in arms),
-        key=lambda arm: (sum(_seg_length(seg) for seg in arm), len(arm)),
+        (_step_spans(route) for route in arms),
+        key=lambda arm: (sum(span.hi - span.lo for span in arm), len(arm)),
     )
     proof = BranchProof(
         takeoff=takeoff[:2],
         takeoff_layer=takeoff[2],
-        arms=tuple(ordered),
-        spur=pieces(spur),
+        arm_spans=tuple(ordered),
+        spur_spans=_step_spans(spur_steps),
     )
     return _ProvedBranch(proof=proof, groups=tuple(found)), None
 
@@ -5188,19 +5345,21 @@ def resolve_current_path(
     # same unmodeled-copper clearance the grouped resolution above needed.
     proved: _ProvedBranch | None = None
     branch_failure: str | None = None
+    ordinary_group_ids = {id(seg) for group in parallel_groups for seg in group.segments}
     if (
         has_cycle
-        and not parallel_groups
         and spec.branch_check == BRANCH_CHECK_CONSERVATIVE
         and not (unmodeled_group or unproved_row)
     ):
+        # The opt-in is honoured even when the ordinary parallel reduction
+        # already resolved the path: the per-arm check is what was asked for.
         branch_blockers: list[list[Segment]] = []
         proved, branch_failure = _prove_branches(
             cycle_graph, start, goal, contracted, branch_blockers
         )
         if proved is not None:
             parallel_groups = list(proved.groups)
-        elif not blockers:
+        elif not parallel_groups and not blockers:
             blockers.extend(branch_blockers)
     if has_cycle and not parallel_groups:
         witness = _component_cycle_witness(cycle_graph, start, contracted, goal)
@@ -5345,6 +5504,18 @@ def resolve_current_path(
 
     group_tracks = {id(s) for group in parallel_groups for s in group.segments} - buried_ids
     path_segments = [s for s in path_segments if id(s) not in buried_ids]
+    if proved is not None:
+        # A proved branch check judges the copper its proof traverses -- each
+        # rail arm and the spur -- and nothing else of the trunk (#10799).
+        traversed = {id(span.segment): span.segment for span in proved.proof.spans()}
+        trunk_ids = ordinary_group_ids | {
+            id(seg) for group in proved.groups for seg in group.segments
+        }
+        path_segments = [s for s in path_segments if id(s) not in trunk_ids]
+        have = {id(s) for s in path_segments}
+        path_segments.extend(
+            seg for key, seg in traversed.items() if key not in buried_ids and key not in have
+        )
     on_path = {id(segment) for segment in path_segments}
     for array in (*arrays, *on_path_groups):
         group_tracks.update(id(s) for s in array.members)
@@ -5410,7 +5581,7 @@ def resolve_current_path(
         loop_free_spans=partial_spans,
         layer_changes=layer_changes,
         sense_taps=tuple({id(seg): seg for seg in sense_taps}.values()),
-        parallel_groups=tuple(measured_groups),
+        parallel_groups=tuple(measured_groups) if proved is None else (),
         traversal=traversal,
         layer_change_directions=_layer_change_directions(layer_changes, barrel_hops),
         branch_proof=proved.proof if proved is not None else None,

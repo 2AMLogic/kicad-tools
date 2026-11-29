@@ -216,7 +216,27 @@ def build_covers(resolution: PathResolution, authored_ids: frozenset[int]) -> li
     group_ids = {id(seg) for group in resolution.parallel_groups for seg in group.segments}
 
     directed_ids: set[int] = set()
-    for span in resolution.traversal:
+    proof = resolution.branch_proof
+    if proof is not None:
+        # A proved conservative tap (Issue #10799) divides no current among
+        # its arms: each arm and the spur carry the whole case current, so
+        # every traversed interval is covered at that arm's own route
+        # direction. The one BFS route's directed spans are not the arms'
+        # split, so none is used.
+        for span in proof.spans():
+            directed_ids.add(id(span.segment))
+            covers.append(
+                Cover(
+                    "track",
+                    ("track", id(span.segment)),
+                    span.lo,
+                    span.hi,
+                    span.sign,
+                    span.segment,
+                    spec,
+                )
+            )
+    for span in () if proof is not None else resolution.traversal:
         if id(span.segment) in group_ids:
             continue
         directed_ids.add(id(span.segment))
