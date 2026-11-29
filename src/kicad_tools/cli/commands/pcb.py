@@ -1016,6 +1016,10 @@ def _prune(args, pcb_path: Path, files: contextlib.ExitStack) -> int:
                 step.stats["segments_removed"]
                 or step.stats.get("vias_removed", 0)
                 or step.stats["ends_snapped"]
+                # A stub is copper added (issue #8259); count it as a change so
+                # a pass that only centres overlap-held ends is written and
+                # re-planned (issue #10819).
+                or step.stats.get("stubs_added", 0)
             )
             if dry_run or not step_changed or (not step.drc_verified and not unverified):
                 break
@@ -1033,6 +1037,7 @@ def _prune(args, pcb_path: Path, files: contextlib.ExitStack) -> int:
         res.stats["segments_removed"]
         or res.stats.get("vias_removed", 0)
         or res.stats["ends_snapped"]
+        or res.stats.get("stubs_added", 0)
     )
     # Compare the full run, including every fixed-point pass, to the original.
     # Publish this exact staged serialization only once the census has succeeded.
@@ -1091,7 +1096,7 @@ def _prune(args, pcb_path: Path, files: contextlib.ExitStack) -> int:
     region_sheet = _sheet(region[:2]) + _sheet(region[2:]) if region else None
 
     def _net(p) -> dict[str, Any]:
-        return {
+        out = {
             "net": p.net_name or p.net_number,
             "segments_removed": len(p.remove),
             "vias_removed": len(p.remove_vias),
@@ -1102,6 +1107,12 @@ def _prune(args, pcb_path: Path, files: contextlib.ExitStack) -> int:
             ],
             **({"reject_reason": p.reject_reason} if p.reject_reason else {}),
         }
+        if p.remove_vias:
+            # Issue #10819: the layer transfers a cut takes, for review.
+            out["removed_vias"] = [
+                {"at": _sheet(p.via_centres[i])} for i in p.remove_vias if i in p.via_centres
+            ]
+        return out
 
     def _sheet_uncut_loop(u: dict[str, Any]) -> dict[str, Any]:
         """One uncut-loop entry, re-quoted at sheet positions (#8954)."""
@@ -1123,6 +1134,8 @@ def _prune(args, pcb_path: Path, files: contextlib.ExitStack) -> int:
             out["segment_ends"] = [
                 {"a": _sheet(e["a"]), "b": _sheet(e["b"]), "layer": e["layer"]} for e in ends
             ]
+            if "vias" in out:  # the layer transfers a selected-net cut takes (#10819)
+                out["vias"] = [_sheet(v) for v in out["vias"]]
         return out
 
     result: dict[str, Any] = {
@@ -1165,12 +1178,15 @@ def _prune(args, pcb_path: Path, files: contextlib.ExitStack) -> int:
         print(f"  Ends snapped:     {res.stats['ends_snapped']:,}")
         for n in result["nets"]:
             stub_note = f", +{len(n['stubs_added'])} stub" if n["stubs_added"] else ""
+            via_note = f", -{n['vias_removed']} via" if n["vias_removed"] else ""
             print(
                 f"    {n['net']}: -{n['segments_removed']} seg, "
-                f"{n['ends_snapped']} snapped{stub_note}"
+                f"{n['ends_snapped']} snapped{stub_note}{via_note}"
             )
             for st in n["stubs_added"]:
                 print(f"      stub {st['layer']} {st['start']} -> {st['end']} w={st['width']}")
+            for v in n.get("removed_vias", []):
+                print(f"      via removed at {v['at']}")
         for n in result["rejected_by_drc"]:
             why = n.get("reject_reason") or "edit would add DRC violations"
             print(f"    {n['net']}: kept ({why})")
@@ -1190,6 +1206,8 @@ def _prune(args, pcb_path: Path, files: contextlib.ExitStack) -> int:
             )
             for segment in u["segments"]:
                 print(f"      {segment}")
+            for v in u.get("vias", []):
+                print(f"      via {v}")
 
     if not dry_run and changed and not res.drc_verified and not unverified:
         return refuse(

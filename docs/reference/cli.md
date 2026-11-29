@@ -568,6 +568,23 @@ terminal via protects the whole branch. Prune also keeps the branch when the
 native refill is unavailable, when you use `--no-drc`, or when the trial adds
 a DRC finding.
 
+The default pass never removes a via, so it leaves two kinds of redundant
+signal copper that only a cut *with* its vias can take (Issue #10819): a back
+path that duplicates a front corridor between two vias, and a spur that ends
+in a via. Cutting the tracks alone would leave KiCad's `via_dangling`, so the
+generic pass either cuts the loop's other side or leaves it. Both are reported
+under `uncut_loops` (text: `loop left in place`) with the segments, the vias a
+selected-net run takes and the terminals the surviving copper still reaches.
+Naming the net with `--nets` takes the cut: the vias the cut strands on one
+layer go with it, but only when nothing else depends on them — every surviving
+attachment is a same-layer track that stays anchored without the via, and no
+pad, zone or lock attaches to it — so a stitching via in a pour and a locked
+via are never taken. A via-free loop is still the generic pass's business, a
+net the sidecar declares keeps the declared-current planner (`--wide`,
+ampacity), and every cut still passes the per-net `pcb drc --refill-zones`
+trial. Stubs added to centre an overlap-held end count as a change: a pass
+that only adds stubs is written and re-planned.
+
 When applying edits, prune repeats until a pass makes no changes or it reaches
 the 10-pass limit (#8730). A dry run previews only the first pass, so it can undercount edits
 when that pass exposes more redundant copper. With kicad-cli
@@ -588,7 +605,7 @@ kct pcb prune board.kicad_pcb --voltage-map voltages.json --dry-run --format jso
 | `-o`, `--output` `PATH` | Output file path (default: overwrite the board in place) |
 | `--format` `{text,json}` | Output format (default: `text`) |
 | `--dry-run` | Preview first-pass edits without writing the board |
-| `--nets` `NET[,NET...]` | Only prune these nets (comma-separated names); other copper is untouched |
+| `--nets` `NET[,NET...]` | Only prune these nets (comma-separated names); other copper is untouched. A named net the current-paths sidecar does not declare is also simplified (Issue #10819): a loop closed through vias, or a dead branch ending in a via, is cut together with the vias it leaves stranded or orphaned. The default pass reports but leaves such copper, since cutting the tracks alone would leave a dangling via; without `--nets` those branches are listed under `uncut_loops` |
 | `--region` `x1,y1,x2,y2` | Only apply a net's plan when every edit lies inside this box (board-relative mm); plans straddling it are skipped and reported as `region_skipped` |
 | `--no-drc` | Skip kicad-cli DRC verification |
 | `--project` `PATH.kicad_pro` | Project whose rules (`.kicad_pro` and sibling `.kicad_dru`) DRC verifies under (default: the files beside the board) |

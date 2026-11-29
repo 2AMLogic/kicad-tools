@@ -3111,7 +3111,12 @@ def _add_pcb_parser(subparsers) -> None:
     pcb_prune.add_argument(
         "--nets",
         metavar="NET[,NET...]",
-        help="Only prune these nets (comma-separated names); other copper is untouched",
+        help="Only prune these nets (comma-separated names); other copper is untouched. "
+        "A named net the current-paths sidecar does not declare is also simplified "
+        "(Issue #10819): a loop closed through vias, or a dead branch ending in a via, "
+        "is cut together with the vias it leaves stranded or orphaned. The default pass "
+        "reports but leaves such copper, since cutting the tracks alone would leave a "
+        "dangling via; without --nets those branches are listed under uncut_loops",
     )
     pcb_prune.add_argument(
         "--region",
