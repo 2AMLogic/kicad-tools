@@ -73,6 +73,19 @@ def _staircase() -> list:
 # --- covered ---------------------------------------------------------------
 
 
+def test_staircase_only_plan_leaves_covered_track_out_of_residuals(tmp_path):
+    path = _write(tmp_path, [Board._Seg((0, 0), (10, 0)), Board._Seg((2, 0), (5, 0))])
+    repairer = _repairer(path)
+    findings = _findings(repairer)
+    assert [finding.rule_id for finding in findings] == ["redundant_copper_covered"]
+
+    result = repairer.plan(findings, rule_ids=frozenset({"redundant_copper_staircase"}))
+
+    assert result.total == 0
+    assert result.edits == result.unrepaired == []
+    assert repairer.live_findings() == {("redundant_copper_covered", tuple(findings[0].witnesses))}
+
+
 def test_covered_segment_is_removed_and_the_covering_track_stays_whole(tmp_path):
     path = _write(
         tmp_path,

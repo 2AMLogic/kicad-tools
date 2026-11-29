@@ -1615,14 +1615,15 @@ _COPPER_LOSS_TRIVIAL_INPUT = 100
 class _OutputVerification:
     """Outcome of :func:`_verify_written_output` (issues #2264, #6371, #6376).
 
-    ``disconnected`` holds every multi-pad net with a disconnected pad in the
-    written file; ``regressed`` is the subset the router's own statistics had
-    counted as connected -- a false completion that exits 6 even without
-    ``--strict``.
+    ``connectivity`` holds the verifier's measurements for the written file.
+    ``disconnected`` holds the open multi-pad nets. ``regressed`` is the subset
+    the router counted as connected before writing. These false completions
+    exit 6 even without ``--strict``.
     """
 
     disconnected: dict[int, dict] = field(default_factory=dict)
     regressed: dict[int, dict] = field(default_factory=dict)
+    connectivity: dict[int, dict] = field(default_factory=dict)
 
     @property
     def has_disconnected(self) -> bool:
@@ -1675,6 +1676,7 @@ def _verify_written_output(
         net_pads=verify_net_pads,
         net_names=reverse_net_map,
     )
+    result.connectivity = output_connectivity
 
     disconnected_nets = {
         nid: info
@@ -1741,12 +1743,13 @@ def _verify_written_output(
 def _apply_output_verification(
     final_result, stats: dict, verification: _OutputVerification
 ) -> None:
-    """Carry a verified-open regression into an escalation flow's result.
+    """Carry the written board's connectivity into the selected routing attempt.
 
     Issue #6376: ``final_result`` (and therefore ``args._last_layer_result``,
     which the ``--auto-pcb-size`` wrapper reads) must report the verified
-    count, not the router's pre-write one.  No-op without a regression.
+    count, and its JSON must describe the board this attempt saved.
     """
+    final_result.saved_connectivity = verification.connectivity
     if not verification.regressed:
         return
     final_result.nets_routed = stats["nets_routed"]
@@ -8776,6 +8779,7 @@ class LayerEscalationResult:
     # Issue #6277: single-pad nets the router ignored; the JSON summary reports
     # them identically on the direct and escalation paths.
     single_pad_count: int = 0
+    saved_connectivity: dict[int, dict] | None = None
 
 
 @dataclass
@@ -8797,6 +8801,7 @@ class RuleRelaxationResult:
     layer_count: int = 2  # May be set by layer escalation integration
     stats: dict | None = None
     single_pad_count: int = 0  # Issue #6277
+    saved_connectivity: dict[int, dict] | None = None
 
 
 def _is_better_result(
@@ -25876,6 +25881,7 @@ def _emit_route_json_fallback(args, exit_code: int) -> None:
                 silk_fix=silk_fix,
                 post_route_drc_only=drc_result is not None,
                 exit_code=exit_code if layer_result is None else None,
+                saved_connectivity=getattr(last, "saved_connectivity", None),
             )
             return
         except Exception as exc:  # pragma: no cover - defensive
@@ -29109,6 +29115,7 @@ def _run_main_impl(args, parser, argv) -> int:
             verdict=_final_verdict,
             grid_selection=getattr(args, "_grid_selection", None),
             silk_fix=args._route_silk_fix,
+            saved_connectivity=output_verification.connectivity,
             # Consumers that finish the copper can recheck DRC on the final board.
             # Every other exit-3 cause keeps its original failure verdict.
             # Issue #10057: the condition lives in the shared
