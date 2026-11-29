@@ -2177,6 +2177,15 @@ def _reviewed_design_rules() -> Any:
     ]()
 
 
+def _staircase_rule(pcb: Any, reviewed_rules: Any) -> Any:
+    """Use the paid-drill gate's mask and physical-gap policy for staircase edits."""
+    from kicad_tools.validate.checker import DRCChecker
+
+    checker = DRCChecker(pcb, "jlcpcb-tier1", layers=2, warn_on_inactive_skew_rules=False)
+    checker.design_rules = reviewed_rules
+    return checker.redundant_copper_rule()
+
+
 def compress_staircases(routed_path: Path) -> bool:
     """Collapse every ``redundant_copper_staircase`` chain in the copper (#8844).
 
@@ -2192,15 +2201,16 @@ def compress_staircases(routed_path: Path) -> bool:
     recipe) if any chain the rule flags is still flagged at the end.
     """
     from kicad_tools.drc.repair_redundant_copper import RedundantCopperRepairer
-    from kicad_tools.validate.rules.redundant_copper import RedundantCopperRule
+    from kicad_tools.schema.pcb import PCB
 
     print("\n" + "=" * 60)
     print("Compressing track staircases (issue #8844)...")
     print("=" * 60)
 
-    # Use the same paid-drill spacing as the manufacturing gate (#9097).
+    # Report and plan with the same paid-drill spacing and mask policy as the gate.
     reviewed_rules = _reviewed_design_rules()
-    rule = RedundantCopperRule()
+    rule = _staircase_rule(PCB.load(routed_path), reviewed_rules)
+    print(f"   Mask-to-copper policy clearance: {rule.mask_clearance_mm:.3f} mm")
     repairer = RedundantCopperRepairer(routed_path, rule=rule, design_rules=reviewed_rules)
     rule_id = "redundant_copper_staircase"
     findings = [
