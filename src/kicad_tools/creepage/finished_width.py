@@ -19,7 +19,7 @@ from kicad_tools.creepage.engine import (
     pair_bounds_unmapped_nets,
     voltage_map_from_dict,
 )
-from kicad_tools.creepage.standards import get_standard
+from kicad_tools.creepage.standards import CreepageStandard, get_standard
 from kicad_tools.geometry.copper import segment_centerline_distance
 from kicad_tools.manufacturers import get_profile
 from kicad_tools.manufacturers.base import load_capability_flags
@@ -184,6 +184,57 @@ def widen_tracks(source: str, plus_pct: float) -> str:
     return "".join(pieces)
 
 
+def selection_inputs(
+    pcb: PCB,
+    states: dict,
+    pairs: list[tuple[str, str]],
+    *,
+    standard: str = "iec60664",
+) -> dict[str, tuple[CreepageStandard, dict, float, dict]]:
+    """Validate a pair selection and resolve each state's voltage map and pair bounds.
+
+    Returns ``{state: (standard, voltage_map, edge_voltage, pair_bounds)}``.  A
+    selection no state could measure raises :exc:`ValueError` here, before any
+    native DRC runs: states without pairs or pairs without states, a pair naming
+    a net absent from the board or the same net twice, a selected net absent from
+    a state's voltage map (the message names that state), and pair bounds naming
+    unmapped nets.
+    """
+    if bool(states) != bool(pairs):
+        raise ValueError("Supply both --state and --pair or --pair-groups for electrical screening")
+    std = get_standard(standard)
+    key = board_net_key(pcb)
+    board_nets = {net.name for net in pcb.nets.values() if net.number and net.name}
+    resolved = []
+    for raw_a, raw_b in pairs:
+        a, b = key(raw_a), key(raw_b)
+        unknown = [raw for raw, exact in ((raw_a, a), (raw_b, b)) if exact not in board_nets]
+        if unknown:
+            raise ValueError(
+                f"Pair {raw_a}/{raw_b} names net(s) {', '.join(unknown)} not found on the board"
+            )
+        if a == b:
+            raise ValueError(f"Pair {raw_a}/{raw_b} names the same net twice")
+        resolved.append((a, b))
+    inputs = {}
+    for name, raw in states.items():
+        mapping, edge = voltage_map_from_dict(raw)
+        bounds = pair_bounds_from_dict(raw, net_key=key)
+        unmapped = pair_bounds_unmapped_nets(bounds, mapping, net_key=key)
+        if unmapped:
+            raise ValueError(f"{name}: pair bounds refer to unmapped nets {sorted(unmapped)}")
+        mapped = {key(net) for net in mapping}
+        for a, b in resolved:
+            absent = [net for net in (a, b) if net not in mapped]
+            if absent:
+                raise ValueError(
+                    f"{name}: pair {a}/{b} names net(s) {', '.join(absent)} absent from the "
+                    "voltage map; an unmapped selected net is not assumed to be 0 V"
+                )
+        inputs[name] = (std, mapping, edge, bounds)
+    return inputs
+
+
 def voltage_states(
     pcb: PCB,
     project_board: Path,
@@ -198,17 +249,9 @@ def voltage_states(
     order_thickness_mm: float | None = None,
 ) -> dict:
     """Run the existing selected-pair census separately for each named state."""
-    if bool(states) != bool(pairs):
-        raise ValueError("Supply both --state and --pair for electrical screening")
     audited = {}
-    std = get_standard(standard)
-    key = board_net_key(pcb)
-    for name, raw in states.items():
-        mapping, edge = voltage_map_from_dict(raw)
-        bounds = pair_bounds_from_dict(raw, net_key=key)
-        unmapped = pair_bounds_unmapped_nets(bounds, mapping, net_key=key)
-        if unmapped:
-            raise ValueError(f"{name}: pair bounds refer to unmapped nets {sorted(unmapped)}")
+    inputs = selection_inputs(pcb, states, pairs, standard=standard)
+    for name, (std, mapping, edge, bounds) in inputs.items():
         report = compute_creepage_census(
             pcb,
             {},
@@ -301,6 +344,7 @@ def screen(
     *,
     project: Path | None = None,
     allow_default_rules: bool = False,
+    standard: str = "iec60664",
     **census_options: Any,
 ) -> dict:
     from kicad_tools.cli.kicad_toolchain import evidence_toolchain
@@ -314,6 +358,7 @@ def screen(
     }
     source = raw.decode("utf-8")
     upper = widen_tracks(source, bound["plus_pct"])
+    selection_inputs(PCB.load(pcb_path), states, pairs, standard=standard)
     audit = {}
     with tempfile.TemporaryDirectory(prefix="kct-finished-width-") as temp:
         base = Path(temp).resolve()
@@ -339,7 +384,9 @@ def screen(
                 native = json.loads(native_path.read_bytes())
                 pcb = PCB.load(stage)
                 physical = _physical(native, pcb)
-                voltages = voltage_states(pcb, pcb_path, states, pairs, **census_options)
+                voltages = voltage_states(
+                    pcb, pcb_path, states, pairs, standard=standard, **census_options
+                )
                 audit[name] = {
                     "sha256": hashlib.sha256(artwork.encode()).hexdigest(),
                     "physical": physical,

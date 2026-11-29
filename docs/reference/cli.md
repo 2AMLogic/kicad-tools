@@ -836,9 +836,11 @@ Compare the submitted copper with an upper finished trace-width model. KiCad che
 ```bash
 kct finished-width board.kicad_pcb --mfr jlcpcb \
   --pair RAIL RETURN --state operating=operating.json --state idle=idle.json
+kct finished-width board.kicad_pcb --mfr jlcpcb --pair-groups pairs.json \
+  --state operating=operating.json --state idle=idle.json
 ```
 
-Each voltage map uses the `kct creepage --voltage-map` format. Repeat `--pair` for additional net pairs. Omit both `--state` and `--pair` for a physical-only screen. Use `--project` to select a different KiCad project and its sibling rules, or `--allow-default-rules` to explicitly screen a board without rule sidecars. Standard, pollution degree, material group, insulation, overvoltage category and order thickness are configurable.
+Each voltage map uses the `kct creepage --voltage-map` format. Repeat `--pair` for additional net pairs, or screen a checked-in selection with `--pair-groups FILE` in the `kct creepage --pair-groups` format: each comparison measures every distinct net pair across its two groups. The flag is repeatable and combines with `--pair`, explicit pairs first. Omit `--state`, `--pair` and `--pair-groups` for a physical-only screen. An unreadable group file, or a pair naming a net that is missing from the board or from a state's voltage map, exits 2 before any native DRC runs. Use `--project` to select a different KiCad project and its sibling rules, or `--allow-default-rules` to explicitly screen a board without rule sidecars. Standard, pollution degree, material group, insulation, overvoltage category and order thickness are configurable.
 
 JLCPCB's published +20% upper width applies to the standard and Capability Plus profiles. An order-confirmed upper tolerance can be supplied with `--order order.json`. For example, an order that guarantees a 5% upper bound can record this contract as follows. [JLCPCB capabilities](https://jlcpcb.com/capabilities/pcb-capabilities/)
 
