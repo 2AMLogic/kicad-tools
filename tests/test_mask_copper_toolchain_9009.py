@@ -156,6 +156,24 @@ def test_both_native_passes_run_the_same_pinned_image(monkeypatch, tmp_path):
     assert result.exported.native_version == "10.0.6"
 
 
+@pytest.mark.parametrize("attributed", [False, True])
+def test_native_checks_create_nested_scratch_directory(monkeypatch, tmp_path, attributed):
+    from kicad_tools.validate.mask_copper_geometry import inspect_attributed_mask_geometry
+    from kicad_tools.validate.mask_export_geometry import inspect_exported_mask_geometry
+
+    _docker_env(monkeypatch, tmp_path)
+    calls = _fake_native(monkeypatch)
+    board = _board(tmp_path / "board.kicad_pcb", _PAD_BODY)
+    scratch = tmp_path / "review" / "native"
+    inspect = inspect_attributed_mask_geometry if attributed else inspect_exported_mask_geometry
+
+    inspect(board, scratch_dir=scratch)
+
+    assert scratch.is_dir()
+    assert list(scratch.iterdir()) == []
+    assert any("gerbers" in call for call in calls)
+
+
 def test_explicit_native_command_still_wins_in_docker_mode(monkeypatch, tmp_path):
     from kicad_tools.validate.mask_copper_geometry import inspect_attributed_mask_geometry
 

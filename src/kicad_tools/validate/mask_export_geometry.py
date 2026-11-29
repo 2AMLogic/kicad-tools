@@ -429,6 +429,8 @@ def inspect_exported_mask_geometry(
                                 }
                             )
 
+    if scratch_dir is not None:
+        Path(scratch_dir).mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="kct-mask-export-", dir=scratch_dir) as temp:
         stage = Path(temp)
         staged = stage / path.name
