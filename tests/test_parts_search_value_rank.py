@@ -322,3 +322,48 @@ def test_offline_does_not_repeat_page_one():
     with pytest.raises(LCSCUnavailableError, match="live page 2"):
         LCSCClient()._catalog_search("8.2Ω", 2, 100, True, "2512", catalog)
     catalog.search.assert_not_called()
+
+
+@pytest.mark.parametrize("page", [1, 2, 3])
+def test_text_heading_names_later_pages(capsys, page):
+    live_page = SearchResult(
+        query="8.2Ω",
+        parts=CATALOG[:2],
+        total_count=201,
+        keyword_total=201,
+        page=page,
+        page_size=100,
+        source="anonymous",
+        coverage="incomplete",
+    )
+    with patch("kicad_tools.parts.LCSCClient.search", return_value=live_page):
+        rc = parts_cmd.main(["search", "8.2Ω", "--page", str(page), "--limit", "100"])
+    assert rc == 0
+    out, err = capsys.readouterr()
+    label = "" if page == 1 else f" (page {page})"
+    heading = next(line for line in out.splitlines() if line.startswith("Found "))
+    assert heading == f"Found 201 results for '8.2Ω'{label}:"
+    assert (f"More keyword hits on --page {page + 1}" in err) is (page * 100 < 201)
+
+
+def test_filtered_empty_page_prints_heading_before_next_page_hint(capsys):
+    empty_page = SearchResult(
+        query="8.2Ω",
+        parts=[],
+        total_count=250,
+        keyword_total=250,
+        page=2,
+        page_size=100,
+        source="anonymous",
+        coverage="incomplete",
+    )
+    with patch("kicad_tools.parts.LCSCClient.search", return_value=empty_page):
+        rc = parts_cmd.main(
+            ["search", "8.2Ω", "--page", "2", "--limit", "100", "--package", "2512", "--in-stock"]
+        )
+    assert rc == 1
+    lines = capsys.readouterr().err.splitlines()
+    assert lines[0] == (
+        "Found 0 compatible rows for package '2512' matching '8.2Ω' on page 2 (250 keyword hits total)"
+    )
+    assert lines[1] == "More keyword hits on --page 3 (keep the same --limit)."
