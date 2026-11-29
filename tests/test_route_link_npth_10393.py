@@ -333,6 +333,62 @@ def test_route_clears_floors_judges_the_drill_by_the_resolved_floor(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("how", "hole_y", "expected_gap"),
+    [("project", 110.8, 0.65), ("dru", 110.8, 0.65), ("project", 110.0, 0.60)],
+    ids=["project-rejects-collapse", "dru-rejects-collapse", "project-allows-collapse"],
+)
+def test_commit_prechecks_collapsed_drill_clearance(
+    tmp_path, capsys, monkeypatch, how, hole_y, expected_gap
+):
+    from collections import Counter
+    from contextlib import nullcontext
+
+    from shapely.geometry import LineString, Point
+
+    from kicad_tools.cli import kicad_toolchain, route_link_cmd
+
+    board = _write(tmp_path, SIG + _npth(113, hole_y, 0.6))
+    _declare_hole_rule(board, how)
+    # Parsed tracks are relative to the board origin (100, 100).
+    drill = Point(13, hole_y - 100)
+    gate_gaps = []
+
+    def gate(path, args):
+        gap = min(
+            (
+                LineString([s.start, s.end]).distance(drill) - s.width / 2 - 0.3
+                for s in PCB.load(path).segments
+            ),
+            default=None,
+        )
+        gate_gaps.append(gap)
+        findings = Counter()
+        if gap is not None and gap < 0.60 - 1e-6:
+            findings[("hole_clearance", "error", ("J9",))] += 1
+        return findings, None
+
+    monkeypatch.setattr(kicad_toolchain, "evidence_toolchain", lambda **kwargs: nullcontext())
+    monkeypatch.setattr(route_link_cmd, "_gate_state", gate)
+    rc = main(
+        [
+            "route-link",
+            "--format",
+            "json",
+            str(board),
+            "--link",
+            "SIG R1.1 R2.1",
+            "--link-layers",
+            "F.Cu",
+        ]
+    )
+    assert rc == 0 and json.loads(capsys.readouterr().out)["links"][0]["status"] == "committed"
+    assert gate_gaps == [None, pytest.approx(expected_gap)]
+    # The legal collapse reduces a 38-segment detour to four. The other
+    # two cases retain the four-segment raw route around the drill.
+    assert len(PCB.load(board).segments) == 4
+
+
+@pytest.mark.parametrize(
     "predicate",
     ["B.Pad_Type == 'NPTH, mechanical'", "!B.isPlated()", "B.memberOfFootprint('J9')"],
 )

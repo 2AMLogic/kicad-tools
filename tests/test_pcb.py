@@ -3975,6 +3975,203 @@ class TestStripTraces:
         assert stats["segments"] == 2
         assert len(pcb.segments) == 0
 
+    # ------------------------------------------------------------------
+    # Inclusive region boundary at KiCad's 1 nm grid (Issue #10871)
+    # ------------------------------------------------------------------
+
+    # Issue #10871 repro box: 2.5 mm x 0.01 mm.  A sheet-centred 80 x 95 board
+    # sits at origin (108.5, 57.5), so ``151.68 - 108.5`` is ``43.18000000000001``
+    # and a raw-float comparison pushes an on-edge endpoint outside the box.
+    _EDGE_REGION = (40.68, 47.22, 43.18, 47.23)
+    _EDGE_CENTRE = (41.93, 47.225)
+
+    @pytest.mark.parametrize(
+        "edge_point",
+        [
+            (43.18, 47.225),  # right edge
+            (40.68, 47.225),  # left edge
+            (41.93, 47.22),  # top edge
+            (41.93, 47.23),  # bottom edge
+            (40.68, 47.22),  # top-left corner
+            (43.18, 47.22),  # top-right corner
+            (40.68, 47.23),  # bottom-left corner
+            (43.18, 47.23),  # bottom-right corner
+        ],
+    )
+    @pytest.mark.parametrize("center", [True, False])
+    @pytest.mark.parametrize("edge_is_start", [False, True])
+    def test_strip_region_edge_endpoint_is_inside_on_nm_grid(
+        self, tmp_path: Path, edge_point, center, edge_is_start
+    ):
+        """An endpoint exactly on a region edge is inside on any board origin."""
+        start, end = (
+            (edge_point, self._EDGE_CENTRE) if edge_is_start else (self._EDGE_CENTRE, edge_point)
+        )
+        pcb = PCB.create(width=80, height=95, center=center)
+        pcb.add_trace(start=start, end=end, width=0.2, layer="F.Cu", net="SIGNAL")
+
+        stats = pcb.strip_traces(region=self._EDGE_REGION)
+
+        assert stats["segments"] == 1
+        assert stats["segments_clipped"] == 0
+        assert len(pcb.segments) == 0
+        out = tmp_path / "edge.kicad_pcb"
+        pcb.save(out)
+        assert PCB.load(out).segments == []
+
+    def test_strip_region_issue_repro_is_removed(self):
+        """The issue's exact repro: corner-to-edge track reported 1 removed / 0 clipped."""
+        pcb = PCB.create(width=80, height=95, center=True)
+        pcb.add_trace(
+            start=(40.68, 47.22), end=(43.18, 47.22), width=0.2, layer="F.Cu", net="SIGNAL"
+        )
+
+        stats = pcb.strip_traces(nets=["SIGNAL"], layers=["F.Cu"], region=self._EDGE_REGION)
+
+        assert (stats["segments"], stats["segments_clipped"]) == (1, 0)
+        assert len(pcb.segments) == 0
+
+    @pytest.mark.parametrize("center", [True, False])
+    def test_strip_region_inverted_corners_on_centred_board(self, center):
+        """Reversed region corners classify the same as normalized ones."""
+        pcb = PCB.create(width=80, height=95, center=center)
+        pcb.add_trace(
+            start=(40.68, 47.22), end=(43.18, 47.22), width=0.2, layer="F.Cu", net="SIGNAL"
+        )
+
+        x1, y1, x2, y2 = self._EDGE_REGION
+        stats = pcb.strip_traces(region=(x2, y2, x1, y1))
+
+        assert (stats["segments"], stats["segments_clipped"]) == (1, 0)
+        assert len(pcb.segments) == 0
+
+    @pytest.mark.parametrize("center", [True, False])
+    def test_strip_region_negative_coords_edge_endpoint_is_inside(self, center):
+        """On-edge classification holds for board-relative negative coordinates."""
+        pcb = PCB.create(width=80, height=95, center=center)
+        pcb.add_trace(
+            start=(-40.68, -47.22), end=(-43.18, -47.22), width=0.2, layer="F.Cu", net="SIGNAL"
+        )
+
+        stats = pcb.strip_traces(region=(-43.18, -47.23, -40.68, -47.22))
+
+        assert (stats["segments"], stats["segments_clipped"]) == (1, 0)
+        assert len(pcb.segments) == 0
+
+    @pytest.mark.parametrize("center", [True, False])
+    @pytest.mark.parametrize(
+        "outside_x,kept_mm",
+        [(43.180001, 0.000001), (43.19, 0.010)],
+        ids=["1nm-outside", "0p010mm-outside"],
+    )
+    def test_strip_region_just_outside_endpoint_keeps_exact_piece(
+        self, tmp_path: Path, center, outside_x, kept_mm
+    ):
+        """A genuinely outside endpoint is clipped to its real piece, never swallowed."""
+        pcb = PCB.create(width=80, height=95, center=center)
+        pcb.add_trace(
+            start=(41.0, 47.225), end=(outside_x, 47.225), width=0.2, layer="F.Cu", net="SIGNAL"
+        )
+
+        stats = pcb.strip_traces(region=self._EDGE_REGION)
+
+        assert (stats["segments"], stats["segments_clipped"]) == (0, 1)
+        assert len(pcb.segments) == 1
+        seg = pcb.segments[0]
+        assert sorted(round(v, 6) for v in (seg.start[0], seg.end[0])) == [
+            43.18,
+            round(outside_x, 6),
+        ]
+        assert seg.start != seg.end
+        assert round(abs(seg.start[0] - seg.end[0]), 6) == kept_mm
+
+        out = tmp_path / "piece.kicad_pcb"
+        pcb.save(out)
+        reloaded = PCB.load(out).segments
+        assert len(reloaded) == 1
+        assert sorted(round(v, 6) for v in (reloaded[0].start[0], reloaded[0].end[0])) == [
+            43.18,
+            round(outside_x, 6),
+        ]
+        assert reloaded[0].start != reloaded[0].end
+        assert round(abs(reloaded[0].start[0] - reloaded[0].end[0]), 6) == kept_mm
+
+    @pytest.mark.parametrize("center", [True, False])
+    def test_strip_region_1nm_inside_endpoint_removes_segment(self, center):
+        """An endpoint 1 nm inside the edge is still a whole-segment removal."""
+        pcb = PCB.create(width=80, height=95, center=center)
+        pcb.add_trace(
+            start=(41.0, 47.225), end=(43.179999, 47.225), width=0.2, layer="F.Cu", net="SIGNAL"
+        )
+
+        stats = pcb.strip_traces(region=self._EDGE_REGION)
+
+        assert (stats["segments"], stats["segments_clipped"]) == (1, 0)
+        assert len(pcb.segments) == 0
+
+    @pytest.mark.parametrize("center", [True, False])
+    @pytest.mark.parametrize(
+        "x",
+        [41.93, 43.18],
+        ids=["crosses-interior", "runs-along-edge"],
+    )
+    def test_strip_region_spanning_segment_skipped_on_any_origin(self, center, x):
+        """Both endpoints outside: the span is skip-reported and left untouched."""
+        pcb = PCB.create(width=80, height=95, center=center)
+        pcb.add_trace(start=(x, 46.0), end=(x, 48.0), width=0.2, layer="F.Cu", net="SIGNAL")
+
+        stats = pcb.strip_traces(region=self._EDGE_REGION)
+
+        assert (stats["segments"], stats["segments_clipped"]) == (0, 0)
+        assert stats["segments_boundary_skipped"] == 1
+        assert len(pcb.segments) == 1
+        ys = {round(pcb.segments[0].start[1], 6), round(pcb.segments[0].end[1], 6)}
+        assert ys == {46.0, 48.0}
+
+    @pytest.mark.parametrize("center", [True, False])
+    def test_strip_region_via_on_edge_is_inside(self, center):
+        """A via centred exactly on a region edge is stripped on any board origin."""
+        pcb = PCB.create(width=80, height=95, center=center)
+        pcb.add_via(x=43.18, y=47.22, layers=("F.Cu", "B.Cu"), net="SIGNAL")
+
+        stats = pcb.strip_traces(region=self._EDGE_REGION)
+
+        assert stats["vias"] == 1
+        assert len(pcb.vias) == 0
+
+    @pytest.mark.parametrize("center", [True, False])
+    def test_strip_region_zone_touching_edge_is_contained(self, tmp_path: Path, center):
+        """A zone whose polygon reaches the box edge is contained on any board origin."""
+        pcb = PCB.create(width=80, height=95, center=center)
+        board = tmp_path / "zoned.kicad_pcb"
+        pcb.save(board)
+        ox, oy = pcb._board_origin
+        x1, y1, x2, y2 = self._EDGE_REGION
+        pts = "\n".join(
+            f"        (xy {round(px + ox, 6):.6f} {round(py + oy, 6):.6f})"
+            for px, py in ((x1, y1), (x2, y1), (x2, y2), (x1, y2))
+        )
+        zone = (
+            '  (zone (net 1) (net_name "SIGNAL") (layer "F.Cu") (uuid "zone-edge")\n'
+            "    (hatch edge 0.5)\n"
+            "    (polygon\n"
+            "      (pts\n"
+            f"{pts}\n"
+            "      )\n"
+            "    )\n"
+            "  )\n"
+        )
+        board.write_text(board.read_text().rstrip().removesuffix(")") + zone + ")\n")
+        zoned = PCB.load(board)
+        assert len(zoned.zones) == 1
+
+        stats = zoned.strip_traces(keep_zones=False, region=self._EDGE_REGION)
+
+        assert stats["zones"] == 1
+        assert len(zoned.zones) == 0
+        zoned.save(board)
+        assert PCB.load(board).zones == []
+
 
 # ---------------------------------------------------------------------------
 # KiCad 10 name-only net format: net_number recovery from PCB headers
