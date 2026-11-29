@@ -2806,7 +2806,7 @@ def _run_copper_edit_pass(
     # path received, else why the plan had no path for it.  A finding whose
     # first path was vetoed and whose next path was kept is repaired.
     result.unrepaired = repairer.remaining_findings(declined | discarded)
-    result.total = max(result.total, len(result.edits) + len(result.unrepaired))
+    result.total = max(result.total, result.repaired + len(result.unrepaired))
     return result
 
 
