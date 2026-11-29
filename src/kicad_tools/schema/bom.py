@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import csv
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -27,6 +28,28 @@ PURCHASING_FIELDS = {
 def _purchasing_value(previous: str, candidate: str) -> str:
     """Keep the last populated alias in KiCad's property order."""
     return candidate if candidate.strip() else previous
+
+
+def purchasing_field(props: Mapping[str, str], field: str) -> str:
+    """Resolve one ``PURCHASING_FIELDS`` key from a footprint's properties.
+
+    The last populated alias in KiCad's property order wins.  Returns ``""``
+    when no alias is populated.
+    """
+    resolved = ""
+    for name, value in props.items():
+        if name.lower() in PURCHASING_FIELDS[field]:
+            resolved = _purchasing_value(resolved, value)
+    return resolved
+
+
+def footprint_mpn(props: Mapping[str, str]) -> str:
+    """A placed footprint's manufacturer part number, as ``extract_bom_from_pcb`` reports it.
+
+    Only the footprint's MPN purchasing properties are consulted; its value and
+    library name never establish a part number.
+    """
+    return purchasing_field(props, "MPN")
 
 
 @dataclass
@@ -450,22 +473,13 @@ def extract_bom_from_pcb(pcb_path: str) -> BOM:
         # Map footprint properties to BOM fields
         props = fp.properties
         description = ""
-        manufacturer = ""
-        mpn = ""
-        lcsc = ""
         extra_props: dict[str, str] = {}
 
         for name, value in props.items():
             name_lower = name.lower()
             if name_lower in ("description", "desc"):
                 description = value
-            elif name_lower in PURCHASING_FIELDS["Manufacturer"]:
-                manufacturer = _purchasing_value(manufacturer, value)
-            elif name_lower in PURCHASING_FIELDS["MPN"]:
-                mpn = _purchasing_value(mpn, value)
-            elif name_lower in PURCHASING_FIELDS["LCSC"]:
-                lcsc = _purchasing_value(lcsc, value)
-            else:
+            elif not any(name_lower in aliases for aliases in PURCHASING_FIELDS.values()):
                 extra_props[name] = value
 
         item = BOMItem(
@@ -474,9 +488,9 @@ def extract_bom_from_pcb(pcb_path: str) -> BOM:
             footprint=fp.name,
             lib_id="",  # No lib_id available from PCB
             description=description,
-            manufacturer=manufacturer,
-            mpn=mpn,
-            lcsc=lcsc,
+            manufacturer=purchasing_field(props, "Manufacturer"),
+            mpn=footprint_mpn(props),
+            lcsc=purchasing_field(props, "LCSC"),
             dnp=fp.dnp,
             in_bom=True,
             properties=extra_props,
