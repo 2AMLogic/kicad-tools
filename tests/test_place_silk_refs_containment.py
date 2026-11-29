@@ -244,6 +244,7 @@ def _curved_board(arc_start, arc_end):
 
 
 _ARC_JOIN_GAP = "board outline unavailable: gap < 0.01 mm at an arc join (open contour)"
+_OPEN_CONTOUR = "board outline unavailable: open or branched contour"
 
 
 def test_arc_join_gap_under_straight_tolerance_is_named(tmp_path):
@@ -277,11 +278,45 @@ def test_arc_join_gaps_at_both_ends_are_named(tmp_path):
     assert ref.reason == _ARC_JOIN_GAP
 
 
-def test_arc_join_gap_over_straight_tolerance_keeps_generic_reason(tmp_path):
-    path = _board(tmp_path, _curved_board((10.02, 60), (0, 50)))
+@pytest.mark.parametrize(
+    ("arc_start", "reason"),
+    [
+        ((9.990001, 60), _ARC_JOIN_GAP),
+        ((9.990000, 60), _OPEN_CONTOUR),
+        ((9.989999, 60), _OPEN_CONTOUR),
+        ((9.994, 59.992), _OPEN_CONTOUR),  # 6-8-10 micrometre diagonal
+        ((10.02, 60), _OPEN_CONTOUR),
+    ],
+)
+def test_arc_join_gap_has_strict_straight_tolerance(tmp_path, arc_start, reason):
+    path = _board(tmp_path, _curved_board(arc_start, (0, 50)))
     ref = SilkRefPlacer(path).plan().placements[0]
     assert ref.status == "unplaceable"
-    assert ref.reason == "board outline unavailable: open or branched contour"
+    assert ref.reason == reason
+
+
+@pytest.mark.parametrize(
+    "edges",
+    [
+        # The 0.500 mm radius puts an already-joined chord vertex 0.00623 mm
+        # from the loose arc end. The two loose ends are 0.200 mm apart.
+        _line(0, 0, 100, 0)
+        + _line(100, 0, 100, 60)
+        + _line(100, 60, 0.7, 60)
+        + _arc(0.5, 60, 0.146447, 59.853553, 0, 59.5)
+        + _line(0, 59.5, 0, 0),
+        # The same opening with a straight edge split 0.004 mm from its tip.
+        _curved_board((9.8, 60), (0, 50)).replace(
+            _line(100, 60, 10, 60), _line(100, 60, 10.004, 60) + _line(10.004, 60, 10, 60)
+        ),
+    ],
+    ids=["short-arc-chord", "short-straight-segment"],
+)
+def test_joined_vertex_cannot_make_a_large_gap_look_small(tmp_path, edges):
+    path = _board(tmp_path, edges, position=(50, 30))
+    ref = SilkRefPlacer(path).plan().placements[0]
+    assert ref.status == "unplaceable"
+    assert ref.reason == _OPEN_CONTOUR
 
 
 def test_arc_cutout_join_gap_is_named(tmp_path):

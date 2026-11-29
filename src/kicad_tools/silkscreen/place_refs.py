@@ -523,29 +523,34 @@ def _near_miss_gap(
     coincident_mm: float,
     join_mm: float,
 ) -> tuple[tuple[float, float], tuple[float, float]] | None:
-    """Find an endpoint without a coincident mate that has a near mate within ``join_mm``.
-
-    Return that loose endpoint and its nearest foreign endpoint, or ``None``
-    when no loose endpoint lies within ``join_mm`` of another segment.
-    """
+    """Find two unmatched endpoints on different segments less than ``join_mm`` apart."""
     ends: dict[tuple[float, float], set[int]] = {}
     for index, segment in enumerate(segments):
         for point in segment:
             ends.setdefault(point, set()).add(index)
-    for index, segment in enumerate(segments):
-        for point in segment:
-            if len(ends[point]) > 1:
-                continue
-            nearest: tuple[float, tuple[float, float]] | None = None
-            for other, (start, end) in enumerate(segments):
-                if other == index:
-                    continue
-                for candidate in (start, end):
-                    distance = math.dist(point, candidate)
-                    if distance < join_mm and (nearest is None or distance < nearest[0]):
-                        nearest = (distance, candidate)
-            if nearest is not None and nearest[0] >= coincident_mm:
-                return point, nearest[1]
+
+    # Exact joints account for the internal vertices of a tessellated arc.
+    # For the remaining ends, also recognize coincident mates as the contour walk does.
+    loose = []
+    for point, owners in ends.items():
+        if len(owners) == 1 and not any(
+            owners != other_owners and PCB._points_close(point, other, coincident_mm)
+            for other, other_owners in ends.items()
+        ):
+            loose.append(point)
+
+    for point in loose:
+        nearest = min(
+            ((math.dist(point, other), other) for other in loose if ends[other] != ends[point]),
+            default=None,
+        )
+        if nearest is None:
+            continue
+        distance, other = nearest
+        # Subtracting board coordinates can put an exact 0.010000 mm gap just
+        # below the threshold. At 0.01 mm the relative roundoff guard is 1e-11 mm.
+        if distance < join_mm and not math.isclose(distance, join_mm):
+            return point, other
     return None
 
 
