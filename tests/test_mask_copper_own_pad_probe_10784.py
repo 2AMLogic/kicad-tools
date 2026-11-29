@@ -1,32 +1,36 @@
-"""``clean_own_pad_entry`` against a separate mask aperture over a numbered land.
+"""Prospective own-pad entries against the land ``mask_to_copper`` really judges.
 
-Issue #10784 probe.  ``mask_to_copper`` resolves the copper its own-land
-classes judge against: a mask-only aperture resolves to the one numbered land
-of the same footprint that contains it (``_separate_mask_land``, issue #10323).
-The prospective helper ``clean_own_pad_entry`` applies no such resolution --
-every caller hands it one pad's own copper -- so the two can disagree about the
-geometry the checker classes ``within_own_pad``.  This module measures whether
-that disagreement is reachable for the #10323 shape, the HTSSOP-24-1EP
-``_Mask2.4x2.98mm`` idiom: a numbered ``F.Cu``-only land under an unnumbered
-``F.Mask``-only aperture, both centred at (100, 100).
+Issue #10784 probe and regression tests.  ``mask_to_copper`` resolves the
+copper its own-land classes judge against: a mask-only aperture resolves to the
+one numbered land of the same footprint that contains it (issue #10323), and a
+masked pad inside a copper-only pad of the same number to the two together
+(issue #10758).  The prospective helper ``clean_own_pad_entry`` applies no such
+resolution -- its callers hand it one pad's own copper -- so a caller could
+refuse a track the checker classes ``within_own_pad``.  The resolver the checker
+uses, ``resolve_mask_land``, is now shared with every caller that holds the
+footprint's pads.
 
-Measured, first on the native pipeline (pinned ``kicad/kicad`` image, KiCad
-10.0.6); the same dispositions reproduce below from the source-side standard
-pad model, so the module needs no kicad-cli:
+Both descriptions are probed on the boards their issues describe, each with
+the 0.15 mm GND track of issue #10758: one ending on the land under mask
+0.0375 mm short of the opening, one ending inside the opening, one crossing the
+opening, and one shallow entry into it.  The checker's dispositions were first
+measured on the native pipeline (pinned ``kicad/kicad`` image, KiCad 10.0.6);
+they reproduce below from the source-side standard pad model, so the module
+needs no kicad-cli.
 
-* A track ending on the land 0.05 mm short of the aperture, its end cap poking
-  into it, reads ``within_own_pad`` because the authored end is inside the
-  *land*.  Handed the aperture's own polygon -- what ``repair_mask_copper``
-  would supply -- the helper refuses it; handed the resolved land it agrees.
-* No caller reaches that call for this shape.  ``pad_slits`` models neither
-  the netless aperture nor the maskless land, so ``mask_opening_check`` has no
-  opening to judge.  Every ``repair_mask_copper`` path to the helper refuses
-  on the aperture's empty net (``not_same_net``) or classifies the finding as
-  a pass-through first, and the checker raises no finding for the divergent
-  geometry itself.
+Before the fix, measured on main:
 
-A two-pad terminal (issue #10758, ``_compound_land_copper``) is a different
-shape and is not probed here.
+* A two-pad terminal was reachable and wrong in all three callers.  The track
+  ending on the land short of the opening read ``within_own_pad`` to the
+  checker and a defect to ``pad_slits`` (which also charged the disjoint gap
+  outright); ``repair_mask_copper`` and the stitch weld handed the helper the
+  inner pad alone.
+* A separate aperture was wrong only in principle: handed the aperture's own
+  polygon the helper refuses the same track, but no caller reached that call.
+  ``pad_slits`` models neither the netless aperture nor the maskless land,
+  ``repair_mask_copper`` refuses every finding on the aperture on its empty net
+  first, and the stitch weld only resolves numbered pads.  Those facts are
+  pinned below so a change to any of them has to come with the resolver.
 """
 
 from __future__ import annotations
@@ -40,7 +44,10 @@ from shapely.ops import unary_union
 from kicad_tools.drc.repair_mask_copper import MaskCopperRepairer
 from kicad_tools.drc.violation import DRCViolation, Location, Severity, ViolationType
 from kicad_tools.router.io import load_pcb_for_routing
+from kicad_tools.router.layers import Layer
 from kicad_tools.router.optimizer.pad_slits import mask_opening_check
+from kicad_tools.router.oracle_completion import _weld_pad_openings
+from kicad_tools.router.primitives import Segment
 from kicad_tools.validate import mask_copper
 from kicad_tools.validate.mask_copper import (
     MaskCopperPolicy,
@@ -64,7 +71,9 @@ POLICY = MaskCopperPolicy(
     warning_clearance_mm=0.15,
 )
 
-#: U1/25, the 3.4 x 7.8 mm land the aperture sits on.
+# --- A separate mask aperture over a numbered land (issue #10323) -----------
+
+#: U1/25, the 3.4 x 7.8 mm HTSSOP land the aperture sits on.
 LAND_SHAPE = box(98.3, 96.1, 101.7, 103.9)
 #: Its 2.4 x 2.98 mm mask aperture, wholly inside the land.
 APERTURE_SHAPE = box(98.8, 98.51, 101.2, 101.49)
@@ -76,10 +85,28 @@ STRADDLING_EDGE = ((90.0, 98.45), (110.0, 98.45))
 #: Crosses the aperture's bottom edge about 58 degrees off its normal, ending inside.
 SHALLOW_ENTRY = ((94.0, 95.0), (100.5, 99.0))
 
-TRACK_WIDTH = 0.2
+APERTURE_WIDTH = 0.2
+
+# --- One terminal written as two pads (issue #10758) -------------------------
+
+#: U1/29: a 1.30 x 4.30 mm copper-only pad with a 1.00 x 4.00 mm copper-and-mask
+#: pad of the same number inside it, both centred at (100, 100).
+OUTER_SHAPE = box(99.35, 97.85, 100.65, 102.15)
+INNER_SHAPE = box(99.5, 98.0, 100.5, 102.0)
+
+#: The issue's track: ends on the land, its cap 0.0375 mm short of the opening.
+SHORT_OF_OPENING = ((101.8125, 100.0), (100.6125, 100.0))
+#: Ends on the land, its cap 0.025 mm inside the opening.
+CAP_INTO_OPENING = ((101.8125, 100.0), (100.55, 100.0))
+#: Crosses the land and the opening, both ends outside.
+CROSSING = ((90.0, 100.0), (110.0, 100.0))
+#: Crosses the opening's bottom edge about 58 degrees off its normal, ending inside.
+SHALLOW_INNER_ENTRY = ((96.0, 94.0), (100.3, 99.6))
+
+TWO_PAD_WIDTH = 0.15
 
 
-def _board(track) -> str:
+def _board(track, width, pads) -> str:
     (x1, y1), (x2, y2) = track
     return f"""(kicad_pcb (version 20241229) (generator "probe") (generator_version "8.0")
   (general (thickness 1.6))
@@ -93,11 +120,9 @@ def _board(track) -> str:
     (property "Reference" "U1" (at 0 -6 0) (layer "F.SilkS")
       (effects (font (size 1 1) (thickness 0.15)))
       (uuid "10000000-0000-0000-0000-0000000000a1"))
-    (pad "25" smd rect (at 0 0) (size 3.4 7.8) (layers "F.Cu") (zone_connect 2)
-      (net 1 "GND") (uuid "{LAND}"))
-    (pad "" smd rect (at 0 0) (size 2.4 2.98) (layers "F.Mask") (uuid "{APERTURE}"))
+{pads}
   )
-  (segment (start {x1} {y1}) (end {x2} {y2}) (width {TRACK_WIDTH}) (layer "F.Cu") (net 1)
+  (segment (start {x1} {y1}) (end {x2} {y2}) (width {width}) (layer "F.Cu") (net 1)
     (uuid "{TRACK}"))
   (gr_rect (start 90 85) (end 110 115) (stroke (width 0.1) (type default)) (fill none)
     (layer "Edge.Cuts") (uuid "10000000-0000-0000-0000-0000000000e1"))
@@ -105,76 +130,122 @@ def _board(track) -> str:
 """
 
 
-def _write(tmp_path: Path, track) -> Path:
+def _aperture_board(track) -> str:
+    return _board(
+        track,
+        APERTURE_WIDTH,
+        f"""    (pad "25" smd rect (at 0 0) (size 3.4 7.8) (layers "F.Cu") (zone_connect 2)
+      (net 1 "GND") (uuid "{LAND}"))
+    (pad "" smd rect (at 0 0) (size 2.4 2.98) (layers "F.Mask") (uuid "{APERTURE}"))""",
+    )
+
+
+def _two_pad_board(track) -> str:
+    return _board(
+        track,
+        TWO_PAD_WIDTH,
+        f"""    (pad "29" smd rect (at 0 0) (size 1.3 4.3) (layers "F.Cu") (zone_connect 2)
+      (net 1 "GND") (uuid "{LAND}"))
+    (pad "29" smd rect (at 0 0) (size 1.0 4.0) (layers "F.Cu" "F.Mask") (net 1 "GND")
+      (uuid "{APERTURE}"))""",
+    )
+
+
+def _write(tmp_path: Path, text: str) -> Path:
     path = tmp_path / "probe.kicad_pcb"
-    path.write_text(_board(track))
+    path.write_text(text)
     return path
 
 
-def _copper(track):
+def _copper(track, width):
     """The track's copper as the checker reads it: a capsule around the centreline."""
-    return LineString(track).buffer(TRACK_WIDTH / 2, quad_segs=64)
+    return LineString(track).buffer(width / 2, quad_segs=64)
 
 
-def _assess(track):
+def _land_pad(shape, ref):
+    return {
+        "kind": "pad:rect",
+        "net": "GND",
+        "pad_ref": ref,
+        "parent_uuid": FOOTPRINT,
+        "layers_geometry": {"F.Cu": shape},
+        "margin_mm": {},
+    }
+
+
+def _inner_pad():
+    return {
+        "kind": "pad:rect",
+        "net": "GND",
+        "pad_ref": "U1/29",
+        "parent_uuid": FOOTPRINT,
+        "layers_geometry": {"F.Cu": INNER_SHAPE, "F.Mask": INNER_SHAPE},
+        "margin_mm": {"F.Mask": 0.0},
+    }
+
+
+def _assess(track, width, land, opening_pad):
     """The checker's assessment of ``track`` on the same geometry as the board."""
-    copper = _copper(track)
+    objects = {
+        LAND: land,
+        APERTURE: opening_pad,
+        TRACK: {
+            "kind": "segment",
+            "net": "GND",
+            "pad_ref": None,
+            "parent_uuid": "",
+            "layers_geometry": {"F.Cu": _copper(track, width)},
+            "margin_mm": {},
+            "width_mm": width,
+            "endpoints_mm": tuple(track),
+        },
+    }
+
+    def material(layer):
+        return unary_union(
+            [o["layers_geometry"][layer] for o in objects.values() if layer in o["layers_geometry"]]
+        )
+
     exported = ExportedMaskGeometry(
         "a" * 64,
         None,
         None,
         "10.0.6",
         {},
-        layers={"F.Mask": APERTURE_SHAPE, "F.Cu": unary_union([LAND_SHAPE, copper])},
+        layers={"F.Mask": material("F.Mask"), "F.Cu": material("F.Cu")},
     )
-    geometry = AttributedMaskGeometry(
-        exported,
-        {
-            LAND: {
-                "kind": "pad:rect",
-                "net": "GND",
-                "pad_ref": "U1/25",
-                "parent_uuid": FOOTPRINT,
-                "layers_geometry": {"F.Cu": LAND_SHAPE},
-                "margin_mm": {},
-            },
-            APERTURE: {
-                "kind": "pad:rect",
-                "net": "",
-                "pad_ref": None,
-                "parent_uuid": FOOTPRINT,
-                "layers": ["F.Mask"],
-                "layers_geometry": {"F.Mask": APERTURE_SHAPE},
-                "margin_mm": {"F.Mask": 0.0},
-            },
-            TRACK: {
-                "kind": "segment",
-                "net": "GND",
-                "pad_ref": None,
-                "parent_uuid": "",
-                "layers_geometry": {"F.Cu": copper},
-                "margin_mm": {},
-                "width_mm": TRACK_WIDTH,
-                "endpoints_mm": tuple(track),
-            },
-        },
-        provenance={"max_error_mm_per_construction": 0.005},
+    return assess_attributed_geometry(
+        AttributedMaskGeometry(
+            exported, objects, provenance={"max_error_mm_per_construction": 0.005}
+        ),
+        POLICY,
+        (),
     )
-    return assess_attributed_geometry(geometry, POLICY, ())
 
 
-def _track_measurement(track):
-    result = _assess(track)
+SEPARATE_APERTURE_PAD = {
+    "kind": "pad:rect",
+    "net": "",
+    "pad_ref": None,
+    "parent_uuid": FOOTPRINT,
+    "layers": ["F.Mask"],
+    "layers_geometry": {"F.Mask": APERTURE_SHAPE},
+    "margin_mm": {"F.Mask": 0.0},
+}
+
+
+def _measurement(track, width, land, opening_pad):
+    result = _assess(track, width, land, opening_pad)
     assert result.coverage == "complete", result.reasons
     found = [m for m in result.measurements if m.conductor_uuid == TRACK]
     assert len(found) == 1
     return found[0]
 
 
-def _error_findings(track) -> list[DRCViolation]:
+def _error_findings(track, width, land, opening_pad) -> list[DRCViolation]:
     """The checker's error findings as ``fix-drc`` hands them to the repairer."""
     findings = []
-    for found in assessment_results(_assess(track)).violations:
+    for found in assessment_results(_assess(track, width, land, opening_pad)).violations:
         if found.severity != "error":
             continue
         location = found.location or (0.0, 0.0)
@@ -187,9 +258,28 @@ def _error_findings(track) -> list[DRCViolation]:
                 locations=[Location(x_mm=location[0], y_mm=location[1], layer=found.layer or "")],
                 items=list(found.items),
                 nets=list(found.nets),
+                required_value_mm=found.required_value,
+                actual_value_mm=found.actual_value,
             )
         )
     return findings
+
+
+def _predicts(opening, track, width, owner_copper) -> bool:
+    return clean_own_pad_entry(
+        opening,
+        _copper(track, width),
+        owner_copper,
+        "pad:rect",
+        width,
+        track,
+        clearance_mm=POLICY.clearance_mm,
+        uncertainty_mm=0.0101,
+        margin_mm=0.0,
+    )
+
+
+# --- A separate aperture ------------------------------------------------------
 
 
 @pytest.mark.parametrize(
@@ -200,42 +290,42 @@ def _error_findings(track) -> list[DRCViolation]:
         (SHALLOW_ENTRY, "violation", 4),
     ],
 )
-def test_checker_judges_the_track_against_the_resolved_land(track, disposition, failed_condition):
-    measurement = _track_measurement(track)
+def test_checker_judges_a_separate_aperture_against_the_resolved_land(
+    track, disposition, failed_condition
+):
+    measurement = _measurement(
+        track, APERTURE_WIDTH, _land_pad(LAND_SHAPE, "U1/25"), SEPARATE_APERTURE_PAD
+    )
     assert (measurement.opening_uuids, measurement.owner_ref) == ((APERTURE,), "U1/25")
     assert measurement.disposition == disposition
     assert measurement.within_own_pad_failed_condition == failed_condition
 
 
-def test_predictor_refuses_the_short_entry_unless_handed_the_land(tmp_path):
-    path = _write(tmp_path, SHORT_OF_APERTURE)
+def test_predictor_refuses_the_short_entry_unless_handed_the_land():
+    """The asymmetry itself: the aperture's own polygon refuses what the land admits."""
+    assert _predicts(APERTURE_SHAPE, SHORT_OF_APERTURE, APERTURE_WIDTH, APERTURE_SHAPE) is False
+    assert _predicts(APERTURE_SHAPE, SHORT_OF_APERTURE, APERTURE_WIDTH, LAND_SHAPE) is True
+    assert _measurement(
+        SHORT_OF_APERTURE, APERTURE_WIDTH, _land_pad(LAND_SHAPE, "U1/25"), SEPARATE_APERTURE_PAD
+    ).disposition == ("within_own_pad")
+    assert (
+        _error_findings(
+            SHORT_OF_APERTURE, APERTURE_WIDTH, _land_pad(LAND_SHAPE, "U1/25"), SEPARATE_APERTURE_PAD
+        )
+        == []
+    )
+
+
+def test_repairer_opening_model_carries_the_separate_apertures_land(tmp_path):
+    path = _write(tmp_path, _aperture_board(SHORT_OF_APERTURE))
     repairer = MaskCopperRepairer(path)
     aperture = repairer._pad_mask_openings[(APERTURE, "F.Cu")]
-    pads = repairer._openings()
-    copper = _copper(SHORT_OF_APERTURE)
-
-    def predicts(owner_copper) -> bool:
-        return clean_own_pad_entry(
-            aperture.geometry,
-            copper,
-            owner_copper,
-            "pad:rect",
-            TRACK_WIDTH,
-            SHORT_OF_APERTURE,
-            clearance_mm=POLICY.clearance_mm,
-            uncertainty_mm=0.0101,
-            margin_mm=aperture.margin_mm,
-        )
-
-    assert pads[APERTURE][3] == "" and aperture.copper.symmetric_difference(APERTURE_SHAPE).is_empty
-    assert predicts(pads[APERTURE][0]) is False
-    assert predicts(pads[LAND][0]) is True
-    assert _track_measurement(SHORT_OF_APERTURE).disposition == "within_own_pad"
-    assert _error_findings(SHORT_OF_APERTURE) == []
+    assert repairer._openings()[APERTURE][3] == ""
+    assert aperture.copper.symmetric_difference(LAND_SHAPE).is_empty
 
 
 def test_pad_slits_models_neither_the_aperture_nor_its_maskless_land(tmp_path):
-    path = _write(tmp_path, STRADDLING_EDGE)
+    path = _write(tmp_path, _aperture_board(STRADDLING_EDGE))
     router, _ = load_pcb_for_routing(
         str(path), force_python=True, validate_drc=False, mark_plane_zones=False
     )
@@ -264,9 +354,12 @@ def test_repairer_refuses_a_separate_aperture_before_its_prospective_check(tmp_p
         return real(opening, copper, owner_copper, *args, **kwargs)
 
     monkeypatch.setattr(mask_copper, "clean_own_pad_entry", spy)
-    for track, reason in ((STRADDLING_EDGE, "not_own_pad_entry"), (SHALLOW_ENTRY, "not_same_net")):
-        path = _write(tmp_path, track)
-        findings = _error_findings(track)
+    tracks = ((STRADDLING_EDGE, "not_own_pad_entry"), (SHALLOW_ENTRY, "not_same_net"))
+    for track, reason in tracks:
+        path = _write(tmp_path, _aperture_board(track))
+        findings = _error_findings(
+            track, APERTURE_WIDTH, _land_pad(LAND_SHAPE, "U1/25"), SEPARATE_APERTURE_PAD
+        )
         assert [finding.items for finding in findings] == [[APERTURE, TRACK]]
         result = MaskCopperRepairer(path).repair(
             findings, max_displacement=0.5, dry_run=True, clearance_mm=0.1
@@ -277,7 +370,55 @@ def test_repairer_refuses_a_separate_aperture_before_its_prospective_check(tmp_p
 
 
 def test_stitch_entry_lands_skip_a_separate_aperture_footprint(tmp_path):
-    from kicad_tools.router.oracle_completion import _weld_pad_openings
-
-    path = _write(tmp_path, SHORT_OF_APERTURE)
+    path = _write(tmp_path, _aperture_board(SHORT_OF_APERTURE))
     assert _weld_pad_openings(path, frozenset({"U1.25"})) == {}
+
+
+# --- One terminal written as two pads ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    "track, disposition",
+    [
+        (SHORT_OF_OPENING, "within_own_pad"),
+        (CAP_INTO_OPENING, "within_own_pad"),
+        (CROSSING, "violation"),
+        (SHALLOW_INNER_ENTRY, "violation"),
+    ],
+)
+def test_checker_judges_a_two_pad_terminal_against_the_whole_land(track, disposition):
+    measurement = _measurement(track, TWO_PAD_WIDTH, _land_pad(OUTER_SHAPE, "U1/29"), _inner_pad())
+    assert (measurement.opening_uuids, measurement.owner_ref) == ((APERTURE,), "U1/29")
+    assert measurement.disposition == disposition
+
+
+@pytest.mark.parametrize(
+    "track, clean",
+    [
+        (SHORT_OF_OPENING, True),
+        (CAP_INTO_OPENING, True),
+        (CROSSING, False),
+        (SHALLOW_INNER_ENTRY, False),
+    ],
+)
+def test_pad_slits_judges_a_two_pad_terminal_against_the_whole_land(tmp_path, track, clean):
+    path = _write(tmp_path, _two_pad_board(track))
+    router, net_map = load_pcb_for_routing(
+        str(path), force_python=True, validate_drc=False, mark_plane_zones=False
+    )
+    ((net_name, net),) = net_map.items()
+    check = mask_opening_check(router.grid, POLICY.clearance_mm, 0.0)
+    segment = Segment(*track[0], *track[1], TWO_PAD_WIDTH, Layer.F_CU, net, net_name)
+    assert check([], [segment], []) is clean
+    assert _measurement(
+        track, TWO_PAD_WIDTH, _land_pad(OUTER_SHAPE, "U1/29"), _inner_pad()
+    ).disposition == ("within_own_pad" if clean else "violation")
+
+
+def test_repairer_and_stitch_entry_lands_carry_the_whole_land(tmp_path):
+    path = _write(tmp_path, _two_pad_board(SHORT_OF_OPENING))
+    repairer = MaskCopperRepairer(path)._pad_mask_openings[(APERTURE, "F.Cu")]
+    weld = _weld_pad_openings(path, frozenset({"U1.29"}))[("U1.29", "F.Cu")]
+    for opening in (repairer, weld):
+        assert opening.copper.symmetric_difference(OUTER_SHAPE).is_empty
+        assert opening.geometry.symmetric_difference(INNER_SHAPE).is_empty

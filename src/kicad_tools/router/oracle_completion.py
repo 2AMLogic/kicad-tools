@@ -1378,10 +1378,18 @@ def _split_pour_via_link(
 
 
 def _weld_pad_openings(pcb_path: Path, only: frozenset[str]) -> dict[tuple[str, str], MaskOpening]:
-    """Resolve standard surface pad openings in absolute board coordinates."""
+    """Resolve standard surface pad openings in absolute board coordinates.
+
+    ``MaskOpening.copper`` is the land ``mask_to_copper`` judges the opening
+    against: the pad's own, or the whole terminal when the footprint describes
+    it as a copper-only land with this pad inside it (issue #10758), read
+    through the checker's own resolver (issue #10784).  A footprint with a pad
+    this model cannot read keeps every pad's own copper.
+    """
     from shapely.affinity import translate  # type: ignore[import-untyped]
 
     from kicad_tools.schema.pcb import PCB
+    from kicad_tools.validate.mask_copper import LandPad, resolve_mask_land
     from kicad_tools.validate.mask_geometry import (
         ADVANCED_PAD_FEATURES,
         MaskOpening,
@@ -1394,37 +1402,75 @@ def _weld_pad_openings(pcb_path: Path, only: frozenset[str]) -> dict[tuple[str, 
     pcb = PCB.load(str(pcb_path))
     board_margin, declared = board_mask_margin(pcb)
     lands: dict[tuple[str, str], MaskOpening] = {}
-    if board_margin is not None:
-        for fp in pcb.footprints:
-            for pad in fp.pads:
-                key = f"{fp.reference}.{pad.number}"
-                if key not in only or pad.type != "smd":
-                    continue
-                node = pad._sexp_node
-                if node is not None and any(
-                    node.find_child(tag) is not None for tag in ADVANCED_PAD_FEATURES
-                ):
-                    continue
-                margin, source = pad_mask_margin(
-                    pad, fp, board_margin, declared, board_version=pcb._file_version()
+    if board_margin is None:
+        return lands
+    version = pcb._file_version()
+    origin = pcb.board_origin
+    inventory: dict[str, dict[str, list[LandPad]]] = {}
+    entries: dict[tuple[str, str], LandPad] = {}
+    unreadable: set[str] = set()
+    modelled: list[tuple[str, str, str, str, list[str], float, str, Any, Any]] = []
+    for fp in pcb.footprints:
+        if not any(f"{fp.reference}.{pad.number}" in only for pad in fp.pads):
+            continue
+        footprint = fp.uuid.strip('"') if fp.uuid else fp.reference
+        for pad in fp.pads:
+            key = f"{fp.reference}.{pad.number}"
+            identity = pad.uuid.strip('"') if pad.uuid else f"{fp.reference}:pad:{pad.number}"
+            node = pad._sexp_node
+            margin, source = pad_mask_margin(pad, fp, board_margin, declared, board_version=version)
+            if (
+                node is not None
+                and any(node.find_child(tag) is not None for tag in ADVANCED_PAD_FEATURES)
+            ) or margin is None:
+                unreadable.add(footprint)
+                continue
+            try:
+                copper, opening = pad_mask_shapes(pad, fp, margin)
+            except ValueError:
+                unreadable.add(footprint)
+                continue
+            copper = translate(copper, *origin)
+            opening = translate(opening, *origin)
+            sides = pad_mask_sides(pad)
+            authored = tuple(pad.layers)
+            for side in ("F", "B"):
+                entry = LandPad(
+                    identity,
+                    f"pad:{pad.shape}",
+                    footprint,
+                    pad.number or None,
+                    pad.net_name or "",
+                    copper if f"{side}.Cu" in authored or "*.Cu" in authored else None,
+                    opening if side in sides else None,
+                    authored,
+                    any(name.endswith(".Cu") for name in authored),
                 )
-                if margin is None:
-                    continue
-                try:
-                    land, opening = pad_mask_shapes(pad, fp, margin)
-                except ValueError:
-                    continue
-                for side in pad_mask_sides(pad):
-                    lands[key, side + ".Cu"] = MaskOpening(
-                        pad.uuid or key,
-                        side + ".Mask",
-                        f"pad:{pad.shape}",
-                        margin,
-                        source,
-                        margin < 0,
-                        translate(opening, *pcb.board_origin),
-                        translate(land, *pcb.board_origin),
-                    )
+                inventory.setdefault(side, {}).setdefault(footprint, []).append(entry)
+                entries[identity, side] = entry
+            if key in only and pad.type == "smd":
+                modelled.append(
+                    (key, identity, footprint, pad.shape, sides, margin, source, copper, opening)
+                )
+    for key, identity, footprint, shape, sides, margin, source, copper, opening in modelled:
+        for side in sides:
+            land = copper
+            if footprint not in unreadable:
+                resolved = resolve_mask_land(
+                    entries[identity, side], opening, inventory[side].get(footprint, [])
+                )[0]
+                if resolved is not None:
+                    land = resolved
+            lands[key, side + ".Cu"] = MaskOpening(
+                identity,
+                side + ".Mask",
+                f"pad:{shape}",
+                margin,
+                source,
+                margin < 0,
+                opening,
+                land,
+            )
     return lands
 
 

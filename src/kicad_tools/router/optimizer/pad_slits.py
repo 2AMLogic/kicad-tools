@@ -553,6 +553,12 @@ def mask_opening_check(
     and copper are compared with the plot's construction budget
     (``_MASK_UNCERTAINTY_MM``, the one ``drc.repair_mask_copper`` judges
     undrawn copper with).
+
+    A terminal written as a copper-only land with a second, masked pad of the
+    same number inside it (Issue #10758) is judged against the whole land, as
+    the checker judges it (:func:`kicad_tools.validate.mask_copper.resolve_mask_land`):
+    a leg that ends on the land under mask, short of the opening, is its own
+    pad's entry there, not copper beside the opening (Issue #10784).
     """
     if (
         grid is None
@@ -566,35 +572,64 @@ def mask_opening_check(
     from shapely.geometry import LineString
     from shapely.strtree import STRtree
 
-    from kicad_tools.validate.mask_copper import clean_own_pad_entry
+    from kicad_tools.validate.mask_copper import LandPad, clean_own_pad_entry, resolve_mask_land
 
     from ..layers import Layer
     from ..terminal_connectivity import _contact_outline
 
     reach = clearance + _MASK_UNCERTAINTY_MM
-    openings: dict[tuple[int, Layer], list[tuple[BaseGeometry, BaseGeometry, str]]] = defaultdict(
-        list
-    )
+    sides = (("F.Mask", Layer.F_CU), ("B.Mask", Layer.B_CU))
+
+    def copper_layers(pad, authored) -> list[Layer]:
+        names = {name for name in authored if name.endswith(".Cu")}
+        if names:
+            return [layer for _side, layer in sides if layer.kicad_name in names or "*.Cu" in names]
+        return [layer for _side, layer in sides] if pad.through_hole else [pad.layer]
+
+    # Every pad on each copper layer, as the own-land resolver reads it: the
+    # copper-only land under a masked pad has no opening of its own to model.
+    lands: dict[Layer, list[LandPad]] = defaultdict(list)
+    pads: list[tuple[Pad, tuple[str, ...], dict[Layer, LandPad]]] = []
     for pad in grid.pads:
-        kind = f"pad:{pad.shape}"
-        if pad.steiner_point or not pad.net or kind not in _MASK_ENTRY_PAD_KINDS:
+        if pad.steiner_point:
             continue
-        layers = [
-            layer
-            for name, layer in (("F.Mask", Layer.F_CU), ("B.Mask", Layer.B_CU))
-            if name in pad.authored_layers or "*.Mask" in pad.authored_layers
-        ]
-        if not layers:
-            continue
-        # KiCad plots an omitted roundrect ratio as 0.25.
         copper = _contact_outline(pad, plotted=True)
         if copper is None or copper.is_empty:
             continue
-        opening = copper.buffer(mask_margin, quad_segs=64) if mask_margin else copper
-        if opening.is_empty:
+        authored = tuple(pad.authored_layers)
+        entries: dict[Layer, LandPad] = {}
+        for layer in copper_layers(pad, authored):
+            masked = (
+                f"{layer.kicad_name.replace('.Cu', '.Mask')}" in authored or "*.Mask" in authored
+            )
+            opening = copper.buffer(mask_margin, quad_segs=64) if masked and mask_margin else copper
+            entries[layer] = LandPad(
+                pad.key,
+                f"pad:{pad.shape}",
+                pad.component_id or pad.ref,
+                pad.pin or None,
+                pad.net_name,
+                copper,
+                opening if masked else None,
+                authored,
+                True,
+            )
+            lands[layer].append(entries[layer])
+        pads.append((pad, authored, entries))
+    openings: dict[tuple[int, Layer], list[tuple[BaseGeometry, BaseGeometry, str]]] = defaultdict(
+        list
+    )
+    for pad, authored, entries in pads:
+        kind = f"pad:{pad.shape}"
+        if not pad.net or kind not in _MASK_ENTRY_PAD_KINDS:
             continue
-        for layer in layers:
-            openings[pad.net, layer].append((opening, copper, kind))
+        for layer, entry in entries.items():
+            if entry.mask is None or entry.mask.is_empty:
+                continue
+            # The copper the checker judges this opening against: the pad's
+            # own, unless its footprint describes a larger land under it.
+            owner_copper = resolve_mask_land(entry, entry.mask, lands[layer])[0]
+            openings[pad.net, layer].append((entry.mask, owner_copper, kind))
     if not openings:
         return None
     trees = {key: STRtree([item[0] for item in items]) for key, items in openings.items()}
@@ -610,22 +645,20 @@ def mask_opening_check(
             )
             near = trees[seg.net, seg.layer].query(copper, predicate="dwithin", distance=reach)
             for index in near:
-                opening, pad_copper, kind = items[int(index)]
-                gap = copper.distance(opening)
-                if gap > 0:
-                    count += gap < reach
-                elif not clean_own_pad_entry(
+                opening, land, kind = items[int(index)]
+                if copper.distance(opening) >= reach:
+                    continue
+                count += not clean_own_pad_entry(
                     opening,
                     copper,
-                    pad_copper,
+                    land,
                     kind,
                     seg.width,
                     ((seg.x1, seg.y1), (seg.x2, seg.y2)),
                     clearance_mm=clearance,
                     uncertainty_mm=_MASK_UNCERTAINTY_MM,
                     margin_mm=mask_margin,
-                ):
-                    count += 1
+                )
         return count
 
     def replacement_is_mask_clean(
