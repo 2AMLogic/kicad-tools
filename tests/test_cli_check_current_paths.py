@@ -1709,3 +1709,99 @@ class TestGoverningBoundAttribution:
             "provenance: min 5.45mm: order_confirmed JLCPCB order 12345 confirmation "
             "(retrieved 2026-11-29)"
         ) in out
+
+
+class TestVerboseTableMemberSources:
+    """The verbose table names each layer's own governing bound (Issue #10839)."""
+
+    @staticmethod
+    def _member(layer, artwork, derated, tol, source):
+        return {
+            "layer": layer,
+            "layer_class": "external",
+            "copper_weight_oz": 1.0,
+            "artwork_width_mm": artwork,
+            "derated_width_mm": derated,
+            "tolerance": tol,
+            "tolerance_source": source,
+            "required_width_mm": 4.838,
+        }
+
+    def _print(self, capsys, elements, record_tol, record_src):
+        from kicad_tools.cli.check_cmd import print_path_ampacity_screenings_stanza
+
+        print_path_ampacity_screenings_stanza(
+            [
+                {
+                    "path": "TRUNK",
+                    "net": "NET1",
+                    "trace_class": "power_bar",
+                    "thermal_current_a": 7.5,
+                    "status": "pass",
+                    "tolerance": record_tol,
+                    "tolerance_source": record_src,
+                    "elements": elements,
+                }
+            ]
+        )
+        return capsys.readouterr().out
+
+    def test_mixed_parallel_group_names_each_member_source(self, capsys):
+        group = {
+            "kind": "group",
+            "layer": "F.Cu+B.Cu",
+            "copper_weight_oz": 1.0,
+            "layer_class": "external",
+            "artwork_width_mm": 11.0,
+            "derated_width_mm": 9.45,
+            "required_width_mm": 4.838,
+            "status": "pass",
+            "tolerance": PROFILE_ENTRY,
+            "tolerance_source": "manufacturer_profile",
+            "members": [
+                self._member("F.Cu", 5.0, 4.0, PROFILE_ENTRY, "manufacturer_profile"),
+                self._member("B.Cu", 6.0, 5.45, FLOOR_CLASS_ENTRY, "trace_class"),
+            ],
+        }
+        out = self._print(capsys, [group], PROFILE_ENTRY, "manufacturer_profile")
+        assert "F.Cu 5.000mm -> 4.000mm after -20% (manufacturer profile)" in out
+        assert "B.Cu 6.000mm -> 5.450mm after min 5.45mm (trace class)" in out
+        assert "provenance: min 5.45mm: order_confirmed" in out
+
+    def test_equal_ratio_group_with_distinct_sources_still_names_both(self, capsys):
+        floor = dict(FLOOR_CLASS_ENTRY)
+        group = {
+            "kind": "group",
+            "layer": "F.Cu+B.Cu",
+            "copper_weight_oz": 1.0,
+            "layer_class": "external",
+            "artwork_width_mm": 10.0,
+            "derated_width_mm": 8.0,
+            "required_width_mm": 4.838,
+            "status": "pass",
+            "tolerance": PROFILE_ENTRY,
+            "tolerance_source": "manufacturer_profile",
+            "members": [
+                self._member("F.Cu", 5.0, 4.0, PROFILE_ENTRY, "manufacturer_profile"),
+                self._member("B.Cu", 5.0, 4.0, floor, "trace_class"),
+            ],
+        }
+        out = self._print(capsys, [group], PROFILE_ENTRY, "manufacturer_profile")
+        assert "after -20% (manufacturer profile)" in out
+        assert "after min 5.45mm (trace class)" in out
+
+    def test_nominal_only_serial_row_is_identified(self, capsys):
+        track = {
+            "kind": "track",
+            "layer": "F.Cu",
+            "copper_weight_oz": 1.0,
+            "layer_class": "external",
+            "artwork_width_mm": 5.0,
+            "derated_width_mm": 5.0,
+            "required_width_mm": 4.838,
+            "status": "pass",
+            "tolerance": None,
+            "tolerance_source": None,
+        }
+        out = self._print(capsys, [track], FLOOR_CLASS_ENTRY, "trace_class")
+        assert "nominal only: no tolerance applied to this row" in out

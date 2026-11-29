@@ -5220,12 +5220,36 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
                 f"derated {element['derated_width_mm']:.3f}mm, {required_clause} -> "
                 f"{element['status']}"
             )
+            members = element.get("members") or ()
             element_tolerance = element.get("tolerance")
-            if element_tolerance and element_tolerance != tolerance:
+            if members:
+                # Mixed parallel group: name each layer's own governing bound
+                # (Issue #10839), not only the group's worst one.
+                parts = []
+                for member in members:
+                    member_tolerance = member.get("tolerance")
+                    if member_tolerance:
+                        where = (member.get("tolerance_source") or "").replace("_", " ")
+                        label = f"{_screening_tolerance_label(member_tolerance)} ({where})"
+                        if member_tolerance not in named:
+                            named.append(member_tolerance)
+                    else:
+                        label = "nominal only, no tolerance applied"
+                    parts.append(
+                        f"{member['layer']} {member['artwork_width_mm']:.3f}mm -> "
+                        f"{member['derated_width_mm']:.3f}mm after {label}"
+                    )
+                if len({str(m.get("tolerance")) for m in members}) > 1 or any(
+                    m.get("tolerance") != tolerance for m in members
+                ):
+                    line += "; per layer: " + "; ".join(parts)
+            elif element_tolerance and element_tolerance != tolerance:
                 where = (element.get("tolerance_source") or "").replace("_", " ")
                 line += f" after {_screening_tolerance_label(element_tolerance)} ({where})"
                 if element_tolerance not in named:
                     named.append(element_tolerance)
+            elif not element_tolerance and tolerance:
+                line += " (nominal only: no tolerance applied to this row)"
             print(line)
         for item in named:
             bound = f"{_screening_tolerance_label(item)}: " if len(named) > 1 else ""
