@@ -509,7 +509,10 @@ def _board07_release_board(
             "status": "ready",
             "blockers": [],
             "metrics": {},
-            "inputs": {},
+            "inputs": {
+                p.relative_to(board).as_posix(): mod.sha256(p)
+                for p in (routed.with_suffix(".kicad_pro"), routed.with_suffix(".kicad_dru"))
+            },
             "checked_at": BOARD07_BUNDLE_CHECKED_AT,
         }
     )
@@ -585,6 +588,17 @@ def test_board07_stale_summaries_repaired_on_a_current_bundle(mod, tmp_path, mon
     )
 
     assert mod.refresh_bundle(board, BOARD07_BUNDLE_CHECKED_AT, build_dir=build) == []
+
+
+def test_board07_refresh_binds_a_new_native_rules_file(mod, tmp_path, monkeypatch):
+    board, build = _board07_release_board(mod, tmp_path, monkeypatch)
+    rules = board / "output/board.kicad_dru"
+    rules.write_text('(version 1)\n(rule "signal width" (constraint track_width (min 0.18mm)))\n')
+
+    mod.refresh_bundle(board, BOARD07_BUNDLE_CHECKED_AT, build_dir=build)
+
+    receipt = json.loads((board / "output/readiness.json").read_bytes())
+    assert receipt["inputs"]["output/board.kicad_dru"] == mod.sha256(rules)
 
 
 def test_board07_rules_refusal_preserves_the_release_byte_for_byte(mod, tmp_path, monkeypatch):
@@ -1101,35 +1115,341 @@ def test_board04_legacy_writers_are_gone():
     assert "NOT re-pinned" not in (boards / "regenerate_boards_03_04_6076.py").read_text()
 
 
-def _parity_bundle(mod, tmp_path, monkeypatch, report: dict):
+# --------------------------------------------------------------------------- parity gate (#10764)
+PARITY_SKIPPED_STDERR = (
+    "Failed to fetch schematic netlist for parity tests.\n"
+    "Schematic parity tests require a fully annotated schematic."
+)
+CLEAN_PARITY_REPORT = {
+    "date": "new",
+    "violations": [],
+    "unconnected_items": [],
+    "schematic_parity": [],
+}
+ROOT_SHEET = '(kicad_sch (title "root sheet"))\n'
+
+
+def _parity_project(mod, tmp_path):
+    """A staged board whose routed PCB is paired with a root sheet and local libraries.
+
+    Returns ``(board, cfg, bundle, committed)``; ``committed`` is the parity report
+    copy the gate rewrites only when its findings change.
+    """
     board, cfg = _staged(tmp_path)
-    committed = board / "output" / "native-drc.json"
-    committed.write_text(json.dumps({"date": "old", "violations": [], "unconnected_items": []}))
+    out = board / "output"
+    cfg.schematic = "output/board.kicad_sch"
+    (out / "board.kicad_sch").write_text(ROOT_SHEET)
+    (out / "sym-lib-table").write_text("(sym_lib_table)\n")
+    (out / "board.kicad_sym").write_text("(kicad_symbol_lib)\n")
+    for suffix in (".kicad_pro", ".kicad_dru"):
+        (out / "board_routed.kicad_pcb").with_suffix(suffix).write_text(suffix)
+    committed = out / "native-drc.json"
+    committed.write_text(
+        json.dumps(
+            {"date": "old", "violations": [], "unconnected_items": [], "schematic_parity": []}
+        )
+    )
     bundle = mod.BundleConfig(manufacturer="jlcpcb", parity_drc_reports=("output/native-drc.json",))
-
-    def run(cmd, **_):
-        Path(cmd[cmd.index("--output") + 1]).write_text(json.dumps(report))
-        return type("Proc", (), {"returncode": 0, "stderr": ""})()
-
-    monkeypatch.setattr(mod, "run", run)
     return board, cfg, bundle, committed
 
 
+def _fake_parity_kicad(mod, monkeypatch, reply=CLEAN_PARITY_REPORT, *, raw=None, stderr="", rc=0):
+    """Stand in for kicad-cli; returns the commands it was asked to run."""
+    calls: list[list[str]] = []
+
+    def run(cmd, **_):
+        calls.append(cmd)
+        Path(cmd[cmd.index("--output") + 1]).write_text(
+            raw if raw is not None else json.dumps(reply)
+        )
+        return subprocess.CompletedProcess(cmd, rc, stdout="", stderr=stderr)
+
+    monkeypatch.setattr(mod, "run", run)
+    return calls
+
+
+def test_parity_drc_compares_against_the_root_schematic_and_its_libraries(
+    mod, tmp_path, monkeypatch
+):
+    """kicad-cli reads ``<pcb-stem>.kicad_sch`` next to the board and nothing else (#7147)."""
+    board, cfg, bundle, committed = _parity_project(mod, tmp_path)
+    seen: dict[str, object] = {}
+
+    def run(cmd, **_):
+        pcb = Path(cmd[-1])
+        seen["pcb"] = pcb.read_text()
+        seen["sheet"] = pcb.with_suffix(".kicad_sch").read_text()
+        seen["siblings"] = sorted(p.name for p in pcb.parent.iterdir())
+        Path(cmd[cmd.index("--output") + 1]).write_text(json.dumps(CLEAN_PARITY_REPORT))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(mod, "run", run)
+    before = committed.read_bytes()
+    mod.gate_parity_drc(board, cfg, bundle)
+    assert seen["pcb"] == PCB
+    assert seen["sheet"] == ROOT_SHEET
+    assert {
+        "sym-lib-table",
+        "board.kicad_sym",
+        "board_routed.kicad_pro",
+        "board_routed.kicad_dru",
+    } <= set(seen["siblings"])
+    assert not any(name.endswith(".kicad_prl") for name in seen["siblings"])
+    assert committed.read_bytes() == before
+
+
+def test_parity_drc_refuses_a_skipped_comparison(mod, tmp_path, monkeypatch):
+    """The gate used to stage no root sheet and read kicad-cli's skip as a clean board.
+
+    Unable to fetch the schematic netlist, kicad-cli says so on stderr, exits 0 and
+    still writes ``"schematic_parity": []`` (Issue #7077).
+    """
+    board, cfg, bundle, committed = _parity_project(mod, tmp_path)
+    calls = _fake_parity_kicad(mod, monkeypatch, stderr=PARITY_SKIPPED_STDERR)
+    before = committed.read_bytes()
+    with pytest.raises(mod.GateFailure, match="skipped the schematic parity"):
+        mod.gate_parity_drc(board, cfg, bundle)
+    assert committed.read_bytes() == before
+    assert len(calls) == 1
+
+
+PARITY_RUN_FAULTS = [
+    pytest.param({"rc": 3}, "complete report", id="load-failure"),
+    pytest.param({"rc": 5}, "status 5", id="unexpected-exit-5"),
+    pytest.param({"raw": '{"violations": ['}, "complete report", id="truncated-json"),
+    pytest.param({"stderr": PARITY_SKIPPED_STDERR}, "skipped the schematic parity", id="skipped"),
+    pytest.param(
+        {"reply": {"violations": [], "unconnected_items": []}},
+        "schematic_parity",
+        id="missing-parity",
+    ),
+    pytest.param(
+        {"reply": {"violations": [], "schematic_parity": []}},
+        "unconnected_items",
+        id="missing-opens",
+    ),
+    pytest.param(
+        {"reply": {"unconnected_items": [], "schematic_parity": []}},
+        "violations",
+        id="missing-violations",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_PARITY_REPORT, "unconnected_items": {}}},
+        "unconnected_items",
+        id="object-opens",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_PARITY_REPORT, "unconnected_items": None}},
+        "unconnected_items",
+        id="null-opens",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_PARITY_REPORT, "schematic_parity": [None]}},
+        "schematic_parity",
+        id="null-finding",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_PARITY_REPORT, "schematic_parity": [{}]}},
+        "schematic_parity",
+        id="untyped-finding",
+    ),
+]
+
+
+@pytest.mark.parametrize(("fault", "reason"), PARITY_RUN_FAULTS)
+def test_parity_drc_refuses_invalid_runs_before_writing_staged_evidence(
+    mod, tmp_path, monkeypatch, fault, reason
+):
+    board, cfg, bundle, committed = _parity_project(mod, tmp_path)
+    _fake_parity_kicad(mod, monkeypatch, **fault)
+    before = committed.read_bytes()
+    with pytest.raises(mod.GateFailure, match=reason):
+        mod.gate_parity_drc(board, cfg, bundle)
+    assert committed.read_bytes() == before
+
+
+def test_parity_drc_refuses_a_board_without_its_root_schematic(mod, tmp_path, monkeypatch):
+    board, cfg, bundle, committed = _parity_project(mod, tmp_path)
+    (board / cfg.schematic).unlink()
+    calls = _fake_parity_kicad(mod, monkeypatch)
+    before = committed.read_bytes()
+    with pytest.raises(mod.GateFailure, match="root schematic"):
+        mod.gate_parity_drc(board, cfg, bundle)
+    assert calls == []
+    assert committed.read_bytes() == before
+
+
+def test_parity_drc_refusal_records_the_actual_findings(mod, tmp_path, monkeypatch):
+    """Board 04's real parity result: 51 net assignments and one missing U1 field."""
+    board, cfg, bundle, committed = _parity_project(mod, tmp_path)
+    parity = [{"type": "net_conflict", "severity": "warning"}] * 51 + [
+        {"type": "footprint_symbol_field_mismatch", "severity": "warning"}
+    ]
+    _fake_parity_kicad(mod, monkeypatch, {**CLEAN_PARITY_REPORT, "schematic_parity": parity})
+    with pytest.raises(mod.GateFailure) as refused:
+        mod.gate_parity_drc(board, cfg, bundle)
+    assert "'parity': 52" in str(refused.value)
+    assert "footprint_symbol_field_mismatch=1, net_conflict=51" in str(refused.value)
+
+
 def test_parity_drc_refuses_a_finding_and_writes_nothing(mod, tmp_path, monkeypatch):
-    seeded = {"date": "new", "violations": [{"type": "clearance", "severity": "error"}]}
-    board, cfg, bundle, committed = _parity_bundle(mod, tmp_path, monkeypatch, seeded)
+    board, cfg, bundle, committed = _parity_project(mod, tmp_path)
+    violation = {"type": "clearance", "severity": "error"}
+    _fake_parity_kicad(mod, monkeypatch, {**CLEAN_PARITY_REPORT, "violations": [violation]})
     before = committed.read_bytes()
     with pytest.raises(mod.GateFailure, match="schematic parity"):
         mod.gate_parity_drc(board, cfg, bundle)
     assert committed.read_bytes() == before
 
 
-def test_parity_drc_keeps_committed_report_when_only_the_date_differs(mod, tmp_path, monkeypatch):
-    clean = {"date": "new", "violations": [], "unconnected_items": []}
-    board, cfg, bundle, committed = _parity_bundle(mod, tmp_path, monkeypatch, clean)
-    before = committed.read_bytes()
-    mod.gate_parity_drc(board, cfg, bundle)
-    assert committed.read_bytes() == before
+@pytest.mark.parametrize(("fault", "reason"), PARITY_RUN_FAULTS)
+def test_parity_refusal_preserves_the_published_package(
+    mod, tmp_path, monkeypatch, capsys, unanchored_clock, fault, reason
+):
+    """A refused comparison publishes nothing: the last package stays as committed."""
+    board = _fake_board(tmp_path)
+    committed = board / "output" / "native-drc.json"
+    committed.write_text(json.dumps(CLEAN_PARITY_REPORT))
+    before = {p: p.read_bytes() for p in board.rglob("*") if p.is_file()}
+    monkeypatch.setitem(
+        mod.rr.BOARDS,
+        board.name,
+        mod.rr.BoardConfig(
+            routed_pcb="output/board_routed.kicad_pcb",
+            schematic="output/board.kicad_sch",
+            tier="jlcpcb",
+            erc=(),
+            archives=(("output/manufacturing/kicad_project.zip", ("output",)),),
+        ),
+    )
+    monkeypatch.setitem(
+        mod.BUNDLES,
+        board.name,
+        mod.BundleConfig(manufacturer="jlcpcb", parity_drc_reports=("output/native-drc.json",)),
+    )
+    monkeypatch.setattr(
+        mod, "stage_refill", lambda staged, cfg: {"changed": False, "fill_identical": True}
+    )
+    monkeypatch.setattr(mod, "gate_saved_fill_drc", lambda staged, cfg: b"")
+    _fake_parity_kicad(mod, monkeypatch, **fault)
+
+    def must_not_replot(*_, **_kwargs):
+        raise AssertionError("went past the parity gate")
+
+    monkeypatch.setattr(mod, "stage_replot", must_not_replot)
+    assert mod.main([str(board), "--checked-at", "2026-11-28T00:00:00+00:00"]) == 1
+    output = capsys.readouterr().out
+    assert "REFUSED:" in output and reason in output
+    assert f"nothing published for {board.name}" in output
+    assert {p: p.read_bytes() for p in board.rglob("*") if p.is_file()} == before
+
+
+# --------------------------------------------------------------------------- Board 04 on the pinned toolchain
+BOARD04 = REPO / "boards" / "04-stm32-devboard"
+PARITY_FINDINGS_CLEAN = 52
+PARITY_TYPES_CLEAN = {"net_conflict": 51, "footprint_symbol_field_mismatch": 1}
+
+
+def _toolchain_refusal() -> str | None:
+    """Why the pinned evidence toolchain is unavailable, or ``None`` if it is."""
+    from kicad_tools.cli.kicad_toolchain import KiCadEnvironmentError, evidence_toolchain
+
+    try:
+        with evidence_toolchain():
+            return None
+    except KiCadEnvironmentError as exc:
+        return str(exc)
+
+
+def _finding_types(parity: list[dict]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for finding in parity:
+        counts[finding["type"]] = counts.get(finding["type"], 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def _refuse_parity(
+    mod, monkeypatch, board: Path, real_run, mounts: list[Path]
+) -> tuple[str, list[dict]]:
+    """Run the real parity gate on *board*; return its refusal and the reports kicad-cli wrote.
+
+    *mounts* are bound into the pinned image under ``KCT_KICAD_DOCKER=1``: the gate
+    stages the board through symlinks, so every directory it reads must be visible.
+    """
+    from kicad_tools.cli.kicad_toolchain import evidence_toolchain
+
+    reports: list[dict] = []
+
+    def run(cmd, **kwargs):
+        proc = real_run(cmd, **kwargs)
+        reports.append(json.loads(Path(cmd[cmd.index("--output") + 1]).read_text()))
+        return proc
+
+    monkeypatch.setattr(mod, "run", run)
+    cfg, bundle = mod.rr.BOARDS[board.name], mod.BUNDLES[board.name]
+    with evidence_toolchain(mounts=mounts), pytest.raises(mod.GateFailure) as refused:
+        mod.gate_parity_drc(board, cfg, bundle)
+    return str(refused.value), reports
+
+
+@pytest.mark.parametrize(
+    "scenario", ["complete_project", "j1_value_changed", "missing_sheet"], ids=str
+)
+def test_board04_parity_gate_sees_the_real_root_sheet(mod, monkeypatch, tmp_path, scenario):
+    """The registered publisher's parity gate, on the real Board 04 (Issue #10764).
+
+    Staged without its root sheet the gate read kicad-cli's skipped comparison
+    as ``0 parity``.  With the complete project pinned KiCad reports 52 parity
+    warnings -- 51 net assignments and one missing U1 manufacturer field; a
+    changed J1 value adds a 53rd naming J1; without the sheet the gate must
+    refuse rather than succeed.  Every run leaves the package as committed: the
+    existing finding-free policy is enforced, nothing published.
+    """
+    refusal = _toolchain_refusal()
+    if refusal is not None:
+        pytest.skip(f"pinned evidence toolchain unavailable: {refusal}")
+    real_run = mod.run
+    board = tmp_path / "variant" / BOARD04.name
+    shutil.copytree(BOARD04, board)
+    sheet = board / "output" / "stm32_devboard.kicad_sch"
+    if scenario == "j1_value_changed":
+        text = sheet.read_text()
+        start = text.index('(property "Reference" "J1"')
+        end = text.index("(pin", start)
+        window = text[start:end]
+        assert window.count('(property "Value" "SWD-6"') == 1
+        sheet.write_text(
+            text[:start]
+            + window.replace('(property "Value" "SWD-6"', '(property "Value" "SWD-6-J1"')
+            + text[end:]
+        )
+    elif scenario == "missing_sheet":
+        sheet.unlink()
+    before = _tree(board)
+    message, reports = _refuse_parity(mod, monkeypatch, board, real_run, [tmp_path])
+    assert _tree(board) == before
+    if scenario == "missing_sheet":
+        assert reports == []
+        assert "root schematic" in message
+        return
+    parity = reports[0]["schematic_parity"]
+    if scenario == "complete_project":
+        assert f"'parity': {PARITY_FINDINGS_CLEAN}" in message
+        assert len(parity) == PARITY_FINDINGS_CLEAN
+        assert _finding_types(parity) == PARITY_TYPES_CLEAN
+        return
+    baseline = tmp_path / "baseline" / BOARD04.name
+    shutil.copytree(BOARD04, baseline)
+    _, clean = _refuse_parity(mod, monkeypatch, baseline, real_run, [tmp_path])
+    clean_parity = clean[0]["schematic_parity"]
+    assert len(clean_parity) == PARITY_FINDINGS_CLEAN
+    known = {json.dumps(finding, sort_keys=True) for finding in clean_parity}
+    extra = [finding for finding in parity if json.dumps(finding, sort_keys=True) not in known]
+    assert len(parity) == PARITY_FINDINGS_CLEAN + 1
+    assert f"'parity': {PARITY_FINDINGS_CLEAN + 1}" in message
+    assert len(extra) == 1
+    assert "J1" in extra[0]["description"]
+    assert [item["description"] for item in extra[0]["items"]] == ["Footprint J1"]
 
 
 # --------------------------------------------------------------------------- --check (#10692)

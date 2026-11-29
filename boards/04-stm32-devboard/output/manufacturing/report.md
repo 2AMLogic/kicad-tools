@@ -2,7 +2,7 @@
 title: "stm32_devboard_routed"
 subtitle: "Design Report"
 author: "kicad-tools 0.29.0"
-date: "Rev A | 2026-11-28 | jlcpcb-tier1"
+date: "Rev A | 2026-11-29 | jlcpcb-tier1"
 geometry: "margin=1in"
 fontsize: 11pt
 colorlinks: true
@@ -19,7 +19,7 @@ header-includes:
 |----------|-------|
 | Layers | 2 copper (F.Cu, B.Cu) |
 | Footprints | 20 (18 SMD, 2 THT, 0 other) |
-| Nets | 12 |
+| Nets | 43 |
 | Traces | 97 segments |
 | Vias | 32 |
 | Board Size | 60.0 x 40.0 mm |
@@ -134,6 +134,7 @@ Demonstrates circuit blocks API
 
 | Violation Type | Count |
 |----------------|-------|
+| single_pad_net | 31 |
 | pour_slot | 4 |
 
 
@@ -158,8 +159,9 @@ Demonstrates circuit blocks API
 |--------|-------|
 | Signal Net Completion | 100.0% (9/9) |
 | Overall Completion | 100.0% |
-| Complete Nets | 12 / 12 |
+| Complete Nets | 43 / 43 |
 | Zone-Connected Nets | 3 |
+| Single-Pad Nets | 31 (no routing needed) |
 | Incomplete Nets | 0 |
 | Unconnected Pads | 0 |
 
@@ -168,6 +170,10 @@ Demonstrates circuit blocks API
 - +3.3V
 - +5V
 - GND
+
+### Single-Pad Nets
+
+31 single-pad nets (no routing needed) -- not listed individually.
 
 
 ## Cost Estimate

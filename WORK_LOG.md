@@ -14,8 +14,43 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - [2026-02](work_log/WORK_LOG_2026-02.md)
 - [2026-01](work_log/WORK_LOG_2026-01.md)
 
+### 2026-11-29
+
+- **PR #10769**: fix(boards): judge board 04's staircase replacements under the board's mask policy
+- **PR #10788**: docs: correct Board 03 acute-junction count in the changelog
+- **PR #9711**: fix: routed-DRC identity gate fails on incomplete mask_to_copper pass, CI runs it pinned
+- **PR #10497**: ci: retry the pinned actionlint download on a transient 504
+- **PR #10779**: chore: re-port pinned champion prompts onto Loom 0.20.51
+- **PR #10763**: fix: judge mask_to_copper own-pad entry against a terminal's whole copper
+- **Issue #10760** (closed): Board 04 staircase compression uses zero mask clearance on the USER_LED repair
+- **Issue #10778** (closed): Changelog fragment 10732.added.md states 17 of 19 acute junctions repaired; the committed record says 18
+- **Issue #9706** (closed): CI red on main: Routed PCB DRC Check reads an incomplete mask_to_copper pass as stale identity allowances (no native toolchain in the job, #9410)
+- **Issue #10485** (closed): CI flake: Install pinned actionlint download returned HTTP 504 in Test
+- **Issue #10735** (closed): Re-port the pinned Champion files onto the 2AMLogic/loom base (held back by the divergence guard in PR #10712)
+- **Issue #10758** (closed): Build/runtime failure on main: equivalent copper and solder mask give different pad-entry verdicts
+
 ### 2026-11-28
 
+- **PR #10749**: feat(drc): add fix-drc --only acute-branch to reroute taps that meet a carrier acutely
+- **Issue #10732** (closed): Repair acute branch entries without opening the carrier on Board 03
+- **PR #10768**: fix(route): report saved-board connectivity in routing JSON
+- **PR #10765**: fix(boards): preserve Board 04 supply currents in the routed net-class map
+- **PR #10753**: fix(drc): keep a staircase chain whole through its own tight jog
+- **PR #10730**: fix: name a working repair for check-report-only drift in --check
+- **Issue #10648** (closed): Decision: how boards 04 and 06 get the net-class map into kicad_project.zip (#10632 remainder)
+- **Issue #10761** (closed): Build/runtime failure on main: route JSON reports a completed net after saved-board verification finds it open
+- **Issue #10762** (closed): Build/runtime failure on main: Board 04 fresh output skips its declared supply ampacity checks
+- **Issue #10680** (closed): mask_to_copper: a declared-solid pad whose regen pour reaches it through necks stays an error (Board 04 U2/9)
+- **Issue #10740** (closed): board 04: fresh regen on a Linux x86-64 dispatch host misses the reviewed USER_LED/SWCLK mask escapes (4 mask_to_copper errors)
+- **Issue #10727** (closed): refresh_bundles_6404.py --check prints a remediation that does not repair the drift it detects
+- **PR #10756**: fix(export): write a configured README before the manifest hashes it
+- **PR #10750**: test: cover refused pour-slot jogs and mixed joints
+- **PR #10747**: fix: resolve sidecars from PCB.source_path in the remaining pcb.path consumers
+- **PR #10746**: fix(router): keep each same-net leg once after trace optimization
+- **PR #10741**: fix(boards): end board 04's recipe on KiCad's authoritative zone refill
+- **Issue #10755** (closed): Board 04 recipe replaces README.txt after recording its manufacturing manifest
+- **Issue #10748** (closed): Cover two documented _plan_shift branches with tests: the angle-grid refusal and the mixed follow+held joint
+- **Issue #10743** (closed): Remaining BoardClearanceRules.from_board(pcb.path) consumers are still working-directory sensitive
 - **PR #10744**: fix: align layout corner counts with the sharp-corner gate
 - **PR #10739**: fix(report): bundle fonts for reproducible PDF layouts
 - **Issue #10742** (closed): layout_quality's acute bucket no longer matches the sharp-corner gate at the 89 deg edge (0.001 deg band)

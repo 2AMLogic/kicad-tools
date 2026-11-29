@@ -19,6 +19,7 @@ from kicad_tools import __version__
 # ``kicad_tools`` -- measured, and well under 1% of CLI startup.
 from kicad_tools.benchmark.cases import Difficulty
 from kicad_tools.cli.check_categories import CHECK_CATEGORIES
+from kicad_tools.cli.commands.readiness import add_readiness_voltage_map
 from kicad_tools.cli.copper_weight import add_check_copper_argument
 from kicad_tools.cli.export_cmd import (
     STACKUP_ID_CHOICES,
@@ -956,6 +957,17 @@ def _add_creepage_parser(subparsers) -> None:
             "exit non-zero, as does a measured violation.  Table and JSON output are "
             "marked as a limited diagnostic -- not a complete census and not release "
             "evidence; omit --pair for the full board (as kct audit / readiness do)."
+        ),
+    )
+    creepage_parser.add_argument(
+        "--pair-groups",
+        metavar="FILE",
+        action="append",
+        help=(
+            'JSON selection, e.g. {"groups":{"line":["L1","L2"],"controls":["GND"]},'
+            '"comparisons":[["line","controls"]]}. Each comparison measures every distinct '
+            "net pair across its two groups. Repeatable and combinable with --pair. "
+            "Results use the same limited diagnostic and per-pair voltage validation as --pair."
         ),
     )
     creepage_parser.add_argument(
@@ -5834,6 +5846,7 @@ def _add_fix_drc_parser(subparsers) -> None:
             "mask-copper",
             "copper-gap",
             "redundant-copper",
+            "acute-branch",
         ],
         help=(
             "Only fix a specific violation type. 'mask-copper' re-centres a "
@@ -5851,7 +5864,15 @@ def _add_fix_drc_parser(subparsers) -> None:
             "warnings, so only --only targets them); each edit is re-checked "
             "on the saved board and put back when it leaves a new error or a "
             "new sharp_trace_corner / track_dangling / physical_copper_gap "
-            "warning (Issue #10667)."
+            "warning (Issue #10667). "
+            "'acute-branch' re-routes a tap that meets the side of a same-net "
+            "carrier at an acute angle so it meets it at a right angle, "
+            "keeping the carrier, its other taps and the tap's width, net and "
+            "layer (sharp_trace_corner; warnings, so only --only targets "
+            "them); each edit is re-checked on the saved board and put back "
+            "when it leaves a new error, a new redundant_copper warning or a "
+            "new track_dangling / via_dangling / physical_copper_gap warning "
+            "(Issue #10732)."
         ),
     )
     fix_drc_parser.add_argument(
@@ -5977,7 +5998,12 @@ def _add_parts_parser(subparsers) -> None:
     parts_search = parts_subparsers.add_parser("search", help="Search for parts")
     parts_search.add_argument("query", help="Search query")
     parts_search.add_argument("--format", choices=["text", "json", "table"], default="table")
-    parts_search.add_argument("--limit", type=int, default=20, help="Max results")
+    parts_search.add_argument(
+        "--limit", type=positive_int, default=20, help="Results per page (live maximum 100)"
+    )
+    parts_search.add_argument(
+        "--page", type=positive_int, default=1, help="Live catalogue page, starting at 1"
+    )
     parts_search.add_argument(
         "--package", help="Match the exact catalogue package (case-insensitive)"
     )
@@ -8097,18 +8123,7 @@ def _add_readiness_parser(subparsers) -> None:
         default="IIIa",
         help="Insulation material group by CTI (default: IIIa, conservative for FR-4).",
     )
-    rd_parser.add_argument(
-        "--voltage-map",
-        dest="readiness_voltage_map",
-        metavar="FILE",
-        default=None,
-        help=(
-            "Per-net voltage map JSON (as `kct creepage --voltage-map`): derive the "
-            "HV requirement per pair from |V_a - V_b| instead of one flat working "
-            "voltage. Requires --hv-standard and --hv-pollution-degree. The map's "
-            "sha256 is recorded in the HV evidence."
-        ),
-    )
+    add_readiness_voltage_map(rd_parser, dest="readiness_voltage_map")
     rd_parser.add_argument(
         "--waive-same-footprint",
         dest="readiness_waive_same_footprint",
