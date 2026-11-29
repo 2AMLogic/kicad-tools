@@ -601,10 +601,14 @@ def mask_opening_check(
     for pad_index, pad in enumerate(grid.pads):
         if pad.steiner_point:
             continue
+        authored = tuple(pad.authored_layers)
+        # The routing layer defaults to F.Cu even for a paste-only pad. Such
+        # a pad contributes neither copper nor an opening to the mask check.
+        if authored and not any(name.endswith((".Cu", ".Mask")) for name in authored):
+            continue
         copper = _contact_outline(pad, plotted=True)
         if copper is None or copper.is_empty:
             continue
-        authored = tuple(pad.authored_layers)
         # A separate mask-only aperture (Issue #10323) is unnumbered, netless
         # and on no copper layer: the resolver reads it as a mask-only owner
         # with no copper of its own.

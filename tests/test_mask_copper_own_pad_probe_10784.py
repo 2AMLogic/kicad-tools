@@ -138,13 +138,22 @@ def _board(track, width, pads, side: str = "F") -> str:
 """
 
 
-def _aperture_board(track, side: str = "F", aperture_size: str = "2.4 2.98") -> str:
+def _aperture_board(
+    track, side: str = "F", aperture_size: str = "2.4 2.98", extra_layer=None
+) -> str:
+    extra = (
+        f'(pad "" smd rect (at 0.6 0.4) (size 0.3 0.3) (layers "{extra_layer}")'
+        ' (uuid "10000000-0000-0000-0000-0000000000c1"))'
+        if extra_layer
+        else ""
+    )
     return _board(
         track,
         APERTURE_WIDTH,
         f"""    (pad "25" smd rect (at 0 0) (size 3.4 7.8) (layers "{side}.Cu") (zone_connect 2)
       (net 1 "GND") (uuid "{LAND}"))
-    (pad "" smd rect (at 0 0) (size {aperture_size}) (layers "{side}.Mask") (uuid "{APERTURE}"))""",
+    (pad "" smd rect (at 0 0) (size {aperture_size}) (layers "{side}.Mask") (uuid "{APERTURE}"))
+    {extra}""",
         side,
     )
 
@@ -333,14 +342,17 @@ def test_repairer_opening_model_carries_the_separate_apertures_land(tmp_path):
     assert aperture.copper.symmetric_difference(LAND_SHAPE).is_empty
 
 
-def _aperture_gate(tmp_path, track=STRADDLING_EDGE, side="F", aperture_size="2.4 2.98"):
+def _aperture_gate(
+    tmp_path, track=STRADDLING_EDGE, side="F", aperture_size="2.4 2.98", extra_layer=None
+):
     """The optimizer's mask gate on the aperture board, and a leg builder on its GND net."""
-    path = _write(tmp_path, _aperture_board(track, side, aperture_size))
+    path = _write(tmp_path, _aperture_board(track, side, aperture_size, extra_layer))
     router, net_map = load_pcb_for_routing(
         str(path), force_python=True, validate_drc=False, mark_plane_zones=False
     )
     ((net_name, net),) = net_map.items()
-    aperture, land = sorted(router.grid.pads, key=lambda pad: pad.pin)
+    land = next(pad for pad in router.grid.pads if pad.pin == "25")
+    aperture = next(pad for pad in router.grid.pads if f"{side}.Mask" in pad.authored_layers)
     assert (land.pin, land.net_name, land.authored_layers) == ("25", "GND", (f"{side}.Cu",))
     assert (aperture.pin, aperture.net_name, aperture.authored_layers) == (
         "",
@@ -406,6 +418,21 @@ def test_pad_slits_leaves_an_aperture_that_is_no_single_land_unmodelled(tmp_path
     """A 3.6 mm aperture overhangs the 3.4 mm land: not exactly one land, as the resolver reads it."""
     gate, _leg = _aperture_gate(tmp_path, aperture_size="3.6 2.98")
     assert gate is None
+
+
+@pytest.mark.parametrize("side", ["F", "B"])
+@pytest.mark.parametrize("extra_layer", ["F.Paste", "B.Paste", "F.Cu", "B.Cu"])
+def test_pad_slits_resolves_a_separate_aperture_with_an_overlapping_pad(
+    tmp_path, side, extra_layer
+):
+    gate, leg = _aperture_gate(tmp_path, side=side, extra_layer=extra_layer)
+    if extra_layer == f"{side}.Cu":
+        # A real, unidentified copper land under the opening makes ownership ambiguous.
+        assert gate is None
+    else:
+        assert gate is not None
+        assert not gate([], [leg(APERTURE_CROSSING)], [])
+        assert gate([], [leg(CENTRE_ENTRY)], [])
 
 
 def test_repairer_refuses_a_separate_aperture_before_its_prospective_check(tmp_path, monkeypatch):
