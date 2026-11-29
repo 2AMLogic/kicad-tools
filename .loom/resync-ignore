@@ -27,16 +27,12 @@
 # joins that base's incomplete-read handling (loom #10935) like every other
 # source. Upstream tracking issue: 2AMLogic/loom#15856.
 
-# #10874 pin retirement (2026-11-29): the champion-common.md / champion-epic.md
-# pins for #5791/#5837 are RETIRED. Loom v0.20.59 recognizes the
-# `[Epic #N] Phase M` title itself (2AMLogic/loom#15856: a labelled titled child
-# is a strong child in discovery and in the per-phase queries; #15861: an
-# unlabelled titled child is a weak reference, and an open one routes Step 0 to
-# an operator ask instead of a close). Both files are now byte-identical to the
-# v0.20.59 `defaults/` copies, and the two local regression suites that asserted
-# the retired strong-unlabelled behaviour are deleted (upstream ships the
-# replacement coverage in test-champion-epic-child-discovery.sh and
-# test-champion-epic-phase-marker-normalization.sh).
+# #10874: v0.20.59 supplies the epic-wide weak-reference close guard.
+# Pin the per-phase checks and local regressions until upstream covers
+# unlabelled numeric phase titles at both sites and unknown progress counts.
+commands/loom/champion-epic.md
+scripts/tests/test-champion-epic-children-title-prefix.sh
+scripts/tests/test-champion-epic-phase-progress-title-prefix.sh
 
 # #5967 (and #4558): the post-worktree hook is REPO-OWNED -- Loom never ships
 # hooks/post-worktree.sh; it is the documented per-project extension point

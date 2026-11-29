@@ -737,12 +737,10 @@ children carrying `<!-- loom:epic:N:phase:M -->`. A phase issue filed directly
 label and an exact `[Epic #N] Phase M: …` title but no marker, so this check
 reported `EXISTING_COUNT=0`, and "Detecting Phase Completion" below reported an
 empty phase for a phase that exists (kicad-tools#5784 and #6441). Both call
-sites now read the **same** widened candidate set — every `loom:epic-phase`
-issue, each one's own phase token taken from its marker, else from its anchored
-title. They must be widened together: completion alone would let a title-only
-phase read as complete while this check still saw nothing for phase N+1 and
-created a duplicate set, which is exactly what #6601 added this section to
-prevent.
+sites also search unlabelled issues by title (#5837). An exact numeric title
+can prevent duplicate creation or keep a phase open. Advancing still requires
+a closed child from the labelled list. Epic-wide closure uses Step 0's
+separate containment and reference checks.
 
 ```bash
 EPIC_NUMBER=<number>
@@ -785,7 +783,22 @@ CANDIDATE_PHASE_ISSUES=$(${GH_READ:-gh} issue list \
   --state=all \
   --limit=500 \
   --json number,title,state,body \
-  --jq '.')
+  --jq '.') || CANDIDATE_PHASE_ISSUES=null
+
+# Check both raw page lengths before filtering or removing duplicates.
+PHASE_PAGE_FULL=$([ "$(printf '%s\n' "$CANDIDATE_PHASE_ISSUES" | jq 'length')" -ge 500 ] && echo yes || echo no)
+TITLE_CANDIDATES=$(${GH_READ:-gh} issue list --state=all --limit=200 \
+  --search="\"[Epic #$EPIC_NUMBER] Phase\" in:title -label:loom:epic-phase" \
+  --json number,title,state) || TITLE_CANDIDATES=null
+if [ "$TITLE_CANDIDATES" = null ] || [ "$CANDIDATE_PHASE_ISSUES" = null ] ||
+   [ "$(printf '%s' "$TITLE_CANDIDATES" | jq 'length')" -ge 200 ]; then
+  PHASE_PAGE_FULL=yes
+fi
+# Keep the labelled row on overlap, including its authoritative body marker.
+CANDIDATE_PHASE_ISSUES=$(jq -s '
+  (.[0] // []) as $labelled | ($labelled | map(.number)) as $ids |
+  $labelled + [(.[1] // [])[] | select(.number | IN($ids[]) | not) | . + {weak_title:true}]
+' <(printf '%s' "$CANDIDATE_PHASE_ISSUES") <(printf '%s' "$TITLE_CANDIDATES"))
 
 # Each candidate's own phase token decides membership: the body marker's (the
 # historical form), else the digits of an anchored `[Epic #N] Phase M` title
@@ -820,8 +833,8 @@ if [ "$EXISTING_COUNT" -gt 0 ]; then
   # #6601: "not planned" is not treated differently from "merged" here —
   # both are simply CLOSED to this state==all query.)
   STANDDOWN_MARKER="<!-- champion:epic-phase-standdown:$EPIC_NUMBER:$PHASE -->"
-  ALREADY_COMMENTED=$(${GH_READ:-gh} issue view "$EPIC_NUMBER" --json comments \
-    --jq --arg m "$STANDDOWN_MARKER" '[.comments[] | select(.body | contains($m))] | length')
+  ALREADY_COMMENTED=$(${GH_READ:-gh} issue view "$EPIC_NUMBER" --json comments |
+    jq --arg m "$STANDDOWN_MARKER" '[.comments[] | select(.body | contains($m))] | length')
   if [ "$ALREADY_COMMENTED" -eq 0 ]; then
     ISSUE_LIST=$(printf '%s\n' "$EXISTING_PHASE_ISSUES" | jq -r '.[] | "- #\(.number) (\(.state)): \(.title)"')
     ./.loom/scripts/post-comment.sh "$EPIC_NUMBER" --body "$STANDDOWN_MARKER
@@ -839,6 +852,9 @@ the issues above rather than re-running phase creation.
   fi
   # Do NOT run the gh issue create loop below for this phase. Continue to the
   # next epic (Step 3) or fall through to "Epic Completion" (phase progression).
+elif [ "$PHASE_PAGE_FULL" = yes ]; then
+  echo "Phase discovery incomplete. Defer creation and continue to the next epic."
+  continue
 else
   # No existing issues carry this phase's marker or title in any state —
   # proceed with creation below exactly as documented.
@@ -1106,13 +1122,27 @@ CANDIDATE_PHASE_ISSUES=$(gh issue list \
   --state=all \
   --limit=500 \
   --json number,title,state,body \
-  --jq '.')
+  --jq '.') || CANDIDATE_PHASE_ISSUES=null
 
 # A full page was cut at --limit (more than 500 `loom:epic-phase` issues in
 # the repository, newest first): a dropped row may be this phase's open child,
 # so the counts are a lower bound and cannot prove completion — the rule
 # `discover_epic_children` applies to its own copy of this list (#10935).
+
+# Check both raw page lengths before filtering or removing duplicates.
 PHASE_PAGE_FULL=$([ "$(printf '%s\n' "$CANDIDATE_PHASE_ISSUES" | jq 'length')" -ge 500 ] && echo yes || echo no)
+TITLE_CANDIDATES=$(${GH_READ:-gh} issue list --state=all --limit=200 \
+  --search="\"[Epic #$EPIC_NUMBER] Phase\" in:title -label:loom:epic-phase" \
+  --json number,title,state) || TITLE_CANDIDATES=null
+if [ "$TITLE_CANDIDATES" = null ] || [ "$CANDIDATE_PHASE_ISSUES" = null ] ||
+   [ "$(printf '%s' "$TITLE_CANDIDATES" | jq 'length')" -ge 200 ]; then
+  PHASE_PAGE_FULL=yes
+fi
+# Keep the labelled row on overlap, including its authoritative body marker.
+CANDIDATE_PHASE_ISSUES=$(jq -s '
+  (.[0] // []) as $labelled | ($labelled | map(.number)) as $ids |
+  $labelled + [(.[1] // [])[] | select(.number | IN($ids[]) | not) | . + {weak_title:true}]
+' <(printf '%s' "$CANDIDATE_PHASE_ISSUES") <(printf '%s' "$TITLE_CANDIDATES"))
 
 # Keep only the candidates whose own phase token canonicalizes to THIS phase:
 # the marker's, else the digits of an anchored `[Epic #N] Phase M` title — the
@@ -1136,7 +1166,8 @@ done | jq -s '.')
 OPEN_COUNT=$(printf '%s\n' "$PHASE_ISSUES" | jq '[.[] | select(.state == "OPEN")] | length')
 CLOSED_COUNT=$(printf '%s\n' "$PHASE_ISSUES" | jq '[.[] | select(.state == "CLOSED")] | length')
 
-if [ "$OPEN_COUNT" -eq 0 ] && [ "$CLOSED_COUNT" -gt 0 ] && [ "$PHASE_PAGE_FULL" = no ]; then
+CONFIRMED_CLOSED=$(printf '%s' "$PHASE_ISSUES" | jq '[.[] | select(.state == "CLOSED" and (.weak_title != true))] | length')
+if [ "$OPEN_COUNT" -eq 0 ] && [ "$CONFIRMED_CLOSED" -gt 0 ] && [ "$PHASE_PAGE_FULL" = no ]; then
     echo "Phase $PHASE complete! Creating Phase $((PHASE + 1)) issues..."
     # Proceed to "Creating Next Phase Issues" below — this is a state
     # transition, not a repeat status narration, so it is never gated by the
@@ -1155,7 +1186,15 @@ else
     # A truncated page makes both counts lower bounds; say so instead of
     # letting "N total" read as the whole phase.
     PAGE_NOTE=""
-    [ "$PHASE_PAGE_FULL" = yes ] && PAGE_NOTE=" (lower bound: the candidate list was cut at 500 \`loom:epic-phase\` issues)"
+    [ "$PHASE_PAGE_FULL" = yes ] && PAGE_NOTE=" (lower bound: a candidate list was incomplete)"
+
+    if [ "$((OPEN_COUNT + CLOSED_COUNT))" -eq 0 ]; then
+      PROGRESS_LINE="Phase $PHASE: count unavailable. No machine-detectable children found$PAGE_NOTE."
+    elif [ "$OPEN_COUNT" -eq 0 ] && [ "$CONFIRMED_CLOSED" -eq 0 ]; then
+      PROGRESS_LINE="Phase $PHASE: $CLOSED_COUNT closed title reference(s)$PAGE_NOTE. Awaiting a confirmed phase child."
+    else
+      PROGRESS_LINE="Phase $PHASE: $CLOSED_COUNT closed / $((OPEN_COUNT + CLOSED_COUNT)) total$PAGE_NOTE — not yet complete."
+    fi
 
     # Any epic-text gate status this phase names (e.g. "2C still unfiled,
     # waiting on X") — the same "Blocked by" reference Step 2.5 above reads.
@@ -1174,8 +1213,8 @@ else
       elif command -v shasum >/dev/null 2>&1; then shasum -a 256
       else cksum; fi
     }
-    PHASE_STATE_HASH=$(printf '%s\n%s\n%s\n%s' \
-      "$PHASE" "$OPEN_NUMBERS" "$CLOSED_NUMBERS" "$GATE_STATUS" \
+    PHASE_STATE_HASH=$(printf '%s\n' \
+      "$PHASE" "$OPEN_NUMBERS" "$CLOSED_NUMBERS" "$PROGRESS_LINE" "$GATE_STATUS" \
       | _sha256 | awk '{print substr($1, 1, 16)}')
     PROGRESS_MARKER="<!-- champion:epic-phase-progress:$EPIC_NUMBER:$PHASE:$PHASE_STATE_HASH -->"
 
@@ -1190,7 +1229,7 @@ else
       # unchanged pass can detect the match.
       ./.loom/scripts/post-comment.sh "$EPIC_NUMBER" --body "**Champion: Phase progress update**
 
-Phase $PHASE: $CLOSED_COUNT closed / $((OPEN_COUNT + CLOSED_COUNT)) total$PAGE_NOTE — not yet complete.
+$PROGRESS_LINE
 
 $GATE_STATUS
 
@@ -1204,7 +1243,7 @@ fi
 
 | Guard outcome | Next action |
 |---|---|
-| Phase complete (`OPEN_COUNT -eq 0 && CLOSED_COUNT -gt 0 && PHASE_PAGE_FULL=no`) | Proceed to "Creating Next Phase Issues" below — a state transition, never gated by this guard |
+| Phase complete (`OPEN_COUNT -eq 0 && CONFIRMED_CLOSED -gt 0 && PHASE_PAGE_FULL=no`) | Proceed to "Creating Next Phase Issues" below — a state transition, never gated by this guard |
 | Every candidate is closed but the page was truncated (`PHASE_PAGE_FULL=yes`) | **Not complete** — the open child may be the row `--limit` cut; the not-complete branch runs with lower-bound counts (#15856) |
 | Phase not complete, marker match (state unchanged since the last progress comment) | Silent skip — no comment, no label change |
 | Phase not complete, marker mismatch or no prior marker for this phase | Post the "Phase progress update" status comment, with `PROGRESS_MARKER` embedded |
