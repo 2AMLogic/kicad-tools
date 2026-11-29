@@ -3001,6 +3001,25 @@ def _proved_load_exits(
     return True
 
 
+def _pad_locality_bound(fp: Footprint, pad: Pad) -> float:
+    """Pad-diagonal bound on a fanout's stub length and via span.
+
+    A ``custom`` pad's ``size`` is only its anchor rectangle; the authored
+    copper (a SOT-89 tab, for one) extends past it, so bounding by the
+    anchor reads a local fanout as distant arms (Issue #10824). The authored
+    outline's diameter stands in for the diagonal; shapes without primitives
+    keep the nominal box.
+    """
+    if pad.shape == "custom":
+        from kicad_tools.geometry.copper import custom_pad_board_outline, pad_board_center
+
+        outline = custom_pad_board_outline(pad, pad_board_center(pad, fp.position, fp.rotation))
+        if outline is not None and outline.geom_type == "Polygon" and not outline.is_empty:
+            points = list(outline.exterior.coords)
+            return max(math.dist(a, b) for a in points for b in points)
+    return math.hypot(*pad.size)
+
+
 def _endpoint_via_array(
     graph: _CopperGraph, pcb: PCB, endpoint: PathEndpoint, net_name: str
 ) -> _ViaArray | None:
@@ -3024,7 +3043,7 @@ def _endpoint_via_array(
     arms = graph.adjacency.get(hub, [])
     if len(arms) < 2:
         return None
-    bound = math.hypot(*pad.size)
+    bound = _pad_locality_bound(fp, pad)
     nodes = {hub}
     edges: set[_GraphEdge] = set()
     members: list[Segment] = list(graph.internal.get(hub, []))
@@ -3663,13 +3682,15 @@ def _candidate_via_array_leg_count(
     pad: Pad,
     net_name: str,
     arms: list[tuple[_Node, _GraphEdge]] | None = None,
+    *,
+    fp: Footprint,
 ) -> int:
     """Count intact local via arms; fewer than two does not prove safe branching.
 
     Ordinary single-via branches also require terminal proof for every exit.
     Missing, wrong-net or distant vias must not erase damaged-array evidence.
     """
-    bound = math.hypot(*pad.size)
+    bound = _pad_locality_bound(fp, pad)
     net = pcb.get_net_by_name(net_name)
     count = 0
     for top, edge in graph.adjacency.get(hub, []) if arms is None else arms:
@@ -4648,6 +4669,7 @@ def resolve_current_path(
             # barrels or receiving copper turn other arms into dangling ends.
             if (
                 hub is not None
+                and endpoint_fp is not None
                 and endpoint_pad is not None
                 and endpoint_pad.type == "smd"
                 and len(arms) >= 2
@@ -4658,7 +4680,7 @@ def resolve_current_path(
                 )
                 and (
                     _candidate_via_array_leg_count(
-                        adjacency, pcb, hub, endpoint_pad, spec.net_name, arms
+                        adjacency, pcb, hub, endpoint_pad, spec.net_name, arms, fp=endpoint_fp
                     )
                     >= 2
                     or not _proved_load_exits(
