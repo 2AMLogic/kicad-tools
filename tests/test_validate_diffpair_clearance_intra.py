@@ -686,3 +686,13 @@ class TestCheckerFlooredPairGap:
         checker = _checker(0.10)
         assert len(checker.check_diffpair_clearance_intra().violations) == 1
         assert len(_checker(0.13).check_diffpair_clearance_intra().violations) == 0
+
+
+def test_independent_channels_skip_pair_specific_clearance():
+    from kicad_tools.router.rules import NetClassRouting
+
+    control = NetClassRouting(name="Control", infer_diffpair=False)
+    checker = _checker(0.10, net_class_map={"X_POS": control}, authored_min_clearance_mm=0.15)
+    assert not checker.check_diffpair_clearance_intra().violations
+    checker.net_class_map["X_NEG"] = NetClassRouting(name="Control", diffpair_partner="X_POS")
+    assert len(checker.check_diffpair_clearance_intra().violations) == 1

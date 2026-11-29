@@ -1295,7 +1295,6 @@ class DRCChecker:
             DRCResults containing intra-pair clearance violations.
         """
 
-        probe = DiffPairClearanceIntraRule()
         authored = self.authored_min_clearance_mm
         fallback = max(self.design_rules.min_clearance_mm, authored or 0.0)
         router_rules = None
@@ -1313,7 +1312,15 @@ class DRCChecker:
             )
         names = {net.number: net.name for net in self.pcb.nets.values()}
         threshold_map: dict[tuple[int, int], float] = {}
-        for key in probe._build_diff_pair_set(self.pcb):
+        if class_map:
+            pair_ids = {
+                tuple(sorted((pair.positive.net_id, pair.negative.net_id)))
+                for pair in self._detected_diff_pairs()
+                if pair.positive.net_id and pair.negative.net_id
+            }
+        else:
+            pair_ids = DiffPairClearanceIntraRule()._build_diff_pair_set(self.pcb)
+        for key in pair_ids:
             nc = None
             if router_rules is not None and class_map:
                 for nid in key:
@@ -1325,7 +1332,9 @@ class DRCChecker:
             else:
                 threshold_map[key] = fallback
 
-        rule = DiffPairClearanceIntraRule(intra_pair_clearance_map=threshold_map)
+        rule = DiffPairClearanceIntraRule(
+            intra_pair_clearance_map=threshold_map, detected_pairs=pair_ids
+        )
         return self._absolutize(rule.check(self.pcb, self.design_rules))
 
     def _warn_inactive_skew_rule(self, rule_name: str) -> None:
@@ -1740,7 +1749,7 @@ class DRCChecker:
             traces match any spec (the standalone-CLI common case for
             boards without declared controlled-impedance nets).
         """
-        detected_pairs = self._impedance_detected_pairs()
+        detected_pairs = self._detected_diff_pairs()
         if self.net_class_map is None:
             # No router context -> no declared single-ended impedance.
             # The rule's SE name-pattern heuristics stay suppressed
@@ -1771,8 +1780,8 @@ class DRCChecker:
         self.impedance_unmeasured_pairs = list(rule.unmeasured_pairs)
         return results
 
-    def _impedance_detected_pairs(self) -> list:
-        """Differential pairs for the impedance rule (Issue #7293).
+    def _detected_diff_pairs(self) -> list:
+        """Differential pairs for impedance and within-pair clearance.
 
         Declared ``diffpair_partner`` entries win; otherwise the layered
         detector falls back to net-name suffix inference.
