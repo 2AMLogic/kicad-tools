@@ -959,22 +959,39 @@ def _dim_matches(measured_mm: float, expected_mm: Decimal) -> bool:
     return abs(Decimal(f"{measured_mm:.9f}") - expected_mm) <= _SMD_DIM_TOLERANCE_DEC
 
 
+def _smd_mpn_source(mpn: str | None, pcb_mpn: str | None) -> str | None:
+    """Where a finding's part-number evidence comes from; ``None`` when it has none."""
+    if mpn:
+        return "bom_entries"
+    return "pcb_property" if pcb_mpn else None
+
+
 def _smd_land_pattern_finding(
     fp: Footprint,
     mpn: str | None,
     pattern: SmdLandPattern | None,
     pattern_error: str | None,
+    pcb_mpn: str | None = None,
 ) -> dict:
-    """Build one per-component SMD land-pattern finding (Issue #10505)."""
+    """Build one per-component SMD land-pattern finding (Issue #10505).
+
+    ``mpn`` is always the reviewed ``bom_entries`` part and never comes from
+    the board.  ``pcb_mpn`` is the placed footprint's own MPN property, carried
+    for references with no assignment so the part still awaiting a drawing is
+    named (Issue #10830); it never selects a pattern.
+    """
     measured, raw, geom_error = _measure_two_terminal_smd_copper(fp)
     expected = _smd_expected_record(pattern) if pattern is not None else None
     source = pattern.source if pattern is not None else None
+    mpn_source = _smd_mpn_source(mpn, pcb_mpn)
 
     if pattern is None or geom_error is not None or raw is None:
         reasons = [r for r in (pattern_error, geom_error) if r]
         return {
             "reference": fp.reference,
             "mpn": mpn,
+            "pcb_mpn": pcb_mpn,
+            "mpn_source": mpn_source,
             "footprint": fp.name,
             "source": source,
             "expected": expected,
@@ -1006,6 +1023,8 @@ def _smd_land_pattern_finding(
     return {
         "reference": fp.reference,
         "mpn": mpn,
+        "pcb_mpn": pcb_mpn,
+        "mpn_source": mpn_source,
         "footprint": fp.name,
         "source": source,
         "expected": expected,
@@ -1033,7 +1052,13 @@ def _format_measured_smd(measured: dict | None) -> str:
 def _format_smd_land_pattern_finding(f: dict) -> str:
     """One ``details`` line per component carrying full evidence."""
     mpn = f.get("mpn")
-    tag = f"{f['reference']}" + (f" [{mpn}]" if mpn else "")
+    pcb_mpn = f.get("pcb_mpn")
+    if mpn:
+        tag = f"{f['reference']} [{mpn}]"
+    elif pcb_mpn:
+        tag = f"{f['reference']} [pcb MPN {pcb_mpn}]"
+    else:
+        tag = f"{f['reference']}"
     if f["status"] == "unassessed":
         measured_text = (
             f" (measured: {_format_measured_smd(f['measured'])})"
@@ -2461,6 +2486,12 @@ class PreflightChecker:
         counts.  Missing MPNs, missing or source-less declarations, and
         unusable pad geometry are reported as unassessed with explicit reasons
         without hiding findings on other references.
+
+        A reference with no ``bom_entries`` assignment keeps ``mpn`` unset and
+        stays unassessed, but its finding carries the placed footprint's own
+        MPN property as ``pcb_mpn`` (``mpn_source: "pcb_property"``) so the
+        part still awaiting a drawing is named.  That value is never used to
+        select a pattern (Issue #10830).
         """
         name = "assembly_smd_land_pattern"
         if self._pcb is None:
@@ -2474,6 +2505,8 @@ class PreflightChecker:
                     "summary": {"components": 0, "passed": 0, "failed": 0, "unassessed": 0},
                 },
             )
+
+        from ..schema.bom import footprint_mpn
 
         spec, spec_errors = self._load_project_spec()
         entries: dict[str, tuple[int, BOMEntry]] = {}
@@ -2508,9 +2541,11 @@ class PreflightChecker:
                 continue
 
             mpn: str | None = None
+            pcb_mpn: str | None = None
             pattern: SmdLandPattern | None = None
             pattern_error: str | None = None
             if entry_pair is None:
+                pcb_mpn = footprint_mpn(fp.properties) or None
                 pattern_error = (
                     f"no MPN or SMD land pattern: reference {fp.reference} has no "
                     "bom_entries assignment in the project spec"
@@ -2533,7 +2568,7 @@ class PreflightChecker:
                     else:
                         pattern_error = f"no verified SMD land pattern declared for MPN {mpn}"
 
-            findings.append(_smd_land_pattern_finding(fp, mpn, pattern, pattern_error))
+            findings.append(_smd_land_pattern_finding(fp, mpn, pattern, pattern_error, pcb_mpn))
 
         passed = [f for f in findings if f["status"] == "pass"]
         failed = [f for f in findings if f["status"] == "fail"]
