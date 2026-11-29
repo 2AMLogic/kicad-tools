@@ -556,19 +556,11 @@ class _BoardModel:
     extra_vias: list[tuple[float, float, float, int]] = field(default_factory=list)
 
 
-def _mask_copper_layers(authored: Sequence[str], copper: list[str]) -> frozenset[str]:
-    """The copper layers a pad shape's mask layers open.
+def _mask_copper_layers(pad: Any, copper: list[str]) -> frozenset[str]:
+    """Board copper layers opened by this pad shape's mask layers."""
+    from kicad_tools.validate.mask_geometry import pad_mask_sides
 
-    ``F.Mask`` / ``B.Mask`` open that side's copper; ``*.Mask`` and
-    ``F&B.Mask`` open both.  A shape without a mask layer opens nothing.
-    """
-    opened: set[str] = set()
-    for name in authored:
-        if name in ("F.Mask", "B.Mask"):
-            opened.add(name[:1] + ".Cu")
-        elif name in ("*.Mask", "F&B.Mask"):
-            opened.update(("F.Cu", "B.Cu"))
-    return frozenset(opened.intersection(copper))
+    return frozenset(f"{side}.Cu" for side in pad_mask_sides(pad)).intersection(copper)
 
 
 def _build_model(pcb: PCB) -> _BoardModel:
@@ -586,18 +578,17 @@ def _build_model(pcb: PCB) -> _BoardModel:
         # merely shares the number is a separate stack with its own keepout).
         numbered: list[tuple[str, Any, frozenset[str]]] = []
         index_of: dict[int, int] = {}
-        apertures: list[tuple[Any, frozenset[str], str]] = []
+        apertures: list[tuple[Any, frozenset[str]]] = []
         for pad in fp.pads:
             number = str(getattr(pad, "number", "") or "")
             if (getattr(pad, "type", "") or "") == "np_thru_hole":
                 continue
-            opened = _mask_copper_layers(list(getattr(pad, "layers", []) or []), copper)
+            opened = _mask_copper_layers(pad, copper)
             has_copper = any(str(n).endswith(".Cu") for n in (getattr(pad, "layers", []) or []))
-            # A mask-only shape (no copper layer) is an aperture, whether it is
-            # unnumbered or carries the number of the pad it exposes.
+            # A mask-only shape opens the plotted mask regardless of its pad number.
             if not has_copper:
                 if opened:
-                    apertures.append((_pad_geometry(fp, pad), opened, number))
+                    apertures.append((_pad_geometry(fp, pad), opened))
                 continue
             if not number:
                 continue
@@ -618,35 +609,25 @@ def _build_model(pcb: PCB) -> _BoardModel:
                 nj, gj, _oj = numbered[j]
                 if ni == nj and gi.intersects(gj) and gi.intersection(gj).area > 1e-9:
                     parent[_find(j)] = _find(i)
-        stack_open: dict[int, set[str]] = {}
-        for i, (_n, _g, opened) in enumerate(numbered):
-            stack_open.setdefault(_find(i), set()).update(opened)
+        stacks_with_mask = {_find(i) for i, (_, _, opened) in enumerate(numbered) if opened}
 
-        def _mask_lands(pad: Any, geom: Any, lands: Any, own: frozenset[str]) -> frozenset[str]:
-            """The copper layers of ``pad`` whose copper is the opening it exposes."""
+        def _mask_lands(pad: Any, lands: dict[str, Any], own: frozenset[str]) -> frozenset[str]:
+            """Layers where this shape supplies exposed copper for the endpoint guard."""
             i = index_of.get(id(pad))
-            opened = stack_open.get(_find(i), set()) if i is not None else set()
-            own_number = numbered[i][0] if i is not None else ""
-            if not opened:
+            if i is None or _find(i) not in stacks_with_mask:
                 # No shape of the stack opens the mask: its copper stays the land.
                 return frozenset(lands)
-            out: set[str] = set()
-            for layer in lands:
-                if layer in own:
-                    out.add(layer)
-                elif layer in opened:
-                    continue  # copper beside this side's opening: a tented margin
-                elif any(
-                    layer in ap_layers
-                    and ap_number in ("", own_number)
-                    and g.intersects(geom)
-                    and g.intersection(geom).area > 1e-9
-                    for g, ap_layers, ap_number in apertures
-                ):
-                    out.add(layer)  # an independently authored aperture on this side
-                # else: no aperture on this side; the stack's other-side opening
-                # tents it (a thermal pad's back copper, a via barrel).
-            return frozenset(out)
+            return frozenset(
+                layer
+                for layer, land in lands.items()
+                if layer in own
+                or any(
+                    layer in sides
+                    and aperture.intersects(land)
+                    and aperture.intersection(land).area > 1e-9
+                    for aperture, sides in apertures
+                )
+            )
 
         for pad in fp.pads:
             if (getattr(pad, "type", "") or "") == "np_thru_hole":
@@ -698,8 +679,8 @@ def _build_model(pcb: PCB) -> _BoardModel:
             pad_geoms.extend(lands.values() if stack is not None else (geom,))
             # A numbered pad that opens the mask somewhere is judged by the
             # shapes that open it; any other pad keeps its copper as its land.
-            own = _mask_copper_layers(list(getattr(pad, "layers", []) or []), copper)
-            mask_layers = _mask_lands(pad, geom, lands, own)
+            own = _mask_copper_layers(pad, copper)
+            mask_layers = _mask_lands(pad, lands, own)
             items.append(
                 _Item(
                     int(getattr(pad, "net_number", 0) or 0),
