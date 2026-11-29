@@ -1561,6 +1561,9 @@ class PreflightChecker:
         self._bom_source = bom_source
         # Shared by the CSV merge and the LCSC value and stock checks.
         self._parts_cache = parts_cache
+        # Lazy memoisation in _get_parts_cache() overwrites _parts_cache, so
+        # "did the caller inject one" must be recorded separately (#10655).
+        self._parts_cache_injected = parts_cache is not None
         # Optional injected JlcpartsCatalog (offline fallback for parts the
         # cache does not know, issue #7166).  Default: the catalog file that
         # sits beside an injected parts cache's ``parts.db``, or, with no cache
@@ -3149,7 +3152,7 @@ class PreflightChecker:
         try:
             from ..parts.jlcparts_catalog import CATALOG_FILENAME, JlcpartsCatalog
 
-            if self._parts_cache is None:
+            if not self._parts_cache_injected:
                 return JlcpartsCatalog()
             return JlcpartsCatalog(Path(cache.db_path).parent / CATALOG_FILENAME)
         except Exception:
