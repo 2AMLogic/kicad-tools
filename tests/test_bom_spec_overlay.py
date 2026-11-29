@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import csv
 from pathlib import Path
 from unittest.mock import patch
 
@@ -77,10 +78,14 @@ class TestExpandRefRange:
         # No digits -- returned as-is
         assert expand_ref_range("TP_A-TP_B") == ["TP_A-TP_B"]
 
-    def test_zero_padded_interval_preserves_spelling(self):
+    def test_zero_padded_suffixed_interval_preserves_spelling(self):
         assert expand_ref_range("Q01A-Q01A") == ["Q01A"]
         assert expand_ref_range("Q01A-Q03A") == ["Q01A", "Q02A", "Q03A"]
-        assert expand_ref_range("R01-R03") == ["R01", "R02", "R03"]
+
+    def test_unsuffixed_intervals_expand_by_integer(self):
+        assert expand_ref_range("R01-R03") == ["R1", "R2", "R3"]
+        assert expand_ref_range("Q001-Q10") == [f"Q{n}" for n in range(1, 11)]
+        assert expand_ref_range("R01") == ["R01"]
 
     def test_zero_padded_interval_across_decade(self):
         assert expand_ref_range("Q09A-Q12A") == ["Q09A", "Q10A", "Q11A", "Q12A"]
@@ -88,7 +93,6 @@ class TestExpandRefRange:
 
     def test_mixed_spelling_stays_literal(self):
         assert expand_ref_range("Q01A-Q1A") == ["Q01A-Q1A"]
-        assert expand_ref_range("Q001-Q10") == ["Q001-Q10"]
 
     def test_whitespace_stripped(self):
         assert expand_ref_range(" R1 - R3 ") == ["R1", "R2", "R3"]
@@ -97,6 +101,48 @@ class TestExpandRefRange:
 # ---------------------------------------------------------------------------
 # apply_spec_overlay
 # ---------------------------------------------------------------------------
+
+
+def test_jlcpcb_bom_distinguishes_padded_physical_designators(tmp_path):
+    from kicad_tools.export.assembly import AssemblyConfig, AssemblyPackage
+
+    expected_parts = {
+        "R1": "C12345",
+        "R2": "C12345",
+        "R01": "C11111",
+        "R02": "C11111",
+        "Q01A": "C54321",
+        "Q02A": "C54321",
+        "Q1A": "C11111",
+        "Q2A": "C11111",
+    }
+    footprints = [
+        '(footprint "Resistor_SMD:R_0603_1608Metric" (layer "F.Cu") (attr smd) '
+        f'(property "Reference" "{ref}") (property "Value" "10k") (property "LCSC" "C11111"))'
+        for ref in expected_parts
+    ]
+    pcb = tmp_path / "board.kicad_pcb"
+    pcb.write_text(
+        '(kicad_pcb (version 20240108) (generator "test")\n' + "\n".join(footprints) + ")"
+    )
+    spec = tmp_path / "project.kct"
+    spec.write_text(
+        "kct_version: '1.0'\nproject: {name: Range test}\nbom_entries:\n"
+        "- {ref: R01-R02, part: RESISTOR, lcsc: C12345}\n"
+        "- {ref: Q01A-Q02A, part: TRANSISTOR, lcsc: C54321}\n"
+    )
+    config = AssemblyConfig(
+        bom_source="pcb", spec_path=spec, auto_lcsc=False, include_pnp=False, include_gerbers=False
+    )
+    result = AssemblyPackage(pcb, manufacturer="jlcpcb", config=config).export(tmp_path / "out")
+    assert not result.errors
+    with (result.output_dir / "bom_jlcpcb.csv").open(encoding="utf-8-sig", newline="") as stream:
+        ordered_parts = {
+            ref: row["LCSC Part #"]
+            for row in csv.DictReader(stream)
+            for ref in row["Designator"].split(",")
+        }
+    assert ordered_parts == expected_parts
 
 
 class TestApplySpecOverlay:
