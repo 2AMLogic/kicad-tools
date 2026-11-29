@@ -409,7 +409,12 @@ namespace router {
 // to an already stored same-net via against the trace-population slit band.
 // v78 (Issue #9273): grade each facing leg, including shallow joins to stored vias.
 // v79 (Issue #9851): grade and emit pad stubs on the serialized coordinate grid.
-constexpr int ROUTER_CPP_BUILD_VERSION = 79;
+// v80 (Issue #9424): ``DesignRules::same_net_pad_mask_clearance_mm`` /
+// ``solder_mask_margin_mm`` + the same-net pad mask-opening refusal in the A* via
+// check (``same_net_pad_mask_ring_exposed``).  A v79 .so seats via annuli across
+// their own pads' solder-mask openings, a ``mask_to_copper`` error under
+// ``kct check --mfr``.
+constexpr int ROUTER_CPP_BUILD_VERSION = 80;
 
 
 // Issue #4071: fixed-capacity owner-set size for per-cell corridor
@@ -837,6 +842,14 @@ struct DesignRules {
     // acceptable regions as the pad edge, measured against stored own-net
     // segments.  0 (Python ``None``) disables: never a literal.
     float same_net_trace_gap_band_edge_mm = 0.0f;
+    // Issue #9424: the distance a via ANNULUS keeps from its own net's SMD
+    // pad solder-mask opening (pad copper grown by ``solder_mask_margin_mm``),
+    // unless the ring sits wholly inside the pad's copper (Python
+    // ``DesignRules.same_net_pad_mask_clearance_mm``: the cited mask policy's
+    // advisory tier ``kct check --mfr`` grades with).  0 (Python ``None``)
+    // disables: never a literal.
+    float same_net_pad_mask_clearance_mm = 0.0f;
+    float solder_mask_margin_mm = 0.0f;
     // Issue #4071: soft corridor-attractor bonus (mirrors Python
     // ``DesignRules.cost_corridor_attractor``, default 3.0).  Subtracted
     // from a cell's positive step cost when the cell is reserved for the
@@ -1020,6 +1033,40 @@ inline bool same_net_pad_gap_in_band(double wx, double wy, double annulus_half_m
     const bool union_ok = std::hypot(cdx, cdy) - r <= -kUnionDepthSlackMm &&
                           cdx <= reach && cdy <= reach;
     return !union_ok;
+}
+
+// Issue #9424: the mask twin of the slit band.  The annulus must either sit
+// wholly inside its own SMD pad's copper or keep ``clearance_mm`` from the
+// pad's solder-mask opening (its copper outline grown by ``margin_mm``).  A
+// ring that crosses the pad's outline reaches past the opening and leaves
+// copper beside it: a ``mask_to_copper`` error under ``kct check --mfr``,
+// although the slit band above accepts the seat as one copper union.  The pad
+// is the same AABB-with-corner-radius model ``same_net_pad_gap_in_band``
+// measures; its exact signed distance (the rounded-box SDF, sharp box
+// included) is negative inside the copper.
+inline bool same_net_pad_mask_ring_exposed(double wx, double wy, double annulus_half_mm,
+                                           const PadInfo& pad, double margin_mm,
+                                           double clearance_mm) {
+    float half_w = 0.0f, half_h = 0.0f;
+    same_net_pad_aabb_half_extents(pad, half_w, half_h);
+    const double full = std::max(
+        0.0, std::min(static_cast<double>(half_w), static_cast<double>(half_h)));
+    const double corner = pad.copper_corner_radius < 0.0f
+        ? full
+        : std::min(static_cast<double>(pad.copper_corner_radius), full);
+    const double qx = std::abs(wx - static_cast<double>(pad.x))
+                      - (static_cast<double>(half_w) - corner);
+    const double qy = std::abs(wy - static_cast<double>(pad.y))
+                      - (static_cast<double>(half_h) - corner);
+    const double outline = std::hypot(std::max(qx, 0.0), std::max(qy, 0.0))
+                           + std::min(std::max(qx, qy), 0.0) - corner;
+    const double r = std::max(annulus_half_mm, 0.0);
+    // Inside: the ring's far side stays within the copper.  Clear: the ring's
+    // near side stays outside the opening by the policy distance.  The 1e-9
+    // slack mirrors the slit band's band-edge tolerance.
+    const bool inside = outline + r <= -1e-9;
+    const bool clear = outline - r - margin_mm >= clearance_mm - 1e-9;
+    return !(inside || clear);
 }
 
 // Stored segment for validation (Issue #2439)

@@ -198,7 +198,9 @@ REVERSE_PROBE_MAX_S: float = 5.0
 # v77 (Issue #9273): the native trace search also guards stored same-net vias.
 # v78 (Issue #9273): a leg cannot skim a stored barrel and rely on a later weld.
 # v79 (Issue #9851): native pad-stub emission uses the serialized coordinate grid.
-_REQUIRED_CPP_BUILD_VERSION = 79
+# v80 (Issue #9424): the A* via check refuses a ring that crosses its own pad's
+# mask opening; a v79 .so seats it as the slit band's copper union.
+_REQUIRED_CPP_BUILD_VERSION = 80
 
 
 # Issue #5599: human-readable names for the ``ValidationResult::violation_type``
@@ -1648,6 +1650,11 @@ class CppPathfinder:
         cpp_rules.same_net_trace_gap_band_edge_mm = float(
             getattr(rules, "same_net_trace_gap_band_edge_mm", 0.0) or 0.0
         )
+        # Issue #9424: via annulus vs own pad mask opening (``None`` -> 0.0 = off).
+        cpp_rules.same_net_pad_mask_clearance_mm = float(
+            getattr(rules, "same_net_pad_mask_clearance_mm", 0.0) or 0.0
+        )
+        cpp_rules.solder_mask_margin_mm = float(getattr(rules, "solder_mask_margin_mm", 0.0) or 0.0)
         cpp_rules.grid_resolution = rules.grid_resolution
         cpp_rules.cost_straight = rules.cost_straight
         cpp_rules.cost_turn = rules.cost_turn
@@ -6966,6 +6973,11 @@ class CppCoupledPathfinder:
         cpp_rules.same_net_trace_gap_band_edge_mm = float(
             getattr(rules, "same_net_trace_gap_band_edge_mm", 0.0) or 0.0
         )
+        # Issue #9424: via annulus vs own pad mask opening (``None`` -> 0.0 = off).
+        cpp_rules.same_net_pad_mask_clearance_mm = float(
+            getattr(rules, "same_net_pad_mask_clearance_mm", 0.0) or 0.0
+        )
+        cpp_rules.solder_mask_margin_mm = float(getattr(rules, "solder_mask_margin_mm", 0.0) or 0.0)
         self._impl = router_cpp.CoupledPathfinder(
             cpp_grid._impl,
             cpp_rules,

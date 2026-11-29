@@ -183,6 +183,21 @@ class DesignRules:
     # the C++ pathfinders' via checks.  ``None`` (default) keeps it OFF.
     same_net_trace_gap_band_edge_mm: float | None = None
 
+    # The distance a via annulus keeps from its own net's pad mask openings
+    # (Issue #9424). The slit band above accepts a via seated on its own pad
+    # as one copper union; the mask view reports a ring that crosses the
+    # pad's opening as a ``mask_to_copper`` error. The A* via check now
+    # refuses such a seat unless the ring sits wholly inside the pad or
+    # clears the opening by this distance -- the cited mask policy's
+    # advisory tier ``kct check --mfr`` grades with. ``None`` (default)
+    # keeps the guard off.
+    same_net_pad_mask_clearance_mm: float | None = None
+
+    # The board's solder-mask expansion (mm) ``same_net_pad_mask_clearance_mm``
+    # grows a pad's copper into its opening with. ``None`` (default): no
+    # uniform margin could be read, so the mask guard stays off.
+    solder_mask_margin_mm: float | None = None
+
     # Fab minimum trace width for the effective layers/copper key (Issue #4700)
     # The SAME ``get_design_rules(layers, copper_oz).min_trace_width_mm`` that
     # ``kct check --mfr`` enforces -- NOT the layer/copper-agnostic

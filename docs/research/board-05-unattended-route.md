@@ -1072,3 +1072,62 @@ a pad whose mask land is opened by a separate aperture can lose its endpoint
 guard. It needs its own increment, with the U2/14 routing consequence repaired
 and regraded on all three seeds. The `3e030f396ed3` commit is the starting
 point for that work.
+
+### Via rings across their own pads' mask openings, 2026-11-29 UTC
+
+Host `loom-crew-1` (16 vCPU shared with other work, 1-minute load 16 to 36),
+pinned kicad-cli 10.0.6 through `KCT_KICAD_DOCKER=1`, C++ router build 80
+built in the measured checkout. Seed 42 only; seeds 7 and 1337 were not run.
+
+On `origin/main` @ `c651c5f54` the public gate saves the per-side board
+(SHA-256 `cabc77c7…`), exits 0 with the mask pass skipped (0 errors / 0
+warnings, 122 vias, wall 560.3 s) and grades 10 errors, 3 warnings and 259
+infos under the full JLCPCB check. Four of the ten errors are `VM` via
+annuli seated across their own pads C2/1, U3/5 and C1/1 (twice): the slit
+band accepts each seat as one copper union, and no guard held the ring off the
+pad's opening.
+
+The change is the mask twin of that slit-band block, in the A* via check of
+both engines (`cpp/include/types.hpp` `same_net_pad_mask_ring_exposed`,
+`router.via_clearance.same_net_pad_mask_ring_clear`). A ring must sit wholly
+inside its own SMD pad's copper or keep `DesignRules.same_net_pad_mask_
+clearance_mm` from the opening, the pad copper grown by `solder_mask_margin_
+mm`. `kct route` resolves both beside the optimizer's mask guard: the cited
+policy's advisory tier (0.15 mm on jlcpcb, the distance `fix-drc` prefers)
+and `_uniform_board_mask_margin`; without a manufacturer, a cited policy or
+one board margin the guard is off and nothing changes. On this board the
+mask margin is 0.
+
+Held against the base board's 122 vias at their saved seats, the guard
+refuses exactly the four `VM` seats on both engines and accepts every other,
+including the clean pad-escape seats 0.15 to 0.42 mm from their openings. A
+via-only rule area around each opening was measured first and set aside: the
+engines add their ordinary via clearance (0.155 mm here) to an area's edge,
+so an opening grown by the advisory clearance refuses 37 of the 122 vias.
+
+| Revision | Seed | Route exit | Nets | Connections | Native DRC err / warn / open | ERC | Nightly errors / warnings | Vias | Gate exit | Wall (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `c651c5f54` (base) | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 122 | 0 | 560.3 |
+| guard, native build 80 | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 2 | 120 | 1 | 588.7 |
+
+The guarded board (SHA-256 `36c52817…`) keeps clean copper and label LVS,
+and no route log carries a wall-clock bound. Its full JLCPCB check reports
+5 errors, 3 warnings and 257 infos. Five mask errors are gone (the four
+`VM` vias and the `nFAULT` approach at U2/18) and so are the two `nFAULT`
+mask warnings at U2/19; the five that remain are track entries at U2/13,
+J3/3, U3/7, RV1/2 and R4/2, and the `+5V` weld-via warning at U2/16 stays.
+
+The reroutes leave two warnings under the nightly rule set, so the mask-skipped
+gate goes from 0 / 0 to 0 / 2 and the change is not landable on its own:
+
+* `sharp_trace_corner`: `VM` on F.Cu at (120.245, 82.555). With both C1/1
+  seats refused, the `VM` trunk from (121.8, 81.0) runs 45 degrees to
+  (119.725, 83.075) and a branch leaves it there straight down to (120.245,
+  93.635): a three-way junction whose wedge is 45 degrees. The #10746
+  reconcile turns only an acute branch that ends in its own via.
+* `redundant_copper_staircase`: `nFAULT` on B.Cu from (144.69, 102.34) to
+  (151.31, 108.52), two parallel diagonals joined by a 0.26 mm jog. The
+  simplifier's one-bend replacement is (144.69, 102.34) to (150.86, 108.52);
+  the optimizer declined it.
+
+Each is its own source repair, to land with the guard or before it.

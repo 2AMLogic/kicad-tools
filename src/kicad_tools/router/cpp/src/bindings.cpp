@@ -103,6 +103,9 @@ NB_MODULE(router_cpp, m) {
         .def_rw("same_net_pad_gap_band_edge_mm", &DesignRules::same_net_pad_gap_band_edge_mm)
         // Issue #9208: same-net via-annulus-vs-own-trace slit-band edge (0 = off).
         .def_rw("same_net_trace_gap_band_edge_mm", &DesignRules::same_net_trace_gap_band_edge_mm)
+        // Issue #9424: same-net via annulus vs own pad mask opening (0 = off).
+        .def_rw("same_net_pad_mask_clearance_mm", &DesignRules::same_net_pad_mask_clearance_mm)
+        .def_rw("solder_mask_margin_mm", &DesignRules::solder_mask_margin_mm)
         // Issue #4071: soft corridor-attractor bonus (Python default 3.0).
         .def_rw("cost_corridor_attractor", &DesignRules::cost_corridor_attractor);
 

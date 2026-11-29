@@ -944,6 +944,55 @@ def same_net_pad_gap_acceptable(
     )
 
 
+def same_net_pad_mask_ring_clear(
+    x: float,
+    y: float,
+    annulus_half_mm: float,
+    pad_x: float,
+    pad_y: float,
+    half_w: float,
+    half_h: float,
+    corner_radius: float | None,
+    margin_mm: float,
+    clearance_mm: float,
+) -> bool:
+    """Whether a via annulus at ``(x, y)`` keeps clear of its own pad's mask opening.
+
+    Issue #9424, the mask twin of :func:`same_net_pad_gap_acceptable`. The
+    slit band accepts a ring seated across its own SMD pad as one copper
+    union, and the ring then reaches past the pad's solder-mask opening and
+    leaves copper beside it: a ``mask_to_copper`` error under ``kct check
+    --mfr``. Two acceptable regions, and the band between them is refused:
+
+    * inside -- the ring sits wholly within the pad's copper;
+    * clear -- the ring keeps ``clearance_mm`` from the opening, the pad's
+      copper outline grown by the board's solder-mask ``margin_mm``.
+
+    The pad is the AABB centred at ``(pad_x, pad_y)`` with half extents
+    ``(half_w, half_h)`` and copper corner radius ``corner_radius``
+    (:func:`pad_union_corner_radius`; ``None`` or negative is the inscribed
+    stadium). Its signed distance from the via centre is the rounded-box
+    distance, so a ``rect`` (radius 0) and a ``circle`` (radius half the
+    side) are exact. ``cpp/include/types.hpp``'s
+    ``same_net_pad_mask_ring_exposed`` is the C++ twin (negated); a test
+    fails if the two drift.
+
+    Returns:
+        ``True`` when the ring is inside the pad or clear of the opening.
+    """
+    full = max(0.0, min(float(half_w), float(half_h)))
+    corner = (
+        full if corner_radius is None or corner_radius < 0.0 else min(float(corner_radius), full)
+    )
+    qx = abs(float(x) - float(pad_x)) - (float(half_w) - corner)
+    qy = abs(float(y) - float(pad_y)) - (float(half_h) - corner)
+    outline = math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - corner
+    ring = max(float(annulus_half_mm), 0.0)
+    return (
+        outline + ring <= -1e-9 or outline - ring - float(margin_mm) >= float(clearance_mm) - 1e-9
+    )
+
+
 def same_net_pad_gap_band_ring(
     bbox: tuple[float, float, float, float],
     via_size: float,
