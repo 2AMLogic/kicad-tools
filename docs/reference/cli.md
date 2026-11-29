@@ -33,6 +33,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `drc` | Parse DRC reports with manufacturer rules |
 | | `check` | Pure Python DRC (no kicad-cli) |
 | | `creepage` | HV creepage/clearance census (surface-path distance) |
+| | `finished-width` | Screen nominal and maximum finished track widths for physical and voltage-dependent spacing |
 | | `creepage-export-rules` | Export voltage-domain netclasses + pairwise HV clearance rules so kicad-cli DRC enforces creepage |
 | | `validate` | Validation tools (schematic-to-PCB sync) |
 | | `validate-footprints` | Validate footprints for pad spacing issues |
@@ -808,6 +809,29 @@ kct drc board-drc.json --mfr jlcpcb --format json --allow-incomplete
 kct drc board-drc.json --waivers .kct_waivers.json --allow-incomplete   # 0 unwaived errors gate
 kct mfr compare  # Show all manufacturer rules side by side
 ```
+
+---
+
+### `finished-width`
+
+Compare the submitted copper with an upper finished trace-width model. KiCad checks shorts and clearance independently of voltage. Each named voltage map also runs the selected-pair creepage and air-clearance census. The JSON receipt goes to standard output.
+
+```bash
+kct finished-width board.kicad_pcb --mfr jlcpcb \
+  --pair RAIL RETURN --state operating=operating.json --state idle=idle.json
+```
+
+Each voltage map uses the `kct creepage --voltage-map` format. Repeat `--pair` for additional net pairs. Omit both `--state` and `--pair` for a physical-only screen. Use `--project` to select a different KiCad project and its sibling rules, or `--allow-default-rules` to explicitly screen a board without rule sidecars. Standard, pollution degree, material group, insulation, overvoltage category and order thickness are configurable.
+
+JLCPCB's published +20% upper width applies to the standard and Capability Plus profiles. An order-confirmed upper tolerance can be supplied with `--order order.json`. For example, an order that guarantees a 5% upper bound can record this contract as follows. [JLCPCB capabilities](https://jlcpcb.com/capabilities/pcb-capabilities/)
+
+```json
+{"manufacturer":"jlcpcb","plus_pct":5,"basis":"order_confirmed","source":"Fabricator confirmation for order 123","retrieved":"2026-11-28"}
+```
+
+The screen widens straight and curved track copper equally on both sides of each centerline on its own layer. It copies the board and project rules to temporary directories. Pads, vias, copper artwork, saved zone fills and mask apertures retain their submitted sizes. Mask bridges and opens are reported separately. Pad etch, mask registration, plating and lower-width ampacity require separate checks.
+
+The receipt includes the process and source, each track's widths and identity, the board and rule hashes, native witnesses, and distances and requirements for each state. A negative signed gap between two straight tracks records overlap in millimetres. Exit 0 means both cases passed the selected screens, exit 1 means a case failed, and exit 2 means the screen could not run. The native receipt uses the pinned KiCad release. On a host with a different release, run with `KCT_KICAD_DOCKER=1`.
 
 ---
 

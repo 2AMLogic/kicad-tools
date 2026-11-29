@@ -1396,7 +1396,7 @@ def _net_labelled_geoms_on_layer(pcb: PCB, layer_name: str) -> dict[int, list[tu
     Labels (#8301): pad ``REF.pin``; ``segment:<uuid>`` / ``via:<uuid>`` /
     ``zone:<uuid>``.
     """
-    from shapely.geometry import Point  # type: ignore[import-untyped]
+    from shapely.geometry import LineString, Point  # type: ignore[import-untyped]
 
     from kicad_tools.core.layers import via_spans_layer
     from kicad_tools.geometry.copper import extends_collinear, segment_copper_polygon
@@ -1437,6 +1437,10 @@ def _net_labelled_geoms_on_layer(pcb: PCB, layer_name: str) -> dict[int, list[tu
         )
     for start, end, width, net_number, label in runs:
         _add(net_number, segment_copper_polygon(start, end, width), label)
+
+    for arc in pcb.arcs_on_layer(layer_name):
+        copper = LineString(arc.centerline_points()).buffer(arc.width / 2, quad_segs=64)
+        _add(arc.net_number, copper, _item_label("arc", arc.uuid))
 
     # Pads (true roundrect/oval outline)
     for fp in pcb.footprints:

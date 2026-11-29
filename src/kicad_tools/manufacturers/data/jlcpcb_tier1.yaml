@@ -266,3 +266,10 @@ design_rules:
     inner_copper_oz: 0.5
     via_in_pad_supported: true      # Capability Plus tier offers via-in-pad
     via_in_pad_process_id: jlcpcb-tier1-pofv-4l  # #5009: real 6L POFV process
+
+capabilities:
+  trace_width_upper:
+    plus_pct: 20
+    basis: capability_page
+    source: https://jlcpcb.com/capabilities/pcb-capabilities/
+    retrieved: '2026-11-29'
