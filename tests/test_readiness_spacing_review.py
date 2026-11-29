@@ -137,13 +137,17 @@ def test_missing_or_changed_packaged_report_requires_review(reviewed, damage):
     assert _gate(options, report) == "failed"
 
 
-@pytest.mark.parametrize("damage", ["acknowledgment", "report-hash", "report-size"])
+@pytest.mark.parametrize(
+    "damage", ["acknowledgment", "reviewed-count", "report-hash", "report-size"]
+)
 def test_manifest_must_record_the_review_and_bind_the_report(reviewed, damage):
     options, report = reviewed
     path = options.output_dir / "manifest.json"
     manifest = json.loads(path.read_bytes())
     if damage == "acknowledgment":
         manifest["acknowledged_warning_rules"] = []
+    elif damage == "reviewed-count":
+        manifest["warning_counts_by_rule"][RULE] = 0
     elif damage == "report-hash":
         manifest["files"]["kct-check.json"]["sha256"] = "0" * 64
     else:

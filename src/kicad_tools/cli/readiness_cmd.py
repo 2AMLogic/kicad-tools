@@ -2564,7 +2564,13 @@ def _matches_packaged_spacing_review(options: ReadinessOptions, current: dict) -
         ):
             return False
         measured = _reviewed_spacing_rows(current)
-        return bool(measured) and measured == _reviewed_spacing_rows(saved)
+        reviewed_count = manifest["warning_counts_by_rule"]["tht_smd_spacing"]
+        return (
+            bool(measured)
+            and type(reviewed_count) is int
+            and reviewed_count == len(measured)
+            and measured == _reviewed_spacing_rows(saved)
+        )
     except (OSError, ValueError, KeyError, TypeError, OverflowError):
         return False
 
