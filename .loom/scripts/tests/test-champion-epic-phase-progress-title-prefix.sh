@@ -59,6 +59,10 @@
 #      BOTH call sites, byte-identically, unions it into both result sets,
 #      cites #5837, and interpolates $PROGRESS_LINE (not a bare count) into
 #      the progress comment.
+#   7. Cross-file lettering: both call sites cite the title-prefix source by
+#      the letter champion-common.md's discover_epic_children gives it ((g)
+#      since the 2AMLogic/loom 0.20.51 re-port, #10735 -- that base owns (e)
+#      for its parent-marker source), and no stale (e) citation remains.
 #
 # Usage:
 #   ./.loom/scripts/tests/test-champion-epic-phase-progress-title-prefix.sh
@@ -335,6 +339,25 @@ assert_doc_contains "$CHAMPION_EPIC_MD" \
 body_count=$(grep -cF 'Phase $PHASE: $CLOSED_COUNT closed / $((OPEN_COUNT + CLOSED_COUNT)) total' "$CHAMPION_EPIC_MD" || true)
 assert_eq "1" "$body_count" \
     "the bare count string appears only in the PROGRESS_LINE assignment — the comment body itself uses \$PROGRESS_LINE"
+
+echo
+echo "--- Doc pins: champion-epic.md cites the SAME source letter champion-common.md gives the title-prefix source ---"
+
+# The general source is lettered (g) in champion-common.md since the 0.20.51
+# re-port (#10735): upstream owns (e) for `<!-- loom:parent #N -->` and (f)
+# for park-record refs. Both call sites must cite that letter, in the code
+# comment and in the prose, or a reader is sent to the wrong source.
+mirror_count=$(grep -cF 'discover_epic_children` source (g) (#5791)' "$CHAMPION_EPIC_MD" || true)
+assert_eq "2" "$mirror_count" \
+    "both title_prefix_phase_issues() definitions say they mirror champion-common.md source (g)"
+
+prose_count=$(grep -cF 'source (g) was widened to' "$CHAMPION_EPIC_MD" || true)
+assert_eq "2" "$prose_count" \
+    "both prose paragraphs (Step 2.75 and Detecting Phase Completion) name source (g)"
+
+stale_count=$(grep -cF 'source (e)' "$CHAMPION_EPIC_MD" || true)
+assert_eq "0" "$stale_count" \
+    "no call site still cites the pre-re-port letter (e), which upstream 0.20.51 gives to its parent-marker source"
 
 echo
 echo "Results: $TESTS_PASSED/$TESTS_RUN passed, $TESTS_FAILED failed"

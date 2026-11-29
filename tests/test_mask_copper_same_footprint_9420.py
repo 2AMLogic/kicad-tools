@@ -255,9 +255,18 @@ def test_second_land_under_only_part_of_aperture_prevents_assignment():
     assert _measure(geometry)[1] == "error"
 
 
+def _compound_land():
+    geometry = _geometry()
+    central = geometry.objects[OWNER]
+    central["pad_ref"] = "U1/1"
+    central["layers_geometry"]["F.Cu"] = Point(1.5, 1.5).buffer(0.3, quad_segs=64)
+    central["margin_mm"] = {"F.Mask": 0.2}
+    return geometry
+
+
 def test_separate_aperture_keeps_foreign_copper_and_checks_track_entry():
-    geometry = _separate_aperture()
     inside = LineString([(1.4, 1.5), (1.6, 1.5)]).buffer(0.05)
+    foreign_pad_copper = box(1.85, 1.46, 1.93, 1.54)
     trace = {
         "kind": "segment",
         "net": "GND",
@@ -266,12 +275,16 @@ def test_separate_aperture_keeps_foreign_copper_and_checks_track_entry():
         "endpoints_mm": [(1.4, 1.5), (1.6, 1.5)],
         "width_mm": 0.1,
     }
-    geometry.objects["own-track"] = trace
-    geometry.objects["foreign-track"] = dict(trace, net="OTHER")
-    geometry.objects["foreign-pad"] = dict(
-        geometry.objects[OTHER], parent_uuid="another-footprint", layers_geometry={"F.Cu": inside}
-    )
-    results = assess_attributed_geometry(geometry, POLICY, ())
-    found = {m.conductor_uuid: m for m in results.measurements}
-    assert found["own-track"].disposition == "within_own_pad"
-    assert found["foreign-track"].disposition == found["foreign-pad"].disposition == "violation"
+    for builder in (_separate_aperture, _compound_land):
+        geometry = builder()
+        geometry.objects["own-track"] = trace
+        geometry.objects["foreign-track"] = dict(trace, net="OTHER")
+        geometry.objects["foreign-pad"] = dict(
+            geometry.objects[OTHER],
+            parent_uuid="another-footprint",
+            layers_geometry={"F.Cu": foreign_pad_copper},
+        )
+        results = assess_attributed_geometry(geometry, POLICY, ())
+        found = {m.conductor_uuid: m for m in results.measurements if m.opening_uuids == (OWNER,)}
+        assert found["own-track"].disposition == "within_own_pad"
+        assert found["foreign-track"].disposition == found["foreign-pad"].disposition == "violation"
