@@ -107,6 +107,169 @@ class TestRouteLink:
                 line = shapely.geometry.LineString([(x1, y1), (x2, y2)])
                 assert line.distance(wall.layers["F.Cu"]) >= 0.2 + 0.1 - 1e-6
 
+    #: Board 05's U2.29, in a bare model: the 1.0 mm land the mask opens,
+    #: inside a 1.3 mm copper-only heat spreader.
+    LAND = box(10.0, 8.0, 11.0, 12.0)
+    SPREADER = box(9.85, 7.5, 11.15, 12.5)
+
+    def _link_onto_the_stack(self, opened: bool):
+        pads = [
+            _Item(1, {"F.Cu": self.LAND}, is_pad=True, mask_layers=frozenset({"F.Cu"})),
+            _Item(
+                1, {"F.Cu": self.SPREADER}, is_pad=True, mask_layers=frozenset() if opened else None
+            ),
+        ]
+        island = LinkTerminal("island", (10.5, 10), {"F.Cu": self.SPREADER})
+        return route_link(
+            None,
+            1,
+            "GND",
+            _term("start", 14, 10),
+            island,
+            LinkRouteRules(trace_width=0.5, pad_entry_gap=0.09),
+            model=_model(["F.Cu"], pads),
+        )
+
+    def test_wide_link_endpoint_off_the_spreader_margin(self):
+        """Issue #9424: the margin is inside the pad's copper and beside its opening."""
+        route = self._link_onto_the_stack(opened=True)
+        assert route is not None
+        _, _, x, y, _ = route.segments[-1]
+        assert self.LAND.contains(shapely.geometry.Point(x, y))
+
+    def test_model_without_mask_layers_keeps_the_old_landing(self):
+        """Control: an item that does not say which copper opens the mask is all land."""
+        route = self._link_onto_the_stack(opened=False)
+        assert route is not None
+        _, _, x, y, _ = route.segments[-1]
+        assert self.SPREADER.contains(shapely.geometry.Point(x, y))
+        assert not self.LAND.contains(shapely.geometry.Point(x, y))
+
+    @pytest.mark.parametrize("side", ["F.Cu", "B.Cu"])
+    def test_pad_on_one_copper_layer_of_a_two_layer_model(self, side):
+        """Issue #9424: a pad's mask lookup never indexes copper it does not have.
+
+        A one-sided pad with the default ``mask_layers`` (``None``) used to pass
+        the mask test on the opposite copper layer and then index geometry the
+        pad lacks (``KeyError``).  Both copper layers are in the model.
+        """
+        pad = _Item(1, {side: self.SPREADER}, is_pad=True)
+        island = LinkTerminal("island", (10.5, 10), {side: self.SPREADER})
+        route = route_link(
+            None,
+            1,
+            "GND",
+            _term("start", 14, 10, layer=side),
+            island,
+            LinkRouteRules(trace_width=0.5, pad_entry_gap=0.09),
+            model=_model(["F.Cu", "B.Cu"], [pad]),
+        )
+        assert route is not None
+        assert {seg[4] for seg in route.segments} == {side}
+
+
+class TestMaskLands:
+    """Issue #9424: ``_build_model`` names the copper of each pad shape that opens the mask."""
+
+    def _pads(self, tmp_path, text: str) -> list[_Item]:
+        from kicad_tools.router.link_router import _build_model
+        from kicad_tools.schema.pcb import PCB
+
+        path = tmp_path / "lands.kicad_pcb"
+        path.write_text(
+            '(kicad_pcb (version 20240108) (generator "pcbnew")\n'
+            '  (layers (0 "F.Cu" signal) (31 "B.Cu" signal))\n'
+            '  (net 0 "")\n  (net 1 "GND")\n'
+            '  (footprint "Test:Lands" (layer "F.Cu") (at 120 110)\n'
+            '    (property "Reference" "U1" (at 0 0) (layer "F.SilkS"))\n' + text + "  )\n)\n"
+        )
+        return [it for it in _build_model(PCB.load(str(path))).items if it.is_pad]
+
+    def test_a_land_that_opens_the_mask_is_its_own_opening(self, tmp_path):
+        (land,) = self._pads(
+            tmp_path,
+            '(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "GND"))\n',
+        )
+        assert land.mask_layers == {"F.Cu"}
+
+    def test_a_through_hole_pad_opens_both_sides(self, tmp_path):
+        (pad,) = self._pads(
+            tmp_path,
+            '(pad "2" thru_hole circle (at 0 0) (size 1.7 1.7) (drill 1) '
+            '(layers "*.Cu" "*.Mask") (net 1 "GND"))\n',
+        )
+        assert pad.mask_layers == {"F.Cu", "B.Cu"}
+
+    def test_the_spreader_of_a_pad_stack_opens_nothing(self, tmp_path):
+        """Board 05's U2.29: a 3.4 mm copper-only rect around the 3.1 mm land the mask opens."""
+        land, spreader, back = self._pads(
+            tmp_path,
+            '(pad "29" smd rect (at 0 0) (size 3.1 5.18) (layers "F.Cu" "F.Mask") (net 1 "GND"))\n'
+            '(pad "29" smd rect (at 0 0) (size 3.4 9.7) (layers "F.Cu") (net 1 "GND"))\n'
+            '(pad "29" smd rect (at 0 0) (size 2.9 8.9) (layers "B.Cu") (net 1 "GND"))\n',
+        )
+        assert land.mask_layers == {"F.Cu"}
+        assert spreader.mask_layers == frozenset()
+        assert back.mask_layers == frozenset()
+
+    def test_tented_barrel_inside_spreader_outside_central_mask(self, tmp_path):
+        """Review of #10757: a via barrel joined to the opening through the spreader is tented."""
+        central, spreader, barrel, distant = self._pads(
+            tmp_path,
+            '(pad "29" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "GND"))\n'
+            '(pad "29" smd rect (at 0 0) (size 4 1.5) (layers "F.Cu") (net 1 "GND"))\n'
+            '(pad "29" thru_hole circle (at 1.5 0) (size 0.5 0.5) (drill 0.25) '
+            '(layers "*.Cu") (net 1 "GND"))\n'
+            '(pad "29" smd rect (at 5 0) (size 1 1) (layers "F.Cu") (net 1 "GND"))\n',
+        )
+        assert central.mask_layers == {"F.Cu"}
+        assert spreader.mask_layers == frozenset()
+        assert barrel.mask_layers == frozenset()
+        assert distant.mask_layers == {"F.Cu"}
+
+    def test_a_separately_exposed_land_ignores_a_distant_same_numbered_pad(self, tmp_path):
+        """Issue #9424: a land exposed by its own unnumbered aperture keeps its keepout.
+
+        A distant pad that merely shares the number must not turn the land's
+        endpoint protection off (it is not part of the same physical stack).
+        """
+        land, far = self._pads(
+            tmp_path,
+            '(pad "1" smd rect (at 0 0) (size 0.3 0.7) (layers "F.Cu") (net 1 "GND"))\n'
+            '(pad "" smd rect (at 0 0) (size 0.5 0.9) (layers "F.Mask"))\n'
+            '(pad "1" smd rect (at 4 0) (size 1 1) (layers "F.Cu" "F.Mask") (net 1 "GND"))\n',
+        )
+        assert land.mask_layers == {"F.Cu"}
+        assert far.mask_layers == {"F.Cu"}
+
+    @pytest.mark.parametrize("aperture_number", ["", "1"])
+    def test_opposite_side_or_edge_touching_sibling_keeps_the_land(self, tmp_path, aperture_number):
+        """Review of #10757: an aperture is judged on its own physical side.
+
+        A coincident sibling that opens only the other side, or one that only
+        touches the land's edge on the same side, must not switch the land's
+        keepout off.  The land is exposed by its own unnumbered aperture.
+        """
+        aperture = f'(pad "{aperture_number}" smd rect (at 0 0) (size 0.5 0.9) (layers "F.Mask"))\n'
+        land = '(pad "1" smd rect (at 0 0) (size 0.3 0.7) (layers "F.Cu") (net 1 "GND"))\n'
+        opposite = (
+            '(pad "1" smd rect (at 0 0) (size 0.3 0.7) (layers "B.Cu" "B.Mask") (net 1 "GND"))\n'
+        )
+        touching = (
+            '(pad "1" smd rect (at 0.3 0) (size 0.3 0.7) (layers "F.Cu" "F.Mask") (net 1 "GND"))\n'
+        )
+        first, _ = self._pads(tmp_path, land + aperture + opposite)
+        assert first.mask_layers == {"F.Cu"}
+        first, _ = self._pads(tmp_path, land + aperture + touching)
+        assert first.mask_layers == {"F.Cu"}
+
+    def test_a_bare_copper_land_keeps_its_copper(self, tmp_path):
+        """Control: no shape of the pad opens a mask, so its copper stays the land, as before."""
+        (pad,) = self._pads(
+            tmp_path, '(pad "3" smd rect (at 0 0) (size 1 1) (layers "F.Cu") (net 1 "GND"))\n'
+        )
+        assert pad.mask_layers == {"F.Cu"}
+
     def test_no_track_runs_along_a_plane_layer(self):
         plane = {"In1.Cu": [(9, box(0, 0, 40, 40))]}  # foreign pour on In1
         wall = _Item(2, {"F.Cu": box(11.8, 0.0, 12.2, 40.0), "B.Cu": box(11.8, 0.0, 12.2, 40.0)})

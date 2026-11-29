@@ -502,6 +502,15 @@ class _Item:
     #: Issue #10393: the opening of a non-plated hole -- it pierces every copper
     #: layer and demands ``LinkRouteRules.hole_clearance`` from tracks and vias.
     hole: bool = False
+    #: Issue #9424: the copper layers on which ``layers[layer]`` is this pad's
+    #: mask opening -- the land ``route_link``'s endpoint and via keepouts
+    #: measure.  A pad shape that carries a mask layer on a side is one; a
+    #: copper-only shape beside a sibling that does (board 05's U2.29: a
+    #: 3.4 mm heat spreader around a 3.1 mm land) is not.  A pad with no
+    #: mask-bearing shape at all keeps its copper, as before; ``None`` (an
+    #: item built outside :func:`_build_model`) reads as its copper on every
+    #: layer.
+    mask_layers: frozenset[str] | None = None
 
 
 @dataclass
@@ -518,6 +527,21 @@ class _BoardModel:
     extra_vias: list[tuple[float, float, float, int]] = field(default_factory=list)
 
 
+def _mask_copper_layers(authored: Sequence[str], copper: list[str]) -> frozenset[str]:
+    """The copper layers a pad shape's mask layers open.
+
+    ``F.Mask`` / ``B.Mask`` open that side's copper; ``*.Mask`` and
+    ``F&B.Mask`` open both.  A shape without a mask layer opens nothing.
+    """
+    opened: set[str] = set()
+    for name in authored:
+        if name in ("F.Mask", "B.Mask"):
+            opened.add(name[:1] + ".Cu")
+        elif name in ("*.Mask", "F&B.Mask"):
+            opened.update(("F.Cu", "B.Cu"))
+    return frozenset(opened.intersection(copper))
+
+
 def _build_model(pcb: PCB) -> _BoardModel:
     from shapely.geometry import LineString, Point, Polygon
 
@@ -526,6 +550,75 @@ def _build_model(pcb: PCB) -> _BoardModel:
     drills: list[tuple[float, float, float]] = []
     pad_geoms: list[Any] = []
     for fp in pcb.footprints:
+        # Issue #9424: the copper layers a numbered pad's mask opening covers.
+        # A thermal pad can be a stack of shapes sharing one number, so shapes
+        # are grouped into stacks: same-numbered shapes joined by overlapping
+        # *area* (an edge touch does not join them, and a distant sibling that
+        # merely shares the number is a separate stack with its own keepout).
+        numbered: list[tuple[str, Any, frozenset[str]]] = []
+        index_of: dict[int, int] = {}
+        apertures: list[tuple[Any, frozenset[str], str]] = []
+        for pad in fp.pads:
+            number = str(getattr(pad, "number", "") or "")
+            if (getattr(pad, "type", "") or "") == "np_thru_hole":
+                continue
+            opened = _mask_copper_layers(list(getattr(pad, "layers", []) or []), copper)
+            has_copper = any(str(n).endswith(".Cu") for n in (getattr(pad, "layers", []) or []))
+            # A mask-only shape (no copper layer) is an aperture, whether it is
+            # unnumbered or carries the number of the pad it exposes.
+            if not has_copper:
+                if opened:
+                    apertures.append((_pad_geometry(fp, pad), opened, number))
+                continue
+            if not number:
+                continue
+            index_of[id(pad)] = len(numbered)
+            numbered.append((number, _pad_geometry(fp, pad), opened))
+
+        # Union-find over the numbered shapes, joined by overlapping area.
+        parent = list(range(len(numbered)))
+
+        def _find(i: int, parent: list[int] = parent) -> int:
+            while parent[i] != i:
+                parent[i] = parent[parent[i]]
+                i = parent[i]
+            return i
+
+        for i, (ni, gi, _oi) in enumerate(numbered):
+            for j in range(i + 1, len(numbered)):
+                nj, gj, _oj = numbered[j]
+                if ni == nj and gi.intersects(gj) and gi.intersection(gj).area > 1e-9:
+                    parent[_find(j)] = _find(i)
+        stack_open: dict[int, set[str]] = {}
+        for i, (_n, _g, opened) in enumerate(numbered):
+            stack_open.setdefault(_find(i), set()).update(opened)
+
+        def _mask_lands(pad: Any, geom: Any, lands: Any, own: frozenset[str]) -> frozenset[str]:
+            """The copper layers of ``pad`` whose copper is the opening it exposes."""
+            i = index_of.get(id(pad))
+            opened = stack_open.get(_find(i), set()) if i is not None else set()
+            own_number = numbered[i][0] if i is not None else ""
+            if not opened:
+                # No shape of the stack opens the mask: its copper stays the land.
+                return frozenset(lands)
+            out: set[str] = set()
+            for layer in lands:
+                if layer in own:
+                    out.add(layer)
+                elif layer in opened:
+                    continue  # copper beside this side's opening: a tented margin
+                elif any(
+                    layer in ap_layers
+                    and ap_number in ("", own_number)
+                    and g.intersects(geom)
+                    and g.intersection(geom).area > 1e-9
+                    for g, ap_layers, ap_number in apertures
+                ):
+                    out.add(layer)  # an independently authored aperture on this side
+                # else: no aperture on this side; the stack's other-side opening
+                # tents it (a thermal pad's back copper, a via barrel).
+            return frozenset(out)
+
         for pad in fp.pads:
             if (getattr(pad, "type", "") or "") == "np_thru_hole":
                 drill = float(getattr(pad, "drill", 0.0) or 0.0)
@@ -574,6 +667,10 @@ def _build_model(pcb: PCB) -> _BoardModel:
             if stack is not None:
                 lands.update(stack)
             pad_geoms.extend(lands.values() if stack is not None else (geom,))
+            # A numbered pad that opens the mask somewhere is judged by the
+            # shapes that open it; any other pad keeps its copper as its land.
+            own = _mask_copper_layers(list(getattr(pad, "layers", []) or []), copper)
+            mask_layers = _mask_lands(pad, geom, lands, own)
             items.append(
                 _Item(
                     int(getattr(pad, "net_number", 0) or 0),
@@ -584,6 +681,7 @@ def _build_model(pcb: PCB) -> _BoardModel:
                     getattr(fp, "name", None) or "",
                     fp.layer,
                     getattr(pad, "type", None) or None,
+                    mask_layers=mask_layers,
                 )
             )
             drill = pad_drill
@@ -1163,6 +1261,10 @@ def route_link(
     # Island terminals can contain both pads and tracks. A track endpoint
     # beside a same-net pad tip can expose copper through its mask opening.
     # Either land the endpoint inside the pad or keep the whole cap clear.
+    # Issue #9424: the land is the pad's mask opening, not any copper of the
+    # pad.  Board 05's U2.29 is a 3.1 mm land inside a 3.4 mm copper-only
+    # spreader; an endpoint on that 0.15 mm margin is inside the pad's copper
+    # and 0.035 mm from its opening -- a disjoint pass-through.
     endpoint_keepouts = {}
     if rules.pad_entry_gap:
         gap = max(rules.pad_entry_gap + COORD_WRITE_GUARD_MM, band_edge_mm)
@@ -1175,6 +1277,7 @@ def route_link(
                 if it.is_pad
                 and it.net == net_number
                 and layer in it.layers
+                and (it.mask_layers is None or layer in it.mask_layers)
                 and it.layers[layer].intersects(window)
             ]
             if lands:
