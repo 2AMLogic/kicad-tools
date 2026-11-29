@@ -17,6 +17,8 @@ from kicad_tools.export.manufacturing import ManufacturingPackage, Manufacturing
         (0, 0, False),
         (0.16, None, False),
         (0.16, False, False),
+        (0.16, "0", False),
+        (0.16, float("nan"), False),
     ],
 )
 def test_packaged_job_track_clearance(tmp_path, floor, spacing, warn):

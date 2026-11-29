@@ -2461,7 +2461,11 @@ class ManufacturingPackage:
                         if not isinstance(row, dict):
                             continue
                         value = row.get("TrackToTrack")
-                        if type(value) not in (int, float) or not value <= 0:
+                        if not (
+                            isinstance(value, (int, float))
+                            and not isinstance(value, bool)
+                            and value <= 0
+                        ):
                             continue
                         layer = row.get("Layers", "unspecified")
                         result.preflight_results.append(
