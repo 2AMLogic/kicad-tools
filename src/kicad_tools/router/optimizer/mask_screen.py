@@ -115,6 +115,20 @@ class MaskExposureScreen:
         may be claimed.  Neither :attr:`status` nor the latch is read or
         written: :meth:`count` keeps its strict contract.
         """
+        by_opening, gaps = self.count_modeled_by_opening(board_path, pcb)
+        return (None if by_opening is None else sum(by_opening.values())), gaps
+
+    def count_modeled_by_opening(
+        self, board_path: str | Path, pcb: Any
+    ) -> tuple[dict[str, int] | None, tuple[str, ...]]:
+        """:meth:`count_modeled` with the findings keyed by the opening they hit.
+
+        Issue #10883: a bare total cannot tell an edit that clears an exposure
+        at one opening and creates one at another from a neutral edit, so the
+        per-edit referee compares these per-opening counts instead.  Keys are
+        ``"<mask layer>:<opening source uuid>"`` and only openings with at
+        least one finding appear.  ``None`` means nothing was modeled.
+        """
         from kicad_tools.validate.mask_geometry import inspect_mask_geometry
 
         try:
@@ -127,10 +141,13 @@ class MaskExposureScreen:
         if not snapshot.openings:
             # A complete snapshot with no opening has nothing to expose copper
             # through; an incomplete one may simply have failed to model them.
-            return (0, ()) if snapshot.complete else (None, gaps)
-        return self._count_pairs(snapshot, pcb), gaps
+            return ({}, ()) if snapshot.complete else (None, gaps)
+        return self._pair_findings(snapshot, pcb), gaps
 
     def _count_pairs(self, snapshot: Any, pcb: Any) -> int:
+        return sum(self._pair_findings(snapshot, pcb).values())
+
+    def _pair_findings(self, snapshot: Any, pcb: Any) -> dict[str, int]:
         from shapely import STRtree  # type: ignore[import-untyped]
         from shapely.geometry import Point, box  # type: ignore[import-untyped]
 
@@ -186,7 +203,7 @@ class MaskExposureScreen:
             for layer, conductors in by_layer.items()
         }
 
-        findings = 0
+        findings: dict[str, int] = {}
         for opening in snapshot.openings:
             layer = opening.layer.replace(".Mask", ".Cu")
             tree = trees.get(layer)
@@ -236,7 +253,8 @@ class MaskExposureScreen:
                     )
                 ):
                     continue
-                findings += 1
+                key = f"{opening.layer}:{opening.source_uuid}"
+                findings[key] = findings.get(key, 0) + 1
         return findings
 
 

@@ -369,8 +369,18 @@ def _regressed_reason(score: Mapping[str, int], baseline: Mapping[str, int]) -> 
     rises = [
         f"{k} +{score.get(k, 0) - baseline.get(k, 0)}"
         for k in sorted(set(score) | set(baseline))
-        if score.get(k, 0) > baseline.get(k, 0)
+        if "@" not in k and score.get(k, 0) > baseline.get(k, 0)
     ]
+    # ``<category>@<where>`` keys are per-location counts: an edit that moves a
+    # finding keeps the category total, so name the location it newly hit.
+    for k in sorted(set(score) | set(baseline)):
+        category, _, where = k.partition("@")
+        if (
+            where
+            and score.get(k, 0) > baseline.get(k, 0)
+            and not any(r.startswith(f"{category} +") for r in rises)
+        ):
+            rises.append(f"{category} +{score.get(k, 0) - baseline.get(k, 0)} at {where}")
     return f"referee rejected ({', '.join(rises)})"
 
 

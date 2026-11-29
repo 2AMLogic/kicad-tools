@@ -255,6 +255,44 @@ class TestFinalCleanupRejectsExposure:
         assert result["mask_to_copper"] == "screened"
         assert _mask_count(board) == 0
 
+    def test_edit_that_moves_an_exposure_to_another_opening_is_rejected(
+        self, tmp_path: Path, no_native
+    ):
+        """Total-preserving swap: the spread clears TP3's opening but exposes
+        TP2's, so the aggregate stays 1 -> 1 while a fresh check reports an
+        error at a pad that was clean on the input (review of PR #10892)."""
+        board = _control(tmp_path)
+        text = board.read_text()
+        text = text.replace(
+            _RUN_A, '(segment (start 5 10) (end 17 10) (width 0.2) (layer "F.Cu") (net 1))\n'
+        )
+        tp3 = (
+            '(footprint "Control" (layer "F.Cu") (at 19 10.41) '
+            '(uuid "10000000-0000-4000-8000-000000000003") '
+            '(property "Reference" "TP3" (at 0 0) (layer "F.SilkS")) '
+            '(pad "1" smd rect (uuid "20000000-0000-4000-8000-000000000003") (at 0 0) '
+            '(size 1 0.6) (layers "F.Cu" "F.Mask") (net 2 "B")))\n'
+        )
+        board.write_text(text.replace("(gr_rect", tp3 + "(gr_rect", 1))
+        before = _segments(board)
+        assert len(_slot_pairs(board)) == 1
+        assert _mask_count(board) == 1  # TP3 is already exposed on the input
+        result = _run(board, pack=False, screen=_screen())
+        assert result["spread"] == 0 and result["left_alone"] == 1
+        assert _segments(board) == before
+
+    def test_swap_is_a_regression_by_opening_not_by_total(self):
+        from kicad_tools.optim.pour_slot_cleanup import _no_worse, _regressed_reason
+
+        base = {"mask_to_copper": 1, "mask_to_copper@F.Mask:tp3": 1}
+        swap = {"mask_to_copper": 1, "mask_to_copper@F.Mask:tp2": 1}
+        assert not _no_worse(swap, base)  # same total, a new opening exposed
+        assert _regressed_reason(swap, base) == (
+            "referee rejected (mask_to_copper +1 at F.Mask:tp2)"
+        )
+        cleared = {"mask_to_copper": 0}
+        assert _no_worse(cleared, base)
+
     def test_independent_clean_edit_is_retained(self, tmp_path: Path, no_native):
         """Two slot pairs: the exposed spread is rejected, the far one kept."""
         board = _control(tmp_path)

@@ -366,8 +366,12 @@ def _kicad_cli_drc_counts(board: Path, rules_from: Path | None = None) -> dict[s
 
 def _pour_slot_mask_count(
     mask_screen: Any, probe: Path, candidate: Any, rules: Path
-) -> tuple[int | None, str, list[str]]:
-    """``(count, status, gaps)`` of the manufacturer mask screen for ``candidate``.
+) -> tuple[dict[str, int] | None, str, list[str]]:
+    """``(findings, status, gaps)`` of the manufacturer mask screen for ``candidate``.
+
+    ``findings`` maps each exposed opening to its error-class pair count, so the
+    referee can reject an edit that *moves* an exposure to another opening even
+    when the total is unchanged.
 
     ``candidate`` is the edited board already saved at ``probe`` (Issue #10883).
     The pure mask snapshot reads the project's ``.kicad_pro``/``.kicad_dru``
@@ -384,9 +388,9 @@ def _pour_slot_mask_count(
         src = rules.with_suffix(suffix)
         if src.exists():
             shutil.copy2(src, probe.with_suffix(suffix))
-    count, gaps = mask_screen.count_modeled(probe, candidate)
-    status = "not_evaluated" if count is None else ("partial" if gaps else "screened")
-    return count, status, list(gaps)
+    findings, gaps = mask_screen.count_modeled_by_opening(probe, candidate)
+    status = "not_evaluated" if findings is None else ("partial" if gaps else "screened")
+    return findings, status, list(gaps)
 
 
 def _run_pour_slot_pass(
@@ -430,11 +434,21 @@ def _run_pour_slot_pass(
                 return None
             score = dict(score)
             if mask_screen is not None:
-                count, mask_status, mask_gaps = _pour_slot_mask_count(
+                # mask_status/mask_gaps are the last candidate's, not an
+                # aggregate: snapshot completeness depends on pads and project
+                # settings, which no cleanup edit changes.
+                findings, mask_status, mask_gaps = _pour_slot_mask_count(
                     mask_screen, probe, candidate, rules
                 )
-                if count:
-                    score["mask_to_copper"] = score.get("mask_to_copper", 0) + count
+                if findings is not None:
+                    score["mask_to_copper"] = score.get("mask_to_copper", 0) + sum(
+                        findings.values()
+                    )
+                    # Per-opening keys: an edit that clears one opening and
+                    # exposes another keeps the total but adds a key, so
+                    # _no_worse rejects it and the reason names the opening.
+                    for key, n in findings.items():
+                        score[f"mask_to_copper@{key}"] = n
             return score
 
     result = cleanup_pour_slots(pcb, clearances, referee=referee, pack=pack)
@@ -445,7 +459,7 @@ def _run_pour_slot_pass(
         with tempfile.TemporaryDirectory(prefix="kct_slotref_") as td:
             probe = Path(td) / written.name
             pcb.save(probe)
-            _count, mask_status, mask_gaps = _pour_slot_mask_count(mask_screen, probe, pcb, rules)
+            _found, mask_status, mask_gaps = _pour_slot_mask_count(mask_screen, probe, pcb, rules)
     summary = result.to_dict()
     summary["mask_to_copper"] = mask_status
     summary["mask_to_copper_gaps"] = mask_gaps
