@@ -312,6 +312,9 @@ class PCBFromSchematic:
             footprint.path = comp.symbol_path or min(
                 self._symbol_paths.get(reference, ()), default=""
             )
+            datasheet = comp.properties.get("Datasheet")
+            if datasheet is not None and datasheet != footprint.properties.get("Datasheet", ""):
+                self._pcb.set_footprint_property(reference, "Datasheet", datasheet)
         return footprint
 
     def place_component(
