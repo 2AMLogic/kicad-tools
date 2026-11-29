@@ -134,6 +134,158 @@ def test_address_escape_splices_only_its_unobstructed_unbranched_copper(
         assert path.read_bytes() == source
 
 
+def _tmds_d2_board(path):
+    """U4.E1/F1 as shipped on board 07: the router's pad exits, their vias and
+    the +1V8 via beside F1, at the routed board's coordinates (Issue #10843)."""
+
+    def track(start, end, uid, layer="F.Cu", net=1):
+        return (
+            f"(segment (start {start[0]} {start[1]}) (end {end[0]} {end[1]}) "
+            f'(width 0.225) (layer "{layer}") (net {net}) (uuid "{uid}"))'
+        )
+
+    def via(at, net, uid):
+        return (
+            f"(via (at {at[0]} {at[1]}) (size 0.6) (drill 0.3) "
+            f'(layers "F.Cu" "B.Cu") (net {net}) (uuid "{uid}"))'
+        )
+
+    def pad(num, at, net, name):
+        return (
+            f'(pad "{num}" smd rect (at {at[0]} {at[1]}) (size 0.45 0.45) '
+            f'(layers "F.Cu" "F.Mask" "F.Paste") (net {net} "{name}"))'
+        )
+
+    p_via, n_via, power_via = (80.49, 56.505), (80.49, 57.305), (80.58, 58.13)
+    p_pad, n_pad = (81.19, 56.27), (81.19, 57.54)
+    items = [
+        '(footprint "BGA" (layer "F.Cu") (at 85 55) '
+        '(property "Reference" "U4" (at 0 0) (layer "F.SilkS")) '
+        + pad("E1", (-3.81, 1.27), 1, "TMDS_D2_P")
+        + pad("F1", (-3.81, 2.54), 2, "TMDS_D2_N")
+        + ")",
+        via(p_via, 1, _id("d2/p-via")),
+        via(n_via, 2, _id("d2/n-via")),
+        via(power_via, 3, _id("d2/power-via")),
+        track(p_pad, (80.955, 56.505), _id("d2/p-0")),
+        track((80.955, 56.505), p_via, _id("d2/p-1")),
+        track(n_pad, (80.955, 57.305), _id("d2/n-0"), net=2),
+        track((80.955, 57.305), n_via, _id("d2/n-1"), net=2),
+        track(p_via, (79.5, 56.505), _id("d2/p-2"), layer="B.Cu"),
+        track(n_via, (79.5, 57.305), _id("d2/n-2"), layer="B.Cu", net=2),
+    ]
+    path.write_text(
+        "(kicad_pcb (version 20240108) (generator test) (general (thickness 1.6)) "
+        '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (setup (pad_to_mask_clearance 0)) '
+        '(net 0 "") (net 1 "TMDS_D2_P") (net 2 "TMDS_D2_N") (net 3 "+1V8")\n'
+        + "\n".join(items)
+        + ")\n"
+    )
+    return power_via
+
+
+def _tmds_d2_measure(path):
+    """``(P - N) kicad-cli net length, and each leg's F.Cu pad-exit run."""
+    from kicad_tools.router.kicad_length import measure_pcb_net_parts
+
+    routed = PCB.load(path)
+    nets = {n.name: i for i, n in routed.nets.items() if n.name in ("TMDS_D2_P", "TMDS_D2_N")}
+    parts = {name: measure_pcb_net_parts(routed, nid) for name, nid in nets.items()}
+    exits = {
+        name: next(length for layer, length in part.runs if layer == "F.Cu" and length < 0.9)
+        for name, part in parts.items()
+    }
+    return parts["TMDS_D2_P"].total - parts["TMDS_D2_N"].total, exits
+
+
+def _asymmetric_d2_exits(escapes):
+    """The #10627 table: E1 straight into its via, the in-via stub on F1 only."""
+    for key, net, layer, old, new in escapes():
+        if key == "U4/E1":
+            new = [(0, 0), (-0.465, 0), (-0.7, 0.235)]
+        yield key, net, layer, old, new
+
+
+def test_tmds_d2_exits_keep_the_skew_kicad_measures(tmp_path, monkeypatch):
+    from shapely.geometry import LineString, Point
+
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).resolve().parents[1] / "boards/07-matchgroup-test")
+    )
+    from ddr_pad_escapes import clear_fixture_pad_escapes
+
+    path = tmp_path / "board.kicad_pcb"
+    power_via = _tmds_d2_board(path)
+    before, exits_before = _tmds_d2_measure(path)
+    assert before == pytest.approx(0.0, abs=1e-9)
+    for exit_run in exits_before.values():
+        assert exit_run == pytest.approx(0.235 * 2**0.5 + 0.465)
+
+    assert clear_fixture_pad_escapes(path) == 2
+    saved = path.read_bytes()
+
+    after, exits_after = _tmds_d2_measure(path)
+    assert after == pytest.approx(before, abs=1e-9)
+    assert exits_after["TMDS_D2_P"] == pytest.approx(exits_after["TMDS_D2_N"])
+    assert exits_after["TMDS_D2_P"] == pytest.approx(0.790539, abs=1e-6)
+
+    routed = PCB.load(path)
+    f1 = sorted(
+        (s for s in routed.segments if s.net_name == "TMDS_D2_N" and s.layer == "F.Cu"),
+        key=lambda s: -s.start[0],
+    )
+    assert [(tuple(s.start), tuple(s.end)) for s in f1[:3]] == [
+        ((81.19, 57.54), (80.75, 57.54)),
+        ((80.75, 57.54), (80.515, 57.305)),
+        ((80.515, 57.305), (80.49, 57.305)),
+    ]
+    copper = Point(power_via).buffer(0.3, quad_segs=64)
+    gaps = [
+        LineString([s.start, s.end]).buffer(s.width / 2, quad_segs=64).distance(copper) for s in f1
+    ]
+    assert min(gaps) >= 0.20
+    assert min(gaps) == pytest.approx(0.2015, abs=1e-4)
+    assert clear_fixture_pad_escapes(path) == 0 and path.read_bytes() == saved
+
+
+def test_tmds_d2_stub_on_one_leg_alone_skews_the_pair(tmp_path, monkeypatch):
+    monkeypatch.syspath_prepend(
+        str(Path(__file__).resolve().parents[1] / "boards/07-matchgroup-test")
+    )
+    import ddr_pad_escapes
+
+    escapes = ddr_pad_escapes._escapes
+    monkeypatch.setattr(ddr_pad_escapes, "_escapes", lambda: _asymmetric_d2_exits(escapes))
+    path = tmp_path / "board.kicad_pcb"
+    _tmds_d2_board(path)
+    before, _ = _tmds_d2_measure(path)
+    assert ddr_pad_escapes.clear_fixture_pad_escapes(path) == 2
+    after, exits = _tmds_d2_measure(path)
+    # A 25 µm stub bends the F1 run inside its via; kicad-cli measures that
+    # in-via stretch as the 0.3 mm chord, 6.8 µm shorter than the copper.
+    assert exits["TMDS_D2_P"] == pytest.approx(0.79734, abs=1e-6)
+    assert exits["TMDS_D2_N"] == pytest.approx(0.790539, abs=1e-6)
+    assert after - before == pytest.approx(0.006801, abs=1e-6)
+
+
+def test_kicad_length_measures_an_in_via_bend_as_the_chord():
+    from kicad_tools.router.kicad_length import KicadStackup, LPad, LSeg, LVia, net_length_parts
+
+    pad = LPad(0, 0, 0.45, 0.45, layers=frozenset({"F.Cu"}))
+    via = LVia(-0.7, -0.235, 0.6, ("F.Cu", "B.Cu"))
+    stackup = KicadStackup.default(1.6, 2)
+
+    def exit_length(points):
+        segs = [LSeg(*a, *b, "F.Cu") for a, b in pairwise(points)]
+        runs = net_length_parts(segs, [via], [pad], stackup).runs
+        return sum(length for layer, length in runs if layer == "F.Cu")
+
+    straight = exit_length([(0, 0), (-0.465, 0), (-0.7, -0.235)])
+    stubbed = exit_length([(0, 0), (-0.44, 0), (-0.675, -0.235), (-0.7, -0.235)])
+    assert straight == pytest.approx(0.797340, abs=1e-6)
+    assert stubbed == pytest.approx(0.790539, abs=1e-6)
+
+
 @pytest.mark.parametrize(
     ("exit_code", "changes", "complete"),
     [
