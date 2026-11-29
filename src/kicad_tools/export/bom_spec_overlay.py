@@ -32,6 +32,7 @@ class AssemblySpecErrors:
     land_patterns: dict[int, str] = field(default_factory=dict)
     tolerance: str | None = None
     tolerance_upper: str | None = None
+    pitch_tolerance: str | None = None
     mounting: dict[int, str] = field(default_factory=dict)
     guarantees: dict[str, str] = field(default_factory=dict)
     wires: dict[int, str] = field(default_factory=dict)
@@ -45,8 +46,9 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
 
     Profile errors identify the BOM row and pad (None for the part-level lead).
     Land-pattern errors identify the BOM row. Wire errors identify the termination row.
-    A malformed mounting declaration, upper finished-hole tolerance or
-    finished-hole guarantee (Issue #10476) is dropped alone, so the valid
+    A malformed mounting declaration, upper finished-hole tolerance,
+    finished-hole guarantee (Issue #10476) or hole-to-hole pitch tolerance
+    and source pair (Issue #10825) is dropped alone, so the valid
     declarations beside it keep their effect.  Other schema errors retain
     the regular spec loader's strict behavior.
     """
@@ -78,6 +80,15 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
             if loc == ("requirements", "manufacturing", "finished_hole_tolerance_upper_mm"):
                 data["requirements"]["manufacturing"].pop("finished_hole_tolerance_upper_mm", None)
                 errors.tolerance_upper = f"invalid {loc[-1]}: {error['msg']}"
+                continue
+            if loc[:2] == ("requirements", "manufacturing") and loc[2:] in (
+                ("hole_to_hole_pitch_tolerance_mm",),
+                ("hole_to_hole_pitch_tolerance_source",),
+            ):
+                manufacturing = data["requirements"]["manufacturing"]
+                manufacturing.pop("hole_to_hole_pitch_tolerance_mm", None)
+                manufacturing.pop("hole_to_hole_pitch_tolerance_source", None)
+                errors.pitch_tolerance = f"invalid {loc[2]}: {error['msg']}"
                 continue
             if loc[:3] == ("requirements", "manufacturing", "finished_hole_guarantees"):
                 manufacturing = data["requirements"]["manufacturing"]
