@@ -27,10 +27,12 @@ Before the fix, measured on main:
   inner pad alone.
 * A separate aperture was wrong only in principle: handed the aperture's own
   polygon the helper refuses the same track, but no caller reached that call.
-  ``pad_slits`` models neither the netless aperture nor the maskless land,
   ``repair_mask_copper`` refuses every finding on the aperture on its empty net
   first, and the stitch weld only resolves numbered pads.  Those facts are
   pinned below so a change to any of them has to come with the resolver.
+  ``pad_slits`` modelled neither the netless aperture nor the maskless land
+  until issue #10802 keyed the aperture by the land it resolves to
+  (``test_pad_slits_judges_a_separate_aperture_against_its_land``).
 """
 
 from __future__ import annotations
@@ -84,6 +86,12 @@ SHORT_OF_APERTURE = ((90.0, 100.0), (98.75, 100.0))
 STRADDLING_EDGE = ((90.0, 98.45), (110.0, 98.45))
 #: Crosses the aperture's bottom edge about 58 degrees off its normal, ending inside.
 SHALLOW_ENTRY = ((94.0, 95.0), (100.5, 99.0))
+#: Ends at the aperture's centre: the one clean entry through it.
+CENTRE_ENTRY = ((90.0, 100.0), (100.0, 100.0))
+#: Crosses the aperture through its centre with both ends outside it.
+APERTURE_CROSSING = ((90.0, 100.0), (110.0, 100.0))
+#: Ends on the land under mask, 1.4 mm short of the opening: nothing beside it.
+ON_THE_LAND = ((90.0, 103.0), (99.0, 103.0))
 
 APERTURE_WIDTH = 0.2
 
@@ -106,7 +114,7 @@ SHALLOW_INNER_ENTRY = ((96.0, 94.0), (100.3, 99.6))
 TWO_PAD_WIDTH = 0.15
 
 
-def _board(track, width, pads) -> str:
+def _board(track, width, pads, side: str = "F") -> str:
     (x1, y1), (x2, y2) = track
     return f"""(kicad_pcb (version 20241229) (generator "probe") (generator_version "8.0")
   (general (thickness 1.6))
@@ -116,13 +124,13 @@ def _board(track, width, pads) -> str:
   (setup (pad_to_mask_clearance 0))
   (net 0 "")
   (net 1 "GND")
-  (footprint "Package_SO:EP" (layer "F.Cu") (at 100 100) (uuid "{FOOTPRINT}")
+  (footprint "Package_SO:EP" (layer "{side}.Cu") (at 100 100) (uuid "{FOOTPRINT}")
     (property "Reference" "U1" (at 0 -6 0) (layer "F.SilkS")
       (effects (font (size 1 1) (thickness 0.15)))
       (uuid "10000000-0000-0000-0000-0000000000a1"))
 {pads}
   )
-  (segment (start {x1} {y1}) (end {x2} {y2}) (width {width}) (layer "F.Cu") (net 1)
+  (segment (start {x1} {y1}) (end {x2} {y2}) (width {width}) (layer "{side}.Cu") (net 1)
     (uuid "{TRACK}"))
   (gr_rect (start 90 85) (end 110 115) (stroke (width 0.1) (type default)) (fill none)
     (layer "Edge.Cuts") (uuid "10000000-0000-0000-0000-0000000000e1"))
@@ -130,13 +138,14 @@ def _board(track, width, pads) -> str:
 """
 
 
-def _aperture_board(track) -> str:
+def _aperture_board(track, side: str = "F", aperture_size: str = "2.4 2.98") -> str:
     return _board(
         track,
         APERTURE_WIDTH,
-        f"""    (pad "25" smd rect (at 0 0) (size 3.4 7.8) (layers "F.Cu") (zone_connect 2)
+        f"""    (pad "25" smd rect (at 0 0) (size 3.4 7.8) (layers "{side}.Cu") (zone_connect 2)
       (net 1 "GND") (uuid "{LAND}"))
-    (pad "" smd rect (at 0 0) (size 2.4 2.98) (layers "F.Mask") (uuid "{APERTURE}"))""",
+    (pad "" smd rect (at 0 0) (size {aperture_size}) (layers "{side}.Mask") (uuid "{APERTURE}"))""",
+        side,
     )
 
 
@@ -324,25 +333,79 @@ def test_repairer_opening_model_carries_the_separate_apertures_land(tmp_path):
     assert aperture.copper.symmetric_difference(LAND_SHAPE).is_empty
 
 
-def test_pad_slits_models_neither_the_aperture_nor_its_maskless_land(tmp_path):
-    path = _write(tmp_path, _aperture_board(STRADDLING_EDGE))
-    router, _ = load_pcb_for_routing(
+def _aperture_gate(tmp_path, track=STRADDLING_EDGE, side="F", aperture_size="2.4 2.98"):
+    """The optimizer's mask gate on the aperture board, and a leg builder on its GND net."""
+    path = _write(tmp_path, _aperture_board(track, side, aperture_size))
+    router, net_map = load_pcb_for_routing(
         str(path), force_python=True, validate_drc=False, mark_plane_zones=False
     )
+    ((net_name, net),) = net_map.items()
     aperture, land = sorted(router.grid.pads, key=lambda pad: pad.pin)
-    assert (land.ref, land.pin, land.net_name, land.authored_layers) == (
-        "U1",
-        "25",
-        "GND",
-        ("F.Cu",),
-    )
-    assert (aperture.ref, aperture.pin, aperture.net_name, aperture.authored_layers) == (
-        "U1",
+    assert (land.pin, land.net_name, land.authored_layers) == ("25", "GND", (f"{side}.Cu",))
+    assert (aperture.pin, aperture.net_name, aperture.authored_layers) == (
         "",
         "",
-        ("F.Mask",),
+        (f"{side}.Mask",),
     )
-    assert mask_opening_check(router.grid, POLICY.clearance_mm, 0.0) is None
+    layer = Layer.F_CU if side == "F" else Layer.B_CU
+
+    def leg(points, width=APERTURE_WIDTH, on=layer, net_id=net):
+        return Segment(*points[0], *points[1], width, on, net_id, net_name)
+
+    return mask_opening_check(router.grid, POLICY.clearance_mm, 0.0), leg
+
+
+@pytest.mark.parametrize(
+    "track, clean",
+    [
+        (SHORT_OF_APERTURE, True),
+        (CENTRE_ENTRY, True),
+        (APERTURE_CROSSING, False),
+        (STRADDLING_EDGE, False),
+        (SHALLOW_ENTRY, False),
+    ],
+)
+def test_pad_slits_judges_a_separate_aperture_against_its_land(tmp_path, track, clean):
+    """Issue #10802: the netless aperture is keyed by the land the resolver finds under it."""
+    gate, leg = _aperture_gate(tmp_path, track)
+    assert gate is not None
+    assert gate([], [leg(track)], []) is clean
+    assert _measurement(
+        track, APERTURE_WIDTH, _land_pad(LAND_SHAPE, "U1/25"), SEPARATE_APERTURE_PAD
+    ).disposition == ("within_own_pad" if clean else "violation")
+
+
+def test_pad_slits_declines_a_rewrite_across_a_separate_aperture(tmp_path):
+    """Both directions: copper laid across the aperture is declined, a clean entry is kept."""
+    gate, leg = _aperture_gate(tmp_path)
+    on_the_land = [leg(ON_THE_LAND)]
+    assert gate([], on_the_land, [])
+    assert not gate(on_the_land, [leg(APERTURE_CROSSING)], [])
+    assert not gate(on_the_land, [leg(STRADDLING_EDGE)], [])
+    assert gate(on_the_land, [leg(CENTRE_ENTRY)], [])
+    assert gate([leg(STRADDLING_EDGE)], on_the_land, [])
+
+
+def test_pad_slits_keys_a_separate_aperture_by_its_lands_net_and_layer(tmp_path):
+    gate, leg = _aperture_gate(tmp_path)
+    straddle = ((90.0, 98.45), (110.0, 98.45))
+    assert not gate([], [leg(straddle)], [])
+    assert gate([], [leg(straddle, net_id=7)], [])
+    assert gate([], [leg(straddle, on=Layer.B_CU)], [])
+
+
+def test_pad_slits_judges_a_back_side_aperture_on_its_lands_layer(tmp_path):
+    """The loader files a copper-less pad under the top layer: the gate reads the mask side."""
+    gate, leg = _aperture_gate(tmp_path, side="B")
+    straddle = ((90.0, 98.45), (110.0, 98.45))
+    assert not gate([], [leg(straddle)], [])
+    assert gate([], [leg(straddle, on=Layer.F_CU)], [])
+
+
+def test_pad_slits_leaves_an_aperture_that_is_no_single_land_unmodelled(tmp_path):
+    """A 3.6 mm aperture overhangs the 3.4 mm land: not exactly one land, as the resolver reads it."""
+    gate, _leg = _aperture_gate(tmp_path, aperture_size="3.6 2.98")
+    assert gate is None
 
 
 def test_repairer_refuses_a_separate_aperture_before_its_prospective_check(tmp_path, monkeypatch):
