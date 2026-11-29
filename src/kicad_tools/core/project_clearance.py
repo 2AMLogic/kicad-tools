@@ -275,9 +275,13 @@ class NetclassWidth:
 
 
 def authored_netclass_widths(
-    project: dict[str, Any], net_names: Iterable[str]
+    project: dict[str, Any], net_names: Iterable[str], *, include_unassigned_default: bool = False
 ) -> dict[str, NetclassWidth]:
     """Nets whose effective track width comes from a netclass other than ``Default``.
+
+    The agreement check can also request explicit Default widths for nets
+    without a named class. A named class inheriting its width from Default
+    remains assigned to that class and is excluded from this fallback.
 
     Issue #9600 (audit row 3): the neck census measures emitted copper
     against the width the designer authored for that net -- the project's
@@ -300,9 +304,13 @@ def authored_netclass_widths(
         return {}
     settings = project["net_settings"]
     classes = settings.get("classes") if isinstance(settings, dict) else None
-    if isinstance(classes, list) and not any(
-        isinstance(item, dict) and item.get("name") != "Default" and "track_width" in item
-        for item in classes
+    if (
+        not include_unassigned_default
+        and isinstance(classes, list)
+        and not any(
+            isinstance(item, dict) and item.get("name") != "Default" and "track_width" in item
+            for item in classes
+        )
     ):
         return {}
     prepared = _prepare_netclass_resolution(project, net_names)
@@ -327,7 +335,7 @@ def authored_netclass_widths(
         for cls in [*ordered, "Default"]:
             value = definitions[cls].get("track_width")
             if value is not None:
-                if cls != "Default":
+                if cls != "Default" or (include_unassigned_default and not (members - {"Default"})):
                     result[net] = NetclassWidth(float(value), cls)
                 break
     return result

@@ -20,8 +20,9 @@ geometric width-step audit over the board alone; this one needs the PCB *path*
 Resolution is :func:`kicad_tools.core.project_clearance.authored_netclass_widths`
 -- native priority/inheritance semantics, exact assignments and patterns, and
 non-``Default`` classes only.  ``Default``'s width is the board-wide base owned
-by the fab tier / ``--trace-width``, so it is out of this rule's reach: a net
-that resolves to ``Default`` is never reported.
+by the fab tier / ``--trace-width``, so it is excluded from width comparisons.
+An explicit named sidecar class that resolves only to ``Default`` in KiCad is
+a class assignment mismatch (#10894).
 
 Severity is ``warning`` (and the ids are advisory in
 ``DRCChecker.RULE_CATEGORY``): a hand-edited class is legitimate until the
@@ -235,7 +236,9 @@ def check_netclass_agreement(
 
     net_names = {num: net.name for num, net in pcb.nets.items() if net.name}
     try:
-        authored = authored_netclass_widths(project, list(net_names.values()))
+        authored = authored_netclass_widths(
+            project, net_names.values(), include_unassigned_default=True
+        )
         clearances = authored_netclass_clearances(project, net_names.values())
     except Exception:  # noqa: BLE001 - a project the resolver can't model is a silent pass
         return results
@@ -256,7 +259,11 @@ def check_netclass_agreement(
             problems.append(
                 f"sidecar class {side_class!r} but project resolves {resolved.source_class!r}"
             )
-        if side_width is not None and abs(side_width - resolved.width) > DRC_TOLERANCE:
+        if (
+            resolved.source_class != "Default"
+            and side_width is not None
+            and abs(side_width - resolved.width) > DRC_TOLERANCE
+        ):
             problems.append(
                 f"sidecar trace_width {side_width:.3f}mm but project class "
                 f"{resolved.source_class!r} track_width {resolved.width:.3f}mm"
@@ -270,8 +277,8 @@ def check_netclass_agreement(
                     rule_id=RULE_SIDECAR_MISMATCH,
                     severity="warning",
                     message=f"Net {net!r}: " + "; ".join(problems),
-                    actual_value=side_width,
-                    required_value=resolved.width,
+                    actual_value=side_width if resolved.source_class != "Default" else None,
+                    required_value=resolved.width if resolved.source_class != "Default" else None,
                     items=(f"net:{net}", f"netclass:{resolved.source_class}"),
                     nets=(net,),
                 ),
@@ -282,7 +289,7 @@ def check_netclass_agreement(
     by_net: dict[str, list[Segment]] = {}
     for seg in (*pcb.segments, *pcb.arcs):
         name = net_names.get(seg.net_number)
-        if name is not None and name in authored:
+        if name is not None and name in authored and authored[name].source_class != "Default":
             by_net.setdefault(name, []).append(seg)
 
     for net, segs in by_net.items():
