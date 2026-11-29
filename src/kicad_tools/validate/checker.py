@@ -44,7 +44,11 @@ if TYPE_CHECKING:
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-    from kicad_tools.router.current_paths import CurrentPathSpec, OperatingCase
+    from kicad_tools.router.current_paths import (
+        CurrentPathSpec,
+        OperatingCase,
+        TraceWidthToleranceOverrides,
+    )
     from kicad_tools.router.rules import NetClassRouting
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.validate.filters import ViolationFilter
@@ -157,6 +161,8 @@ class DRCChecker:
         declared_reference_height_mm: float | None = None,
         prove_pour_stubs: bool = False,
         current_path_cases: Sequence[OperatingCase] | None = None,
+        trace_width_tolerances: TraceWidthToleranceOverrides | None = None,
+        apply_trace_width_tolerance: bool = True,
     ) -> None:
         """Initialize the DRC checker.
 
@@ -278,6 +284,17 @@ class DRCChecker:
                 ``None``.  Relaxes the ``silkscreen_text_height`` floor for
                 reference designators only; labels and board text keep the fab
                 floor (Issue #9448).
+            trace_width_tolerances: The current-paths sidecar's order-level
+                and per-trace-class finished-width tolerances (Issue #10803),
+                threaded into :meth:`check_path_ampacity`. ``None`` leaves
+                the manufacturer profile's ``trace_width_tolerance`` as the
+                only process-level figure.
+            apply_trace_width_tolerance: ``False`` keeps
+                :meth:`check_path_ampacity` at nominal artwork width with no
+                tolerance warning -- for callers that size copper nominally
+                themselves (``route-link``'s commit gate). ``True`` (the
+                default) screens every declared path at the finished-width
+                lower bound too.
 
         Raises:
             ValueError: If manufacturer ID is not recognized
@@ -336,6 +353,15 @@ class DRCChecker:
         self.current_path_cases: list[OperatingCase] = (
             list(current_path_cases) if current_path_cases else []
         )
+        # Issue #10803: the sidecar's order-level / per-trace-class
+        # finished-width tolerances, and whether ``check_path_ampacity``
+        # screens at the finished-width lower bound at all.
+        self.trace_width_tolerances = trace_width_tolerances
+        self.apply_trace_width_tolerance = apply_trace_width_tolerance
+        # Set by :meth:`check_path_ampacity`; read by ``kct check`` so a
+        # passing run still exposes artwork width, tolerance + provenance,
+        # copper weight, derated width and required width together.
+        self.path_ampacity_screenings: list[dict] = []
         # Issue #8746: wire records (gauge source) and nets whose ampacity
         # waiver cites reinforcement, for ``reinforcement_incomplete``.
         self.reinforcement_wires: list[dict] = list(reinforcement_wires or [])
@@ -1588,11 +1614,18 @@ class DRCChecker:
             resolved path, an ``error`` per unresolved/ambiguous
             (fail-closed) declared path, and a ``warning`` per segment of
             a declared net not covered by any resolved path. Empty when no
-            path is declared.
+            path is declared. Under-width findings are classified by
+            ``margin_status`` (Issue #10803): the artwork width itself, or
+            the finished-width lower bound of the active tolerance; a
+            named fab with no recorded tolerance adds a ``warning`` per
+            resolved path that only nominal width was checked.
         """
         rule = PathAmpacityRule(
             specs=self.current_path_specs,
             cases=self.current_path_cases,
+            trace_width_tolerances=self.trace_width_tolerances,
+            manufacturer_id=self.manufacturer,
+            apply_trace_width_tolerance=self.apply_trace_width_tolerance,
             # Issue #9648: a leg reinforcement_incomplete judges fully wired
             # credits its buttress wire's cross-section here -- the same
             # board-derived verdict (and sidecar gauge) that rule reports,
@@ -1605,7 +1638,34 @@ class DRCChecker:
                 waived_nets=self.reinforcement_waived_nets,
             ).fully_wired_legs(self.pcb, self.design_rules),
         )
-        return self._absolutize(rule.check(self.pcb, self.design_rules))
+        results = self._absolutize(rule.check(self.pcb, self.design_rules))
+        self.path_ampacity_screenings = self._absolutize_screenings(rule.screenings)
+        return results
+
+    def _absolutize_screenings(self, screenings: list[dict]) -> list[dict]:
+        """Shift screening-record element locations to sheet-absolute, like findings.
+
+        The rule builds element locations in the same board-relative frame
+        as :class:`DRCViolation.location`; :meth:`_absolutize` shifts the
+        findings, so the records that describe the same copper must shift
+        with them or a JSON consumer cannot line the two up.
+        """
+        ox, oy = getattr(self.pcb, "board_origin", (0.0, 0.0))
+        if ox == 0.0 and oy == 0.0:
+            return list(screenings)
+        shifted: list[dict] = []
+        for record in screenings:
+            elements = []
+            for element in record.get("elements", ()):
+                data = dict(element)
+                location = data.get("location")
+                if location is not None:
+                    data["location"] = [round(location[0] + ox, 3), round(location[1] + oy, 3)]
+                elements.append(data)
+            copy = dict(record)
+            copy["elements"] = elements
+            shifted.append(copy)
+        return shifted
 
     def check_reinforcement_incomplete(self) -> DRCResults:
         """Verify reinforced runs are buildable (Issue #8746, #8741 slice 4b).

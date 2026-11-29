@@ -1349,6 +1349,12 @@ def _check_branch_candidate(
             strict_copper=False,
             current_path_specs=[b.spec for b in relevant],
             reinforcement_wires=load_wires_if_present(project_path),
+            # Issue #10803: ``route-link`` sizes each link to the *nominal*
+            # ``required_widths_for`` width, so this commit gate judges
+            # nominal artwork width only -- a finished-width screen here
+            # would reject every link it just sized. The finished-width
+            # shortfall is the final ``kct check``'s finding to make.
+            apply_trace_width_tolerance=False,
         )
         result = checker.check_path_ampacity()
         if result.error_count:
