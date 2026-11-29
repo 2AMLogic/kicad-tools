@@ -34,8 +34,60 @@ _COPPER_CHECKS = {
     "zones_intersect",
     "copper_edge_clearance",
     "hole_clearance",
+    "creepage",
+    "copper_sliver",
+    "isolated_copper",
 }
-_CLEARANCE = re.compile(r"(?:clearance|min)\s+([\d.]+)\s*mm;\s*actual\s+([\d.]+)\s*mm")
+# Native types this screen deliberately does not gate on: they are not copper
+# shorts or spacing, or are reported identically at both widths.  Any native
+# type outside both sets is unmodelled and fails the verdict closed.
+_NON_GATING = {
+    "solder_mask_bridge",
+    "unconnected_items",
+    "track_dangling",
+    "silk_over_copper",
+    "silk_overlap",
+    "silk_edge_clearance",
+    "text_height",
+    "text_thickness",
+    "lib_footprint_issues",
+    "lib_footprint_mismatch",
+    "footprint_filters",
+    "missing_footprint",
+    "extra_footprint",
+    "duplicate_footprints",
+    "footprint_type_mismatch",
+    "footprint",
+    "starved_thermal",
+    "via_dangling",
+    "item_not_allowed",
+    "padstack",
+    "pth_inside_courtyard",
+    "npth_inside_courtyard",
+    "courtyards_overlap",
+    "malformed_courtyard",
+    "missing_courtyard",
+    "invalid_outline",
+    "mirrored_text_on_front_layer",
+    "nonmirrored_text_on_back_layer",
+    "unresolved_variable",
+    "schematic_parity",
+    "net_conflict",
+    "assertion_failure",
+    "connection_width",
+    "drill_out_of_range",
+    "microvia_drill_out_of_range",
+    "annular_width",
+    "via_diameter",
+    "track_width",
+    "track_segment_length",
+    "diff_pair_gap_out_of_range",
+    "diff_pair_uncoupled_length_too_long",
+    "length_out_of_range",
+    "skew_out_of_range",
+    "too_many_vias",
+}
+_CLEARANCE = re.compile(r"(?:clearance|creepage|min)\s+([\d.]+)\s*mm;\s*actual\s+([\d.]+)\s*mm")
 
 
 def upper_bound(manufacturer: str, order: dict | None) -> dict:
@@ -201,9 +253,12 @@ def _physical(report: dict, pcb: PCB) -> dict:
     items = _copper_items(pcb)
     straight = {seg.uuid: seg for seg in pcb.segments if seg.uuid}
     findings = []
+    unmodelled: dict[str, int] = {}
     for row in report["violations"]:
         kind = row["type"]
         if kind not in _COPPER_CHECKS:
+            if kind not in _NON_GATING:
+                unmodelled[kind] = unmodelled.get(kind, 0) + 1
             continue
         finding = dict(row)
         finding["items"] = [{**item, **items.get(item.get("uuid"), {})} for item in row["items"]]
@@ -226,7 +281,8 @@ def _physical(report: dict, pcb: PCB) -> dict:
         r["key"] for r in report.get("ignored_checks", []) if r["key"] in _COPPER_CHECKS
     )
     return {
-        "passed": not findings and not ignored,
+        "passed": not findings and not ignored and not unmodelled,
+        "unmodelled_native_types": dict(sorted(unmodelled.items())),
         "findings": findings,
         "ignored_copper_checks": ignored,
         "unconnected_items": report["unconnected_items"],

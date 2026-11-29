@@ -342,3 +342,35 @@ def test_screen_discovers_the_project_from_the_original_board(tmp_path, monkeypa
     monkeypatch.setattr(finished_width, "voltage_states", spy)
     finished_width.screen(board, "jlc", None, {}, [], allow_default_rules=True)
     assert seen == [board, board]
+
+
+def test_unmodelled_native_type_fails_closed_and_creepage_is_measured(tmp_path):
+    from kicad_tools.creepage.finished_width import _physical
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    rows = [
+        {
+            "type": "creepage",
+            "description": "Creepage violation (rule 'crp' creepage 1.0000 mm; actual 0.5000 mm)",
+            "items": [],
+        },
+        {"type": "brand_new_native_check", "description": "x", "items": []},
+    ]
+    native = {"violations": rows, "unconnected_items": [], "ignored_checks": []}
+    physical = _physical(native, PCB.load(board))
+    assert not physical["passed"]
+    assert physical["unmodelled_native_types"] == {"brand_new_native_check": 1}
+    (finding,) = physical["findings"]
+    assert (finding["type"], finding["required_clearance_mm"], finding["measured_gap_mm"]) == (
+        "creepage",
+        1.0,
+        0.5,
+    )
+    clean = {
+        "violations": [{"type": "track_dangling", "description": "", "items": []}],
+        "unconnected_items": [],
+        "ignored_checks": [],
+    }
+    assert _physical(clean, PCB.load(board))["passed"]
