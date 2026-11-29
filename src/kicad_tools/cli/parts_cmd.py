@@ -22,6 +22,7 @@ import sys
 from pathlib import Path
 
 from kicad_tools.cli.format_options import add_format_flag, emit_json
+from kicad_tools.cli.parser import positive_int
 
 
 def add_stock_parser(subparsers) -> None:
@@ -73,12 +74,17 @@ def main(argv: list[str] | None = None) -> int:
         help=(
             "Search query. A resistance with a unit (8.2Ω, 4k7, 10k, 2.2 ohm) ranks "
             "parts of exactly that value first; this re-ranks only the returned "
-            "page, so raise --limit if no exact match appears. Keyword search "
+            "page, so inspect further live pages with --page. Keyword search "
             "cannot distinguish decades - always read the Description column"
         ),
     )
     search_parser.add_argument("--format", choices=["text", "json", "table"], default="table")
-    search_parser.add_argument("--limit", type=int, default=20, help="Max results")
+    search_parser.add_argument(
+        "--limit", type=positive_int, default=20, help="Results per page (live maximum 100)"
+    )
+    search_parser.add_argument(
+        "--page", type=positive_int, default=1, help="Live catalogue page, starting at 1"
+    )
     search_parser.add_argument(
         "--package", help="Match the exact catalogue package (case-insensitive)"
     )
@@ -599,6 +605,7 @@ def _search(args) -> int:
     try:
         results = client.search(
             args.query,
+            page=args.page,
             page_size=args.limit,
             in_stock=args.in_stock,
             basic_only=args.basic,
@@ -624,6 +631,11 @@ def _search(args) -> int:
         if keyword_total is not None:
             heading += f" on this page ({keyword_total} keyword hits total)"
 
+    if results.source == "anonymous" and results.has_more and args.format != "json":
+        print(
+            f"More keyword hits on --page {results.page + 1} (keep the same --limit).",
+            file=sys.stderr,
+        )
     if not results.parts and args.format != "json":
         if args.package:
             print(heading, file=sys.stderr)
@@ -649,7 +661,7 @@ def _search(args) -> int:
     if value_query and args.format != "json" and parseable_parts and not exact_matches:
         print(
             "Note: no result in this page has the requested resistance; "
-            "re-ranking only reorders the returned page (try a larger --limit; "
+            "re-ranking only reorders the returned page (try another live page; "
             "parts whose description is missing a resistance value never match).",
             file=sys.stderr,
         )
@@ -678,6 +690,8 @@ def _search(args) -> int:
                 for p in results.parts
             ],
         }
+        if results.source == "anonymous":
+            data.update(page=results.page, page_size=results.page_size, has_more=results.has_more)
         if args.package:
             data.update(compatible_count=len(results.parts), keyword_total=keyword_total)
         print(json.dumps(data, indent=2))

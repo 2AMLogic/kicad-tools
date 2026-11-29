@@ -37,6 +37,7 @@ import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -2419,7 +2420,7 @@ def _first_admissible(
         lines = shapely.linestrings(np.stack([starts[idx], ends[idx]], axis=1))
         ok = np.ones(idx.size, dtype=bool)
         for interior in interiors:
-            ok &= ~shapely.intersects(lines, interior)
+            ok &= ~shapely.intersects(interior, lines)
         if ok.any():
             return float(lengths[idx[int(np.argmax(ok))]])
     return math.inf
@@ -2484,6 +2485,62 @@ def _best_direct_hop(
     return best
 
 
+class _VisibilityGraph(NamedTuple):
+    vertices: list[tuple[float, float]]
+    interiors: list[Any]
+    neighbors: list[list[tuple[int, float]]]
+
+
+class _CensusCutouts(list[Any]):
+    """Fixed cutouts shared by every measurement in one board census."""
+
+    @cached_property
+    def visibility(self) -> _VisibilityGraph:
+        return _slot_visibility(self)
+
+
+def _slot_visibility(obstacles: list[Any]) -> _VisibilityGraph:
+    """Construct the graph of visible slot vertices, independent of the measured nets."""
+    import numpy as np
+    import shapely
+
+    obstacles = _flatten_polygons(obstacles)
+    interiors = _obstacle_interiors(obstacles)
+    verts: list[tuple[float, float]] = []
+    for obs in obstacles:
+        for x, y in list(obs.exterior.coords)[:-1]:
+            verts.append((x, y))
+
+    n = len(verts) + 2  # node 0 = source, node 1 = sink
+    adj: list[list[tuple[int, float]]] = [[] for _ in range(n)]
+
+    # Rounded slots can have hundreds of vertices. Reuse the eroded interiors
+    # and test a row at a time, retaining the scalar positive-length criterion.
+    coords = np.asarray(verts)
+    for interior in interiors:
+        shapely.prepare(interior)
+    for i, start in enumerate(coords[:-1]):
+        ends = coords[i + 1 :]
+        lines = shapely.linestrings(np.stack([np.broadcast_to(start, ends.shape), ends], axis=1))
+        # A covered middle third proves an intersection longer than epsilon
+        # without constructing the intersection geometry of a long slot chord.
+        step = (ends - start) / 3.0
+        middle = shapely.linestrings(np.stack([start + step, ends - step], axis=1))
+        long_middle = shapely.length(middle) > _EPS
+        visible = np.ones(len(ends), dtype=bool)
+        for interior in interiors:
+            visible &= ~(long_middle & shapely.covers(interior, middle))
+            candidates = np.flatnonzero(visible)
+            hits = candidates[shapely.intersects(interior, lines[candidates])]
+            visible[hits] = shapely.length(shapely.intersection(lines[hits], interior)) <= _EPS
+        for offset in np.flatnonzero(visible):
+            j = i + 1 + int(offset)
+            distance = math.dist(verts[i], verts[j])
+            adj[i + 2].append((j + 2, distance))
+            adj[j + 2].append((i + 2, distance))
+    return _VisibilityGraph(verts, interiors, adj)
+
+
 def _shortest_detour(geom_a: Any, geom_b: Any, obstacles: list[Any]) -> float:
     """Shortest visibility-graph path from ``geom_a`` to ``geom_b`` around obstacles.
 
@@ -2498,31 +2555,22 @@ def _shortest_detour(geom_a: Any, geom_b: Any, obstacles: list[Any]) -> float:
     slot boundary are allowed -- that is the surface path hugging the milled
     edge).  Returns ``inf`` when no path is found.
     """
-    from shapely.geometry import LineString
-
-    obstacles = _flatten_polygons(obstacles)
-    interiors = _obstacle_interiors(obstacles)
-    verts: list[tuple[float, float]] = []
-    for obs in obstacles:
-        for x, y in list(obs.exterior.coords)[:-1]:
-            verts.append((x, y))
-
+    graph = (
+        obstacles.visibility
+        if isinstance(obstacles, _CensusCutouts)
+        else _slot_visibility(obstacles)
+    )
+    verts, interiors = graph.vertices, graph.interiors
+    # Each measured shape adds its own source/sink edges to the shared slot graph.
+    adj = [row.copy() for row in graph.neighbors]
+    n = len(adj)
     segs_a = _boundary_segments(geom_a)
     segs_b = _boundary_segments(geom_b)
-
-    n = len(verts) + 2  # node 0 = source, node 1 = sink
-    adj: list[list[tuple[int, float]]] = [[] for _ in range(n)]
 
     def _add(i: int, j: int, w: float) -> None:
         adj[i].append((j, w))
         adj[j].append((i, w))
 
-    # Dense O(n^2) adjacency -- n is tiny (a handful of slot corners).
-    for i in range(len(verts)):
-        for j in range(i + 1, len(verts)):
-            seg = LineString([verts[i], verts[j]])
-            if not _crosses_any_obstacle(seg, obstacles):
-                _add(i + 2, j + 2, math.dist(verts[i], verts[j]))
     for i, vert in enumerate(verts):
         wa = _seed_length(geom_a, segs_a, vert, interiors)
         if wa != math.inf:
@@ -2929,7 +2977,7 @@ def compute_creepage_census(
     # Bridge sub-dimension-X cutouts once per census (#7058).
     x_mm = dimension_x_mm(pollution_degree)
     report.dimension_x_mm = x_mm
-    obstacles = _bridge_narrow_cutouts(board_slot_obstacles(pcb), x_mm)
+    obstacles = _CensusCutouts(_bridge_narrow_cutouts(board_slot_obstacles(pcb), x_mm))
 
     # Per-layer per-net copper unions.
     from shapely.ops import unary_union as _unary_union
