@@ -943,6 +943,41 @@ def test_detour_through_an_overlap_held_track_end_is_not_one_detour():
     assert _run([*loop, overlap]).violations == []
 
 
+# Board 04 [SWCLK F.Cu]: the escape leaves the pad, steps 0.05 mm sideways in
+# sub-0.1 mm pieces and runs on.  Nothing joins the run, but its own pieces
+# touch each jog vertex's copper two and three steps along (Issue #10740).
+_SWCLK_JOG = ((0, 0), (0, 0.7), (0.0375, 0.7375), (0.05, 0.7375), (0.15, 0.8375), (6.45, 0.8375))
+
+
+def _swclk_jog():
+    return [_Seg(a, b) for a, b in _zip_pairs(_SWCLK_JOG)]
+
+
+def test_staircase_through_a_tight_jog_is_one_chain():
+    """The run's own pieces are not landings: the whole run is the staircase.
+
+    Read as junctions they cut the run into single segments, so its clean
+    45-degree exit was never asked for and the fragments stayed in the pad's
+    mask opening.
+    """
+    (finding,) = _stair_findings(_run(_swclk_jog()))
+    assert "uses 5 segments (4 bends)" in finding.message
+    assert "(0.00, 0.00) -> (0.84, 0.84) -> (6.45, 0.84)" in finding.message
+
+
+def test_track_held_by_copper_alone_still_cuts_a_tight_jog():
+    """Control: a track the run is not endpoint-joined to keeps its stop.
+
+    Its lower end merges into the run's last leg 0.10 mm past a jog vertex,
+    on no centreline and 0.03 mm clear of every other vertex; copper alone
+    joins it, so the shortcut must not run past that vertex.
+    """
+    held = _Seg((0.25, 0.95), (0.25, 0.8625))
+    (finding,) = _stair_findings(_run([*_swclk_jog(), held]))
+    assert "uses 4 segments (3 bends) from (0.00, 0.00) to (0.15, 0.84)" in finding.message
+    assert "(0.00, 0.00) -> (0.15, 0.15) -> (0.15, 0.84)" in finding.message
+
+
 # Board 03 [JOY_X F.Cu]: the chain leaves a trunk a tap joins at 45 degrees,
 # and a foreign track sits where the longer way past the tap would run.
 # The trunk (0,0) -> (6,0) carries the tap at (3,0) and runs on into the

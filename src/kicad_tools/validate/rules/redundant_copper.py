@@ -580,6 +580,15 @@ class RedundantCopperRule(DRCRule):
         ending there.  Pieces keep the landing segment, so a chain that ends
         on a piece still names it; the pieces of one segment are never in one
         chain.
+
+        A track the chain is already endpoint-joined to elsewhere is no such
+        landing (Issue #10740): replacing the chain keeps its endpoints and
+        every terminal it spans, so that track stays connected.  Only tracks
+        joined by copper alone can be orphaned, and only they make a stop.
+        Board 04's LQFP escapes step in jogs shorter than the track width, so
+        a run's own segment two or three steps along touches the node's copper
+        and each jog vertex read as a junction; the staircase through it was
+        never walked, and the sub-0.1 mm fragments stayed in the pad opening.
         """
         cut: dict[int, list[tuple[float, tuple[float, float]]]] = {}
         for index, ((a, b), seg) in enumerate(edges):
@@ -619,9 +628,11 @@ class RedundantCopperRule(DRCRule):
             rebuilt[b].append(i)
         stops: set[tuple[float, float]] = {node for points in cut.values() for _u, node in points}
         # An overlap-held join: a same-net track's copper touches a two-edge
-        # node without any of its own edges ending there.  The chain's own
-        # neighbours don't count -- a track that also meets an adjacent node
-        # is anchored there, and that node is a junction in its own right.
+        # node while the chain is not endpoint-joined to it anywhere else.
+        # Copper alone holds such a track, so a shortcut past the node would
+        # leave it dangling (Issue #10667).  The chain's own neighbours are
+        # endpoint-joined -- the adjacent nodes directly, the rest of the run
+        # through them (Issue #10740) -- and never count.
         for node, idxs in rebuilt.items():
             if len(idxs) != 2 or node in stops:
                 continue
@@ -629,15 +640,51 @@ class RedundantCopperRule(DRCRule):
             (a1, b1), (a2, b2) = split[idxs[0]][0], split[idxs[1]][0]
             own = {_q(a1), _q(b1), _q(a2), _q(b2)}
             disc = KVia(*node, diameter=max(first.width or 0.0, second.width or 0.0))
+            joined: set[int] | None = None
             for other in segments:
                 if other is first or other is second:
                     continue
                 if any(_q(p) in own for p in (other.start, other.end)):
                     continue
-                if copper_gap(disc, segment_shape(other)) <= _CONTACT_EPS_MM:
-                    stops.add(node)
-                    break
+                if copper_gap(disc, segment_shape(other)) > _CONTACT_EPS_MM:
+                    continue
+                if joined is None:
+                    joined = RedundantCopperRule._endpoint_joined(
+                        split, rebuilt, idxs, without=node
+                    )
+                if id(other) in joined:
+                    continue
+                stops.add(node)
+                break
         return split, rebuilt, stops
+
+    @staticmethod
+    def _endpoint_joined(
+        split: list[Any],
+        node_edges: dict[tuple[float, float], list[int]],
+        starts: Sequence[int],
+        *,
+        without: tuple[float, float],
+    ) -> set[int]:
+        """``id()`` of every segment endpoint-joined to the ``starts`` pieces.
+
+        The walk follows shared nodes only and never passes through
+        ``without``, so the two sides of a node are not joined merely by
+        meeting there.
+        """
+        joined: set[int] = set()
+        seen: set[int] = set()
+        queue = list(starts)
+        while queue:
+            index = queue.pop()
+            if index in seen:
+                continue
+            seen.add(index)
+            joined.add(id(split[index][1]))
+            for end in split[index][0]:
+                if end != without:
+                    queue.extend(node_edges.get(end, ()))
+        return joined
 
     def _detour_chains(self, graph: _ChainGraph) -> list[list[Any]]:
         """Maximal runs between junctions: every hard stop, and every node a

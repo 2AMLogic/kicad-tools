@@ -726,6 +726,7 @@ def get_routing_diagnostics_json(
     routing_plan: dict | None = None,
     diagnose_unrouted_budget: float | None = None,
     grid_selection: str | None = None,
+    saved_connectivity: dict[int, dict] | None = None,
 ) -> dict:
     """Get routing diagnostics as a JSON-serializable dictionary.
 
@@ -761,6 +762,8 @@ def get_routing_diagnostics_json(
         grid_selection: Issue #6875.  ``"explicit"`` or ``"auto"`` -- how
             ``kct route`` chose the requested pitch -- reported as
             ``grid.selection`` (None for library callers).
+        saved_connectivity: Per-net results from ``verify_output_connectivity``
+            on this output PCB. Other target nets use the in-memory check.
 
     Returns:
         Dictionary with routing diagnostics in JSON-serializable format
@@ -801,7 +804,7 @@ def get_routing_diagnostics_json(
         # routing candidates and must not appear as "No path found".
         unrouted_ids = nets_to_route_ids - all_routed_net_ids
     else:
-        routed_net_ids = all_routed_net_ids
+        routed_net_ids = all_routed_net_ids.copy()
         # Issue #2498: Fall back to ``router.nets`` when the caller didn't
         # provide a target net population.  ``router.nets`` reflects the
         # post-skip state — pads on user-skipped nets (e.g. pour nets like
@@ -823,45 +826,58 @@ def get_routing_diagnostics_json(
             all_net_ids = {v for k, v in net_map.items() if v > 0}
         unrouted_ids = all_net_ids - all_routed_net_ids
 
-    # --- Connectivity validation (Issue #2254) ---
-    connectivity: dict[int, dict] | None = None
+    # Saved-board measurements take precedence over the retained copper in
+    # memory. Restrict them to the requested, placement-eligible population.
+    verified = {
+        nid: info
+        for nid, info in (saved_connectivity or {}).items()
+        if nid in routed_net_ids or nid in unrouted_ids
+    }
+    connectivity = verified.copy()
     partially_connected: list[dict] = []
     has_disconnected_islands = False
     if hasattr(router, "pads") and hasattr(router, "nets") and router.pads and router.nets:
         from .observability import validate_net_connectivity
 
-        net_pads_map: dict[int, list] = {}
+        unverified_pads = {}
         for net_id_iter, pad_keys in router.nets.items():
+            if net_id_iter in verified or (
+                nets_to_route_ids is not None and net_id_iter not in nets_to_route_ids
+            ):
+                continue
             pad_list = [router.pads[k] for k in pad_keys if k in router.pads]
             if pad_list:
-                net_pads_map[net_id_iter] = pad_list
-        target_pads = (
-            {nid: pads for nid, pads in net_pads_map.items() if nid in nets_to_route_ids}
-            if nets_to_route_ids is not None
-            else net_pads_map
-        )
-        connectivity_routes = list(router.routes)
-        if disposition is not None:
-            # Retained copper and trivial one-pad connectivity are evidence of
-            # completion, even when this invocation creates no new route.
-            connectivity_routes.extend(getattr(router, "existing_routes", []))
-        connectivity = validate_net_connectivity(connectivity_routes, target_pads)
-        for nid, info in connectivity.items():
-            if disposition is not None and info["connected"]:
+                unverified_pads[net_id_iter] = pad_list
+        if unverified_pads:
+            connectivity_routes = list(router.routes)
+            if disposition is not None:
+                connectivity_routes.extend(getattr(router, "existing_routes", []))
+            connectivity.update(validate_net_connectivity(connectivity_routes, unverified_pads))
+
+    for nid, info in connectivity.items():
+        if info["connected"]:
+            if disposition is not None or nid in verified:
                 routed_net_ids.add(nid)
                 unrouted_ids.discard(nid)
-            if info["total_pads"] >= 2 and not info["connected"]:
-                has_disconnected_islands = True
-                if nid in routed_net_ids:
-                    partially_connected.append(
-                        {
-                            "net_id": nid,
-                            "net_name": reverse_net.get(nid, f"Net_{nid}"),
-                            "connected_pads": info["connected_pads"],
-                            "total_pads": info["total_pads"],
-                        }
-                    )
-                    routed_net_ids = routed_net_ids - {nid}
+            continue
+        if info["total_pads"] < 2:
+            continue
+        has_disconnected_islands = True
+        partial = info["connected_pads"] > 0 if nid in verified else nid in routed_net_ids
+        routed_net_ids.discard(nid)
+        if partial:
+            unrouted_ids.discard(nid)
+            entry = {
+                "net_id": nid,
+                "net_name": reverse_net.get(nid, f"Net_{nid}"),
+                "connected_pads": info["connected_pads"],
+                "total_pads": info["total_pads"],
+            }
+            if nid in verified:
+                entry["disconnected_pads"] = info["disconnected_pads"]
+            partially_connected.append(entry)
+        else:
+            unrouted_ids.add(nid)
 
     # Build successful routes list
     successful_routes = []
@@ -908,7 +924,24 @@ def get_routing_diagnostics_json(
         if hasattr(failure, "analysis") and failure.analysis:
             failure_dict["analysis"] = failure.analysis.to_dict()
 
+        if failure.net in verified:
+            failure_dict["disconnected_pads"] = verified[failure.net]["disconnected_pads"]
         failed_routes.append(failure_dict)
+
+    # A write can lose a route even when every in-memory search succeeded.
+    failed_ids = {failure["net_id"] for failure in failed_routes}
+    for nid in sorted(unrouted_ids.intersection(verified) - failed_ids):
+        failed_routes.append(
+            {
+                "net_id": nid,
+                "net_name": reverse_net.get(nid, f"Net_{nid}"),
+                "status": "failed",
+                "failure_cause": "output_connectivity",
+                "reason": "No pads connected in the written board",
+                "disconnected_pads": verified[nid]["disconnected_pads"],
+            }
+        )
+        failures_by_cause["output_connectivity"] += 1
 
     # Build suggestions based on failure patterns
     suggestions = []
@@ -1259,6 +1292,7 @@ def print_routing_diagnostics_json(
     silk_fix: dict | None = None,
     post_route_drc_only: bool = False,
     exit_code: int | None = None,
+    saved_connectivity: dict[int, dict] | None = None,
 ) -> None:
     """Print routing diagnostics as JSON to stdout.
 
@@ -1284,6 +1318,7 @@ def print_routing_diagnostics_json(
             post-route DRC failed. Adds ``summary.failure_reason="post_route_drc"``.
         exit_code: Include the adaptive route's existing top-level exit code and
             verdict when adding a detailed summary to its compact document.
+        saved_connectivity: Per-net connectivity measured on this saved PCB.
     """
     diagnostics = get_routing_diagnostics_json(
         router,
@@ -1295,6 +1330,7 @@ def print_routing_diagnostics_json(
         routing_plan=routing_plan,
         diagnose_unrouted_budget=diagnose_unrouted_budget,
         grid_selection=grid_selection,
+        saved_connectivity=saved_connectivity,
     )
     if silk_fix is not None:
         diagnostics["silk_fix"] = silk_fix

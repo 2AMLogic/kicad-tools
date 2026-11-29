@@ -881,6 +881,36 @@ def test_nominal_exposure_keeps_the_policy_finding(net, y, margin, category, ove
     assert summary["faces"]["B.Mask"]["finding_counts"]["foreign_net"] is None
 
 
+@pytest.mark.parametrize(
+    "land,contains,border",
+    [
+        (box(0, 0, 3.6, 4), True, 0),
+        (box(-0.1, -0.1, 3.7, 4.1), True, 0.1),
+        (box(-0.1, -0.1, 3.7, 4.1).difference(box(1, 1, 1.2, 1.2)), False, None),
+    ],
+)
+def test_separate_mask_pad_reports_minimum_border_on_own_land(land, contains, border):
+    from kicad_tools.validate.mask_copper_exposure import opening_inventory
+
+    aperture = box(0, 0, 2.1, 4)
+    mask_pad = {"kind": "pad:rect", "layers_geometry": {"F.Mask": aperture}, "net": ""}
+    copper_pad = dict(mask_pad, layers_geometry={"F.Cu": land}, net="PGND", pad_ref="R9/1")
+    (row,) = opening_inventory(
+        [aperture],
+        [([OWNER], aperture, "pad:rect")],
+        {OWNER: mask_pad},
+        {OWNER: copper_pad},
+        "F.Cu",
+        [0, 0],
+    )
+    assert row["status"] == "matched"
+    assert row["land_covers_opening"] is contains
+    if border is None:
+        assert row["minimum_land_border_mm"] is None
+    else:
+        assert row["minimum_land_border_mm"] == pytest.approx(border)
+
+
 def test_connector_with_mounting_hole_keeps_signal_pin_exposure():
     geometry = _segment((-1, 0.5), (2, 0.5), net="M")
     pin = geometry.objects[OWNER]
@@ -902,6 +932,9 @@ def test_connector_with_mounting_hole_keeps_signal_pin_exposure():
         "J1/1": ("matched", None),
         "J1/": ("excluded", "non_plated_hole"),
     }
+    excluded = next(o for o in front["openings"] if o["status"] == "excluded")
+    assert excluded["land_covers_opening"] is None
+    assert excluded["minimum_land_border_mm"] is None
     assert front["finding_counts"]["foreign_net"] == 1
     assert row.exposed_area_mm2 == pytest.approx(0.200)
 

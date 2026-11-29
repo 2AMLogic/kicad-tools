@@ -4282,6 +4282,53 @@ def _pad_covers(pcb: PCB, ref: str, pad_number: str, point: tuple[float, float])
     return len(pads) == 1 and _physical_pad_covers(fp, pads[0], point)
 
 
+def _custom_land_supports_contacts(
+    fp: Footprint, pad: Pad, key: tuple[int, int], contacts: CopperContactGraph
+) -> bool:
+    """Prove that the pad graph can represent every physical bond to a custom land."""
+    from shapely.geometry import Point
+
+    from kicad_tools.geometry.copper import custom_pad_board_outline, pad_board_center
+    from kicad_tools.validate.copper_contact import PAD, TRACK, VIA
+
+    if pad.type != "smd" or pad.drill or pad.drill_offset != (0.0, 0.0):
+        return False
+    outline = custom_pad_board_outline(pad, pad_board_center(pad, fp.position, fp.rotation))
+    if outline is None or outline.geom_type != "Polygon" or not outline.is_valid:
+        return False
+    for index, item in enumerate(contacts.items):
+        if item.kind != PAD or item.key != key:
+            continue
+        if len(item.layers) != 1:
+            return False
+        # The connectivity graph checks a via centre against nonstandard
+        # pads. Its outer ring can touch this land from outside the outline.
+        if any(
+            other.kind == VIA
+            and other.center is not None
+            and not item.layers.isdisjoint(other.layers)
+            and outline.distance(Point(other.center)) <= other.radius + _PAD_EPS
+            for other in contacts.items
+        ):
+            return False
+        for a, b in contacts.bonds:
+            if index not in (a, b):
+                continue
+            other = contacts.items[b if a == index else a]
+            if other.kind != TRACK or not other.straight:
+                return False
+            # The path graph contracts endpoints inside a pad. A lateral
+            # contact, or a track crossing a void between two such endpoints,
+            # cannot be represented by that contraction.
+            inside = sum(outline.covers(Point(point)) for point in other.endpoints)
+            if not inside or (inside == 2 and not outline.covers(other.line)):
+                return False
+            if outline.intersection(other.line).geom_type not in {"Point", "LineString"}:
+                return False
+        return True
+    return False
+
+
 def _physical_pad_covers(fp: Footprint, pad: Pad, point: tuple[float, float]) -> bool:
     """True if ``point`` lies on the named pad's copper.
 
@@ -4300,6 +4347,13 @@ def _physical_pad_covers(fp: Footprint, pad: Pad, point: tuple[float, float]) ->
 
     offset = rotate_pad_offset(pad.position[0], pad.position[1], fp.rotation)
     center = (fp.position[0] + offset[0], fp.position[1] + offset[1])
+    if pad.shape == "custom":
+        from shapely.geometry import Point
+
+        from kicad_tools.geometry.copper import custom_pad_board_outline
+
+        outline = custom_pad_board_outline(pad, center)
+        return outline is not None and bool(outline.covers(Point(point)))
     try:
         half_w = float(pad.size[0]) / 2.0
         half_h = float(pad.size[1]) / 2.0
@@ -4468,20 +4522,34 @@ def resolve_current_path(
             sink=sink,
         )
 
+    net_number = source.net_number
+
+    @cache
+    def physical_contacts() -> CopperContactGraph:
+        from kicad_tools.validate.connectivity import ConnectivityValidator
+        from kicad_tools.validate.copper_contact import build_copper_contact_graph
+
+        return build_copper_contact_graph(ConnectivityValidator(pcb), net_number, with_bonds=True)
+
     # Unknown shapes or repeated physical pad numbers might hide alternate
     # routes. Refuse the net rather than silently ignoring their copper.
     unsupported = None
-    for fp in pcb.footprints:
+    for fp_index, fp in enumerate(pcb.footprints):
         seen_numbers: set[str] = set()
-        for pad in fp.pads:
+        for pad_index, pad in enumerate(fp.pads):
             if pad.net_name != spec.net_name or pad.type == "np_thru_hole":
                 continue
-            if pad.number in seen_numbers or pad.shape not in {
+            supported = pad.shape in {
                 "rect",
                 "roundrect",
                 "circle",
                 "oval",
-            }:
+            }
+            if pad.shape == "custom":
+                supported = _custom_land_supports_contacts(
+                    fp, pad, (fp_index, pad_index), physical_contacts()
+                )
+            if pad.number in seen_numbers or not supported:
                 unsupported = f"unsupported physical pad contact at {fp.reference}.{pad.number}"
             seen_numbers.add(pad.number)
     layers = {layer.name for layer in pcb.copper_layers}
@@ -4500,15 +4568,6 @@ def resolve_current_path(
         return PathResolution(
             spec=spec, status=STATUS_RESOLVED, source=source, sink=sink, segments=(), length_mm=0.0
         )
-
-    net_number = source.net_number
-
-    @cache
-    def physical_contacts() -> CopperContactGraph:
-        from kicad_tools.validate.connectivity import ConnectivityValidator
-        from kicad_tools.validate.copper_contact import build_copper_contact_graph
-
-        return build_copper_contact_graph(ConnectivityValidator(pcb), net_number, with_bonds=True)
 
     row_ports, cap_joints = _via_row_ports(pcb, net_number, physical_contacts)
     adjacency = _build_graph(
