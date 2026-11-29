@@ -859,8 +859,9 @@ the skip goes.
 
 ## The necked pour escape lands in the opened land, 2026-11-28 (issue #9424)
 
-Measured on Linux x86_64 (`loom-crew-7`, 8 vCPU shared with other work) with
-C++ router build 79 and pinned kicad-cli 10.0.6 (`KCT_KICAD_DOCKER=1`).
+The initial `a0a5748e1` measurements used Linux x86_64 (`loom-crew-7`,
+8 vCPU shared with other work), C++ router build 79 and pinned kicad-cli
+10.0.6 (`KCT_KICAD_DOCKER=1`).
 
 On `origin/main` @ `1f35900c5` the seed-42 route saves the bytes PR #10746
 recorded (SHA-256 `f0f55e7c…`): exit 0, 46/46 nets, 143/143 connections,
@@ -898,15 +899,15 @@ route's post-route DRC: on this board it passes and its sidecars stay.
 | Revision | Seed | Route exit | Nets | Connections | Native DRC err / warn / open | ERC | Nightly errors / warnings | Copper and label LVS | Vias | Wall (s) |
 | --- | ---: | ---: | --- | --- | --- | ---: | --- | --- | ---: | ---: |
 | `1f35900c5` (base) | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | clean | 122 | 343.9 |
-| this change | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | clean | 122 | 381.7 |
-| this change | 7 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | clean | 122 | 381.7 |
-| this change | 1337 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | clean | 122 | 384.9 |
+| `a0a5748e1` | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | clean | 122 | 381.7 |
+| `a0a5748e1` | 7 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | clean | 122 | 381.7 |
+| `a0a5748e1` | 1337 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | clean | 122 | 384.9 |
 
-Seeds 7 and 1337 were not run on the base. The three saved boards are
+Only seed 42 ran on the base. On `a0a5748e1` the three saved boards are
 byte-identical (SHA-256
 `cabc77c728f4587e56a2de9b1c279a29750ef39afc02a44625a80c72b95f2449`). Each
 oracle stage converged in round 1 (43 -> 0), and no route log carries a
-`per-net wall clock bound` or `stage deadline fired` line. The committed tree
+`per-net wall clock bound` or `stage deadline fired` line. A separate run of `a0a5748e1`
 saves the same bytes for seed 42 alone, in 391.3 s at load 11 to 15.
 
 Against the base board one segment changes: the 0.15 mm F.Cu `GND` escape
@@ -915,7 +916,7 @@ from U2.20, (141.36, 100.97) to (140.16, 100.97), now ends at (140.01,
 edge is at x = 140.05). The checker grades that leg `within_own_pad` (info).
 Every other segment and all 122 vias are identical.
 
-The full JLCPCB check on the graded seed-42 board reports 10 errors, 3
+The full JLCPCB check on the `a0a5748e1` seed-42 board reports 10 errors, 3
 warnings and 259 infos (base 11, 3, 258): the U2/29 error is gone and no
 finding is new. `--grade-only` exits 0 on the new board with the mask pass
 skipped; with `--skip mask_to_copper` removed from the gate it exits 1 with
@@ -941,3 +942,78 @@ pathfinder's (`initial` 26; `iteration` 178, 179, 182) and the segment shapes
 first appear in the optimizer's post pass (records 685, 687, 759, 773, 787).
 The link router produces none of them; each class needs its own source
 change.
+
+### Public gate on the split-aperture revision, 2026-11-29 UTC
+
+The public `scripts/ci/board_05_unattended.py` ran once per seed on
+`3e030f396ed3`. Each invocation generated a fresh board using
+`--seeds <seed> --work-dir <dir> --json <dir>/results.json`. The runs
+used Linux x86-64, the pinned KiCad 10.0.6 image and native router build
+79, verified after compiling in the measured checkout. Seed 1337 ran first,
+followed by 42 and 7. All three route logs show uncached runs with no
+wall-clock cutoff.
+
+| Router commit | Seed | Route exit | Gate exit | Nets | Connections | Native DRC errors / warnings / opens | ERC violations | Nightly errors / warnings | Copper and label LVS | Route wall (s) |
+| --- | ---: | ---: | ---: | --- | --- | --- | ---: | --- | --- | ---: |
+| `3e030f396ed3` | 1337 | 0 | 1 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 1 | clean | 327.7 |
+| `3e030f396ed3` | 42 | 0 | 1 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 1 | clean | 311.0 |
+| `3e030f396ed3` | 7 | 0 | 1 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 1 | clean | 308.4 |
+
+All three graded PCBs have SHA-256
+`403d7e0ea580c5229bd7fc91ad31a1ac7ca70b4209db0feffb8bf6f48bf11567`,
+361 routed segments, 122 vias and 149 bound pads. On each saved board,
+`kct check --mfr jlcpcb --skip mask_to_copper` reports one
+`redundant_copper_staircase` warning on F.Cu `GND`. Against the
+`078231fc10c6` stock seed-7 board, one 0.50 mm segment from (136.35,
+104.27) to (136.85, 104.27) is replaced by a three-segment path from
+(136.35, 104.37) through (136.50, 104.52) and (136.70, 104.52) to
+(136.85, 104.67). All other track and via geometry and net assignments
+match. The warning fails the nightly zero-warning criterion on each seed.
+Running the public `--grade-only` on the seed-42 PCB reproduced the
+warning and exited 1. Its SHA-256 was unchanged after grading.
+
+The full JLCPCB check of the saved copper reports 12 errors, 4 warnings
+and 259 informational findings across 91 rules, with complete mask
+coverage and zero waivers. All ten mask errors and three mask warnings
+in the earlier stock inventory remain. Two segments of the new path
+add mask errors at U2/14. One overlaps the opening by 0.012436 mm², and
+the other comes within 0.072671 mm. The staircase accounts for the
+fourth warning. The U2/29 landing repair is present. The current full-check count
+exceeds the base seed-42 result of 11 errors and
+3 warnings on `1f35900c5`. The mask skip and the zero-error,
+zero-warning bar remain in place.
+
+Native DRC on the stored fill and the independently refilled seed-1337
+copy both reported zero errors, warnings and opens. Copper and label
+LVS passed on the refilled copy with 149 bound pads. Its SHA-256 is
+`f3cc71a4958495d99d965b6738d9b1956744ff265cdf75279e579e06e52f5d9e`.
+The full check of that copy reported 12 errors and 7 warnings, with zero
+waivers.
+
+The operator’s earlier stock route at `078231fc10c6` used the public
+gate’s `run_seed`, its 4,500 s timeout, `--no-cache`, all six protocol
+options, `--mfr jlcpcb`, `--seed 1337` and the generated
+`unattended.net_class_map.json`. Only the experimental process loaded
+the VM via-placement filter. The two processes ran concurrently. The
+archived stock input PCB (`e972c9666ce7`) and net-class map
+(`4a8482937777`) match the freshly generated inputs byte for byte,
+as do the schematic, project and local libraries.
+
+That stock seed-1337 route exited 3. Its saved PCB (`92e15adf578c`)
+had one track-to-zone clearance error and 42 via-to-zone clearance
+errors, plus the ten mask errors and three warnings seen on seeds 42
+and 7. Copper LVS found shorts on all three pairs among `+5V`, `GND`
+and `V3P3`. The archived stock boards for seeds 7 and 1337 have the
+same 359 segments and 122 vias, including net assignments. Their saved
+zone fills differ. An independent refill of the seed-1337 board kept
+those segments and vias, cleared the three shorts and left 10 full-check
+errors and 7 warnings (`e3745909750d`). The gate’s native DRC uses
+`--refill-zones`, which explains how it could report zero on a board
+whose saved fills failed copper LVS. The cause of the different saved fill
+remains undetermined. [Operator’s three-seed
+comparison](https://github.com/2AMLogic/kicad-tools/issues/9424#issuecomment-7247023176)
+
+The later three-seed exports at 0 errors and 0 warnings used experimental
+VM via placement, additional copper changes and five pad-specific pour
+clearances. #9424 still requires the unattended route to produce a passing
+board on every seed. [Scratch export verification](https://github.com/2AMLogic/kicad-tools/issues/9424#issuecomment-7247735385)
