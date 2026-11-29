@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "checked_at": "2026-11-23T06:10:43Z",
+  "checked_at": "2026-11-29T02:44:11Z",
   "mode": "assembly",
   "status": "ready",
   "blockers": [],
@@ -13,7 +13,7 @@
     {
       "name": "kct_check",
       "status": "passed",
-      "detail": "0 electrical/manufacturing errors; DRC and ERC sub-checks passed; warning counts: mask_to_copper=2, tht_smd_spacing=5. Manifest verification is deferred to the artifacts gate."
+      "detail": "0 electrical/manufacturing errors; DRC and ERC sub-checks passed; warning counts: mask_to_copper=2, sharp_trace_corner=1, tht_smd_spacing=5. Manifest verification is deferred to the artifacts gate."
     },
     {
       "name": "native_drc",
@@ -33,12 +33,12 @@
     {
       "name": "warning_review",
       "status": "passed",
-      "detail": "Per-rule warning table reviewed: mask_to_copper=2, tht_smd_spacing=5."
+      "detail": "Per-rule warning table reviewed: mask_to_copper=2, sharp_trace_corner=1, tht_smd_spacing=5. Acknowledged: tht_smd_spacing."
     },
     {
       "name": "artifacts",
       "status": "passed",
-      "detail": "Fresh assembly bundle of 33 file(s); SHA256 integrity and source ZIP provenance verified."
+      "detail": "Fresh assembly bundle of 34 file(s); SHA256 integrity and source ZIP provenance verified."
     },
     {
       "name": "bom",
@@ -63,12 +63,12 @@
   ],
   "engine": {
     "kicad_tools_version": "0.29.0",
-    "dirty": false,
+    "dirty": true,
     "manufacturer": "jlcpcb",
-    "commit": "7da4a72171f2ef80d4f0cce4157d3b30398e1b6f",
-    "source_digest": "f5211764263d026358ddcc362af892912606a3f3eb23fabfbf86cb7b122d4ea9",
+    "commit": "0c714269b873b623b699b38305fa1a0b6e5c65cd",
+    "source_digest": "d910286d806aa97ddf2ccede061bcdb023f3176ee1a7d02f95b2a31486994c62",
     "kicad_cli_version": "10.0.6",
-    "rules_digest": "e0d9c2162415105aa471c79439651f55f43b81467eac829c930e71ee5221af88"
+    "rules_digest": "dc23e7c17359fdb0d7393210a0af94dfcf59db15595053f688492282392c69d7"
   },
   "manufacturer": "jlcpcb",
   "known_issues": [
@@ -116,6 +116,10 @@
           "segments": 0,
           "vias": 0
         },
+        "redundant_copper": {
+          "status": "not-needed",
+          "findings": 0
+        },
         "prune": {
           "status": "applied",
           "segments_removed": 0,
@@ -123,8 +127,8 @@
         },
         "optimize_traces": {
           "status": "applied",
-          "segments_before": 144,
-          "segments_after": 144,
+          "segments_before": 142,
+          "segments_after": 142,
           "corners_before": 116,
           "corners_after": 116,
           "layers": 2,
@@ -143,7 +147,8 @@
       "total_fixed": 0,
       "total_moved": 0,
       "unresolved": [],
-      "board": null
+      "board": null,
+      "output_sha256": null
     },
     "lvs_clean": true,
     "lvs_mismatches": 0,
@@ -152,7 +157,11 @@
       "inventory_covered": [],
       "status": "WARN",
       "message": "1 LCSC part(s) show insufficient stock for 5 board(s) on unverified data (stale cache/offline catalog)",
-      "details": "D1,D2,D3... -> C131244: needs 45, stock 0 (unverified offline_catalog)"
+      "details": "D1,D2,D3... -> C131244: needs 45, stock 0 (unverified offline_catalog)",
+      "sources": {
+        "offline_catalog": "hit",
+        "parts_cache": "hit"
+      }
     },
     "drc_violations": 0,
     "nets_routed_pct": 100.0
@@ -166,75 +175,74 @@
     "firmware/Makefile": "8f2c32f565080e8423a872dcb5c236a3a297a705a729f3d2585e0f6b21428f64",
     "firmware/charlieplex.hex": "7956fb57f17750f476cd50460e275e6282ca35babb4b9f62f08c0eedb862c9ad",
     "firmware/main.c": "352605415b7d26e64ed0f1e279f43645fd858809b4667382508ac001b38426cd",
-    "generate_design.py": "7de8f2e10ed3d481d8022d21ae5626b9637cd51606bd85f090183721e6cf28dd",
+    "generate_design.py": "6866da154e3d2ca2aadf0ae27768fb12408cb3f69b0a9c2f28b1de97e50c1e31",
     "generate_pcb.py": "7c7da806f5d80f1bf435c29750d64999efee037b425535a70b55b2d6e90f1a7e",
     "generate_schematic.py": "6d82ec558453329317b4d3215fcb54a0a0c5f0c2be7151cc120423056c8844b6",
-    "hardware_design.py": "3a71898e4a0f856d41b1b7f95d18c6a17405bf7ceaeefed54a6adf21494aadd2",
+    "hardware_design.py": "25b8dcf8c00d28cc462b3478ef6c309cb4da482d8b5cf529e6ba01c21e7712f9",
     "native_via_repair.py": "ccfb03ae572617e9b47d584c0d291c44d5d3f7047b3817c27e55bdbf7397912e",
-    "output/charlieplex_3x3.kicad_pro": "c151d047aecc35b8dcffb8df692c7be105c4864a8cfe66a899aefcdc7689ae38",
-    "output/charlieplex_3x3.kicad_sch": "4321516c5b27778d8b810c0c9ef01f9a74959ac64d114b3338fbdc1e4e0c0451",
-    "output/charlieplex_3x3_routed.kicad_dru": "94043e6c5e8e06fbb8e5841f354070022dfc6fd6971756669c3b1ecac2d2fbe7",
-    "output/charlieplex_3x3_routed.kicad_pcb": "cb39664c7c36d2a1ece95b72d2749750ab238bec59c28ddd583a9a7743e3ff8f",
-    "output/charlieplex_3x3_routed.kicad_pro": "229dbb7c91a7eb4314d94b8e7a7e1d339b978e129f67675a941d7a0d7b1aac19",
+    "output/charlieplex_3x3.kicad_pro": "6e1ccad11053b62be093b4f5a462d78ea3e8b023ebd58e596e50c04382c32dc0",
+    "output/charlieplex_3x3.kicad_sch": "332917820d27fdf3bf4319f27ef926fa6819be1fb268a9b209902950e6f043c9",
+    "output/charlieplex_3x3_routed.kicad_dru": "b995a131e858fc9f81150ce3eab2b8da1a1403e59a66f6d6d69dac52826f5191",
+    "output/charlieplex_3x3_routed.kicad_pcb": "8a9f6e650ee35db869f62c603ea2654c0edf28b36556fdd3ee942b611859289f",
+    "output/charlieplex_3x3_routed.kicad_pro": "5ea235d2344128ba7d00b691dc988b000f7ab4da9e0853ebce3eef4b4f765f32",
     "output/fab_profile.json": "99d1c11411aaa1f342444078ef2561f2b1d05f23d748ffd779edb75e53e2bdf1",
     "output/lvs.json": "356b61ec235c657fe133747d662656d6f96f88531c6e0e77250dee36c9dab123",
     "output/manufacturing/HARDWARE.md": "03cc0a3b9c4b58cede788dd0c066c33709a2df1a0c2c970fbc508b41da3c59cf",
-    "output/manufacturing/README.txt": "6e582d813890e6d0923c477e2d26dc0cfa20dfb8d93829e6f95346072c61f5c4",
-    "output/manufacturing/assembly-back.pdf": "7fe73db9269a4c0d2a5ee99721942366032f3bdfd8b29948cd8790e754d16831",
-    "output/manufacturing/assembly-front.pdf": "99bd2e1f5bda493dea632e86f1f6510957af590bec5a81758abd9c732387da3d",
+    "output/manufacturing/README.txt": "4cfe71b2bd1eec87cc94682b14b3f4d42674089a65aa45a735f88c5d7f10ff93",
+    "output/manufacturing/assembly-back.pdf": "4c730a8154daa22e2ba320b6d4a17b4a93f38526b0a0e3eb6acdb9e4882866c7",
+    "output/manufacturing/assembly-front.pdf": "fcb5a1791df9e2f17329840fb8bd6dd4c087d430eb5b3ded0e5c1773a02b98bd",
     "output/manufacturing/bom_jlcpcb.csv": "40cca22f95ebb76f0deabf943bc2fff9e33f6e7fe087b6491a34bc90f9a50dc3",
-    "output/manufacturing/check-report.json": "a712bbb11e518be843ffd46ed7e3707509a3df36b83709fb8ddec83c848fbd76",
+    "output/manufacturing/check-report.json": "d98cb361bc6a50e27382b47f1b422b9f4f4d423bbb3bac24c3deb56b0fa3b44f",
     "output/manufacturing/cpl_jlcpcb.csv": "22d4873578c1cf13bec2985c0f85ee25b9628ca767c44a06aa2c74ed36e153ab",
-    "output/manufacturing/design-source.zip": "24c5f77f8e0b182a2cbbef597beb99da7f0db722ff9cf32c301e7559b0780ba1",
-    "output/manufacturing/fill-consistency.json": "6cc6d2624ac1b19da88e4a6f0aa380551666f059e3a727f8b5c57e16186fe9ad",
+    "output/manufacturing/design-source.zip": "d2f799ef2e1523ccc94239785643a4967864fb70bffe34e3c2896303de398e72",
+    "output/manufacturing/fill-consistency.json": "5614004dadf3c12147ae1d4b88c495c6fa4adfb96a2a086606c13e03e5537608",
     "output/manufacturing/firmware/Makefile": "8f2c32f565080e8423a872dcb5c236a3a297a705a729f3d2585e0f6b21428f64",
     "output/manufacturing/firmware/charlieplex.hex": "7956fb57f17750f476cd50460e275e6282ca35babb4b9f62f08c0eedb862c9ad",
     "output/manufacturing/firmware/main.c": "352605415b7d26e64ed0f1e279f43645fd858809b4667382508ac001b38426cd",
-    "output/manufacturing/gerbers/gerbers.zip": "61b1adc37c936ad928c243161187e64f9bc03ad3a9e162cf710b6ccda5fffa17",
-    "output/manufacturing/images/assembly.png": "b028b4f9494287c2f0d791e9233ee81691864f596d5d72e7ee46996bc97b4d5c",
+    "output/manufacturing/gerbers/gerbers.zip": "7ccca0c2e3b4d920687e7fa96b46d44375baef649185cefa33b43b569105ab70",
+    "output/manufacturing/images/assembly.png": "aa67686e6588341f5ce05dba03bb8ccaa48a738a7bb942a05a9224e7d72ca799",
     "output/manufacturing/images/layer_B_Cu.png": "c2da5941a0d9cc8fdb22eec25404e4f5b0c432605e686880a620c2bf78e0e732",
-    "output/manufacturing/images/layer_F_Cu.png": "76906656e47963a3f204d0a0fa70ff9d2d780769cbecfccf5a36608d6b821d65",
+    "output/manufacturing/images/layer_F_Cu.png": "c8f68ca15b5318a7c87934b98e55e3606d2125b87f926c3976f762b4280f83b4",
     "output/manufacturing/images/pcb_back.png": "a1d638032779abd0d2cf9203a2b057d7d966d6a09d3b2202951f0f40cee229b7",
-    "output/manufacturing/images/pcb_copper.png": "ed307062f76c38c377ffbf767736673134ab80db5bf20a2162e0fee8fd743edd",
-    "output/manufacturing/images/pcb_front.png": "87f21df9b847288603b793378960cfcd51a70cdbff831cc10b6e46a36be4c491",
+    "output/manufacturing/images/pcb_copper.png": "c8715c079c5167892ce2a59a5da86620e4162bf4e676653ca39ce6bfaccebd1d",
+    "output/manufacturing/images/pcb_front.png": "aa4ffadac1c2f99a2dee4fe1badecf35572b4cae30c0ed16290840d9472f58b9",
     "output/manufacturing/images/schematic_charlieplex_3x3.png": "f5847921cad05d82fe2f86088dc9376f905bbbc9c36f262b78f23a34d1dfb6ec",
-    "output/manufacturing/kct-check.json": "a712bbb11e518be843ffd46ed7e3707509a3df36b83709fb8ddec83c848fbd76",
-    "output/manufacturing/kicad_project.zip": "0ed17650e2d61dbf2ec0f2a775b4f86c170eefb4c5a544d2193e4ddab3805944",
+    "output/manufacturing/kct-check.json": "d98cb361bc6a50e27382b47f1b422b9f4f4d423bbb3bac24c3deb56b0fa3b44f",
+    "output/manufacturing/kicad_project.zip": "cbb1e5e618c03f4fed20c5d5852d21cec49274c83303c49520613b6f8505909f",
     "output/manufacturing/lvs.json": "356b61ec235c657fe133747d662656d6f96f88531c6e0e77250dee36c9dab123",
-    "output/manufacturing/manifest.json": "912e3b7fbf672ac8feee60caecbb5d8efa7ad465b57d8be36a40a6536d830389",
-    "output/manufacturing/native-drc.json": "055450843c869b3ad231806eb47b8e3f9bcdfa12bbd1c25e77743603c6fa3cd9",
-    "output/manufacturing/native-erc.json": "1869cfce91f214b26a94cf2957ae9df2f6687721f200455e562a086f9ba6a130",
+    "output/manufacturing/manifest.json": "9d3ac512031b1c9a1467cf32cfadb2ad05feda4e4a5d5057c7eef1f6078eb648",
+    "output/manufacturing/native-drc.json": "30f490ba0f0d7004a2bc0d9a5f295c1417bfaa2483ce69b30be568e16490778a",
+    "output/manufacturing/native-erc.json": "7b2c88dfddd55b13968f44a1cb5818d7735fb2146b11815ef969546415bcd39b",
     "output/manufacturing/project.kct": "ad81a3e98f42c046320478e23207dedcde13832d39765b062d9e0e094e539093",
-    "output/manufacturing/report.md": "37629fa4a4b142287918bf304894c2e12bf5d1403cd10fbf40e352e2d8d72860",
-    "output/manufacturing/report.pdf": "391a5d0f6e6f27532fe6584ac0f87ce325a3e663cb34af65f1e498f97a5403ec",
-    "output/manufacturing/schematic.pdf": "8d517e027b7f91af94a0ce8fcbf6e51a1e433f7aaf1faa1a6b104c3c9bea90ac",
-    "output/manufacturing.zip": "a59fd775d28f03ee557a2d966ad9712fa15e7bc5174a33c5149a3b6a0989b934",
+    "output/manufacturing/report.md": "0c86c8c2a0726c418eefc22d22dbc8b7cd0e0b9cf47e6a64afb3cb1dbe68f7b9",
+    "output/manufacturing/report.pdf": "22e3e41554701af9545395503d11124c49469f301745e9f9c302d184683155e3",
+    "output/manufacturing/schematic.pdf": "c129a5b64441d9250208fb0759b18a1c3cad4908d891198c3c76c6aa735530d3",
+    "output/manufacturing.zip": "31f673e9d42874c62f8025bad118d91fbf2fc27c4a9670ae6fc71089b163d514",
     "output/net_class_map.json": "2bdcf6380955551f1c15bb6179d6809d064cebf7646cf282f4da0c065d1c6ac1",
     "output/readiness/drill-relocations.json": "351f29e31e6ba3cda6b367a9d7b65356b2c96017adbb1f25cfcbe71593d825d0",
     "output/readiness/drill-replay.txt": "1ae5102bcf32ff201b37db084f0c1477eddf066c6ff611859fa0922bc95758ad",
-    "output/readiness/fill-consistency.json": "6cc6d2624ac1b19da88e4a6f0aa380551666f059e3a727f8b5c57e16186fe9ad",
-    "output/readiness/fill-refilled/charlieplex_3x3.kicad_pro": "c151d047aecc35b8dcffb8df692c7be105c4864a8cfe66a899aefcdc7689ae38",
-    "output/readiness/fill-refilled/charlieplex_3x3_routed.kicad_dru": "94043e6c5e8e06fbb8e5841f354070022dfc6fd6971756669c3b1ecac2d2fbe7",
-    "output/readiness/fill-refilled/charlieplex_3x3_routed.kicad_pcb": "cb39664c7c36d2a1ece95b72d2749750ab238bec59c28ddd583a9a7743e3ff8f",
-    "output/readiness/fill-refilled/charlieplex_3x3_routed.kicad_pro": "229dbb7c91a7eb4314d94b8e7a7e1d339b978e129f67675a941d7a0d7b1aac19",
-    "output/readiness/fill-saved/charlieplex_3x3.kicad_pro": "c151d047aecc35b8dcffb8df692c7be105c4864a8cfe66a899aefcdc7689ae38",
-    "output/readiness/fill-saved/charlieplex_3x3_routed.kicad_dru": "94043e6c5e8e06fbb8e5841f354070022dfc6fd6971756669c3b1ecac2d2fbe7",
-    "output/readiness/fill-saved/charlieplex_3x3_routed.kicad_pcb": "cb39664c7c36d2a1ece95b72d2749750ab238bec59c28ddd583a9a7743e3ff8f",
-    "output/readiness/fill-saved/charlieplex_3x3_routed.kicad_pro": "229dbb7c91a7eb4314d94b8e7a7e1d339b978e129f67675a941d7a0d7b1aac19",
-    "output/readiness/kct-check.json": "a712bbb11e518be843ffd46ed7e3707509a3df36b83709fb8ddec83c848fbd76",
+    "output/readiness/fill-consistency.json": "5614004dadf3c12147ae1d4b88c495c6fa4adfb96a2a086606c13e03e5537608",
+    "output/readiness/fill-refilled/charlieplex_3x3_routed.kicad_dru": "b995a131e858fc9f81150ce3eab2b8da1a1403e59a66f6d6d69dac52826f5191",
+    "output/readiness/fill-refilled/charlieplex_3x3_routed.kicad_pcb": "8a9f6e650ee35db869f62c603ea2654c0edf28b36556fdd3ee942b611859289f",
+    "output/readiness/fill-refilled/charlieplex_3x3_routed.kicad_pro": "5ea235d2344128ba7d00b691dc988b000f7ab4da9e0853ebce3eef4b4f765f32",
+    "output/readiness/fill-saved/charlieplex_3x3_routed.kicad_dru": "b995a131e858fc9f81150ce3eab2b8da1a1403e59a66f6d6d69dac52826f5191",
+    "output/readiness/fill-saved/charlieplex_3x3_routed.kicad_pcb": "8a9f6e650ee35db869f62c603ea2654c0edf28b36556fdd3ee942b611859289f",
+    "output/readiness/fill-saved/charlieplex_3x3_routed.kicad_pro": "5ea235d2344128ba7d00b691dc988b000f7ab4da9e0853ebce3eef4b4f765f32",
+    "output/readiness/kct-check.json": "d98cb361bc6a50e27382b47f1b422b9f4f4d423bbb3bac24c3deb56b0fa3b44f",
     "output/readiness/known-issues.json": "927f73935d73651e68be7a88d0009acfb6c39a3fa84f247ce518737da35c8328",
-    "output/readiness/native-drc-raw.json": "210547c7747132d4f5fe3bd9a7f7710f70d27b04ff497022bae0b70b96f978c9",
-    "output/readiness/native-drc.json": "055450843c869b3ad231806eb47b8e3f9bcdfa12bbd1c25e77743603c6fa3cd9",
-    "output/readiness/native-erc.json": "1869cfce91f214b26a94cf2957ae9df2f6687721f200455e562a086f9ba6a130",
-    "output/readiness/refilled-native/native-drc-raw.json": "210547c7747132d4f5fe3bd9a7f7710f70d27b04ff497022bae0b70b96f978c9",
-    "output/readiness/refilled-native/native-drc.json": "055450843c869b3ad231806eb47b8e3f9bcdfa12bbd1c25e77743603c6fa3cd9",
-    "package_release.py": "e68b0976f601a1e303e9ae3fcaebf7ef4a79dfb80062f6b09559c4cd55ba0043",
+    "output/readiness/native-drc-raw.json": "73e5e47518f26a8a7dad258654d16d830f0a03d169f46e36e7b8e6657cc58cc0",
+    "output/readiness/native-drc.json": "30f490ba0f0d7004a2bc0d9a5f295c1417bfaa2483ce69b30be568e16490778a",
+    "output/readiness/native-erc.json": "7b2c88dfddd55b13968f44a1cb5818d7735fb2146b11815ef969546415bcd39b",
+    "output/readiness/refilled-native/native-drc-raw.json": "73e5e47518f26a8a7dad258654d16d830f0a03d169f46e36e7b8e6657cc58cc0",
+    "output/readiness/refilled-native/native-drc.json": "30f490ba0f0d7004a2bc0d9a5f295c1417bfaa2483ce69b30be568e16490778a",
+    "package_release.py": "15e5a349b4f0d4ac56e155959674c3af62917c369f3d64becb8f28ba9abc7185",
     "project.kct": "ad81a3e98f42c046320478e23207dedcde13832d39765b062d9e0e094e539093",
     "route_demo.py": "2cf2c25a5051a0c7f95ea8a5ee82b7955aae1862c2a50ca4f2228616b5de215b"
   },
+  "source_pcb": "output/charlieplex_3x3_routed.kicad_pcb",
   "report_sources": {
-    "output/readiness/native-drc.json": "cb39664c7c36d2a1ece95b72d2749750ab238bec59c28ddd583a9a7743e3ff8f",
-    "output/readiness/native-drc-raw.json": "cb39664c7c36d2a1ece95b72d2749750ab238bec59c28ddd583a9a7743e3ff8f"
+    "output/readiness/native-drc.json": "8a9f6e650ee35db869f62c603ea2654c0edf28b36556fdd3ee942b611859289f",
+    "output/readiness/native-drc-raw.json": "8a9f6e650ee35db869f62c603ea2654c0edf28b36556fdd3ee942b611859289f"
   },
   "cpl_rotations": {
     "sidecar": null,

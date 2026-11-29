@@ -7,7 +7,35 @@ This keeps behavior identical between ``kct readiness`` and
 ``python -m kicad_tools.cli.readiness_cmd``.
 """
 
-__all__ = ["run_readiness_command"]
+import argparse
+
+__all__ = ["add_readiness_voltage_map", "run_readiness_command"]
+
+
+class _ReadinessVoltageMap(argparse.Action):
+    def __call__(self, parser, namespace, values, option_string=None):
+        if getattr(namespace, self.dest, None) is not None:
+            raise argparse.ArgumentError(
+                self,
+                "--voltage-map accepts one voltage map. Declare multiple installation states "
+                "in the project TOML using [[readiness.hv_state]].",
+            )
+        setattr(namespace, self.dest, values)
+
+
+def add_readiness_voltage_map(parser: argparse.ArgumentParser, *, dest: str) -> None:
+    parser.add_argument(
+        "--voltage-map",
+        dest=dest,
+        action=_ReadinessVoltageMap,
+        metavar="FILE",
+        help=(
+            "Per-net voltage map JSON (as `kct creepage --voltage-map`): derive the "
+            "HV requirement per pair from |V_a - V_b| instead of one flat working "
+            "voltage. Requires --hv-standard and --hv-pollution-degree. The map's "
+            "sha256 is recorded in the HV evidence. Supply one map per receipt."
+        ),
+    )
 
 
 def run_readiness_command(args) -> int:

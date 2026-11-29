@@ -669,3 +669,66 @@ reproductions, the pass-through and margin keepers, the tab entry, the
 exposed-beyond-outline error, and the translation sweep). Two pins in
 `tests/test_mask_copper_own_pad_8858.py` that used `pad:custom` as a
 stand-in for "unverified shape" moved to `pad:custom:padstack`.
+
+## One land, two descriptions (issue #10758)
+
+Measured 2026-11-28 on main `fa2bbce9b` and again with the fix, pinned
+toolchain (`KCT_KICAD_DOCKER=1`, kicad-cli **10.0.6**), interim JLCPCB policy
+(0.09 mm error / 0.15 mm warning). The board is the public fine-pitch
+fixture's U1 (`tests/test_pour_completion_neck_9424.py`, `thermal=True`): the
+1.00 x 4.00 mm GND thermal pad at (118.1875, 110) inside a 1.30 x 4.30 mm
+copper-only pad, described two ways:
+
+- **copper and mask on the central pad** — two pads "29" on GND, the inner
+  one on F.Cu and F.Mask;
+- **separate mask aperture** — the copper-only pad "29" under an unnumbered,
+  unnetted F.Mask-only pad (#10323).
+
+One 0.15 mm GND segment on F.Cu from (120, 110), pad U1/2's centre, ending at
+x = 118.80 (its cap 0.0375 mm short of the opening, on the land under mask)
+and at x = 118.65 (inside the opening). `kct check fine.kicad_pcb --mfr
+jlcpcb --format json` per board, coverage complete in all four runs, and the
+pinned plot `kicad-cli pcb export gerbers --layers F.Cu,B.Cu,F.Mask,B.Mask
+--no-x2` read with the Gerbonara oracle.
+
+**Films.** Symmetric difference between the two descriptions **0.0 mm²** on
+each of F.Cu, B.Cu, F.Mask and B.Mask, and also between the two track ends
+(both ends lie inside the land's copper). Within the land, F.Cu is exactly the
+1.30 x 4.30 mm rectangle (5.59 mm²) and F.Mask exactly the 1.00 x 4.00 mm
+aperture (4.00 mm²): the films do not contain the track's end.
+
+**The segment against `pad:U1/29` (GND), before the fix:**
+
+| track end | relation, clearance | copper and mask on central pad | separate aperture |
+|---|---|---|---|
+| 118.80 | `disjoint`, 0.037501 mm, 0 mm², `own_pad_entry=false` | `violation`, **error** (condition 2) | `within_own_pad`, info |
+| 118.65 | `overlap`, 0 mm, 0.0144606 mm², `own_pad_entry=true` | `within_own_pad`, info | `within_own_pad`, info |
+
+Through the inner pad, the opening's owner copper was that pad alone, so the
+track's end lay outside it and condition 2 (direct connection) failed;
+through the separate aperture the same opening is judged against the land
+(#10323), whose copper contains the end. Same films, same owner (`U1/29`,
+GND), same clearance: a different verdict, decided by the footprint's
+description alone.
+
+**After the fix.** Both descriptions read `within_own_pad` at info for both
+ends: 3 `mask_to_copper` findings, 0 errors, and on F.Mask a nominal exposure
+of `registration_or_near_pad_only` 0 / `no_nominal_exposure` 3, identical
+between them. The other rules' errors on this board (`silk_over_copper`,
+`silkscreen_over_pad`, `single_pad_net`) are unrelated and keep the exit code
+at 2.
+
+**Not established.** A fabricator's disposition of a track that stops under
+mask 0.0375 mm short of an opening. The class follows the separate aperture,
+whose land the same track enters; no fab row for that shape has been observed.
+
+Controls under the same policy (`tests/test_mask_copper_compound_land_10758.py`,
+and the pinned-film case in `tests/test_mask_copper_native.py`): the end
+inside the opening; a different-net segment (error, both nets named); a
+pass-through and a track running along the opening's edge (condition 4); the
+#10323 shunt's FORCE entry (info) and SENSE overlap (error); and the land left
+on its own pad's copper — error, condition 2 — for another pad of the terminal
+at the opening, another pad number, net or footprint, an aperture overhanging
+its copper, a container with an opening of its own, and an unnumbered or
+unnetted masked pad. The separate aperture's own controls (a second land, an
+overhanging aperture) are unchanged.

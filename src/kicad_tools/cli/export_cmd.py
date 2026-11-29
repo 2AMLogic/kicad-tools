@@ -29,6 +29,19 @@ STACKUP_ID_CHOICES: tuple[str, ...] = ("JLC04161H-3313", "JLC04161H-7628")
 STACKUP_ID_HELP = (
     "Verify this factory construction against actual PCB layers and bundle ordering metadata"
 )
+USE_PROJECT_RULES_HELP = (
+    "Use the sibling KiCad project's native rules. Verify the exported copper against the saved PCB. "
+    "The target manufacturer still selects package formats and preflight checks. "
+    "Use --no-silk-fix to preserve the authored silkscreen as well."
+)
+# Likewise shared with the unified ``kct export`` subparser (Issue #10492).
+VERIFY_REVIEWED_COPPER_HELP = (
+    "Publish only when every copper layer of the package's Gerbers equals a native plot of "
+    "the saved board, taken before any rule was written or zone refilled (Issue #10492). "
+    "Changed copper withholds the package, leaves the checked-out sources untouched and "
+    "writes a diagnostic report beside the output directory; the manifest names the "
+    "reviewed PCB by SHA-256. Cannot be combined with --no-gerbers"
+)
 
 
 def _boards_arg(value: str) -> int:
@@ -139,6 +152,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip KiCad project ZIP creation",
     )
+    parser.add_argument("--use-project-rules", action="store_true", help=USE_PROJECT_RULES_HELP)
     parser.add_argument(
         "--no-ampacity-rules",
         action="store_true",
@@ -332,6 +346,12 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--verify-reviewed-copper",
+        dest="verify_reviewed_copper",
+        action="store_true",
+        help=VERIFY_REVIEWED_COPPER_HELP,
+    )
+    parser.add_argument(
         "--format",
         dest="output_format",
         default="text",
@@ -358,6 +378,7 @@ def build_manufacturing_config(
     include_report: bool = True,
     include_project_zip: bool = True,
     emit_ampacity_rules: bool = True,
+    emit_drc_constraints: bool = True,
     auto_lcsc: bool = True,
     no_spec: bool = False,
     spec_path: Path | None = None,
@@ -382,6 +403,7 @@ def build_manufacturing_config(
     keep_build_artifacts: bool = False,
     silk_fix: bool = True,
     via_land_overlap: bool = False,
+    verify_reviewed_copper: bool = False,
 ) -> ManufacturingConfig:
     """Build the ``PreflightConfig`` + ``ManufacturingConfig`` ``kct export`` uses.
 
@@ -431,6 +453,7 @@ def build_manufacturing_config(
         include_report=include_report,
         include_project_zip=include_project_zip,
         emit_ampacity_rules=emit_ampacity_rules,
+        emit_drc_constraints=emit_drc_constraints,
         auto_lcsc=auto_lcsc,
         no_spec=no_spec,
         spec_path=spec_path,
@@ -447,6 +470,7 @@ def build_manufacturing_config(
         keep_build_artifacts=keep_build_artifacts,
         silk_fix=silk_fix,
         via_land_overlap=via_land_overlap,
+        verify_reviewed_copper=verify_reviewed_copper,
     )
 
 
@@ -506,6 +530,27 @@ def run_export(args: argparse.Namespace) -> int:
         print(f"Error: --merge-lcsc-from file not found: {merge_lcsc_from}", file=sys.stderr)
         return 1
 
+    # Issue #10492: refused here, before any output directory exists.  The
+    # library refuses the same combination for callers that build the config
+    # themselves.
+    verify_reviewed_copper = getattr(args, "verify_reviewed_copper", False)
+    use_project_rules = getattr(args, "use_project_rules", False)
+    if use_project_rules and not pcb_path.with_suffix(".kicad_pro").is_file():
+        print(
+            f"Error: --use-project-rules needs {pcb_path.with_suffix('.kicad_pro')}",
+            file=sys.stderr,
+        )
+        return 1
+    if use_project_rules and not args.no_gerbers:
+        verify_reviewed_copper = True
+    if verify_reviewed_copper and args.no_gerbers:
+        print(
+            "Error: --verify-reviewed-copper compares the package's Gerber copper with the "
+            "saved board, so it cannot be combined with --no-gerbers.",
+            file=sys.stderr,
+        )
+        return 1
+
     # Determine output directory
     output_dir = Path(args.output) if args.output else pcb_path.parent / "manufacturing"
 
@@ -518,6 +563,7 @@ def run_export(args: argparse.Namespace) -> int:
         include_report=not args.no_report,
         include_project_zip=not args.no_project_zip,
         emit_ampacity_rules=not getattr(args, "no_ampacity_rules", False),
+        emit_drc_constraints=not use_project_rules,
         auto_lcsc=args.auto_lcsc and not args.no_auto_lcsc,
         no_spec=getattr(args, "no_spec", False),
         spec_path=spec_path,
@@ -542,6 +588,7 @@ def run_export(args: argparse.Namespace) -> int:
         keep_build_artifacts=getattr(args, "keep_build_artifacts", False),
         silk_fix=not getattr(args, "no_silk_fix", False),
         via_land_overlap=getattr(args, "via_land_overlap", False),
+        verify_reviewed_copper=verify_reviewed_copper,
     )
 
     pkg = ManufacturingPackage(
@@ -571,6 +618,9 @@ def run_export(args: argparse.Namespace) -> int:
             print(f"  Output directory: {result.output_dir}")
             for f in result.all_files:
                 print(f"  - {f.name}")
+            if verify_reviewed_copper:
+                # Issue #10492: nothing is prepared or plotted on a dry run.
+                print("  (The reviewed-copper comparison runs on a real export, not on a dry run.)")
         # A refusal the real run would raise (Issue #10431: an invalid
         # purchasing row) must not hide behind a dry run's file listing.
         if result.errors:
@@ -629,6 +679,9 @@ def run_export(args: argparse.Namespace) -> int:
         if result.silk_fix is not None:
             # Issue #9799: the default silk legalisation pass outcome.
             json_result["silk_fix"] = result.silk_fix
+        if result.reviewed_copper is not None:
+            # Issue #10492: the reviewed-copper comparison, published or withheld.
+            json_result["reviewed_copper"] = result.reviewed_copper
         print(json.dumps(json_result, indent=2))
         return 0 if result.success else 1
 
@@ -675,6 +728,15 @@ def run_export(args: argparse.Namespace) -> int:
             print(f"  [ok] Project ZIP: {result.project_zip_path.name}")
         if result.manifest_path:
             print(f"  [ok] Manifest: {result.manifest_path.name}")
+        # Issue #10492: name the board whose saved copper the package was verified against.
+        reviewed_copper = result.reviewed_copper
+        if reviewed_copper is not None and reviewed_copper["status"] == "identical":
+            reviewed_pcb = reviewed_copper["reviewed_pcb"]
+            print(
+                f"  [ok] Reviewed copper: all {len(reviewed_copper['layers'])} layer(s) equal "
+                f"the saved {reviewed_pcb['name']} (sha256 {reviewed_pcb['sha256']}); the "
+                "checked-out sources were not modified"
+            )
 
     if result.errors:
         print(f"\n{len(result.errors)} error(s) during export:", file=sys.stderr)

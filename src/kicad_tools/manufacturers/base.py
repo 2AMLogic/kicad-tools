@@ -50,9 +50,14 @@ def load_design_rules_from_yaml(manufacturer_id: str) -> dict[str, DesignRules]:
 
     data = _load_yaml(yaml_path)
     rules = {}
+    # Issue #10803: one process-level finished trace-width tolerance per
+    # profile, attached to every stackup config the file defines.
+    tolerance = load_trace_width_tolerance(manufacturer_id)
 
     for config_name, config_data in data.get("design_rules", {}).items():
-        rules[config_name] = DesignRules(**config_data)
+        config = dict(config_data)
+        config.setdefault("trace_width_tolerance", tolerance)
+        rules[config_name] = DesignRules(**config)
 
     return rules
 
@@ -148,6 +153,207 @@ class DfmThresholdTable:
             ):
                 return e
         return None
+
+
+#: Allowed ``basis`` values of a :class:`TraceWidthTolerance` (Issue #10803).
+#: ``capability_page`` is the fab's published figure; ``order_confirmed`` is a
+#: minimum the fab confirmed for a specific order or trace class.
+TRACE_WIDTH_TOLERANCE_BASES: tuple[str, ...] = ("capability_page", "order_confirmed")
+
+
+@dataclass(frozen=True)
+class TraceWidthTolerance:
+    """The lower bound on a trace's *finished* width, with provenance (Issue #10803).
+
+    IPC-2221 ampacity is checked against the width drawn in the artwork, but
+    the fab etches to a tolerance: JLCPCB publishes +/-20 % on track width,
+    so a bar drawn at 5.50 mm may arrive at 4.40 mm. This model carries that
+    bound so ``path_ampacity`` can screen a nominal pass against the copper
+    the board will actually have. Exactly one bound form is set:
+
+    Attributes:
+        minus_pct: Relative reduction, in percent of the artwork width
+            (``20.0`` -> 80 % of nominal). Must lie in ``[0, 100)``.
+        minus_mm: Absolute reduction in mm. Never negative.
+        min_finished_width_mm: A confirmed finished-width floor in mm. It
+            never inflates copper: a segment narrower than the floor falls
+            back to ``fallback`` (the process/order tolerance) instead.
+        source: Where the figure comes from (a capability-page URL or an
+            order-confirmation reference). Mandatory.
+        basis: One of :data:`TRACE_WIDTH_TOLERANCE_BASES`.
+        retrieved: ISO date the source was read. Mandatory.
+        label: Optional short name of the fabricator or order, for messages.
+    """
+
+    source: str
+    basis: str
+    retrieved: str
+    minus_pct: float | None = None
+    minus_mm: float | None = None
+    min_finished_width_mm: float | None = None
+    label: str = ""
+
+    def __post_init__(self) -> None:
+        """Reject a malformed or unattributed tolerance (fail closed).
+
+        Mirrors :class:`DfmThreshold`: provenance is mandatory per number, and
+        a tolerance with no bound, two bounds, or an out-of-range one is a
+        declaration error rather than something to coerce or ignore.
+        """
+        import math
+
+        bounds = [
+            name
+            for name in ("minus_pct", "minus_mm", "min_finished_width_mm")
+            if getattr(self, name) is not None
+        ]
+        if len(bounds) != 1:
+            raise ValueError(
+                "trace_width_tolerance must set exactly one of 'minus_pct', 'minus_mm' "
+                f"or 'min_finished_width_mm', got {bounds or 'none'}"
+            )
+        for name in ("source", "retrieved"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"trace_width_tolerance missing non-empty {name!r}")
+        if self.basis not in TRACE_WIDTH_TOLERANCE_BASES:
+            raise ValueError(
+                f"trace_width_tolerance 'basis' must be one of "
+                f"{', '.join(TRACE_WIDTH_TOLERANCE_BASES)}, got {self.basis!r}"
+            )
+
+        def _finite(name: str) -> float:
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+            ):
+                raise ValueError(f"trace_width_tolerance {name!r} must be a finite number")
+            return float(value)
+
+        if self.minus_pct is not None and not 0.0 <= _finite("minus_pct") < 100.0:
+            raise ValueError(
+                f"trace_width_tolerance 'minus_pct' must be in [0, 100), got {self.minus_pct}"
+            )
+        if self.minus_mm is not None and _finite("minus_mm") < 0.0:
+            raise ValueError(
+                f"trace_width_tolerance 'minus_mm' must not be negative, got {self.minus_mm}"
+            )
+        if self.min_finished_width_mm is not None and _finite("min_finished_width_mm") <= 0.0:
+            raise ValueError(
+                "trace_width_tolerance 'min_finished_width_mm' must be positive, "
+                f"got {self.min_finished_width_mm}"
+            )
+
+    @property
+    def bound(self) -> str:
+        """The bound form's name: ``minus_pct``, ``minus_mm`` or ``min_finished_width_mm``."""
+        for name in ("minus_pct", "minus_mm", "min_finished_width_mm"):
+            if getattr(self, name) is not None:
+                return name
+        raise AssertionError("TraceWidthTolerance always has exactly one bound")
+
+    def derated_width_mm(
+        self, artwork_width_mm: float, *, fallback: TraceWidthTolerance | None = None
+    ) -> float:
+        """The finished-width lower bound of a trace drawn ``artwork_width_mm`` wide.
+
+        A ``min_finished_width_mm`` floor never inflates copper: a segment
+        narrower than the floor is derated by ``fallback`` (the active
+        process/order tolerance) instead, or left at its artwork width when
+        there is none. The other two forms reduce the artwork width and never
+        return a negative figure.
+        """
+        if self.min_finished_width_mm is not None:
+            if artwork_width_mm >= self.min_finished_width_mm:
+                return self.min_finished_width_mm
+            if fallback is not None:
+                return fallback.derated_width_mm(artwork_width_mm)
+            return artwork_width_mm
+        if self.minus_pct is not None:
+            return max(0.0, artwork_width_mm * (1.0 - self.minus_pct / 100.0))
+        return max(0.0, artwork_width_mm - float(self.minus_mm or 0.0))
+
+    def describe(self) -> str:
+        """The bound and its provenance, concisely, for findings and reports."""
+        if self.minus_pct is not None:
+            bound = f"-{self.minus_pct:g}%"
+        elif self.minus_mm is not None:
+            bound = f"-{self.minus_mm:g}mm"
+        else:
+            bound = f"min {self.min_finished_width_mm:g}mm"
+        where = self.label or self.basis.replace("_", " ")
+        return f"{bound} track-width tolerance ({where}: {self.source}, retrieved {self.retrieved})"
+
+    def to_dict(self) -> dict[str, object]:
+        """The bound that is set plus its provenance, in the sidecar/YAML form."""
+        data: dict[str, object] = {
+            self.bound: getattr(self, self.bound),
+            "source": self.source,
+            "basis": self.basis,
+            "retrieved": self.retrieved,
+        }
+        if self.label:
+            data["label"] = self.label
+        return data
+
+    @classmethod
+    def from_dict(cls, data: object, *, where: str) -> TraceWidthTolerance:
+        """Build from a mapping (profile YAML or sidecar JSON), naming ``where`` in errors.
+
+        Unknown keys are rejected so a misspelled bound cannot silently drop
+        the tolerance.
+        """
+        if not isinstance(data, dict):
+            raise ValueError(f"{where} must be an object, got {data!r}")
+        known = {
+            "minus_pct",
+            "minus_mm",
+            "min_finished_width_mm",
+            "source",
+            "basis",
+            "retrieved",
+            "label",
+        }
+        unknown = sorted(set(data) - known)
+        if unknown:
+            raise ValueError(f"{where} has unsupported key(s): {', '.join(unknown)}")
+
+        def _text(name: str) -> str:
+            # A missing or non-string value becomes the empty string, which
+            # ``__post_init__`` rejects as missing provenance.
+            value = data.get(name)
+            return value if isinstance(value, str) else ""
+
+        try:
+            return cls(
+                source=_text("source"),
+                basis=_text("basis"),
+                retrieved=_text("retrieved"),
+                minus_pct=data.get("minus_pct"),
+                minus_mm=data.get("minus_mm"),
+                min_finished_width_mm=data.get("min_finished_width_mm"),
+                label=_text("label"),
+            )
+        except ValueError as e:
+            raise ValueError(f"{where}: {e}") from e
+
+
+def load_trace_width_tolerance(manufacturer_id: str) -> TraceWidthTolerance | None:
+    """Load the ``trace_width_tolerance:`` block of a fab's YAML (``None`` if absent).
+
+    A profile without verified tolerance data keeps ``None`` and never
+    inherits another fabricator's figure (Issue #10803). A block that is
+    present but malformed raises ``ValueError``.
+    """
+    yaml_path = _DATA_DIR / f"{manufacturer_id}.yaml"
+    if not yaml_path.exists():
+        return None
+    raw = _load_yaml(yaml_path).get("trace_width_tolerance")
+    if raw is None:
+        return None
+    return TraceWidthTolerance.from_dict(raw, where=f"{manufacturer_id} trace_width_tolerance")
 
 
 def load_dfm_thresholds(manufacturer_id: str) -> DfmThresholdTable | None:
@@ -444,6 +650,18 @@ class DesignRules:
     # supplies this value. Without one, only the published width floor applies.
     trace_width_warning_mm: float | None = None
 
+    # A configured band grades silk on plated/non-plated component drills
+    # as errors and silk on via drills as informational (#9033). None keeps
+    # the existing advisory grade. JLCPCB's configured 0.0 mm detects overlap.
+    silk_to_hole_danger_mm: float | None = None
+
+    # Appended last to preserve positional constructor order. The fab's
+    # finished trace-width lower bound with its provenance (Issue #10803),
+    # read from the profile YAML's top-level ``trace_width_tolerance`` block.
+    # ``None`` means no tolerance data is recorded for this fab: path ampacity
+    # is checked at nominal artwork width only and says so.
+    trace_width_tolerance: TraceWidthTolerance | None = None
+
     def __post_init__(self) -> None:
         """Enforce ``min_inner_clearance_mm <= min_clearance_mm`` (Issue #9113).
 
@@ -514,6 +732,7 @@ class DesignRules:
             "min_copper_to_edge_mm": self.min_copper_to_edge_mm,
             "min_hole_to_edge_mm": self.min_hole_to_edge_mm,
             "min_hole_to_hole_mm": self.min_hole_to_hole_mm,
+            "silk_to_hole_danger_mm": self.silk_to_hole_danger_mm,
             "min_silkscreen_width_mm": self.min_silkscreen_width_mm,
             "min_silkscreen_height_mm": self.min_silkscreen_height_mm,
             "min_solder_mask_dam_mm": self.min_solder_mask_dam_mm,
@@ -541,6 +760,11 @@ class DesignRules:
             "blind_buried_vias_supported": self.blind_buried_vias_supported,
             "micro_vias_supported": self.micro_vias_supported,
             "trace_width_warning_mm": self.trace_width_warning_mm,
+            "trace_width_tolerance": (
+                self.trace_width_tolerance.to_dict()
+                if self.trace_width_tolerance is not None
+                else None
+            ),
         }
 
 

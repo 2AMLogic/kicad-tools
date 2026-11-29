@@ -19,10 +19,14 @@ from kicad_tools.cli.runner import find_kicad_cli
 from kicad_tools.validate.mask_copper_geometry import QUALIFIED_NATIVE_VERSIONS
 
 ROOT = Path(__file__).resolve().parents[2]
-SUITE = "tests/test_mask_copper_native.py"
+SUITES = (
+    "tests/test_mask_copper_native.py",
+    "tests/test_board_04_mask_copper_gate_10740.py",
+)
 REQUIRED_WITNESSES = {
     "test_native_merged_bridge_exposes_third_copper_with_multiple_contributors",
     "test_native_repeated_pad_numbers_do_not_share_owner_exclusion",
+    "test_the_leg_fails_on_a_seeded_mask_violation",
 }
 
 
@@ -91,7 +95,7 @@ def probe(directory: Path) -> dict:
 
 
 def validate_results(report: Path) -> int:
-    """Require executed, successful cases and both named material witnesses."""
+    """Require successful cases and every named witness in the native suite."""
     root = ET.parse(report).getroot()
     for suite in root.iter("testsuite"):
         if any(int(suite.get(key, "0")) for key in ("failures", "errors", "skipped")):
@@ -126,7 +130,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.executable,
             "-m",
             "pytest",
-            SUITE,
+            *SUITES,
             "-o",
             "addopts=",
             "--no-cov",

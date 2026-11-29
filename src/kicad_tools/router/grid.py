@@ -1450,6 +1450,7 @@ class RoutingGrid:
         from .fixed_copper import FixedFillObstacles
 
         self.fixed_fills = FixedFillObstacles()
+        self.authored_pour_regions: dict[tuple[int, str], list[BaseGeometry | None]] = {}
         self.authored_arc_copper: dict[str, list[tuple[int, BaseGeometry | None]]] = {}
         # Issue #10164: footprint copper polygons (``fp_poly``) by layer name, in sheet frame.
         self.authored_footprint_poly_copper: dict[str, list[BaseGeometry | None]] = {}

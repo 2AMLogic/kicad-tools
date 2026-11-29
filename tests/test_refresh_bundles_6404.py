@@ -4,6 +4,9 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
+import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -11,6 +14,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+import yaml
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "scripts" / "boards" / "refresh_bundles_6404.py"
@@ -137,7 +141,8 @@ def _fake_drc(mod, monkeypatch, violations: list[dict]) -> None:
     def run(cmd, **_):
         out = Path(cmd[cmd.index("--output") + 1])
         out.write_text(json.dumps({"violations": violations, "unconnected_items": []}))
-        return type("Proc", (), {"returncode": 5 if violations else 0, "stderr": ""})()
+        # The gate omits --exit-code-violations, so real kicad-cli exits 0 on findings.
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
     monkeypatch.setattr(mod, "run", run)
 
@@ -205,6 +210,71 @@ def test_archive_is_current(mod, tmp_path):
     assert not mod.archive_is_current(archive, [tmp_path])
     mod.rr.write_deterministic_zip(archive, {"missing.txt": b"m"})
     assert not mod.archive_is_current(archive, [tmp_path])
+
+
+def test_archive_is_current_requires_pinned_members_with_their_bytes(mod, tmp_path):
+    (tmp_path / "a.txt").write_text("a")
+    archive = tmp_path / "x.zip"
+    mod.rr.write_deterministic_zip(archive, {"a.txt": b"a"})
+    assert not mod.archive_is_current(archive, [tmp_path], pinned={"map.json": b"m"})
+    mod.rr.write_deterministic_zip(archive, {"a.txt": b"a", "map.json": b"old"})
+    assert not mod.archive_is_current(archive, [tmp_path], pinned={"map.json": b"m"})
+    mod.rr.write_deterministic_zip(archive, {"a.txt": b"a", "map.json": b"m"})
+    # A pinned member is never looked up under the search roots.
+    assert mod.archive_is_current(archive, [tmp_path], pinned={"map.json": b"m"})
+
+
+def _legacy_project(tmp_path, mod):
+    """Board 06's shape: checked-basename project archive, no map member (Issue #10637)."""
+    board = tmp_path / "06-diffpair-test"
+    out = board / "output"
+    out.mkdir(parents=True)
+    for name, data in {
+        "board.kicad_sch": b"sch",
+        "board_routed.kicad_pcb": b"routed",
+        "board_routed.kicad_pro": b"pro",
+        "board_routed.kicad_dru": b"dru",
+        "net_class_map.json": b'{"selected": true}',
+    }.items():
+        (out / name).write_bytes(data)
+    cfg = mod.rr.BoardConfig(
+        routed_pcb="output/board_routed.kicad_pcb",
+        schematic="output/board.kicad_sch",
+        tier="jlcpcb",
+        erc=(),
+        archives=(("output/kicad_project.zip", ("output",)),),
+    )
+    return board, out, cfg
+
+
+def test_legacy_project_archive_gains_the_selected_map(mod, tmp_path):
+    board, out, cfg = _legacy_project(tmp_path, mod)
+    members = {
+        "board_routed.kicad_pcb": b"routed",
+        "board_routed.kicad_pro": b"pro",
+        "board_routed.kicad_dru": b"dru",
+    }
+    archive = out / "kicad_project.zip"
+    mod.rr.write_deterministic_zip(archive, members)
+    assert mod.bundle_is_stale(board, cfg)
+    assert mod.stage_project_map(board, cfg) == ["net_class_map.json"]
+    assert not mod.bundle_is_stale(board, cfg)
+    with zipfile.ZipFile(archive) as z:
+        assert z.read("net_class_map.json") == b'{"selected": true}'
+        assert {n: z.read(n) for n in members} == members
+        names = z.namelist()
+    # The extracted board resolves exactly the map the verifier compares.
+    from kicad_tools.sidecars import net_class_map_sidecar_candidates
+
+    assert [
+        p.as_posix()
+        for p in net_class_map_sidecar_candidates("board_routed.kicad_pcb")
+        if p.as_posix() in names
+    ] == ["net_class_map.json"]
+    assert mod.stage_project_map(board, cfg) == []
+    # A changed selected map makes the archive stale again.
+    (out / "net_class_map.json").write_bytes(b"changed")
+    assert mod.bundle_is_stale(board, cfg)
 
 
 def test_write_targets_never_adds_files(mod, tmp_path):
@@ -440,7 +510,10 @@ def _board07_release_board(
             "status": "ready",
             "blockers": [],
             "metrics": {},
-            "inputs": {},
+            "inputs": {
+                p.relative_to(board).as_posix(): mod.sha256(p)
+                for p in (routed.with_suffix(".kicad_pro"), routed.with_suffix(".kicad_dru"))
+            },
             "checked_at": BOARD07_BUNDLE_CHECKED_AT,
         }
     )
@@ -516,6 +589,17 @@ def test_board07_stale_summaries_repaired_on_a_current_bundle(mod, tmp_path, mon
     )
 
     assert mod.refresh_bundle(board, BOARD07_BUNDLE_CHECKED_AT, build_dir=build) == []
+
+
+def test_board07_refresh_binds_a_new_native_rules_file(mod, tmp_path, monkeypatch):
+    board, build = _board07_release_board(mod, tmp_path, monkeypatch)
+    rules = board / "output/board.kicad_dru"
+    rules.write_text('(version 1)\n(rule "signal width" (constraint track_width (min 0.18mm)))\n')
+
+    mod.refresh_bundle(board, BOARD07_BUNDLE_CHECKED_AT, build_dir=build)
+
+    receipt = json.loads((board / "output/readiness.json").read_bytes())
+    assert receipt["inputs"]["output/board.kicad_dru"] == mod.sha256(rules)
 
 
 def test_board07_rules_refusal_preserves_the_release_byte_for_byte(mod, tmp_path, monkeypatch):
@@ -852,18 +936,59 @@ def test_board04_published_drc_preflight_matches_the_final_report(mod):
 
 
 def test_board04_bundle_recognizes_the_delivered_project_names(mod, tmp_path):
-    from kicad_tools.export.manufacturing import _create_project_zip
+    from kicad_tools.export.manufacturing import ManufacturingPackage, ManufacturingResult
 
     board = tmp_path / "04-stm32-devboard"
     shutil.copytree(REPO / "boards" / board.name, board)
     cfg = mod.rr.BOARDS[board.name]
     routed = board / cfg.routed_pcb
-    _create_project_zip(
-        routed, routed.parent / "manufacturing", schematic_path=board / cfg.schematic
-    )
+    package = ManufacturingPackage(routed, board / cfg.schematic, manufacturer=cfg.tier)
+    output = routed.parent / "manufacturing"
+    result = ManufacturingResult(output_dir=output)
+    package._generate_project_zip(output, result)
+    assert result.project_zip_path == output / "kicad_project.zip", result.errors
     assert not mod.bundle_is_stale(board, cfg)
     routed.write_bytes(routed.read_bytes() + b"\n")
     assert mod.bundle_is_stale(board, cfg)
+
+
+@pytest.mark.parametrize("change", ["metadata", "copper", "added", "removed", "first", "corrupt"])
+def test_board04_recipe_keeps_only_member_identical_project_zips(
+    mod, tmp_path, monkeypatch, change
+):
+    board = tmp_path / "04-stm32-devboard"
+    cfg = mod.rr.BOARDS[board.name]
+    bundle = mod.BUNDLES[board.name]
+    project = board / "output/manufacturing/kicad_project.zip"
+    project.parent.mkdir(parents=True)
+    routed = board / cfg.routed_pcb
+    routed.write_text(PCB.replace("(at 1 2)", "(at 2 2)") if change == "copper" else PCB)
+    original = {"board.kicad_pcb": PCB.encode(), "fp-lib-table": b"(fp_lib_table)"}
+    if change == "removed":
+        original["obsolete.kicad_dru"] = b"(version 1)"
+    if change != "first":
+        mod.rr.write_deterministic_zip(project, original)
+    if change == "corrupt":
+        project.write_bytes(b"incomplete zip")
+    previous = project.read_bytes() if project.is_file() else None
+
+    exported = {"fp-lib-table": b"(fp_lib_table)", "board.kicad_pcb": routed.read_bytes()}
+    if change == "added":
+        exported["board.kicad_dru"] = b"(version 1)"
+
+    def export(cmd, **kwargs):
+        with zipfile.ZipFile(project, "w", compression=zipfile.ZIP_STORED) as archive:
+            for name, data in exported.items():
+                archive.writestr(name, data)
+        assert project.read_bytes() != previous
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    monkeypatch.delenv("SOURCE_DATE_EPOCH", raising=False)
+    monkeypatch.setattr(mod, "run", export)
+    mod.stage_recipe_manufacturing(board, cfg, bundle)
+    assert (project.read_bytes() == previous) == (change == "metadata")
+    with zipfile.ZipFile(project) as archive:
+        assert {name: archive.read(name) for name in archive.namelist()} == exported
 
 
 def test_board04_stale_report_cannot_validate_its_own_preflight(mod, tmp_path):
@@ -985,32 +1110,1145 @@ def test_board04_legacy_writers_are_gone():
     assert "NOT re-pinned" not in (boards / "regenerate_boards_03_04_6076.py").read_text()
 
 
-def _parity_bundle(mod, tmp_path, monkeypatch, report: dict):
+# --------------------------------------------------------------------------- parity gate (#10764)
+PARITY_SKIPPED_STDERR = (
+    "Failed to fetch schematic netlist for parity tests.\n"
+    "Schematic parity tests require a fully annotated schematic."
+)
+CLEAN_PARITY_REPORT = {
+    "date": "new",
+    "violations": [],
+    "unconnected_items": [],
+    "schematic_parity": [],
+}
+ROOT_SHEET = '(kicad_sch (title "root sheet"))\n'
+
+
+def _parity_project(mod, tmp_path):
+    """A staged board whose routed PCB is paired with a root sheet and local libraries.
+
+    Returns ``(board, cfg, bundle, committed)``; ``committed`` is the parity report
+    copy the gate rewrites only when its findings change.
+    """
     board, cfg = _staged(tmp_path)
-    committed = board / "output" / "native-drc.json"
-    committed.write_text(json.dumps({"date": "old", "violations": [], "unconnected_items": []}))
+    out = board / "output"
+    cfg.schematic = "output/board.kicad_sch"
+    (out / "board.kicad_sch").write_text(ROOT_SHEET)
+    (out / "sym-lib-table").write_text("(sym_lib_table)\n")
+    (out / "board.kicad_sym").write_text("(kicad_symbol_lib)\n")
+    for suffix in (".kicad_pro", ".kicad_dru"):
+        (out / "board_routed.kicad_pcb").with_suffix(suffix).write_text(suffix)
+    committed = out / "native-drc.json"
+    committed.write_text(
+        json.dumps(
+            {"date": "old", "violations": [], "unconnected_items": [], "schematic_parity": []}
+        )
+    )
     bundle = mod.BundleConfig(manufacturer="jlcpcb", parity_drc_reports=("output/native-drc.json",))
-
-    def run(cmd, **_):
-        Path(cmd[cmd.index("--output") + 1]).write_text(json.dumps(report))
-        return type("Proc", (), {"returncode": 0, "stderr": ""})()
-
-    monkeypatch.setattr(mod, "run", run)
     return board, cfg, bundle, committed
 
 
+def _fake_run(
+    mod, monkeypatch, reply=CLEAN_PARITY_REPORT, *, raw=None, stderr="", rc=0, write=True
+):
+    """Stand in for a gated tool run: kicad-cli, ``kct check`` or a board's check script.
+
+    Writes *raw* (or the JSON of *reply*, clean for both DRC gates by default) to the
+    command's ``--output`` path, or its last argument, unless ``write`` is false.
+    Returns the commands it was asked to run.
+    """
+    calls: list[list[str]] = []
+
+    def run(cmd, **_):
+        calls.append(cmd)
+        if write:
+            report = Path(cmd[cmd.index("--output") + 1] if "--output" in cmd else cmd[-1])
+            if isinstance(raw, bytes):
+                report.write_bytes(raw)
+            else:
+                report.write_text(raw if raw is not None else json.dumps(reply))
+        return subprocess.CompletedProcess(cmd, rc, stdout="", stderr=stderr)
+
+    monkeypatch.setattr(mod, "run", run)
+    return calls
+
+
+def test_parity_drc_compares_against_the_root_schematic_and_its_libraries(
+    mod, tmp_path, monkeypatch
+):
+    """kicad-cli reads ``<pcb-stem>.kicad_sch`` next to the board and nothing else (#7147)."""
+    board, cfg, bundle, committed = _parity_project(mod, tmp_path)
+    seen: dict[str, object] = {}
+
+    def run(cmd, **_):
+        pcb = Path(cmd[-1])
+        seen["pcb"] = pcb.read_text()
+        seen["sheet"] = pcb.with_suffix(".kicad_sch").read_text()
+        seen["siblings"] = sorted(p.name for p in pcb.parent.iterdir())
+        Path(cmd[cmd.index("--output") + 1]).write_text(json.dumps(CLEAN_PARITY_REPORT))
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(mod, "run", run)
+    before = committed.read_bytes()
+    mod.gate_parity_drc(board, cfg, bundle)
+    assert seen["pcb"] == PCB
+    assert seen["sheet"] == ROOT_SHEET
+    assert {
+        "sym-lib-table",
+        "board.kicad_sym",
+        "board_routed.kicad_pro",
+        "board_routed.kicad_dru",
+    } <= set(seen["siblings"])
+    assert not any(name.endswith(".kicad_prl") for name in seen["siblings"])
+    assert committed.read_bytes() == before
+
+
+def test_parity_drc_refuses_a_skipped_comparison(mod, tmp_path, monkeypatch):
+    """The gate used to stage no root sheet and read kicad-cli's skip as a clean board.
+
+    Unable to fetch the schematic netlist, kicad-cli says so on stderr, exits 0 and
+    still writes ``"schematic_parity": []`` (Issue #7077).
+    """
+    board, cfg, bundle, committed = _parity_project(mod, tmp_path)
+    calls = _fake_run(mod, monkeypatch, stderr=PARITY_SKIPPED_STDERR)
+    before = committed.read_bytes()
+    with pytest.raises(mod.GateFailure, match="skipped the schematic parity"):
+        mod.gate_parity_drc(board, cfg, bundle)
+    assert committed.read_bytes() == before
+    assert len(calls) == 1
+
+
+PARITY_RUN_FAULTS = [
+    pytest.param({"rc": 3}, "complete report", id="load-failure"),
+    pytest.param({"rc": 5}, "status 5", id="unexpected-exit-5"),
+    pytest.param({"raw": '{"violations": ['}, "complete report", id="truncated-json"),
+    pytest.param({"stderr": PARITY_SKIPPED_STDERR}, "skipped the schematic parity", id="skipped"),
+    pytest.param(
+        {"reply": {"violations": [], "unconnected_items": []}},
+        "schematic_parity",
+        id="missing-parity",
+    ),
+    pytest.param(
+        {"reply": {"violations": [], "schematic_parity": []}},
+        "unconnected_items",
+        id="missing-opens",
+    ),
+    pytest.param(
+        {"reply": {"unconnected_items": [], "schematic_parity": []}},
+        "violations",
+        id="missing-violations",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_PARITY_REPORT, "unconnected_items": {}}},
+        "unconnected_items",
+        id="object-opens",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_PARITY_REPORT, "unconnected_items": None}},
+        "unconnected_items",
+        id="null-opens",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_PARITY_REPORT, "schematic_parity": [None]}},
+        "schematic_parity",
+        id="null-finding",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_PARITY_REPORT, "schematic_parity": [{}]}},
+        "schematic_parity",
+        id="untyped-finding",
+    ),
+]
+
+
+@pytest.mark.parametrize(("fault", "reason"), PARITY_RUN_FAULTS)
+def test_parity_drc_refuses_invalid_runs_before_writing_staged_evidence(
+    mod, tmp_path, monkeypatch, fault, reason
+):
+    board, cfg, bundle, committed = _parity_project(mod, tmp_path)
+    _fake_run(mod, monkeypatch, **fault)
+    before = committed.read_bytes()
+    with pytest.raises(mod.GateFailure, match=reason):
+        mod.gate_parity_drc(board, cfg, bundle)
+    assert committed.read_bytes() == before
+
+
+def test_parity_drc_refuses_a_board_without_its_root_schematic(mod, tmp_path, monkeypatch):
+    board, cfg, bundle, committed = _parity_project(mod, tmp_path)
+    (board / cfg.schematic).unlink()
+    calls = _fake_run(mod, monkeypatch)
+    before = committed.read_bytes()
+    with pytest.raises(mod.GateFailure, match="root schematic"):
+        mod.gate_parity_drc(board, cfg, bundle)
+    assert calls == []
+    assert committed.read_bytes() == before
+
+
+def test_parity_drc_refusal_records_the_actual_findings(mod, tmp_path, monkeypatch):
+    """Board 04's real parity result: 51 net assignments and one missing U1 field."""
+    board, cfg, bundle, committed = _parity_project(mod, tmp_path)
+    parity = [{"type": "net_conflict", "severity": "warning"}] * 51 + [
+        {"type": "footprint_symbol_field_mismatch", "severity": "warning"}
+    ]
+    _fake_run(mod, monkeypatch, {**CLEAN_PARITY_REPORT, "schematic_parity": parity})
+    with pytest.raises(mod.GateFailure) as refused:
+        mod.gate_parity_drc(board, cfg, bundle)
+    assert "'parity': 52" in str(refused.value)
+    assert "footprint_symbol_field_mismatch=1, net_conflict=51" in str(refused.value)
+
+
 def test_parity_drc_refuses_a_finding_and_writes_nothing(mod, tmp_path, monkeypatch):
-    seeded = {"date": "new", "violations": [{"type": "clearance", "severity": "error"}]}
-    board, cfg, bundle, committed = _parity_bundle(mod, tmp_path, monkeypatch, seeded)
+    board, cfg, bundle, committed = _parity_project(mod, tmp_path)
+    violation = {"type": "clearance", "severity": "error"}
+    _fake_run(mod, monkeypatch, {**CLEAN_PARITY_REPORT, "violations": [violation]})
     before = committed.read_bytes()
     with pytest.raises(mod.GateFailure, match="schematic parity"):
         mod.gate_parity_drc(board, cfg, bundle)
     assert committed.read_bytes() == before
 
 
-def test_parity_drc_keeps_committed_report_when_only_the_date_differs(mod, tmp_path, monkeypatch):
-    clean = {"date": "new", "violations": [], "unconnected_items": []}
-    board, cfg, bundle, committed = _parity_bundle(mod, tmp_path, monkeypatch, clean)
-    before = committed.read_bytes()
-    mod.gate_parity_drc(board, cfg, bundle)
-    assert committed.read_bytes() == before
+@pytest.mark.parametrize(("fault", "reason"), PARITY_RUN_FAULTS)
+def test_parity_refusal_preserves_the_published_package(
+    mod, tmp_path, monkeypatch, capsys, unanchored_clock, fault, reason
+):
+    """A refused comparison publishes nothing: the last package stays as committed."""
+    board = _fake_board(tmp_path)
+    committed = board / "output" / "native-drc.json"
+    committed.write_text(json.dumps(CLEAN_PARITY_REPORT))
+    before = {p: p.read_bytes() for p in board.rglob("*") if p.is_file()}
+    monkeypatch.setitem(
+        mod.rr.BOARDS,
+        board.name,
+        mod.rr.BoardConfig(
+            routed_pcb="output/board_routed.kicad_pcb",
+            schematic="output/board.kicad_sch",
+            tier="jlcpcb",
+            erc=(),
+            archives=(("output/manufacturing/kicad_project.zip", ("output",)),),
+        ),
+    )
+    monkeypatch.setitem(
+        mod.BUNDLES,
+        board.name,
+        mod.BundleConfig(manufacturer="jlcpcb", parity_drc_reports=("output/native-drc.json",)),
+    )
+    monkeypatch.setattr(
+        mod, "stage_refill", lambda staged, cfg: {"changed": False, "fill_identical": True}
+    )
+    monkeypatch.setattr(mod, "gate_saved_fill_drc", lambda staged, cfg: b"")
+    _fake_run(mod, monkeypatch, **fault)
+
+    def must_not_replot(*_, **_kwargs):
+        raise AssertionError("went past the parity gate")
+
+    monkeypatch.setattr(mod, "stage_replot", must_not_replot)
+    assert mod.main([str(board), "--checked-at", "2026-11-28T00:00:00+00:00"]) == 1
+    output = capsys.readouterr().out
+    assert "REFUSED:" in output and reason in output
+    assert f"nothing published for {board.name}" in output
+    assert {p: p.read_bytes() for p in board.rglob("*") if p.is_file()} == before
+
+
+# --------------------------------------------------------------------------- Board 04 on the pinned toolchain
+BOARD04 = REPO / "boards" / "04-stm32-devboard"
+PARITY_FINDINGS_CLEAN = 52
+PARITY_TYPES_CLEAN = {"net_conflict": 51, "footprint_symbol_field_mismatch": 1}
+
+
+def _toolchain_refusal() -> str | None:
+    """Why the pinned evidence toolchain is unavailable, or ``None`` if it is."""
+    from kicad_tools.cli.kicad_toolchain import KiCadEnvironmentError, evidence_toolchain
+
+    try:
+        with evidence_toolchain():
+            return None
+    except KiCadEnvironmentError as exc:
+        return str(exc)
+
+
+def _finding_types(parity: list[dict]) -> dict[str, int]:
+    counts: dict[str, int] = {}
+    for finding in parity:
+        counts[finding["type"]] = counts.get(finding["type"], 0) + 1
+    return dict(sorted(counts.items()))
+
+
+def _refuse_parity(
+    mod, monkeypatch, board: Path, real_run, mounts: list[Path]
+) -> tuple[str, list[dict]]:
+    """Run the real parity gate on *board*; return its refusal and the reports kicad-cli wrote.
+
+    *mounts* are bound into the pinned image under ``KCT_KICAD_DOCKER=1``: the gate
+    stages the board through symlinks, so every directory it reads must be visible.
+    """
+    from kicad_tools.cli.kicad_toolchain import evidence_toolchain
+
+    reports: list[dict] = []
+
+    def run(cmd, **kwargs):
+        proc = real_run(cmd, **kwargs)
+        reports.append(json.loads(Path(cmd[cmd.index("--output") + 1]).read_text()))
+        return proc
+
+    monkeypatch.setattr(mod, "run", run)
+    cfg, bundle = mod.rr.BOARDS[board.name], mod.BUNDLES[board.name]
+    with evidence_toolchain(mounts=mounts), pytest.raises(mod.GateFailure) as refused:
+        mod.gate_parity_drc(board, cfg, bundle)
+    return str(refused.value), reports
+
+
+@pytest.mark.parametrize(
+    "scenario", ["complete_project", "j1_value_changed", "missing_sheet"], ids=str
+)
+def test_board04_parity_gate_sees_the_real_root_sheet(mod, monkeypatch, tmp_path, scenario):
+    """The registered publisher's parity gate, on the real Board 04 (Issue #10764).
+
+    Staged without its root sheet the gate read kicad-cli's skipped comparison
+    as ``0 parity``.  With the complete project pinned KiCad reports 52 parity
+    warnings -- 51 net assignments and one missing U1 manufacturer field; a
+    changed J1 value adds a 53rd naming J1; without the sheet the gate must
+    refuse rather than succeed.  Every run leaves the package as committed: the
+    existing finding-free policy is enforced, nothing published.
+    """
+    refusal = _toolchain_refusal()
+    if refusal is not None:
+        pytest.skip(f"pinned evidence toolchain unavailable: {refusal}")
+    real_run = mod.run
+    board = tmp_path / "variant" / BOARD04.name
+    shutil.copytree(BOARD04, board)
+    sheet = board / "output" / "stm32_devboard.kicad_sch"
+    if scenario == "j1_value_changed":
+        text = sheet.read_text()
+        start = text.index('(property "Reference" "J1"')
+        end = text.index("(pin", start)
+        window = text[start:end]
+        assert window.count('(property "Value" "SWD-6"') == 1
+        sheet.write_text(
+            text[:start]
+            + window.replace('(property "Value" "SWD-6"', '(property "Value" "SWD-6-J1"')
+            + text[end:]
+        )
+    elif scenario == "missing_sheet":
+        sheet.unlink()
+    before = _tree(board)
+    message, reports = _refuse_parity(mod, monkeypatch, board, real_run, [tmp_path])
+    assert _tree(board) == before
+    if scenario == "missing_sheet":
+        assert reports == []
+        assert "root schematic" in message
+        return
+    parity = reports[0]["schematic_parity"]
+    if scenario == "complete_project":
+        assert f"'parity': {PARITY_FINDINGS_CLEAN}" in message
+        assert len(parity) == PARITY_FINDINGS_CLEAN
+        assert _finding_types(parity) == PARITY_TYPES_CLEAN
+        return
+    baseline = tmp_path / "baseline" / BOARD04.name
+    shutil.copytree(BOARD04, baseline)
+    _, clean = _refuse_parity(mod, monkeypatch, baseline, real_run, [tmp_path])
+    clean_parity = clean[0]["schematic_parity"]
+    assert len(clean_parity) == PARITY_FINDINGS_CLEAN
+    known = {json.dumps(finding, sort_keys=True) for finding in clean_parity}
+    extra = [finding for finding in parity if json.dumps(finding, sort_keys=True) not in known]
+    assert len(parity) == PARITY_FINDINGS_CLEAN + 1
+    assert f"'parity': {PARITY_FINDINGS_CLEAN + 1}" in message
+    assert len(extra) == 1
+    assert "J1" in extra[0]["description"]
+    assert [item["description"] for item in extra[0]["items"]] == ["Footprint J1"]
+
+
+# --------------------------------------------------------------------------- --check (#10692)
+def _tree(root: Path) -> dict[str, str]:
+    return {
+        p.relative_to(root).as_posix(): p.read_bytes()
+        for p in root.rglob("*")
+        if p.is_file() and "__pycache__" not in p.parts
+    }
+
+
+@pytest.fixture
+def unanchored_clock(monkeypatch):
+    """``SOURCE_DATE_EPOCH`` absent, as on a fresh runner; whatever ``main`` writes is undone."""
+    saved = os.environ.get("SOURCE_DATE_EPOCH")
+    monkeypatch.delenv("SOURCE_DATE_EPOCH", raising=False)
+    yield
+    if saved is None:
+        os.environ.pop("SOURCE_DATE_EPOCH", None)
+    else:
+        os.environ["SOURCE_DATE_EPOCH"] = saved
+
+
+def test_drift_exit_status_names_the_board_and_its_files(mod, capsys):
+    assert mod.drift_exit_status({}) == 0
+    assert "DRIFT" not in capsys.readouterr().out
+
+    drift = {"04-stm32-devboard": ["output/readiness/kct-check.json", "readiness.json"]}
+    assert mod.drift_exit_status(drift) == 1
+    out = capsys.readouterr().out
+    assert "04-stm32-devboard" in out
+    for name in drift["04-stm32-devboard"]:
+        assert name in out
+
+
+def test_source_date_epoch_accepts_the_committed_z_suffix(mod):
+    assert mod._source_date_epoch("2026-11-27T01:36:26Z") == "1795743386"
+    assert mod._source_date_epoch("2026-10-13T00:00:00+00:00") == "1791849600"
+    with pytest.raises(ValueError):
+        mod._source_date_epoch("yesterday")
+
+
+def test_check_exits_one_on_drift_and_publishes_nothing(
+    mod, tmp_path, monkeypatch, unanchored_clock
+):
+    board = _repin_board(mod, tmp_path, monkeypatch)
+    checked_at = "2026-10-18T00:00:00+00:00"
+    before = _tree(board)
+
+    assert mod.main([str(board), "--checked-at", checked_at, "--check"]) == 1
+    assert _tree(board) == before
+    assert os.environ["SOURCE_DATE_EPOCH"] == "1792281600"
+
+    # A real publish reaches the fixed point, after which the same check is clean.
+    assert mod.main([str(board), "--checked-at", checked_at]) == 0
+    after = _tree(board)
+    assert after != before
+    assert mod.main([str(board), "--checked-at", checked_at, "--check"]) == 0
+    assert _tree(board) == after
+
+
+def test_check_exits_one_when_a_committed_report_is_edited(
+    mod, tmp_path, monkeypatch, unanchored_clock, capsys
+):
+    board = _repin_board(mod, tmp_path, monkeypatch)
+    assert mod.main([str(board), "--checked-at", "2026-10-18T00:00:00+00:00"]) == 0
+    report = board / "output" / "drc_report.json"
+    edited = b'{"refilled": true, "summary": {"warnings": 5}}'
+    report.write_bytes(edited)
+
+    # No --checked-at: the check anchors itself to the value the publish committed.
+    assert mod.main([str(board), "--check"]) == 1
+    assert report.read_bytes() == edited
+    out = capsys.readouterr().out
+    assert board.name in out and "output/drc_report.json" in out
+
+
+def _check_report(rules: dict[str, int], *, noise: str = "") -> bytes:
+    violations = [
+        {"rule_id": r, "severity": "warning", "message": noise}
+        for r, n in rules.items()
+        for _ in range(n)
+    ]
+    return json.dumps(
+        {"summary": {"warnings": sum(rules.values())}, "violations": violations}
+    ).encode()
+
+
+def test_check_names_a_stale_check_report_on_a_current_bundle(
+    mod, tmp_path, monkeypatch, unanchored_clock, capsys
+):
+    """A self-consistent bundle whose committed per-rule counts disagree with the checker.
+
+    Issue #10692: Board 04's ``pour_slot`` read 5 against a fresh 4 while the
+    archive was current, so the refresh never re-ran the checker.  The stale
+    report itself must be named, not just ``readiness.json``.
+    """
+    board = _repin_board(mod, tmp_path, monkeypatch)
+    assert mod.main([str(board), "--checked-at", "2026-10-18T00:00:00+00:00"]) == 0
+    report = board / "output" / "manufacturing" / "check-report.json"
+    report.write_bytes(_check_report({"pour_slot": 5}))
+    monkeypatch.setattr(
+        mod, "run_check_report", lambda staged, cfg: _check_report({"pour_slot": 4})
+    )
+    before = report.read_bytes()
+
+    assert mod.main([str(board), "--check"]) == 1
+    assert report.read_bytes() == before
+    out = capsys.readouterr().out
+    assert "--check DRIFT" in out and "output/manufacturing/check-report.json" in out
+    assert "nothing to publish" not in out
+
+
+def test_check_detects_severity_drift_with_the_same_rule_counts(
+    mod, tmp_path, monkeypatch, unanchored_clock, capsys
+):
+    board = _repin_board(mod, tmp_path, monkeypatch)
+    assert mod.main([str(board), "--checked-at", "2026-10-18T00:00:00+00:00"]) == 0
+    target = board / "output" / "manufacturing" / "check-report.json"
+    old_rows = [
+        {"rule_id": "connector_edge_distance", "severity": "warning"},
+        {"rule_id": "pad_grid", "severity": "info"},
+    ]
+    new_rows = [
+        {"rule_id": "connector_edge_distance", "severity": "info"},
+        {"rule_id": "pad_grid", "severity": "warning"},
+    ]
+    target.write_text(json.dumps({"violations": old_rows}))
+    monkeypatch.setattr(
+        mod, "run_check_report", lambda staged, cfg: json.dumps({"violations": new_rows}).encode()
+    )
+    before = _tree(board)
+    assert mod.main([str(board), "--check"]) == 1
+    assert _tree(board) == before
+    output = capsys.readouterr().out
+    assert "--check DRIFT" in output and "output/manufacturing/check-report.json" in output
+
+
+def test_check_ignores_report_noise_that_is_not_a_rule_count(
+    mod, tmp_path, monkeypatch, unanchored_clock
+):
+    board = _repin_board(mod, tmp_path, monkeypatch)
+    assert mod.main([str(board), "--checked-at", "2026-10-18T00:00:00+00:00"]) == 0
+    report = board / "output" / "manufacturing" / "check-report.json"
+    report.write_bytes(_check_report({"pour_slot": 4}, noise="old wording"))
+    monkeypatch.setattr(
+        mod, "run_check_report", lambda staged, cfg: _check_report({"pour_slot": 4}, noise="new")
+    )
+    assert mod.main([str(board), "--check"]) == 0
+
+
+def test_rule_counts_reads_violations_and_rejects_non_reports(mod):
+    assert mod.rule_counts(_check_report({"pour_slot": 2, "x": 1})) == {
+        ("pour_slot", "warning"): 2,
+        ("x", "warning"): 1,
+    }
+    assert mod.rule_counts(b"not json") is None
+    assert mod.rule_counts(b'{"violations": [{"no_rule": 1}]}') is None
+    assert mod.rule_counts(b'{"violations": [{"rule_id": "pour_slot"}]}') is None
+    assert mod.rule_counts(b"{}") is None
+    assert mod.rule_counts(b'{"violations": "invalid"}') is None
+    assert mod.rule_counts(b'{"violations": []}') == {}
+
+
+def test_check_anchors_each_board_to_its_committed_checked_at(
+    mod, tmp_path, monkeypatch, unanchored_clock
+):
+    seen = []
+
+    def record(board, checked_at, **kwargs):
+        seen.append((board.name, checked_at, os.environ["SOURCE_DATE_EPOCH"], kwargs["dry_run"]))
+        return []
+
+    monkeypatch.setattr(mod, "refresh_bundle", record)
+    anchors = {
+        "04-stm32-devboard": "2026-11-27T01:36:26Z",
+        "07-matchgroup-test": "2026-10-13T00:00:00+00:00",
+    }
+    for name, checked_at in anchors.items():
+        (tmp_path / name / "output").mkdir(parents=True)
+        (tmp_path / name / "output" / "readiness.json").write_text(
+            json.dumps({"checked_at": checked_at})
+        )
+
+    argv = [*(str(tmp_path / name) for name in anchors), "--check"]
+    assert mod.main(argv) == 0
+    assert seen == [
+        ("04-stm32-devboard", "2026-11-27T01:36:26Z", "1795743386", True),
+        ("07-matchgroup-test", "2026-10-13T00:00:00+00:00", "1791849600", True),
+    ]
+
+    # A caller's own SOURCE_DATE_EPOCH wins over every board's anchor.
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "caller")
+    assert mod.main(argv) == 0
+    assert {entry[2] for entry in seen[2:]} == {"caller"}
+
+
+def test_checked_at_is_required_unless_check_reads_the_committed_one(
+    mod, tmp_path, monkeypatch, capsys
+):
+    board = _repin_board(mod, tmp_path, monkeypatch)
+    with pytest.raises(SystemExit) as exc:
+        mod.main([str(board)])
+    assert exc.value.code == 2
+    assert "--checked-at is required unless --check" in capsys.readouterr().err
+
+    # The fake board's readiness.json carries no checked_at.
+    with pytest.raises(SystemExit) as exc:
+        mod.main([str(board), "--check"])
+    assert exc.value.code == 2
+    err = capsys.readouterr().err
+    assert "unrecognized arguments" not in err
+    assert "unreadable in output/readiness.json" in err
+
+    (board / "output" / "readiness.json").write_text(json.dumps({"checked_at": "soon"}))
+    with pytest.raises(SystemExit) as exc:
+        mod.main([str(board), "--check"])
+    assert exc.value.code == 2
+    assert "is not an ISO timestamp" in capsys.readouterr().err
+
+
+def test_drift_exit_status_never_prints_clean_on_refused_or_blocked(mod, capsys):
+    assert mod.drift_exit_status({}, refused=["04-stm32-devboard"]) == 1
+    out = capsys.readouterr().out
+    assert "nothing to publish" not in out and "REFUSED 04-stm32-devboard" in out
+    assert mod.drift_exit_status({}, blocked=["04-stm32-devboard"]) == 1
+    out = capsys.readouterr().out
+    assert "nothing to publish" not in out and "BLOCKED 04-stm32-devboard" in out
+
+
+# --------------------------------------------------------------------------- --check remediation (#10727)
+DRIVER = "uv run python " + SCRIPT.relative_to(REPO).as_posix()
+CHECK_REPORT = "output/manufacturing/check-report.json"
+ANCHOR = "2026-10-18T00:00:00+00:00"
+
+
+def _stale_count_drift(mod, tmp_path, monkeypatch, unanchored_clock, capsys) -> tuple[Path, str]:
+    """A current bundle whose committed check report counts differ from a fresh run (5 vs 4).
+
+    Returns the board and the first ``--check``'s output.
+    """
+    board = _repin_board(mod, tmp_path, monkeypatch)
+    # The re-plot branch hashes the routed PCB's rule sidecars; the fake board has none.
+    for suffix in (".kicad_pro", ".kicad_dru"):
+        (board / "output" / f"board_routed{suffix}").write_text("rules")
+    assert mod.main([str(board), "--checked-at", ANCHOR]) == 0
+    (board / CHECK_REPORT).write_bytes(_check_report({"pour_slot": 5}))
+    (board / "output" / "manufacturing" / "fill-consistency.json").write_text("{}")
+    monkeypatch.setattr(
+        mod, "run_check_report", lambda staged, cfg: _check_report({"pour_slot": 4})
+    )
+    assert mod.main([str(board), "--check"]) == 1
+    return board, capsys.readouterr().out
+
+
+def _printed_remediation(out: str) -> list[str]:
+    """The driver arguments of the remediation line ``--check`` printed."""
+    (line,) = [line.strip() for line in out.splitlines() if line.strip().startswith(DRIVER + " ")]
+    return shlex.split(line)[len(DRIVER.split()) :]
+
+
+def _count_and_list(out: str, claimed: str) -> tuple[int, list[str]]:
+    """The count a log line claims, and the indented file lines printed under it."""
+    lines = out.splitlines()
+    start = next(i for i, line in enumerate(lines) if re.search(claimed, line))
+    files = []
+    for line in lines[start + 1 :]:
+        if not line.startswith("    "):
+            break
+        files.append(line.strip())
+    return int(re.search(claimed, lines[start]).group(1)), files
+
+
+def _stub_replot(mod, monkeypatch):
+    """The forced re-plot path's externals (the plot itself needs kicad-cli); wiring stays real."""
+    monkeypatch.setattr(mod, "stage_replot", lambda *a, **k: [])
+    monkeypatch.setattr(mod, "stage_project_map", lambda *a, **k: [])
+    monkeypatch.setattr(
+        mod, "gate_saved_fill_drc", lambda *a: b'{"violations": [], "unconnected_items": []}'
+    )
+    monkeypatch.setattr(
+        mod,
+        "stage_refill",
+        lambda s, c: {
+            "changed": False,
+            "before_sha256": "a",
+            "after_sha256": "a",
+            "fill_identical": True,
+            "deltas_mm2": {},
+        },
+    )
+
+
+def test_check_remediation_repairs_a_stale_check_report_on_a_current_bundle(
+    mod, tmp_path, monkeypatch, unanchored_clock, capsys
+):
+    """The command ``--check`` names, run as printed, makes the next ``--check`` exit 0.
+
+    Issue #10727: on a current archive a plain refresh never re-runs the checker, so
+    "refresh it with this driver (without --check)" published 0 files and left the
+    report at ``pour_slot=5``.  The re-plot path is what re-runs the checker.
+    """
+    board, out = _stale_count_drift(mod, tmp_path, monkeypatch, unanchored_clock, capsys)
+
+    argv = _printed_remediation(out)
+    assert "--check" not in argv and "--force-replot" in argv
+    assert argv[-2:] == ["--checked-at", ANCHOR]
+    assert "re-plotted" in out
+    # The job summary prints from "^== --check" onward, so the repair must follow it.
+    assert out.index(DRIVER) > out.index("== --check")
+
+    _stub_replot(mod, monkeypatch)
+    assert mod.main(argv) == 0
+    report = board / CHECK_REPORT
+    assert mod.rule_counts(report.read_bytes()) == {("pour_slot", "warning"): 4}
+    capsys.readouterr()
+    assert mod.main([str(board), "--check"]) == 0
+
+
+def test_check_remediation_for_a_stale_bundle_is_the_plain_refresh(
+    mod, tmp_path, monkeypatch, unanchored_clock, capsys
+):
+    """The other drift class: a bundle a plain refresh republishes keeps the plain repair."""
+    board = _repin_board(mod, tmp_path, monkeypatch)
+    assert mod.main([str(board), "--checked-at", ANCHOR, "--check"]) == 1
+    out = capsys.readouterr().out
+
+    argv = _printed_remediation(out)
+    assert "--force-replot" not in argv and "--check" not in argv
+    assert Path(argv[0]).resolve() == board.resolve()
+    assert argv[-2:] == ["--checked-at", ANCHOR]
+    assert out.index(DRIVER) > out.index("== --check")
+
+    assert mod.main(argv) == 0
+    capsys.readouterr()
+    assert mod.main([str(board), "--checked-at", ANCHOR, "--check"]) == 0
+
+
+def test_check_lists_the_targets_the_comparison_added_on_their_own_line(
+    mod, tmp_path, monkeypatch, unanchored_clock, capsys
+):
+    """Issue #10727: ``would publish 0 file(s)`` was followed by the file ``--check`` appended."""
+    _, out = _stale_count_drift(mod, tmp_path, monkeypatch, unanchored_clock, capsys)
+
+    assert _count_and_list(out, r"would publish (\d+) file") == (0, [])
+    assert _count_and_list(out, r"--check: (\d+) committed check report") == (1, [CHECK_REPORT])
+    assert _count_and_list(out, r"DRIFT .*: a fresh run would publish (\d+) file") == (
+        1,
+        [CHECK_REPORT],
+    )
+
+
+def test_check_remediation_names_each_directory_when_basenames_collide(mod, tmp_path, capsys):
+    """Issue #10727: two inputs sharing a basename each get their own repair, in their own class.
+
+    Keyed by basename, the second board overwrote the first's path, anchor and
+    check-only class, so the printed line re-plotted the wrong (clean) directory.
+    """
+    a, b = tmp_path / "A" / "06-diffpair-test", tmp_path / "B" / "06-diffpair-test"
+    drift = {str(a): ["output/readiness/kct-check.json"], str(b): ["output/manifest.json"]}
+    check_only = {str(a): ["output/readiness/kct-check.json"]}
+    boards = {str(a): a, str(b): b}
+    anchors = {str(a): ANCHOR, str(b): ANCHOR}
+
+    assert mod.drift_exit_status(drift, check_only=check_only, boards=boards, anchors=anchors) == 1
+    repairs = [
+        shlex.split(line.strip())[len(DRIVER.split()) :]
+        for line in capsys.readouterr().out.splitlines()
+        if line.strip().startswith(DRIVER + " ")
+    ]
+    assert repairs == [
+        [str(a), "--force-replot", "--checked-at", ANCHOR],
+        [str(b), "--checked-at", ANCHOR],
+    ]
+
+
+def test_check_remediation_keys_two_same_basename_boards_through_main(
+    mod, tmp_path, monkeypatch, capsys
+):
+    """Issue #10727: the collision, end to end through ``main()`` (not just ``drift_exit_status``).
+
+    ``_repin_board`` names every board ``99-fake``, so two calls under different
+    parents collide by basename.  Reverting ``key = str(board)`` in ``main()`` to
+    ``board.name`` makes A's drift print B's directory as the repair.
+    """
+    a = _repin_board(mod, tmp_path / "A", monkeypatch)
+    b = _repin_board(mod, tmp_path / "B", monkeypatch)
+    assert a.name == b.name
+    assert mod.main([str(a), str(b), "--checked-at", ANCHOR, "--check"]) == 1
+    repairs = [
+        shlex.split(line.strip())[len(DRIVER.split()) :]
+        for line in capsys.readouterr().out.splitlines()
+        if line.strip().startswith(DRIVER + " ")
+    ]
+    assert [r[0] for r in repairs] == [str(a), str(b)], repairs
+
+
+def test_check_remediation_quotes_a_checked_at_with_a_space(mod, tmp_path):
+    """Issue #10727: ``--checked-at`` accepts ``2026-11-27 01:36:26Z``; the line must stay one argv."""
+    spaced = "2026-11-27 01:36:26Z"
+    mod._source_date_epoch(spaced)  # the parser accepts it
+    line = mod.repair_command(tmp_path / "06-diffpair-test", spaced, force_replot=True)
+    assert shlex.split(line)[-2:] == ["--checked-at", spaced]
+
+
+def test_forced_preview_prints_a_replot_that_repairs_the_report(
+    mod, tmp_path, monkeypatch, unanchored_clock, capsys
+):
+    board, _ = _stale_count_drift(mod, tmp_path, monkeypatch, unanchored_clock, capsys)
+    _stub_replot(mod, monkeypatch)
+    assert mod.main([str(board), "--force-replot", "--check"]) == 1
+    preview = capsys.readouterr().out
+    assert CHECK_REPORT in preview
+
+    assert mod.main(_printed_remediation(preview)) == 0
+    assert mod.rule_counts((board / CHECK_REPORT).read_bytes()) == {("pour_slot", "warning"): 4}
+    assert mod.main([str(board), "--check"]) == 0
+
+
+def test_printed_repair_applies_each_requested_advisory_and_resolution(
+    mod, tmp_path, monkeypatch, capsys
+):
+    board = _repin_board(mod, tmp_path, monkeypatch)
+    assert (
+        mod.main(
+            [
+                str(board),
+                "--checked-at",
+                ANCHOR,
+                "--known-issue",
+                "7220:first old advisory:advisory",
+                "--known-issue",
+                "7221:second old advisory:advisory",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    erc_dir, build_dir = tmp_path / "saved ERC", tmp_path / "board build"
+    assert (
+        mod.main(
+            [
+                str(board),
+                "--check",
+                "--reuse-erc",
+                str(erc_dir),
+                "--build-dir",
+                str(build_dir),
+                "--resolve-known-issue",
+                "7220",
+                "--resolve-known-issue",
+                "7221",
+                "--known-issue",
+                "7301:operator's note:advisory",
+                "--known-issue",
+                "7302:second new advisory:advisory",
+            ]
+        )
+        == 1
+    )
+    repair = _printed_remediation(capsys.readouterr().out)
+    assert mod.main(repair) == 0
+
+    rel = "output/readiness/known-issues.json"
+    entries = json.loads((board / rel).read_bytes())["known_issues"]
+    assert {row["issue"]: row["summary"] for row in entries} == {
+        7301: "operator's note",
+        7302: "second new advisory",
+    }
+    receipt = json.loads((board / "output/readiness.json").read_bytes())
+    assert receipt["known_issues"] == entries
+    assert receipt["inputs"][rel] == mod.sha256(board / rel)
+    assert repair[repair.index("--reuse-erc") + 1] == str(erc_dir)
+    assert repair[repair.index("--build-dir") + 1] == str(build_dir)
+    assert mod.main([str(board), "--check"]) == 0
+
+
+def test_drift_workflow_checks_every_bundle_and_never_runs_per_pr(mod):
+    workflow = yaml.safe_load((REPO / ".github/workflows/nightly-bundle-drift.yml").read_text())
+    triggers = workflow[True] if True in workflow else workflow["on"]
+    assert set(triggers) == {"schedule", "workflow_dispatch"}
+
+    job = workflow["jobs"]["bundle-drift"]
+    assert job["container"]["image"] == "${{ needs.kicad_pin.outputs.image }}"
+    run = next(
+        step["run"] for step in job["steps"] if "refresh_bundles_6404.py" in step.get("run", "")
+    )
+    assert "--check" in run.split()
+    assert {Path(word).name for word in run.split() if word.startswith("boards/")} == set(
+        mod.BUNDLES
+    )
+
+
+# --------------------------------------------------------------------------- saved-fill and check gates (#10823)
+CLEAN_SAVED_FILL_REPORT = {"violations": [], "unconnected_items": []}
+SAVED_FILL_RUN_FAULTS = [
+    pytest.param({"rc": 1}, "status 1", id="exit-1"),
+    pytest.param({"rc": 3}, "could not load the board", id="exit-3-load-failure"),
+    pytest.param({"rc": 5}, "status 5", id="exit-5"),
+    pytest.param({"rc": -9}, "SIGKILL", id="killed"),
+    pytest.param({"raw": ""}, "empty", id="empty-report"),
+    pytest.param({"raw": '{"violations": ['}, "not valid JSON", id="truncated-json"),
+    pytest.param({"raw": b'{"violations": "\xff"}'}, "not valid UTF-8", id="not-utf8"),
+    pytest.param({"reply": {"unconnected_items": []}}, "violations", id="missing-violations"),
+    pytest.param({"reply": {"violations": []}}, "unconnected_items", id="missing-opens"),
+    pytest.param(
+        {"reply": {**CLEAN_SAVED_FILL_REPORT, "unconnected_items": None}},
+        "unconnected_items",
+        id="null-opens",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_SAVED_FILL_REPORT, "unconnected_items": {}}},
+        "unconnected_items",
+        id="object-opens",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_SAVED_FILL_REPORT, "violations": {}}},
+        "violations",
+        id="object-violations",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_SAVED_FILL_REPORT, "violations": [None]}},
+        r"violations\[0\]",
+        id="null-violation",
+    ),
+    pytest.param(
+        {"reply": {**CLEAN_SAVED_FILL_REPORT, "violations": ["clearance"]}},
+        r"violations\[0\]",
+        id="string-violation",
+    ),
+]
+
+
+@pytest.mark.parametrize(("fault", "reason"), SAVED_FILL_RUN_FAULTS)
+def test_saved_fill_drc_refuses_invalid_runs(mod, tmp_path, monkeypatch, fault, reason):
+    """A non-zero exit or an incomplete report is a refusal, never a clean board.
+
+    The gate read the exit status not at all, let a truncated report raise
+    ``JSONDecodeError`` past the driver's handler and counted a report without
+    its ``unconnected_items`` array as zero unconnected (Issue #10823).
+    """
+    board, cfg = _staged(tmp_path)
+    _fake_run(mod, monkeypatch, **fault)
+    with pytest.raises(mod.GateFailure, match=reason):
+        mod.gate_saved_fill_drc(board, cfg)
+
+
+def test_saved_fill_findings_refuses_malformed_entries(mod):
+    """Every violation must be an object; ``items`` is only inspected for the zone match."""
+    for entry in (None, "clearance", ["clearance"], 3):
+        with pytest.raises(mod.GateFailure, match=r"violations\[0\] is not an object"):
+            mod.saved_fill_findings({"violations": [entry], "unconnected_items": []})
+    violation = {"type": "clearance", "severity": "error", "items": None}
+    findings = mod.saved_fill_findings({"violations": [violation], "unconnected_items": []})
+    assert findings == {"errors": 1, "zone_clearance": 0, "unconnected": 0}
+    violation["items"] = ["Zone [GND]", {"description": None}, {"description": "Zone [GND] on In1"}]
+    assert (
+        mod.saved_fill_findings({"violations": [violation], "unconnected_items": []})[
+            "zone_clearance"
+        ]
+        == 1
+    )
+
+
+@pytest.mark.parametrize(("fault", "reason"), SAVED_FILL_RUN_FAULTS)
+def test_saved_fill_refusal_preserves_the_published_package(
+    mod, tmp_path, monkeypatch, capsys, unanchored_clock, fault, reason
+):
+    """A refused saved-fill DRC publishes nothing: the last package stays as committed."""
+    board = _fake_board(tmp_path)
+    before = _tree(board)
+    monkeypatch.setitem(
+        mod.rr.BOARDS,
+        board.name,
+        mod.rr.BoardConfig(
+            routed_pcb="output/board_routed.kicad_pcb",
+            schematic="output/board.kicad_sch",
+            tier="jlcpcb",
+            erc=(),
+            archives=(("output/manufacturing/kicad_project.zip", ("output",)),),
+        ),
+    )
+    monkeypatch.setitem(mod.BUNDLES, board.name, mod.BundleConfig(manufacturer="jlcpcb"))
+    monkeypatch.setattr(
+        mod, "stage_refill", lambda staged, cfg: {"changed": False, "fill_identical": True}
+    )
+    _fake_run(mod, monkeypatch, **fault)
+
+    def must_not_replot(*_, **_kwargs):
+        raise AssertionError("went past the saved-fill gate")
+
+    monkeypatch.setattr(mod, "stage_replot", must_not_replot)
+    assert mod.main([str(board), "--checked-at", "2026-11-28T00:00:00+00:00"]) == 1
+    output = capsys.readouterr().out
+    assert "REFUSED:" in output and re.search(reason, output)
+    assert f"nothing published for {board.name}" in output
+    assert _tree(board) == before
+
+
+#: A passing report as ``kct check --output`` writes it, verdict and all.
+CHECK_PASSING = {
+    "summary": {"errors": 0, "warnings": 0, "infos": 0, "passed": True},
+    "violations": [],
+    "meta_checks": {"overall": "PASSED"},
+    "verdict": "pass",
+    "exit_code": 0,
+}
+#: Board 04's check script records no ``verdict``; its accepted warnings ride
+#: under a PASSED rollup and it exits 0 (``check_manufacturing.py``).
+CHECK_WITH_WARNINGS = {
+    "summary": {"errors": 0, "warnings": 4, "infos": 0, "passed": True},
+    "violations": [{"rule_id": "pour_slot", "severity": "warning"}] * 4,
+    "meta_checks": {"overall": "PASSED"},
+}
+CHECK_ENCODING_FAULTS = [
+    pytest.param(
+        {"raw": json.dumps(CHECK_PASSING).encode("utf-16")}, "not valid UTF-8", id="utf-16"
+    ),
+    pytest.param(
+        {"rc": 2, "raw": json.dumps(CHECK_WITH_WARNINGS).encode("utf-32")},
+        "not valid UTF-8",
+        id="utf-32",
+    ),
+]
+CHECK_RUN_FAULTS = [
+    pytest.param({"rc": 1}, "exited with status 1", id="exit-1"),
+    pytest.param({"rc": 3}, "exited with status 3", id="exit-3"),
+    pytest.param({"rc": -9}, "killed by signal 9", id="killed"),
+    pytest.param({"write": False}, "did not produce a report", id="no-report"),
+    pytest.param({"raw": ""}, "empty", id="empty-report"),
+    pytest.param({"raw": '{"summary": {'}, "not valid JSON", id="truncated-json"),
+    pytest.param({"raw": b'{"summary": "\xff"}'}, "not valid UTF-8", id="not-utf8"),
+    *CHECK_ENCODING_FAULTS,
+    pytest.param({"raw": "[]"}, "summary", id="array-report"),
+    pytest.param({"reply": {"violations": []}}, "summary", id="missing-summary"),
+    pytest.param({"reply": {"summary": [], "violations": []}}, "summary", id="list-summary"),
+    pytest.param({"reply": {"summary": {}}}, "violations", id="missing-violations"),
+    pytest.param(
+        {"reply": {"summary": {}, "violations": {}}}, "violations", id="object-violations"
+    ),
+    pytest.param({"rc": 2}, "claims a pass", id="exit-2-verdict-pass"),
+    pytest.param(
+        {
+            "rc": 2,
+            "reply": {
+                "summary": {"errors": 0, "warnings": 0},
+                "violations": [],
+                "meta_checks": {"overall": "PASSED"},
+            },
+        },
+        "claims a pass",
+        id="exit-2-script-pass",
+    ),
+]
+
+
+def _check_cfg(mod, check_script: str | None = None):
+    return mod.rr.BoardConfig(
+        routed_pcb="output/board_routed.kicad_pcb",
+        schematic="output/board.kicad_sch",
+        tier="jlcpcb",
+        erc=(),
+        archives=(),
+        check_script=check_script,
+    )
+
+
+def _fake_check(mod, monkeypatch, **fault):
+    """``_fake_run`` for the check gate: a fault without a ``reply`` starts from a pass."""
+    _fake_run(mod, monkeypatch, fault.pop("reply", CHECK_PASSING), **fault)
+
+
+@pytest.mark.parametrize("check_script", [None, "check_board.py"], ids=["kct", "script"])
+@pytest.mark.parametrize(("fault", "reason"), CHECK_RUN_FAULTS)
+def test_run_check_report_refuses_invalid_runs(
+    mod, tmp_path, monkeypatch, check_script, fault, reason
+):
+    """A crashed checker, or a report that is unreadable or contradicts its exit, is refused.
+
+    The run status used to be discarded and only the report's existence checked,
+    so a checker that died after a partial write read as having run (Issue #10823).
+    """
+    board, _ = _staged(tmp_path)
+    _fake_check(mod, monkeypatch, **fault)
+    with pytest.raises(mod.GateFailure, match=reason):
+        mod.run_check_report(board, _check_cfg(mod, check_script))
+
+
+@pytest.mark.parametrize(
+    ("rc", "reply"),
+    [
+        pytest.param(0, CHECK_PASSING, id="kct-pass"),
+        pytest.param(0, CHECK_WITH_WARNINGS, id="script-pass-with-accepted-warnings"),
+        pytest.param(
+            2, {**CHECK_PASSING, "verdict": "fail", "summary": {"errors": 1}}, id="kct-fail"
+        ),
+        pytest.param(2, {**CHECK_PASSING, "verdict": "incomplete"}, id="kct-incomplete"),
+        pytest.param(
+            2, {**CHECK_WITH_WARNINGS, "meta_checks": {"overall": "FAILED"}}, id="script-findings"
+        ),
+        pytest.param(
+            2,
+            {
+                "summary": {"errors": 0, "warnings": 0},
+                "violations": [],
+                "meta_checks": {"overall": "FAILED"},
+            },
+            id="script-meta-failure-without-findings",
+        ),
+    ],
+)
+def test_run_check_report_returns_the_report_of_a_completed_check(
+    mod, tmp_path, monkeypatch, rc, reply
+):
+    """Exit 2 with measured findings is a completed check: its report is returned so
+    ``publish_blocked`` (Issue #10662) and the ``--check`` comparison (Issue #10692) read it."""
+    board, _ = _staged(tmp_path)
+    _fake_run(mod, monkeypatch, reply, rc=rc)
+    assert mod.run_check_report(board, _check_cfg(mod)) == json.dumps(reply).encode()
+
+
+@pytest.mark.parametrize(("rc", "refused"), [(0, False), (2, False), (1, True)])
+def test_run_check_report_judges_a_real_check_script(mod, tmp_path, rc, refused):
+    """End to end through ``subprocess``: the script's own exit status and bytes are judged."""
+    board, _ = _staged(tmp_path)
+    reply = CHECK_WITH_WARNINGS if rc == 2 else CHECK_PASSING
+    # A checker that dies leaves whatever it had written so far.
+    written = json.dumps(reply) if rc != 1 else '{"summary": {'
+    (board / "check_board.py").write_text(
+        "import json, sys\n"
+        "from pathlib import Path\n"
+        f"Path(sys.argv[2]).write_text({written!r})\n"
+        f"sys.exit({rc})\n"
+    )
+    cfg = _check_cfg(mod, "check_board.py")
+    if refused:
+        with pytest.raises(mod.GateFailure, match="exited with status 1"):
+            mod.run_check_report(board, cfg)
+        return
+    assert json.loads(mod.run_check_report(board, cfg)) == reply
+
+
+@pytest.mark.parametrize(("fault", "reason"), CHECK_RUN_FAULTS)
+def test_check_refuses_a_check_run_that_did_not_complete(
+    mod, tmp_path, monkeypatch, unanchored_clock, capsys, fault, reason
+):
+    """``--check`` reports REFUSED, never DRIFT, when the fresh check run cannot be read.
+
+    ``stale_check_reports`` read an unreadable fresh report as ``None`` and
+    listed every committed report as drifted, naming a re-plot as the repair
+    (Issue #10823).
+    """
+    board = _repin_board(mod, tmp_path, monkeypatch)
+    assert mod.main([str(board), "--checked-at", ANCHOR]) == 0
+    (board / CHECK_REPORT).write_bytes(_check_report({"pour_slot": 5}))
+    before = _tree(board)
+    _fake_check(mod, monkeypatch, **fault)
+
+    assert mod.main([str(board), "--check"]) == 1
+    output = capsys.readouterr().out
+    assert f"== --check REFUSED {board.name}" in output and re.search(reason, output)
+    assert "DRIFT" not in output and "nothing to publish" not in output
+    assert DRIVER not in output
+    assert _tree(board) == before
+
+
+@pytest.mark.parametrize(
+    ("fault", "reason"),
+    [pytest.param({"rc": 1}, "exited with status 1", id="exit-1"), *CHECK_ENCODING_FAULTS],
+)
+def test_replot_refuses_a_check_run_that_did_not_complete(
+    mod, tmp_path, monkeypatch, unanchored_clock, capsys, fault, reason
+):
+    """A re-plot stages its check report through the same gate: a refused run publishes nothing,
+    and one that measured findings still publishes it."""
+    board = _repin_board(mod, tmp_path, monkeypatch)
+    assert mod.main([str(board), "--checked-at", ANCHOR]) == 0
+    # The re-plot branch rewrites these; the fake board has neither.
+    for name in (CHECK_REPORT, "output/manufacturing/fill-consistency.json"):
+        (board / name).write_text("committed")
+    for suffix in (".kicad_pro", ".kicad_dru"):
+        (board / "output" / f"board_routed{suffix}").write_text("rules")
+    _stub_replot(mod, monkeypatch)
+    before = _tree(board)
+
+    _fake_check(mod, monkeypatch, **fault)
+    assert mod.main([str(board), "--force-replot", "--checked-at", ANCHOR]) == 1
+    output = capsys.readouterr().out
+    assert "REFUSED:" in output and reason in output
+    assert f"nothing published for {board.name}" in output
+    assert _tree(board) == before
+
+    findings = {**CHECK_WITH_WARNINGS, "meta_checks": {"overall": "FAILED"}}
+    original = json.dumps(findings, indent=2).encode("utf-8-sig")
+    _fake_check(mod, monkeypatch, raw=original, rc=2)
+    assert mod.main([str(board), "--force-replot", "--checked-at", ANCHOR]) == 0
+    assert (board / CHECK_REPORT).read_bytes() == original

@@ -67,6 +67,7 @@ from kicad_tools.pcb.center_sheet import (
 )
 from kicad_tools.recipes.gate import PipelineGateResult, evaluate_pipeline_gate
 from kicad_tools.recipes.precondition import require_spec
+from kicad_tools.recipes.silk_clearance import clear_silk_over_holes
 from kicad_tools.router.rules import (
     NET_CLASS_POWER,
     NetClassRouting,
@@ -1904,6 +1905,56 @@ SKEW_RETUNE_PAIRS: tuple[tuple[str, str], ...] = (
 RETUNE_GROUPS: tuple[str, ...] = ("DDR_DATA_BYTE_0", "MIPI_CSI_LANES", "HDMI_TMDS_LANES")
 
 
+NATIVE_SKEW_RETUNE_PAIRS: tuple[tuple[str, str], ...] = (("TMDS_D2_P", "TMDS_D2_N"),)
+
+
+def native_skew_retune_map(
+    net_class_map: dict[str, NetClassRouting],
+    routed_path: Path,
+    pairs: tuple[tuple[str, str], ...] = NATIVE_SKEW_RETUNE_PAIRS,
+) -> dict[str, NetClassRouting]:
+    """A copy of ``net_class_map`` holding each pair in ``pairs`` to its mm rule.
+
+    Issue #10849.  ``kct route`` writes a pair's ``.kicad_dru`` ``skew`` rule
+    as the millimetre form of its derived ps budget (the budget at the
+    slowest layer delay) at the budget's severity, and the scheduled
+    ``board-07-diffpair-ratchet`` counts that rule's ``skew_out_of_range``
+    findings at every severity.  The shared resolver adopts a
+    warning-severity rule only as a ps budget (#7883 Q-e), so a pair can sit
+    over its mm rule and still be reported as achieved: TMDS_D2 ships 4.5 um
+    under its rule on the seed-42 build, and one later splice on a leg
+    (#10843) puts it over.  Only those pairs get the rule's limit as their
+    class ``skew_tolerance_mm``, an error-level cap, so the final
+    ``retune_pcb`` holds them to the ps budget *and* the mm rule.  Each net
+    keeps its own class fields and any tighter cap; every other net keeps its
+    class object; the sidecar and the emitted rule are untouched.  A pair
+    whose rule is already an error is the resolver's cap and gets no copy.
+    Without a stackup the limits keep their length form, as the rule
+    writer's do, and nothing is promoted.
+    """
+    from kicad_tools.physics.stackup import Stackup
+    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.validate.diffpair_engagement import resolve_pair_skew_limits
+
+    try:
+        stackup = Stackup.from_pcb(PCB.load(str(routed_path)))
+    except Exception:
+        stackup = None
+    out = dict(net_class_map)
+    for p_name, n_name in pairs:
+        limits = resolve_pair_skew_limits(net_class_map, p_name, n_name, stackup)
+        if limits.kicad_skew_severity != "warning":
+            continue
+        limit = float(limits.kicad_skew_mm)
+        for name in (p_name, n_name):
+            nc = net_class_map.get(name)
+            if nc is None:
+                continue
+            cap = nc.skew_tolerance_mm
+            out[name] = replace(nc, skew_tolerance_mm=limit if cap is None else min(cap, limit))
+    return out
+
+
 def retune_pair_skew(routed_path: Path, sidecar_path: Path) -> list[str]:
     """Length-tune :data:`SKEW_RETUNE_PAIRS` and :data:`RETUNE_GROUPS` in place.
 
@@ -1916,6 +1967,8 @@ def retune_pair_skew(routed_path: Path, sidecar_path: Path) -> list[str]:
     reported, while the targets that do reach it are still written -- the
     retune re-runs on the untouched input without the failed target, so the
     board is still spliced once.  The DRC gate reports what stays skewed.
+    Issue #10849: the call judges :data:`NATIVE_SKEW_RETUNE_PAIRS` against
+    their native mm rule as well, through :func:`native_skew_retune_map`.
     Returns the names that were tuned (empty when nothing changed).
     """
     import tempfile
@@ -1924,6 +1977,7 @@ def retune_pair_skew(routed_path: Path, sidecar_path: Path) -> list[str]:
     from kicad_tools.router.rules import net_class_map_from_path
 
     net_class_map = net_class_map_from_path(sidecar_path, pcb_path=routed_path)
+    net_class_map = native_skew_retune_map(net_class_map, routed_path)
     with tempfile.TemporaryDirectory(prefix="kct-board07-retune-") as scratch:
         out = Path(scratch) / routed_path.name
         try:
@@ -2915,6 +2969,12 @@ def route_pcb(input_path: Path, output_path: Path) -> bool:
             print(f"   WARNING: re-fill after skew tuning failed (rc={refill.returncode})")
         retuned_ok = _audit_pour_report(output_path, skip_nets, "[post-retune]")
         print("   POUR CONNECTIVITY (after skew tuning): " + ("PASS" if retuned_ok else "FAIL"))
+
+    # Check the final legends and reference positions against the component drills.
+    print("\n12. Silkscreen clearance (silk_hole_overlap, Issue #9033)...")
+    graphics_clipped, refs_moved = clear_silk_over_holes(output_path, log=print)
+    if not graphics_clipped and not refs_moved:
+        print("   no silk over component drills")
 
     return success
 

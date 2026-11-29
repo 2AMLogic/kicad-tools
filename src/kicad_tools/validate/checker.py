@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import sys
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kicad_tools.manufacturers import DesignRules, get_profile
@@ -28,7 +29,7 @@ from .rules.match_group_length_skew import MatchGroupLengthSkewRule
 from .rules.path_ampacity import PathAmpacityRule
 from .rules.placement import FootprintOutsideBoardRule
 from .rules.plane_split import PlaneSplitRule
-from .rules.pour_slot import PourSlotRule
+from .rules.pour_slot import PourSlotClearances, PourSlotRule
 from .rules.redundant_copper import RedundantCopperRule
 from .rules.reinforcement_courtyard import ReinforcementCourtyardRule
 from .rules.reinforcement_incomplete import ReinforcementIncompleteRule
@@ -41,10 +42,13 @@ if TYPE_CHECKING:
     from .rules.physical_gap import FabGapPolicy
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
-    from pathlib import Path
+    from collections.abc import Iterable, Sequence
 
-    from kicad_tools.router.current_paths import CurrentPathSpec, OperatingCase
+    from kicad_tools.router.current_paths import (
+        CurrentPathSpec,
+        OperatingCase,
+        TraceWidthToleranceOverrides,
+    )
     from kicad_tools.router.rules import NetClassRouting
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.validate.filters import ViolationFilter
@@ -157,6 +161,8 @@ class DRCChecker:
         declared_reference_height_mm: float | None = None,
         prove_pour_stubs: bool = False,
         current_path_cases: Sequence[OperatingCase] | None = None,
+        trace_width_tolerances: TraceWidthToleranceOverrides | None = None,
+        apply_trace_width_tolerance: bool = True,
     ) -> None:
         """Initialize the DRC checker.
 
@@ -278,6 +284,17 @@ class DRCChecker:
                 ``None``.  Relaxes the ``silkscreen_text_height`` floor for
                 reference designators only; labels and board text keep the fab
                 floor (Issue #9448).
+            trace_width_tolerances: The current-paths sidecar's order-level
+                and per-trace-class finished-width tolerances (Issue #10803),
+                threaded into :meth:`check_path_ampacity`. ``None`` leaves
+                the manufacturer profile's ``trace_width_tolerance`` as the
+                only process-level figure.
+            apply_trace_width_tolerance: ``False`` keeps
+                :meth:`check_path_ampacity` at nominal artwork width with no
+                tolerance warning -- for callers that size copper nominally
+                themselves (``route-link``'s commit gate). ``True`` (the
+                default) screens every declared path at the finished-width
+                lower bound too.
 
         Raises:
             ValueError: If manufacturer ID is not recognized
@@ -336,6 +353,15 @@ class DRCChecker:
         self.current_path_cases: list[OperatingCase] = (
             list(current_path_cases) if current_path_cases else []
         )
+        # Issue #10803: the sidecar's order-level / per-trace-class
+        # finished-width tolerances, and whether ``check_path_ampacity``
+        # screens at the finished-width lower bound at all.
+        self.trace_width_tolerances = trace_width_tolerances
+        self.apply_trace_width_tolerance = apply_trace_width_tolerance
+        # Set by :meth:`check_path_ampacity`; read by ``kct check`` so a
+        # passing run still exposes artwork width, tolerance + provenance,
+        # copper weight, derated width and required width together.
+        self.path_ampacity_screenings: list[dict] = []
         # Issue #8746: wire records (gauge source) and nets whose ampacity
         # waiver cites reinforcement, for ``reinforcement_incomplete``.
         self.reinforcement_wires: list[dict] = list(reinforcement_wires or [])
@@ -818,6 +844,13 @@ class DRCChecker:
                 return prefix_category
         return cls.CATEGORY_MANUFACTURING
 
+    def _source_path(self) -> Path | None:
+        """Use the project selected when this board was loaded or last saved."""
+        path = getattr(self.pcb, "source_path", None)
+        if not isinstance(path, (str, Path)):
+            path = getattr(self.pcb, "path", None)
+        return Path(path) if isinstance(path, (str, Path)) else None
+
     def _absolutize(self, results: DRCResults) -> DRCResults:
         """Rewrite violation locations from board-relative to sheet-absolute.
 
@@ -874,6 +907,8 @@ class DRCChecker:
         self,
         filters: list[ViolationFilter] | None = None,
         pad_grid_auto_derive: bool = False,
+        *,
+        pour_slot_clearances: PourSlotClearances | None = None,
     ) -> DRCResults:
         """Run all DRC checks.
 
@@ -889,6 +924,12 @@ class DRCChecker:
                 Python-API behaviour; gating consumers that must agree
                 with ``kct check`` (e.g. ``ManufacturingAudit``) opt in
                 so report and CLI verdicts cannot drift (issue #3497).
+            pour_slot_clearances: Project and custom clearance rules for
+                track-to-zone gaps. When omitted the ``pour_slot`` check
+                reads the ``.kicad_pro`` / ``.kicad_dru`` beside
+                ``pcb.path`` (the ``kct check`` reading, Issue #10683); a
+                PCB with no file path combines the zone clearance with
+                KiCad's default net-class clearance instead.
 
         Returns:
             DRCResults containing all violations found (after filtering,
@@ -905,6 +946,8 @@ class DRCChecker:
             method = getattr(self, method_name)
             if method_name == "check_pad_grid_alignment":
                 results.merge(method(auto_derive_threshold=pad_grid_auto_derive))
+            elif method_name == "check_pour_slot" and pour_slot_clearances is not None:
+                results.merge(method(pour_slot_clearances))
             else:
                 results.merge(method())
 
@@ -1150,12 +1193,27 @@ class DRCChecker:
         rule = DanglingCopperRule()
         return self._absolutize(rule.check(self.pcb, self.design_rules))
 
-    def check_pour_slot(self, netclass_clearances: Mapping[str, float] | None = None) -> DRCResults:
+    def check_pour_slot(self, netclass_clearances: PourSlotClearances | None = None) -> DRCResults:
         """Report parallel tracks too close for the zone fill (Issue #8435).
 
         Own CLI category (``pour_slot``) so ``--skip pour_slot`` works.
-        ``netclass_clearances`` maps net name to authored netclass clearance.
+        Accepts board clearance rules or a mapping of per-net clearances.
+
+        With no argument the clearances come from the ``.kicad_pro`` and
+        ``.kicad_dru`` beside the file the PCB was loaded from or last saved
+        to. Every ``check_all()`` caller uses the same project as ``kct check``,
+        even after a working-directory change (Issue #10683).
+        A PCB with no file path (in-memory, or a test
+        double whose ``path`` is not a ``str`` / ``Path``) falls back to the
+        zone clearance combined with KiCad's default net-class clearance.
+        An explicit argument always takes precedence over the project files.
         """
+        if netclass_clearances is None:
+            pcb_path = self._source_path()
+            if pcb_path is not None:
+                from kicad_tools.router.board_clearance_rules import BoardClearanceRules
+
+                netclass_clearances = BoardClearanceRules.from_board(pcb_path)
         rule = PourSlotRule(netclass_clearances)
         return self._absolutize(rule.check(self.pcb, self.design_rules))
 
@@ -1166,6 +1224,32 @@ class DRCChecker:
         """
         rule = PlaneSplitRule()
         return self._absolutize(rule.check(self.pcb, self.design_rules))
+
+    def redundant_copper_rule(self) -> RedundantCopperRule:
+        """The ``redundant_copper`` rule as this checker configures it.
+
+        ``kct fix-drc --only redundant-copper`` (Issue #10667) binds this
+        exact rule to the board it edits, so a shortcut it applies is judged
+        by the same mask-clearance and gap policy that reported it.
+        """
+        from .mask_copper import default_request_for_manufacturer
+
+        request = self.mask_copper_request or default_request_for_manufacturer(self.manufacturer)
+        policy = request.policy if request is not None else None
+        mask_clearance = (
+            max(policy.clearance_mm, policy.warning_clearance_mm or 0.0)
+            if policy is not None
+            else 0.0
+        )
+        return RedundantCopperRule(
+            mask_clearance_mm=mask_clearance,
+            # Issue #9862: the staircase gate mirrors check_physical_copper_gap
+            # -- the explicit threshold wins, the fab bands apply only in fab
+            # view; with neither active there is no slit floor to match.
+            physical_copper_gap_mm=self.physical_copper_gap_mm,
+            fab_view_gap_policy=self.fab_view_gap_policy if self.fab_view else None,
+            prove_pour_stubs=self.prove_pour_stubs,
+        )
 
     def check_redundant_copper(self) -> DRCResults:
         """Report avoidable copper (Issue #8218).
@@ -1181,25 +1265,7 @@ class DRCChecker:
         open no ``physical_copper_gap`` slit against the copper that
         remains (Issue #9862).
         """
-        from .mask_copper import default_request_for_manufacturer
-
-        request = self.mask_copper_request or default_request_for_manufacturer(self.manufacturer)
-        policy = request.policy if request is not None else None
-        mask_clearance = (
-            max(policy.clearance_mm, policy.warning_clearance_mm or 0.0)
-            if policy is not None
-            else 0.0
-        )
-        rule = RedundantCopperRule(
-            mask_clearance_mm=mask_clearance,
-            # Issue #9862: the staircase gate mirrors check_physical_copper_gap
-            # -- the explicit threshold wins, the fab bands apply only in fab
-            # view; with neither active there is no slit floor to match.
-            physical_copper_gap_mm=self.physical_copper_gap_mm,
-            fab_view_gap_policy=self.fab_view_gap_policy if self.fab_view else None,
-            prove_pour_stubs=self.prove_pour_stubs,
-        )
-        return self._absolutize(rule.check(self.pcb, self.design_rules))
+        return self._absolutize(self.redundant_copper_rule().check(self.pcb, self.design_rules))
 
     def check_diffpair_clearance_intra(self) -> DRCResults:
         """Check within-pair clearance for differential pairs.
@@ -1548,11 +1614,18 @@ class DRCChecker:
             resolved path, an ``error`` per unresolved/ambiguous
             (fail-closed) declared path, and a ``warning`` per segment of
             a declared net not covered by any resolved path. Empty when no
-            path is declared.
+            path is declared. Under-width findings are classified by
+            ``margin_status`` (Issue #10803): the artwork width itself, or
+            the finished-width lower bound of the active tolerance; a
+            named fab with no recorded tolerance adds a ``warning`` per
+            resolved path that only nominal width was checked.
         """
         rule = PathAmpacityRule(
             specs=self.current_path_specs,
             cases=self.current_path_cases,
+            trace_width_tolerances=self.trace_width_tolerances,
+            manufacturer_id=self.manufacturer,
+            apply_trace_width_tolerance=self.apply_trace_width_tolerance,
             # Issue #9648: a leg reinforcement_incomplete judges fully wired
             # credits its buttress wire's cross-section here -- the same
             # board-derived verdict (and sidecar gauge) that rule reports,
@@ -1565,7 +1638,34 @@ class DRCChecker:
                 waived_nets=self.reinforcement_waived_nets,
             ).fully_wired_legs(self.pcb, self.design_rules),
         )
-        return self._absolutize(rule.check(self.pcb, self.design_rules))
+        results = self._absolutize(rule.check(self.pcb, self.design_rules))
+        self.path_ampacity_screenings = self._absolutize_screenings(rule.screenings)
+        return results
+
+    def _absolutize_screenings(self, screenings: list[dict]) -> list[dict]:
+        """Shift screening-record element locations to sheet-absolute, like findings.
+
+        The rule builds element locations in the same board-relative frame
+        as :class:`DRCViolation.location`; :meth:`_absolutize` shifts the
+        findings, so the records that describe the same copper must shift
+        with them or a JSON consumer cannot line the two up.
+        """
+        ox, oy = getattr(self.pcb, "board_origin", (0.0, 0.0))
+        if ox == 0.0 and oy == 0.0:
+            return list(screenings)
+        shifted: list[dict] = []
+        for record in screenings:
+            elements = []
+            for element in record.get("elements", ()):
+                data = dict(element)
+                location = data.get("location")
+                if location is not None:
+                    data["location"] = [round(location[0] + ox, 3), round(location[1] + oy, 3)]
+                elements.append(data)
+            copy = dict(record)
+            copy["elements"] = elements
+            shifted.append(copy)
+        return shifted
 
     def check_reinforcement_incomplete(self) -> DRCResults:
         """Verify reinforced runs are buildable (Issue #8746, #8741 slice 4b).
@@ -1902,24 +2002,25 @@ class DRCChecker:
         )
 
         request = self.mask_copper_request or MaskCopperRequest()
+        pcb_path = self._source_path()
         try:
-            if self.pcb.path is None:
+            if pcb_path is None:
                 assessment = MaskCopperAssessment(
                     reasons=["Mask geometry requires a saved source PCB"]
                 )
             else:
-                raw = self.pcb.path.read_bytes()
+                raw = pcb_path.read_bytes()
                 # Both sides go through PCB's own load-time normalization, so a
                 # freshly loaded name-only-net board is not mistaken for an
                 # edited one (issue #5814); see canonical_source_text().
-                if self.pcb._sexp.to_string() != canonical_source_text(raw, self.pcb.path):
+                if self.pcb._sexp.to_string() != canonical_source_text(raw, pcb_path):
                     assessment = MaskCopperAssessment(
                         coverage="incomplete",
                         reasons=["PCB object differs from current source bytes"],
                     )
                 else:
                     assessment = check_mask_to_copper(
-                        self.pcb.path, request.policy, request.intents, **request.native_options
+                        pcb_path, request.policy, request.intents, **request.native_options
                     )
                     if (
                         assessment.binding
@@ -1974,7 +2075,7 @@ class DRCChecker:
             return cached
         from .mask_geometry import inspect_mask_geometry
 
-        path = getattr(self.pcb, "path", None)
+        path = self._source_path()
         try:
             if path is None:
                 result: tuple[Any, str | None] = (None, "no_saved_source_pcb")
@@ -2334,14 +2435,15 @@ class DRCChecker:
         # The preflight needs the PCB file path -- it re-parses the file
         # using load_pads_for_analysis() to get absolute pad coordinates
         # with footprint rotation handled correctly.
-        if self.pcb.path is None:
+        pcb_path = self._source_path()
+        if pcb_path is None:
             # Cannot run without a backing file (in-memory PCBs can't be
             # checked because the underlying parser operates on text).
             results.rules_checked += 1
             return results
 
         report = check_pad_grid_alignment(
-            self.pcb.path,
+            pcb_path,
             grid_resolution=grid_resolution,
             threshold=threshold,
             clearance=self.design_rules.min_clearance_mm,

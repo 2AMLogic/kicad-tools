@@ -19,8 +19,14 @@ from kicad_tools import __version__
 # ``kicad_tools`` -- measured, and well under 1% of CLI startup.
 from kicad_tools.benchmark.cases import Difficulty
 from kicad_tools.cli.check_categories import CHECK_CATEGORIES
+from kicad_tools.cli.commands.readiness import add_readiness_voltage_map
 from kicad_tools.cli.copper_weight import add_check_copper_argument
-from kicad_tools.cli.export_cmd import STACKUP_ID_CHOICES, STACKUP_ID_HELP
+from kicad_tools.cli.export_cmd import (
+    STACKUP_ID_CHOICES,
+    STACKUP_ID_HELP,
+    USE_PROJECT_RULES_HELP,
+    VERIFY_REVIEWED_COPPER_HELP,
+)
 from kicad_tools.cli.format_options import add_format_flag
 from kicad_tools.cli.placement_options import add_decoupling_radius_argument
 from kicad_tools.manufacturers import get_all_manufacturer_names
@@ -233,6 +239,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_bom_parser(subparsers)
     _add_check_parser(subparsers)
     _add_creepage_parser(subparsers)
+    _add_finished_width_parser(subparsers)
     _add_creepage_export_rules_parser(subparsers)
     _add_voltage_map_merge_parser(subparsers)
     _add_sch_parser(subparsers)
@@ -687,6 +694,12 @@ def _add_bom_parser(subparsers) -> None:
     )
 
 
+def _add_finished_width_parser(subparsers) -> None:
+    from .commands.finished_width import add_parser
+
+    add_parser(subparsers)
+
+
 def _add_creepage_parser(subparsers) -> None:
     """Add creepage subcommand parser (HV surface-path audit, Issue #4327)."""
     creepage_parser = subparsers.add_parser(
@@ -952,6 +965,17 @@ def _add_creepage_parser(subparsers) -> None:
             "exit non-zero, as does a measured violation.  Table and JSON output are "
             "marked as a limited diagnostic -- not a complete census and not release "
             "evidence; omit --pair for the full board (as kct audit / readiness do)."
+        ),
+    )
+    creepage_parser.add_argument(
+        "--pair-groups",
+        metavar="FILE",
+        action="append",
+        help=(
+            'JSON selection, e.g. {"groups":{"line":["L1","L2"],"controls":["GND"]},'
+            '"comparisons":[["line","controls"]]}. Each comparison measures every distinct '
+            "net pair across its two groups. Repeatable and combinable with --pair. "
+            "Results use the same limited diagnostic and per-pair voltage validation as --pair."
         ),
     )
     creepage_parser.add_argument(
@@ -3106,7 +3130,12 @@ def _add_pcb_parser(subparsers) -> None:
     pcb_prune.add_argument(
         "--nets",
         metavar="NET[,NET...]",
-        help="Only prune these nets (comma-separated names); other copper is untouched",
+        help="Only prune these nets (comma-separated names); other copper is untouched. "
+        "A named net the current-paths sidecar does not declare is also simplified "
+        "(Issue #10819): a loop closed through vias, or a dead branch ending in a via, "
+        "is cut together with the vias it leaves stranded or orphaned. The default pass "
+        "reports but leaves such copper, since cutting the tracks alone would leave a "
+        "dangling via; without --nets those branches are listed under uncut_loops",
     )
     pcb_prune.add_argument(
         "--region",
@@ -5824,15 +5853,39 @@ def _add_fix_drc_parser(subparsers) -> None:
     )
     fix_drc_parser.add_argument(
         "--only",
-        choices=["clearance", "drill-clearance", "mask-copper", "copper-gap"],
+        choices=[
+            "clearance",
+            "drill-clearance",
+            "mask-copper",
+            "copper-gap",
+            "redundant-copper",
+            "acute-branch",
+        ],
         help=(
             "Only fix a specific violation type. 'mask-copper' re-centres a "
-            "track that enters its own pad off-centre (mask_to_copper); it is "
-            "detected with kct check's rules, not kicad-cli, and is also part "
-            "of the default set when the report carries such findings. "
+            "track that enters its own pad off-centre, nudges a same-net "
+            "pass-through clear of its own pad's opening, removes a redundant "
+            "edge fragment and widens a pad's own-pour relief (mask_to_copper); "
+            "it is detected with kct check's rules, not kicad-cli, and is also "
+            "part of the default set when the report carries such findings. "
             "'copper-gap' moves a via that sits too close to its own pad or "
             "track (same-net physical_copper_gap slits), also detected with "
-            "kct check's rules and part of the default set."
+            "kct check's rules and part of the default set. "
+            "'redundant-copper' removes a track hidden under a longer "
+            "collinear one and replaces a staircase or detour with the "
+            "redundant_copper rule's own fewer-bend path (findings are "
+            "warnings, so only --only targets them); each edit is re-checked "
+            "on the saved board and put back when it leaves a new error or a "
+            "new sharp_trace_corner / track_dangling / physical_copper_gap "
+            "warning (Issue #10667). "
+            "'acute-branch' re-routes a tap that meets the side of a same-net "
+            "carrier at an acute angle so it meets it at a right angle, "
+            "keeping the carrier, its other taps and the tap's width, net and "
+            "layer (sharp_trace_corner; warnings, so only --only targets "
+            "them); each edit is re-checked on the saved board and put back "
+            "when it leaves a new error, a new redundant_copper warning or a "
+            "new track_dangling / via_dangling / physical_copper_gap warning "
+            "(Issue #10732)."
         ),
     )
     fix_drc_parser.add_argument(
@@ -5958,7 +6011,12 @@ def _add_parts_parser(subparsers) -> None:
     parts_search = parts_subparsers.add_parser("search", help="Search for parts")
     parts_search.add_argument("query", help="Search query")
     parts_search.add_argument("--format", choices=["text", "json", "table"], default="table")
-    parts_search.add_argument("--limit", type=int, default=20, help="Max results")
+    parts_search.add_argument(
+        "--limit", type=positive_int, default=20, help="Results per page (live maximum 100)"
+    )
+    parts_search.add_argument(
+        "--page", type=positive_int, default=1, help="Live catalogue page, starting at 1"
+    )
     parts_search.add_argument(
         "--package", help="Match the exact catalogue package (case-insensitive)"
     )
@@ -6060,7 +6118,8 @@ def _add_parts_parser(subparsers) -> None:
         "alternatives",
         help="Suggest Basic/Preferred JLCPCB alternatives for an LCSC part (offline)",
         description=(
-            "Suggest in-stock substitutes from the offline jlcparts catalog. "
+            "Match manufacturer and MPN, or chip resistors/MLCCs with matching catalog "
+            "ratings and package. Stock comes from the offline jlcparts catalog. "
             "Ranks Basic, then Preferred, then Extended, then lowest unit price; "
             "only a strictly better library tier, or the same tier at a lower "
             "price, is shown."
@@ -8077,18 +8136,7 @@ def _add_readiness_parser(subparsers) -> None:
         default="IIIa",
         help="Insulation material group by CTI (default: IIIa, conservative for FR-4).",
     )
-    rd_parser.add_argument(
-        "--voltage-map",
-        dest="readiness_voltage_map",
-        metavar="FILE",
-        default=None,
-        help=(
-            "Per-net voltage map JSON (as `kct creepage --voltage-map`): derive the "
-            "HV requirement per pair from |V_a - V_b| instead of one flat working "
-            "voltage. Requires --hv-standard and --hv-pollution-degree. The map's "
-            "sha256 is recorded in the HV evidence."
-        ),
-    )
+    add_readiness_voltage_map(rd_parser, dest="readiness_voltage_map")
     rd_parser.add_argument(
         "--waive-same-footprint",
         dest="readiness_waive_same_footprint",
@@ -10729,6 +10777,12 @@ def _add_export_parser(subparsers) -> None:
         help="Skip KiCad project ZIP creation",
     )
     export_parser.add_argument(
+        "--use-project-rules",
+        dest="export_use_project_rules",
+        action="store_true",
+        help=USE_PROJECT_RULES_HELP,
+    )
+    export_parser.add_argument(
         "--no-ampacity-rules",
         dest="export_no_ampacity_rules",
         action="store_true",
@@ -10941,6 +10995,12 @@ def _add_export_parser(subparsers) -> None:
             "the via_land_overlap preflight result to the JSON output and manifest "
             "(Issue #10357)"
         ),
+    )
+    export_parser.add_argument(
+        "--verify-reviewed-copper",
+        dest="export_verify_reviewed_copper",
+        action="store_true",
+        help=VERIFY_REVIEWED_COPPER_HELP,
     )
     export_parser.add_argument(
         "--format",

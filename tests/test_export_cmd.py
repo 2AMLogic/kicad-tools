@@ -1312,6 +1312,7 @@ _EXPORT_PASS_THROUGH_CASES = {
     "no_cpl": (["--no-cpl"], True),
     "no_project_zip": (["--no-project-zip"], True),
     "no_ampacity_rules": (["--no-ampacity-rules"], True),
+    "use_project_rules": (["--use-project-rules"], True),
     "no_silk_fix": (["--no-silk-fix"], True),
     "keep_versions": (["--keep-versions"], True),
     "keep_build_artifacts": (["--keep-build-artifacts"], True),
@@ -1339,6 +1340,7 @@ _EXPORT_PASS_THROUGH_CASES = {
     ),
     "include_tht": (["--include-tht"], True),
     "via_land_overlap": (["--via-land-overlap"], True),
+    "verify_reviewed_copper": (["--verify-reviewed-copper"], True),
     "output_format": (["--format", "json"], "json"),
 }
 
@@ -1401,3 +1403,18 @@ class TestExportFlagPassThrough:
                 continue  # always forwarded; resolved from project.kct (#6169)
             assert getattr(ns, dest) == parser.get_default(dest), dest
         assert ns.auto_lcsc is True
+
+
+def test_use_project_rules_needs_project_and_gerbers_for_explicit_verification(tmp_path, capsys):
+    from kicad_tools.cli.export_cmd import main
+
+    pcb = tmp_path / "board.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+    out = tmp_path / "out"
+    args = [str(pcb), "--use-project-rules", "-o", str(out)]
+    assert main(args) == 1
+    assert "board.kicad_pro" in capsys.readouterr().err
+    pcb.with_suffix(".kicad_pro").write_text("{}")
+    assert main([*args, "--no-gerbers", "--verify-reviewed-copper"]) == 1
+    assert "cannot be combined" in capsys.readouterr().err
+    assert not out.exists()

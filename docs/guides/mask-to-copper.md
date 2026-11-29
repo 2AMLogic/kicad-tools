@@ -6,10 +6,14 @@ expansion, pad-size and annular-ring checks. See [mask geometry](mask-geometry.m
 for the underlying geometry inspection APIs.
 
 To repair a track that enters its own pad off-centre (the `same-net own-pad
-entry` relation), or to nudge a disjoint `same-net pass-through` track or via
-clear of its own pad's opening, run the `fix-drc` repair pass:
+entry` relation), to nudge a disjoint `same-net pass-through` track or via
+clear of its own pad's opening, to remove a redundant same-net edge fragment
+on its pad, or to widen a pad's own-pour relief past the band the rule
+examines, run the `fix-drc` repair pass:
 `kct fix-drc board.kicad_pcb --only mask-copper` — see the
-[CLI reference](../reference/cli.md#fix-drc). The pass-through nudge
+[CLI reference](../reference/cli.md#fix-drc). An own-pour relief edits the
+pad's thermal gap; the pour re-fills around it on the zone refill that
+follows. The pass-through nudge
 translates the whole conductor (dragging every same-net end joined to it)
 away from the opening until it clears the policy clearance plus a margin;
 moves that would crowd other copper, a drill, another opening or pull an end
@@ -165,7 +169,13 @@ the `within_own_pad_failed_condition` field names):
    segment with an authored end inside the pad gets either allowance (the
    other end may exit, sit on the edge or be inside too). A segment with no
    end inside — lying wholly on it, straddling or passing through — gets
-   none;
+   none. Where the author split a straight entry makes no difference
+   (#10645): the outer piece of an entry divided exactly on the pad edge has
+   no end inside, but is read through its authored continuation — the one
+   other same-net straight segment at that joint, of the same width and
+   layer, collinear, with no third segment there — and gets the same
+   allowance when that chain ends inside the pad, its band still measured on
+   its own copper. An outer piece with no such continuation still gets none;
 5. for a via, its authored drill lies wholly outside the opening (a via ring
    touching the pad leaves copper beside the opening).
 
@@ -208,6 +218,40 @@ entry` / `same-net pass-through` label is triage text from the copper outline
 and can differ from the class for very wide or very short tracks. The class uses
 the track's authored ends. Evidence and per-board counts:
 [mask-to-copper-own-pad-8858](../research/mask-to-copper-own-pad-8858.md).
+
+### One terminal described by two pads
+
+A footprint can describe one terminal as a copper-only pad with a smaller pad of
+the same number — copper and mask — inside it, or as that copper-only pad under
+a separate unnumbered mask-only aperture. Both plot the same films: one land,
+one opening. A mask-only pad that exactly one numbered land of the same
+footprint fully contains is attributed to that land as its electrical owner
+(issue #10323), and the aperture keeps its own UUID in the evidence. The
+own-land classes judge both descriptions against the same copper (issue
+#10758): the opening's pad together with the one copper-only pad of its
+terminal — same footprint, pad number and identified net — whose copper
+contains the aperture and which carries no mask of its own on that side. A
+track ending on that land under mask short of the opening therefore reads
+`within_own_pad` at **info** through either description:
+
+```text
+Mask-to-copper disjoint: within_own_pad; exposed area 0 mm²; beside owner excess
+0 mm²; ...; opening pad:U1/29; exposed copper segment (net GND); same-net
+pass-through
+```
+
+The five numbered conditions above apply unchanged to that copper, under the
+same clearance policy: a different-net track is an error through both
+descriptions, and a pass-through or a track running along the opening's edge
+keeps its verdict. The land is read through the opening's own pad alone, and
+the measured verdict stands, whenever another pad of the footprint touches the
+opening that is not that one copper-only pad of the terminal — a second pad of
+the terminal, a pad of another number, footprint or net, copper that leaves
+part of the aperture overhanging, or a pad with an opening of its own. The
+fab's disposition of a track that stops under mask short of an opening has not
+been observed; the class here follows the separate aperture, whose land the
+same track enters. Evidence:
+[mask-to-copper-own-pad-8858](../research/mask-to-copper-own-pad-8858.md#one-land-two-descriptions-issue-10758).
 
 ### Pads of one footprint: `within_own_footprint`
 
@@ -419,6 +463,13 @@ plotted opening counts once, including a quiet land. Each face lists its opening
 with their bounds in mm, source instance UUIDs, land reference and net. Merged
 regions and mask-only pads without a proven land are unresolved. Exclusions list
 the source UUID and reason, including unnetted pads, mechanical holes and graphics.
+
+For a matched land, `land_covers_opening` describes full containment.
+`minimum_land_border_mm` gives the shortest distance from the contained opening
+to any edge of the owning pad copper, including an interior cutout. Coincident
+edges give zero. An opening extending beyond the land has a null border.
+Both fields are null for unavailable ownership. Compare these nominal dimensions
+with the selected fabricator’s registration allowance and intended pad style.
 
 `finding_counts` counts opening–conductor measurements. Follow the zero-based
 `measurement_indices` on an opening or in a face's category to the assessment's
