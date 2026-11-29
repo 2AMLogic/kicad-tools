@@ -16,6 +16,13 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-29
 
+- **PR #10837**: feat(fix-drc): straighten two-segment pad escapes by relocating their plane via
+- **PR #10840**: fix: allow clean resolved-land entries in mask-copper gap checks
+- **PR #10816**: fix: name sub-0.01 mm endpoint gaps when curved board outlines refuse placement
+- **PR #10544**: perf(router): prove a timed-out connection from its goal side before repeating its search
+- **Issue #10822** (closed): fix-drc: straighten a two-segment pad escape by relocating its plane via
+- **Issue #10801** (closed): repair_mask_copper gap checks still refuse a leg ending on a two-pad land short of its opening
+- **Issue #10811** (closed): Curved Edge.Cuts outlines lose the 0.01mm stitching tolerance board-wide
 - **PR #10826**: Check finished hole-to-hole pitch in assembly preflight
 - **PR #10833**: test: re-pin board 02 route length to 318.87mm after the #9424 mask-opening shortcut guard
 - **PR #10832**: fix(export): surface placed MPN on unassessed SMD land patterns
