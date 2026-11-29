@@ -16,6 +16,16 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-28
 
+- **PR #10768**: fix(route): report saved-board connectivity in routing JSON
+- **PR #10765**: fix(boards): preserve Board 04 supply currents in the routed net-class map
+- **PR #10753**: fix(drc): keep a staircase chain whole through its own tight jog
+- **PR #10730**: fix: name a working repair for check-report-only drift in --check
+- **Issue #10648** (closed): Decision: how boards 04 and 06 get the net-class map into kicad_project.zip (#10632 remainder)
+- **Issue #10761** (closed): Build/runtime failure on main: route JSON reports a completed net after saved-board verification finds it open
+- **Issue #10762** (closed): Build/runtime failure on main: Board 04 fresh output skips its declared supply ampacity checks
+- **Issue #10680** (closed): mask_to_copper: a declared-solid pad whose regen pour reaches it through necks stays an error (Board 04 U2/9)
+- **Issue #10740** (closed): board 04: fresh regen on a Linux x86-64 dispatch host misses the reviewed USER_LED/SWCLK mask escapes (4 mask_to_copper errors)
+- **Issue #10727** (closed): refresh_bundles_6404.py --check prints a remediation that does not repair the drift it detects
 - **PR #10756**: fix(export): write a configured README before the manifest hashes it
 - **PR #10750**: test: cover refused pour-slot jogs and mixed joints
 - **PR #10747**: fix: resolve sidecars from PCB.source_path in the remaining pcb.path consumers
