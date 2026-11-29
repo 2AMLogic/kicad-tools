@@ -13,6 +13,13 @@ instead declare corrections in a tracked sidecar next to its ``.kicad_pcb``::
     by_lcsc:
       C5156614: 90     # 1x05 pin header
       C4991872: 270    # SJ-3523-SMT audio jack
+    centers_by_footprint_mm:
+      "Custom:Formed_TO247": [5.45, 0.185]
+
+Optional centres use the exact library footprint name. Coordinates are in
+millimetres from the footprint origin, in the unflipped front library frame
+(+X right, +Y down). They replace the origin or pad-derived estimate before
+the footprint rotation, board flip, and output coordinate transformations.
 
 Resolution per placement is project reference, project LCSC part, stock
 catalog part with a matching footprint, then stock footprint default. The
@@ -39,7 +46,9 @@ SIDECAR_NAME = "cpl_rotations.yaml"
 """Conventional sidecar filename, looked up next to the ``.kicad_pcb``."""
 
 _LCSC_RE = re.compile(r"^C\d+$")
-_KNOWN_KEYS = ("by_reference", "by_lcsc")
+_ROTATION_KEYS = ("by_reference", "by_lcsc")
+_CENTER_KEY = "centers_by_footprint_mm"
+_KNOWN_KEYS = (*_ROTATION_KEYS, _CENTER_KEY)
 
 # Reference-designator prefixes of polarised / asymmetric parts whose CPL
 # rotation is worth a human look when no correction matched them: connectors,
@@ -77,9 +86,10 @@ class RotationOverrides:
     by_lcsc: dict[str, float] = field(default_factory=dict)
     path: Path | None = None
     sha256: str = ""
+    centers_by_footprint_mm: dict[str, tuple[float, float]] = field(default_factory=dict)
 
     def __bool__(self) -> bool:
-        return bool(self.by_reference or self.by_lcsc)
+        return bool(self.by_reference or self.by_lcsc or self.centers_by_footprint_mm)
 
 
 def normalize_lcsc(value: str | None) -> str:
@@ -107,6 +117,37 @@ def _degrees(section: str, key: object, value: object, path: Path) -> float:
             context={"file": str(path), "section": section, "key": str(key)},
         )
     return float(value)
+
+
+def _placement_centers(data: dict[str, Any], path: Path) -> dict[str, tuple[float, float]]:
+    entries = data.get(_CENTER_KEY, {})
+    if not isinstance(entries, dict):
+        raise RotationOverridesError(
+            f"{path.name}: {_CENTER_KEY} must map footprint names to [x, y]"
+        )
+    centers: dict[str, tuple[float, float]] = {}
+    for footprint, xy in entries.items():
+        if (
+            not isinstance(footprint, str)
+            or not footprint.strip()
+            or footprint != footprint.strip()
+        ):
+            raise RotationOverridesError(
+                f"{path.name}: invalid placement center footprint {footprint!r}"
+            )
+        if (
+            not isinstance(xy, list)
+            or len(xy) != 2
+            or any(
+                isinstance(n, bool) or not isinstance(n, (int, float)) or not math.isfinite(n)
+                for n in xy
+            )
+        ):
+            raise RotationOverridesError(
+                f"{path.name}: placement center for {footprint!r} requires two finite millimetre values"
+            )
+        centers[footprint] = (float(xy[0]), float(xy[1]))
+    return centers
 
 
 def parse_rotation_overrides(raw: bytes, path: Path) -> RotationOverrides:
@@ -144,7 +185,7 @@ def parse_rotation_overrides(raw: bytes, path: Path) -> RotationOverrides:
         )
 
     sections: dict[str, dict[str, float]] = {}
-    for section in _KNOWN_KEYS:
+    for section in _ROTATION_KEYS:
         body = data.get(section)
         if body is None:
             body = {}
@@ -176,6 +217,7 @@ def parse_rotation_overrides(raw: bytes, path: Path) -> RotationOverrides:
         sections[section] = parsed
 
     return RotationOverrides(
+        centers_by_footprint_mm=_placement_centers(data, path),
         by_reference=sections[SOURCE_REFERENCE],
         by_lcsc=sections[SOURCE_LCSC],
         path=path,
@@ -261,6 +303,12 @@ class RotationReview:
     rotations: dict[str, float] = field(default_factory=dict, repr=False)
     """Final CPL rotation per reference (used to verify a retained CPL)."""
 
+    centers_by_reference_mm: dict[str, tuple[float, float]] = field(default_factory=dict)
+    """Applied centre offsets in the unflipped footprint library frame."""
+
+    cpl_centers_mm: dict[str, tuple[float, float]] = field(default_factory=dict, repr=False)
+    """Final output coordinates for placements with an explicit centre."""
+
     def to_report(self, sidecar_rel: str | None = None) -> dict[str, Any]:
         """JSON-able block for ``readiness.json`` (no absolute paths)."""
         block: dict[str, Any] = {
@@ -269,6 +317,8 @@ class RotationReview:
             "applied": self.applied,
             "unreviewed": self.unreviewed,
         }
+        if self.centers_by_reference_mm:
+            block["centers_by_reference_mm"] = self.centers_by_reference_mm
         if self.unmatched_overrides:
             block["unmatched_overrides"] = self.unmatched_overrides
         return block
@@ -298,11 +348,19 @@ def review_rotations(
         review = RotationReview()
     used_refs: set[str] = set()
     used_lcsc: set[str] = set()
+    used_footprints: set[str] = set()
     for placement in sorted(placements, key=lambda p: p.reference):
+        transformed = transform(placement)
+        if overrides and placement.footprint in overrides.centers_by_footprint_mm:
+            review.cpl_centers_mm[placement.reference] = (transformed.x, transformed.y)
+            review.centers_by_reference_mm[placement.reference] = overrides.centers_by_footprint_mm[
+                placement.footprint
+            ]
+            used_footprints.add(placement.footprint)
         degrees, source = resolve_rotation_correction(
             placement, glob_corrections, overrides, catalog_corrections
         )
-        review.rotations[placement.reference] = transform(placement).rotation
+        review.rotations[placement.reference] = transformed.rotation
         if source == SOURCE_REFERENCE:
             used_refs.add(placement.reference)
         elif source == SOURCE_LCSC:
@@ -335,5 +393,10 @@ def review_rotations(
         review.unmatched_overrides = sorted(
             [f"by_reference:{r}" for r in overrides.by_reference if r not in used_refs]
             + [f"by_lcsc:{c}" for c in overrides.by_lcsc if c not in used_lcsc]
+            + [
+                f"{_CENTER_KEY}:{f}"
+                for f in overrides.centers_by_footprint_mm
+                if f not in used_footprints
+            ]
         )
     return review

@@ -818,6 +818,7 @@ def _create_project_zip(
     *,
     project_root: Path | None = None,
     net_class_map: bytes | None = None,
+    cpl_sidecar: bytes | None = None,
 ) -> Path:
     """Create a ZIP containing the KiCad project files.
 
@@ -952,6 +953,11 @@ def _create_project_zip(
                 zf.write(source, member)
         for alias in aliases:
             zf.write(alias, layout.names[alias])
+        if cpl_sidecar is not None:
+            from .rotation_overrides import SIDECAR_NAME
+
+            member = Path(layout.names[identity.pcb]).with_name(SIDECAR_NAME).as_posix()
+            zf.writestr(member, cpl_sidecar)
         if net_class_map is not None:
             zf.writestr(layout.net_class_map_member, net_class_map)
         if layout.record is not None:
@@ -4167,12 +4173,21 @@ class ManufacturingPackage:
         """Create ZIP of KiCad project files."""
         try:
             selected = self._net_class_map_input
+            review = result.assembly_result.rotation_review if result.assembly_result else None
+            cpl_sidecar = None
+            if review and review.sidecar:
+                cpl_sidecar = Path(review.sidecar).read_bytes()
+                if hashlib.sha256(cpl_sidecar).hexdigest() != review.sidecar_sha256:
+                    raise ValueError(
+                        "CPL sidecar changed after placement export; regenerate the package"
+                    )
             result.project_zip_path = _create_project_zip(
                 self.pcb_path,
                 out_dir,
                 self.config.project_zip_name,
                 schematic_path=self.schematic_path,
                 project_root=self.config.project_root,
+                cpl_sidecar=cpl_sidecar,
                 net_class_map=selected[1] if selected is not None else None,
             )
         except Exception as e:
