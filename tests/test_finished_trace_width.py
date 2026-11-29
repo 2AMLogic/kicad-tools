@@ -1,0 +1,376 @@
+"""Upper etch tolerance about the artwork centerlines (Issue #10809)."""
+
+import json
+from uuid import UUID
+
+import pytest
+
+
+def board_text(width=5.5, pitch=6):
+    tracks = []
+    pads = []
+    for net, name, low in ((1, "RAIL", 15), (2, "RETURN", 25 + pitch)):
+        vertices = [(15, low), (60, low), (60, low + 10), (15, low + 10)]
+        for i, (x, y) in enumerate(vertices):
+            x2, y2 = vertices[(i + 1) % 4]
+            tracks.append(
+                f"(segment (start {x} {y}) (end {x2} {y2}) (width {width}) "
+                f'(layer "F.Cu") (net {net}) (uuid "{UUID(int=net * 10 + i)}"))'
+            )
+        for i in (0, 2):
+            x, y = vertices[i]
+            pads.append(
+                f'(footprint "TestPoint" (layer "F.Cu") (at {x} {y}) '
+                f'(uuid "{UUID(int=net * 100 + i)}") (property "Reference" "TP{net}{i}" '
+                f'(at 0 0) (layer "F.Fab")) (pad "1" smd circle (at 0 0) (size 1 1) '
+                f'(layers "F.Cu" "F.Mask") (net {net} "{name}") '
+                f'(uuid "{UUID(int=net * 1000 + i)}")))'
+            )
+    return (
+        '(kicad_pcb (version 20240108) (generator "pcbnew") (general (thickness 1.6)) '
+        '(paper "A4") (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user)) '
+        '(setup (pad_to_mask_clearance 0)) (net 0 "") (net 1 "RAIL") (net 2 "RETURN") '
+        "(gr_rect (start 0 0) (end 80 80) (stroke (width 0.05) (type default)) "
+        '(fill none) (layer "Edge.Cuts"))\n' + "\n".join(pads + tracks) + "\n)"
+    )
+
+
+def test_modeled_widths_change_only_routed_track_width_tokens():
+    from kicad_tools.creepage.finished_width import widen_tracks
+
+    source = board_text()[:-1] + (
+        '(arc (start 0 0) (mid 5 5) (end 10 0) (width 1) (layer "B.Cu") '
+        '(net 1) (uuid "00000000-0000-0000-0000-000000005555")))'
+    )
+    actual = widen_tracks(source, 20)
+    assert actual == source.replace("(width 5.5)", "(width 6.6)").replace(
+        "(width 1)", "(width 1.2)"
+    )
+
+
+@pytest.mark.parametrize(
+    "width,pitch,gap", [(5.5, 6, 0), (5.5, 6.75, 0.15), (5.5, 7.5, 0.9), (4.5, 6, 0.6)]
+)
+def test_each_voltage_state_uses_its_own_requirements(width, pitch, gap, tmp_path):
+    from kicad_tools.creepage.finished_width import voltage_states, widen_tracks
+    from kicad_tools.schema.pcb import PCB
+
+    path = tmp_path / "board.kicad_pcb"
+    path.write_text(widen_tracks(board_text(width, pitch), 20))
+    maps = {"operating": {"RAIL": 12, "RETURN": 0}, "idle": {"RAIL": 0, "RETURN": 0}}
+    data = voltage_states(PCB.load(path), path, maps, [("RAIL", "RETURN")])
+    row = data["operating"]["pairs"][0]
+    assert (row["net_a"], row["net_b"], row["layer"]) == ("RAIL", "RETURN", "F.Cu")
+    assert row["creepage_mm"] == pytest.approx(gap)
+    assert row["clearance_mm"] == pytest.approx(gap)
+    assert (row["required_creepage_mm"], row["required_clearance_mm"]) == (0.42, 0.2)
+    assert row["pass"] is (gap >= 0.42)
+    assert data["idle"]["pairs"][0]["pass"]
+    assert data["idle"]["pairs"][0]["required_clearance_mm"] == 0
+
+
+def test_process_bound_requires_provenance_for_the_selected_order():
+    from kicad_tools.creepage.finished_width import upper_bound
+
+    assert upper_bound("jlc", None)["plus_pct"] == 20
+    with pytest.raises(ValueError):
+        upper_bound("oshpark", None)
+    order = {
+        "manufacturer": "oshpark",
+        "plus_pct": 7,
+        "source": "order 123",
+        "basis": "order_confirmed",
+        "retrieved": "2026-11-28",
+    }
+    assert upper_bound("oshpark", order)["plus_pct"] == 7
+    for change in (
+        {"manufacturer": "jlcpcb"},
+        {"source": " "},
+        {"plus_pct": -3},
+        {"plus_pct": True},
+        {"plus_pct": float("nan")},
+        {"retrieved": "0"},
+    ):
+        with pytest.raises(ValueError):
+            upper_bound("oshpark", {**order, **change})
+
+
+def test_voltage_witness_follows_the_curved_track_on_its_layer(tmp_path):
+    from kicad_tools.creepage.finished_width import voltage_states, widen_tracks
+    from kicad_tools.schema.pcb import PCB
+
+    pcb = tmp_path / "arc.kicad_pcb"
+    raw = (
+        '(kicad_pcb (version 20240108) (generator "pcbnew") (general (thickness 1.6)) '
+        '(layers (0 "F.Cu" signal) (31 "B.Cu" signal)) (net 1 "A") (net 2 "B") '
+        '(arc (start 0 10) (mid 5 15) (end 10 10) (width 0.5) (layer "F.Cu") (net 1) '
+        '(uuid "00000000-0000-0000-0000-000000000001")) '
+        '(segment (start 4 16) (end 6 16) (width 0.5) (layer "F.Cu") (net 2) '
+        '(uuid "00000000-0000-0000-0000-000000000002")))'
+    )
+    for bound, gap in ((0, 0.5), (20, 0.4)):
+        pcb.write_text(widen_tracks(raw, bound))
+        report = voltage_states(PCB.load(pcb), pcb, {"on": {"A": 12, "B": 0}}, [("A", "B")])
+        row = report["on"]["pairs"][0]
+        assert row["layer"] == "F.Cu"
+        assert row["creepage_mm"] == pytest.approx(gap, abs=0.0001)
+        assert row["witness"]["item_a"].startswith("arc:")
+
+
+@pytest.mark.parametrize(
+    "width,pitch,kind",
+    [
+        (5.5, 6.0, "shorting_items"),
+        (5.5, 6.75, "clearance"),
+        (5.5, 6.85, "clearance"),
+        (5.5, 7.5, None),
+        (4.5, 6.0, None),
+    ],
+)
+def test_public_native_screen_preserves_artwork_and_custom_rules(
+    width, pitch, kind, tmp_path, capsys
+):
+    from kicad_tools.cli import main
+    from kicad_tools.cli.kicad_toolchain import (
+        PINNED_KICAD_VERSION,
+        docker_fallback_enabled,
+        version_number,
+    )
+    from kicad_tools.cli.runner import get_kicad_version
+
+    if (
+        not docker_fallback_enabled()
+        and version_number(get_kicad_version()) != PINNED_KICAD_VERSION
+    ):
+        pytest.skip("native comparison requires the pinned KiCad release")
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text(width, pitch))
+    project = tmp_path / "order.kicad_pro"
+    project.write_text("{}")
+    project.with_suffix(".kicad_dru").write_text(
+        '(version 1)\n(rule "Order clearance" (constraint clearance (min 0.35mm)))\n'
+    )
+    (tmp_path / "F_Cu.gbr").write_bytes(b"order plot\r\n")
+    (tmp_path / "idle.json").write_text(json.dumps({"RAIL": 0, "RETURN": 0}))
+    inputs = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    rc = main(
+        [
+            "finished-width",
+            str(board),
+            "--project",
+            str(project),
+            "--pair",
+            "RAIL",
+            "RETURN",
+            "--state",
+            f"idle={tmp_path / 'idle.json'}",
+        ]
+    )
+    output = capsys.readouterr()
+    assert rc == int(kind is not None), output.stderr
+    data = json.loads(output.out)
+    nominal, upper = data["cases"]["nominal"], data["cases"]["upper"]
+    assert nominal["passed"]
+    assert upper["passed"] is (kind is None)
+    assert upper["states"]["idle"]["gate_passed"]
+    assert {row["nominal_mm"] for row in data["tracks"]} == {width}
+    assert {row["upper_mm"] for row in data["tracks"]} == {round(width * 1.2, 6)}
+    findings = upper["physical"]["findings"]
+    assert {f["type"] for f in findings} == ({kind} if kind else set())
+    if findings:
+        limiting = min(f["signed_track_gap_mm"] for f in findings if "signed_track_gap_mm" in f)
+        assert limiting == pytest.approx(pitch - width * 1.2)
+    for f in findings:
+        assert {item["net"] for item in f["items"]} == {"RAIL", "RETURN"}
+        assert all(item["uuid"] and item["pos"] for item in f["items"])
+        if kind == "clearance":
+            assert f["required_clearance_mm"] == pytest.approx(0.35)
+            assert f["measured_gap_mm"] == pytest.approx(pitch - width * 1.2)
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == inputs
+
+
+def test_missing_project_and_duplicate_state_fail_before_native_drc(tmp_path, capsys):
+    from kicad_tools.cli import main
+
+    board = tmp_path / "no-project.kicad_pcb"
+    board.write_text(board_text())
+    assert main(["finished-width", str(board)]) == 2
+    assert "project" in capsys.readouterr().err.lower()
+    state = tmp_path / "v.json"
+    state.write_text('{"RAIL": 12, "RETURN": 0}')
+    assert (
+        main(["finished-width", str(board), "--state", f"run={state}", "--state", f"run={state}"])
+        == 2
+    )
+    assert "unique" in capsys.readouterr().err
+
+
+def test_ignored_native_short_check_and_trackless_artwork_cannot_pass(tmp_path):
+    from kicad_tools.creepage.finished_width import _physical, widen_tracks
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    native = {
+        "violations": [],
+        "unconnected_items": [],
+        "ignored_checks": [{"key": "shorting_items"}],
+    }
+    physical = _physical(native, PCB.load(board))
+    assert not physical["passed"]
+    assert physical["ignored_copper_checks"] == ["shorting_items"]
+    with pytest.raises(ValueError, match="No routed"):
+        widen_tracks('(kicad_pcb (version 20240108) (net 1 "A"))', 20)
+
+
+def _exposed(text):
+    return text.replace('(layer "F.Cu") (net', '(layers "F.Cu" "F.Mask") (net')
+
+
+def test_exposed_tracks_resolve_their_copper_layer(tmp_path):
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "exposed.kicad_pcb"
+    board.write_text(
+        _exposed(board_text())[:-1]
+        + '(arc (start 0 0) (mid 5 5) (end 10 0) (width 1) (layers "B.Cu" "B.Mask") '
+        '(net 1) (uuid "00000000-0000-0000-0000-000000005555")))'
+    )
+    pcb = PCB.load(board)
+    assert {s.layer for s in pcb.segments} == {"F.Cu"}
+    assert [a.layer for a in pcb.arcs] == ["B.Cu"]
+
+
+def test_exposed_tracks_keep_their_voltage_geometry(tmp_path):
+    from kicad_tools.creepage.finished_width import voltage_states
+    from kicad_tools.schema.pcb import PCB
+
+    # The 6.6 mm upper width at 6.9 mm pitch leaves 0.30 mm, below 0.42 mm.
+    board = tmp_path / "exposed.kicad_pcb"
+    board.write_text(_exposed(board_text(6.6, 6.9)))
+    data = voltage_states(
+        PCB.load(board), board, {"on": {"RAIL": 12, "RETURN": 0}}, [("RAIL", "RETURN")]
+    )
+    row = data["on"]["pairs"][0]
+    assert row["creepage_mm"] == pytest.approx(0.3)
+    assert row["pass"] is False
+
+
+def test_exposed_tracks_are_unsupported_when_widened():
+    from kicad_tools.creepage.finished_width import widen_tracks
+
+    with pytest.raises(ValueError, match="mask"):
+        widen_tracks(_exposed(board_text()), 20)
+
+
+def test_legacy_tstamp_identities_are_read(tmp_path):
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "legacy.kicad_pcb"
+    board.write_text(board_text().replace("(uuid ", "(tstamp "))
+    pcb = PCB.load(board)
+    assert all(s.uuid for s in pcb.segments)
+    assert all(p.uuid for fp in pcb.footprints for p in fp.pads)
+
+
+def test_native_edge_and_hole_clearance_reach_the_verdict(tmp_path):
+    from kicad_tools.creepage.finished_width import _physical
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    rows = [
+        {
+            "type": "copper_edge_clearance",
+            "description": "Board edge clearance violation (board setup constraints edge clearance 0.5 mm; actual 0.1 mm)",
+            "items": [],
+        },
+        {
+            "type": "hole_clearance",
+            "description": "Hole clearance violation (board setup constraints hole clearance 0.25 mm; actual 0.2 mm)",
+            "items": [],
+        },
+    ]
+    native = {"violations": rows, "unconnected_items": [], "ignored_checks": []}
+    physical = _physical(native, PCB.load(board))
+    assert not physical["passed"]
+    assert [
+        (f["type"], f["required_clearance_mm"], f["measured_gap_mm"]) for f in physical["findings"]
+    ] == [
+        ("copper_edge_clearance", 0.5, 0.1),
+        ("hole_clearance", 0.25, 0.2),
+    ]
+    ignored = {
+        "violations": [],
+        "unconnected_items": [],
+        "ignored_checks": [{"key": k} for k in ("copper_edge_clearance", "hole_clearance")],
+    }
+    blocked = _physical(ignored, PCB.load(board))
+    assert not blocked["passed"]
+    assert blocked["ignored_copper_checks"] == ["copper_edge_clearance", "hole_clearance"]
+
+
+def test_screen_discovers_the_project_from_the_original_board(tmp_path, monkeypatch):
+    import contextlib
+    from types import SimpleNamespace
+
+    from kicad_tools.cli import kicad_toolchain, runner
+    from kicad_tools.creepage import finished_width
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+
+    @contextlib.contextmanager
+    def toolchain(_roots):
+        yield SimpleNamespace(kicad_cli="kicad-cli", version="test")
+
+    def drc(stage, out, **_):
+        out.write_text(
+            json.dumps({"violations": [], "unconnected_items": [], "ignored_checks": []})
+        )
+        return SimpleNamespace(success=True)
+
+    seen = []
+
+    def spy(pcb, project_board, *a, **k):
+        seen.append(project_board)
+        return {}
+
+    monkeypatch.setattr(kicad_toolchain, "evidence_toolchain", toolchain)
+    monkeypatch.setattr(runner, "run_drc", drc)
+    monkeypatch.setattr(finished_width, "voltage_states", spy)
+    finished_width.screen(board, "jlc", None, {}, [], allow_default_rules=True)
+    assert seen == [board, board]
+
+
+def test_unmodelled_native_type_fails_closed_and_creepage_is_measured(tmp_path):
+    from kicad_tools.creepage.finished_width import _physical
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    rows = [
+        {
+            "type": "creepage",
+            "description": "Creepage violation (rule 'crp' creepage 1.0000 mm; actual 0.5000 mm)",
+            "items": [],
+        },
+        {"type": "brand_new_native_check", "description": "x", "items": []},
+    ]
+    native = {"violations": rows, "unconnected_items": [], "ignored_checks": []}
+    physical = _physical(native, PCB.load(board))
+    assert not physical["passed"]
+    assert physical["unmodelled_native_types"] == {"brand_new_native_check": 1}
+    (finding,) = physical["findings"]
+    assert (finding["type"], finding["required_clearance_mm"], finding["measured_gap_mm"]) == (
+        "creepage",
+        1.0,
+        0.5,
+    )
+    clean = {
+        "violations": [{"type": "track_dangling", "description": "", "items": []}],
+        "unconnected_items": [],
+        "ignored_checks": [],
+    }
+    assert _physical(clean, PCB.load(board))["passed"]

@@ -239,6 +239,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_bom_parser(subparsers)
     _add_check_parser(subparsers)
     _add_creepage_parser(subparsers)
+    _add_finished_width_parser(subparsers)
     _add_creepage_export_rules_parser(subparsers)
     _add_voltage_map_merge_parser(subparsers)
     _add_sch_parser(subparsers)
@@ -691,6 +692,12 @@ def _add_bom_parser(subparsers) -> None:
         default=1,
         help="Number of boards (for availability check or validation)",
     )
+
+
+def _add_finished_width_parser(subparsers) -> None:
+    from .commands.finished_width import add_parser
+
+    add_parser(subparsers)
 
 
 def _add_creepage_parser(subparsers) -> None:
