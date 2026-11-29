@@ -812,6 +812,27 @@ def test_selected_edge_matches_census_and_uses_edge_voltage(tmp_path, capsys):
     assert row == _row(full, "L_MAINS", edge)
 
 
+def test_selected_edge_in_pair_groups_matches_explicit_pair(tmp_path, capsys):
+    pcb = _write(tmp_path, board_source(with_slot=True))
+    state = _state(tmp_path, {"L_MAINS": 307, "GND": 0, "_edge_voltage": 120})
+    base = ["creepage", str(pcb), *_STD, "--voltage-map", state, "--format", "json"]
+    edge = "<board edge>"
+    selection = tmp_path / "groups.json"
+    selection.write_text(
+        json.dumps(
+            {
+                "groups": {"line": ["L_MAINS"], "outline": [edge]},
+                "comparisons": [["line", "outline"]],
+            }
+        )
+    )
+    rc, explicit = _json_run([*base, "--pair", "L_MAINS", edge], capsys)
+    grouped_rc, grouped = _json_run([*base, "--pair-groups", str(selection)], capsys)
+    assert rc == grouped_rc == 0 and not grouped["unresolved_pairs"]
+    assert grouped["pairs"] == explicit["pairs"] and grouped["pair_count"] == 1
+    assert grouped["pairs"][0]["governing_voltage_v"] == 187
+
+
 def test_selected_edge_requires_outline(tmp_path, capsys):
     source = board_selected_pairs_source()
     pcb = _write(

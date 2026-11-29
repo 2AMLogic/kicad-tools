@@ -374,3 +374,22 @@ def test_unmodelled_native_type_fails_closed_and_creepage_is_measured(tmp_path):
         "ignored_checks": [],
     }
     assert _physical(clean, PCB.load(board))["passed"]
+
+
+def test_finished_width_pair_accepts_board_edge_endpoint(tmp_path):
+    from kicad_tools.creepage.finished_width import voltage_states
+    from kicad_tools.schema.pcb import PCB
+
+    from .creepage.fixtures import board_source
+
+    path = tmp_path / "edge.kicad_pcb"
+    path.write_text(board_source(with_slot=True))
+    edge = "<board edge>"
+    state = {"L_MAINS": 307, "GND": 0, "_edge_voltage": 120}
+    # `--pair` arrives from argparse as a list of two-item lists.
+    data = voltage_states(PCB.load(path), path, {"run": state}, [["L_MAINS", edge]])
+    report = data["run"]
+    assert not report["unresolved_pairs"] and report["pair_count"] == 1
+    row = report["pairs"][0]
+    assert {row["net_a"], row["net_b"]} == {"L_MAINS", edge}
+    assert row["governing_voltage_v"] == 187  # the configured edge voltage, not 307
