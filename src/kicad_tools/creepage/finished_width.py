@@ -7,10 +7,11 @@ import json
 import math
 import re
 import tempfile
+from collections.abc import Callable
 from datetime import date
-from decimal import ROUND_CEILING, Decimal, InvalidOperation
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kicad_tools.creepage.engine import (
     board_net_key,
@@ -22,10 +23,21 @@ from kicad_tools.creepage.engine import (
 from kicad_tools.creepage.standards import get_standard
 from kicad_tools.geometry.copper import segment_centerline_distance
 from kicad_tools.manufacturers import get_profile
-from kicad_tools.manufacturers.base import load_capability_flags
+from kicad_tools.manufacturers.base import (
+    TraceWidthTolerance,
+    load_capability_flags,
+)
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.sexp import parse_string, source_span
 from kicad_tools.sidecars import resolve_project_rules
+
+if TYPE_CHECKING:
+    from kicad_tools.router.current_paths import (
+        BranchProof,
+        CurrentPathSpec,
+        PathResolution,
+        TraceWidthToleranceOverrides,
+    )
 
 _COPPER_CHECKS = {
     "shorting_items",
@@ -138,11 +150,18 @@ def _width_mm(nominal: Decimal, percent: Decimal) -> Decimal:
         ) from exc
 
 
-def widen_tracks(source: str, plus_pct: float) -> str:
-    """Replace only the width forms of top-level routed segments and copper arcs."""
-    percent = Decimal(str(plus_pct))
-    if not percent.is_finite() or percent < 0:
-        raise ValueError("The finished-width upper percentage must be finite and nonnegative")
+def _rewrite_widths(
+    source: str,
+    finished_width: Callable[[Decimal], Decimal],
+    action: str,
+    bound: str,
+) -> str:
+    """Replace only the width forms of top-level routed segments and copper arcs.
+
+    ``finished_width`` maps an authored width to the modeled finished width of
+    that same track, so every geometry is derived from the authored artwork
+    and never from another geometry.
+    """
     root = parse_string(source)
     if root.name != "kicad_pcb":
         raise ValueError("Expected a KiCad PCB")
@@ -161,10 +180,10 @@ def widen_tracks(source: str, plus_pct: float) -> str:
                 for i in range(len(face.values))
             ):
                 # KiCad derives the mask opening from the track width, so
-                # widening would also move the authored opening.
+                # varying the width would also move the authored opening.
                 raise ValueError(
                     f"Unsupported model: {node.name} with an exposed mask opening "
-                    "changes its authored mask aperture when widened"
+                    f"changes its authored mask aperture when {action}"
                 )
         widths = item.find_children("width")
         if len(widths) != 1 or widths[0].get_float() is None:
@@ -175,13 +194,55 @@ def widen_tracks(source: str, plus_pct: float) -> str:
         width_span = source_span(widths[0])
         assert width_span is not None
         left, right = width_span
-        finished = format(_width_mm(nominal, percent), "f").rstrip("0").rstrip(".")
+        try:
+            finished = format(finished_width(nominal), "f").rstrip("0").rstrip(".")
+        except InvalidOperation as exc:
+            raise ValueError(
+                f"Unrepresentable finished track width for {nominal} mm and {bound}"
+            ) from exc
         pieces.extend((source[cursor : start + left], f"(width {finished})"))
         cursor = start + right
     if not pieces:
         raise ValueError("No routed segments or copper arcs to screen")
     pieces.append(source[cursor:])
     return "".join(pieces)
+
+
+def widen_tracks(source: str, plus_pct: float) -> str:
+    """Replace only the width forms of top-level routed segments and copper arcs."""
+    percent = Decimal(str(plus_pct))
+    if not percent.is_finite() or percent < 0:
+        raise ValueError("The finished-width upper percentage must be finite and nonnegative")
+    return _rewrite_widths(
+        source, lambda nominal: _width_mm(nominal, percent), "widened", f"+{percent}%"
+    )
+
+
+def _lower_width_mm(
+    nominal: Decimal, tolerance: TraceWidthTolerance, fallback: TraceWidthTolerance | None
+) -> Decimal:
+    """The finished-width lower bound of ``nominal``, rounded down to 1 nm.
+
+    The bound is ``TraceWidthTolerance.derated_width_mm`` -- the derating
+    ``path_ampacity`` applies -- applied once to the authored width.
+    """
+    derated = Decimal(str(tolerance.derated_width_mm(float(nominal), fallback=fallback)))
+    return derated.quantize(Decimal("0.000001"), rounding=ROUND_FLOOR)
+
+
+def narrow_tracks(
+    source: str, tolerance: TraceWidthTolerance, fallback: TraceWidthTolerance | None = None
+) -> str:
+    """Replace only the width forms of top-level routed segments and copper arcs.
+
+    Every track takes the finished-width lower bound of its authored width.
+    """
+    return _rewrite_widths(
+        source,
+        lambda nominal: _lower_width_mm(nominal, tolerance, fallback),
+        "narrowed",
+        tolerance.describe(),
+    )
 
 
 def voltage_states(
@@ -292,6 +353,197 @@ def _physical(report: dict, pcb: PCB) -> dict:
     }
 
 
+_PROOF_ASPECTS = ("status", "reason", "tracks", "branch_proof", "sense_taps")
+_PROOF_NOTE = (
+    "A branch proof that changes between geometries is a review finding, not a "
+    "current-sharing result: the presence or absence of a proof alone cannot "
+    "establish actual current sharing."
+)
+
+
+def _lower_binding(
+    spec: CurrentPathSpec,
+    overrides: TraceWidthToleranceOverrides | None,
+    process: TraceWidthTolerance | None,
+    manufacturer: str,
+) -> tuple[TraceWidthTolerance | None, TraceWidthTolerance | None, str | None, dict | None]:
+    """The tolerance judging ``spec``, its floor fallback, their origin and any declaration problem.
+
+    The resolution order of ``path_ampacity`` (Issue #10803), so the two
+    receipts cannot disagree: the spec's ``trace_class`` entry in the sidecar,
+    else the sidecar's order-level ``default``, else the manufacturer profile's
+    own figure. A finished-width review always applies the tolerance, so
+    ``path_ampacity``'s ``apply_trace_width_tolerance`` switch has no counterpart.
+    """
+    from kicad_tools.validate.rules.path_ampacity import (
+        TOLERANCE_SOURCE_MANUFACTURER,
+        TOLERANCE_SOURCE_ORDER_DEFAULT,
+        TOLERANCE_SOURCE_TRACE_CLASS,
+    )
+
+    problem = None
+    if spec.trace_class is not None:
+        entry = overrides.trace_classes.get(spec.trace_class) if overrides is not None else None
+        if entry is not None:
+            fallback = overrides.default if overrides is not None else None
+            return entry, fallback or process, TOLERANCE_SOURCE_TRACE_CLASS, None
+        problem = {
+            "path": spec.name,
+            "net": spec.net_name,
+            "severity": "error",
+            "message": (
+                f"Current path {spec.name!r} on net {spec.net_name!r} names trace class "
+                f"{spec.trace_class!r}, but the current-paths sidecar declares no "
+                "'trace_width_tolerance.trace_classes' entry for it; its finished-width "
+                "tolerance is unknown and its lower geometry uses the next available data"
+            ),
+        }
+    if overrides is not None and overrides.default is not None:
+        return overrides.default, process, TOLERANCE_SOURCE_ORDER_DEFAULT, problem
+    if process is None:
+        return (
+            None,
+            None,
+            None,
+            problem
+            or {
+                "path": spec.name,
+                "net": spec.net_name,
+                "severity": "warning",
+                "message": (
+                    f"Current path {spec.name!r} on net {spec.net_name!r}: finished-width "
+                    f"tolerance data is unavailable for manufacturer {manufacturer!r} (no profile "
+                    "'trace_width_tolerance' and no sidecar 'trace_width_tolerance'); no lower "
+                    "geometry was screened for it"
+                ),
+            },
+        )
+    return process, None, TOLERANCE_SOURCE_MANUFACTURER, problem
+
+
+def _declared_paths(pcb_path: Path, source: str, manufacturer: str) -> dict | None:
+    """The board's current-paths sidecar: its paths, notes and staged lower geometries.
+
+    ``None`` when the board declares no current paths, which leaves the receipt
+    as it was. A malformed sidecar is a declaration error: the screen cannot
+    claim to re-resolve paths it cannot read. Every distinct lower tolerance
+    gets its own staged geometry, so a path is judged on the very copper
+    ``path_ampacity`` derates it to.
+    """
+    from kicad_tools.router.current_paths import (
+        discover_current_paths_sidecar,
+        load_current_path_sidecar,
+    )
+
+    sidecar = discover_current_paths_sidecar(pcb_path)
+    if sidecar is None:
+        return None
+    try:
+        loaded = load_current_path_sidecar(sidecar)
+    except ValueError as exc:
+        raise ValueError(f"current-paths sidecar {sidecar}: {exc}") from exc
+    layers = len(PCB.load(pcb_path).copper_layers)
+    design_rules = get_profile(manufacturer).get_design_rules(layers, 1.0)
+    cases: dict[tuple[TraceWidthTolerance, TraceWidthTolerance | None], str] = {}
+    specs = []
+    notes = []
+    for spec in loaded.specs:
+        tolerance, fallback, origin, problem = _lower_binding(
+            spec, loaded.trace_width_tolerances, design_rules.trace_width_tolerance, manufacturer
+        )
+        if problem is not None:
+            notes.append(problem)
+        case = None
+        if tolerance is not None:
+            case = cases.get((tolerance, fallback))
+            if case is None:
+                case = "lower" if not cases else f"lower_{len(cases) + 1}"
+                cases[(tolerance, fallback)] = case
+        specs.append({"spec": spec, "case": case, "tolerance": tolerance, "source": origin})
+    lower = [
+        (name, narrow_tracks(source, tolerance, fallback), tolerance, fallback)
+        for (tolerance, fallback), name in cases.items()
+    ]
+    return {
+        "sidecar": sidecar,
+        "layers": layers,
+        "design_rules": design_rules,
+        "specs": specs,
+        "notes": notes,
+        "lower": lower,
+    }
+
+
+def _implicated(resolution: PathResolution) -> tuple[list, list]:
+    """The tracks a proof names, and the sense taps it set aside."""
+    from kicad_tools.router.current_paths import STATUS_AMBIGUOUS, STATUS_RESOLVED
+
+    if resolution.status == STATUS_RESOLVED:
+        return (
+            [
+                *resolution.segments,
+                *resolution.overlaid_segments,
+                *resolution.buried_segments,
+            ],
+            list(resolution.sense_taps),
+        )
+    if resolution.status == STATUS_AMBIGUOUS:
+        return (
+            [
+                *resolution.loop_free_segments,
+                *(span for spans in resolution.loop_free_spans.values() for span in spans),
+                *resolution.off_path_loops,
+            ],
+            [],
+        )
+    return [], []
+
+
+def _branch_proof(proof: BranchProof | None) -> dict | None:
+    if proof is None:
+        return None
+    return {
+        "takeoff": list(proof.takeoff),
+        "takeoff_layer": proof.takeoff_layer,
+        "arms": [sorted(seg.uuid for seg in arm) for arm in proof.arms],
+        "spur": sorted(seg.uuid for seg in proof.spur),
+    }
+
+
+def _proof_record(resolution: PathResolution) -> dict:
+    """One path's proof on one geometry: status, reason, witness and tracks."""
+    from kicad_tools.router.current_paths import describe_witness
+
+    tracks, taps = _implicated(resolution)
+    return {
+        "status": resolution.status,
+        "reason": resolution.reason,
+        "witness": describe_witness(resolution.witness),
+        "tracks": sorted({seg.uuid for seg in tracks if seg.uuid}),
+        "sense_taps": sorted({seg.uuid for seg in taps if seg.uuid}),
+        "branch_proof": _branch_proof(resolution.branch_proof),
+    }
+
+
+def _changed_aspects(records: dict[str, dict]) -> list[str]:
+    """The aspects of one path's proof that differ between the geometries."""
+    nominal = records["nominal"]
+    return [
+        aspect
+        for aspect in _PROOF_ASPECTS
+        if any(record[aspect] != nominal[aspect] for record in records.values())
+    ]
+
+
+def _differs_from_nominal(records: dict[str, dict | None], geometry: str) -> bool:
+    """Whether one geometry's proof differs from nominal's; ``False`` when it was not screened."""
+    record = records.get(geometry)
+    nominal = records["nominal"]
+    if record is None or nominal is None:
+        return False
+    return any(record[aspect] != nominal[aspect] for aspect in _PROOF_ASPECTS)
+
+
 def screen(
     pcb_path: Path,
     manufacturer: str,
@@ -305,6 +557,7 @@ def screen(
 ) -> dict:
     from kicad_tools.cli.kicad_toolchain import evidence_toolchain
     from kicad_tools.cli.runner import run_drc
+    from kicad_tools.router.current_paths import resolve_current_path
 
     bound = upper_bound(manufacturer, order)
     raw = pcb_path.read_bytes()
@@ -314,74 +567,211 @@ def screen(
     }
     source = raw.decode("utf-8")
     upper = widen_tracks(source, bound["plus_pct"])
-    audit = {}
+    declared = _declared_paths(pcb_path, source, bound["manufacturer"])
+    audit: dict[str, dict] = {}
+    proofs: dict[str, list[dict]] = {}
     with tempfile.TemporaryDirectory(prefix="kct-finished-width-") as temp:
         base = Path(temp).resolve()
         with evidence_toolchain([base]) as tool:
-            for name, artwork in (("nominal", source), ("upper", upper)):
+            staged: list[tuple[str, str, dict[str, Any] | None, bool]] = [
+                (name, artwork, {"tolerance": tolerance, "fallback": fallback}, False)
+                for name, artwork, tolerance, fallback in (declared["lower"] if declared else [])
+            ]
+            staged += [("nominal", source, None, True), ("upper", upper, None, True)]
+            for name, artwork, lower_bound, native_drc in staged:
                 stage = base / name / pcb_path.name
                 stage.parent.mkdir()
                 stage.write_bytes(artwork.encode("utf-8"))
                 for rule_path, data in rules.items():
                     stage.with_suffix(rule_path.suffix).write_bytes(data)
-                native_path = stage.parent / "native-drc.json"
-                result = run_drc(
-                    stage,
-                    native_path,
-                    schematic_parity=False,
-                    kicad_cli=Path(tool.kicad_cli),
-                    all_track_errors=True,
-                )
-                if not result.success:
-                    raise ValueError(
-                        f"Native DRC could not check {name}: {result.stderr or result.stdout}"
-                    )
-                native = json.loads(native_path.read_bytes())
                 pcb = PCB.load(stage)
-                physical = _physical(native, pcb)
-                voltages = voltage_states(pcb, pcb_path, states, pairs, **census_options)
-                audit[name] = {
-                    "sha256": hashlib.sha256(artwork.encode()).hexdigest(),
-                    "physical": physical,
-                    "states": voltages,
-                    "passed": physical["passed"]
-                    and all(r["gate_passed"] for r in voltages.values()),
-                }
-                if name == "nominal":
-                    widths = [
-                        {
-                            "kind": kind,
-                            "uuid": seg.uuid,
-                            "net": seg.net_name,
-                            "layer": seg.layer,
-                            "nominal_mm": seg.width,
-                            "upper_mm": float(
-                                _width_mm(Decimal(str(seg.width)), Decimal(str(bound["plus_pct"])))
-                            ),
-                        }
-                        for kind, tracks in (("segment", pcb.segments), ("arc", pcb.arcs))
-                        for seg in tracks
+                entry: dict[str, Any] = {"sha256": hashlib.sha256(artwork.encode()).hexdigest()}
+                if native_drc:
+                    native_path = stage.parent / "native-drc.json"
+                    result = run_drc(
+                        stage,
+                        native_path,
+                        schematic_parity=False,
+                        kicad_cli=Path(tool.kicad_cli),
+                        all_track_errors=True,
+                    )
+                    if not result.success:
+                        raise ValueError(
+                            f"Native DRC could not check {name}: {result.stderr or result.stdout}"
+                        )
+                    physical = _physical(json.loads(native_path.read_bytes()), pcb)
+                    voltages = voltage_states(pcb, pcb_path, states, pairs, **census_options)
+                    entry.update(
+                        physical=physical,
+                        states=voltages,
+                        passed=physical["passed"]
+                        and all(r["gate_passed"] for r in voltages.values()),
+                    )
+                elif lower_bound is not None:
+                    # Narrower copper opens no short or spacing that nominal
+                    # or upper does not already report, so the lower geometry
+                    # carries no native DRC or voltage census of its own.
+                    entry["lower_bound"] = {
+                        "tolerance": lower_bound["tolerance"].to_dict(),
+                        "fallback": lower_bound["fallback"].to_dict()
+                        if lower_bound["fallback"] is not None
+                        else None,
+                    }
+                if declared is not None:
+                    proofs[name] = [
+                        _proof_record(
+                            resolve_current_path(
+                                pcb, entry_spec["spec"], design_rules=declared["design_rules"]
+                            )
+                        )
+                        for entry_spec in declared["specs"]
                     ]
-    return {
+                audit[name] = entry
+                if name == "nominal":
+                    widths = []
+                    for kind, tracks in (("segment", pcb.segments), ("arc", pcb.arcs)):
+                        for seg in tracks:
+                            nominal = Decimal(str(seg.width))
+                            row = {
+                                "kind": kind,
+                                "uuid": seg.uuid,
+                                "net": seg.net_name,
+                                "layer": seg.layer,
+                                "nominal_mm": seg.width,
+                                "upper_mm": float(
+                                    _width_mm(nominal, Decimal(str(bound["plus_pct"])))
+                                ),
+                            }
+                            if declared is not None and declared["lower"]:
+                                row["lower_mm"] = {
+                                    case: float(_lower_width_mm(nominal, tolerance, fallback))
+                                    for case, _, tolerance, fallback in declared["lower"]
+                                }
+                            widths.append(row)
+    model: dict[str, Any] = {
+        "varied": "Finished width of routed segments and arcs about their authored centerlines, rounded upward to 1 nm.",
+        "fixed": "Pads, vias, copper graphics, saved zone fills and mask apertures retain their artwork geometry.",
+        "physical_scope": "Copper shorts and spacing under KiCad project rules and exclusions. Opens and mask bridges are reported separately. Negative signed track gaps measure straight-track overlap.",
+        "voltage_scope": "Selected conductor pairs in each declared state, using the creepage census surface and cross-face model.",
+        "outside_scope": [
+            "pad etch",
+            "copper plating",
+            "mask registration",
+            "lower-width ampacity",
+        ],
+    }
+    receipt: dict[str, Any] = {
         "board": str(pcb_path),
         "process": bound,
         "kicad_version": tool.version,
         "rule_context_sha256": {
             str(path): hashlib.sha256(data).hexdigest() for path, data in rules.items()
         },
-        "model": {
-            "varied": "Finished width of routed segments and arcs about their authored centerlines, rounded upward to 1 nm.",
-            "fixed": "Pads, vias, copper graphics, saved zone fills and mask apertures retain their artwork geometry.",
-            "physical_scope": "Copper shorts and spacing under KiCad project rules and exclusions. Opens and mask bridges are reported separately. Negative signed track gaps measure straight-track overlap.",
-            "voltage_scope": "Selected conductor pairs in each declared state, using the creepage census surface and cross-face model.",
-            "outside_scope": [
-                "pad etch",
-                "copper plating",
-                "mask registration",
-                "lower-width ampacity",
-            ],
-        },
+        "model": model,
         "tracks": widths,
-        "cases": audit,
-        "passed": all(case["passed"] for case in audit.values()),
     }
+    if declared is not None:
+        paths = []
+        differing = []
+        for index, entry_spec in enumerate(declared["specs"]):
+            spec = entry_spec["spec"]
+            case = entry_spec["case"]
+            geometries = {
+                "lower": proofs[case][index] if case is not None else None,
+                "nominal": proofs["nominal"][index],
+                "upper": proofs["upper"][index],
+            }
+            present = {name: record for name, record in geometries.items() if record is not None}
+            changed = _changed_aspects(present)
+            paths.append(
+                {
+                    "name": spec.name,
+                    "net": spec.net_name,
+                    "source": spec.source.label(),
+                    "sink": spec.sink.label(),
+                    "trace_class": spec.trace_class,
+                    "lower_case": case,
+                    "tolerance": entry_spec["tolerance"].to_dict()
+                    if entry_spec["tolerance"] is not None
+                    else None,
+                    "tolerance_source": entry_spec["source"],
+                    "geometries": geometries,
+                    "changed": changed,
+                }
+            )
+            if changed:
+                statuses = ", ".join(
+                    f"{name}: {record['status'] if record else 'not screened'}"
+                    for name, record in geometries.items()
+                )
+                differing.append(
+                    {
+                        "severity": "warning",
+                        "path": spec.name,
+                        "net": spec.net_name,
+                        "changed": changed,
+                        "geometries": {
+                            name: record["status"] if record else None
+                            for name, record in geometries.items()
+                        },
+                        "message": (
+                            f"Current path {spec.name!r} on net {spec.net_name!r}: its branch "
+                            f"proof differs between finished-width geometries ({statuses}); "
+                            "review the differing proofs -- " + _PROOF_NOTE
+                        ),
+                    }
+                )
+        rules_used = declared["design_rules"]
+        receipt["current_paths"] = {
+            "sidecar": str(declared["sidecar"]),
+            "sidecar_sha256": hashlib.sha256(declared["sidecar"].read_bytes()).hexdigest(),
+            "design_rules": {
+                "layers": declared["layers"],
+                "copper_oz": rules_used.outer_copper_oz,
+                "min_clearance_mm": rules_used.min_clearance_mm,
+                "min_hole_to_hole_mm": rules_used.min_hole_to_hole_mm,
+            },
+            "scope": (
+                "Each declared current path is re-resolved on the lower, nominal and upper "
+                "geometries. Its proof is the status, reason, implicated tracks and branch "
+                "proof; the witness locates an ambiguity but is not compared. 'ambiguous' "
+                "means a single branch cannot be proved, 'unresolved' an open circuit. "
+                + _PROOF_NOTE
+                + " A status that is the same on every geometry is reported here and gated "
+                "by kct check; declaration problems are notes here and errors there."
+            ),
+            "notes": declared["notes"],
+            "summary": {
+                name: {
+                    status: sum(record["status"] == status for record in records)
+                    for status in ("resolved", "ambiguous", "unresolved")
+                }
+                for name, records in proofs.items()
+            },
+            "paths": paths,
+        }
+        receipt["differing_proofs"] = differing
+        model["varied"] = (
+            "Finished width of routed segments and arcs about their authored centerlines, "
+            "rounded upward to 1 nm for the upper geometry and downward to 1 nm for the "
+            "lower geometry, which is staged only to re-resolve declared current paths."
+        )
+        model["current_paths_scope"] = (
+            "Declared current paths re-resolved on each geometry against the manufacturer "
+            "profile's default design rules; native DRC and the voltage census run on nominal "
+            "and upper only."
+        )
+        model["outside_scope"] = [
+            "pad etch",
+            "copper plating",
+            "mask registration",
+            "lower-width ampacity; the lower geometry re-resolves declared current paths only",
+        ]
+        for name in audit:
+            if name != "nominal":
+                audit[name]["passed"] = audit[name].get("passed", True) and not any(
+                    _differs_from_nominal(path["geometries"], name) for path in paths
+                )
+    receipt["cases"] = audit
+    receipt["passed"] = all(case["passed"] for case in audit.values())
+    return receipt

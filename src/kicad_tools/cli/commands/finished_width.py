@@ -8,7 +8,8 @@ from pathlib import Path
 def add_parser(subparsers) -> None:
     parser = subparsers.add_parser(
         "finished-width",
-        help="Screen maximum manufactured track widths against the submitted copper",
+        help="Screen maximum manufactured track widths against the submitted copper and "
+        "re-resolve declared current paths across finished widths",
     )
     parser.add_argument("pcb", type=Path)
     parser.add_argument(
