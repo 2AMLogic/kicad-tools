@@ -236,6 +236,7 @@ from kicad_tools.geometry.copper import (
     collinear_overlap_length,
     extends_collinear,
 )
+from kicad_tools.manufacturers.base import TraceWidthTolerance
 from kicad_tools.router.pad_geometry import routing_pad_chamfer
 
 if TYPE_CHECKING:
@@ -255,12 +256,15 @@ __all__ = [
     "THERMAL_BASIS_PEAK_AS_CONTINUOUS",
     "THERMAL_BASIS_RMS",
     "CurrentPathAudit",
+    "CurrentPathSidecar",
     "CurrentPathSpec",
+    "OperatingCase",
     "PathEndpoint",
     "PathResolution",
     "ReinforcementPathResolutions",
     "ResolvedEndpoint",
     "ThermalDesignCurrent",
+    "TraceWidthToleranceOverrides",
     "UnmodeledCopper",
     "LayerChange",
     "MinimumWidth",
@@ -432,6 +436,12 @@ class CurrentPathSpec:
             branches -- a force path and a Kelvin sense tap sharing a net
             must never be bridged by a shared reinforcement anchor.
         notes: Free-text rationale, surfaced in audit output only.
+        trace_class: Optional name of a trace class this path belongs to
+            (Issue #10803), keyed into the sidecar's top-level
+            ``trace_width_tolerance.trace_classes`` so the finished-width
+            screen can apply a fabricator-confirmed minimum for that class.
+            Never validated at construction -- a class the sidecar does not
+            declare is a visible finding of the check, not a silent skip.
     """
 
     name: str
@@ -444,6 +454,7 @@ class CurrentPathSpec:
     pulse_duration_s: float | None = None
     reinforcement_eligible: bool = False
     notes: str = ""
+    trace_class: str | None = None
 
     def __post_init__(self) -> None:
         """Reject incoherent declarations at construction (fail closed).
@@ -454,6 +465,13 @@ class CurrentPathSpec:
         a board condition, so it is raised rather than reported as a DRC
         finding.
         """
+        if self.trace_class is not None and (
+            not isinstance(self.trace_class, str) or not self.trace_class.strip()
+        ):
+            raise ValueError(
+                f"current-path spec {self.name!r}: 'trace_class' must be a non-empty "
+                f"string, got {self.trace_class!r}"
+            )
         if self.continuous_a <= 0:
             raise ValueError(
                 f"current-path spec {self.name!r}: 'continuous_a' must be positive, "
@@ -565,6 +583,7 @@ class CurrentPathSpec:
             "pulse_duration_s": self.pulse_duration_s,
             "reinforcement_eligible": self.reinforcement_eligible,
             "notes": self.notes,
+            "trace_class": self.trace_class,
         }
 
     @classmethod
@@ -585,6 +604,14 @@ class CurrentPathSpec:
         pulsed_a = _optional_number(data, "pulsed_a", name)
         duty_cycle = _optional_number(data, "duty_cycle", name)
         pulse_duration_s = _optional_number(data, "pulse_duration_s", name)
+        trace_class = data.get("trace_class")
+        if trace_class is not None and (
+            not isinstance(trace_class, str) or not trace_class.strip()
+        ):
+            raise ValueError(
+                f"current-path spec {name!r}: 'trace_class' must be a non-empty string, "
+                f"got {trace_class!r}"
+            )
         return cls(
             name=name,
             net_name=net_name,
@@ -596,6 +623,7 @@ class CurrentPathSpec:
             pulse_duration_s=pulse_duration_s,
             reinforcement_eligible=bool(data.get("reinforcement_eligible", False)),
             notes=str(data.get("notes", "")),
+            trace_class=trace_class,
         )
 
 
@@ -702,11 +730,85 @@ class OperatingCase:
 
 
 @dataclass(frozen=True)
+class TraceWidthToleranceOverrides:
+    """Order-level and per-trace-class finished-width tolerances (Issue #10803).
+
+    The sidecar's optional top-level ``trace_width_tolerance`` section. A
+    path's effective tolerance is its ``trace_class`` entry when it names
+    one, else ``default``, else the manufacturer profile's own figure.
+
+    Attributes:
+        default: The order's process-level tolerance, overriding the
+            manufacturer profile's for every path that names no trace class.
+        trace_classes: Tolerances keyed by the ``trace_class`` a
+            :class:`CurrentPathSpec` names. Every entry must be
+            ``order_confirmed`` -- a trace-class figure is a minimum the fab
+            confirmed for that class on this order, never a page lookup.
+    """
+
+    default: TraceWidthTolerance | None = None
+    trace_classes: dict[str, TraceWidthTolerance] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, object]:
+        """The sidecar form; the caller omits the section when this is empty."""
+        data: dict[str, object] = {}
+        if self.default is not None:
+            data["default"] = self.default.to_dict()
+        if self.trace_classes:
+            data["trace_classes"] = {
+                name: tolerance.to_dict() for name, tolerance in self.trace_classes.items()
+            }
+        return data
+
+    def __bool__(self) -> bool:
+        return self.default is not None or bool(self.trace_classes)
+
+
+def _parse_trace_width_tolerance_overrides(raw: object) -> TraceWidthToleranceOverrides:
+    """Parse the sidecar's ``trace_width_tolerance`` section strictly.
+
+    Every malformed or unattributed entry is a ``ValueError`` at parse time
+    (exit 1 for an explicit ``--current-paths``): an out-of-range bound,
+    several bounds at once, a missing ``source``/``retrieved``/``basis``, an
+    unsupported ``basis``, an unknown key, or a trace-class entry that is not
+    ``order_confirmed``. A tolerance nobody can trace to a source must never
+    relax the gate.
+    """
+    where = "current-paths sidecar 'trace_width_tolerance'"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where} must be an object, got {type(raw).__name__}")
+    unknown = sorted(set(raw) - {"default", "trace_classes"})
+    if unknown:
+        raise ValueError(f"{where} has unsupported key(s): {', '.join(unknown)}")
+    default: TraceWidthTolerance | None = None
+    if raw.get("default") is not None:
+        default = TraceWidthTolerance.from_dict(raw["default"], where=f"{where}.default")
+    trace_classes: dict[str, TraceWidthTolerance] = {}
+    raw_classes = raw.get("trace_classes") or {}
+    if not isinstance(raw_classes, dict):
+        raise ValueError(f"{where}.trace_classes must be an object")
+    for name, entry in raw_classes.items():
+        entry_where = f"{where}.trace_classes[{name!r}]"
+        tolerance = TraceWidthTolerance.from_dict(entry, where=entry_where)
+        if tolerance.basis != "order_confirmed":
+            raise ValueError(
+                f"{entry_where}: a trace-class tolerance is a tighter fabricator-confirmed "
+                f"minimum and needs basis 'order_confirmed', got {tolerance.basis!r}"
+            )
+        trace_classes[str(name)] = tolerance
+    return TraceWidthToleranceOverrides(default=default, trace_classes=trace_classes)
+
+
+@dataclass(frozen=True)
 class CurrentPathSidecar:
-    """A parsed current-paths sidecar: declared paths plus operating cases."""
+    """A parsed current-paths sidecar: declared paths plus optional sections."""
 
     specs: list[CurrentPathSpec] = field(default_factory=list)
     cases: list[OperatingCase] = field(default_factory=list)
+    # Issue #10803: order-level / per-trace-class finished-width tolerances.
+    trace_width_tolerances: TraceWidthToleranceOverrides = field(
+        default_factory=TraceWidthToleranceOverrides
+    )
 
 
 def parse_current_path_specs(data: object) -> list[CurrentPathSpec]:
@@ -735,19 +837,26 @@ def parse_current_path_sidecar(data: object) -> CurrentPathSidecar:
 
     Accepts a bare list of path objects (legacy; no cases) or the object
     form ``{"paths": [...], "cases": [...]}`` where ``cases`` is optional
-    (Issue #10361). Duplicate case names are a declaration error.
+    (Issue #10361). Duplicate case names are a declaration error. The
+    optional ``trace_width_tolerance`` section (Issue #10803) holds an
+    order-level ``default`` and per-``trace_classes`` overrides; a malformed
+    or unattributed entry is a declaration error.
     """
     specs = parse_current_path_specs(data)
     cases: list[OperatingCase] = []
-    if isinstance(data, dict) and data.get("cases") is not None:
-        raw = data["cases"]
-        if not isinstance(raw, list):
-            raise ValueError("current-paths sidecar 'cases' key must be a list")
-        cases = [OperatingCase.from_dict(entry) for entry in raw]
-        names = [case.name for case in cases]
-        for name in sorted({n for n in names if names.count(n) > 1}):
-            raise ValueError(f"current-paths sidecar declares case {name!r} more than once")
-    return CurrentPathSidecar(specs=specs, cases=cases)
+    tolerances = TraceWidthToleranceOverrides()
+    if isinstance(data, dict):
+        if data.get("cases") is not None:
+            raw = data["cases"]
+            if not isinstance(raw, list):
+                raise ValueError("current-paths sidecar 'cases' key must be a list")
+            cases = [OperatingCase.from_dict(entry) for entry in raw]
+            names = [case.name for case in cases]
+            for name in sorted({n for n in names if names.count(n) > 1}):
+                raise ValueError(f"current-paths sidecar declares case {name!r} more than once")
+        if data.get("trace_width_tolerance") is not None:
+            tolerances = _parse_trace_width_tolerance_overrides(data["trace_width_tolerance"])
+    return CurrentPathSidecar(specs=specs, cases=cases, trace_width_tolerances=tolerances)
 
 
 def load_current_path_specs(path: str | Path) -> list[CurrentPathSpec]:
@@ -762,12 +871,18 @@ def load_current_path_sidecar(path: str | Path) -> CurrentPathSidecar:
 
 
 def dump_current_path_specs(
-    specs: Sequence[CurrentPathSpec], cases: Sequence[OperatingCase] = ()
+    specs: Sequence[CurrentPathSpec],
+    cases: Sequence[OperatingCase] = (),
+    trace_width_tolerances: TraceWidthToleranceOverrides | None = None,
 ) -> dict[str, object]:
-    """Serialize specs (and any operating cases) back to the sidecar form."""
+    """Serialize specs (and any operating cases / tolerances) back to the sidecar form."""
     payload: dict[str, object] = {"paths": [spec.to_dict() for spec in specs]}
     if cases:
         payload["cases"] = [case.to_dict() for case in cases]
+    if trace_width_tolerances:
+        section = trace_width_tolerances.to_dict()
+        if section:
+            payload["trace_width_tolerance"] = section
     return payload
 
 
