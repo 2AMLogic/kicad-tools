@@ -185,6 +185,40 @@ package, signed manifest, readiness receipt and human fabrication review
 records you intend to retain into a versioned directory such as
 `releases/rev-d/`. These paths stay trackable alongside the editable design.
 
+## Several Installation States, One Receipt
+
+A board installed more than once, for example once with its negative terminal
+referenced and once with its positive terminal referenced, is reviewed under one
+voltage map per state. A readiness receipt covering a single map can sign off a
+board that fails under the other one. Declare every required state in the
+project TOML; the maps are relative to the file that declares them.
+
+```toml
+[[readiness.hv_state]]
+name = "negative_ref"
+voltage_map = "hv/vmap_negative.json"
+
+[[readiness.hv_state]]
+name = "positive_ref"
+voltage_map = "hv/vmap_positive.json"
+```
+
+Pass the shared settings on the command line, once. `hv_isolation` passes only
+when every state passes, and each state's own result, map and SHA-256 are
+recorded in `output/readiness/hv-isolation.json`.
+
+```bash
+kct readiness kicad/controller.kicad_pcb --sch kicad/controller.kicad_sch --mfr jlcpcb \
+  --generate --hv-standard iec60664 --hv-pollution-degree 2
+kct readiness kicad/controller.kicad_pcb --sch kicad/controller.kicad_sch --mfr jlcpcb \
+  --verify --hv-standard iec60664 --hv-pollution-degree 2
+```
+
+`--verify` re-checks every state's map hash against the generated receipt and
+fails when any map, or the declaration itself, changed since sign-off.
+Declared states replace `--voltage-map`. Details in the
+[`readiness` reference](../reference/cli.md#readiness).
+
 ## Are We Ship-Ready? (`kct fleet status`)
 
 Before generating manufacturing artefacts, ask the repo whether every board

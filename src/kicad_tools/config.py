@@ -59,7 +59,7 @@ KNOWN_KEYS = {
         "resistor",
         "inductor",
     },
-    "readiness": {"output_root"},
+    "readiness": {"output_root", "hv_state"},
 }
 
 
@@ -162,6 +162,19 @@ class ReadinessConfig:
     """
 
     output_root: str | None = None
+
+
+@dataclass(frozen=True)
+class DeclaredHvState:
+    """One ``[[readiness.hv_state]]`` entry (Issue #10782).
+
+    A named operating or installation state (``negative_ref`` /
+    ``positive_ref``) bound to the voltage map it is reviewed under.
+    ``voltage_map`` is resolved against the declaring TOML's directory.
+    """
+
+    name: str
+    voltage_map: Path
 
 
 @dataclass
@@ -489,6 +502,62 @@ def find_readiness_output_root(start_dir: Path) -> tuple[Path, Path] | None:
     return (project_dir / declared).resolve(), config_path
 
 
+def find_readiness_hv_states(start_dir: Path) -> tuple[list[DeclaredHvState], Path] | None:
+    """Resolve the project-local ``[[readiness.hv_state]]`` declarations (Issue #10782).
+
+    Discovery follows :func:`find_readiness_output_root`: it starts at
+    *start_dir* (the selected PCB's directory) and uses the project TOML
+    lookup, so only a project-local file declares installation states.  Each
+    ``voltage_map`` is resolved against the declaring TOML's directory and, like
+    ``output_root``, must be a relative path that stays inside the project.
+
+    Returns ``(states, declaring_toml)`` in declaration order -- the order is
+    recorded, never sorted, so the receipt lists states as declared -- or
+    ``None`` when the project declares none.  Raises :class:`ConfigError` for a
+    malformed entry or a repeated name.
+    """
+    config_path = _find_project_config(start_dir)
+    if config_path is None:
+        return None
+    data = _load_toml_file(config_path) or {}
+    section = data.get("readiness")
+    if not isinstance(section, dict) or "hv_state" not in section:
+        return None
+    entries = section["hv_state"]
+    if not isinstance(entries, list) or not entries:
+        raise ConfigError(
+            f"[readiness] hv_state in {config_path} must be a non-empty array of tables"
+        )
+    project_dir = config_path.parent.resolve()
+    states: list[DeclaredHvState] = []
+    seen: set[str] = set()
+    for index, entry in enumerate(entries):
+        where = f"[readiness] hv_state #{index + 1} in {config_path}"
+        if not isinstance(entry, dict):
+            raise ConfigError(f"{where} must be a table with 'name' and 'voltage_map'")
+        unknown = sorted(set(entry) - {"name", "voltage_map"})
+        if unknown:
+            raise ConfigError(f"{where} has unknown key(s): {', '.join(unknown)}")
+        name = entry.get("name")
+        if not isinstance(name, str) or not name.strip():
+            raise ConfigError(f"{where} needs a non-empty 'name'")
+        name = name.strip()
+        if name in seen:
+            raise ConfigError(f"{where} repeats the state name {name!r}")
+        seen.add(name)
+        raw = entry.get("voltage_map")
+        if not isinstance(raw, str) or not raw.strip():
+            raise ConfigError(f"{where} ({name}) needs a non-empty relative 'voltage_map' path")
+        declared = Path(raw.strip())
+        if declared.is_absolute() or ".." in declared.parts:
+            raise ConfigError(
+                f"{where} ({name}) voltage_map must be a relative path inside the "
+                f"project; got {raw!r}"
+            )
+        states.append(DeclaredHvState(name=name, voltage_map=(project_dir / declared).resolve()))
+    return states, config_path
+
+
 def generate_template() -> str:
     """
     Generate a template config file with all options documented.
@@ -607,6 +676,17 @@ def generate_template() -> str:
 # lives in a sibling directory such as kicad/ and the generated release
 # belongs beside it (output/manufacturing/, output/readiness.json, ...).
 # output_root = "output"
+
+# Named installation states (Issue #10782). A board installed more than once
+# is reviewed under one voltage map per state; `kct readiness` records each
+# state's own result in one receipt and passes only when every state passes.
+# Paths are relative to this file. Declaring states replaces --voltage-map.
+# [[readiness.hv_state]]
+# name = "negative_ref"
+# voltage_map = "hv/vmap_negative.json"
+# [[readiness.hv_state]]
+# name = "positive_ref"
+# voltage_map = "hv/vmap_positive.json"
 """
 
 

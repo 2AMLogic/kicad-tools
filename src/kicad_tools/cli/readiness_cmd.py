@@ -117,6 +117,8 @@ from .known_issues import (
 )
 
 if TYPE_CHECKING:
+    from kicad_tools.audit import IsolationStatus
+    from kicad_tools.config import DeclaredHvState
     from kicad_tools.export.project_identity import ArchiveLayout
 
 logger = logging.getLogger(__name__)
@@ -997,6 +999,11 @@ class ReadinessOptions:
     hv_material_group: str = "IIIa"
     # Voltage-map census mode (issue #8570): same engine/waivers as ``kct creepage``.
     hv_voltage_map: Path | None = None
+    # Named installation states (Issue #10782): ``[[readiness.hv_state]]``
+    # entries the project declares, each reviewed under its own voltage map.
+    # Non-empty only with no ``hv_voltage_map``; the HV gate then audits every
+    # state and passes only when all of them do.
+    hv_states: tuple[DeclaredHvState, ...] = ()
     hv_waive_same_footprint: bool = False
     hv_waive_attach_zone: bool = False
     fill_tolerance_mm2: float = DEFAULT_FILL_TOLERANCE_MM2
@@ -1309,10 +1316,46 @@ def resolve_options(args: argparse.Namespace) -> tuple[ReadinessOptions | None, 
         return None, _outside_root_message(
             str(voltage_map), "voltage map", project_root is not None
         )
+
+    # Issue #10782: named installation states declared in the project TOML.
+    # They name every required map, so a --voltage-map beside them would be a
+    # second, silently kept-or-dropped source: refuse the combination.
+    from kicad_tools.config import ConfigError, find_readiness_hv_states
+
+    try:
+        declared = find_readiness_hv_states(pcb.parent)
+    except ConfigError as exc:
+        return None, str(exc)
+    states: tuple[DeclaredHvState, ...] = ()
+    if declared is not None:
+        declared_states, declared_by = declared
+        states = tuple(declared_states)
+        if voltage_map is not None:
+            return None, (
+                f"--voltage-map cannot be combined with the [readiness] hv_state declarations in "
+                f"{declared_by.name}; the declared states name every required map. Drop the flag "
+                "or remove the declarations."
+            )
+        if args.hv_standard is None or args.hv_pollution_degree is None:
+            return None, (
+                "[readiness] hv_state declarations require --hv-standard and "
+                "--hv-pollution-degree; the per-pair requirement is derived from an IEC table."
+            )
+        for state in states:
+            if not state.voltage_map.is_file():
+                return None, (
+                    f"[readiness] hv_state '{state.name}' voltage map not found: {state.voltage_map}"
+                )
+            if not state.voltage_map.is_relative_to(boundary):
+                return None, _outside_root_message(
+                    str(state.voltage_map),
+                    f"voltage map of hv_state '{state.name}'",
+                    project_root is not None,
+                )
     if (
         getattr(args, "hv_waive_same_footprint", False)
         or getattr(args, "hv_waive_attach_zone", False)
-    ) and (voltage_map is None or args.hv_standard is None):
+    ) and ((voltage_map is None and not states) or args.hv_standard is None):
         return None, (
             "--waive-same-footprint / --waive-attach-zone require --voltage-map and --hv-standard"
         )
@@ -1401,6 +1444,7 @@ def resolve_options(args: argparse.Namespace) -> tuple[ReadinessOptions | None, 
             hv_pollution_degree=args.hv_pollution_degree,
             hv_material_group=args.hv_material_group,
             hv_voltage_map=voltage_map,
+            hv_states=states,
             hv_waive_same_footprint=bool(getattr(args, "hv_waive_same_footprint", False)),
             hv_waive_attach_zone=bool(getattr(args, "hv_waive_attach_zone", False)),
             fill_tolerance_mm2=float(args.fill_tolerance),
@@ -2571,6 +2615,11 @@ def _gate_hv_isolation(options: ReadinessOptions) -> CheckOutcome | None:
     file this gate trusts as input, so there is nothing that can go stale:
     every run recomputes the census from the current PCB and sidecar bytes.
 
+    A project that declares ``[[readiness.hv_state]]`` installation states
+    (Issue #10782) is audited once per state under its own voltage map
+    (:func:`_gate_hv_states`); the single ``--voltage-map`` path keeps its
+    one-audit evidence document unchanged.
+
     Returns ``None`` for boards that declare no HV net class, so the check is
     omitted entirely rather than recorded as a vacuous pass.
     """
@@ -2609,20 +2658,33 @@ def _gate_hv_isolation(options: ReadinessOptions) -> CheckOutcome | None:
             blockers=[f"Isolation audit could not load the checked PCB: {exc}"],
         )
 
-    status = check_isolation(
-        pcb,
-        options.pcb,
-        hv_net_class=options.hv_net_class,
-        net_class_map_path=options.net_class_map,
-        hv_min_mm=options.hv_min,
-        hv_standard=options.hv_standard,
-        hv_working_voltage=options.hv_working_voltage,
-        hv_pollution_degree=options.hv_pollution_degree,
-        hv_material_group=options.hv_material_group,
-        voltage_map_path=options.hv_voltage_map,
-        waive_same_footprint=options.hv_waive_same_footprint,
-        waive_attach_zone=options.hv_waive_attach_zone,
-    )
+    def audit(voltage_map: Path | None) -> IsolationStatus:
+        return check_isolation(
+            pcb,
+            options.pcb,
+            hv_net_class=options.hv_net_class,
+            net_class_map_path=options.net_class_map,
+            hv_min_mm=options.hv_min,
+            hv_standard=options.hv_standard,
+            hv_working_voltage=options.hv_working_voltage,
+            hv_pollution_degree=options.hv_pollution_degree,
+            hv_material_group=options.hv_material_group,
+            voltage_map_path=voltage_map,
+            waive_same_footprint=options.hv_waive_same_footprint,
+            waive_attach_zone=options.hv_waive_attach_zone,
+        )
+
+    if options.hv_states:
+        return _gate_hv_states(
+            options,
+            audit,
+            evidence_path,
+            evidence_rel,
+            net_class_map_sha256=_sha256_file(options.net_class_map),
+            hv_net_count=len(hv_nets),
+        )
+
+    status = audit(options.hv_voltage_map)
     evidence_path.write_text(
         json.dumps(
             {
@@ -2652,49 +2714,47 @@ def _gate_hv_isolation(options: ReadinessOptions) -> CheckOutcome | None:
         + "\n"
     )
 
+    verdict, detail, blockers = _isolation_verdict(status, len(hv_nets))
+    return CheckOutcome(
+        name="hv_isolation",
+        status=verdict,
+        evidence=evidence_rel,
+        detail=detail,
+        blockers=blockers,
+    )
+
+
+def _isolation_verdict(status: IsolationStatus, hv_net_count: int) -> tuple[str, str, list[str]]:
+    """``(check status, detail, blockers)`` for one isolation audit.
+
+    The one rule ladder every audit this gate runs goes through -- a single-map
+    receipt applies it to its one audit, a declared-states receipt to each
+    state (Issue #10782) -- so no state is judged by a laxer rule than the map
+    it replaces.
+    """
     if status.mains_suspected_unclassified:
-        return CheckOutcome(
-            name="hv_isolation",
-            status=FAILED,
-            evidence=evidence_rel,
-            detail=status.details,
-            blockers=[status.details],
-        )
+        return FAILED, status.details, [status.details]
     if not status.hv_present:
         # The sidecar declares an HV class but the audited PCB resolved none —
         # a net-class-map/PCB mismatch (e.g. a sidecar left over from a
         # different board revision).  Never a silent skip once we got this far.
-        return CheckOutcome(
-            name="hv_isolation",
-            status=NOT_RUN,
-            evidence=evidence_rel,
-            detail=(
-                f"net-class-map declares {len(hv_nets)} HV net(s) but the audited "
-                "PCB resolved none; the sidecar may not match this board."
-            ),
-            blockers=[
+        return (
+            NOT_RUN,
+            f"net-class-map declares {hv_net_count} HV net(s) but the audited "
+            "PCB resolved none; the sidecar may not match this board.",
+            [
                 "HV net-class-map/PCB mismatch: the checked PCB resolves no HV "
                 "nets under the declared sidecar."
             ],
         )
     if status.could_not_verify:
-        return CheckOutcome(
-            name="hv_isolation",
-            status=NOT_RUN,
-            evidence=evidence_rel,
-            detail=status.details,
-            blockers=[f"Isolation audit could not verify: {status.details}"],
-        )
+        return NOT_RUN, status.details, [f"Isolation audit could not verify: {status.details}"]
     if not status.threshold_supplied:
-        return CheckOutcome(
-            name="hv_isolation",
-            status=NOT_RUN,
-            evidence=evidence_rel,
-            detail=(
-                f"{len(status.hv_nets)} HV net(s) present with no isolation "
-                "requirement specified (--hv-min / --hv-standard)."
-            ),
-            blockers=[
+        return (
+            NOT_RUN,
+            f"{len(status.hv_nets)} HV net(s) present with no isolation "
+            "requirement specified (--hv-min / --hv-standard).",
+            [
                 f"HV nets present ({', '.join(status.hv_nets[:5])}) but no isolation "
                 "requirement was supplied; pass --hv-standard (with "
                 "--hv-working-voltage/--hv-pollution-degree) or --hv-min, "
@@ -2702,18 +2762,143 @@ def _gate_hv_isolation(options: ReadinessOptions) -> CheckOutcome | None:
             ],
         )
     if not status.passed:
-        return CheckOutcome(
-            name="hv_isolation",
-            status=FAILED,
-            evidence=evidence_rel,
-            detail=status.details,
-            blockers=[f"HV isolation audit failed: {status.details}"],
+        return FAILED, status.details, [f"HV isolation audit failed: {status.details}"]
+    return PASSED, status.details, []
+
+
+def _recorded_hv_states(options: ReadinessOptions) -> tuple[bool, dict[str, str | None]]:
+    """``(has_reference, {state: map sha256})`` bound by the generated receipt (Issue #10782).
+
+    ``--verify`` re-checks every declared state's map hash against the receipt
+    it verifies.  The reference is the HV evidence the generated receipt names
+    in its ``evidence`` map, which that receipt's ``inputs`` hash-bind.  No
+    generated receipt means there is nothing to compare against; a reference
+    that recorded no states is an empty mapping, which no declared state can
+    match.
+    """
+    if options.operation != "verify":
+        return False, {}
+    receipt = _read_json(_report_path(options))
+    if not receipt:
+        return False, {}
+    evidence = receipt.get("evidence")
+    rel = evidence.get("hv_isolation") if isinstance(evidence, dict) else None
+    recorded: dict = {}
+    if isinstance(rel, str) and not Path(rel).is_absolute() and ".." not in Path(rel).parts:
+        recorded = _read_json(_input_base(options) / rel)
+    states = recorded.get("states")
+    if not isinstance(states, list):
+        return True, {}
+    return True, {
+        entry["name"]: entry.get("voltage_map_sha256")
+        for entry in states
+        if isinstance(entry, dict) and isinstance(entry.get("name"), str)
+    }
+
+
+def _gate_hv_states(
+    options: ReadinessOptions,
+    audit: Callable[[Path | None], IsolationStatus],
+    evidence_path: Path,
+    evidence_rel: str,
+    *,
+    net_class_map_sha256: str,
+    hv_net_count: int,
+) -> CheckOutcome:
+    """Gate 4 for declared installation states (Issue #10782).
+
+    One audit per ``[[readiness.hv_state]]`` entry against the same checked
+    PCB and settings, one evidence document with one entry per state, one
+    verdict: every state must pass.  ``--verify`` additionally compares each
+    state's map hash with the generated receipt, so a map -- or a declaration
+    -- that changed since sign-off fails even when the drifted map would have
+    passed on its own.
+    """
+    has_reference, recorded = _recorded_hv_states(options)
+    binding = {
+        "pcb_sha256": _sha256_file(options.pcb),
+        "net_class_map_sha256": net_class_map_sha256,
+        "hv_net_class": options.hv_net_class,
+        "hv_min_mm": options.hv_min,
+        "hv_standard": options.hv_standard,
+        "hv_working_voltage": options.hv_working_voltage,
+        "hv_pollution_degree": options.hv_pollution_degree,
+        "hv_material_group": options.hv_material_group,
+        "waive_same_footprint": options.hv_waive_same_footprint,
+        "waive_attach_zone": options.hv_waive_attach_zone,
+    }
+    regenerate = "regenerate the package with --generate"
+    entries: list[dict[str, Any]] = []
+    detail_parts: list[str] = []
+    blockers: list[str] = []
+    for state in options.hv_states:
+        status = audit(state.voltage_map)
+        verdict, detail, reasons = _isolation_verdict(status, hv_net_count)
+        map_rel = _rel(options, state.voltage_map)
+        map_sha = _sha256_file(state.voltage_map)
+        drift = None
+        if has_reference:
+            expected = recorded.get(state.name)
+            if expected is None:
+                drift = "not recorded in the generated receipt"
+            elif expected != map_sha:
+                drift = f"voltage map changed since the generated receipt (sha256 {expected} -> {map_sha})"
+            if drift is not None:
+                # Drift is a definite failure, whatever the drifted map's own audit said.
+                verdict = FAILED
+                detail = f"{detail.rstrip('.')}; {drift}"
+                blockers.append(f"HV state '{state.name}': {drift}; {regenerate}.")
+        entry: dict[str, Any] = {
+            "name": state.name,
+            "status": verdict,
+            "voltage_map": map_rel,
+            "voltage_map_sha256": map_sha,
+            **binding,
+            "waived_count": status.waived_count,
+            "gate_passed": status.passed if status.threshold_supplied else None,
+            "isolation": status.to_dict(),
+        }
+        if has_reference:
+            entry["drift"] = drift
+        entries.append(entry)
+        detail_parts.append(f"{state.name}: {verdict} - {detail}")
+        blockers.extend(f"HV state '{state.name}': {reason}" for reason in reasons)
+
+    declaration_drift: list[str] = []
+    if has_reference:
+        if not recorded:
+            declaration_drift.append("generated receipt recorded no HV state evidence")
+        declaration_drift.extend(
+            f"generated receipt covered HV state '{name}' that the project no longer declares"
+            for name in sorted(set(recorded) - {state.name for state in options.hv_states})
         )
+    blockers.extend(f"{finding}; {regenerate}." for finding in declaration_drift)
+
+    verdicts = [entry["status"] for entry in entries]
+    if FAILED in verdicts or declaration_drift:
+        overall = FAILED
+    elif NOT_RUN in verdicts:
+        overall = NOT_RUN
+    else:
+        overall = PASSED
+    detail_text = f"{len(entries)} HV state(s): " + "; ".join(detail_parts)
+    if declaration_drift:
+        detail_text += " " + "; ".join(declaration_drift) + "."
+    evidence: dict[str, Any] = {
+        **binding,
+        "gate_passed": overall == PASSED,
+        "waived_count": sum(entry["waived_count"] for entry in entries),
+        "states": entries,
+    }
+    if has_reference:
+        evidence["declaration_drift"] = declaration_drift
+    evidence_path.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
     return CheckOutcome(
         name="hv_isolation",
-        status=PASSED,
+        status=overall,
         evidence=evidence_rel,
-        detail=status.details,
+        detail=detail_text,
+        blockers=blockers,
     )
 
 
@@ -2983,6 +3168,9 @@ def _external_dependencies(options: ReadinessOptions) -> list[Path]:
         sources.add(options.net_class_map.resolve())
     if options.schematic_spec is not None:
         sources.add(options.schematic_spec)
+    # Declared-state voltage maps (Issue #10782) are staged like the sidecar so
+    # the candidate audits the same bytes the release binds.
+    sources.update(state.voltage_map for state in options.hv_states)
     return sorted(p for p in sources if not p.is_relative_to(board))
 
 
@@ -4515,6 +4703,9 @@ def _hashable_inputs(options: ReadinessOptions) -> list[Path]:
         options.project,
         options.net_class_map,
         options.hv_voltage_map,
+        # Every declared state's map is evidence (Issue #10782): the receipt's
+        # ``inputs`` bind each one, so a consumer sees any state's drift.
+        *(state.voltage_map for state in options.hv_states),
         options.schematic_spec,
     ):
         if candidate is not None and candidate.is_file():
@@ -5157,6 +5348,11 @@ def run_readiness(options: ReadinessOptions, engines: Engines | None = None) -> 
                 return None
             return candidate_source_root / path.resolve().relative_to(source_root)
 
+        def remap_required(path: Path) -> Path:
+            remapped = remap(path)
+            assert remapped is not None  # only a None input maps to None
+            return remapped
+
         diagnostic_source = None
         try:
             if options.output_root is not None:
@@ -5182,6 +5378,10 @@ def run_readiness(options: ReadinessOptions, engines: Engines | None = None) -> 
                 output_root=remap(options.output_root),
                 net_class_map=remap(options.net_class_map),
                 hv_voltage_map=remap(options.hv_voltage_map),
+                hv_states=tuple(
+                    replace(state, voltage_map=remap_required(state.voltage_map))
+                    for state in options.hv_states
+                ),
                 evidence_dir=staged_evidence,
             )
             copied = _snapshot_inventory(candidate)

@@ -347,6 +347,7 @@ class TestGenerateTemplate:
         assert "trace_width" in template
         assert "strategy" in template
         assert "output_root" in template
+        assert "[[readiness.hv_state]]" in template
 
 
 class TestFindReadinessOutputRoot:
@@ -406,6 +407,86 @@ class TestFindReadinessOutputRoot:
         config = Config.load()
 
         assert config.readiness.output_root == "out"
+
+
+class TestFindReadinessHvStates:
+    """Project-local ``[[readiness.hv_state]]`` discovery (Issue #10782)."""
+
+    def test_no_declaration_returns_none(self, tmp_path):
+        from kicad_tools.config import find_readiness_hv_states
+
+        assert find_readiness_hv_states(tmp_path) is None
+        (tmp_path / ".kicad-tools.toml").write_text('[readiness]\noutput_root = "output"\n')
+        assert find_readiness_hv_states(tmp_path) is None
+
+    def test_states_keep_declaration_order_and_resolve_against_the_toml(self, tmp_path):
+        from kicad_tools.config import find_readiness_hv_states
+
+        (tmp_path / ".kicad-tools.toml").write_text(
+            "[[readiness.hv_state]]\n"
+            'name = "negative_ref"\n'
+            'voltage_map = "hv/negative.json"\n'
+            "[[readiness.hv_state]]\n"
+            'name = "positive_ref"\n'
+            'voltage_map = "hv/positive.json"\n'
+        )
+
+        states, declared_by = find_readiness_hv_states(tmp_path / "kicad")
+
+        assert declared_by == tmp_path / ".kicad-tools.toml"
+        assert [(s.name, s.voltage_map) for s in states] == [
+            ("negative_ref", tmp_path / "hv" / "negative.json"),
+            ("positive_ref", tmp_path / "hv" / "positive.json"),
+        ]
+
+    @pytest.mark.parametrize(
+        "entry, message",
+        [
+            ('name = "a"\nvoltage_map = "/etc/vmap.json"\n', "relative path inside the project"),
+            ('name = "a"\nvoltage_map = "../vmap.json"\n', "relative path inside the project"),
+            ('name = "a"\nvoltage_map = ""\n', "non-empty relative 'voltage_map' path"),
+            ('voltage_map = "hv/a.json"\n', "non-empty 'name'"),
+            ('name = "a"\n', "non-empty relative 'voltage_map' path"),
+            ('name = "a"\nvoltage_map = "hv/a.json"\nlabel = "x"\n', "unknown key"),
+        ],
+    )
+    def test_malformed_entry_refuses(self, tmp_path, entry, message):
+        from kicad_tools.config import ConfigError, find_readiness_hv_states
+
+        (tmp_path / ".kicad-tools.toml").write_text("[[readiness.hv_state]]\n" + entry)
+
+        with pytest.raises(ConfigError, match=message):
+            find_readiness_hv_states(tmp_path)
+
+    def test_repeated_name_refuses(self, tmp_path):
+        from kicad_tools.config import ConfigError, find_readiness_hv_states
+
+        (tmp_path / ".kicad-tools.toml").write_text(
+            "[[readiness.hv_state]]\n"
+            'name = "a"\n'
+            'voltage_map = "hv/a.json"\n'
+            "[[readiness.hv_state]]\n"
+            'name = "a"\n'
+            'voltage_map = "hv/b.json"\n'
+        )
+
+        with pytest.raises(ConfigError, match="repeats the state name 'a'"):
+            find_readiness_hv_states(tmp_path)
+
+    def test_declared_states_are_a_known_key(self, tmp_path, monkeypatch):
+        import warnings
+
+        (tmp_path / ".kicad-tools.toml").write_text(
+            '[[readiness.hv_state]]\nname = "a"\nvoltage_map = "hv/a.json"\n'
+        )
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setattr("kicad_tools.config.USER_CONFIG_PATH", tmp_path / "missing.toml")
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            Config.load()
+
+        assert [str(w.message) for w in caught] == []
 
 
 class TestGetConfigPaths:
