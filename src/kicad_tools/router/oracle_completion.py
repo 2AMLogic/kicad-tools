@@ -1414,9 +1414,11 @@ def _weld_pad_openings(pcb_path: Path, only: frozenset[str]) -> dict[tuple[str, 
         if not any(f"{fp.reference}.{pad.number}" in only for pad in fp.pads):
             continue
         footprint = fp.uuid.strip('"') if fp.uuid else fp.reference
-        for pad in fp.pads:
+        for pad_index, pad in enumerate(fp.pads):
             key = f"{fp.reference}.{pad.number}"
-            identity = pad.uuid.strip('"') if pad.uuid else f"{fp.reference}:pad:{pad.number}"
+            # Per-pad index, not the pad number: two-pad terminals share one
+            # number, and a UUID-less pad must not collide with its sibling.
+            identity = pad.uuid.strip('"') if pad.uuid else f"{fp.reference}:pad:{pad_index}"
             node = pad._sexp_node
             margin, source = pad_mask_margin(pad, fp, board_margin, declared, board_version=version)
             if (

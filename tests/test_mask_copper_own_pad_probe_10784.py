@@ -422,3 +422,55 @@ def test_repairer_and_stitch_entry_lands_carry_the_whole_land(tmp_path):
     for opening in (repairer, weld):
         assert opening.copper.symmetric_difference(OUTER_SHAPE).is_empty
         assert opening.geometry.symmetric_difference(INNER_SHAPE).is_empty
+
+
+_UUIDLESS_OUTER = (
+    '    (pad "29" smd rect (at 0 0) (size 1.3 4.3) (layers "F.Cu") (zone_connect 2)\n'
+    '      (net 1 "GND"))'
+)
+_UUIDLESS_INNER = (
+    '    (pad "29" smd rect (at 0 0) (size 1.0 4.0) (layers "F.Cu" "F.Mask") (net 1 "GND"))'
+)
+
+
+@pytest.mark.parametrize("outer_first", [True, False])
+def test_weld_lands_survive_uuidless_two_pad_terminals(tmp_path, outer_first):
+    """Both pads share number "29" and no uuid: identities must stay distinct."""
+    pads = [_UUIDLESS_OUTER, _UUIDLESS_INNER]
+    if not outer_first:
+        pads.reverse()
+    path = _write(tmp_path, _board(SHORT_OF_OPENING, TWO_PAD_WIDTH, "\n".join(pads)))
+    weld = _weld_pad_openings(path, frozenset({"U1.29"}))[("U1.29", "F.Cu")]
+    assert weld.copper.symmetric_difference(OUTER_SHAPE).is_empty
+    assert weld.geometry.symmetric_difference(INNER_SHAPE).is_empty
+
+
+def test_weld_does_not_borrow_an_unrelated_second_pads_copper(tmp_path):
+    """A disjoint, maskless second "29" pad must not replace the masked pad's land."""
+    pads = (
+        '    (pad "29" smd rect (at 0 0) (size 1.0 4.0) (layers "F.Cu" "F.Mask") (net 1 "GND"))\n'
+        '    (pad "29" smd rect (at 5 0) (size 0.5 0.5) (layers "F.Cu") (net 2 "VCC"))'
+    )
+    path = _write(tmp_path, _board(SHORT_OF_OPENING, TWO_PAD_WIDTH, pads))
+    weld = _weld_pad_openings(path, frozenset({"U1.29"}))[("U1.29", "F.Cu")]
+    assert weld.geometry.bounds == pytest.approx((99.5, 98.0, 100.5, 102.0))
+    assert weld.copper.area > 0.25
+
+
+def test_pad_slits_judges_a_chamfered_enclosing_land_by_its_own_shape(tmp_path):
+    """The chamfered outer land is not clean-entry eligible (checker: violation)."""
+    pads = f"""    (pad "29" smd roundrect (at 0 0) (size 1.3 4.3) (roundrect_rratio 0)
+      (chamfer_ratio 0.153846) (chamfer top_left) (layers "F.Cu") (net 1 "GND")
+      (uuid "{LAND}"))
+    (pad "29" smd rect (at 0 0) (size 1.0 4.0) (layers "F.Cu" "F.Mask") (net 1 "GND")
+      (uuid "{APERTURE}"))"""
+    path = _write(tmp_path, _board(SHORT_OF_OPENING, TWO_PAD_WIDTH, pads))
+    router, net_map = load_pcb_for_routing(
+        str(path), force_python=True, validate_drc=False, mark_plane_zones=False
+    )
+    ((net_name, net),) = net_map.items()
+    check = mask_opening_check(router.grid, POLICY.clearance_mm, 0.0)
+    segment = Segment(
+        *SHORT_OF_OPENING[0], *SHORT_OF_OPENING[1], TWO_PAD_WIDTH, Layer.F_CU, net, net_name
+    )
+    assert check([], [segment], []) is False

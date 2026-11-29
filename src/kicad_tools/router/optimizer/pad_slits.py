@@ -590,7 +590,7 @@ def mask_opening_check(
     # copper-only land under a masked pad has no opening of its own to model.
     lands: dict[Layer, list[LandPad]] = defaultdict(list)
     pads: list[tuple[Pad, tuple[str, ...], dict[Layer, LandPad]]] = []
-    for pad in grid.pads:
+    for pad_index, pad in enumerate(grid.pads):
         if pad.steiner_point:
             continue
         copper = _contact_outline(pad, plotted=True)
@@ -603,9 +603,13 @@ def mask_opening_check(
                 f"{layer.kicad_name.replace('.Cu', '.Mask')}" in authored or "*.Mask" in authored
             )
             opening = copper.buffer(mask_margin, quad_segs=64) if masked and mask_margin else copper
+            # Unique per pad: ``pad.key`` repeats across a two-pad terminal
+            # when ``terminal_id`` was never populated (direct ``add_pad``).
             entries[layer] = LandPad(
-                pad.key,
-                f"pad:{pad.shape}",
+                pad_index,
+                f"pad:{pad.shape}:chamfer"
+                if pad.chamfered_outline or pad.mask_chamfered_outline
+                else f"pad:{pad.shape}",
                 pad.component_id or pad.ref,
                 pad.pin or None,
                 pad.net_name,
@@ -628,8 +632,12 @@ def mask_opening_check(
                 continue
             # The copper the checker judges this opening against: the pad's
             # own, unless its footprint describes a larger land under it.
-            owner_copper = resolve_mask_land(entry, entry.mask, lands[layer])[0]
-            openings[pad.net, layer].append((entry.mask, owner_copper, kind))
+            owner_copper, land = resolve_mask_land(entry, entry.mask, lands[layer])
+            # Eligibility is judged on the enclosing land's own kind, as the
+            # checker does (``eligibility_owner``).
+            openings[pad.net, layer].append(
+                (entry.mask, owner_copper, land.kind if land is not None else entry.kind)
+            )
     if not openings:
         return None
     trees = {key: STRtree([item[0] for item in items]) for key, items in openings.items()}
