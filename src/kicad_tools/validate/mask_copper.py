@@ -188,6 +188,7 @@ different-net pour keep their measured verdict.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -922,45 +923,152 @@ def clean_own_pad_entry(
     )
 
 
+@dataclass(frozen=True)
+class LandPad:
+    """One pad as :func:`resolve_mask_land` reads it (issue #10784).
+
+    ``identity`` names the pad for its caller; ``footprint`` is the key its
+    inventory gives the owning footprint (a UUID, a component id -- anything
+    the pads of one footprint share); ``terminal`` the pad's number or
+    ``None`` when it has none. ``copper`` is its copper on the judged copper
+    layer and ``mask`` its material on the judged mask side, ``None`` when it
+    has none there. ``layers`` are its authored layers and ``copper_authored``
+    whether it is on any copper layer at all, inner layers and native copper
+    polygons included.
+    """
+
+    identity: Any
+    kind: str
+    footprint: str
+    terminal: str | None
+    net: str
+    copper: Any
+    mask: Any
+    layers: tuple[str, ...]
+    copper_authored: bool
+
+
+def resolve_mask_land(
+    owner: LandPad, opening, pads: Sequence[LandPad]
+) -> tuple[Any, LandPad | None]:
+    """``(copper, land)`` the own-land classes judge a pad's ``opening`` against.
+
+    A footprint can describe one terminal as a separate, unnumbered mask-only
+    aperture over a numbered land (issue #10323), or as a copper-only pad with
+    a second pad of the same number -- copper and mask -- inside it (issue
+    #10758). Both are one land with one opening, and ``mask_to_copper`` judges
+    a same-net conductor against that land. This is the one reading of it for
+    the checker and for any caller holding the footprint's pads:
+    :func:`clean_own_pad_entry` is only as right as the ``owner_copper`` its
+    caller passes, so a caller whose pad inventory says the opening sits on a
+    larger land passes the copper returned here.
+
+    ``owner`` is the pad whose opening it is and ``pads`` the pads that may be
+    that land -- the footprint's pads, or those near the opening. A pad of
+    another footprint, one that touches neither the owner's mask shape nor the
+    opening, and the owner itself are not considered. Returns ``owner.copper``
+    and ``None`` whenever the opening is not exactly one land's: the owner
+    has no footprint or no mask there, it is not a pad, or the assembly is
+    ambiguous -- a second pad touching the opening, an overhang, a pad of
+    another number or net, or a candidate with an opening of its own. The
+    caller then keeps the owner's own copper, as the checker keeps its
+    measured verdict. For a separate aperture that is ``None``: it has no
+    copper of its own.
+    """
+    from shapely.ops import unary_union
+
+    if opening.is_empty or not owner.footprint or not owner.kind.startswith("pad:"):
+        return owner.copper, None
+    if owner.mask is None:
+        return owner.copper, None
+    if not owner.terminal and not owner.net:
+        # The worker only emits outer-layer copper polygons. Inner copper and
+        # wildcard copper memberships are recorded in the authored layer list.
+        if not owner.layers or owner.copper_authored or owner.copper is not None:
+            return owner.copper, None
+        land = None
+        for pad in pads:
+            if (
+                not pad.kind.startswith("pad:")
+                or pad.footprint != owner.footprint
+                or pad.copper is None
+            ):
+                continue
+            if not pad.copper.intersects(owner.mask) and not pad.copper.intersects(opening):
+                continue
+            # A second touching pad, an overhang, or an unidentified land makes
+            # the assembly's intended electrical owner ambiguous.
+            if (
+                land is not None
+                or not pad.terminal
+                or not pad.net
+                or not pad.copper.covers(owner.mask)
+                or not pad.copper.covers(opening)
+            ):
+                return owner.copper, None
+            land = pad
+        return (land.copper if land is not None else None), land
+    if owner.copper is None or not owner.terminal or not owner.net:
+        return owner.copper, None
+    containing = None
+    land = None
+    for pad in pads:
+        if (
+            pad.identity == owner.identity
+            or not pad.kind.startswith("pad:")
+            or pad.footprint != owner.footprint
+            or pad.copper is None
+        ):
+            continue
+        if not pad.copper.intersects(owner.mask) and not pad.copper.intersects(opening):
+            continue
+        if (
+            containing is not None
+            or pad.terminal != owner.terminal
+            or pad.net != owner.net
+            or pad.mask is not None
+            or not pad.copper.covers(owner.mask)
+            or not pad.copper.covers(opening)
+        ):
+            return owner.copper, None
+        containing = pad.copper
+        land = pad
+    if containing is None:
+        return owner.copper, None
+    return unary_union([owner.copper, containing]), land
+
+
+def _land_pad(identity, item, side, layer):
+    """One attributed object as :func:`resolve_mask_land` reads it on ``side``/``layer``."""
+    copper = item["layers_geometry"].get(layer)
+    mask = item["layers_geometry"].get(side)
+    authored = item.get("layers") or ()
+    return LandPad(
+        identity,
+        item["kind"],
+        item.get("parent_uuid") or "",
+        item.get("pad_ref"),
+        item.get("net") or "",
+        None if copper is None or copper.is_empty else copper,
+        None if mask is None or mask.is_empty else mask,
+        tuple(authored),
+        any(name.endswith(".Cu") for name in authored)
+        or any(name.endswith(".Cu") for name in item["layers_geometry"]),
+    )
+
+
 def _separate_mask_land(owner, side, opening, candidates, conductors):
     """Resolve a technical mask pad to the single numbered land beneath it."""
-    parent = owner.get("parent_uuid")
-    layers = owner["layers_geometry"]
-    # The worker only emits outer-layer copper polygons. Inner copper and
-    # wildcard copper memberships are recorded in the authored layer list.
-    authored_layers = owner.get("layers")
-    if (
-        not parent
-        or not owner["kind"].startswith("pad:")
-        or owner.get("net")
-        or owner.get("pad_ref")
-        or not authored_layers
-        or any(layer.endswith(".Cu") for layer in authored_layers)
-        or any(layer.endswith(".Cu") for layer in layers)
-        or opening.is_empty
-    ):
-        return None
-
-    shape = layers[side]
-    land = None
-    for position in candidates:
-        _, item, copper = conductors[position]
-        if not item["kind"].startswith("pad:") or item.get("parent_uuid") != parent:
-            continue
-        if not copper.intersects(shape) and not copper.intersects(opening):
-            continue
-        # A second touching pad, an overhang, or an unidentified land makes
-        # the assembly's intended electrical owner ambiguous.
-        if (
-            land is not None
-            or not item.get("pad_ref")
-            or not item.get("net")
-            or not copper.covers(shape)
-            or not copper.covers(opening)
-        ):
-            return None
-        land = item
-    return land
+    items = {identity: item for identity, item, _ in (conductors[p] for p in candidates)}
+    _, land = resolve_mask_land(
+        _land_pad(None, owner, side, side.replace(".Mask", ".Cu")),
+        opening,
+        [
+            _land_pad(identity, item, side, side.replace(".Mask", ".Cu"))
+            for identity, item in items.items()
+        ],
+    )
+    return items[land.identity] if land is not None else None
 
 
 def _compound_land_copper(owner, owner_identity, side, layer, opening, candidates, conductors):
@@ -977,62 +1085,14 @@ def _compound_land_copper(owner, owner_identity, side, layer, opening, candidate
     Returns ``(copper, land_item)``: ``land_item`` is the enclosing pad (or
     ``None`` when the opening keeps its own pad's copper). Callers judge shape
     eligibility and the foreign-pad guard against it, as for a separate aperture.
-
-    The copper returned is the opening's own pad together with the one
-    copper-only pad of its terminal that contains the aperture: a pad of the
-    same footprint (``parent_uuid``) with the same pad reference and identified
-    net, whose copper on this layer covers the pad's mask shape and the
-    opening, carrying no mask material on this side. The opening keeps its own
-    pad's copper when there is no such pad, and whenever the land is not that
-    assembly or is ambiguous, exactly as ``_separate_mask_land`` refuses one:
-    another pad of the footprint touching the opening that is not it, a second
-    pad of the terminal, a pad of another number, footprint or net, copper that
-    leaves part of the aperture overhanging, or a pad with an opening of its
-    own. The entry tests then keep their measured verdict.
     """
-    from shapely.ops import unary_union
-
-    own_copper = owner["layers_geometry"].get(layer)
-    terminal = owner.get("pad_ref")
-    parent = owner.get("parent_uuid")
-    net = owner.get("net")
-    if (
-        own_copper is None
-        or own_copper.is_empty
-        or opening.is_empty
-        or not parent
-        or not terminal
-        or not net
-    ):
-        return own_copper, None
-    shape = owner["layers_geometry"][side]
-    containing = None
-    containing_item = None
-    for position in candidates:
-        identity, item, copper = conductors[position]
-        if (
-            identity == owner_identity
-            or not item["kind"].startswith("pad:")
-            or item.get("parent_uuid") != parent
-        ):
-            continue
-        if not copper.intersects(shape) and not copper.intersects(opening):
-            continue
-        mask = item["layers_geometry"].get(side)
-        if (
-            containing is not None
-            or item.get("pad_ref") != terminal
-            or item.get("net") != net
-            or (mask is not None and not mask.is_empty)
-            or not copper.covers(shape)
-            or not copper.covers(opening)
-        ):
-            return own_copper, None
-        containing = copper
-        containing_item = item
-    if containing is None:
-        return own_copper, None
-    return unary_union([own_copper, containing]), containing_item
+    items = {identity: item for identity, item, _ in (conductors[p] for p in candidates)}
+    copper, land = resolve_mask_land(
+        _land_pad(owner_identity, owner, side, layer),
+        opening,
+        [_land_pad(identity, item, side, layer) for identity, item in items.items()],
+    )
+    return copper, (items[land.identity] if land is not None else None)
 
 
 def _same_footprint_pads(owner_items, item) -> bool:
