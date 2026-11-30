@@ -717,6 +717,82 @@ def test_record_named_films_resolve_against_the_sidecar_directory(tmp_path, nomi
     assert read_flat_link_sidecar(tmp_path / "nowhere.kicad_pcb") is None
 
 
+def test_two_records_naming_one_film_key_with_different_archives_refuse_the_second(
+    tmp_path, nominal
+):
+    films = tmp_path / "films"
+    write_archive(films / "a.zip", wide_texts())
+    write_archive(films / "b.zip", texts())
+    first = link(films={"max_width": "a.zip"})
+    second = link(label="C110-LINK2", films={"max_width": "b.zip"})
+    report = measure_flat_link_clearance(nominal, [first, second], base_dir=films)
+    data = report.to_dict()
+    assert report.coverage == "incomplete"
+    alone = measure_flat_link_clearance(nominal, [first], base_dir=films).to_dict()
+    assert data["links"][0] == alone["links"][0]
+    assert data["links"][0]["status"] == "complete"
+    refused = data["links"][1]
+    assert refused["label"] == "C110-LINK2"
+    assert refused["status"] == "incomplete"
+    assert refused["reason"] == "film_conflict"
+    assert "C110-LINK2" in refused["detail"]
+    assert str(films / "a.zip") in refused["detail"]
+    assert str(films / "b.zip") in refused["detail"]
+    assert data["films"]["max_width"]["archive"]["member"] == "a.zip"
+
+
+def test_two_records_naming_the_same_film_archive_are_both_measured(tmp_path, nominal, max_width):
+    records = [
+        link(films={"max_width": "max-width.zip"}),
+        link(label="C110-LINK2", films={"max_width": str(max_width)}),
+    ]
+    report = measure_flat_link_clearance(nominal, records, base_dir=tmp_path / "films")
+    data = report.to_dict()
+    assert report.coverage == "complete", data
+    assert [item["status"] for item in data["links"]] == ["complete", "complete"]
+    assert sorted(data["films"]) == ["max_width", "nominal"]
+    for item in data["links"]:
+        assert face(item, "max_width", "B")["all_copper"]["distance_mm"] == pytest.approx(1.35)
+
+
+def test_the_callers_film_keeps_precedence_over_a_disagreeing_record(tmp_path, nominal, max_width):
+    other = write_archive(tmp_path / "films" / "other.zip", texts())
+    record = link(films={"max_width": "other.zip"})
+    data = measure_flat_link_clearance(
+        nominal, [record], films={"max_width": max_width}, base_dir=tmp_path / "films"
+    ).to_dict()
+    assert data["coverage"] == "incomplete"
+    assert data["links"][0]["reason"] == "film_conflict"
+    assert str(other) in data["links"][0]["detail"]
+    assert str(max_width) in data["links"][0]["detail"]
+    assert data["films"]["max_width"]["archive"]["member"] == "max-width.zip"
+
+    agreeing = link(films={"max_width": str(max_width)})
+    data = measure_flat_link_clearance(
+        nominal, [agreeing], films={"max_width": max_width}, base_dir=tmp_path / "films"
+    ).to_dict()
+    assert data["coverage"] == "complete", data
+
+
+def test_an_empty_declaration_is_not_run_and_ok(tmp_path, nominal):
+    report = measure_flat_link_clearance(nominal, [])
+    assert report.coverage == "not_run"
+    result = report.preflight_result()
+    assert result.status == "OK"
+    assert "no flat links declared" in result.message
+
+    (tmp_path / "board.kicad_pcb.flat-links.json").write_text(
+        json.dumps({"version": 1, "flat_links": []})
+    )
+    sidecar = read_flat_link_sidecar(tmp_path / "board.kicad_pcb")
+    assert sidecar is not None and sidecar.problem is None
+    report = measure_flat_link_clearance(nominal, sidecar)
+    assert report.coverage == "not_run"
+    result = report.preflight_result()
+    assert result.status == "OK"
+    assert "no flat links declared" in result.message
+
+
 def test_unreadable_sidecar_is_reported_never_skipped(tmp_path, nominal):
     path = tmp_path / "board.kicad_pcb.flat-links.json"
     path.write_text("{not json")

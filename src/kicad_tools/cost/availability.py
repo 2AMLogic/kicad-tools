@@ -201,12 +201,12 @@ class BOMAvailabilityResult:
 
     @property
     def total_cost(self) -> float | None:
-        """Calculate total cost for all parts (None if any price is unknown).
+        """Calculate fitted component cost (None if any price is unknown).
 
         Rows that share an order code are apportioned: each row pays the
         code's ``unit_price`` -- looked up at the combined ``stock_demand`` --
         times its own ``quantity_needed``, so a shared code is costed once
-        across its rows rather than counted once per row.
+        across its rows. Surplus units from a supplier minimum are excluded.
         """
         total = 0.0
         for item in self.items:
@@ -519,8 +519,9 @@ class LCSCAvailabilityChecker:
             )
 
         demand = quantity_needed if order_quantity_needed is None else order_quantity_needed
+        purchase_quantity = max(demand, part.min_order)
         status = (
-            self._determine_status(part.stock, demand)
+            self._determine_status(part.stock, purchase_quantity)
             if part.stock_verified
             else AvailabilityStatus.UNKNOWN
         )
@@ -543,7 +544,7 @@ class LCSCAvailabilityChecker:
             catalog_mpn=part.mfr_part or None,
             lcsc_part=lcsc,
             quantity_needed=quantity_needed,
-            order_quantity_needed=order_quantity_needed,
+            order_quantity_needed=purchase_quantity,
             quantity_available=part.stock,
             status=status,
             in_stock=in_stock,
@@ -581,7 +582,7 @@ class LCSCAvailabilityChecker:
             # Search using MPN
             results = client.search(mpn, in_stock=True, page_size=10)
 
-            original_price = original.price_at_quantity(quantity_needed)
+            original_price = original.price_at_quantity(max(quantity_needed, original.min_order))
 
             for part in results.parts:
                 # Skip the original part
@@ -589,13 +590,14 @@ class LCSCAvailabilityChecker:
                     continue
 
                 # Skip parts with insufficient stock
-                if part.stock < quantity_needed:
+                candidate_demand = max(quantity_needed, part.min_order)
+                if part.stock < candidate_demand:
                     continue
 
                 # Calculate price difference
                 price_diff = None
                 if original_price:
-                    part_price = part.price_at_quantity(quantity_needed)
+                    part_price = part.price_at_quantity(candidate_demand)
                     if part_price:
                         price_diff = part_price - original_price
 

@@ -575,3 +575,41 @@ def test_both_faces_two_bores_shorter_binds_regardless_of_order(tmp_path, short_
     # A bound between the two paths must still FAIL (no false pass on 5.0 mm).
     report3 = compute_creepage_census(pcb, hv, min_mm=3.0, board="board.kicad_pcb")
     assert not report3.passed
+
+
+@pytest.mark.parametrize("artifact", ["kicad/board.kicad_pcb", "older/board.kicad_pcb"])
+def test_reviewed_report_uses_source_purchase_and_staged_geometry(tmp_path, artifact):
+    from kicad_tools.export.reviewed_copper import ReviewedCopperExport
+    from kicad_tools.report.collector import ReportDataCollector
+
+    board_dir = tmp_path / "kicad"
+    board_dir.mkdir()
+    live = board_dir / "board.kicad_pcb"
+    source = _near_nominal_bore()
+    live.write_text(source.replace("(at 105.0 110.0)", "(at 135.0 110.0)"))
+    _write_purchase_spec(tmp_path, 1.6, artifact)
+    net_map = board_dir / "net-class-map.json"
+    net_map.write_text(json.dumps({"L_MAINS": {"name": "HV"}}))
+    assert live.read_text() != source
+
+    output = tmp_path / "report"
+    workspace = ReviewedCopperExport(live, project_root=None, output_dir=output)
+    try:
+        workspace.pcb.write_text(source)
+        collector = ReportDataCollector(
+            workspace.pcb, project_board=live, net_class_map_path=net_map, skip_erc=True
+        )
+        files = collector.collect_all(output)
+        isolation = json.loads(files["audit"].read_text())["data"]["isolation"]
+        report = isolation["report"]
+        if artifact.startswith("older/"):
+            assert report.get("board_thickness_source") != "project.kct"
+            assert all(row["net_b"] != "GND" for row in report["pairs"])
+        else:
+            assert report["board_thickness_source"] == "project.kct"
+            assert report["board_thickness_mm"] == 1.6
+            assert report["board"] == str(workspace.pcb)
+            row = next(pair for pair in report["pairs"] if pair["net_b"] == "GND")
+            assert row["creepage_mm"] == pytest.approx(3.75)
+    finally:
+        workspace.close()

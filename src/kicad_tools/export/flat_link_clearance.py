@@ -65,6 +65,9 @@ Coverage is reported, never guessed
   all four allowances as finite, non-negative numbers.
 * ``malformed_record`` -- the entry lacks a face, a closed outline or two
   eyes.
+* ``film_conflict`` -- the record names a film that is already named with a
+  different archive; the first declaration is kept and this record is not
+  measured.
 """
 
 from __future__ import annotations
@@ -365,6 +368,16 @@ def _read_source(
     except (OSError, zipfile.BadZipFile) as exc:
         return f"Gerber archive unreadable: {exc}"
     return None
+
+
+def _same_archive(first: Path | None, second: Path | None) -> bool:
+    """Whether two film sources are one archive; ``None`` matches only ``None``."""
+    if first is None or second is None:
+        return first is None and second is None
+    try:
+        return first.resolve() == second.resolve()
+    except OSError:
+        return first == second
 
 
 def _load_film(name: str, source: Path | None) -> _Film:
@@ -963,13 +976,19 @@ class FlatLinkClearanceReport:
     def preflight_result(self) -> PreflightResult:
         """The report as one entry of the package's preflight report.
 
-        The status says only whether every link could be measured. It never
-        judges a distance, so it never becomes an export failure.
+        The status says only whether every link could be measured; a
+        declaration with no link is ``OK``, there was nothing to measure. It
+        never judges a distance, so it never becomes an export failure.
         """
-        status: Literal["OK", "WARN"] = "OK" if self.coverage == "complete" else "WARN"
+        status: Literal["OK", "WARN"] = "OK" if self.coverage in ("complete", "not_run") else "WARN"
         complete = sum(1 for link in self.links if link.status == "complete")
         if self.sidecar["status"] == "unreadable":
             message = "Flat-link clearance: the sidecar could not be read (nominal, no verdict)"
+        elif self.coverage == "not_run":
+            message = (
+                "Flat-link clearance: no flat links declared, nothing to measure "
+                "(nominal, no verdict)"
+            )
         elif status == "OK":
             message = (
                 f"Flat-link clearance: {complete} link(s) measured on the shipped films "
@@ -1061,8 +1080,9 @@ def measure_flat_link_clearance(
     :class:`FlatLinkSidecar` :func:`read_flat_link_sidecar` returned, or the
     records themselves; with none the report is ``not_run``. ``films`` names
     further archives (``{"max_width": ...}``); a record's own ``films`` are
-    resolved against ``base_dir`` or the sidecar's directory.
-    ``plot_origin_mm`` is where the plot put its origin in the sidecar's
+    resolved against ``base_dir`` or the sidecar's directory, and a record
+    naming a film already named with a different archive is refused as
+    ``film_conflict``. ``plot_origin_mm`` is where the plot put its origin in the sidecar's
     sheet-absolute frame. It is corroborated, never trusted: an eye counts
     only where a plated bore of the shipped drill members and its net's
     plotted copper both stand on it.
@@ -1090,12 +1110,34 @@ def measure_flat_link_clearance(
     }
     for name, path in (films or {}).items():
         sources[str(name)] = None if path is None else Path(path)
-    for item in parsed:
-        if isinstance(item, FlatLink):
-            for name, path in item.films.items():
-                if name != NOMINAL and name not in sources:
-                    target = Path(path)
-                    sources[name] = target if target.is_absolute() else base / path
+    for index, item in enumerate(parsed):
+        if not isinstance(item, FlatLink):
+            continue
+        declared: dict[str, Path] = {}
+        conflict: tuple[str, Path, Path | None] | None = None
+        for name, path in item.films.items():
+            if name == NOMINAL:
+                continue
+            target = Path(path)
+            target = target if target.is_absolute() else base / path
+            if name not in sources:
+                declared[name] = target
+            elif conflict is None and not _same_archive(target, sources[name]):
+                conflict = (name, target, sources[name])
+        if conflict is None:
+            sources.update(declared)
+            continue
+        name, mine, kept = conflict
+        already = (
+            f"{kept} is already the {name} film"
+            if kept is not None
+            else f"the {name} film is already declared absent"
+        )
+        parsed[index] = _Refused(
+            item.label,
+            "film_conflict",
+            f"films.{name} is declared as {mine} by {item.label}, but {already}",
+        )
     loaded = {name: _load_film(name, source) for name, source in sources.items()}
     nominal_source = sources[NOMINAL]
     drill = _load_drill(nominal_source, nominal_source.stem if nominal_source else "")
