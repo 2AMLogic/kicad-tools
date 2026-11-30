@@ -410,6 +410,10 @@ CONTRACT_ARGV: dict[str, list[str]] = {
     "report generate": ["{pcb}", "-o", "{dir}/reports", "--skip-erc", "--no-figures"],
     "export": ["{pcb}", "-o", "{dir}/export", "--dry-run"],
     "export-formats": ["{pcb}", "-o", "{dir}/formats"],
+    # A deliberately-absent previous package walks the JSON error path
+    # ({"error": ..., "success": false}); the real document is exercised in
+    # tests/test_cpl_compare_11163.py (Issue #11163).
+    "cpl-compare": ["{pcb}", "--previous", "{dir}/missing_previous"],
     "optim fom-debug": ["{pcb}"],
 }
 

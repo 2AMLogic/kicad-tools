@@ -298,6 +298,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_agent_guide_parser(subparsers)
     _add_render_parser(subparsers)
     _add_export_formats_parser(subparsers)
+    _add_cpl_compare_parser(subparsers)
     _add_board_metrics_parser(subparsers)
     _add_readiness_parser(subparsers)
     _add_submit_jlcpcb_parser(subparsers)
@@ -8527,6 +8528,24 @@ def _add_export_formats_parser(subparsers) -> None:
     )
     build_parser(sub)
     sub.set_defaults(export_formats_cmd=True)
+
+
+def _add_cpl_compare_parser(subparsers) -> None:
+    """Add the ``cpl-compare`` subcommand parser (Issue #11163)."""
+    from .cpl_compare_cmd import build_parser
+
+    sub = subparsers.add_parser(
+        "cpl-compare",
+        help="Compare CPL rotation changes against a previous assembly package",
+        description=(
+            "Re-derive the CPL a board would export and compare each retained placement's "
+            "angle and correction source with a previous package, attributing angle changes "
+            "to the part's orientation or to the correction. Exits 1 when an exported angle "
+            "moved without an established orientation change."
+        ),
+    )
+    build_parser(sub)
+    sub.set_defaults(cpl_compare_cmd=True)
 
 
 def _add_clean_parser(subparsers) -> None:
