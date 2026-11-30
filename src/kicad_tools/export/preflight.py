@@ -170,7 +170,10 @@ def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
     ``copper_orders_by_size`` builds), ``board_thickness_mm``,
     ``ordered_outer_oz`` / ``ordered_inner_oz`` (the matched option, else
     ``None``) and ``status``: ``match`` | ``mismatch`` | ``undeclared`` |
-    ``unknown``.  Never raises.
+    ``unknown``.  When the matched option is a thickness-keyed order, ``source``
+    / ``source_verified`` cite where and when its capability was read; both
+    keys are omitted when it records no provenance (Issue #10983).  Never
+    raises.
     """
     info: dict = {
         "layers": None,
@@ -197,11 +200,21 @@ def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
         logger.debug("Could not resolve stackup copper: %s", e)
         return info
 
+    def _cite_source(option: tuple[float, float]) -> None:
+        entry = profile.copper_order_entry(layers, option, info["board_thickness_mm"])
+        if entry is None:
+            return
+        if entry.source_url:
+            info["source"] = entry.source_url
+        if entry.verified_on:
+            info["source_verified"] = entry.verified_on
+
     if not options:
         return info  # profile has no entry for this layer count: nothing to compare
     if derived is None or (derived[0] is None and derived[1] is None):
         # Profile default applies: the first entry is what gets ordered.
         info["ordered_outer_oz"], info["ordered_inner_oz"] = options[0]
+        _cite_source(options[0])
         info["status"] = "undeclared"
         return info
 
@@ -213,6 +226,7 @@ def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
         inner_ok = inner is None or opt_inner <= 0 or _oz_close(inner, opt_inner)
         if outer_ok and inner_ok:
             info["ordered_outer_oz"], info["ordered_inner_oz"] = opt_outer, opt_inner
+            _cite_source((opt_outer, opt_inner))
             info["status"] = "match"
             return info
     info["status"] = "mismatch"
@@ -2818,10 +2832,10 @@ class PreflightChecker:
             layers = info["layers"]
             outer, inner = info["stackup_outer_oz"], info["stackup_inner_oz"]
             found: set[float] = set()
-            for (n_layers, _nominal), extras in profile.copper_orders_by_size.items():
+            for (n_layers, _nominal), orders in profile.copper_orders_by_size.items():
                 if n_layers != layers:
                     continue
-                for opt_outer, opt_inner in extras:
+                for opt_outer, opt_inner in (order.option for order in orders):
                     if (outer is None or _oz_close(outer, opt_outer)) and (
                         inner is None or opt_inner <= 0 or _oz_close(inner, opt_inner)
                     ):
