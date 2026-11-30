@@ -460,3 +460,31 @@ def test_via_fed_load_on_remote_parallel_rail(reverse, damage):
     assert reinforcement_eligible_segment_ids(pcb, [declaration]) == {
         id(seg) for seg in pcb.segments[2:4]
     }
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_parallel_spur_does_not_belong_to_through_path(reverse):
+    pcb = PCB.create(layers=4)
+    for ref, x, y in (("J1", 10, 20), ("J2", 70, 20), ("Q1", 40, 50)):
+        _add_pad_footprint(pcb, ref=ref, x=x, y=y, net="NET1")
+    (trunk,) = pcb.add_trace((10, 20), (70, 20), width=4, layer="B.Cu", net="NET1")
+    layers = ("B.Cu", "In1.Cu", "In2.Cu")
+    for layer in layers:
+        pcb.add_trace((40, 20), (40, 50), width=1, layer=layer, net="NET1")
+    for y in (20, 22, 24, 26):
+        pcb.add_via(40, y, net="NET1")
+
+    through = spec()
+    load = replace(through, name="load", source=PathEndpoint("Q1", "1"))
+    if reverse:
+        through = replace(through, source=through.sink, sink=through.source)
+        load = replace(load, source=load.sink, sink=load.source)
+    result = resolve_current_path(pcb, through)
+    assert result.ok, result.reason
+    assert not result.parallel_groups
+    assert result.segments == (trunk,)
+    assert not audit_current_paths(pcb, [through]).fully_covered
+    result = resolve_current_path(pcb, load)
+    assert result.ok, result.reason
+    assert result.parallel_groups
+    assert audit_current_paths(pcb, [through, load]).fully_covered
