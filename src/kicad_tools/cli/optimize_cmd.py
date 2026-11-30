@@ -1773,12 +1773,16 @@ def _run_optimization(args: argparse.Namespace, files: contextlib.ExitStack) -> 
             if pour_slots["refused_reason"]:
                 print(f"Pour slots: not cleaned ({pour_slots['refused_reason']})")
             else:
+                rerouted = pour_slots.get("rerouted", 0)
                 print(
                     f"Pour slots: {pour_slots['spread']} spread, {pour_slots['packed']} packed, "
-                    f"{pour_slots['left_alone']} left alone "
+                    + (f"{rerouted} rerouted, " if rerouted else "")
+                    + f"{pour_slots['left_alone']} left alone "
                     f"({pour_slots['pairs_before']} -> {pour_slots['pairs_after']} slot pairs)"
                     f"{_pour_slot_mask_note(pour_slots)}"
                 )
+                for report in pour_slots.get("reroute_reports", []):
+                    print(f"  rerouted: {report}")
                 for why, count in sorted(pour_slots.get("left_alone_by_reason", {}).items()):
                     print(f"  left alone: {count} x {why}")
         elif args.pour_slots and args.dry_run:
