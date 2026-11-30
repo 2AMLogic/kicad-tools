@@ -183,3 +183,21 @@ def test_parts_table_shows_row_quantity_and_combined_demand(capsys):
     out = capsys.readouterr().out
     assert "    Stock: 10 (need 5 for this row, 15 for this code)" in out
     assert "    Stock: 2 (need 5)\n" in out
+
+
+@pytest.mark.parametrize("api", ["check_bom", "check_items"])
+def test_availability_serializes_exact_catalog_identity_separately_from_bom(api):
+    checker = checker_for(20, manufacturer="MDD", mfr_part="BZT52C16")
+    items = [
+        holder("D1", "16V", mpn="reviewed BOM MPN"),
+        holder("D2", "16V", code="C999", mpn="unresolved BOM MPN"),
+    ]
+    result = getattr(checker, api)(BOM(items) if api == "check_bom" else items)
+    records = {row.reference: row.to_dict() for row in result.items}
+
+    assert records["D1"]["mpn"] == "reviewed BOM MPN"
+    assert records["D1"]["catalog_manufacturer"] == "MDD"
+    assert records["D1"]["catalog_mpn"] == "BZT52C16"
+    assert records["D2"]["mpn"] == "unresolved BOM MPN"
+    assert records["D2"]["catalog_manufacturer"] is None
+    assert records["D2"]["catalog_mpn"] is None
