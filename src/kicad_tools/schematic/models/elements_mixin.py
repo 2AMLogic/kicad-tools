@@ -407,17 +407,21 @@ class SchematicElementsMixin:
             if auto_fp:
                 effective_footprint = auto_fp
                 _log_debug(f"  Auto-selected footprint for {ref}: {auto_fp}")
-                if properties and (mpn := properties.get("MPN")):
-                    from ...export.lcsc_value_check import find_package_mismatch
+                if properties:
+                    from ...schema.bom import purchasing_field
 
-                    mismatch = find_package_mismatch(auto_fp, ref, part_mfr=mpn)
-                    if mismatch:
-                        warnings.warn(
-                            f"{ref} ({mpn}): auto-selected {auto_fp}, but {mismatch.describe()}. "
-                            "Set the footprint explicitly for the sourced part.",
-                            UserWarning,
-                            stacklevel=2,
-                        )
+                    mpn = purchasing_field(properties, "MPN")
+                    if mpn:
+                        from ...export.lcsc_value_check import find_package_mismatch
+
+                        mismatch = find_package_mismatch(auto_fp, ref, part_mfr=mpn)
+                        if mismatch:
+                            warnings.warn(
+                                f"{ref} ({mpn}): auto-selected {auto_fp}, but {mismatch.describe()}. "
+                                "Set the footprint explicitly for the sourced part.",
+                                UserWarning,
+                                stacklevel=2,
+                            )
 
         instance = SymbolInstance(
             symbol_def=sym_def,
