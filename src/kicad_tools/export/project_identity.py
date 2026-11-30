@@ -85,6 +85,12 @@ class ArchiveLayout:
         pcb = PurePosixPath(self.names[self.identity.pcb])
         return str(pcb.with_name(net_class_map_sidecar_names(pcb.stem)[0]))
 
+    @property
+    def current_paths_member(self) -> str:
+        """Board-specific declarations next to the PCB the recipient opens."""
+        pcb = PurePosixPath(self.names[self.identity.pcb])
+        return str(pcb.with_suffix(".current_paths.json"))
+
     def checked(self, source: Path) -> str:
         """The member name *source* has when it is archived under its own name."""
         return str(PurePosixPath(self.directories[source]) / source.name)
