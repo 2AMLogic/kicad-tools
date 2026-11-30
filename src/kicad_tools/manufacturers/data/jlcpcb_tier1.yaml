@@ -36,6 +36,8 @@
 # treats "supported but no process id" as a distinct, fail-closed
 # outcome rather than silently suppressing 2-layer via-in-pad findings.
 
+# Plated slots use total length >= 2 x width. The preferred 2.5 ratio is advisory.
+# https://jlcpcb.com/help/article/instructions-for-ordering (2026-11-29)
 design_rules:
   2layer_1oz:
     min_trace_width_mm: 0.127       # 5 mil
@@ -44,6 +46,7 @@ design_rules:
     min_via_diameter_mm: 0.6
     min_annular_ring_mm: 0.15
     min_pth_annular_ring_mm: 0.18  # JLC rigid PCB capabilities, PTH ring, verified 2026-09-09
+    min_plated_slot_length_width_ratio: 2.0
     min_hole_diameter_mm: 0.3
     max_hole_diameter_mm: 6.3
     min_copper_to_edge_mm: 0.3
@@ -83,6 +86,7 @@ design_rules:
     min_via_diameter_mm: 0.6
     min_annular_ring_mm: 0.15
     min_pth_annular_ring_mm: 0.254  # JLC rigid PCB capabilities, PTH ring, verified 2026-09-09
+    min_plated_slot_length_width_ratio: 2.0
     min_hole_diameter_mm: 0.3
     max_hole_diameter_mm: 6.3
     min_copper_to_edge_mm: 0.3
@@ -122,6 +126,7 @@ design_rules:
     min_via_diameter_mm: 0.45
     min_annular_ring_mm: 0.10       # 4 mil (JLCPCB advanced PCB capability for 4+ layers)
     min_pth_annular_ring_mm: 0.15  # JLC rigid PCB capabilities, PTH ring, verified 2026-09-09
+    min_plated_slot_length_width_ratio: 2.0
     min_hole_diameter_mm: 0.2
     max_hole_diameter_mm: 6.3
     min_copper_to_edge_mm: 0.3
@@ -160,6 +165,7 @@ design_rules:
     min_via_diameter_mm: 0.45
     min_annular_ring_mm: 0.10       # 4 mil (JLCPCB advanced PCB capability for 4+ layers)
     min_pth_annular_ring_mm: 0.15  # JLC rigid PCB capabilities, PTH ring, verified 2026-09-09
+    min_plated_slot_length_width_ratio: 2.0
     min_hole_diameter_mm: 0.2
     max_hole_diameter_mm: 6.3
     min_copper_to_edge_mm: 0.3
@@ -198,6 +204,7 @@ design_rules:
     min_via_diameter_mm: 0.45
     min_annular_ring_mm: 0.10       # 4 mil (JLCPCB advanced PCB capability for 4+ layers)
     min_pth_annular_ring_mm: 0.254  # JLC rigid PCB capabilities, PTH ring, verified 2026-09-09
+    min_plated_slot_length_width_ratio: 2.0
     min_hole_diameter_mm: 0.2
     max_hole_diameter_mm: 6.3
     min_copper_to_edge_mm: 0.3
@@ -236,6 +243,7 @@ design_rules:
     min_via_diameter_mm: 0.45
     min_annular_ring_mm: 0.15       # 6 mil (per JLCPCB specs)
     min_pth_annular_ring_mm: 0.15  # JLC rigid PCB capabilities, PTH ring, verified 2026-09-09
+    min_plated_slot_length_width_ratio: 2.0
     min_hole_diameter_mm: 0.2
     max_hole_diameter_mm: 6.3
     min_copper_to_edge_mm: 0.3

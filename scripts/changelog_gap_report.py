@@ -185,6 +185,7 @@ INTERNAL_ISSUES: dict[int, str] = {
     6170: "test-only: call _py_grid_state_stamp as an instance method after #6152; dev tests",
     7472: "mypy baseline nanobind signature restore after a --update drop; repo CI only",
     9762: "board 04 readiness evidence refresh; no package-observable change",
+    11003: "test-only: finished-width parity test tolerance binding; PR #11007 touched only tests/; no package-observable change",
 }
 
 #: Commits (by SHA prefix) that carry a user-visible-looking subject, resolve to no

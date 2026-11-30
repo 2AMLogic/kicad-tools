@@ -197,7 +197,13 @@ class BOMAvailabilityResult:
 
     @property
     def total_cost(self) -> float | None:
-        """Calculate total cost for all parts (None if any price is unknown)."""
+        """Calculate total cost for all parts (None if any price is unknown).
+
+        Rows that share an order code are apportioned: each row pays the
+        code's ``unit_price`` -- looked up at the combined ``stock_demand`` --
+        times its own ``quantity_needed``, so a shared code is costed once
+        across its rows rather than counted once per row.
+        """
         total = 0.0
         for item in self.items:
             if item.extended_price is None:

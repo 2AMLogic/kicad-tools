@@ -534,6 +534,26 @@ def _write_connected_board(board: Path, gap: float, zones: tuple[str, ...]) -> N
     pcb.save(board)
 
 
+def _pour_slot_only_args(board: Path) -> list[str]:
+    """Keep the NET1/NET2 control geometry intact until the pour-slot pass."""
+    return [
+        "optimize-traces",
+        str(board),
+        "--net-pattern",
+        "NET*",
+        "--no-merge",
+        "--no-zigzag",
+        "--no-45",
+        "--no-jogs",
+        "--no-staircase",
+        "--no-pull-tight",
+        "--no-detour",
+        "--pour-slots",
+        "--format",
+        "json",
+    ]
+
+
 @pytest.mark.parametrize("right_edge", [48, 49])
 def test_remote_cutout_preserves_public_slot_and_spread(tmp_path, capsys, monkeypatch, right_edge):
     from kicad_tools.cli import main, optimize_cmd
@@ -559,10 +579,7 @@ def test_remote_cutout_preserves_public_slot_and_spread(tmp_path, capsys, monkey
     assert _public_pour_slot_count(board, capsys) == 1
     monkeypatch.setattr(optimize_cmd, "_kicad_cli_drc_counts", lambda *a, **kw: {})
     monkeypatch.setattr(optimize_cmd, "_refill_written_board", lambda *a, **kw: (True, None))
-    assert (
-        main(["optimize-traces", str(board), "--net", "GND", "--pour-slots", "--format", "json"])
-        == 0
-    )
+    assert main(_pour_slot_only_args(board)) == 0
     assert json.loads(capsys.readouterr().out)["pour_slots"]["spread"] == 1
     assert _public_pour_slot_count(board, capsys) == 0
 
@@ -608,10 +625,7 @@ def test_track_connected_to_pour_in_check_cleanup_and_fill(
 """
     )
     assert _public_pour_slot_count(board, capsys) == moves
-    assert (
-        main(["optimize-traces", str(board), "--net", "GND", "--pour-slots", "--format", "json"])
-        == 0
-    )
+    assert main(_pour_slot_only_args(board)) == 0
     cleanup = json.loads(capsys.readouterr().out)["pour_slots"]
     assert cleanup["pairs_before"] == cleanup["spread"] == moves
     assert cleanup["pairs_after"] == 0
@@ -662,12 +676,7 @@ def test_clearance_precedence_in_check_cleanup_and_fill(
         reversed_order = floor_source == "reversed"
         expected_warnings = int(gap == 0.55) if reversed_order else warnings
         assert _public_pour_slot_count(board, capsys) == expected_warnings
-        assert (
-            main(
-                ["optimize-traces", str(board), "--net", "GND", "--pour-slots", "--format", "json"]
-            )
-            == 0
-        )
+        assert main(_pour_slot_only_args(board)) == 0
         report = json.loads(capsys.readouterr().out)
         assert report["pour_slots"]["spread"] == expected_warnings
         assert report["pour_slots"]["pairs_after"] == 0
@@ -840,10 +849,7 @@ def test_conditional_exemption_in_check_cleanup_and_fill(
     )
     expected_spread = int(gap == (0.55 if applies else 0.705))
     assert _public_pour_slot_count(board, capsys) == expected_spread
-    assert (
-        main(["optimize-traces", str(board), "--net", "GND", "--pour-slots", "--format", "json"])
-        == 0
-    )
+    assert main(_pour_slot_only_args(board)) == 0
     cleanup = json.loads(capsys.readouterr().out)["pour_slots"]
     assert cleanup["pairs_before"] == cleanup["spread"] == expected_spread
     assert cleanup["pairs_after"] == 0
@@ -915,10 +921,7 @@ def test_footprint_pour_keepout_in_check_cleanup_and_fill(tmp_path, capsys, perm
     refill = run_refill_zones(board, require_save=True)
     assert refill.success, refill.stderr
     assert _public_pour_slot_count(board, capsys) == moves
-    assert (
-        main(["optimize-traces", str(board), "--net", "GND", "--pour-slots", "--format", "json"])
-        == 0
-    )
+    assert main(_pour_slot_only_args(board)) == 0
     cleanup = json.loads(capsys.readouterr().out)["pour_slots"]
     assert cleanup["pairs_before"] == cleanup["spread"] == moves
     assert cleanup["pairs_after"] == 0

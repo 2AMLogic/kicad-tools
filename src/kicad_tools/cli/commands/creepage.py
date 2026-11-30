@@ -543,15 +543,29 @@ def _print_gate_summary(report: CreepageReport, unit_desc: str) -> None:
 
 
 def _witness_cell(p: CreepagePair) -> str:
-    """``x,y item_a -> item_b`` for the ``--witness`` column (#8301)."""
+    """``x,y item_a -> item_b`` (plus edge boundary attribution) for ``--witness`` (#8301, #10966)."""
     w = p.witness
     if not w:
         return "-"
     x, y = w["point_a_mm"]
-    label = f"{x:.3f},{y:.3f} {w['item_a']} -> {w['item_b']}"
-    if p.outer_face_copper_gaps is None:
-        return label
-    return f"{label} (internal witness)"
+    cell = f"{x:.3f},{y:.3f} {w['item_a']} -> {w['item_b']}"
+    if "edge_boundary" in w:
+        label = w["edge_boundary"].replace("_", " ")
+        if "edge_contour_id" in w:
+            label += f" {w['edge_contour_id']}"
+        if "edge_boundary_note" in w:
+            cell += f" ({label}: {w['edge_boundary_note']})"
+        else:
+            cell += f" ({label})"
+    if "external_perimeter_clearance_mm" in w:
+        cell += f", external perimeter {w['external_perimeter_clearance_mm']:.3f} mm"
+        if "external_perimeter_point_a_mm" in w and "external_perimeter_point_b_mm" in w:
+            ax, ay = w["external_perimeter_point_a_mm"]
+            bx, by = w["external_perimeter_point_b_mm"]
+            cell += f" [{ax:.3f},{ay:.3f} -> {bx:.3f},{by:.3f}]"
+    if p.outer_face_copper_gaps is not None:
+        cell += " (internal witness)"
+    return cell
 
 
 def _outer_face_lines(p: CreepagePair) -> list[str]:
