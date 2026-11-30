@@ -1415,8 +1415,56 @@ def _pad_boxes_overlap(a: SmdPadTarget, b: SmdPadTarget) -> bool:
     return overlap_x > tol and overlap_y > tol
 
 
+SMD_LIMITED_DIMENSIONS = ("pad_depth", "pad_width", "inner_gap", "outer_span")
+
+
+class SmdDrawingLimits(SpecModel):
+    """Per-dimension inclusive limits a manufacturer drawing gives for a two-terminal land pattern (Issue #11122).
+
+    Each optional entry is the window, in millimetres, the drawing permits for
+    that copper dimension, cited by the owning pattern's ``source``.  A
+    dimension without an entry stays nominal-only: assembly preflight keeps
+    comparing it with the pattern's nominal within ``+/-0.001 mm``.
+    """
+
+    pad_depth: DimensionLimits | None = Field(
+        default=None,
+        description="Allowed land extent along the terminal axis, in millimetres (inclusive).",
+    )
+    pad_width: DimensionLimits | None = Field(
+        default=None,
+        description=(
+            "Allowed transverse land width perpendicular to the terminal axis, "
+            "in millimetres (inclusive)."
+        ),
+    )
+    inner_gap: DimensionLimits | None = Field(
+        default=None,
+        description=(
+            "Allowed copper-to-copper gap between the two lands along the terminal axis, "
+            "in millimetres (inclusive)."
+        ),
+    )
+    outer_span: DimensionLimits | None = Field(
+        default=None,
+        description=(
+            "Allowed outer copper-to-copper extent along the terminal axis, "
+            "in millimetres (inclusive)."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _validate_declares_one_dimension(self) -> SmdDrawingLimits:
+        if all(getattr(self, name) is None for name in SMD_LIMITED_DIMENSIONS):
+            raise ValueError(
+                "SMD land pattern drawing_limits must declare at least one of "
+                "pad_depth, pad_width, inner_gap and outer_span"
+            )
+        return self
+
+
 class SmdLandPattern(SpecModel):
-    """Source-attributed SMD land pattern for an exact BOM MPN (Issues #10505, #11021).
+    """Source-attributed SMD land pattern for an exact BOM MPN (Issues #10505, #11021, #11122).
 
     Two mutually exclusive forms exist:
 
@@ -1424,7 +1472,9 @@ class SmdLandPattern(SpecModel):
       ``pad_width_mm`` and ``pitch_mm`` (center-to-center spacing) and/or
       ``outer_span_mm`` (outer copper-to-copper extent along the terminal
       axis).  For two equal pads along the terminal axis,
-      ``outer_span_mm = pitch_mm + pad_depth_mm``.
+      ``outer_span_mm = pitch_mm + pad_depth_mm``.  Issue #11122 lets it
+      also declare the drawing's per-dimension ``drawing_limits`` and a
+      conditional ``fab_edge_allowance_mm``.
     * **Numbered pads** (Issue #11021): ``pads`` keyed by normalized
       non-empty KiCad pad number (string or integer YAML key), each with an
       expected ``shape``, footprint-local centre ``x_mm``/``y_mm`` and local
@@ -1487,6 +1537,40 @@ class SmdLandPattern(SpecModel):
         description=(
             "Issue #11021: stencil aperture every numbered pad uses unless it "
             "declares its own ``paste``."
+        ),
+    )
+    drawing_limits: SmdDrawingLimits | None = Field(
+        default=None,
+        description=(
+            "Issue #11122: the per-dimension inclusive limits the manufacturer "
+            "drawing gives for the two-terminal lands (``pad_depth``, "
+            "``pad_width``, ``inner_gap``, ``outer_span``), cited by ``source``. "
+            "Each declared nominal must sit inside its limit.  Assembly preflight "
+            "checks the placed copper of both lands against each declared limit "
+            "and keeps the nominal comparison for the others.  Two-terminal form only."
+        ),
+    )
+    fab_edge_allowance_mm: float | None = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        strict=True,
+        description=(
+            "Issue #11122: the most each copper land edge may be assumed to move, "
+            "inward or outward, during fabrication, in millimetres.  A board-order "
+            "assumption until the supplier accepts it, never a verified guarantee: "
+            "every finished land extent and the outer span then spans artwork "
+            "+/- 2x this value, and so does the inner gap.  Assembly preflight "
+            "reports a second, conditional finished-copper result against the "
+            "``drawing_limits``.  Requires ``fab_edge_allowance_source``."
+        ),
+    )
+    fab_edge_allowance_source: str | None = Field(
+        default=None,
+        description=(
+            "Issue #11122: where the edge allowance comes from: a quotation, a "
+            "fabricator capability, or the engineer's assumption pending quotation. "
+            "Required when ``fab_edge_allowance_mm`` is set."
         ),
     )
     source: str = Field(
@@ -1579,7 +1663,43 @@ class SmdLandPattern(SpecModel):
                 "pitch_mm must exceed pad_depth_mm (outer_span_mm must exceed "
                 "2 * pad_depth_mm) so the two pads do not overlap"
             )
+        self._validate_fab_edge_allowance()
+        self._validate_drawing_limits(depth, width, pitch)
         return self
+
+    def _validate_fab_edge_allowance(self) -> None:
+        """An allowance is sourced, and has drawing limits to test the finished copper against."""
+        if self.fab_edge_allowance_mm is None:
+            return
+        if not (self.fab_edge_allowance_source or "").strip():
+            raise ValueError("fab_edge_allowance_mm requires a non-empty fab_edge_allowance_source")
+        if self.drawing_limits is None:
+            raise ValueError(
+                "fab_edge_allowance_mm requires drawing_limits: finished copper can only "
+                "be checked against declared drawing limits"
+            )
+
+    def _validate_drawing_limits(self, depth: Decimal, width: Decimal, pitch: Decimal) -> None:
+        """Each declared limit must contain the nominal it limits."""
+        limits = self.drawing_limits
+        if limits is None:
+            return
+        nominals: dict[str, Decimal] = {
+            "pad_depth": depth,
+            "pad_width": width,
+            "inner_gap": pitch - depth,
+            "outer_span": self.resolved_outer_span_decimal_mm(),
+        }
+        for name in SMD_LIMITED_DIMENSIONS:
+            limit = getattr(limits, name)
+            if limit is None:
+                continue
+            nominal = nominals[name]
+            if not Decimal(str(limit.min_mm)) <= nominal <= Decimal(str(limit.max_mm)):
+                raise ValueError(
+                    f"drawing_limits.{name} ({limit.min_mm}-{limit.max_mm} mm) must contain "
+                    f"the declared nominal ({float(nominal):g} mm)"
+                )
 
     def _validate_numbered_pads(self) -> SmdLandPattern:
         pads = self.pads
@@ -1592,6 +1712,8 @@ class SmdLandPattern(SpecModel):
                 ("pad_width_mm", self.pad_width_mm),
                 ("pitch_mm", self.pitch_mm),
                 ("outer_span_mm", self.outer_span_mm),
+                ("drawing_limits", self.drawing_limits),
+                ("fab_edge_allowance_mm", self.fab_edge_allowance_mm),
             )
             if value is not None
         ]
