@@ -941,6 +941,7 @@ Each voltage map uses the `kct creepage --voltage-map` format. To use one checke
 | `--project`, `--allow-default-rules` | Select a KiCad project and its sibling rules, or explicitly use KiCad defaults on a board without rule sidecars. |
 | `--state` | Supply one `NAME=VOLTAGE_MAP.json` per electrical state. |
 | `--pair`, `--pair-groups` | Select two named nets or expand a group file. The same selection applies to every state at both widths. |
+| `--pair SRC '<board edge>'` | Also screens the conductor-to-edge row against the external Edge.Cuts profile contracted inward by the fab's published outline tolerance (#10929). Without further input the process is `cnc_regular` (0.2 mm); there is no opt-out. The row passes only if both the artwork measurement and the contracted-perimeter measurement clear their bounds, so a board can pass at artwork and exit 1 at the contracted outline. Slots and cutouts stay at artwork geometry, and unclosed linework fails closed. |
 | `--standard`, `--pollution-degree`, `--material-group` | Select the electrical spacing standard, pollution degree and material group. The defaults are `iec60664`, 2 and `IIIa`. |
 | `--insulation`, `--overvoltage-category` | Select insulation type and overvoltage category. The defaults are basic and II. |
 | `--order-thickness-mm` | Set the purchased board thickness in mm for cross-face electrical measurements. |
@@ -956,6 +957,12 @@ The order file may also carry two optional copper-gap thresholds in millimetres,
 
 ```json
 {"manufacturer":"jlcpcb","plus_pct":5,"basis":"order_confirmed","source":"Fabricator confirmation for order 123","retrieved":"2026-11-28","min_artwork_gap_mm":0.15,"min_finished_gap_mm":0.14}
+```
+
+The order file may also set the outline screen used for `<board edge>` pairs (#10929): `outline_process` (`cnc_regular`, `cnc_precision` or `vcut`, default `cnc_regular`) selects the profile's published tolerance; `outline_tolerance_mm` overrides that figure with an order-confirmed overall dimensional tolerance; `copper_to_profile_registration_mm` supplies a fab-guaranteed copper-to-profile registration and supersedes the published tolerance, and it requires a nonempty `copper_to_profile_registration_source` (the source field is rejected without the figure). `outline_tolerance_mm` and `copper_to_profile_registration_mm` are mutually exclusive, and both figures must be finite, nonnegative millimetre values. A registration guarantee is never a capability-page figure, so cite the fabricator's confirmation.
+
+```json
+{"manufacturer":"jlcpcb","plus_pct":5,"basis":"order_confirmed","source":"Fabricator confirmation for order 123","retrieved":"2026-11-28","outline_process":"cnc_precision","copper_to_profile_registration_mm":0.05,"copper_to_profile_registration_source":"Fabricator confirmation for order 123"}
 ```
 
 Each case then carries a `copper_gap` block: a net-independent census of open slits on the unioned per-layer copper, same-net and unlike-net, zone fills included, with layer, nets, witnesses, closest boundaries and the applied width tolerance per finding. `artwork_gap` measures the nominal artwork against the submitted-artwork minimum. `finished_gap_observed` lists upper-case same-net gaps below that same minimum with a count and distance histogram and never gates: an artwork minimum is not a finished-gap contract. `finished_gap_requirement` measures the upper geometry against the confirmed finished-gap minimum and fails the case below it. Incomplete coverage (an unfilled zone, an unsupported pad shape) fails closed. Without both fields `copper_gap` is `{"status": "not_supplied"}`.
