@@ -2085,6 +2085,8 @@ class ManufacturingPackage:
         # Step 1.6: measure the Gerber archive that will ship (Issue #10422),
         # before the report, README and manifest are written from it.
         self._measure_reinforcement_clearance(result)
+        if self.config.preflight is None or not self.config.preflight.skip_all:
+            self._check_gerber_job_clearance(result)
         # Supplementary purchasing list (Issue #10431).  Staged, or
         # an earlier one withdrawn, without touching the fabricator files.
         self._write_purchasing(out_dir, result)
@@ -2681,6 +2683,58 @@ class ManufacturingPackage:
             return (float(values[0]), float(values[1]))
         except (IndexError, TypeError, ValueError):
             return (0.0, 0.0)
+
+    def _check_gerber_job_clearance(self, result: ManufacturingResult) -> None:
+        """Warn when plotted job metadata contradicts an explicit positive project floor."""
+        from ..core.project_file import load_project
+        from ..router.clearance_resolver import project_min_clearance_mm
+
+        assembly = result.assembly_result
+        if assembly is None or assembly.gerber_path is None:
+            return
+        try:
+            project = load_project(self.pcb_path.with_suffix(".kicad_pro"))
+            floor = project_min_clearance_mm(project) if isinstance(project, dict) else None
+            if floor is None:
+                return
+            with zipfile.ZipFile(assembly.gerber_path) as archive:
+                for member in archive.namelist():
+                    if not member.lower().endswith(".gbrjob"):
+                        continue
+                    job = json.loads(archive.read(member))
+                    rules = job.get("DesignRules") if isinstance(job, dict) else None
+                    if not isinstance(rules, list):
+                        continue
+                    for row in rules:
+                        if not isinstance(row, dict):
+                            continue
+                        value = row.get("TrackToTrack")
+                        if not (
+                            isinstance(value, (int, float))
+                            and not isinstance(value, bool)
+                            and value <= 0
+                        ):
+                            continue
+                        layer = row.get("Layers", "unspecified")
+                        result.preflight_results.append(
+                            PreflightResult(
+                                name="gerber_job_clearance",
+                                status="WARN",
+                                message=(
+                                    f"{member} ({layer}) reports TrackToTrack {value} mm. "
+                                    f"The project minimum clearance is {floor:g} mm. "
+                                    "Review the Gerber job metadata before sending it to fabrication."
+                                ),
+                                data={
+                                    "member": member,
+                                    "layers": layer,
+                                    "track_to_track_mm": value,
+                                    "project_min_clearance_mm": floor,
+                                },
+                            )
+                        )
+        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            logger.debug("Could not compare the plotted Gerber job clearance: %s", exc)
 
     def _measure_reinforcement_clearance(self, result: ManufacturingResult) -> None:
         """Step 1.6: measure the finished Gerber archive against the sidecar (Issue #10422).

@@ -63,6 +63,7 @@ from tests.test_current_paths_via_group_9725 import tripled
 from tests.test_path_ampacity_check import (
     _add_pad_footprint,
     _force_spec,
+    _wired_legs,
     _wired_trunk,
 )
 
@@ -636,6 +637,50 @@ class TestSingleSidedNeck:
         assert _width_errors(results) == []
         (error,) = _width_errors(rule.check(_straight_pcb(exactly - 1e-3), _jlcpcb(1.0)))
         assert error.margin_status == MARGIN_FINISHED_WIDTH_SHORTFALL
+
+
+def test_pulse_fusing_uses_finished_copper_at_low_duty_cycle() -> None:
+    pcb = _straight_pcb(2.30)
+    rule = PathAmpacityRule([_bank_spec(continuous_a=0.1, duty_cycle=0.001)])
+    assert rule.check(pcb, _bare()).errors == []
+
+    results = rule.check(pcb, _jlcpcb())
+    assert _width_errors(results) == []
+    (error,) = results.errors
+    assert "would fuse" in error.message
+    assert "1.840mm" in error.message
+    assert "finished" in error.message
+    assert error.required_value == pytest.approx(26.30, abs=0.03)
+
+
+def test_fusing_derates_only_the_copper_on_a_reinforced_span() -> None:
+    pcb, wires = _wired_trunk(trace_width=6.0)
+    spec = _force_spec(continuous_a=1.0, pulsed_a=600.0, duty_cycle=0.0005, pulse_duration_s=1.0)
+    rule = PathAmpacityRule([spec], wired_legs=_wired_legs(pcb, wires, spec))
+    errors = rule.check(pcb, _jlcpcb(2.0)).errors
+
+    fused = [error for error in errors if "would fuse" in error.message]
+    (wired,) = [error for error in fused if "16 AWG wire" in error.message]
+    assert "23.500mm effective" in wired.message
+    assert sum("4.800mm of 2.0oz" in error.message for error in fused) == 2
+
+
+def test_pulse_fusing_reports_zero_limit_when_finished_width_reaches_zero() -> None:
+    pcb = _straight_pcb(0.08)
+    spec = _bank_spec(continuous_a=0.1, duty_cycle=0.001)
+    tolerances = TraceWidthToleranceOverrides(default=_order_confirmed(minus_mm=0.1))
+    rule = PathAmpacityRule([spec], trace_width_tolerances=tolerances, manufacturer_id="jlcpcb")
+
+    results = rule.check(pcb, _jlcpcb())
+
+    assert len(_width_errors(results)) == 1
+    fused = [error for error in results.errors if "would fuse" in error.message]
+    (error,) = fused
+    assert error.required_value == 0.0
+    assert error.actual_value == pytest.approx(PULSE_A)
+    assert "0A adiabatic fusing current" in error.message
+    assert "0.000mm of 1.0oz copper" in error.message
+    assert "minimum finished width (0.080mm nominal effective)" in error.message
 
 
 class TestTraceClassOverrides:
