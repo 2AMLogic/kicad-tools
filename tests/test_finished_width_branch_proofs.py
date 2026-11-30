@@ -583,19 +583,21 @@ def test_cli_exit_codes_follow_the_differing_proofs(tmp_path, native_screen, cap
 
 
 @pytest.mark.parametrize(
-    "trace_class,default,classes,process,source",
+    "trace_class,default,classes,process,source,fallback_source",
     [
-        ("bar", None, {"bar": "class"}, "process", "trace_class"),
-        ("bar", "order", {"bar": "class"}, "process", "trace_class"),
-        ("bar", "order", {}, "process", "order_default"),
-        ("bar", None, {}, "process", "manufacturer_profile"),
-        (None, "order", {}, "process", "order_default"),
-        (None, None, {}, "process", "manufacturer_profile"),
-        (None, None, {}, None, None),
-        ("bar", None, {}, None, None),
+        ("bar", None, {"bar": "class"}, "process", "trace_class", "manufacturer_profile"),
+        ("bar", "order", {"bar": "class"}, "process", "trace_class", "order_default"),
+        ("bar", "order", {}, "process", "order_default", "manufacturer_profile"),
+        ("bar", None, {}, "process", "manufacturer_profile", None),
+        (None, "order", {}, "process", "order_default", "manufacturer_profile"),
+        (None, None, {}, "process", "manufacturer_profile", None),
+        (None, None, {}, None, None, None),
+        ("bar", None, {}, None, None, None),
     ],
 )
-def test_lower_bound_resolution_is_path_ampacity_s(trace_class, default, classes, process, source):
+def test_lower_bound_resolution_is_path_ampacity_s(
+    trace_class, default, classes, process, source, fallback_source
+):
     """``_lower_binding`` resolves exactly as ``PathAmpacityRule._resolve_tolerance``."""
     from kicad_tools.validate.rules.path_ampacity import PathAmpacityRule
     from kicad_tools.validate.violations import DRCResults
@@ -632,5 +634,6 @@ def test_lower_bound_resolution_is_path_ampacity_s(trace_class, default, classes
 
     binding = rule._resolve_tolerance(spec, design_rules, results)
     assert (tolerance, fallback, origin) == (binding.tolerance, binding.fallback, binding.source)
+    assert binding.fallback_source == fallback_source
     assert origin == source
     assert (note is not None) == bool(results.violations)
