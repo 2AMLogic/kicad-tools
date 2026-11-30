@@ -4298,7 +4298,7 @@ class _SPEdge:
     u: _Node
     v: _Node
     segments: list[Segment]
-    grouped: bool = False
+    groups: tuple[ParallelGroup, ...] = ()
 
 
 def _group_qualifies(branches: list[list[Segment]]) -> bool:
@@ -4344,6 +4344,8 @@ def _reduce_parallel_groups(
     goal: _Node | None,
     arrays: Sequence[_ViaArray] = (),
     blockers: list[list[Segment]] | None = None,
+    *,
+    route_groups: list[ParallelGroup] | None = None,
 ) -> list[ParallelGroup] | None:
     """Clear a cycle by contracting simple parallel groups (issue #8790).
 
@@ -4359,7 +4361,8 @@ def _reduce_parallel_groups(
     :func:`_group_qualifies` are appended to it (issue #8804).  ``goal=None``
     declares ``start`` the only endpoint, so every dead-end leaf is pruned --
     the view the conservative branch proof takes of a trunk with its spur set
-    aside (Issue #10799).
+    aside (Issue #10799). When supplied, `route_groups` receives only groups
+    on the remaining terminal path after the entire component has been proved.
     """
     roots = {node: next(iter(a.nodes)) for a in arrays for node in a.nodes}
     contracted = {edge for a in arrays for edge in a.edges}
@@ -4443,7 +4446,7 @@ def _reduce_parallel_groups(
                 ends = [x for e in (a, b) for x in (e.u, e.v) if x != node]
                 if len(ends) != 2 or ends[0] == ends[1]:
                     continue
-                merged = _SPEdge(ends[0], ends[1], a.segments + b.segments, a.grouped or b.grouped)
+                merged = _SPEdge(ends[0], ends[1], a.segments + b.segments, a.groups + b.groups)
                 edges = [e for e in edges if e is not a and e is not b] + [merged]
                 merged_one = True
                 break
@@ -4461,15 +4464,24 @@ def _reduce_parallel_groups(
                 if blockers is not None and not blockers:
                     blockers.extend(list(b) for b in branches)
                 continue
-            groups.append(ParallelGroup(tuple(tuple(b) for b in branches)))
+            group = ParallelGroup(tuple(tuple(b) for b in branches))
+            groups.append(group)
             merged = _SPEdge(
-                members[0].u, members[0].v, [s for b in branches for s in b], grouped=True
+                members[0].u,
+                members[0].v,
+                [s for b in branches for s in b],
+                tuple(child for member in members for child in member.groups) + (group,),
             )
             edges = [e for e in edges if e not in members] + [merged]
             changed = True
     nodes = {n for e in edges for n in (e.u, e.v)}
     if edges and len(edges) > len(nodes) - 1:
         return None
+    if route_groups is not None:
+        # Leaf pruning leaves only the source-to-sink path in the proved tree.
+        # Keep edge provenance: a single authored track may span several junctions.
+        retained = {id(group) for edge in edges for group in edge.groups}
+        route_groups.extend(group for group in groups if id(group) in retained)
     return groups
 
 
@@ -5067,6 +5079,27 @@ def _resolve_endpoint(
     )
 
 
+def _unattached_terminal_reason(
+    pcb: PCB, endpoint: ResolvedEndpoint, role: str, contacts: CopperContactGraph
+) -> str:
+    """Describe a physical terminal bond that the current-path graph could not model."""
+    from kicad_tools.validate.copper_contact import PAD, TRACK, VIA
+
+    label = f"{role} pad {endpoint.ref}.{endpoint.pad}"
+    for i, item in enumerate(contacts.items):
+        if item.kind != PAD:
+            continue
+        fp_index, pad_index = item.key
+        fp = pcb.footprints[fp_index]
+        if fp.reference != endpoint.ref or fp.pads[pad_index].number != endpoint.pad:
+            continue
+        for a, b in contacts.bonds:
+            if i in (a, b) and contacts.items[b if a == i else a].kind in (TRACK, VIA):
+                return f"{label} touches routed copper but has no modeled terminal attachment"
+        break
+    return f"{label} has no routed copper touching it"
+
+
 def resolve_current_path(
     pcb: PCB, spec: CurrentPathSpec, *, design_rules: DesignRules | None = None
 ) -> PathResolution:
@@ -5190,19 +5223,12 @@ def resolve_current_path(
     start = adjacency.pads.get((source.ref, source.pad, 0))
     goal = adjacency.pads.get((sink.ref, sink.pad, 0))
 
-    if start is None:
+    if start is None or goal is None:
+        role, unattached = ("source", source) if start is None else ("sink", sink)
         return PathResolution(
             spec=spec,
             status=STATUS_UNRESOLVED,
-            reason=f"source pad {spec.source.label()} has no routed copper touching it",
-            source=source,
-            sink=sink,
-        )
-    if goal is None:
-        return PathResolution(
-            spec=spec,
-            status=STATUS_UNRESOLVED,
-            reason=f"sink pad {spec.sink.label()} has no routed copper touching it",
+            reason=_unattached_terminal_reason(pcb, unattached, role, physical_contacts()),
             source=source,
             sink=sink,
         )
@@ -5360,6 +5386,7 @@ def resolve_current_path(
         node for ends in component_edges.values() for node in ends
     )
     parallel_groups: list[ParallelGroup] = []
+    route_groups: list[ParallelGroup] = []
     blockers: list[list[Segment]] = []
     has_cycle = _component_has_cycle(adjacency, start, contracted)
     cycle_graph = adjacency
@@ -5375,7 +5402,10 @@ def resolve_current_path(
             has_cycle = _component_has_cycle(cycle_graph, start, contracted)
         if has_cycle:
             parallel_groups = (
-                _reduce_parallel_groups(cycle_graph, start, goal, contracted, blockers) or []
+                _reduce_parallel_groups(
+                    cycle_graph, start, goal, contracted, blockers, route_groups=route_groups
+                )
+                or []
             )
     # A declared conservative branch check (Issue #10799) is the one way a
     # loop may still resolve: each rail arm into the takeoff and the unique
@@ -5461,19 +5491,7 @@ def resolve_current_path(
         )
 
     if parallel_groups and proved is None:
-        # A remote pad-to-pad bar can prove that the component reduces to a
-        # tree without carrying any of this declaration's current.
-        remote_tracks = {
-            id(edge.segment) for edge in _paired_pad_tracks(adjacency, set(adjacency.pads.values()))
-        }
-        routed = {id(seg) for seg in path_segments}
-        parallel_groups = [
-            group
-            for group in parallel_groups
-            if len(group.segments) != 2
-            or not any(id(seg) in remote_tracks for seg in group.segments)
-            or any(id(seg) in routed for seg in group.segments)
-        ]
+        parallel_groups = route_groups
     if parallel_groups:
         group_ids = {id(seg) for group in parallel_groups for seg in group.segments}
         arm_edges = {
