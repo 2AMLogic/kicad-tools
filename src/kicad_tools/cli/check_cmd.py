@@ -3820,6 +3820,12 @@ def build_check_rule_set(
     effective_mfr, _mfr_notices, _mfr_source = _resolve_effective_check_mfr(
         manufacturer, project_pcb_path
     )
+    # Registered aliases (``jlc``, ``lcsc``) are the same fab as ``jlcpcb``:
+    # canonicalize like ``kct check`` does so the construction floors and the
+    # fab-view gate below do not depend on the spelling (Issue #10925).
+    from kicad_tools.manufacturers import canonical_manufacturer_id
+
+    effective_mfr = canonical_manufacturer_id(effective_mfr)
     if layers is None:
         detected = len(pcb.copper_layers)
         layers = detected if detected > 0 else 2

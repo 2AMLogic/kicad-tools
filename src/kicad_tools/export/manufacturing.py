@@ -3057,7 +3057,11 @@ class ManufacturingPackage:
         the same way ``kct check`` tightens its floors.  Best-effort: a board
         that cannot be parsed recognises nothing.
         """
-        if not self.manufacturer.startswith("jlcpcb"):
+        from ..manufacturers import canonical_manufacturer_id
+
+        # Registered aliases (``jlc``, ``lcsc``) are the same fab: gate on the
+        # canonical id so every spelling binds the same construction.
+        if canonical_manufacturer_id(self.manufacturer) not in ("jlcpcb", "jlcpcb-tier1"):
             return None
         try:
             from ..schema.pcb import PCB

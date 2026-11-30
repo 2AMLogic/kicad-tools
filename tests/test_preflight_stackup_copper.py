@@ -507,3 +507,29 @@ def test_manifest_ordered_copper_equals_receipt(tmp_path):
     assert manifest["ordered_copper"] == result.ordered_copper
     assert manifest["ordered_copper"]["source"] == _SELECTOR
     assert manifest["ordered_copper"]["source_verified"] == "2026-11-29"
+
+
+@pytest.mark.parametrize("alias", ["jlc", "lcsc", "JLCPCB"])
+def test_manufacturing_package_recognises_construction_for_every_alias(tmp_path, alias):
+    """``--mfr jlc`` must bind the same construction to the ``.kicad_dru`` (#10925)."""
+    from kicad_tools.export.manufacturing import ManufacturingPackage
+
+    path = named_board(tmp_path, "JLC041622-3313")
+    pkg = ManufacturingPackage(path, manufacturer=alias)
+    assert pkg._named_construction() == "JLC041622-3313"
+
+
+@pytest.mark.parametrize("alias", ["jlc", "lcsc"])
+def test_build_check_rule_set_alias_matches_canonical_floors(tmp_path, alias):
+    """Aliases must not lose the construction's sourced inner floor (#10925)."""
+    from kicad_tools.cli.check_cmd import build_check_rule_set
+
+    path = named_board(tmp_path, "JLC041622-3313")
+    canonical = build_check_rule_set(path, manufacturer="jlcpcb")
+    aliased = build_check_rule_set(path, manufacturer=alias)
+    assert aliased.manufacturer == canonical.manufacturer == "jlcpcb"
+    assert (
+        aliased.checker.design_rules.min_inner_clearance_mm
+        == canonical.checker.design_rules.min_inner_clearance_mm
+        == 0.15
+    )
