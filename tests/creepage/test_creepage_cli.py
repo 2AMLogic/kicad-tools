@@ -788,6 +788,34 @@ def test_witness_column_only_with_flag(tmp_path, capsys):
     assert "Edge.Cuts" in with_w
 
 
+def test_unclassified_edge_witness_reports_note_in_json_and_table(tmp_path, capsys):
+    source = (
+        board_source(with_slot=False).rstrip()[:-1]
+        + '(gr_line (start 115 109) (end 115 111) (layer "Edge.Cuts") (width 0.1)))'
+    )
+    pcb = _write(tmp_path, source)
+    ncm = _hv_map_file(tmp_path)
+    base = ["creepage", str(pcb), "--net-class-map", str(ncm), "--min", "1.5"]
+    _run([*base, "--format", "json"])
+    payload = json.loads(capsys.readouterr().out)
+    edge_row = next(r for r in payload["pairs"] if r["kind"] == "edge")
+    assert set(edge_row["witness"]) == {
+        "point_a_mm",
+        "point_b_mm",
+        "item_a",
+        "item_b",
+        "edge_boundary",
+        "edge_boundary_note",
+    }
+    assert edge_row["witness"]["edge_boundary"] == "unclassified"
+    assert edge_row["witness"]["edge_boundary_note"] == (
+        "Edge.Cuts linework does not close into simple rings"
+    )
+    _run([*base, "--witness"])
+    table = capsys.readouterr().out
+    assert "unclassified: Edge.Cuts linework does not close into simple rings" in table
+
+
 # ---------------------------------------------------------------------------
 # #10317: scoped per-pad-pair exceptions alongside the broad same-footprint
 # waiver.

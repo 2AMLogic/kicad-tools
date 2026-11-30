@@ -408,6 +408,19 @@ measured distance was taken:
 }
 ```
 
+Board-edge rows (`kind == "edge"`) add boundary attribution keys (Issue #10966):
+
+```json
+"witness": {
+  "point_a_mm": [x, y],
+  "point_b_mm": [x, y],
+  "item_a": "U1.1",
+  "item_b": "Edge.Cuts",
+  "edge_boundary": "interior_contour",
+  "external_perimeter_clearance_mm": 9.0
+}
+```
+
 - **Coordinates** are board millimetres rounded to 4 decimals. The points are
   straight-line closest points (`nearest_points`), so
   `|point_a_mm - point_b_mm|` equals the row's `clearance_mm` to within
@@ -417,6 +430,20 @@ measured distance was taken:
   a pad is `REF.pin`; otherwise `segment:<uuid>`, `via:<uuid>` or
   `zone:<uuid>`. When the uuid is missing the label is the bare kind
   (`segment`, `via`, `zone`). A board-edge row's `item_b` is `Edge.Cuts`.
+- **Board-edge attribution (`kind == "edge"` only, Issue #10966):**
+  - `edge_boundary` is `"external_perimeter"`, `"interior_contour"`, or
+    `"unclassified"`.
+  - `external_perimeter_clearance_mm` is the straight-line distance (mm,
+    rounded to 4 decimals) from the net's copper union to the external
+    perimeter ring(s). It is present when `edge_boundary` is
+    `"external_perimeter"` or `"interior_contour"`, and omitted when
+    `"unclassified"`. It is informational only: `clearance_mm`,
+    `creepage_mm`, and `pass` still gate on the full `Edge.Cuts` geometry,
+    and no electrical/floating status is inferred for interior contours.
+  - `edge_boundary_note` is a short reason string present only when
+    `edge_boundary` is `"unclassified"` (for example, non-closing or branched
+    `Edge.Cuts` linework, or a witness point shared by an external perimeter
+    and an interior contour).
 - **Which pair each row reports:**
   - main rows: the binding layer's pair;
   - the extra `board` row added for a waived minimum (Issue #8232): the
@@ -430,9 +457,13 @@ measured distance was taken:
   #8232 difference geometry), so the label is the right item to inspect, not a
   containment guarantee.
 
-The table output is unchanged by default; `--witness` adds a
-`x,y item_a -> item_b` column to both table renderers. With `witness` removed,
-the JSON is identical to the pre-#8301 shape.
+The table output is unchanged by default; `--witness` adds a `Witness` column
+to all table renderers (standard, manual `--min`, and selected-pair). Conductor
+rows render `x,y item_a -> item_b`. Board-edge rows append the boundary label
+and either the external-perimeter distance or the unclassified reason, e.g.
+`118.500,110.000 U1.1 -> Edge.Cuts (interior contour), external perimeter 9.000 mm`
+or `11.000,11.000 U1.1 -> Edge.Cuts (unclassified: Edge.Cuts linework does not close into simple rings)`.
+With `witness` removed, the JSON is identical to the pre-#8301 shape.
 
 ### `--lint-gate` verdict (`kct route`, `kct route-auto`)
 

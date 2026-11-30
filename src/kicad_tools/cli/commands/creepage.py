@@ -543,14 +543,18 @@ def _print_gate_summary(report: CreepageReport, unit_desc: str) -> None:
 
 
 def _witness_cell(p: CreepagePair) -> str:
-    """``x,y item_a -> item_b`` for the ``--witness`` column (#8301)."""
+    """``x,y item_a -> item_b`` (plus edge boundary attribution) for ``--witness`` (#8301, #10966)."""
     w = p.witness
     if not w:
         return "-"
     x, y = w["point_a_mm"]
     cell = f"{x:.3f},{y:.3f} {w['item_a']} -> {w['item_b']}"
     if "edge_boundary" in w:
-        cell += f" ({w['edge_boundary'].replace('_', ' ')})"
+        label = w["edge_boundary"].replace("_", " ")
+        if "edge_boundary_note" in w:
+            cell += f" ({label}: {w['edge_boundary_note']})"
+        else:
+            cell += f" ({label})"
     if "external_perimeter_clearance_mm" in w:
         cell += f", external perimeter {w['external_perimeter_clearance_mm']:.3f} mm"
     return cell

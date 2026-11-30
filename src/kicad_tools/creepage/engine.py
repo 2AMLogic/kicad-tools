@@ -1036,6 +1036,8 @@ class CreepagePair:
             }
             if "edge_boundary" in self.witness:
                 witness["edge_boundary"] = self.witness["edge_boundary"]
+            if "edge_boundary_note" in self.witness:
+                witness["edge_boundary_note"] = self.witness["edge_boundary_note"]
             if "external_perimeter_clearance_mm" in self.witness:
                 witness["external_perimeter_clearance_mm"] = round(
                     self.witness["external_perimeter_clearance_mm"], 4
@@ -3620,8 +3622,12 @@ def compute_creepage_census(
             hv_items = [it for li in layer_items.values() for it in li.get(hv_num, [])]
             edge_witness = _witness(hv_all, edge_geom, hv_items, "Edge.Cuts")
             if edge_witness is not None:
-                edge_witness["edge_boundary"] = "unclassified"
-                if perimeter is not None and cutouts is not None:
+                if perimeter is None or cutouts is None:
+                    edge_witness["edge_boundary"] = "unclassified"
+                    edge_witness["edge_boundary_note"] = (
+                        "Edge.Cuts linework does not close into simple rings"
+                    )
+                else:
                     from shapely.geometry import Point
 
                     edge_point = Point(edge_witness["point_b_mm"])
@@ -3634,6 +3640,14 @@ def compute_creepage_census(
                             "external_perimeter" if on_perimeter else "interior_contour"
                         )
                         edge_witness["external_perimeter_clearance_mm"] = hv_all.distance(perimeter)
+                    else:
+                        edge_witness["edge_boundary"] = "unclassified"
+                        edge_witness["edge_boundary_note"] = (
+                            "witness point is shared by an external perimeter "
+                            "and an interior contour"
+                            if on_perimeter and on_cutout
+                            else "witness point could not be matched to a single contour"
+                        )
             if map_mode:
                 req_creep, req_clear, prov = _pair_requirement(hv_nets[hv_num], None, edge=True)
                 report.pairs.append(

@@ -1407,13 +1407,20 @@ def test_edge_witness_distinguishes_profile_and_slot(tmp_path, slot, open_line, 
     assert boundary.replace("_", " ") in _witness_cell(row)
     if open_line:
         assert "external_perimeter_clearance_mm" not in witness
+        assert witness["edge_boundary_note"] == (
+            "Edge.Cuts linework does not close into simple rings"
+        )
+        assert witness["edge_boundary_note"] in _witness_cell(row)
     else:
         assert witness["external_perimeter_clearance_mm"] == pytest.approx(9.0)
+        assert "edge_boundary_note" not in witness
 
 
 @pytest.mark.parametrize("tip_x, boundary", [(112.5, "unclassified"), (113, "external_perimeter")])
 def test_edge_witness_at_shared_notch_and_cutout_vertex(tmp_path, tip_x, boundary):
     from itertools import pairwise
+
+    from kicad_tools.cli.commands.creepage import _witness_cell
 
     # From the L_MAINS pad the nearest point is the re-entrant notch at
     # (112.5, 108). A closed triangular cutout can end on that same point.
@@ -1436,6 +1443,35 @@ def test_edge_witness_at_shared_notch_and_cutout_vertex(tmp_path, tip_x, boundar
     assert row.clearance_mm == pytest.approx((1.5**2 + 1) ** 0.5)
     assert witness["edge_boundary"] == boundary
     assert ("external_perimeter_clearance_mm" in witness) == (boundary == "external_perimeter")
+    if boundary == "unclassified":
+        assert witness["edge_boundary_note"] == (
+            "witness point is shared by an external perimeter and an interior contour"
+        )
+        assert witness["edge_boundary_note"] in _witness_cell(row)
+    else:
+        assert "edge_boundary_note" not in witness
+
+
+def test_edge_witness_overlapping_notch_rect_reports_unclassified_note(tmp_path):
+    from itertools import pairwise
+
+    def lines(points):
+        return "\n".join(
+            f'(gr_line (start {x} {y}) (end {u} {v}) (layer "Edge.Cuts") (width 0.1))'
+            for (x, y), (u, v) in pairwise(points)
+        )
+
+    # A closed notch rectangle overlapping the outer edge creates degree-3
+    # junctions, so Edge.Cuts does not decompose into simple unbranched rings.
+    notch = lines([(108, 100), (112, 100), (112, 104), (108, 104), (108, 100)])
+    source = board_source(with_slot=False).rstrip()[:-1] + notch + ")"
+    pcb = _load(tmp_path, source)
+    report = compute_creepage_census(pcb, resolve_hv_nets(pcb, "HV", _hv_map()), min_mm=2)
+    row = next(p for p in report.pairs if p.kind == "edge")
+    witness = row.to_dict()["witness"]
+    assert witness["edge_boundary"] == "unclassified"
+    assert witness["edge_boundary_note"] == "Edge.Cuts linework does not close into simple rings"
+    assert "external_perimeter_clearance_mm" not in witness
 
 
 def test_external_perimeter_keeps_disjoint_profiles_and_omits_their_cutouts():
@@ -1449,8 +1485,11 @@ def test_external_perimeter_keeps_disjoint_profiles_and_omits_their_cutouts():
     assert _external_perimeter(unary_union([a, b, slot])).equals(unary_union([a, b]))
 
 
-def test_external_perimeter_keeps_body_nested_inside_a_window():
-    from shapely.geometry import box
+@pytest.mark.parametrize("with_nested_slot", [False, True])
+def test_external_perimeter_keeps_body_nested_inside_a_window(tmp_path, with_nested_slot):
+    from itertools import pairwise
+
+    from shapely.geometry import Point, box
     from shapely.ops import unary_union
 
     from kicad_tools.creepage.engine import _external_perimeter
@@ -1458,18 +1497,50 @@ def test_external_perimeter_keeps_body_nested_inside_a_window():
     outer = box(100, 100, 150, 130).boundary
     window = box(104, 104, 146, 126).boundary
     body = box(115, 108, 135, 122).boundary
-    result = _external_perimeter(unary_union([outer, window, body]))
-    assert result.equals(unary_union([outer, body]))
-    # Nearest point on a pad 0.6 mm from the nested body's exterior.
-    from shapely.geometry import Point
-
-    assert result.distance(Point(114.4, 115)) == pytest.approx(0.6)
-
-    # Row 6 variant: the nested body has its own slot (depth 3, dropped).
-    slot = box(119.2, 110, 121, 119).boundary
-    result = _external_perimeter(unary_union([outer, window, body, slot]))
+    geoms = [outer, window, body]
+    if with_nested_slot:
+        # Depth-3 slot inside the nested body is dropped from external perimeter.
+        geoms.append(box(125, 110, 127, 120).boundary)
+    result = _external_perimeter(unary_union(geoms))
     assert result.equals(unary_union([outer, body]))
     assert result.distance(Point(114.4, 115)) == pytest.approx(0.6)
+
+    # End-to-end census check: a 2x2 pad centered at (116.6, 115) has its left
+    # copper edge at x=115.6, 0.6 mm from the nested body's exterior wall x=115.
+    def rect_lines(x0, y0, x1, y1):
+        pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+        return "\n".join(
+            f'  (gr_line (start {x} {y}) (end {u} {v}) (layer "Edge.Cuts") (width 0.1))'
+            for (x, y), (u, v) in pairwise(pts)
+        )
+
+    cuts = [
+        rect_lines(100, 100, 150, 130),
+        rect_lines(104, 104, 146, 126),
+        rect_lines(115, 108, 135, 122),
+    ]
+    if with_nested_slot:
+        cuts.append(rect_lines(125, 110, 127, 120))
+    source = (
+        '(kicad_pcb (version 20240108) (generator "test_creepage") (general (thickness 1.6))\n'
+        '  (layers (0 "F.Cu" signal) (44 "Edge.Cuts" user))\n'
+        "  (setup (pad_to_mask_clearance 0))\n"
+        '  (net 0 "") (net 1 "L_MAINS") (net 2 "GND")\n'
+        + "\n".join(cuts)
+        + '\n  (footprint "test:pad" (layer "F.Cu") (at 116.6 115)\n'
+        '    (pad "1" smd rect (at 0 0) (size 2 2) (layers "F.Cu") (net 1 "L_MAINS")))\n'
+        '  (footprint "test:pad" (layer "F.Cu") (at 132 115)\n'
+        '    (pad "1" smd rect (at 0 0) (size 2 2) (layers "F.Cu") (net 2 "GND")))\n'
+        ")\n"
+    )
+    pcb = _load(tmp_path, source)
+    report = compute_creepage_census(pcb, resolve_hv_nets(pcb, "HV", _hv_map()), min_mm=2.0)
+    row = next(p for p in report.pairs if p.kind == "edge")
+    witness = row.to_dict()["witness"]
+    assert row.clearance_mm == pytest.approx(0.6)
+    assert witness["edge_boundary"] == "external_perimeter"
+    assert witness["external_perimeter_clearance_mm"] == pytest.approx(0.6)
+    assert "edge_boundary_note" not in witness
 
 
 def test_same_footprint_and_extra_board_row_have_distinct_witnesses(tmp_path):
