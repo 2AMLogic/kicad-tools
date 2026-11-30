@@ -16,6 +16,9 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-30
 
+- **PR #11007**: test: assert fallback_source in finished-width lower-bound parity test
+- **Issue #11016** (closed): Identify external outline versus internal cutout at the nearest creepage edge witness
+- **Issue #11003** (closed): Finished-width parity test compares three values with a four-field tolerance binding
 - **PR #10972**: fix(router): account for plated terminal entries on inner layers
 - **PR #10953**: fix: mirror footprint inner copper through the board stack
 - **Issue #11004** (closed): main is red: test_lower_bound_resolution_is_path_ampacity_s compares a 3-tuple to the 4-field _ToleranceBinding

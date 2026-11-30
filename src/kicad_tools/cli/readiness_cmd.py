@@ -5072,6 +5072,43 @@ def _cpl_rotation_state(options: ReadinessOptions) -> tuple[Any, str | None]:
     return review, None
 
 
+def _verify_cpl_centers(
+    expected: dict[str, tuple[float, float]],
+    columns: list[str],
+    rows: list[list[str]],
+    ref_col: int,
+) -> list[str]:
+    """Compare declared component centres in the retained CPL output frame."""
+    if not expected:
+        return []
+    xy_cols = next(
+        (
+            (columns.index(x), columns.index(y))
+            for x, y in (("mid x", "mid y"), ("posx", "posy"))
+            if x in columns and y in columns
+        ),
+        None,
+    )
+    if xy_cols is None:
+        return ["CPL is missing coordinates for placements with declared footprint centers"]
+    retained = {row[ref_col].strip(): row for row in rows if ref_col < len(row)}
+    problems = []
+    for ref, xy in expected.items():
+        row = retained.get(ref, [])
+        try:
+            matches = all(
+                float(row[col].strip().removesuffix("mm")) == float(f"{value:.4f}")
+                for col, value in zip(xy_cols, xy, strict=True)
+            )
+        except (IndexError, ValueError):
+            matches = False
+        if not matches:
+            problems.append(
+                f"CPL position for {ref} must be ({xy[0]:.4f}, {xy[1]:.4f}) mm; regenerate the bundle"
+            )
+    return problems
+
+
 def _verify_cpl_rotations(options: ReadinessOptions) -> list[str]:
     """Compare the retained CPL with project overrides and previewed catalog offsets."""
     from kicad_tools.export.rotation_overrides import SOURCE_CATALOG, SOURCE_GLOB
@@ -5086,7 +5123,7 @@ def _verify_cpl_rotations(options: ReadinessOptions) -> list[str]:
     if review is None:
         return []
     reviewed_parts = [entry for entry in review.applied if entry["source"] != SOURCE_GLOB]
-    if not reviewed_parts:
+    if not reviewed_parts and not review.cpl_centers_mm:
         return []
     cpl = next(iter(sorted(options.output_dir.glob("cpl*.csv"))), None)
     if cpl is None:
@@ -5097,14 +5134,14 @@ def _verify_cpl_rotations(options: ReadinessOptions) -> list[str]:
         (lowered.index(n) for n in ("designator", "reference", "ref") if n in lowered), 0
     )
     rot_col = next((lowered.index(n) for n in ("rotation", "rot") if n in lowered), None)
+    problems = _verify_cpl_centers(review.cpl_centers_mm, lowered, rows, ref_col)
     if rot_col is None:
-        return []
+        return problems
     retained = {
         row[ref_col].strip(): row[rot_col].strip()
         for row in rows
         if max(ref_col, rot_col) < len(row)
     }
-    problems: list[str] = []
     for entry in reviewed_parts:
         ref = entry["reference"]
         expected = f"{review.rotations[ref]:.1f}"
