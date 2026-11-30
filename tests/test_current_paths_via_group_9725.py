@@ -939,6 +939,24 @@ def test_loop_at_a_declared_endpoint_splits_at_that_pad():
     assert branches[0]["start"] == branches[1]["start"]
 
 
+@pytest.mark.parametrize(
+    ("barrels", "location"),
+    [(0, "across a copper contact"), (1, "on via barrels")],
+)
+def test_loop_branch_without_track_segments_names_its_conductor(barrels, location):
+    branch = {"start": [1, 2], "end": [1.05, 2], "layers": [], "segments": 0, "vias": barrels}
+    witness = {
+        "kind": "segment",
+        "layer": "F.Cu",
+        "start": branch["start"],
+        "end": branch["end"],
+        "loop_branches": [branch],
+    }
+    text = describe_witness(witness)
+    assert f"(1.000, 2.000)->(1.050, 2.000) {location} (0 segment(s)" in text
+    assert ("via barrel" in text) == bool(barrels)
+
+
 def test_loop_branches_take_the_origin():
     pcb = _with_loop(tripled())
     witness = resolve_current_path(pcb, _spec()).witness

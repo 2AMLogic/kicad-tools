@@ -14,6 +14,42 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - [2026-02](work_log/WORK_LOG_2026-02.md)
 - [2026-01](work_log/WORK_LOG_2026-01.md)
 
+### 2026-11-30
+
+- **PR #10518**: Reject simulation results with undeclared measured inputs
+- **PR #10945**: fix: recognize remote plated rail pairs in the via-array endpoint proof
+- **PR #10899**: Let single-ended channels opt out of differential-pair suffix inference
+- **PR #10922**: Preserve schematic Datasheet fields in create-pcb
+- **PR #10896**: Report named sidecar classes missing from the KiCad project
+- **PR #10933**: Assess rectangular leads against finished plated slots
+- **PR #10934**: fix: swap FootprintText.justify in keep_texts_upright alongside the S-expression node
+- **PR #10886**: chore(claude): add permissions.deny for osascript/AppleEvents to .claude/settings.json
+- **PR #10926**: feat: bind finished-width copper-gap thresholds to the stage they describe
+- **PR #10931**: fix: toggle text mirror only on side-specific layers when flipping footprints
+- **PR #10905**: fix(export): flag nonpositive Gerber job track spacing against a positive project minimum
+- **PR #10911**: fix: check pulsed-path fusing at minimum finished width
+- **PR #10427**: Reject incompatible automatic parts in assembly BOM exports
+- **PR #10916**: feat: add kct creepage-coverage preflight for grouped creepage reviews
+- **PR #10915**: fix(finished-width): validate voltage states before native DRC
+- **PR #10474**: feat(export): report revision-bound simulation limits and fault-case evidence
+- **Issue #10517** (closed): Simulation evidence can pass after a model identified by the result is dropped from the declaration
+- **Issue #10941** (closed): Via-array endpoints still go ambiguous on a remote plated doubled rail
+- **Issue #10897** (closed): Allow independent analog channels to override suffix-based differential-pair inference
+- **Issue #10920** (closed): create-pcb drops the schematic Datasheet field from linked footprints
+- **Issue #10894** (closed): Netclass agreement silently accepts an explicit routing class missing from a Default-only KiCad project
+- **Issue #10932** (closed): Evaluate rectangular leads against the finished plated slot in assembly preflight
+- **Issue #10930** (closed): fix: keep_texts_upright swaps justification in the S-expression node but not in the parsed FootprintText.justify
+- **Issue #10882** (closed): Installed .claude/settings.json is missing the permissions.deny block Loom defaults ship (osascript / AppleEvents)
+- **Issue #10917** (closed): Distinguish artwork and finished same-net copper gaps in width-corner reports
+- **Issue #10589** (closed): lcsc_value_check._watts matches <size>W<digit> inside UNI-ROYAL MPNs when description or value holds an MPN
+- **Issue #10918** (closed): fix: footprint flip mirrors text on side-neutral layers instead of toggling it on side-specific ones
+- **Issue #10904** (closed): Flag zero Gerber job track clearance when the KiCad project declares a positive board minimum
+- **Issue #10910** (closed): Use minimum finished copper width for pulsed-path fusing checks
+- **Issue #10424** (closed): BOM enrichment assigns incompatible packages, tolerance and wattage despite explicit schematic intent
+- **Issue #10909** (closed): Flag missing changed-net comparisons in grouped creepage reviews
+- **Issue #10912** (closed): finished-width/creepage: document --pair-groups in cli.md and hoist per-state validation ahead of native DRC
+- **Issue #10468** (closed): Manufacturing review: include revision-bound simulation limits and fault-case evidence
+
 ### 2026-11-29
 
 - **PR #10908**: perf(route-link): precheck drill clearance before writing a simplified route

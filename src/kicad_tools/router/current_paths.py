@@ -3422,7 +3422,7 @@ def _endpoint_via_array(
         return None
     edges.update(trunk_edges)
     exits = [(n, other, e) for n in nodes for other, e in graph.adjacency[n] if other not in nodes]
-    if not _proved_load_exits(graph, nodes, exits):
+    if not _proved_load_exits(graph, nodes, exits, allow_remote_pad_tracks=True):
         return None
     members.append(trunk)
     if not _array_contacts_modeled(pcb, net_name, fp, pad, members, far_nodes, exits):
@@ -4818,13 +4818,16 @@ def describe_witness(witness: dict[str, object], origin: tuple[float, float] = (
     if loop:
         parts = []
         for b in loop:
-            layers = "/".join(cast("list[str]", b.get("layers") or [])) or "via barrels"
+            layers = "/".join(cast("list[str]", b.get("layers") or []))
+            location = f"on {layers}" if layers else "across a copper contact"
+            if not layers and b.get("vias"):
+                location = "on via barrels"
             detail = f"{b['segments']} segment(s)"
             if b.get("vias"):
                 detail += f", {b['vias']} via barrel(s)"
             parts.append(
                 f"{_witness_point(b['start'], origin)}->{_witness_point(b['end'], origin)}"
-                f" on {layers} ({detail})"
+                f" {location} ({detail})"
             )
         out += f" [loop branches: {'; '.join(parts)}]"
     return out

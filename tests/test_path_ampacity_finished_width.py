@@ -136,10 +136,43 @@ def _straight_pcb(width: float, *, layer: str = "F.Cu", layers: int = 2, net: st
     return pcb
 
 
-def _matched_bars(width: float = BAR_WIDTH_MM, *, net: str = NET) -> PCB:
+def _matched_bars(
+    width: float = BAR_WIDTH_MM, *, net: str = NET, back_width: float | None = None
+) -> PCB:
     """The issue's two-layer bank: the same bar on F.Cu and B.Cu in series."""
     pcb = _straight_pcb(width, net=net)
-    pcb.add_trace(("J1", "1"), ("J2", "1"), width=width, layer="B.Cu", net=net)
+    pcb.add_trace(("J1", "1"), ("J2", "1"), width=back_width or width, layer="B.Cu", net=net)
+    return pcb
+
+
+def _dc_spec(current_a: float, **overrides) -> CurrentPathSpec:
+    """A path carrying ``current_a`` continuous, with no pulse."""
+    return _bank_spec(
+        continuous_a=current_a, pulsed_a=None, duty_cycle=None, pulse_duration_s=None, **overrides
+    )
+
+
+def _floor_class_rule(
+    spec: CurrentPathSpec, *, default: TraceWidthTolerance | None = None
+) -> PathAmpacityRule:
+    """``spec`` screened under the JLCPCB profile with a 5.45 mm ``power_bar`` class floor."""
+    return PathAmpacityRule(
+        [spec],
+        trace_width_tolerances=TraceWidthToleranceOverrides(
+            trace_classes={"power_bar": _order_confirmed(min_finished_width_mm=5.45)},
+            default=default,
+        ),
+        manufacturer_id="jlcpcb",
+    )
+
+
+def _neck_then_bar_pcb(neck: float, bar: float, *, net: str = NET) -> PCB:
+    """``neck`` mm from J1.1 to a junction, then ``bar`` mm on to J2.1, in series."""
+    pcb = PCB.create(width=200, height=100, layers=2, center=False)
+    _add_pad_footprint(pcb, ref="J1", x=20, y=50, net=net)
+    _add_pad_footprint(pcb, ref="J2", x=120, y=50, net=net)
+    pcb.add_trace(("J1", "1"), (70, 50), width=neck, layer="F.Cu", net=net)
+    pcb.add_trace((70, 50), ("J2", "1"), width=bar, layer="F.Cu", net=net)
     return pcb
 
 
@@ -178,6 +211,28 @@ class TestTraceWidthTolerance:
         # A narrower neck is NOT inflated to the floor: it falls back to the
         # process tolerance, or keeps its artwork width when there is none.
         assert floor.derated_width_mm(5.0) == pytest.approx(5.0)
+        assert floor.derated_width_mm(5.0, fallback=process) == pytest.approx(4.0)
+
+    def test_the_bound_names_the_tolerance_that_gave_the_figure(self) -> None:
+        floor = _order_confirmed(min_finished_width_mm=5.45)
+        process = _tolerance(minus_pct=20.0)
+        # At or above the floor the floor gives the figure and is named ...
+        width, governing = floor.derated_width_bound(5.5, fallback=process)
+        assert width == pytest.approx(5.45)
+        assert governing is floor
+        # ... a narrower neck takes the fallback's figure, so the fallback is
+        # named, never the floor that was superseded (Issue #10839) ...
+        width, governing = floor.derated_width_bound(5.0, fallback=process)
+        assert width == pytest.approx(4.0)
+        assert governing is process
+        # ... and with no fallback -- or a fallback floor the neck is below
+        # as well -- it keeps its artwork width, which no tolerance gave.
+        assert floor.derated_width_bound(5.0) == (5.0, None)
+        higher = _order_confirmed(min_finished_width_mm=6.0)
+        assert floor.derated_width_bound(5.0, fallback=higher) == (5.0, None)
+        # The reducing forms always give their own figure, and the numeric
+        # API reports the same figure as the bound.
+        assert process.derated_width_bound(5.0) == (pytest.approx(4.0), process)
         assert floor.derated_width_mm(5.0, fallback=process) == pytest.approx(4.0)
 
     def test_min_finished_width_never_derates_below_the_fallback(self) -> None:
@@ -789,7 +844,7 @@ class TestTraceClassOverrides:
         assert _width_errors(results) == []
         assert results.warnings == []
         record = _screening(rule)
-        assert record["tolerance_source"] == "trace_class"
+        assert record["tolerance_source"] == "manufacturer_profile"
         assert record["status"] == "pass"
         (element,) = record["elements"]
         assert element["artwork_width_mm"] == 20.0
@@ -850,6 +905,281 @@ class TestTraceClassOverrides:
         rule.check(_straight_pcb(5.4), _jlcpcb(1.0))
         (element,) = _screening(rule)["elements"]
         assert element["derated_width_mm"] == pytest.approx(4.32)
+
+
+PROFILE = _tolerance(minus_pct=20.0)
+FLOOR = _order_confirmed(min_finished_width_mm=5.45)
+PROFILE_CLAUSE = (
+    f"-20% track-width tolerance (capability page: {JLCPCB_PAGE}, retrieved {RETRIEVED})"
+)
+FLOOR_CLAUSE = (
+    f"min 5.45mm track-width tolerance "
+    f"(order confirmed: JLCPCB order 12345 confirmation, retrieved {RETRIEVED})"
+)
+
+
+class TestGoverningBoundAttribution:
+    """A finding and a record cite the bound that gave the figure (Issue #10839).
+
+    A ``min_finished_width_mm`` class floor only governs copper at or above
+    it. A narrower neck's finished width is the fallback's, so the fallback
+    -- with its own provenance -- is what the finding and the record name,
+    never the floor entry it superseded. 7.5 A needs 4.838 mm on 1 oz
+    external copper.
+    """
+
+    def test_a_neck_narrower_than_the_floor_cites_the_profile_not_the_class(self) -> None:
+        # 5.0 mm at 7.5 A passes on paper; the profile's -20% gives 4.000 mm,
+        # a figure the 5.45 mm floor never produced.
+        rule = _floor_class_rule(_dc_spec(7.5, trace_class="power_bar"))
+        results = rule.check(_straight_pcb(5.0), _jlcpcb(1.0))
+
+        (error,) = _width_errors(results)
+        assert error.severity == "error"
+        assert error.margin_status == MARGIN_FINISHED_WIDTH_SHORTFALL
+        assert error.actual_value == pytest.approx(4.0)
+        assert error.required_value == pytest.approx(4.838, abs=1e-3)
+        assert "width 5.000mm" in error.message
+        assert f"derated to 4.000mm by {PROFILE_CLAUSE}" in error.message
+        assert "order 12345" not in error.message
+        record = _screening(rule)
+        assert record["trace_class"] == "power_bar"
+        assert record["status"] == MARGIN_FINISHED_WIDTH_SHORTFALL
+        assert record["tolerance"] == PROFILE.to_dict()
+        assert record["tolerance_source"] == "manufacturer_profile"
+        (element,) = record["elements"]
+        assert element["derated_width_mm"] == pytest.approx(4.0)
+        assert (element["tolerance"], element["tolerance_source"]) == (
+            PROFILE.to_dict(),
+            "manufacturer_profile",
+        )
+
+    def test_a_neck_cites_the_order_default_that_derated_it(self) -> None:
+        default = _order_confirmed(minus_pct=12.0)
+        rule = _floor_class_rule(_dc_spec(7.5, trace_class="power_bar"), default=default)
+        results = rule.check(_straight_pcb(5.0), _jlcpcb(1.0))
+
+        (error,) = _width_errors(results)
+        assert error.margin_status == MARGIN_FINISHED_WIDTH_SHORTFALL
+        assert (
+            "derated to 4.400mm by -12% track-width tolerance "
+            f"(order confirmed: JLCPCB order 12345 confirmation, retrieved {RETRIEVED})"
+        ) in error.message
+        assert JLCPCB_PAGE not in error.message
+        record = _screening(rule)
+        assert record["tolerance"] == default.to_dict()
+        assert record["tolerance_source"] == "order_default"
+        (element,) = record["elements"]
+        assert (element["tolerance"], element["tolerance_source"]) == (
+            default.to_dict(),
+            "order_default",
+        )
+
+    def test_a_floor_order_default_neck_cites_the_profile_that_derated_it(self) -> None:
+        # No trace class: the floor is the order default, and a neck below it
+        # still takes the profile's figure.
+        rule = PathAmpacityRule(
+            [_dc_spec(7.5)],
+            trace_width_tolerances=TraceWidthToleranceOverrides(default=FLOOR),
+            manufacturer_id="jlcpcb",
+        )
+        results = rule.check(_straight_pcb(5.0), _jlcpcb(1.0))
+
+        (error,) = _width_errors(results)
+        assert f"derated to 4.000mm by {PROFILE_CLAUSE}" in error.message
+        record = _screening(rule)
+        assert (record["tolerance"], record["tolerance_source"]) == (
+            PROFILE.to_dict(),
+            "manufacturer_profile",
+        )
+
+    @pytest.mark.parametrize(
+        ("overrides", "trace_class", "source", "governing"),
+        [
+            (TraceWidthToleranceOverrides(), None, "manufacturer_profile", PROFILE),
+            (
+                TraceWidthToleranceOverrides(default=_order_confirmed(minus_pct=12.0)),
+                None,
+                "order_default",
+                _order_confirmed(minus_pct=12.0),
+            ),
+            (
+                TraceWidthToleranceOverrides(trace_classes={"power_bar": FLOOR}),
+                "power_bar",
+                "trace_class",
+                FLOOR,
+            ),
+        ],
+        ids=["manufacturer_profile", "order_default", "trace_class"],
+    )
+    def test_a_single_bound_record_keeps_its_existing_source(
+        self, overrides: TraceWidthToleranceOverrides, trace_class, source, governing
+    ) -> None:
+        # Each bound governing directly, at a width it governs: the record and
+        # its one element agree on the bound and where it came from.
+        rule = PathAmpacityRule(
+            [_dc_spec(7.5, trace_class=trace_class)],
+            trace_width_tolerances=overrides,
+            manufacturer_id="jlcpcb",
+        )
+        rule.check(_straight_pcb(5.5), _jlcpcb(1.0))
+        record = _screening(rule)
+        assert (record["tolerance"], record["tolerance_source"]) == (governing.to_dict(), source)
+        (element,) = record["elements"]
+        assert (element["tolerance"], element["tolerance_source"]) == (
+            governing.to_dict(),
+            source,
+        )
+
+    def test_a_wide_trunk_cites_the_bound_behind_its_figure(self) -> None:
+        # The issue's 20 mm trunk at 18 A (16.184 mm). Main's floor policy
+        # holds it to 5.450 mm and the floor is named; under #10835's
+        # looser-of-two policy the profile's 16.000 mm is, and the profile is.
+        # Either way the figure, verdict and severity are the numeric
+        # policy's, and the finding names the bound that gave the figure.
+        expected, governing = FLOOR.derated_width_bound(20.0, fallback=PROFILE)
+        assert expected == FLOOR.derated_width_mm(20.0, fallback=PROFILE)
+        rule = _floor_class_rule(_dc_spec(18.0, trace_class="power_bar"))
+        results = rule.check(_straight_pcb(20.0), _jlcpcb(1.0))
+
+        (error,) = _width_errors(results)
+        assert error.severity == "error"
+        assert error.margin_status == MARGIN_FINISHED_WIDTH_SHORTFALL
+        assert error.actual_value == pytest.approx(expected)
+        assert error.required_value == pytest.approx(16.184, abs=1e-3)
+        assert f"derated to {expected:.3f}mm by {governing.describe()}" in error.message
+        source = "trace_class" if governing is FLOOR else "manufacturer_profile"
+        record = _screening(rule)
+        assert (record["tolerance"], record["tolerance_source"]) == (governing.to_dict(), source)
+        (element,) = record["elements"]
+        assert element["derated_width_mm"] == pytest.approx(expected)
+        assert (element["tolerance"], element["tolerance_source"]) == (
+            governing.to_dict(),
+            source,
+        )
+
+    def test_a_mixed_width_path_names_the_bound_behind_each_figure(self) -> None:
+        # 5.0 mm then 5.5 mm in series at 7.5 A: the neck's figure is the
+        # profile's 4.000 mm and the bar's is the floor's 5.450 mm.
+        rule = _floor_class_rule(_dc_spec(7.5, trace_class="power_bar"))
+        results = rule.check(_neck_then_bar_pcb(5.0, 5.5), _jlcpcb(1.0))
+
+        (error,) = _width_errors(results)
+        assert error.severity == "error"
+        assert error.margin_status == MARGIN_FINISHED_WIDTH_SHORTFALL
+        assert "width 5.000mm" in error.message
+        assert f"derated to 4.000mm by {PROFILE_CLAUSE}" in error.message
+        record = _screening(rule)
+        # The record's own tolerance is the one behind the element that
+        # decides its status ...
+        assert record["status"] == MARGIN_FINISHED_WIDTH_SHORTFALL
+        assert (record["tolerance"], record["tolerance_source"]) == (
+            PROFILE.to_dict(),
+            "manufacturer_profile",
+        )
+        # ... and each element names the bound behind its own figure.
+        neck, bar = record["elements"]
+        assert (neck["artwork_width_mm"], bar["artwork_width_mm"]) == (5.0, 5.5)
+        assert neck["derated_width_mm"] == pytest.approx(4.0)
+        assert neck["status"] == MARGIN_FINISHED_WIDTH_SHORTFALL
+        assert (neck["tolerance"], neck["tolerance_source"]) == (
+            PROFILE.to_dict(),
+            "manufacturer_profile",
+        )
+        assert bar["derated_width_mm"] == pytest.approx(5.45)
+        assert bar["status"] == "pass"
+        assert (bar["tolerance"], bar["tolerance_source"]) == (FLOOR.to_dict(), "trace_class")
+
+    def test_a_group_whose_layers_differ_names_the_bound_behind_each_layer(self) -> None:
+        # F.Cu 5.0 mm (the profile's 4.000 mm) in parallel with B.Cu 6.0 mm
+        # (the floor's 5.450 mm, the width the bars are confirmed at): one
+        # group element, two bounds behind its two figures.
+        rule = _floor_class_rule(_bank_spec(trace_class="power_bar"))
+        results = rule.check(_matched_bars(5.0, back_width=6.0), _jlcpcb(1.0))
+
+        (error,) = _width_errors(results)
+        assert error.margin_status == MARGIN_FINISHED_WIDTH_SHORTFALL
+        assert "derated to F.Cu 4.000mm + B.Cu 5.450mm = 9.450mm" in error.message
+        assert (
+            f"derated by {PROFILE_CLAUSE} on F.Cu, {FLOOR_CLAUSE} on B.Cu, "
+            "providing 87% of the requirement"
+        ) in error.message
+        (element,) = _screening(rule)["elements"]
+        # The layer reduced the most (F.Cu, to 80 %) speaks for the element ...
+        assert (element["tolerance"], element["tolerance_source"]) == (
+            PROFILE.to_dict(),
+            "manufacturer_profile",
+        )
+        # ... and each member names the bound behind its own figure.
+        assert [
+            (m["layer"], m["derated_width_mm"], m["tolerance_source"]) for m in element["members"]
+        ] == [
+            ("F.Cu", 4.0, "manufacturer_profile"),
+            ("B.Cu", 5.45, "trace_class"),
+        ]
+        assert [m["tolerance"] for m in element["members"]] == [PROFILE.to_dict(), FLOOR.to_dict()]
+
+    def test_a_group_whose_layers_share_a_bound_keeps_one_clause(self) -> None:
+        # 6.0 mm bars at 14 A (11.443 mm): 12.0 mm passes on paper, 2 x 5.45
+        # mm does not, and both figures are the floor's.
+        rule = _floor_class_rule(_dc_spec(14.0, trace_class="power_bar"))
+        results = rule.check(_matched_bars(6.0), _jlcpcb(1.0))
+
+        (error,) = _width_errors(results)
+        assert error.margin_status == MARGIN_FINISHED_WIDTH_SHORTFALL
+        assert "derated to F.Cu 5.450mm + B.Cu 5.450mm = 10.900mm" in error.message
+        assert f"derated by {FLOOR_CLAUSE}, providing 95% of the requirement" in error.message
+        assert " on F.Cu" not in error.message
+        (element,) = _screening(rule)["elements"]
+        assert (element["tolerance"], element["tolerance_source"]) == (
+            FLOOR.to_dict(),
+            "trace_class",
+        )
+        assert all(m["tolerance_source"] == "trace_class" for m in element["members"])
+
+    def test_an_operating_case_record_cites_the_bound_behind_its_figure(self) -> None:
+        # The documented shared feed is 2.5 mm, below the class floor: for
+        # the combined 4 A its finished width is the profile's 2.000 mm.
+        pcb = PCB.create(width=200, height=120, center=False)
+        for ref, x, y in (("J1", 20, 50), ("J2", 120, 50), ("U3", 60, 70)):
+            _add_pad_footprint(pcb, ref=ref, x=x, y=y, net=NET)
+        pcb.add_trace(("J1", "1"), (60, 50), width=2.5, layer="F.Cu", net=NET)
+        pcb.add_trace((60, 50), ("J2", "1"), width=1.0, layer="F.Cu", net=NET)
+        pcb.add_trace((60, 50), ("U3", "1"), width=1.0, layer="F.Cu", net=NET)
+        load = _dc_spec(
+            2.0, name="VOUT_LOAD", trace_class="power_bar", sink=PathEndpoint("J2", "1")
+        )
+        hold = _dc_spec(
+            2.0, name="VOUT_HOLDUP", trace_class="power_bar", sink=PathEndpoint("U3", "1")
+        )
+        case = OperatingCase(
+            "load+holdup",
+            (CaseContribution("VOUT_LOAD", 2.0), CaseContribution("VOUT_HOLDUP", 2.0)),
+        )
+        rule = PathAmpacityRule(
+            [load, hold],
+            cases=[case],
+            trace_width_tolerances=TraceWidthToleranceOverrides(trace_classes={"power_bar": FLOOR}),
+            manufacturer_id="jlcpcb",
+        )
+        results = rule.check(pcb, _jlcpcb())
+
+        (error,) = results.errors
+        assert error.margin_status == MARGIN_FINISHED_WIDTH_SHORTFALL
+        assert error.message.endswith(f"derated to 2.000mm by {PROFILE_CLAUSE}")
+        records = [s for s in rule.screenings if s.get("case") == "load+holdup"]
+        assert sorted(r["path"] for r in records) == ["VOUT_HOLDUP", "VOUT_LOAD"]
+        for record in records:
+            assert record["trace_class"] == "power_bar"
+            assert (record["tolerance"], record["tolerance_source"]) == (
+                PROFILE.to_dict(),
+                "manufacturer_profile",
+            )
+            (element,) = record["elements"]
+            assert (element["tolerance"], element["tolerance_source"]) == (
+                PROFILE.to_dict(),
+                "manufacturer_profile",
+            )
 
 
 class TestUnsupportedToleranceData:

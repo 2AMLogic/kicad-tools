@@ -960,6 +960,26 @@ class TestPreflightLeadFit:
         assert row["tolerance"]["status"] == "unassessed"
         assert result.status == ("WARN" if status == "pass" else "FAIL")
 
+    def test_slot_corner_overhang_fails_despite_bounding_box_fit(self, tmp_path):
+        """Issue #10957: a lead that fits the slot's bounding box but overhangs a rounded end.
+
+        Half-extents 1.20 <= 1.25 and 0.80 <= 0.825 pass a bounding-box check, yet the
+        corner sits 1.114 mm from the capsule centreline against a 0.825 mm radius.
+        """
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.50, 1.65)]})
+        lead = (
+            _RECT_LEAD_YAML.replace("      width_mm: 1.40", "      width_mm: 2.40")
+            .replace("      thickness_mm: 0.80", "      thickness_mm: 1.60")
+            .replace("      width_mm:", "      slot_angle_deg: 0\n      width_mm:")
+        )
+        _write_lead_spec(tmp_path, lead, _LEAD_FIT_TOLERANCE_YAML)
+        result = _run_lead_fit(pcb)
+        (row,) = result.data["pads"]
+        assert row["nominal_status"] == "fail"
+        assert row["nominal_wall_clearance_mm"] < 0
+        assert row["nominal_wall_clearance_mm"] == pytest.approx(-0.289)
+        assert result.status == "FAIL"
+
     def test_finished_slot_failure_binding_and_recovery(self, tmp_path):
         pcb = _create_pcb_with_lead_pads(
             tmp_path, {"Q1": [_slot_pad("1", 1.85, 1.15), _tht_pad("2", 2.20)]}

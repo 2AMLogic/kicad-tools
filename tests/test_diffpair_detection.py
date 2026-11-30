@@ -779,3 +779,25 @@ class TestBackwardCompatAcceptance:
 
 if __name__ == "__main__":
     pytest.main([__file__, "-v"])
+
+
+@pytest.mark.parametrize("class_key", ["IBANK_N", "Monitor"])
+def test_independent_channels_skip_only_suffix_inference(class_key):
+    analog = NetClassRouting.from_dict({"name": "Monitor", "infer_diffpair": False})
+    assert NetClassRouting.from_dict(analog.to_dict()) == analog
+    names = {1: "IBANK_P", 2: "IBANK_N", 3: "USB_D+", 4: "USB_D-"}
+    args = {"net_class_routing": {class_key: analog}, "net_to_class": {"IBANK_N": "Monitor"}}
+    detected = detect_diff_pairs(names, **args)
+    assert [d.pair.positive.net_name for d in detected] == ["USB_D+"]
+    grouped = detect_diff_pairs(names, kicad_groups=[("IBANK_P", "IBANK_N")], **args)
+    assert [d.source for d in grouped] == [DetectionSource.KICAD_GROUP, DetectionSource.SUFFIX]
+    args["net_class_routing"]["IBANK_P"] = NetClassRouting(
+        name="Control", diffpair_partner="IBANK_N"
+    )
+    declared = detect_diff_pairs(names, **args)
+    assert [d.source for d in declared] == [DetectionSource.EXPLICIT, DetectionSource.SUFFIX]
+
+
+def test_pair_inference_requires_a_json_boolean():
+    with pytest.raises(ValueError, match="infer_diffpair must be a boolean"):
+        NetClassRouting.from_dict({"name": "Control", "infer_diffpair": "false"})

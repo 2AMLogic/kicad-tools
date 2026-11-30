@@ -493,6 +493,7 @@ def _run_export(
             include_pnp=assembly,
             emit_drc_constraints=False,
             net_class_map_path=net_class_map,
+            archive_current_paths=False,
             project_root=project_root,
             merge_lcsc_from=merge_lcsc_from,
             gerber_source_date_epoch=_readiness_gerber_epoch(),
@@ -3450,6 +3451,24 @@ def _normalize_project_archive(options: ReadinessOptions) -> None:
     # beside the delivered board without changing the root of the project ZIP.
     if options.net_class_map is not None and layout.net_class_map_member not in rebuilt:
         rebuilt[layout.net_class_map_member] = options.net_class_map.read_bytes()
+    from kicad_tools.router.current_paths import current_paths_sidecar_candidates
+
+    current_paths = _archive_current_paths_source(options)
+    path_members = [
+        path.as_posix()
+        for board_name in (layout.names[board], layout.checked(board))
+        for path in current_paths_sidecar_candidates(board_name)
+        if path.as_posix() in rebuilt
+    ]
+    if path_members:
+        # Move the effective archived bytes. Verification must still detect
+        # stale declarations instead of silently replacing them from disk.
+        data = rebuilt[path_members[0]]
+        for member in set(path_members):
+            del rebuilt[member]
+        rebuilt[layout.current_paths_member] = data
+    elif current_paths is not None:
+        rebuilt[layout.current_paths_member] = current_paths.read_bytes()
     if layout.record is not None:
         rebuilt[layout.record_name] = layout.record
     else:
@@ -3498,6 +3517,7 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
     project-local library member missing from the zip, one extra line says the
     bundle predates the exporter writing them (#8749). Pass/fail is unchanged.
     """
+    from kicad_tools.router.current_paths import current_paths_sidecar_candidates
     from kicad_tools.sidecars import net_class_map_sidecar_candidates
 
     archive = options.output_dir / "kicad_project.zip"
@@ -3517,23 +3537,27 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
             # a legacy archive that retains the checked PCB basename.
             pcb = options.pcb.resolve()
             board_member = layout.names[pcb] if layout.names[pcb] in names else layout.checked(pcb)
-            member = next(
+            for label, candidates, source in (
+                ("net-class map", net_class_map_sidecar_candidates, options.net_class_map),
                 (
-                    path.as_posix()
-                    for path in net_class_map_sidecar_candidates(board_member)
-                    if path.as_posix() in names
+                    "current-path declarations",
+                    current_paths_sidecar_candidates,
+                    _archive_current_paths_source(options),
                 ),
-                None,
-            )
-            if options.net_class_map is None:
-                if member is not None:
-                    problems.append(f"{member} inside kicad_project.zip has no checked source")
-            elif member is None:
-                problems.append(f"No net-class map for {board_member} in kicad_project.zip")
-            elif zf.read(member) != options.net_class_map.read_bytes():
-                problems.append(
-                    f"{member} inside kicad_project.zip differs from the checked source"
+            ):
+                member = next(
+                    (p.as_posix() for p in candidates(board_member) if p.as_posix() in names),
+                    None,
                 )
+                if source is None:
+                    if member is not None:
+                        problems.append(f"{member} inside kicad_project.zip has no checked source")
+                elif member is None:
+                    problems.append(f"No {label} for {board_member} in kicad_project.zip")
+                elif zf.read(member) != source.read_bytes():
+                    problems.append(
+                        f"{member} inside kicad_project.zip differs from the checked source"
+                    )
             delivered_layout = False
             checked_layout: list[str] = []
             for source in sorted(sources):
@@ -3593,6 +3617,14 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
     ):
         problems.append(_PROJECT_LIB_REEXPORT_HINT)
     return problems
+
+
+def _archive_current_paths_source(options: ReadinessOptions) -> Path | None:
+    """Use the check gate's selection within the declared project boundary."""
+    path = _cleanup_current_paths_sidecar(options)
+    if path is not None and not path.resolve().is_relative_to(options.project_base):
+        raise ValueError(f"Current paths {path} resolves outside {options.project_base}")
+    return path
 
 
 def _cleanup_current_paths_sidecar(options: ReadinessOptions) -> Path | None:
