@@ -378,6 +378,18 @@ def cmd_padmap(pcb: PCB, args):
         print("Error: --ref and --net are mutually exclusive", file=sys.stderr)
         sys.exit(1)
 
+    include_pin_info = getattr(args, "pin_info", False)
+
+    def pin_fields(pad):
+        if include_pin_info:
+            return {"pinfunction": pad.pinfunction or None, "pintype": pad.pintype or None}
+        return {}
+
+    def pin_text(pad):
+        if include_pin_info:
+            return f"  [function: {pad.pinfunction or 'unknown'}, type: {pad.pintype or 'unknown'}]"
+        return ""
+
     # --net inversion mode
     if net:
         net_obj = pcb.get_net_by_name(net)
@@ -391,14 +403,17 @@ def cmd_padmap(pcb: PCB, args):
         for fp in sorted(pcb.footprints, key=lambda f: _natural_ref_key(f.reference)):
             for pad in sorted(fp.pads, key=lambda p: _pad_sort_key(p.number)):
                 if pad.net_number == net_obj.number:
-                    pads.append((fp.reference, pad.number))
+                    pads.append((fp.reference, pad))
 
         if args.format == "json":
             print(
                 json.dumps(
                     {
                         "net": net_obj.name,
-                        "pads": [{"ref": ref_, "pad": pad_num} for ref_, pad_num in pads],
+                        "pads": [
+                            {"ref": ref_, "pad": pad.number, **pin_fields(pad)}
+                            for ref_, pad in pads
+                        ],
                     },
                     indent=2,
                 )
@@ -406,8 +421,8 @@ def cmd_padmap(pcb: PCB, args):
             return
 
         print(f"Net: {net_obj.name}")
-        for ref_, pad_num in pads:
-            print(f"  {ref_}.{pad_num}")
+        for ref_, pad in pads:
+            print(f"  {ref_}.{pad.number}{pin_text(pad)}")
         return
 
     # Full-dump or --ref mode
@@ -427,7 +442,7 @@ def cmd_padmap(pcb: PCB, args):
             "value": fp.value,
             "footprint": fp.name,
             "pads": [
-                {"number": pad.number, "net": pad.net_name or None}
+                {"number": pad.number, "net": pad.net_name or None, **pin_fields(pad)}
                 for pad in sorted(fp.pads, key=lambda p: _pad_sort_key(p.number))
             ],
         }
@@ -439,7 +454,7 @@ def cmd_padmap(pcb: PCB, args):
     for fp in footprints:
         print(f"{fp.reference}  {fp.value}  [{fp.name}]")
         for pad in sorted(fp.pads, key=lambda p: _pad_sort_key(p.number)):
-            print(f"  pad {pad.number}  {pad.net_name or '(no net)'}")
+            print(f"  pad {pad.number}  {pad.net_name or '(no net)'}{pin_text(pad)}")
 
 
 def cmd_traces(pcb: PCB, args):
@@ -632,6 +647,11 @@ def main(argv=None):
     parser.add_argument("arg", nargs="?", help="Command argument (reference, net name)")
     parser.add_argument("--format", choices=["text", "json"], default="text", help="Output format")
     parser.add_argument("--ref", help="Footprint reference (for padmap)")
+    parser.add_argument(
+        "--pin-info",
+        action="store_true",
+        help="Include stored schematic pin functions and electrical types (padmap)",
+    )
     parser.add_argument("--net", help="Net name (for padmap inversion mode)")
     parser.add_argument("--filter", help="Filter pattern (e.g., 'U*', 'C*')")
     parser.add_argument("--sorted", action="store_true", help="Sort output")

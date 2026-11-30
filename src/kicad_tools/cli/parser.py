@@ -2744,6 +2744,11 @@ def _add_pcb_parser(subparsers) -> None:
     pcb_padmap.add_argument("pcb", help="Path to .kicad_pcb file")
     pcb_padmap.add_argument("--format", choices=["text", "json"], default="text")
     pcb_padmap.add_argument("--ref", help="Scope to a single footprint reference")
+    pcb_padmap.add_argument(
+        "--pin-info",
+        action="store_true",
+        help="Include stored schematic pin functions and electrical types",
+    )
     pcb_padmap.add_argument("--net", help="Invert to net-owning-pads mode for this net")
 
     # pcb traces
