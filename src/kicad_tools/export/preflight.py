@@ -50,6 +50,8 @@ if TYPE_CHECKING:
         MountingHoleDeclaration,
         ProjectSpec,
         SmdLandPattern,
+        SmdPadTarget,
+        SmdPasteAperture,
         WireTermination,
     )
 
@@ -929,20 +931,99 @@ def _pad_number_sort_key(pad_no: str) -> tuple[int, int, str]:
     return (0, int(text), "") if text.isdigit() else (1, 0, text)
 
 
+def _smd_resolved_paste(
+    aperture: SmdPasteAperture, pad: SmdPadTarget
+) -> tuple[str, float, float, float, float]:
+    """``(shape, x_mm, y_mm, width_mm, height_mm)`` of an aperture with its defaults taken from *pad*."""
+    return (
+        aperture.shape if aperture.shape is not None else pad.shape,
+        aperture.x_mm if aperture.x_mm is not None else pad.x_mm,
+        aperture.y_mm if aperture.y_mm is not None else pad.y_mm,
+        aperture.width_mm,
+        aperture.height_mm,
+    )
+
+
+def _smd_paste_record(aperture: SmdPasteAperture, pad: SmdPadTarget) -> dict:
+    """Serialized form of a pad's stencil target, with its defaults resolved."""
+    shape, x_mm, y_mm, width_mm, height_mm = _smd_resolved_paste(aperture, pad)
+    return {
+        "shape": shape,
+        "x_mm": round(x_mm, _SMD_DIM_DECIMALS),
+        "y_mm": round(y_mm, _SMD_DIM_DECIMALS),
+        "width_mm": round(width_mm, _SMD_DIM_DECIMALS),
+        "height_mm": round(height_mm, _SMD_DIM_DECIMALS),
+    }
+
+
+def _smd_numbered_pads_in_order(pattern: SmdLandPattern) -> list[tuple[str, SmdPadTarget]]:
+    """A numbered declaration's ``(pad number, target)`` pairs in numeric pad order."""
+    assert pattern.pads is not None
+    return sorted(pattern.pads.items(), key=lambda item: _pad_number_sort_key(item[0]))
+
+
 def _smd_expected_record(pattern: SmdLandPattern) -> dict:
-    """Serialized form of a declared two-terminal SMD land pattern."""
+    """Serialized form of a declared SMD land pattern, in either declaration form."""
+    if pattern.pads is not None:
+        pads = []
+        for number, target in _smd_numbered_pads_in_order(pattern):
+            paste = pattern.effective_paste(number)
+            pads.append(
+                {
+                    "pad": number,
+                    "shape": target.shape,
+                    "x_mm": round(float(target.x_mm), _SMD_DIM_DECIMALS),
+                    "y_mm": round(float(target.y_mm), _SMD_DIM_DECIMALS),
+                    "width_mm": round(float(target.width_mm), _SMD_DIM_DECIMALS),
+                    "height_mm": round(float(target.height_mm), _SMD_DIM_DECIMALS),
+                    "paste": _smd_paste_record(paste, target) if paste is not None else None,
+                }
+            )
+        return {"pads": pads, "source": pattern.source}
+    pad_depth, pad_width = pattern.pad_depth_mm, pattern.pad_width_mm
+    assert pad_depth is not None and pad_width is not None  # validated two-terminal form
     return {
         "pad_shape": pattern.pad_shape,
-        "pad_depth_mm": round(float(pattern.pad_depth_mm), _SMD_DIM_DECIMALS),
-        "pad_width_mm": round(float(pattern.pad_width_mm), _SMD_DIM_DECIMALS),
+        "pad_depth_mm": round(pad_depth, _SMD_DIM_DECIMALS),
+        "pad_width_mm": round(pad_width, _SMD_DIM_DECIMALS),
         "pitch_mm": round(float(pattern.resolved_pitch_decimal_mm()), _SMD_DIM_DECIMALS),
         "outer_span_mm": round(float(pattern.resolved_outer_span_decimal_mm()), _SMD_DIM_DECIMALS),
         "source": pattern.source,
     }
 
 
+def _smd_paste_signature(aperture: SmdPasteAperture | None) -> tuple | None:
+    if aperture is None:
+        return None
+    return (
+        aperture.shape,
+        None if aperture.x_mm is None else Decimal(str(aperture.x_mm)),
+        None if aperture.y_mm is None else Decimal(str(aperture.y_mm)),
+        Decimal(str(aperture.width_mm)),
+        Decimal(str(aperture.height_mm)),
+    )
+
+
 def _smd_pattern_signature(pattern: SmdLandPattern) -> tuple:
     """Canonical key for checking whether two rows declare the same pattern."""
+    if pattern.pads is not None:
+        return (
+            "pads",
+            tuple(
+                (
+                    number,
+                    target.shape,
+                    Decimal(str(target.x_mm)),
+                    Decimal(str(target.y_mm)),
+                    Decimal(str(target.width_mm)),
+                    Decimal(str(target.height_mm)),
+                    _smd_paste_signature(target.paste),
+                )
+                for number, target in _smd_numbered_pads_in_order(pattern)
+            ),
+            _smd_paste_signature(pattern.paste),
+            pattern.source.strip(),
+        )
     return (
         pattern.pad_shape,
         Decimal(str(pattern.pad_depth_mm)),
@@ -1105,20 +1186,598 @@ def _smd_mpn_source(mpn: str | None, pcb_mpn: str | None) -> str | None:
     return "pcb_property" if pcb_mpn else None
 
 
+# ---------------------------------------------------------------------------
+# SMD numbered-pad land-pattern verification (Issue #11021)
+# ---------------------------------------------------------------------------
+
+# The checks a numbered declaration can request, in report order.  ``copper``
+# compares the placed copper lands; ``stencil`` compares the paste apertures
+# and is requested only by a declaration that names a paste target.
+_SMD_PASTE_CHECKS = ("copper", "stencil")
+_SMD_PASTE_ZERO_INHERITS_BEFORE = 20240202
+_SMD_DETAIL_PAD_LIMIT = 8
+
+
+@dataclass(frozen=True)
+class _SmdPasteContext:
+    """What the board and the target preset supply about solder paste (Issue #11021)."""
+
+    zero_inherits: bool
+    fp_margin: float | None
+    fp_ratio: float | None
+    board_margin: float | None
+    board_ratio: float | None
+    board_paste_layer: str | None
+    preset_plots_paste: bool
+    preset_name: str
+
+
+@dataclass(frozen=True)
+class _SmdLocalPad:
+    """One pad's geometry after undoing placement rotation and front-to-back mirroring."""
+
+    number: str
+    shape: str
+    x: float
+    y: float
+    width: float
+    height: float
+
+
+@dataclass(frozen=True)
+class _SmdAperture:
+    """A resolved paste aperture: its local geometry and where it was read."""
+
+    geometry: _SmdLocalPad
+    source: str
+
+
+def _smd_face(fp: Footprint) -> str:
+    """``"F"`` or ``"B"``: the side the footprint is mounted on."""
+    return "B" if fp.layer == "B.Cu" else "F"
+
+
+def _smd_preset_plots_paste(manufacturer: str) -> bool:
+    """Whether the target manufacturer preset plots solder paste; unknown presets do."""
+    from .gerber import MANUFACTURER_PRESETS
+
+    preset = MANUFACTURER_PRESETS.get(manufacturer.lower())
+    return True if preset is None else preset.config.include_solderpaste
+
+
+def _smd_paste_context(
+    fp: Footprint, pcb: PCB | None, preset_plots_paste: bool, preset_name: str
+) -> _SmdPasteContext:
+    """Collect the paste clearance defaults and stencil evidence available for *fp*."""
+    setup = pcb.setup if pcb is not None else None
+    paste_layer = f"{_smd_face(fp)}.Paste"
+    board_paste_layer: str | None = None
+    if pcb is not None and any(layer.name == paste_layer for layer in pcb.layers.values()):
+        board_paste_layer = paste_layer
+    return _SmdPasteContext(
+        zero_inherits=pcb is not None and 0 < pcb._file_version() < _SMD_PASTE_ZERO_INHERITS_BEFORE,
+        fp_margin=fp.solder_paste_margin,
+        fp_ratio=fp.solder_paste_ratio,
+        board_margin=setup.pad_to_paste_clearance if setup is not None else None,
+        board_ratio=setup.pad_to_paste_clearance_ratio if setup is not None else None,
+        board_paste_layer=board_paste_layer,
+        preset_plots_paste=preset_plots_paste,
+        preset_name=preset_name,
+    )
+
+
+def _smd_resolve_paste_value(
+    pad_value: float | None, fp_value: float | None, board_value: float | None, zero_inherits: bool
+) -> float:
+    """Pad, then footprint, then board paste clearance; a local ``0`` inherits only on old boards."""
+    for value in (pad_value, fp_value, board_value):
+        if value is not None and not (zero_inherits and value == 0):
+            return value
+    return 0.0
+
+
+def _smd_local_rotation(pad: Pad, fp: Footprint) -> float:
+    """The pad's angle in the unflipped footprint-local frame."""
+    local_rot = float(pad.rotation) - float(fp.rotation)
+    return -local_rot if fp.layer == "B.Cu" else local_rot
+
+
+def _smd_local_extents(pad: Pad, fp: Footprint) -> tuple[float, float] | None:
+    """``pad.size`` as (local X extent, local Y extent); ``None`` when the pad is skewed."""
+    from ..core.geometry import rotate_pad_offset
+
+    w, h = float(pad.size[0]), float(pad.size[1])
+    if w <= 0 or h <= 0:
+        return None
+    if pad.shape == "circle":
+        return (w, h)
+    wx, wy = rotate_pad_offset(1.0, 0.0, _smd_local_rotation(pad, fp))
+    if abs(wy) <= _SMD_AXIS_ALIGN_TOL:
+        return (w, h)
+    if abs(wx) <= _SMD_AXIS_ALIGN_TOL:
+        return (h, w)
+    return None
+
+
+def _smd_local_pad(pad: Pad, fp: Footprint) -> tuple[_SmdLocalPad | None, str | None]:
+    """Undo placement on one pad: ``(geometry, None)``, or ``(None, unassessed_reason)``."""
+    if pad.shape not in _SUPPORTED_SMD_PAD_SHAPES:
+        return None, (
+            f"pad {pad.number} has unsupported shape '{pad.shape}'; "
+            "only rect, roundrect, oval and circle pads are assessed"
+        )
+    w, h = float(pad.size[0]), float(pad.size[1])
+    if w <= 0 or h <= 0:
+        return None, f"pad {pad.number} has non-positive size ({w}, {h}) mm"
+    if pad.shape == "circle":
+        if abs(Decimal(f"{w:.9f}") - Decimal(f"{h:.9f}")) > _SMD_DIM_TOLERANCE_DEC:
+            return None, f"circular pad {pad.number} has unequal axes ({w:.3f} x {h:.3f} mm)"
+        width, height = w, h
+    else:
+        extents = _smd_local_extents(pad, fp)
+        if extents is None:
+            skew = math.remainder(_smd_local_rotation(pad, fp), 360.0)
+            return None, (
+                f"pad {pad.number} is rotated {skew:.2f} deg in the footprint frame; "
+                "only 90-degree multiples are assessed"
+            )
+        width, height = extents
+    lx, ly = float(pad.position[0]), float(pad.position[1])
+    return _SmdLocalPad(
+        pad.number, pad.shape, lx, -ly if fp.layer == "B.Cu" else ly, width, height
+    ), None
+
+
+def _smd_compare_local(
+    geometry: _SmdLocalPad,
+    shape: str,
+    x: Decimal,
+    y: Decimal,
+    width: Decimal,
+    height: Decimal,
+    label: str,
+) -> tuple[dict, list[str]]:
+    """Compare one measured land against its target in the footprint-local frame.
+
+    Every field is compared directly, so a displaced pad's deviation stays on
+    that pad: nothing is fitted to a centroid or a least-squares rotation.
+    Returns ``(record, mismatched_fields)``.
+    """
+    record: dict = {
+        "pad": geometry.number,
+        "status": "pass",
+        "shape": geometry.shape,
+        "x_mm": round(geometry.x, _SMD_DIM_DECIMALS),
+        "y_mm": round(geometry.y, _SMD_DIM_DECIMALS),
+        "width_mm": round(geometry.width, _SMD_DIM_DECIMALS),
+        "height_mm": round(geometry.height, _SMD_DIM_DECIMALS),
+        "dx_mm": 0.0,
+        "dy_mm": 0.0,
+        "dwidth_mm": 0.0,
+        "dheight_mm": 0.0,
+        "mismatched_fields": [],
+    }
+    mismatched: list[str] = []
+    if geometry.shape != shape:
+        mismatched.append(f"{label} shape")
+    for key, measured, expected in (
+        ("x_mm", geometry.x, x),
+        ("y_mm", geometry.y, y),
+        ("width_mm", geometry.width, width),
+        ("height_mm", geometry.height, height),
+    ):
+        deviation = Decimal(f"{measured:.9f}") - expected
+        record[f"d{key}"] = round(float(deviation), 6) if deviation else 0.0
+        if abs(deviation) > _SMD_DIM_TOLERANCE_DEC:
+            mismatched.append(f"{label} {key}")
+    record["mismatched_fields"] = mismatched
+    if mismatched:
+        record["status"] = "fail"
+    return record, mismatched
+
+
+def _smd_pad_has_paste(pad: Pad, face: str) -> bool:
+    layers = {str(layer) for layer in pad.layers}
+    return "*.Paste" in layers or f"{face}.Paste" in layers
+
+
+def _smd_paste_only_pads(fp: Footprint, face: str) -> list[Pad]:
+    """SMD pads that open ``<face>.Paste`` and carry no copper (Issue #11021)."""
+    return [
+        p
+        for p in fp.pads
+        if p.type == "smd"
+        and not any(str(layer).endswith(".Cu") for layer in p.layers)
+        and _smd_pad_has_paste(p, face)
+    ]
+
+
+def _smd_contained_apertures(
+    anonymous: list[Pad], pad: Pad, extents: tuple[float, float], fp: Footprint
+) -> list[Pad] | None:
+    """Unnumbered paste-only pads whose land lies within *pad*'s.
+
+    Returns ``None`` when an unnumbered aperture sits on this land but cannot
+    be measured, so the caller reports the stencil unassessed rather than
+    guessing.  Mirrors the separate-aperture-over-a-land reading of #10323.
+    """
+    cx, cy = float(pad.position[0]), float(pad.position[1])
+    if fp.layer == "B.Cu":
+        cy = -cy
+    half_w, half_h = extents[0] / 2.0, extents[1] / 2.0
+    contained: list[Pad] = []
+    for candidate in anonymous:
+        px, py = float(candidate.position[0]), float(candidate.position[1])
+        if fp.layer == "B.Cu":
+            py = -py
+        if (
+            abs(px - cx) > half_w + _SMD_DIM_TOLERANCE_MM
+            or abs(py - cy) > half_h + _SMD_DIM_TOLERANCE_MM
+        ):
+            continue
+        local, _reason = _smd_local_pad(candidate, fp)
+        if local is None:
+            return None
+        if (
+            abs(px - cx) + local.width / 2.0 <= half_w + _SMD_DIM_TOLERANCE_MM
+            and abs(py - cy) + local.height / 2.0 <= half_h + _SMD_DIM_TOLERANCE_MM
+        ):
+            contained.append(candidate)
+    return contained
+
+
+def _smd_resolve_aperture(
+    pad: Pad,
+    copper: _SmdLocalPad | None,
+    copper_reason: str | None,
+    paste_only: list[Pad],
+    ctx: _SmdPasteContext,
+    fp: Footprint,
+) -> tuple[_SmdAperture | None, str | None]:
+    """Resolve the single paste aperture of one copper land.
+
+    An aperture is read from the land itself when it opens the paste layer
+    (plotted along each local axis ``d`` as ``d + 2 * (clearance + ratio * d)``,
+    black-box verified against kicad-cli 10.0.8), else from a paste-only pad of
+    the same number, else from the one unnumbered paste-only pad within the
+    land.  Returns ``(aperture, None)``; ``(None, reason)`` when the aperture
+    cannot be attributed or measured; ``(None, None)`` when the land has none.
+    """
+    face = _smd_face(fp)
+    on_pad = _smd_pad_has_paste(pad, face)
+    numbered = [p for p in paste_only if p.number == pad.number]
+    anonymous = [p for p in paste_only if not p.number]
+    contained: list[Pad] = []
+    if anonymous:
+        extents = _smd_local_extents(pad, fp)
+        if extents is None:
+            return None, (
+                f"paste aperture for pad {pad.number} cannot be resolved: this land has "
+                "no axis-aligned bounding box for its unnumbered paste-only pad"
+            )
+        resolved = _smd_contained_apertures(anonymous, pad, extents, fp)
+        if resolved is None:
+            return None, (
+                f"paste aperture for pad {pad.number} cannot be resolved: an unnumbered "
+                "paste-only pad on this land is not measurable"
+            )
+        contained = resolved
+    separate = len(numbered) + len(contained)
+    if on_pad and separate:
+        return None, (
+            f"pad {pad.number} plots paste on its copper land and carries "
+            f"{separate} separate paste aperture(s)"
+        )
+    if on_pad:
+        if copper is None:
+            return None, f"paste aperture on pad {pad.number} is not determinable: {copper_reason}"
+        abs_mm = _smd_resolve_paste_value(
+            pad.solder_paste_margin, ctx.fp_margin, ctx.board_margin, ctx.zero_inherits
+        )
+        ratio = _smd_resolve_paste_value(
+            pad.solder_paste_margin_ratio, ctx.fp_ratio, ctx.board_ratio, ctx.zero_inherits
+        )
+        paste_w = copper.width + 2.0 * (abs_mm + ratio * copper.width)
+        paste_h = copper.height + 2.0 * (abs_mm + ratio * copper.height)
+        if paste_w <= 0 or paste_h <= 0:
+            return None, None
+        return _SmdAperture(replace(copper, width=paste_w, height=paste_h), "pad"), None
+    if numbered and contained:
+        return (
+            None,
+            f"pad {pad.number} has both a numbered and an unnumbered separate paste aperture",
+        )
+    if len(numbered) > 1:
+        return None, f"pad {pad.number} has {len(numbered)} numbered paste apertures"
+    if len(contained) > 1:
+        return None, (
+            f"pad {pad.number} has {len(contained)} split paste windows; "
+            "only a single aperture per land is assessed"
+        )
+    chosen = numbered[0] if numbered else (contained[0] if contained else None)
+    if chosen is None:
+        return None, None
+    local, reason = _smd_local_pad(chosen, fp)
+    if local is None:
+        return None, f"paste aperture for pad {pad.number} is not measurable: {reason}"
+    # The aperture is reported under the copper land's pin number, not the
+    # paste-only pad's own (often empty) number.
+    return _SmdAperture(replace(local, number=pad.number), "paste_only_pad"), None
+
+
+def _smd_unassessed_check(reason: str) -> dict:
+    """A check record for evidence that could not be assessed at all."""
+    return {
+        "status": "unassessed",
+        "reason": reason,
+        "missing_pads": [],
+        "extra_pads": [],
+        "unassessed_pads": [],
+        "mismatched_fields": [],
+    }
+
+
+def _smd_check_record(
+    mismatched: list[str], records: list[dict], missing: list[str], extra: list[str]
+) -> dict:
+    """Summarize one check: a mismatch fails it, otherwise an unmeasured pad leaves it unassessed."""
+    unassessed = [
+        {"pad": record["pad"], "reason": record["reason"]}
+        for record in records
+        if record["status"] == "unassessed"
+    ]
+    return {
+        "status": "fail" if mismatched else ("unassessed" if unassessed else "pass"),
+        "reason": "; ".join(item["reason"] for item in unassessed) or None,
+        "missing_pads": list(missing),
+        "extra_pads": list(extra),
+        "unassessed_pads": unassessed,
+        "mismatched_fields": list(mismatched),
+    }
+
+
+def _smd_finalize_numbered(finding: dict, checks: dict[str, dict], measured: dict) -> dict:
+    """Derive the finding's status, coverage and reason from its per-check records."""
+    statuses = {check["status"] for check in checks.values()}
+    status = (
+        "fail" if "fail" in statuses else ("unassessed" if "unassessed" in statuses else "pass")
+    )
+    unassessed = [
+        (name, check["reason"]) for name, check in checks.items() if check["status"] == "unassessed"
+    ]
+    if len(checks) == 1:
+        reason = unassessed[0][1] if unassessed else None
+    else:
+        reason = "; ".join(f"{name}: {why}" for name, why in unassessed) or None
+    finding.update(
+        {
+            "coverage": [
+                name
+                for name in _SMD_PASTE_CHECKS
+                if checks.get(name, {}).get("status") in ("pass", "fail")
+            ],
+            "checks": checks,
+            "measured": measured,
+            # The copper check owns the pin inventory: which declared pins are
+            # absent and which placed pads the drawing does not name.
+            "missing_pads": list(checks.get("copper", {}).get("missing_pads", ())),
+            "extra_pads": list(checks.get("copper", {}).get("extra_pads", ())),
+            "mismatched_fields": [
+                field
+                for name in _SMD_PASTE_CHECKS
+                for field in checks.get(name, {}).get("mismatched_fields", ())
+            ],
+            "status": status,
+            "reason": reason,
+        }
+    )
+    return finding
+
+
+def _smd_numbered_pads_finding(
+    fp: Footprint,
+    pattern: SmdLandPattern,
+    mpn: str | None,
+    pcb_mpn: str | None,
+    ctx: _SmdPasteContext,
+) -> dict:
+    """Build one per-component finding for a numbered multi-pad declaration (Issue #11021).
+
+    Each copper land is compared in the unflipped footprint-local frame after
+    undoing the placement rotation and a ``B.Cu`` front-to-back mirror, so the
+    same physical pattern measures identically on either side at any
+    90-degree placement.  Pin numbers are matched one to one; nothing is fitted.
+    """
+    declared = pattern.pads
+    assert declared is not None
+    finding: dict = {
+        "reference": fp.reference,
+        "mpn": mpn,
+        "pcb_mpn": pcb_mpn,
+        "mpn_source": _smd_mpn_source(mpn, pcb_mpn),
+        "footprint": fp.name,
+        "source": pattern.source,
+        "mode": "pads",
+        "expected": _smd_expected_record(pattern),
+    }
+    measured: dict = {"pads": [], "paste": None}
+    checks: dict[str, dict] = {}
+    copper_pads = _copper_smd_pads(fp)
+    counts: dict[str, int] = {}
+    for p in copper_pads:
+        counts[p.number] = counts.get(p.number, 0) + 1
+    duplicated = sorted(
+        (n for n, count in counts.items() if count > 1 and n in declared), key=_pad_number_sort_key
+    )
+    if duplicated:
+        reason = (
+            f"copper SMD pad number(s) {', '.join(duplicated)} occur more than once on the "
+            "footprint; lands cannot be attributed to pin numbers"
+        )
+        checks["copper"] = _smd_unassessed_check(reason)
+        if pattern.declares_paste:
+            checks["stencil"] = _smd_unassessed_check(
+                f"paste apertures cannot be attributed: {reason}"
+            )
+        return _smd_finalize_numbered(finding, checks, measured)
+
+    layer_sets = [
+        {str(layer) for layer in p.layers if str(layer).endswith(".Cu")} for p in copper_pads
+    ]
+    concrete = [layers for layers in layer_sets if "*.Cu" not in layers]
+    if concrete and not set.intersection(*concrete):
+        reason = (
+            "copper SMD pads are on different copper layers "
+            f"({', '.join(sorted(set().union(*layer_sets)))})"
+        )
+        checks["copper"] = _smd_unassessed_check(reason)
+        if pattern.declares_paste:
+            checks["stencil"] = _smd_unassessed_check(
+                f"paste apertures cannot be attributed: {reason}"
+            )
+        return _smd_finalize_numbered(finding, checks, measured)
+
+    by_number = {p.number: p for p in copper_pads}
+    order = _smd_numbered_pads_in_order(pattern)
+    missing = [number for number, _target in order if number not in by_number]
+    extra = sorted(set(counts) - set(declared), key=_pad_number_sort_key)
+    copper_mismatched = [f"missing pad {number}" for number in missing]
+    copper_mismatched.extend(f"extra pad {number}" for number in extra)
+    copper_records: list[dict] = []
+    local: dict[str, _SmdLocalPad] = {}
+    copper_reasons: dict[str, str] = {}
+    for number, target in order:
+        pad = by_number.get(number)
+        if pad is None:
+            continue
+        geometry, pad_reason = _smd_local_pad(pad, fp)
+        if geometry is None:
+            assert pad_reason is not None
+            copper_reasons[number] = pad_reason
+            copper_records.append(
+                {
+                    "pad": number,
+                    "status": "unassessed",
+                    "reason": pad_reason,
+                    "mismatched_fields": [],
+                }
+            )
+            continue
+        local[number] = geometry
+        record, mismatched = _smd_compare_local(
+            geometry,
+            target.shape,
+            Decimal(str(target.x_mm)),
+            Decimal(str(target.y_mm)),
+            Decimal(str(target.width_mm)),
+            Decimal(str(target.height_mm)),
+            f"pad {number}",
+        )
+        copper_records.append(record)
+        copper_mismatched.extend(mismatched)
+    measured["pads"] = copper_records
+    checks["copper"] = _smd_check_record(copper_mismatched, copper_records, missing, extra)
+
+    if pattern.declares_paste:
+        face = _smd_face(fp)
+        if not ctx.preset_plots_paste:
+            checks["stencil"] = _smd_unassessed_check(
+                f"the {ctx.preset_name} preset does not plot solder paste, "
+                "so no stencil evidence is supplied"
+            )
+        elif ctx.board_paste_layer is None:
+            checks["stencil"] = _smd_unassessed_check(
+                f"board layer table declares no {face}.Paste layer, "
+                "so no stencil evidence is supplied"
+            )
+        else:
+            paste_only = _smd_paste_only_pads(fp, face)
+            paste_records: list[dict] = []
+            paste_mismatched: list[str] = []
+            paste_missing: list[str] = []
+            for number, target in order:
+                aperture_target = pattern.effective_paste(number)
+                if aperture_target is None:
+                    continue
+                pad = by_number.get(number)
+                if pad is None:
+                    paste_missing.append(number)
+                    paste_mismatched.append(f"stencil missing pad {number}")
+                    continue
+                aperture, aperture_reason = _smd_resolve_aperture(
+                    pad, local.get(number), copper_reasons.get(number), paste_only, ctx, fp
+                )
+                if aperture is None and aperture_reason is None:
+                    paste_missing.append(number)
+                    field = f"stencil pad {number} paste aperture missing"
+                    paste_mismatched.append(field)
+                    paste_records.append(
+                        {
+                            "pad": number,
+                            "status": "fail",
+                            "reason": "no paste aperture on this land",
+                            "aperture": None,
+                            "mismatched_fields": [field],
+                        }
+                    )
+                    continue
+                if aperture is None:
+                    assert aperture_reason is not None
+                    paste_records.append(
+                        {
+                            "pad": number,
+                            "status": "unassessed",
+                            "reason": aperture_reason,
+                            "aperture": None,
+                            "mismatched_fields": [],
+                        }
+                    )
+                    continue
+                paste_shape, px, py, pw, ph = _smd_resolved_paste(aperture_target, target)
+                record, mismatched = _smd_compare_local(
+                    aperture.geometry,
+                    paste_shape,
+                    Decimal(str(px)),
+                    Decimal(str(py)),
+                    Decimal(str(pw)),
+                    Decimal(str(ph)),
+                    f"stencil pad {number}",
+                )
+                record["aperture"] = aperture.source
+                paste_records.append(record)
+                paste_mismatched.extend(mismatched)
+            measured["paste"] = paste_records
+            checks["stencil"] = _smd_check_record(
+                paste_mismatched, paste_records, paste_missing, extra
+            )
+    return _smd_finalize_numbered(finding, checks, measured)
+
+
 def _smd_land_pattern_finding(
     fp: Footprint,
     mpn: str | None,
     pattern: SmdLandPattern | None,
     pattern_error: str | None,
     pcb_mpn: str | None = None,
+    *,
+    pcb: PCB | None = None,
+    preset_plots_paste: bool = True,
+    preset_name: str = "",
 ) -> dict:
-    """Build one per-component SMD land-pattern finding (Issue #10505).
+    """Build one per-component SMD land-pattern finding (Issues #10505, #11021).
 
     ``mpn`` is always the reviewed ``bom_entries`` part and never comes from
     the board.  ``pcb_mpn`` is the placed footprint's own MPN property, carried
     for references with no assignment so the part still awaiting a drawing is
-    named (Issue #10830); it never selects a pattern.
+    named (Issue #10830); it never selects a pattern.  A numbered ``pads``
+    declaration is measured pad by pad (Issue #11021), which needs the board
+    for its paste-clearance defaults and layer table.
     """
+    if pattern is not None and pattern.pads is not None:
+        return _smd_numbered_pads_finding(
+            fp, pattern, mpn, pcb_mpn, _smd_paste_context(fp, pcb, preset_plots_paste, preset_name)
+        )
+
     measured, raw, geom_error = _measure_two_terminal_smd_copper(fp)
     expected = _smd_expected_record(pattern) if pattern is not None else None
     source = pattern.source if pattern is not None else None
@@ -1188,16 +1847,84 @@ def _format_measured_smd(measured: dict | None) -> str:
     )
 
 
+def _smd_finding_tag(f: dict) -> str:
+    """``REF [MPN]``, ``REF [pcb MPN X]`` for an unassigned reference, or bare ``REF``."""
+    mpn = f.get("mpn")
+    if mpn:
+        return f"{f['reference']} [{mpn}]"
+    pcb_mpn = f.get("pcb_mpn")
+    if pcb_mpn:
+        return f"{f['reference']} [pcb MPN {pcb_mpn}]"
+    return f"{f['reference']}"
+
+
+def _format_smd_pad_records(
+    records: list[dict], label: str, *, skip_unassessed: bool = False
+) -> list[str]:
+    """Deviation phrases for every mismatched or unassessed pad record of one check."""
+    phrases: list[str] = []
+    for record in records:
+        prefix = f"{label} {record['pad']}"
+        if record["status"] == "unassessed":
+            if not skip_unassessed:
+                phrases.append(f"{prefix} unassessed: {record['reason']}")
+            continue
+        if record["status"] != "fail":
+            continue
+        if record.get("aperture", "pad") is None:
+            phrases.append(f"{prefix} has no paste aperture")
+            continue
+        bits = []
+        if f"{prefix} shape" in record["mismatched_fields"]:
+            bits.append(f"shape {record['shape']}")
+        for key in ("x_mm", "y_mm", "width_mm", "height_mm"):
+            if f"{prefix} {key}" in record["mismatched_fields"]:
+                bits.append(f"{key} {record[key]:.4f} (d{key} {record['d' + key]:+.4f} mm)")
+        phrases.append(f"{prefix}: " + ", ".join(bits))
+    if len(phrases) > _SMD_DETAIL_PAD_LIMIT:
+        phrases = phrases[:_SMD_DETAIL_PAD_LIMIT] + [
+            f"(and {len(phrases) - _SMD_DETAIL_PAD_LIMIT} more pad records in data.components)"
+        ]
+    return phrases
+
+
+def _format_smd_numbered_pads_finding(f: dict) -> str:
+    """One ``details`` line for a numbered multi-pad finding, naming its evidence coverage."""
+    src = f" per '{f['source']}'" if f.get("source") else ""
+    coverage = ", ".join(f["coverage"]) if f["coverage"] else "none"
+    parts = [f"coverage: {coverage}"]
+    for name in _SMD_PASTE_CHECKS:
+        check = f["checks"].get(name)
+        if check is None:
+            continue
+        if check["status"] == "unassessed":
+            parts.append(f"{name} unassessed: {check['reason']}")
+        else:
+            parts.append(f"{name} {check['status']}")
+    if f["status"] == "pass":
+        matched = sum(record["status"] == "pass" for record in f["measured"]["pads"])
+        return f"{_smd_finding_tag(f)}: pass{src}; " + "; ".join(
+            parts + [f"{matched} numbered pad(s) match"]
+        )
+    if f["status"] == "fail":
+        parts.insert(1, f"mismatches: {', '.join(f['mismatched_fields'])}")
+    for name, key, label in (("copper", "pads", "pad"), ("stencil", "paste", "stencil pad")):
+        check = f["checks"].get(name)
+        if check is None or f["measured"].get(key) is None:
+            continue
+        parts.extend(
+            _format_smd_pad_records(
+                f["measured"][key], label, skip_unassessed=check["status"] == "unassessed"
+            )
+        )
+    return f"{_smd_finding_tag(f)}: {f['status']}{src}; " + "; ".join(parts)
+
+
 def _format_smd_land_pattern_finding(f: dict) -> str:
     """One ``details`` line per component carrying full evidence."""
-    mpn = f.get("mpn")
-    pcb_mpn = f.get("pcb_mpn")
-    if mpn:
-        tag = f"{f['reference']} [{mpn}]"
-    elif pcb_mpn:
-        tag = f"{f['reference']} [pcb MPN {pcb_mpn}]"
-    else:
-        tag = f"{f['reference']}"
+    if f.get("mode") == "pads":
+        return _format_smd_numbered_pads_finding(f)
+    tag = _smd_finding_tag(f)
     if f["status"] == "unassessed":
         measured_text = (
             f" (measured: {_format_measured_smd(f['measured'])})"
@@ -2670,6 +3397,13 @@ class PreflightChecker:
         MPN property as ``pcb_mpn`` (``mpn_source: "pcb_property"``) so the
         part still awaiting a drawing is named.  That value is never used to
         select a pattern (Issue #10830).
+
+        Issue #11021 extends the declaration to numbered multi-pad lands.
+        Such a footprint is assessed only when its own row declares a pattern
+        or its exact MPN has one on another row, so multi-pad parts with no
+        drawing stay out of existing manifests.  A declared paste aperture
+        adds a ``stencil`` check that records whether the supplied evidence
+        (board paste layer, target preset) covers it.
         """
         name = "assembly_smd_land_pattern"
         if self._pcb is None:
@@ -2700,6 +3434,7 @@ class PreflightChecker:
                 for ref in expand_ref_range(assignment.ref):
                     entries[ref] = (row, assignment)
 
+        preset_plots_paste = _smd_preset_plots_paste(self.manufacturer)
         findings: list[dict] = []
         for fp in self._pcb.footprints:
             if (
@@ -2713,7 +3448,9 @@ class PreflightChecker:
             copper_pads = _copper_smd_pads(fp)
             entry_pair = entries.get(fp.reference)
             has_declared_pattern = entry_pair is not None and (
-                entry_pair[1].land_pattern is not None or entry_pair[0] in spec_errors.land_patterns
+                entry_pair[1].land_pattern is not None
+                or entry_pair[0] in spec_errors.land_patterns
+                or entry_pair[1].part.strip() in patterns_by_mpn
             )
             if len(copper_pads) != 2 and not has_declared_pattern:
                 continue
@@ -2746,7 +3483,18 @@ class PreflightChecker:
                     else:
                         pattern_error = f"no verified SMD land pattern declared for MPN {mpn}"
 
-            findings.append(_smd_land_pattern_finding(fp, mpn, pattern, pattern_error, pcb_mpn))
+            findings.append(
+                _smd_land_pattern_finding(
+                    fp,
+                    mpn,
+                    pattern,
+                    pattern_error,
+                    pcb_mpn,
+                    pcb=self._pcb,
+                    preset_plots_paste=preset_plots_paste,
+                    preset_name=self.manufacturer,
+                )
+            )
 
         passed = [f for f in findings if f["status"] == "pass"]
         failed = [f for f in findings if f["status"] == "fail"]
@@ -2770,6 +3518,11 @@ class PreflightChecker:
                 data=data,
             )
 
+        # Existing manifests describe two-terminal chips; only widen the
+        # wording when a numbered multi-pad declaration is among the findings.
+        numbered = any(f.get("mode") == "pads" for f in findings)
+        kind = "SMD" if numbered else "two-terminal SMD"
+
         def _refs(fs: list[dict], limit: int = 5) -> str:
             shown = ", ".join(f["reference"] for f in fs[:limit])
             if len(fs) > limit:
@@ -2781,13 +3534,13 @@ class PreflightChecker:
             status: Literal["OK", "WARN", "FAIL"] = "FAIL"
         elif unassessed:
             message = (
-                f"SMD land pattern unverified: {len(unassessed)} two-terminal SMD "
+                f"SMD land pattern unverified: {len(unassessed)} {kind} "
                 "component(s) unassessed (missing MPN, source, or usable geometry); no failures"
             )
             status = "WARN"
         else:
             message = (
-                f"SMD land pattern verified: all {len(findings)} two-terminal SMD "
+                f"SMD land pattern verified: all {len(findings)} {kind} "
                 "component(s) match declared drawings"
             )
             status = "OK"
@@ -2799,7 +3552,7 @@ class PreflightChecker:
             lines = lines[:40] + [f"(and {len(lines) - 40} more components in data.components)"]
         lines.append(
             f"Dimensional comparison tolerance: +/-{_SMD_DIM_TOLERANCE_MM:.{_SMD_DIM_DECIMALS}f} mm "
-            "(two-terminal SMD copper pads; placement rotation and mirroring undone)."
+            f"({kind} copper pads; placement rotation and mirroring undone)."
         )
         return PreflightResult(
             name=name,
