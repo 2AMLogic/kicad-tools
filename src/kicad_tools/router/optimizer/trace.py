@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import sys
 from collections.abc import Callable, Iterator
 from collections.abc import Set as AbstractSet
@@ -64,6 +65,8 @@ from .pad_slits import (
 )
 from .pcb import optimize_pcb
 from .via_optimizer import ViaOptimizationConfig, ViaOptimizer
+
+logger = logging.getLogger(__name__)
 
 
 class PairwiseRouteGate:
@@ -203,6 +206,17 @@ class BoardRulesCollisionChecker:
     (``clearance`` and ``physical_clearance``) per candidate segment against
     nearby foreign segments, vias, and pads, remaining conservative when a rule
     condition is undecided and failing closed when ``board_rules.dru_error`` is set.
+
+    Two further incomplete-input arms fail closed rather than open (Issue #11054):
+
+    * a neighbour whose net id has no resolvable name is *unknown* (``None``),
+      never *unassigned copper* (``""``), so ``BoardClearanceRules``' own
+      conservative arm decides it instead of skipping every ``NetName`` rule.
+      Net 0, which really is unassigned, keeps its decided ``""``;
+    * a wrapper with no grid refuses every path.  There is nothing to evaluate
+      the rules against, and the ``router=None`` entry point
+      (``TraceOptimizer(..., board_rules=...)``) reaches this whenever the
+      caller's checker exposes no ``grid``.  The refusal is logged once, here.
     """
 
     def __init__(
@@ -219,6 +233,11 @@ class BoardRulesCollisionChecker:
         self.board_rules = board_rules
         self.id_to_name = id_to_name
         self._custom_gap = custom_gap
+        if grid is None and custom_gap > 0.0 and not board_rules.dru_error:
+            logger.warning(
+                "Board-rules collision checker has no grid to evaluate .kicad_dru "
+                "clearance rules against; refusing every trace-optimization move (Issue #11054)"
+            )
         trace_default = float(getattr(getattr(grid, "rules", None), "trace_clearance", 0.0) or 0.0)
         if (
             board_rules._project is None
@@ -265,6 +284,21 @@ class BoardRulesCollisionChecker:
                 if id(pad) not in seen:
                     seen.add(id(pad))
                     yield pad
+
+    def _neighbour_net_name(self, net: int, net_name: str | None) -> str | None:
+        """A neighbour's net name for ``ItemProps`` (Issue #11054).
+
+        ``None`` means *unknown*, which ``BoardClearanceRules`` resolves to the
+        largest value any undecided rule could demand.  A routed net (``net > 0``)
+        whose name is on neither the copper nor ``id_to_name`` gets exactly that,
+        because the alternative -- ``""`` -- reads as *unassigned copper*, a
+        decided value every ``NetName`` condition answers ``False``, silently
+        dropping the conditional rule.  Net 0 really is unassigned and keeps ``""``.
+        """
+        resolved = net_name or self.id_to_name.get(net)
+        if resolved:
+            return resolved
+        return "" if net <= 0 else None
 
     def ignoring(self, segment_ids: AbstractSet[int]) -> Callable[..., bool]:
         inner_ignoring = getattr(self.inner, "ignoring", None)
@@ -316,8 +350,12 @@ class BoardRulesCollisionChecker:
         exclude_net: int,
         ignored: AbstractSet[int],
     ) -> bool:
-        if self._custom_gap <= 0.0 or self.grid is None:
+        if self._custom_gap <= 0.0:
             return True
+        if self.grid is None:
+            # Issue #11054: rules to enforce but nothing to evaluate them
+            # against -- refuse, as the ``dru_error`` arm does.
+            return False
         try:
             layer_idx = self.grid.layer_to_index(layer.value)
         except Exception:
@@ -359,7 +397,7 @@ class BoardRulesCollisionChecker:
         for other_seg in segments_iter:
             if id(other_seg) in ignored:
                 continue
-            other_name = other_seg.net_name or self.id_to_name.get(other_seg.net, "")
+            other_name = self._neighbour_net_name(other_seg.net, other_seg.net_name)
             if (exclude_net > 0 and other_seg.net == exclude_net) or (
                 bool(cand_name) and other_name == cand_name
             ):
@@ -382,7 +420,7 @@ class BoardRulesCollisionChecker:
                 return False
 
         for via in vias_iter:
-            other_name = via.net_name or self.id_to_name.get(via.net, "")
+            other_name = self._neighbour_net_name(via.net, via.net_name)
             if (exclude_net > 0 and via.net == exclude_net) or (
                 bool(cand_name) and other_name == cand_name
             ):
@@ -406,7 +444,7 @@ class BoardRulesCollisionChecker:
                 return False
 
         for pad in self._pads_near(bounds):
-            other_name = pad.net_name or self.id_to_name.get(pad.net, "")
+            other_name = self._neighbour_net_name(pad.net, pad.net_name)
             if (exclude_net > 0 and pad.net == exclude_net) or (
                 bool(cand_name) and other_name == cand_name
             ):

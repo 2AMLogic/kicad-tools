@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-11-30T08:10:51Z (snapshot; compare against live labels)_
+_Generated: 2026-11-30T12:54:32Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -21,13 +21,16 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 - **#10874**: chore(loom): resync installed Loom to v0.20.59 *(held: fleet daemon rollout: this resync raises requires-daemon to 0.20.58 and the maintainer records the fleet rollout as a separate open decision on #10712 (comment…)*
 - **#10877**: fix: provision nested scratch directories for native mask checks *(held: champion merge-risk hold)*
 - **#10895**: feat: name the Edge.Cuts contour in creepage edge witnesses *(held: champion merge-risk hold)*
+- **#10919**: feat: add kct footprint promote for repeated edited footprint instances *(held: champion merge-risk hold)*
+- **#10997**: fix(router): keep via rings off own-pad mask openings and clear board 05's last warnings *(held: champion merge-risk hold: rotated pad opening rejects clear via positions and accepts an insufficient gap)*
+- **#11002**: feat: bind recognised JLCPCB constructions to construction-keyed DFM entries *(held: champion merge-risk hold)*
+- **#11015**: Use the native copper stack for finished-width path proofs *(held: champion merge-risk hold)*
 
 ## Very Important
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
 - **#8900**: CI red on main: board 03 gates fail on default-on mask_to_copper (334 errors) *(held)*
-- **#10854**: Board 03 pre-fill resets Power and Clock routing widths to the 0.1016 mm fabrication minimum *(held)*
 
 ## Important
 
@@ -35,6 +38,7 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 
 - **#9424**: Board 05 unattended gate: repair route, then drop the last --skip mask_to_copper
 - **#10611**: Board 03 exporter appends a second rules filename that makes the editable project fail readiness
+- **#10854**: Board 03 pre-fill resets Power and Clock routing widths to the 0.1016 mm fabrication minimum *(held)*
 
 ## Ready
 
@@ -47,11 +51,8 @@ _None._
 `loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
 
 - **#10876**: Create the configured mask-check scratch directory on a clean workspace — open PR #10877 (held)
-- **#10955**: path_ampacity: identify reinforcement-wire endpoints at failing series layer transfers — open PR #10956 (in review)
-- **#10973**: Check the JLCPCB minimum plated-slot length against its tool width — open PR #10974 (in review)
-- **#10977**: Use authored trace endpoints when identifying an entry into its own mask opening — open PR #10978 (in review)
 - **#10984**: Show outer-face copper witnesses when an internal layer binds a creepage pair — open PR #10986 (in review)
-- **#10998**: Assembly preflight: allow diameter-only mounting-hole checks on multi-pin parts — open PR #11000 (in review)
+- **#11026**: Identify original board tracks in finished-width current-path screening records — open PR #11027 (in review)
 
 ## In Progress
 
@@ -69,21 +70,12 @@ Issues currently being built (`loom:building`).
 - **#10891**: Distinguish perimeter and internal cutout in creepage edge witnesses
 - **#10903**: Promote identical edited footprint instances into a project-local library
 - **#10925**: Collect heavy-inner DFM evidence and bind named order constructions to the measured table
-- **#10927**: Check the hottest member of a mixed-layer parallel current path
-- **#10939**: Editable ZIP's power sidecars are not bound to the inputs the check gate actually used
-- **#10980**: optimize-traces staircase compression may ignore conditional .kicad_dru clearances
-- **#10981**: Assert the unmodeled-attachment message in the multi-track terminal case
-- **#10983**: Ordered-copper receipt stamps one hard-coded verification date for every JLCPCB build
-- **#10987**: Pour-slot check flags a track wholly inside its own copper pad
-- **#10989**: via-current-capacity.md: the ladder aside names the wrong barrel and the wrong cause
-- **#10993**: Check availability against combined fitted demand for each order code
-- **#10995**: Screen exposed copper spacing against a sourced conductor-space reduction
-- **#11001**: Assembly preflight: check simultaneous fit of two straight round leads across component pitch tolerance
-- **#11010**: Diagnose fixed pad channels that cannot fit their finished-width escape traces
+- **#11008**: Evaluate Gerber spacing against net classes with an absolute opposing-edge etch allowance
 - **#11014**: Use declared copper weights for current-path proofs in finished-width
-- **#11019**: Copper repair voltage-map audit can accept a worsening through-air clearance across a slot
-- **#11021**: Verify numbered multi-pad connector lands against the manufacturer drawing
-- **#11025**: Reroute pad-ended pour slots to existing same-net copper
+- **#11048**: Elbow flip withheld when a hugging leg ends exactly on its own pad's edge (reads own-pad entry)
+- **#11053**: optimize-traces is silent when .kicad_dru fails to parse (fail-closed, no diagnostic)
+- **#11060**: Honor omitted corner radii in KiCad padstack layers and zero-radius Gerber flashes
+- **#11066**: Validate pattern-level paste aperture axes when inherited by circular numbered pads
 
 ## PRs Awaiting Review
 
@@ -92,33 +84,13 @@ PRs waiting on Judge (`loom:review-requested`).
 - **#9083**: fix(board03): clip silk off drilled holes in the recipe and gate silk_hole_overlap = 0 *(held)*
 - **#10612**: fix(board03): stage editable project rules for the coordinated reissue
 - **#10767**: fix(board04): restore the reviewed STM32 ground stitch vias *(held)*
-- **#10919**: feat: add kct footprint promote for repeated edited footprint instances *(held)*
-- **#10938**: feat: screen individual parallel tracks for temperature rise
-- **#10940**: Keep verified footprint body centers in assembly placement files
-- **#10948**: fix: bind editable PCB power records to their checked inputs
-- **#10956**: fix(validate): identify wire anchors at failing layer transfers
 - **#10967**: feat: identify the limiting contour in creepage edge witnesses
-- **#10974**: Check plated slot length against JLCPCB's 2:1 minimum
-- **#10976**: Measure copper backing beneath reinforcement strip openings
-- **#10978**: Use source track endpoints in same-net mask diagnostics
-- **#10982**: test: assert unmodeled-attachment message for the second-track terminal case
 - **#10986**: Show outer-face copper gaps when a buried spacing witness binds
-- **#10990**: fix: enforce conditional .kicad_dru clearances in optimize-traces
-- **#10991**: fix: cite the matched copper entry's provenance on the ordered-copper receipt
-- **#10994**: fix: check stock and pricing against combined order-code demand
-- **#10996**: docs: pin case and port orientation in the via row-sharing comparative aside
-- **#10997**: fix(router): keep via rings off own-pad mask openings and clear board 05's last warnings
-- **#11000**: Check every specified terminal in diameter-only mounting patterns
-- **#11002**: feat: bind recognised JLCPCB constructions to construction-keyed DFM entries
-- **#11005**: feat: screen exposed copper spacing at a sourced conductor-space reduction
-- **#11006**: Check simultaneous fit of two straight round leads in assembly preflight
-- **#11009**: fix: clip the pour-slot strip to track runs outside same-net pad copper
-- **#11012**: Identify source tracks in current-path loop diagnostics
-- **#11015**: Use the native copper stack for finished-width path proofs
-- **#11017**: feat: diagnose fixed pad channels at finished trace width
-- **#11020**: Reject copper edits that worsen the air gap across a slot
-- **#11024**: fix(preflight): retain placements with missing pads on inherited drawings
 - **#11027**: feat(check): identify PCB tracks in path ampacity screenings
+- **#11050**: feat: screen exposed copper against an absolute edge allowance and net-class targets
+- **#11062**: fix: refuse optimize-traces on an unparseable .kicad_dru
+- **#11063**: fix: default omitted padstack roundrect_rratio to 0 and read zero-radius RoundRect flashes
+- **#11067**: fix(spec): reject a pattern-level paste with unequal axes inherited by a circular pad
 
 ## Approved (Awaiting Merge)
 
@@ -133,6 +105,10 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 - **#10874**: chore(loom): resync installed Loom to v0.20.59 *(held: fleet daemon rollout: this resync raises requires-daemon to 0.20.58 and the maintainer records the fleet rollout as a separate open decision on #10712 (comment…)*
 - **#10877**: fix: provision nested scratch directories for native mask checks — closes #10876 *(held: champion merge-risk hold)*
 - **#10895**: feat: name the Edge.Cuts contour in creepage edge witnesses — closes #10891 *(held: champion merge-risk hold)*
+- **#10919**: feat: add kct footprint promote for repeated edited footprint instances — closes #10903 *(held: champion merge-risk hold)*
+- **#10997**: fix(router): keep via rings off own-pad mask openings and clear board 05's last warnings *(held: champion merge-risk hold: rotated pad opening rejects clear via positions and accepts an insufficient gap)*
+- **#11002**: feat: bind recognised JLCPCB constructions to construction-keyed DFM entries — closes #10925 *(held: champion merge-risk hold)*
+- **#11015**: Use the native copper stack for finished-width path proofs — closes #11014 *(held: champion merge-risk hold)*
 
 ## Proposed
 
@@ -158,7 +134,6 @@ Issues carrying `loom:curated`.
 - **#10510**: create-pr.sh exits 126 on hosts with a config tier over 128 KiB: installed config resolver predates loom#15313 *(curated)*
 - **#10575**: Preserve Board 03’s connector and MCU USB widths in the routed KiCad project *(curated)* *(held)*
 - **#10611**: Board 03 exporter appends a second rules filename that makes the editable project fail readiness *(curated)*
-- **#10647**: config-resolver.sh passes config tiers as single jq arguments, so a >128 KiB defaults tier breaks create-issue.sh on Linux *(curated)* *(held)*
 - **#10752**: board 04: committed artifact predates #10627's router change (0.5 mm pour welds, stock-size LQFP VSS stitch vias) *(curated)*
 - **#10770**: Build/runtime failure on main: Board 04 staircase compression can disconnect a pad at a tapped track *(curated)*
 - **#10781**: Board 04 fragment cleanup disconnects a tap when it shortens the neighbouring track *(curated)*
@@ -168,31 +143,16 @@ Issues carrying `loom:curated`.
 - **#10891**: Distinguish perimeter and internal cutout in creepage edge witnesses *(curated)*
 - **#10903**: Promote identical edited footprint instances into a project-local library *(curated)*
 - **#10925**: Collect heavy-inner DFM evidence and bind named order constructions to the measured table *(curated)*
-- **#10927**: Check the hottest member of a mixed-layer parallel current path *(curated)*
-- **#10936**: CPL moves a through-hole component when only its land artwork changes *(curated)* *(held)*
-- **#10939**: Editable ZIP's power sidecars are not bound to the inputs the check gate actually used *(curated)*
-- **#10955**: path_ampacity: identify reinforcement-wire endpoints at failing series layer transfers *(curated)*
 - **#10971**: Current-path audit drops the inner and back terminal entries of a proved four-layer link *(curated)* *(held)*
-- **#10973**: Check the JLCPCB minimum plated-slot length against its tool width *(curated)*
-- **#10975**: Measure same-net copper backing under a plotted reinforcement strip *(curated)*
-- **#10977**: Use authored trace endpoints when identifying an entry into its own mask opening *(curated)*
-- **#10980**: optimize-traces staircase compression may ignore conditional .kicad_dru clearances *(curated)*
-- **#10981**: Assert the unmodeled-attachment message in the multi-track terminal case *(curated)*
-- **#10983**: Ordered-copper receipt stamps one hard-coded verification date for every JLCPCB build *(curated)*
 - **#10984**: Show outer-face copper witnesses when an internal layer binds a creepage pair *(curated)*
-- **#10987**: Pour-slot check flags a track wholly inside its own copper pad *(curated)*
-- **#10989**: via-current-capacity.md: the ladder aside names the wrong barrel and the wrong cause *(curated)*
-- **#10993**: Check availability against combined fitted demand for each order code *(curated)*
-- **#10995**: Screen exposed copper spacing against a sourced conductor-space reduction *(curated)*
-- **#10998**: Assembly preflight: allow diameter-only mounting-hole checks on multi-pin parts *(curated)*
-- **#11001**: Assembly preflight: check simultaneous fit of two straight round leads across component pitch tolerance *(curated)*
-- **#11010**: Diagnose fixed pad channels that cannot fit their finished-width escape traces *(curated)*
-- **#11011**: Identify the source tracks when current-path loop branches report the same junctions and layer *(curated)*
+- **#11008**: Evaluate Gerber spacing against net classes with an absolute opposing-edge etch allowance *(curated)*
 - **#11014**: Use declared copper weights for current-path proofs in finished-width *(curated)*
-- **#11019**: Copper repair voltage-map audit can accept a worsening through-air clearance across a slot *(curated)*
-- **#11021**: Verify numbered multi-pad connector lands against the manufacturer drawing *(curated)*
-- **#11023**: Preflight omits a placement missing a pad when its MPN drawing is inherited *(curated)* *(held)*
 - **#11026**: Identify original board tracks in finished-width current-path screening records *(curated)*
+- **#11041**: Board 04 bundle refresh refused by the schematic-parity gate (52 findings; nightly bundle drift red) *(curated)* *(held)*
+- **#11048**: Elbow flip withheld when a hugging leg ends exactly on its own pad's edge (reads own-pad entry) *(curated)*
+- **#11053**: optimize-traces is silent when .kicad_dru fails to parse (fail-closed, no diagnostic) *(curated)*
+- **#11060**: Honor omitted corner radii in KiCad padstack layers and zero-radius Gerber flashes *(curated)*
+- **#11066**: Validate pattern-level paste aperture axes when inherited by circular numbered pads *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -209,15 +169,15 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 9 |
-| Very important | 2 |
-| Important | 2 |
+| Operator merge-risk holds | 13 |
+| Very important | 1 |
+| Important | 3 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 27 |
+| In Progress (`loom:building`) | 18 |
 | Held, no other bucket | 24 |
-| PRs awaiting review | 30 |
-| Approved PRs awaiting merge | 9 |
-| Curated | 55 |
+| PRs awaiting review | 10 |
+| Approved PRs awaiting merge | 13 |
+| Curated | 39 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 4 |
 <!-- guide:plan-body:end -->
