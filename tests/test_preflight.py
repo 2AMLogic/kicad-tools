@@ -3089,6 +3089,19 @@ def _run_smd_land_pattern(pcb_path: Path, *, manufacturer: str = "jlcpcb"):
 class TestPreflightSmdLandPattern:
     """MPN-specific two-terminal SMD land-pattern checks (Issue #10505)."""
 
+    def test_discrete_reference_group_assigns_only_the_listed_lands(self, tmp_path):
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [{"ref": ref, "pads": _stackpole_rhc2512_pads()} for ref in ("R40", "R41", "R42")],
+        )
+        _write_lead_spec(tmp_path, _STACKPOLE_RHC2512_YAML.replace("R40-R41", "R40,R42"))
+        result = _run_smd_land_pattern(pcb)
+        assert {c["reference"]: c["status"] for c in result.data["components"]} == {
+            "R40": "pass",
+            "R41": "unassessed",
+            "R42": "pass",
+        }
+
     def test_stock_2512_fails_and_is_invariant_to_rotation_and_back_flip(self, tmp_path):
         """Stock KiCad R_2512_6332Metric fails Stackpole RHC2512FT4K70 at 0, 90 and B.Cu."""
         pcb = _create_pcb_with_smd_footprints(

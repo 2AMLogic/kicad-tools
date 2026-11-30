@@ -94,6 +94,12 @@ class TestExpandRefRange:
     def test_mixed_spelling_stays_literal(self):
         assert expand_ref_range("Q01A-Q1A") == ["Q01A-Q1A"]
 
+    def test_grouped_refs_expand_each_range_once_in_written_order(self):
+        assert expand_ref_range("R30, Q09A-Q10A, R32, R30, Q10A") == ["R30", "Q09A", "Q10A", "R32"]
+
+    def test_empty_group_member_keeps_invalid_selector_visible(self):
+        assert expand_ref_range("R1,,R4") == ["R1,,R4"]
+
     def test_whitespace_stripped(self):
         assert expand_ref_range(" R1 - R3 ") == ["R1", "R2", "R3"]
 

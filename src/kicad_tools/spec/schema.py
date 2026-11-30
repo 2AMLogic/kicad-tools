@@ -1687,11 +1687,11 @@ class BOMEntry(SpecModel):
     for specific reference designators, overriding whatever the schematic
     symbol properties may (or may not) contain.
 
-    The ``ref`` field accepts single references (``"U1"``) or dash-separated
-    ranges (``"Q1-Q4"``) which are expanded into individual designators.
+    The ``ref`` field accepts comma-separated designators and ranges, such
+    as ``"R30,R32,R36-R38"``.
     """
 
-    ref: str = Field(..., description="Reference designator or range (e.g. 'U1' or 'Q1-Q4')")
+    ref: str = Field(..., description="Reference designators or ranges (e.g. 'R30,R32,R36-R38')")
     part: str = Field(..., description="Manufacturer Part Number (MPN)")
     source: str = Field(default="LCSC", description="Supplier name (e.g. 'LCSC', 'Digikey')")
     lcsc: str | None = Field(default=None, description="Explicit LCSC part number if known")

@@ -205,7 +205,7 @@ _REF_RE = re.compile(r"^([A-Za-z]+)(\d+)([A-Za-z]*)$")
 
 
 def expand_ref_range(ref_spec: str) -> list[str]:
-    """Expand a reference designator or dash-separated range.
+    """Expand comma-separated designators and ranges, preserving their first occurrence.
 
     Examples::
 
@@ -220,6 +220,15 @@ def expand_ref_range(ref_spec: str) -> list[str]:
     If the string cannot be parsed as a range it is returned as-is in a
     single-element list.
     """
+    if "," in ref_spec:
+        refs = {}
+        for member in ref_spec.split(","):
+            if not member.strip():
+                return [ref_spec.strip()]
+            for ref in expand_ref_range(member):
+                refs[ref] = None
+        return list(refs)
+
     if "-" not in ref_spec:
         return [ref_spec.strip()]
 
