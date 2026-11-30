@@ -104,6 +104,10 @@ class DRCReport:
     #: The kct-check JSON ``fabrication_overrides`` block (board-local paid
     #: factory options the report was checked under), or ``None``.
     fabrication_overrides: dict | None = None
+    #: Which producer wrote the parsed report: ``"kicad-cli"`` (KiCad JSON or
+    #: text ``.rpt``) or ``"kct-check"`` (``kct check --output`` JSON), or
+    #: ``None`` when constructed directly or from an unrecognized source.
+    report_source: str | None = None
 
     @property
     def schematic_parity_status(self) -> SchematicParityStatus:
@@ -273,7 +277,10 @@ class DRCReport:
             schematic_parity_ran=self.schematic_parity_ran,
             schematic_parity_reason=self.schematic_parity_reason,
             schematic_parity_schematic=self.schematic_parity_schematic,
+            manufacturer=self.manufacturer,
             pcb_sha256=self.pcb_sha256,
+            fabrication_overrides=self.fabrication_overrides,
+            report_source=self.report_source,
         )
 
     def summary(self) -> dict:
@@ -498,12 +505,21 @@ def parse_text_report(content: str, source_file: str = "") -> DRCReport:
     if current_violation:
         violations.append(_build_violation(current_violation))
 
+    is_kicad_text = bool(
+        header_pcb
+        or header_date
+        or fp_match
+        or "** End of Report **" in content
+        or re.search(r"\*\* Found \d+ DRC violations \*\*", content)
+    )
+
     return DRCReport(
         source_file=source_file,
         created_at=created_at,
         pcb_name=pcb_name,
         violations=violations,
         footprint_errors=footprint_errors,
+        report_source="kicad-cli" if is_kicad_text else None,
     )
 
 
@@ -620,6 +636,7 @@ def _parse_kct_check_json(data: dict, source_file: str = "") -> DRCReport:
             if isinstance(data.get("fabrication_overrides"), dict)
             else None
         ),
+        report_source="kct-check",
     )
 
 
@@ -794,6 +811,7 @@ def _parse_kicad_cli_json(data: dict, source_file: str = "") -> DRCReport:
         unconnected_items=unconnected,
         schematic_parity=parity,
         pcb_sha256=_optional_str(data.get("pcb_sha256")),
+        report_source="kicad-cli",
     )
 
 
