@@ -1085,6 +1085,29 @@ def test_a_project_that_cannot_be_resolved_is_incomplete_not_defaulted():
     assert data["coverage"] == {"status": INCOMPLETE, "reasons": ["F.Cu:unresolved_class"]}
 
 
+def test_an_unresolved_project_is_incomplete_even_when_the_floor_reaches_no_pair(tmp_path: Path):
+    """The failure must not depend on the explicit floor's reach happening to find a pair."""
+    old = {
+        "net_settings": {"meta": {"version": 2}, "classes": [{"name": "Default", "clearance": 0.2}]}
+    }
+    small = EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE, 0.05, "project note")
+    broken = tmp_path / "board.kicad_pro"
+    broken.write_text("{not json")
+    for project in (old, broken):
+        result = measure_exposed_space_screen(ISSUE_MEMBERS, small, project=project)
+        assert result.status == "WARN"
+        assert "coverage incomplete: F.Cu:unresolved_class" in result.message
+        face = _entry(result).data["faces"]["F"]
+        assert face["status"] == INCOMPLETE
+        assert face["reasons"] == [UNRESOLVED_CLASS]
+        assert face["candidate_pairs"] == 0 and _findings(result) == []
+        assert face["unresolved_in_reach"] == 2
+    # Explicit-only (no project at all) stays complete, as in #10995.
+    plain = measure_exposed_space_screen(ISSUE_MEMBERS, small)
+    assert _entry(plain).data["coverage"]["status"] == COMPLETE
+    assert plain.status == "OK"
+
+
 def test_without_any_target_nothing_is_judged_and_nothing_passes():
     spec = EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE)
     result = measure_exposed_space_screen(ISSUE_MEMBERS, spec)

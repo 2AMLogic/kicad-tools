@@ -896,6 +896,16 @@ def _measure_face(
             f"resolves to a net class{why}",
         )
         return measurement
+    # A project whose classes could not be resolved is a coverage gap on every face
+    # that plots a named net, whether or not the explicit floor's reach happens to
+    # find a pair: the pairs the missing classes would have judged are not measured.
+    project_failed = False
+    if classes.problem is not None:
+        named = sum(net is not None for net in nets)
+        if named:
+            project_failed = True
+            measurement.unresolved_in_reach = named
+            measurement.flag(UNRESOLVED_CLASS, _unresolved_detail(named, classes))
     geometries = [feature.geometry for feature in features]
     tree = STRtree(geometries)
     hits = tree.query(geometries, predicate="dwithin", distance=reach + _QUERY_SLACK_MM)
@@ -920,7 +930,7 @@ def _measure_face(
             f"attribute lie within the {reach:.3f} mm reach of another object, so a "
             "different-net pair among them may be unreported",
         )
-    if classes.in_use:
+    if classes.in_use and not project_failed:
         unclassed = np.array([net is not None and net not in classes.targets for net in nets])
         unresolved = measure & (unclassed[left] | unclassed[right])
         if unresolved.any():
