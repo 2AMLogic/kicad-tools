@@ -306,6 +306,88 @@ def test_missing_project_and_duplicate_state_fail_before_native_drc(tmp_path, ca
     assert "unique" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("voltage_map", "message"),
+    [
+        ({"RAIL": "invalid"}, "must be a number"),
+        (
+            {
+                "RAIL": 250,
+                "_pair_bounds": [{"nets": ["RAIL", "MISS"], "max_dv": 10, "why": "device limit"}],
+            },
+            "unmapped nets",
+        ),
+    ],
+)
+def test_invalid_second_voltage_state_fails_before_native_drc(
+    tmp_path, monkeypatch, capsys, voltage_map, message
+):
+    from kicad_tools.cli import kicad_toolchain, main
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    valid = tmp_path / "on.json"
+    valid.write_text('{"RAIL": 250, "RETURN": 0}')
+    invalid = tmp_path / "bad.json"
+    invalid.write_text(json.dumps(voltage_map))
+    monkeypatch.setattr(kicad_toolchain, "evidence_toolchain", lambda *_: pytest.fail("native DRC"))
+    assert (
+        main(
+            [
+                "finished-width",
+                str(board),
+                "--allow-default-rules",
+                "--pair",
+                "RAIL",
+                "RETURN",
+                "--state",
+                f"on={valid}",
+                "--state",
+                f"bad={invalid}",
+            ]
+        )
+        == 2
+    )
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("states", "pairs", "standard", "message"),
+    [
+        ({}, [("RAIL", "RETURN")], "iec60664", "--pair-groups"),
+        ({"on": {"RAIL": 250}}, [], "iec60664", "--pair-groups"),
+        ({"on": {"RAIL": 250}}, [("RAIL", "RETURN")], "unknown-standard", "unknown-standard"),
+    ],
+)
+def test_invalid_electrical_arguments_fail_before_native_drc(
+    tmp_path, monkeypatch, states, pairs, standard, message
+):
+    from kicad_tools.cli import kicad_toolchain
+    from kicad_tools.creepage.finished_width import screen
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    monkeypatch.setattr(kicad_toolchain, "evidence_toolchain", lambda *_: pytest.fail("native DRC"))
+    with pytest.raises(ValueError, match=message):
+        screen(board, "jlcpcb", None, states, pairs, allow_default_rules=True, standard=standard)
+
+
+def test_selected_pair_errors_remain_in_the_state_receipt(tmp_path):
+    from kicad_tools.creepage.finished_width import voltage_states
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    pairs = [("RAIL", "MISS"), ("RAIL", "RAIL"), ("RAIL", "RETURN")]
+    state = voltage_states(PCB.load(board), board, {"on": {"RAIL": 250}}, pairs)["on"]
+    assert not state["gate_passed"]
+    assert {row["reason"] for row in state["unresolved_pairs"]} == {
+        "unknown_net",
+        "identical_nets",
+        "no_potential",
+    }
+
+
 def test_pair_groups_feed_the_same_electrical_screen(tmp_path, monkeypatch, capsys):
     from kicad_tools.cli import main
     from kicad_tools.creepage import finished_width
