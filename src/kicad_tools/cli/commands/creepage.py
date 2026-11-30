@@ -548,7 +548,16 @@ def _witness_cell(p: CreepagePair) -> str:
     if not w:
         return "-"
     x, y = w["point_a_mm"]
-    return f"{x:.3f},{y:.3f} {w['item_a']} -> {w['item_b']}"
+    label = f"{x:.3f},{y:.3f} {w['item_a']} -> {w['item_b']}"
+    if p.outer_face_copper_gaps is None:
+        return label
+    if not p.outer_face_copper_gaps:
+        return f"{label} (internal witness, neither outer face carries both nets)"
+    gaps = ", ".join(
+        f"{face} {gap['direct_gap_mm']:.4f} mm {gap['item_a']} -> {gap['item_b']}"
+        for face, gap in p.outer_face_copper_gaps.items()
+    )
+    return f"{label} (internal witness, direct outer copper gaps: {gaps})"
 
 
 def _render_table_selected(report: CreepageReport, *, show_witness: bool = False) -> None:

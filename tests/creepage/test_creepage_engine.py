@@ -1510,3 +1510,39 @@ def test_npth_with_annular_copper_is_a_floating_conductor(tmp_path):
     assert pair.creepage_mm == pytest.approx(0.8 + 0.8, abs=1e-2)
     assert not pair.passed
     assert report.netless_items == 1
+
+
+@pytest.mark.parametrize("faces", [("F.Cu", "B.Cu"), ("B.Cu",), ()])
+def test_buried_pair_reports_direct_outer_face_gaps(tmp_path, faces):
+    from kicad_tools.cli.commands.creepage import _witness_cell
+
+    source = board_source(with_slot=False).split("  (footprint")[0]
+    source = source.replace('(31 "B.Cu" signal)', '(1 "In1.Cu" signal)\n    (31 "B.Cu" signal)')
+    for layer, gap in [("In1.Cu", 0.2), ("F.Cu", 1.0), ("B.Cu", 2.5)]:
+        if layer != "In1.Cu" and layer not in faces:
+            continue
+        for net, y in [(1, 107), (2, 108 + gap)]:
+            source += (
+                f'(segment (start 110 {y}) (end 130 {y}) (width 1) (layer "{layer}") (net {net}))\n'
+            )
+    pcb = _load(tmp_path, source + ")")
+    report = compute_creepage_census(pcb, resolve_hv_nets(pcb, "HV", _hv_map()), min_mm=1.5)
+    pair = _conductor_pair(report, "GND")
+    assert pair.layer == "In1.Cu" and pair.clearance_mm == pytest.approx(0.2, abs=1e-4)
+    assert not report.gate_passed
+    payload = pair.to_dict()
+    assert payload["witness_layer_location"] == "internal_copper_layer"
+    face_gaps = payload["net_pair_outer_face_copper_gaps"]
+    assert set(face_gaps) == set(faces)
+    for layer in faces:
+        gap = face_gaps[layer]
+        assert gap["direct_gap_mm"] == (1.0 if layer == "F.Cu" else 2.5)
+        assert math.dist(gap["point_a_mm"], gap["point_b_mm"]) == pytest.approx(
+            gap["direct_gap_mm"]
+        )
+        assert gap["item_a"].startswith("segment") and gap["item_b"].startswith("segment")
+        assert layer in _witness_cell(pair)
+    if not faces:
+        assert "neither outer face" in _witness_cell(pair)
+    for edge in (row for row in report.pairs if row.kind == "edge"):
+        assert "witness_layer_location" not in edge.to_dict()
