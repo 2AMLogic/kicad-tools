@@ -205,6 +205,42 @@ def _screen(board: Path, manufacturer: str = "jlc", order: dict | None = None) -
     return screen(board, manufacturer, order, {}, [], allow_default_rules=True)
 
 
+@pytest.mark.parametrize("explicit_stack", [False, True])
+def test_path_rules_follow_board_copper(tmp_path, native_screen, explicit_stack):
+    board = tmp_path / "clamp.kicad_pcb"
+    source = clamp_board()
+    if explicit_stack:
+        source = source.replace(
+            '(31 "B.Cu" signal)',
+            '(2 "In1.Cu" power) (4 "In2.Cu" power) (31 "B.Cu" signal)',
+        ).replace(
+            "(setup ",
+            '(setup (stackup (layer "F.Cu" (type "copper") (thickness 0.070)) '
+            '(layer "In1.Cu" (type "copper") (thickness 0.061)) '
+            '(layer "In2.Cu" (type "copper") (thickness 0.061)) '
+            '(layer "B.Cu" (type "copper") (thickness 0.070))) ',
+        )
+    board.write_text(source)
+    write_sidecar(tmp_path)
+    rules = _screen(board, manufacturer="jlcpcb")["current_paths"]["design_rules"]
+    assert rules["min_clearance_mm"] == pytest.approx(0.15 if explicit_stack else 0.127)
+    assert rules["copper_oz"] == (2.0 if explicit_stack else 1.0)
+    assert rules["stackup_outer_oz"] == (2.0 if explicit_stack else None)
+    assert rules["stackup_inner_oz"] == (pytest.approx(61 / 35) if explicit_stack else None)
+
+
+def test_inner_copper_uses_only_its_matching_dfm_entry():
+    from kicad_tools.manufacturers import get_profile
+
+    profile = get_profile("jlcpcb")
+    ordinary = profile.get_design_rules(4, 1.0)
+    heavy_inner = profile.get_design_rules(4, 1.0, inner_copper_oz=61 / 35)
+    assert ordinary.trace_width_warning_mm == pytest.approx(0.1524)
+    assert heavy_inner.inner_copper_oz == pytest.approx(61 / 35)
+    assert heavy_inner.trace_width_warning_mm is None
+    assert profile.get_design_rules(4, 1.0) == ordinary
+
+
 def test_tap_touching_the_rail_only_at_nominal_changes_every_proof(tmp_path, native_screen):
     board = tmp_path / "clamp.kicad_pcb"
     board.write_text(clamp_board())
@@ -594,6 +630,7 @@ def test_lower_bound_resolution_is_path_ampacity_s(trace_class, default, classes
 
     tolerance, fallback, origin, note = _lower_binding(spec, overrides, process_tolerance, "jlcpcb")
 
-    assert (tolerance, fallback, origin) == rule._resolve_tolerance(spec, design_rules, results)
+    binding = rule._resolve_tolerance(spec, design_rules, results)
+    assert (tolerance, fallback, origin) == (binding.tolerance, binding.fallback, binding.source)
     assert origin == source
     assert (note is not None) == bool(results.violations)

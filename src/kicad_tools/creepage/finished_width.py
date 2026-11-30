@@ -25,6 +25,7 @@ from kicad_tools.creepage.standards import CreepageStandard, get_standard
 from kicad_tools.geometry.copper import segment_centerline_distance
 from kicad_tools.manufacturers import get_profile
 from kicad_tools.manufacturers.base import TraceWidthTolerance, load_trace_width_tolerance
+from kicad_tools.physics.stackup import stackup_copper_oz
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.sexp import parse_string, source_span
 from kicad_tools.sidecars import resolve_project_rules
@@ -497,8 +498,12 @@ def _declared_paths(pcb_path: Path, source: str, manufacturer: str) -> dict | No
         loaded = load_current_path_sidecar(sidecar)
     except ValueError as exc:
         raise ValueError(f"current-paths sidecar {sidecar}: {exc}") from exc
-    layers = len(PCB.load(pcb_path).copper_layers)
-    design_rules = get_profile(manufacturer).get_design_rules(layers, 1.0)
+    pcb = PCB.load(pcb_path)
+    layers = len(pcb.copper_layers)
+    outer_oz, inner_oz = stackup_copper_oz(pcb)
+    design_rules = get_profile(manufacturer).get_design_rules(
+        layers, outer_oz if outer_oz is not None else 1.0, strict=True, inner_copper_oz=inner_oz
+    )
     cases: dict[tuple[TraceWidthTolerance, TraceWidthTolerance | None], str] = {}
     specs = []
     notes = []
@@ -523,6 +528,8 @@ def _declared_paths(pcb_path: Path, source: str, manufacturer: str) -> dict | No
         "sidecar": sidecar,
         "layers": layers,
         "design_rules": design_rules,
+        "stackup_outer_oz": outer_oz,
+        "stackup_inner_oz": inner_oz,
         "specs": specs,
         "notes": notes,
         "lower": lower,
@@ -895,6 +902,8 @@ def screen(
             "design_rules": {
                 "layers": declared["layers"],
                 "copper_oz": rules_used.outer_copper_oz,
+                "stackup_outer_oz": declared["stackup_outer_oz"],
+                "stackup_inner_oz": declared["stackup_inner_oz"],
                 "min_clearance_mm": rules_used.min_clearance_mm,
                 "min_hole_to_hole_mm": rules_used.min_hole_to_hole_mm,
             },
