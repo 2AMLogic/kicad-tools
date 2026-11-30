@@ -1406,6 +1406,29 @@ class MountingHoleDeclaration(SpecModel):
         return source
 
 
+class StraightLeadPitch(SpecModel):
+    """Free pitch of two straight round component leads, measured before insertion."""
+
+    pads: tuple[str, str]
+    pitch: DimensionLimits
+    source: str
+
+    @field_validator("pads", mode="before")
+    @classmethod
+    def _normalize_pair(cls, pads: Any) -> Any:
+        if isinstance(pads, (list, tuple)):
+            return tuple(str(p).strip() if type(p) in (int, str) else p for p in pads)
+        return pads
+
+    @model_validator(mode="after")
+    def _validate_pair(self) -> StraightLeadPitch:
+        if not all(self.pads) or self.pads[0] == self.pads[1]:
+            raise ValueError("lead_pitch requires two distinct non-empty pad numbers")
+        if not self.source.strip():
+            raise ValueError("lead_pitch requires a source for the component pitch interval")
+        return self
+
+
 class BOMEntry(SpecModel):
     """Per-reference BOM mapping for explicit part assignment.
 
@@ -1431,6 +1454,7 @@ class BOMEntry(SpecModel):
     exempt_reason: str | None = Field(
         default=None, description="Why the ref is exempt (required when 'exempt' is set)"
     )
+    lead_pitch: StraightLeadPitch | None = None
     lead: LeadProfile | None = Field(
         default=None,
         description=(
