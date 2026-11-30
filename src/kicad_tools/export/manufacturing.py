@@ -2308,10 +2308,11 @@ class ManufacturingPackage:
         ``None`` appends the validation error to ``result``: the caller
         stops with nothing written.
         """
+        from ..manufacturers import canonical_manufacturer_id
         from .stackup import stackup_ordering_record
 
         try:
-            if self.manufacturer not in {"jlcpcb", "jlcpcb-tier1"}:
+            if canonical_manufacturer_id(self.manufacturer) not in {"jlcpcb", "jlcpcb-tier1"}:
                 raise ValueError("JLCPCB construction requires a JLCPCB manufacturer")
             record = stackup_ordering_record(self.pcb_path, stackup_id)
             return str(record["pcb_sha256"])
