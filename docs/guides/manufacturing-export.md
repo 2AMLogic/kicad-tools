@@ -1098,7 +1098,9 @@ output is unchanged.
 - `coverage.status` is `complete` only when both faces' copper members were
   read, no copper without an X2 net attribute lies within the reach, and no
   named net of a measured pair resolves to no class while classes are in use.
-  Otherwise `reasons` names `<Layer>:missing_artwork`,
+  A face that plots a named net but too few objects for a pair is held to the
+  same rule: with no target to judge against, it is `incomplete` too (Issue
+  #11064). Otherwise `reasons` names `<Layer>:missing_artwork`,
   `<Layer>:unattributed_copper` or `<Layer>:unresolved_class`, and the
   findings of the measured faces are kept; a zero is only a measured zero
   under complete coverage.
