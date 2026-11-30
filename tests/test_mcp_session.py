@@ -6,6 +6,9 @@ start_session -> query_move -> apply_move -> commit/rollback
 Also tests thread safety, session expiry, and the SessionManager class.
 """
 
+import dataclasses
+import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -990,6 +993,54 @@ class TestSessionManagerThreadSafety:
                 future.result()
 
         assert len(errors) == 0
+
+        rollback_session(session_id)
+
+    def test_concurrent_query_move_results_match_sequential(self, session_pcb_path: str) -> None:
+        """Concurrent query_move calls to different targets each return what the same query
+        returns when run alone, and leave every component where it was (#11072)."""
+        num_threads = 5
+        targets = [(20.0 + i, 20.0 + 2.0 * i) for i in range(num_threads)]
+
+        def signature(result) -> dict:
+            data = dataclasses.asdict(result)
+            if data["drc_preview"] is not None:
+                data["drc_preview"]["check_time_ms"] = 0
+            return data
+
+        # Each query alone on its own fresh session is the expected answer.
+        expected = []
+        for x, y in targets:
+            baseline_id = start_session(session_pcb_path).session_id
+            expected.append(signature(query_move(baseline_id, "R1", x, y)))
+            rollback_session(baseline_id)
+
+        session_id = start_session(session_pcb_path).session_id
+        session = get_session_manager().get(session_id).session
+        positions_before = {c.ref: (c.x, c.y, c.rotation) for c in session._optimizer.components}
+
+        start_together = threading.Barrier(num_threads)
+        results: dict[int, dict] = {}
+
+        def run_query(i: int) -> None:
+            start_together.wait(timeout=10)
+            results[i] = signature(query_move(session_id, "R1", *targets[i]))
+
+        # A tiny switch interval makes the interpreter hand the GIL over inside
+        # query_move rather than after it returns, which is what exposes the race.
+        switch_interval = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)
+        try:
+            with ThreadPoolExecutor(max_workers=num_threads) as executor:
+                futures = [executor.submit(run_query, i) for i in range(num_threads)]
+                for future in as_completed(futures):
+                    future.result()
+        finally:
+            sys.setswitchinterval(switch_interval)
+
+        assert [results[i] for i in range(num_threads)] == expected
+        positions_after = {c.ref: (c.x, c.y, c.rotation) for c in session._optimizer.components}
+        assert positions_after == positions_before
 
         rollback_session(session_id)
 

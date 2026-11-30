@@ -325,3 +325,99 @@ def test_without_a_cut_corner_the_roundrect_is_ordinary(tmp_path: Path, plain: s
     outline, exact = _offset_pad_outline(tmp_path, tokens)
     assert exact
     assert outline.symmetric_difference(plain_outline).area == pytest.approx(0.0, abs=1e-9)
+
+
+_STACK_PAD = """(kicad_pcb (version 20240108) (generator "t") (generator_version "8.0")
+  (general (thickness 1.6)) (paper "A4")
+  (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user))
+  (setup (pad_to_mask_clearance 0)) (net 0 "") (net 1 "SENSE")
+  (footprint "T:P" (layer "F.Cu") (uuid "p3") (at 12 14)
+    (property "Reference" "P3" (at 0 -3 0) (layer "F.SilkS") (uuid "r3"))
+    (pad "1" thru_hole roundrect (at 0 0) (size 4 4) (drill 0.4)
+      (layers "*.Cu") {front} (net 1 "SENSE") (uuid "pp3") {stack})))
+"""
+
+_STACK_LAYERS = ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")
+_SQUARE_AREA = 16.0
+
+
+def _stack_pad(tmp_path: Path, *, front: str = "(roundrect_rratio 0.1)", stack: str = ""):
+    """``(footprint, pad)`` of the plated 4 x 4 mm roundrect P3.1 on a four-layer board.
+
+    ``front`` is the front land's own ``(roundrect_rratio)`` token and ``stack``
+    its ``(padstack ...)``; either may be empty.
+    """
+    from kicad_tools.schema.pcb import PCB
+
+    path = tmp_path / "stack_pad.kicad_pcb"
+    path.write_text(_STACK_PAD.format(front=front, stack=stack))
+    footprint = PCB.load(str(path)).get_footprint("P3")
+    return footprint, footprint.pads[0]
+
+
+def _stack_outlines(tmp_path: Path, stack: str) -> dict:
+    from kicad_tools.geometry.copper import padstack_copper_outlines
+
+    footprint, pad = _stack_pad(tmp_path, stack=stack)
+    outlines = padstack_copper_outlines(footprint, pad, _STACK_LAYERS)
+    assert outlines is not None
+    return outlines
+
+
+def _rounded_area(radius: float) -> float:
+    return _SQUARE_AREA - (4 - math.pi) * radius**2
+
+
+@pytest.mark.parametrize(
+    "stack",
+    [
+        pytest.param(
+            '(padstack (mode front_inner_back) (layer "Inner" (shape roundrect) (size 4 4)) '
+            '(layer "B.Cu" (shape roundrect) (size 4 4)))',
+            id="front_inner_back",
+        ),
+        pytest.param(
+            '(padstack (mode custom) (layer "In1.Cu" (shape roundrect) (size 4 4)) '
+            '(layer "In2.Cu" (shape roundrect) (size 4 4)) '
+            '(layer "B.Cu" (shape roundrect) (size 4 4)))',
+            id="custom",
+        ),
+    ],
+)
+def test_padstack_layer_without_a_ratio_is_square(tmp_path: Path, stack):
+    """Issue #11060: an omitted padstack ``(roundrect_rratio)`` is 0, not 0.25 or the front's.
+
+    KiCad 10 plots such a layer as a square and writes an explicit zero on save;
+    the front land keeps its own authored ratio of 0.1.
+    """
+    outlines = _stack_outlines(tmp_path, stack)
+    assert set(outlines) == set(_STACK_LAYERS)
+    for layer in ("In1.Cu", "In2.Cu", "B.Cu"):
+        assert outlines[layer].area == pytest.approx(_SQUARE_AREA, abs=1e-9), layer
+    assert outlines["F.Cu"].area == pytest.approx(_rounded_area(0.4), rel=1e-3)
+
+
+@pytest.mark.parametrize("ratio", ["0", "0.25", "0.5"])
+def test_padstack_layer_keeps_its_authored_ratio(tmp_path: Path, ratio):
+    """An explicit ratio on the shared inner layer is honoured; the back land, left out, is square."""
+    stack = (
+        '(padstack (mode front_inner_back) (layer "Inner" (shape roundrect) (size 4 4) '
+        f'(roundrect_rratio {ratio})) (layer "B.Cu" (shape roundrect) (size 4 4)))'
+    )
+    outlines = _stack_outlines(tmp_path, stack)
+    expected = _SQUARE_AREA if float(ratio) == 0 else _rounded_area(float(ratio) * 4.0)
+    for layer in ("In1.Cu", "In2.Cu"):
+        assert outlines[layer].area == pytest.approx(expected, rel=1e-3), layer
+    assert outlines["B.Cu"].area == pytest.approx(_SQUARE_AREA, abs=1e-9)
+    assert outlines["F.Cu"].area == pytest.approx(_rounded_area(0.4), rel=1e-3)
+
+
+def test_top_level_roundrect_without_a_ratio_keeps_kicads_default(tmp_path: Path):
+    """The 0.25 default stays with the pad's own land, which has no padstack layers."""
+    from kicad_tools.geometry.copper import pad_copper_outline, padstack_copper_outlines
+
+    footprint, pad = _stack_pad(tmp_path, front="")
+    assert padstack_copper_outlines(footprint, pad, _STACK_LAYERS) is None
+    outline = pad_copper_outline(pad, footprint.position, footprint.rotation)
+    assert outline.area == pytest.approx(_rounded_area(1.0), rel=1e-3)

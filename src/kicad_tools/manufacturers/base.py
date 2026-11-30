@@ -8,6 +8,7 @@ manufacturer profiles that can be used across different fabrication houses.
 from __future__ import annotations
 
 import fnmatch
+import math
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
@@ -795,6 +796,8 @@ class DesignRules:
     # ``None`` means no tolerance data is recorded for this fab: path ampacity
     # is checked at nominal artwork width only and says so.
     trace_width_tolerance: TraceWidthTolerance | None = None
+    # Overall plated slot length divided by tool diameter. None leaves slots ungraded.
+    min_plated_slot_length_width_ratio: float | None = None
 
     def __post_init__(self) -> None:
         """Enforce ``min_inner_clearance_mm <= min_clearance_mm`` (Issue #9113).
@@ -807,6 +810,9 @@ class DesignRules:
         rather than in the YAML loader, also covers ``dataclasses.replace``
         and hand-built profiles.
         """
+        ratio = self.min_plated_slot_length_width_ratio
+        if ratio is not None and (not math.isfinite(ratio) or ratio < 1):
+            raise ValueError("min_plated_slot_length_width_ratio must be finite and at least 1")
         inner = self.min_inner_clearance_mm
         if inner is not None and inner > self.min_clearance_mm:
             raise ValueError(
@@ -894,6 +900,7 @@ class DesignRules:
             "blind_buried_vias_supported": self.blind_buried_vias_supported,
             "micro_vias_supported": self.micro_vias_supported,
             "trace_width_warning_mm": self.trace_width_warning_mm,
+            "min_plated_slot_length_width_ratio": self.min_plated_slot_length_width_ratio,
             "trace_width_tolerance": (
                 self.trace_width_tolerance.to_dict()
                 if self.trace_width_tolerance is not None
@@ -1221,6 +1228,7 @@ class ManufacturerProfile:
         *,
         strict: bool = False,
         construction: str | None = None,
+        inner_copper_oz: float | None = None,
     ) -> DesignRules:
         """Effective design rules: profile rules tightened by the DFM table.
 
@@ -1232,8 +1240,12 @@ class ManufacturerProfile:
         ``construction`` (Issue #10925) is a recognised factory construction
         id; its entry is looked up first and exactly, see
         :meth:`get_dfm_entry`.
+        For an explicit multilayer stack, pass its inner copper weight to look
+        up the measured floors for that construction.
         """
         rules = self._base_design_rules(layers, copper_oz, strict=strict)
+        if layers > 2 and inner_copper_oz is not None:
+            rules = replace(rules, inner_copper_oz=inner_copper_oz)
         if self.dfm_thresholds is None:
             return rules
         inner = float(rules.inner_copper_oz) if layers > 2 else 0.0

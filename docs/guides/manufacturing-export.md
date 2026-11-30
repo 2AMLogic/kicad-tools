@@ -56,6 +56,30 @@ requirements:
 
 This example covers the mounting pattern. For a 10.08 mm pitch with a 10.10 mm drawing maximum, preflight reports a finished upper limit of 10.13 mm and a 0.03 mm overrun. The export manifest records both ends and the source under `assembly_mounting_hole_fit.data.pitch[].fabricated`. An absent or inapplicable tolerance leaves the finished pitch unassessed and keeps the nominal result visible. Verify finished pitch on the physical boards according to the order's inspection requirements.
 
+For radial parts whose drawing specifies the pitch of the component leads, add a
+`lead_pitch` to the BOM assignment. Both named pads need verified round lead
+diameters through `lead` or `pad_leads`.
+
+```yaml
+bom_entries:
+  - ref: C1-C40
+    part: ADCR-S03R0SA256MB
+    lead: {shape: round, diameter_mm: 0.85, source: "Abracon ADCR-S03R0S rev E, p. 2"}
+    lead_pitch:
+      pads: ["1", "2"]
+      pitch: {min_mm: 7.0, max_mm: 8.0}
+      source: "Abracon ADCR-S03R0S rev E, p. 2"
+```
+
+Each round hole allows a straight lead to move by half its diametral clearance.
+The sum of those two distances must cover the worst difference between component
+and hole pitch. Each lead must also fit its own hole. The `assembly_lead_pitch`
+result records nominal fit and the applicable order limits. Supply a sourced
+hole-to-hole pitch tolerance for the selected fabrication process to assess the
+finished pair. An individual hole's position tolerance needs a separate
+engineering interpretation. Check insertion and solder fill on the physical assembly.
+
+
 ## The Editable Project: One Basename, One Working Revision
 
 KiCad opens a project through one basename: `board.kicad_pro` pairs with
@@ -911,6 +935,83 @@ lies outside the opening still counts when its edge reaches it.
 The result is `OK` when coverage is complete and every intersection is
 declared, and `WARN` otherwise; it never blocks the export. A standard export
 does not run the measurement.
+
+## Exposed Copper Spacing at a Conductor-Space Reduction (`--exposed-space-*`)
+
+A fabricator that publishes a percentage reduction in *conductor space*
+states a different model from a track-width tolerance. The finished gap between
+two conductors is `nominal_gap × (1 − reduction)`, and it applies to every
+different-net pair on an exposed face, pad-to-trace and pad-to-pad included.
+Native DRC measures the nominal artwork, so a 2.53702 mm front gap that a 30 %
+reduction takes to 1.77591 mm passes it and misses a 2.50 mm project target.
+The opt-in screen measures the Gerber copper the export has just written --
+traces, pad and via flashes, and regions -- and reports every different-net gap
+whose reduced bound is below the target (Issue #10995):
+
+```bash
+kct export board.kicad_pcb --mfr jlcpcb --format json \
+  --exposed-space-reduction 30 \
+  --exposed-space-target 2.5 \
+  --exposed-space-reduction-source "https://www.multi-circuit-boards.eu/en/quality/manufacturing-tolerances.html" \
+  --exposed-space-target-source "project routing class"
+```
+
+All four options are required together and none has a default: the screen has
+no built-in per-fabricator percentage. A missing option, a reduction outside
+`0 < PCT < 100`, a non-positive or non-finite target, or an empty source is
+refused with an error before any output is written. Without the options the
+export does not run the screen and its output is unchanged.
+
+```json
+{
+  "name": "exposed_space_screen",
+  "status": "WARN",
+  "data": {
+    "model": {
+      "space_reduction_pct": 30.0, "reduction_factor": 0.7,
+      "target_mm": 2.5, "reach_mm": 3.571429,
+      "reduction_source": "https://www.multi-circuit-boards.eu/...",
+      "target_source": "project routing class"
+    },
+    "faces": {
+      "F": {"layer": "F.Cu", "status": "complete", "features": 12,
+            "candidate_pairs": 3, "findings": 1}
+    },
+    "findings": [
+      {"face": "F", "layer": "F.Cu", "net_a": "GND", "net_b": "VCC",
+       "a": {"kind": "pad", "component": "U1", "pad": "3"},
+       "b": {"kind": "trace"},
+       "nominal_gap_mm": 2.53702, "bound_mm": 1.775914, "target_mm": 2.5,
+       "overlap_mm2": 0.0, "closest_points_mm": [[110.0, 60.5], [110.0, 63.03702]]}
+    ],
+    "summary": {"findings": 1, "by_face": {"F": 1, "B": 0}},
+    "coverage": {"status": "complete", "reasons": []}
+  }
+}
+```
+
+- Each finding names the nominal edge-to-edge gap, the reduced bound, the face
+  and layer, the net pair, the object kinds (`trace`, `pad`, `via` or
+  `region`), the closest points of the two boundaries in the board's sheet
+  frame, and the target and reduction with their sources. A zero gap is a
+  tangent (`overlap_mm2` zero) or an overlap (`overlap_mm2` positive).
+- Same-net pairs are excluded: copper of one named net is not spaced against
+  itself. Copper plotted with no net is measured against every neighbour.
+- `coverage.status` is `complete` only when both faces' copper members were
+  read and no copper without an X2 net attribute lies within the target's
+  reach. Otherwise `reasons` names `<Layer>:missing_artwork` or
+  `<Layer>:unattributed_copper`, and the findings of the measured faces are
+  kept; a zero is only a measured zero under complete coverage.
+- **The bound is a layout target, not an insulation verdict.** No voltage-based
+  threshold is applied. The supplier's submitted-artwork minimum
+  (`min_artwork_gap_mm` of `kct finished-width`) and track-width tolerances
+  are separate inputs: neither is read here, and no percentage is stacked on
+  geometry another model already widened. Edge-to-board, mask-to-copper,
+  cross-layer and slot or drill checks have their own models.
+
+The result is `OK` only with complete coverage and no finding, and `WARN`
+otherwise; it never blocks the export. A standard export does not run the
+screen.
 
 ## Publish Only Reviewed Copper (`--verify-reviewed-copper`)
 

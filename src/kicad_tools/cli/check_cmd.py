@@ -5139,7 +5139,10 @@ def _print_violation(v: DRCViolation, verbose: bool, indent: str = "  ") -> None
         if v.layer:
             print(f"{indent}    Layer: {v.layer}")
         if v.actual_value is not None and v.required_value is not None:
-            print(f"{indent}    Actual: {v.actual_value:.3f}mm, Required: {v.required_value:.3f}mm")
+            unit = f" {v.value_unit}" if v.value_unit else "mm"
+            print(
+                f"{indent}    Actual: {v.actual_value:.3f}{unit}, Required: {v.required_value:.3f}{unit}"
+            )
         if v.items:
             print(f"{indent}    Items: {', '.join(v.items)}")
         if v.nets and not net_shown:
@@ -5353,6 +5356,26 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
             elif not element_tolerance and tolerance:
                 line += " (nominal only: no tolerance applied to this row)"
             print(line)
+        for estimate in record.get("parallel_thermal", ()):
+            print(
+                f"    Parallel member screen ({estimate['status']}, {estimate['target_rise_c']:g} °C target). {estimate['model']}"
+            )
+            if estimate["limitation"]:
+                print(f"      {estimate['limitation']}")
+            for member in estimate["members"]:
+                thickness = member["copper_thickness_mm"] * 1000
+                print(f"      {member['layer']} ({thickness:g} µm copper)")
+                for label in ("nominal", "all_lower", "independent_worst"):
+                    case = member[label]
+                    if case is None:
+                        continue
+                    section = member["sections"][case["limiting_section_index"]]
+                    print(
+                        f"        {label.replace('_', ' ')} {case['current_a']:.3f} A, "
+                        f"{case['resistance_ohm'] * 1000:.3f} mΩ, estimated {case['estimated_rise_c']:.2f} °C, "
+                        f"limiting section {case['limiting_width_mm']:.3f} mm from "
+                        f"{tuple(section['start'])} to {tuple(section['end'])}"
+                    )
         for row in record.get("via_rows", ()):
             print(f"    {_via_row_text(row)}")
         for item in named:
