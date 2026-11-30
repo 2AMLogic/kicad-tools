@@ -65,14 +65,35 @@ one function for each:
   loss, it is conservative (real traces shed heat, so the true fusing
   current is higher), and it grows without bound as the pulse shortens, so
   it is only meaningful for a *declared*, finite pulse duration.
+
+Current sharing along a via row (Issue #10958)
+----------------------------------------------
+
+:func:`via_barrel_current_capacity` rates one barrel, and the
+``path_ampacity`` rule sums it over the barrels of a proved-parallel group.
+That sum presumes ideal current sharing. The copper *between* the barrels
+-- the rails on both joined layers -- has resistance of its own, so the
+barrel nearest the entry or the exit carries more than its equal share: a
+row can pass the aggregate rating while its hottest barrel exceeds its own
+limit. :func:`via_row_current_sharing` solves the row as a 1-D resistive
+ladder (two rails, one rung per barrel, the current injected where the
+path's copper enters one rail and extracted where it leaves the other) and
+returns each barrel's share. It is a comparative screening estimate, not a
+thermal simulation: heat is not coupled between barrels and AC effects are
+ignored.
 """
 
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from kicad_tools.physics.constants import COPPER_CONDUCTIVITY
+
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from kicad_tools.manufacturers import DesignRules
     from kicad_tools.schema.pcb import PCB
 
@@ -207,6 +228,323 @@ def via_drill_for_current(current_a: float) -> float:
     # Invert the plated annulus used by via_barrel_current_capacity.
     plating = VIA_PLATING_THICKNESS_MM
     return max(0.0, area_mm2 / (math.pi * plating) - plating)
+
+
+# --- Resistive current sharing along a via row (Issue #10958) -------------
+
+#: Volumetric resistivity of copper at 20 C in ohm·mm, so that
+#: ``R = COPPER_RESISTIVITY_OHM_MM * length_mm / area_mm2``. The inverse of
+#: :data:`~kicad_tools.physics.constants.COPPER_CONDUCTIVITY` (5.8e7 S/m).
+COPPER_RESISTIVITY_OHM_MM = 1000.0 / COPPER_CONDUCTIVITY
+
+
+def via_barrel_resistance_ohm(
+    drill_mm: float,
+    barrel_length_mm: float,
+    plating_mm: float = VIA_PLATING_THICKNESS_MM,
+) -> float:
+    """End-to-end resistance (ohm) of one plated barrel.
+
+    The same plating annulus :func:`via_barrel_current_capacity` rates
+    (``pi * t * (drill + t)``) over the plated ``barrel_length_mm``.
+    ``math.inf`` for a barrel with no conducting copper or no length, so a
+    caller building a ladder never divides by zero.
+    """
+    if drill_mm <= 0 or plating_mm <= 0 or barrel_length_mm <= 0:
+        return math.inf
+    area_mm2 = math.pi * plating_mm * (drill_mm + plating_mm)
+    return COPPER_RESISTIVITY_OHM_MM * barrel_length_mm / area_mm2
+
+
+def via_barrel_temperature_rise(
+    current_a: float,
+    drill_mm: float,
+    plating_mm: float = VIA_PLATING_THICKNESS_MM,
+) -> float:
+    """Rise (C) at which :func:`via_barrel_current_capacity` returns ``current_a``.
+
+    The inverse of the barrel screen, so a barrel carrying more than its
+    10 C rating can be reported with the rise its current projects.
+    ``math.inf`` when the barrel has no conducting copper.
+    """
+    if current_a <= 0:
+        return 0.0
+    if drill_mm <= 0 or plating_mm <= 0:
+        return math.inf
+    area_mm2 = math.pi * plating_mm * (drill_mm + plating_mm)
+    area_mils2 = area_mm2 / (_MM_PER_MIL**2)
+    rated = _K_EXTERNAL * area_mils2**_AREA_EXPONENT
+    return float((current_a / rated) ** (1.0 / _DELTA_T_EXPONENT))
+
+
+@dataclass(frozen=True)
+class RailSpan:
+    """One constant-section stretch of a rail between two consecutive stations.
+
+    ``width_mm`` of foil ``thickness_mm`` thick carries ``width * thickness``
+    of copper; ``extra_area_mm2`` is any conductor bonded in parallel over
+    the whole stretch (a buttress wire soldered along the trace). A stretch
+    with neither is an open circuit.
+    """
+
+    length_mm: float
+    width_mm: float
+    thickness_mm: float
+    extra_area_mm2: float = 0.0
+
+    @property
+    def area_mm2(self) -> float:
+        copper = max(self.width_mm, 0.0) * max(self.thickness_mm, 0.0)
+        return copper + max(self.extra_area_mm2, 0.0)
+
+    @property
+    def resistance_ohm(self) -> float:
+        area = self.area_mm2
+        if area <= 0 or self.length_mm <= 0:
+            return math.inf
+        return COPPER_RESISTIVITY_OHM_MM * self.length_mm / area
+
+
+@dataclass(frozen=True)
+class BarrelLoad:
+    """What the ladder says one barrel of a row carries.
+
+    Attributes:
+        station_mm: Position of the barrel along the ladder, in mm from the
+            ladder's first station.
+        drill_mm: Finished hole.
+        current_a: Estimated current in the barrel.
+        share: ``current_a`` as a fraction of the row's current.
+        capacity_a: The barrel's own :func:`via_barrel_current_capacity`.
+        rise_c: Temperature rise the current projects, from
+            :func:`via_barrel_temperature_rise`.
+    """
+
+    station_mm: float
+    drill_mm: float
+    current_a: float
+    share: float
+    capacity_a: float
+    rise_c: float
+
+
+@dataclass(frozen=True)
+class ViaRowSharing:
+    """Per-barrel result of :func:`via_row_current_sharing`."""
+
+    barrels: tuple[BarrelLoad, ...]
+    delta_t_c: float
+
+    @property
+    def hottest_index(self) -> int:
+        """Index of the barrel projecting the highest temperature rise.
+
+        With equal drills that is the barrel carrying the most current; with
+        unequal ones a wider barrel can carry more current yet run cooler
+        than a narrow neighbour, so the rise -- current against the barrel's
+        own limit -- decides.
+        """
+        return max(
+            range(len(self.barrels)),
+            key=lambda i: (self.barrels[i].rise_c, self.barrels[i].current_a),
+        )
+
+    @property
+    def hottest(self) -> BarrelLoad:
+        return self.barrels[self.hottest_index]
+
+
+def _solve_linear(matrix: list[list[float]], rhs: list[float]) -> list[float]:
+    """Gaussian elimination with partial pivoting for a small dense system."""
+    n = len(rhs)
+    augmented = [row[:] + [rhs[i]] for i, row in enumerate(matrix)]
+    for col in range(n):
+        pivot = max(range(col, n), key=lambda r: abs(augmented[r][col]))
+        if abs(augmented[pivot][col]) < 1e-300:
+            raise ValueError("singular ladder: the entry and exit are not connected by copper")
+        augmented[col], augmented[pivot] = augmented[pivot], augmented[col]
+        inverse = 1.0 / augmented[col][col]
+        pivot_row = augmented[col]
+        for r in range(col + 1, n):
+            factor = augmented[r][col] * inverse
+            if factor == 0.0:
+                continue
+            row = augmented[r]
+            for c in range(col, n + 1):
+                row[c] -= factor * pivot_row[c]
+    solution = [0.0] * n
+    for r in range(n - 1, -1, -1):
+        row = augmented[r]
+        total = row[n] - sum(row[c] * solution[c] for c in range(r + 1, n))
+        solution[r] = total / row[r]
+    return solution
+
+
+def resistive_ladder_currents(
+    rail_a_ohm: Sequence[float],
+    rail_b_ohm: Sequence[float],
+    rungs: Sequence[tuple[int, float]],
+    *,
+    entry: int,
+    exit: int,
+    current_a: float,
+) -> tuple[float, ...]:
+    """Current through each rung of a two-rail resistive ladder, in amps.
+
+    The ladder has ``len(rail_a_ohm) + 1`` stations. ``rail_a_ohm[k]`` is
+    the resistance between stations ``k`` and ``k + 1`` on rail A and
+    ``rail_b_ohm[k]`` the same on rail B; ``rungs`` lists ``(station,
+    resistance_ohm)`` per conductor joining the two rails there. ``current_a``
+    is injected into rail A at station ``entry`` and extracted from rail B
+    at station ``exit``. Every resistance is finite and positive, or
+    ``math.inf`` for a missing conductor. Returns the rung currents in the
+    order of ``rungs``, positive from rail A to rail B; their sum is
+    ``current_a``.
+
+    Raises:
+        ValueError: For inconsistent lengths, a station or rung out of
+            range, a non-positive current or a non-positive finite
+            resistance, or a ladder whose entry and exit are not joined by
+            any conductor.
+    """
+    stations = len(rail_a_ohm) + 1
+    if len(rail_b_ohm) + 1 != stations:
+        raise ValueError(f"rails differ in length: {len(rail_a_ohm)} vs {len(rail_b_ohm)} spans")
+    if not 0 <= entry < stations or not 0 <= exit < stations:
+        raise ValueError(f"entry {entry} / exit {exit} outside 0..{stations - 1}")
+    if not math.isfinite(current_a) or current_a <= 0:
+        raise ValueError(f"current_a must be finite and positive, got {current_a}")
+
+    def conductance(resistance_ohm: float, what: str) -> float:
+        if math.isnan(resistance_ohm) or resistance_ohm < 0:
+            raise ValueError(f"{what} resistance must be positive or inf, got {resistance_ohm}")
+        return 0.0 if math.isinf(resistance_ohm) else 1.0 / resistance_ohm
+
+    size = 2 * stations
+    admittance = [[0.0] * size for _ in range(size)]
+    injected = [0.0] * size
+
+    def link(node_a: int, node_b: int, g: float) -> None:
+        if g <= 0.0:
+            return
+        admittance[node_a][node_a] += g
+        admittance[node_b][node_b] += g
+        admittance[node_a][node_b] -= g
+        admittance[node_b][node_a] -= g
+
+    for k, (resistance_a, resistance_b) in enumerate(zip(rail_a_ohm, rail_b_ohm, strict=True)):
+        link(2 * k, 2 * k + 2, conductance(resistance_a, f"rail A span {k}"))
+        link(2 * k + 1, 2 * k + 3, conductance(resistance_b, f"rail B span {k}"))
+    for station, resistance_ohm in rungs:
+        if not 0 <= station < stations:
+            raise ValueError(f"rung station {station} outside 0..{stations - 1}")
+        if resistance_ohm == 0.0:
+            raise ValueError("rung resistance must be positive or inf, got 0")
+        link(2 * station, 2 * station + 1, conductance(resistance_ohm, f"rung at {station}"))
+    injected[2 * entry] += current_a
+    injected[2 * exit + 1] -= current_a
+
+    # A station where one rail has no copper and no barrel is an isolated
+    # node (two rails of different extent): it carries nothing, so it leaves
+    # the system -- unless the current itself is injected there.
+    live = [n for n in range(size) if any(admittance[n])]
+    if len(live) < size:
+        if any(injected[n] for n in range(size) if n not in live):
+            raise ValueError("the entry or exit station has no copper to carry the current")
+        index = {n: i for i, n in enumerate(live)}
+        admittance = [[admittance[n][m] for m in live] for n in live]
+        injected = [injected[n] for n in live]
+    else:
+        index = {n: n for n in range(size)}
+
+    # The admittance matrix is singular (potentials are defined up to a
+    # constant): pin the exit node at 0 V in place of its KCL row, which the
+    # remaining rows already imply because the injected currents sum to zero.
+    reference = index[2 * exit + 1]
+    admittance[reference] = [0.0] * len(live)
+    admittance[reference][reference] = 1.0
+    injected[reference] = 0.0
+    solved = _solve_linear(admittance, injected)
+    potentials = [solved[index[n]] if n in index else 0.0 for n in range(size)]
+    return tuple(
+        0.0
+        if math.isinf(resistance_ohm)
+        else (potentials[2 * station] - potentials[2 * station + 1]) / resistance_ohm
+        for station, resistance_ohm in rungs
+    )
+
+
+def via_row_current_sharing(
+    *,
+    barrels: Sequence[tuple[int, float]],
+    rail_a: Sequence[RailSpan],
+    rail_b: Sequence[RailSpan],
+    entry: int,
+    exit: int,
+    current_a: float,
+    barrel_length_mm: float,
+    plating_mm: float = VIA_PLATING_THICKNESS_MM,
+    delta_t_c: float = 10.0,
+) -> ViaRowSharing:
+    """Solve a straight via row as a resistive ladder (Issue #10958).
+
+    The row is laid out along one axis. Station ``k`` sits ``sum(span
+    lengths up to k)`` mm from station ``0``; ``rail_a`` / ``rail_b`` are
+    the constant-section stretches of the two joined layers' copper between
+    consecutive stations and ``barrels`` the ``(station, drill_mm)`` of each
+    plated barrel joining them. The path's current enters rail A at station
+    ``entry`` and leaves rail B at station ``exit``.
+
+    Each barrel's resistance is :func:`via_barrel_resistance_ohm` over
+    ``barrel_length_mm`` (the plated span, normally the board thickness) at
+    ``plating_mm``; each barrel's own limit is
+    :func:`via_barrel_current_capacity` at ``delta_t_c``. The result lists
+    every barrel in the order given, with its current, share of
+    ``current_a``, limit and projected rise.
+
+    Raises:
+        ValueError: As :func:`resistive_ladder_currents`, or for a
+            non-positive ``barrel_length_mm`` or ``delta_t_c``.
+    """
+    if barrel_length_mm <= 0:
+        raise ValueError(f"barrel_length_mm must be positive, got {barrel_length_mm}")
+    if delta_t_c <= 0:
+        raise ValueError(f"delta_t_c must be positive, got {delta_t_c}")
+    stations = [0.0]
+    for span_a, span_b in zip(rail_a, rail_b, strict=True):
+        if not math.isclose(span_a.length_mm, span_b.length_mm, abs_tol=1e-9):
+            raise ValueError(
+                "rail spans must describe the same stations: "
+                f"{span_a.length_mm} vs {span_b.length_mm}"
+            )
+        if not span_a.length_mm > 0:
+            raise ValueError(f"rail span length must be positive, got {span_a.length_mm}")
+        stations.append(stations[-1] + span_a.length_mm)
+    currents = resistive_ladder_currents(
+        [span.resistance_ohm for span in rail_a],
+        [span.resistance_ohm for span in rail_b],
+        [
+            (station, via_barrel_resistance_ohm(drill, barrel_length_mm, plating_mm))
+            for station, drill in barrels
+        ],
+        entry=entry,
+        exit=exit,
+        current_a=current_a,
+    )
+    loads = []
+    for (station, drill), current in zip(barrels, currents, strict=True):
+        capacity = via_barrel_current_capacity(drill, delta_t_c, plating_mm)
+        loads.append(
+            BarrelLoad(
+                station_mm=stations[station],
+                drill_mm=drill,
+                current_a=current,
+                share=current / current_a,
+                capacity_a=capacity,
+                rise_c=via_barrel_temperature_rise(current, drill, plating_mm),
+            )
+        )
+    return ViaRowSharing(barrels=tuple(loads), delta_t_c=delta_t_c)
 
 
 def rms_current_for_duty_cycle(

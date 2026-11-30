@@ -925,6 +925,17 @@ class PartsLibrary:
         return self.search_url_template.format(part_number=part_number)
 
 
+# Relative window for matching a declared board thickness to a nominal ordering
+# thickness: a stackup summed from layer entries (e.g. 1.589 mm) is still a
+# nominal 1.6 mm order.
+THICKNESS_MATCH_REL_TOL = 0.03
+
+
+def thickness_close(actual_mm: float, nominal_mm: float) -> bool:
+    """True when a declared board thickness is within 3 % of a nominal one."""
+    return abs(actual_mm - nominal_mm) <= THICKNESS_MATCH_REL_TOL * nominal_mm
+
+
 @dataclass
 class ManufacturerProfile:
     """Complete manufacturer profile with all capabilities."""
@@ -990,6 +1001,10 @@ class ManufacturerProfile:
     # Versioned per-stackup DFM threshold table with per-number provenance
     # (Issue #8839).  ``None`` => this fab has no table (checks unchanged).
     dfm_thresholds: DfmThresholdTable | None = None
+    # Orderable options tied to a nominal thickness, separate from measured DFM floors.
+    copper_orders_by_size: dict[tuple[int, float], tuple[tuple[float, float], ...]] = field(
+        default_factory=dict
+    )
 
     def get_dfm_entry(self, layers: int, outer_oz: float, inner_oz: float) -> DfmEntry | None:
         """Strict DFM-table lookup; ``None`` for an uncovered stackup (fail closed)."""
@@ -1095,11 +1110,14 @@ class ManufacturerProfile:
             )
         return effective
 
-    def copper_options(self, layers: int) -> list[tuple[float, float]]:
+    def copper_options(
+        self, layers: int, board_thickness_mm: float | None = None
+    ) -> list[tuple[float, float]]:
         """Distinct ``(outer_oz, inner_oz)`` builds the profile offers for a layer count.
 
         Derived from the ``<N>layer_*`` design-rule entries so the stackup-vs-order
         preflight check (issue #7209) compares against what the fab provides.
+        A nominal thickness also selects any verified thickness-specific orders.
         """
         prefix = f"{layers}layer_"
         options: list[tuple[float, float]] = []
@@ -1108,7 +1126,26 @@ class ManufacturerProfile:
                 opt = (float(rules.outer_copper_oz), float(rules.inner_copper_oz))
                 if opt not in options:
                     options.append(opt)
+        if board_thickness_mm is not None:
+            for (n_layers, nominal), extras in self.copper_orders_by_size.items():
+                if n_layers != layers or not thickness_close(board_thickness_mm, nominal):
+                    continue
+                for option in extras:
+                    if option not in options:
+                        options.append(option)
         return options
+
+    def copper_order_thicknesses(self, layers: int, option: tuple[float, float]) -> list[float]:
+        """Nominal board thicknesses (mm) at which a thickness-keyed order is offered.
+
+        Empty when ``option`` is not in ``copper_orders_by_size`` for ``layers``
+        (e.g. it comes from ``design_rules`` and applies at every thickness).
+        """
+        return sorted(
+            nominal
+            for (n_layers, nominal), extras in self.copper_orders_by_size.items()
+            if n_layers == layers and option in extras
+        )
 
     def get_part_search_url(self, part_number: str) -> str | None:
         """Get URL to search for a part in manufacturer's library."""
