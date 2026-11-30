@@ -1271,6 +1271,28 @@ class MaskCopperRepairer(CopperGapRepairer):
                 return True
             return False
 
+        def slide_chamfer(seg: SExp, conductor: str, opening: str, required: float | None) -> bool:
+            if not self._slide_chamfer_between_runs(
+                seg,
+                conductor,
+                opening,
+                pads,
+                result,
+                max_displacement,
+                dry_run,
+                clearance_mm,
+                required,
+                margin_mm,
+                warning_clearance_mm,
+                touched_by_action,
+            ):
+                return False
+            moved.add(conductor)
+            action = result.actions[-1]
+            if isinstance(action, MaskNudgeAction):
+                touched_by_action.update(point[1] for point in action.points)
+            return True
+
         for violation in findings:
             uuids = _item_uuids(violation)
             if len(uuids) < 2:
@@ -1356,18 +1378,17 @@ class MaskCopperRepairer(CopperGapRepairer):
                 # An overlapping run beside a pad whose neighbour on the same
                 # axis is another pad of its net becomes a straight bridge
                 # between the two pad centres (#9939, Board 03 J1/A4).
-                bridge_seg = segments.get(conductor)
-                if (
+                movable_overlap = (
                     PASS_THROUGH_MARKER in violation.message
                     and _OVERLAP_RELATION_MARKER in violation.message
-                    and bridge_seg is not None
                     and len(openings) == 1
                     and openings[0] in pads
                     and conductor not in moved
                     and conductor not in touched_by_action
-                ):
+                )
+                if movable_overlap and escape_seg is not None:
                     bridge_refusal = self._bridge_aligned_pads(
-                        bridge_seg,
+                        escape_seg,
                         conductor,
                         openings[0],
                         pads,
@@ -1402,6 +1423,17 @@ class MaskCopperRepairer(CopperGapRepairer):
                         moved.add(conductor)
                         continue
                     result.skip("not_own_pad_entry", violation, conductor, reason)
+                    continue
+                # A rounded track cap can overlap the opening even when both
+                # authored ends lie outside it. The adjacent runs determine
+                # whether the same verified chamfer slide is available.
+                if (
+                    movable_overlap
+                    and escape_seg is not None
+                    and slide_chamfer(
+                        escape_seg, conductor, openings[0], violation.required_value_mm
+                    )
+                ):
                     continue
                 result.skip("not_own_pad_entry", violation, conductor)
                 continue
@@ -1443,27 +1475,7 @@ class MaskCopperRepairer(CopperGapRepairer):
                 if isinstance(action, MaskNudgeAction):
                     touched_by_action.update(point[1] for point in action.points)
                 continue
-            if self._slide_chamfer_between_runs(
-                seg,
-                conductor,
-                openings[0],
-                pads,
-                result,
-                max_displacement,
-                dry_run,
-                clearance_mm,
-                violation.required_value_mm,
-                margin_mm,
-                warning_clearance_mm,
-                touched_by_action,
-            ):
-                # A chamfer between two perpendicular runs slides out of the
-                # opening keeping every angle; recentring it instead skews the
-                # chamfer into the pad (#9939).
-                moved.add(conductor)
-                action = result.actions[-1]
-                if isinstance(action, MaskNudgeAction):
-                    touched_by_action.update(point[1] for point in action.points)
+            if slide_chamfer(seg, conductor, openings[0], violation.required_value_mm):
                 continue
             reason = self._repair_one(
                 seg, conductor, openings[0], pads, result, max_displacement, dry_run, clearance_mm

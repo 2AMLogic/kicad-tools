@@ -167,6 +167,11 @@ def compress_staircase(
     alternates two directions too, but every start-to-end shortcut of it
     runs back along a neighbouring leg; it is left alone.
 
+    When the longer monotone run is refused and only its strict prefix is
+    replaced, the replacement's last leg is read as the first leg of a
+    staircase with the legs that follow it (Issue #9424); see
+    :func:`_compress_seam_staircase`.
+
     Args:
         segments: List of segments to process.
         config: Optimization configuration.
@@ -232,6 +237,20 @@ def compress_staircase(
 
             if replacement:
                 result.extend(replacement)
+                if consumed == staircase_end < mono_end:
+                    # Issue #9424: the scan resumes inside the monotone tail the
+                    # longer run would have taken, and the leg just emitted can
+                    # open a new staircase with that tail -- a seam a scan of
+                    # ``segments`` from ``consumed`` never sees.
+                    consumed = _compress_seam_staircase(
+                        result,
+                        segments,
+                        consumed,
+                        config,
+                        path_is_clear,
+                        others,
+                        replacement_is_clear,
+                    )
             else:
                 # Collision detected - keep original staircase segments
                 for j in range(i, staircase_end):
@@ -244,6 +263,99 @@ def compress_staircase(
             i += 1
 
     return result
+
+
+def _seam_replacement(
+    seam: list[Segment],
+    run_end: int,
+    result: list[Segment],
+    config: OptimizationConfig,
+    path_is_clear: Callable[[Segment], bool] | None,
+    others: list[Segment],
+    replacement_is_clear: Callable[[list[Segment], list[Segment], list[Segment]], bool] | None,
+) -> tuple[list[Segment], int, int] | None:
+    """The shortest clear replacement for the seam run ``seam[:run_end]``.
+
+    The run is ``seam[0]`` (the last leg already emitted into *result*)
+    followed by ``run_end - 1`` legs of the chain still to come.  The same
+    gates judge it as any other staircase: the monotone run first, then the
+    strict one; no leg on kept copper; every leg clear; the fabrication
+    checks.  The replacement must be shorter than the run it replaces, the
+    seam leg included, so the seam loop terminates.  Returns the candidate,
+    the end it replaces to, and the monotone run's end.
+    """
+    template = seam[0]
+    start_point = (seam[0].x1, seam[0].y1)
+    mono_end = _find_monotone_end(seam, 0, run_end, config)
+    for end_idx in dict.fromkeys((mono_end, run_end)):
+        end_point = (seam[end_idx - 1].x2, seam[end_idx - 1].y2)
+        kept = [*result[:-1], *seam[end_idx:], *others]
+        for candidate in (
+            _optimal_path(start_point, end_point, template, config),
+            _reverse_path(_optimal_path(end_point, start_point, template, config)),
+        ):
+            if not candidate or _overlaps_own_copper(candidate, kept):
+                continue
+            if len(candidate) >= end_idx:
+                continue
+            if path_is_clear is not None and not all(path_is_clear(seg) for seg in candidate):
+                continue
+            if replacement_is_clear is not None and not replacement_is_clear(
+                seam[:end_idx], candidate, kept
+            ):
+                continue
+            return candidate, end_idx, mono_end
+    return None
+
+
+def _compress_seam_staircase(
+    result: list[Segment],
+    segments: list[Segment],
+    start: int,
+    config: OptimizationConfig,
+    path_is_clear: Callable[[Segment], bool] | None,
+    others: list[Segment],
+    replacement_is_clear: Callable[[list[Segment], list[Segment], list[Segment]], bool] | None,
+) -> int:
+    """Compress a staircase that opens at the last leg emitted into *result*.
+
+    Issue #9424: when the longer monotone run is refused and only its strict
+    prefix is replaced, the scan resumes at that prefix's end, inside the
+    tail the longer run would have taken.  The replacement's last leg and
+    the tail can form a new staircase across that seam -- board 05's
+    ``nFAULT``: ``diag, step, diag`` where the step survives because the
+    scan of ``segments`` from ``start`` never looks back at the leg just
+    emitted, and ``kct check`` reports it as ``redundant_copper_staircase``.
+
+    Here ``result[-1]`` is read as the run's first leg and the run is
+    replaced through :func:`_seam_replacement`; an accepted candidate pops
+    the seam leg.  The look continues only while the scan still resumes
+    inside a monotone tail (a strict fallback again), never past a run the
+    longer replacement closed.  Returns the index in *segments* the caller's
+    scan resumes at.
+    """
+    tol = config.tolerance
+    while result and start < len(segments):
+        seam = [result[-1], *segments[start:]]
+        if abs(seam[0].x2 - seam[1].x1) > tol or abs(seam[0].y2 - seam[1].y1) > tol:
+            break
+        run_end = _find_staircase_end(seam, 0, config)
+        if run_end < config.min_staircase_segments:
+            break
+        found = _seam_replacement(
+            seam, run_end, result, config, path_is_clear, others, replacement_is_clear
+        )
+        if found is None:
+            break
+        candidate, end_idx, mono_end = found
+        result.pop()
+        result.extend(candidate)
+        start += end_idx - 1
+        if end_idx != run_end or mono_end == run_end:
+            # The seam replacement took the whole monotone run: what follows
+            # it turns back, which the ordinary scan of ``segments`` handles.
+            break
+    return start
 
 
 #: "Lies on the centreline" tolerance (mm) for a staircase replacement against

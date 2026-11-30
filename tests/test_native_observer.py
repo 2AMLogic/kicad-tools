@@ -347,6 +347,173 @@ def test_pid_reuse_during_sample_is_unavailable_not_misattributed(tmp_path, monk
         observer.read_process(directory, "run")
 
 
+def test_outstanding_tail_waits_for_a_complete_line_and_reports_liveness(tmp_path):
+    events = tmp_path / "pytest-42.jsonl"
+    events.write_text(
+        '{"time_ns": 1000000000, "event": "phase_start", "pid": 42, "worker": "gw1",'
+        ' "nodeid": "t.py::a", "phase": "teardown"}\n'
+        '{"time_ns": 2000000000, "event": "test_report", "pid": 42, "nodeid": "t.py::a"'
+    )
+    tracker = observer.OutstandingPhases(tmp_path)
+    items = tracker.items({42}, now_ns=1_000_000_000 + 4_000_000_000)
+    assert [(i["phase"], i["age_s"], i["live"]) for i in items] == [("teardown", 4.0, True)]
+    assert tracker.items(set(), now_ns=5_000_000_000)[0]["live"] is False
+    with events.open("a") as stream:
+        stream.write(
+            ', "phase": "teardown", "outcome": "passed"}\n'
+            '{"time_ns": 3000000000, "event": "phase_start", "pid": 42, "nodeid": "t.py::b",'
+            ' "phase": "call"}\n'
+        )
+    assert [i["nodeid"] for i in tracker.items({42}, now_ns=3_000_000_000)] == ["t.py::b"]
+    with events.open("a") as stream:
+        stream.write(
+            '{"time_ns": 4000000000, "event": "test_report", "pid": 42, "nodeid": "t.py::b",'
+            ' "phase": "call", "outcome": "passed"}\n'
+        )
+    assert tracker.items({42}, now_ns=4_000_000_000) == []
+
+
+def test_outstanding_announcements_repeat_report_liveness_and_clear(tmp_path):
+    tracker = observer.OutstandingPhases(tmp_path)
+    now = 100_000_000_000
+    item = {"pid": 42, "nodeid": "t.py::a", "phase": "call", "live": True, "age_s": 5.0}
+    due, cleared = tracker.due([item], now, repeat_ns=1_000_000_000)
+    assert [d["nodeid"] for d in due] == ["t.py::a"] and cleared is False
+    assert tracker.due([item], now + 1, 1_000_000_000) == ([], False)
+    assert tracker.due([{**item, "live": False}], now + 2, 1_000_000_000)[0][0]["live"] is False
+    assert tracker.due([item], now + 3_000_000_000, 1_000_000_000)[0][0]["live"] is True
+    assert tracker.due([], now + 4_000_000_000, 1_000_000_000) == ([], True)
+    assert tracker.due([], now + 5_000_000_000, 1_000_000_000) == ([], False)
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="Linux /proc integration")
+def test_open_phase_is_reported_while_outstanding_and_clears_after_completion(tmp_path):
+    # Two workers: one test waits in teardown past the report threshold, the
+    # other finishes at once. The sampler names the open phase while work is
+    # outstanding and the terminal record lists none once the run completes.
+    out = tmp_path / "retained"
+    (tmp_path / "test_phases.py").write_text("""
+import time, pytest
+@pytest.fixture
+def slow_teardown():
+    yield
+    time.sleep(3.0)
+def test_waits_in_teardown(slow_teardown):
+    time.sleep(0.1)
+def test_quick():
+    time.sleep(0.1)
+""")
+    env = dict(os.environ, PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS / "native_observer.py"),
+            "--output",
+            str(out),
+            "--interval",
+            "0.05",
+            "--outstanding-after",
+            "1",
+            "--",
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "xdist.plugin",
+            "-p",
+            "native_observer_pytest",
+            "-n",
+            "2",
+            "-q",
+            "test_phases.py",
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+    rows = [json.loads(x) for x in (out / "observer.jsonl").read_text().splitlines()]
+    reports = [r for r in rows if r["event"] == "outstanding"]
+    announced = [item for report in reports for item in report["items"]]
+    waiting = [item for item in announced if item["phase"] == "teardown"]
+    assert waiting
+    assert all(item["nodeid"] == "test_phases.py::test_waits_in_teardown" for item in waiting)
+    assert all(item["worker"] in {"gw0", "gw1"} and item["live"] is True for item in waiting)
+    assert all(item["age_s"] >= 1 for item in waiting)
+    assert all("test_quick" not in (item["nodeid"] or "") for item in announced)
+    finish = rows[-1]
+    assert finish["event"] == "finish" and finish["exit_code"] == 0
+    assert finish["outstanding"] == []
+    assert rows.index(reports[0]) < rows.index(finish)
+    line = next(line for line in result.stderr.splitlines() if "phase=teardown" in line)
+    assert line.startswith("native observer: outstanding pytest pid=")
+    assert "age_s=" in line and "live=True" in line
+    assert line.endswith("nodeid=test_phases.py::test_waits_in_teardown")
+
+
+@pytest.mark.skipif(not Path("/proc/self/stat").exists(), reason="Linux /proc integration")
+def test_phase_left_open_by_a_lost_worker_is_reported_as_not_live(tmp_path):
+    # The crash distinguishes worker loss from a long phase: the phase never
+    # closes, and its process is absent from the sample.
+    out = tmp_path / "retained"
+    (tmp_path / "test_loss.py").write_text("""
+import os, signal, time
+from pathlib import Path
+SENTINEL = Path(__file__).with_name("crashed.once")
+def test_victim():
+    time.sleep(0.2)
+    if not SENTINEL.exists():
+        SENTINEL.write_text("x")
+        os.kill(os.getpid(), signal.SIGKILL)
+def test_survivor():
+    time.sleep(3.0)
+""")
+    env = dict(os.environ, PYTEST_DISABLE_PLUGIN_AUTOLOAD="1")
+    result = subprocess.run(
+        [
+            sys.executable,
+            str(SCRIPTS / "native_observer.py"),
+            "--output",
+            str(out),
+            "--interval",
+            "0.05",
+            "--outstanding-after",
+            "1",
+            "--",
+            sys.executable,
+            "-m",
+            "pytest",
+            "-p",
+            "xdist.plugin",
+            "-p",
+            "native_observer_pytest",
+            "-n",
+            "2",
+            "--dist",
+            "loadgroup",
+            "-q",
+            "test_loss.py",
+        ],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "node down: Not properly terminated" in result.stdout
+    rows = [json.loads(x) for x in (out / "observer.jsonl").read_text().splitlines()]
+    finish = rows[-1]
+    assert finish["event"] == "finish"
+    assert [(i["phase"], i["live"], i["nodeid"]) for i in finish["outstanding"]] == [
+        ("call", False, "test_loss.py::test_victim")
+    ]
+    line = next(line for line in result.stderr.splitlines() if "live=False" in line)
+    assert "phase=call" in line and line.endswith("nodeid=test_loss.py::test_victim")
+
+
 @pytest.mark.parametrize("failure", ["sample_write", "sample_read", "terminal_write"])
 def test_postlaunch_diagnostic_failure_waits_for_real_child(tmp_path, monkeypatch, capsys, failure):
     import errno

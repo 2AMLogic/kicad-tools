@@ -56,7 +56,9 @@ from .via_clearance import (
     OWN_NET_BAND_STEP_TOL_MM,
     _segment_box_gap_mm,
     drill_hole_to_hole_clear,
+    pad_mask_corner_radius,
     point_clear_of_copper,
+    same_net_pad_mask_ring_clear,
     segment_clears_foreign_via,
 )
 
@@ -672,6 +674,12 @@ class Router:
         # Issue #9019: own-net SMD pad boxes per (net, layer) for the slit-band gate.
         self._own_band_cache: (
             tuple[int, dict[tuple[int, int], list[tuple[float, float, float, float]]]] | None
+        ) = None
+        # Issue #9424: own-net outer-layer SMD pads per net for the mask guard
+        # (``_own_pad_mask_clear``), same invalidation contract.
+        self._own_mask_pad_cache: (
+            tuple[int, dict[int, list[tuple[float, float, float, float, float | None, float]]]]
+            | None
         ) = None
         # Issue #6389: memo of ``_pad_step_clear`` verdicts.  The disc, the
         # centre cell and both diagonal corners of one step all ask the same
@@ -2249,6 +2257,61 @@ class Router:
                 hit.append((pad.x - hw, pad.y - hh, pad.x + hw, pad.y + hh))
             cache[1][key] = hit
         return hit
+
+    def _own_pad_mask_clear(self, gx: int, gy: int, net: int) -> bool:
+        """True unless a via at ``(gx, gy)`` seats its ring across an own pad's opening.
+
+        Issue #9424, Python twin of the C++ mask block in
+        ``Pathfinder::is_via_blocked_diag``.  The annulus must sit wholly
+        inside one of its net's SMD pads or keep
+        ``rules.same_net_pad_mask_clearance_mm`` from that pad's solder-mask
+        opening (its copper grown by ``rules.solder_mask_margin_mm``); the
+        slit band accepts the ring that crosses the pad outline as one copper
+        union, but ``kct check --mfr`` reports the copper it leaves beside
+        the opening.  Outer-layer pads only: an inner pad opens no mask.  Off
+        (edge 0) when the caller resolved no policy distance.
+        """
+        clearance = float(getattr(self.rules, "same_net_pad_mask_clearance_mm", 0.0) or 0.0)
+        if clearance <= 0.0:
+            return True
+        pads = self.grid._pads
+        cache = self._own_mask_pad_cache
+        if cache is None or cache[0] != len(pads):
+            cache = (len(pads), {})
+            self._own_mask_pad_cache = cache
+        own = cache[1].get(net)
+        if own is None:
+            outer = {0, self.grid.num_layers - 1}
+            own = []
+            for pad in pads:
+                if pad.net != net or pad.through_hole or getattr(pad, "drill", 0.0) > 0:
+                    continue
+                if self.grid.layer_to_index(pad.layer.value) not in outer:
+                    continue
+                # The pad's own frame, not its rotated AABB: a 45 degree pad's
+                # box encloses air the mask opening does not cover.
+                if pad.shape == "circle":
+                    hw = hh = max(pad.width, pad.height) / 2.0
+                    turn = 0.0
+                else:
+                    hw, hh = pad.width / 2.0, pad.height / 2.0
+                    turn = float(pad.rotation or 0.0)
+                own.append((pad.x, pad.y, hw, hh, pad_mask_corner_radius(pad), turn))
+            cache[1][net] = own
+        if not own:
+            return True
+        net_name = next(
+            (name for name, number in self._net_name_to_id.items() if number == net), ""
+        )
+        ring = self._get_via_size_for_net(net_name) / 2.0
+        wx, wy = self.grid.grid_to_world(gx, gy)
+        margin = float(getattr(self.rules, "solder_mask_margin_mm", 0.0) or 0.0)
+        return all(
+            same_net_pad_mask_ring_clear(
+                wx, wy, ring, *pad[:5], margin, clearance, rotation_deg=pad[5]
+            )
+            for pad in own
+        )
 
     def _own_net_band_step_ok(
         self,
@@ -4413,6 +4476,9 @@ class Router:
         # where via-in-pad is allowed (the drill does not touch the copper).
         if not self._pad_edge_clear(gx, gy):
             return False
+        # Issue #9424: the annulus keeps its own SMD pads' mask openings.
+        if not self._own_pad_mask_clear(gx, gy, net):
+            return False
 
         # Check all layers using priority ordering.
         # Issue #2325: Skip plane layers when checking via blockage.  On plane
@@ -4531,6 +4597,7 @@ class Router:
         self._non_th_pad_cache = None
         self._pad_bucket_cache = None  # Issue #6389
         self._own_band_cache = None  # Issue #9019
+        self._own_mask_pad_cache = None  # Issue #9424
         self._pad_step_memo.clear()
         self._pad_step_memo_token = None
         # Issue #5617: the two site-level via memos read exactly the state
