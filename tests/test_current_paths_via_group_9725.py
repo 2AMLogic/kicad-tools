@@ -1242,6 +1242,11 @@ def test_cli_audit_quotes_loop_branches_in_the_sheet_frame(tmp_path, capsys):
     for b in branches:
         assert sorted([tuple(b["start"]), tuple(b["end"])]) == [(98.5, 105.0), (118.5, 105.0)]
     assert "[loop branches: " in res["reason"]
+    tracks = PCB.load(pcb_path).segments
+    main, detour = sorted(branches, key=lambda branch: branch["segments"])
+    assert main["segment_uuids"] == [s.uuid for s in tracks if s.width == 2.0]
+    assert set(detour["segment_uuids"]) == {s.uuid for s in tracks if s.width == 0.25}
+    assert main["segment_uuids"][0] in res["reason"]
 
 
 def test_cli_reinforce_json_reports_partial_anchoring(tmp_path, capsys):
