@@ -886,6 +886,10 @@ class CreepagePair:
     # Governing voltage difference (V) of a selected-pair diagnostic row (#10342).
     # ``None`` on every full-census row, so the census schema is unchanged.
     governing_voltage_v: float | None = None
+    # Net-wide direct copper gaps on each outer face when the witness lies on
+    # an inner layer. A face without a common pair reports
+    # ``{"status": "no common pair"}``; the mapping is never empty.
+    outer_face_copper_gaps: dict[str, dict[str, Any]] | None = None
 
     @property
     def residual_passed(self) -> bool:
@@ -1015,6 +1019,10 @@ class CreepagePair:
         # byte-identically to the pre-#10317 schema.  ``gate_pass`` gives the
         # row's waiver-aware verdict (a partially waived pair shows its
         # remaining failure as ``false``).
+        if self.outer_face_copper_gaps is not None:
+            base["witness_layer_location"] = "internal_copper_layer"
+            base["net_pair_outer_face_copper_gaps"] = self.outer_face_copper_gaps
+            base["net_pair_outer_face_copper_gaps_basis"] = OUTER_FACE_GAPS_BASIS
         if self.footprint_ref is not None and self.pad_numbers is not None:
             base["footprint"] = self.footprint_ref
             base["pads"] = [self.pad_numbers[0], self.pad_numbers[1]]
@@ -1028,12 +1036,26 @@ class CreepagePair:
         if self.governing_voltage_v is not None:
             base["governing_voltage_v"] = round(self.governing_voltage_v, 4)
         if self.witness is not None:
-            base["witness"] = {
+            witness: dict[str, Any] = {
                 "point_a_mm": [round(v, 4) for v in self.witness["point_a_mm"]],
                 "point_b_mm": [round(v, 4) for v in self.witness["point_b_mm"]],
                 "item_a": self.witness["item_a"],
                 "item_b": self.witness["item_b"],
             }
+            if "edge_boundary" in self.witness:
+                witness["edge_boundary"] = self.witness["edge_boundary"]
+            if "edge_boundary_note" in self.witness:
+                witness["edge_boundary_note"] = self.witness["edge_boundary_note"]
+            if "edge_contour_id" in self.witness:
+                witness["edge_contour_id"] = self.witness["edge_contour_id"]
+            if "external_perimeter_clearance_mm" in self.witness:
+                witness["external_perimeter_clearance_mm"] = round(
+                    self.witness["external_perimeter_clearance_mm"], 4
+                )
+            for key in ("external_perimeter_point_a_mm", "external_perimeter_point_b_mm"):
+                if key in self.witness:
+                    witness[key] = [round(v, 4) for v in self.witness[key]]
+            base["witness"] = witness
         if self.relationship == "attach_zone":
             base["residual_pass"] = self.residual_passed
             if self.residual_creepage_mm is not None:
@@ -1055,6 +1077,7 @@ class CreepagePair:
             base["required_clearance_mm"] = round(self.required_clearance_mm, 4)
             cm = self.clearance_margin_mm
             base["clearance_margin_mm"] = round(cm, 4) if cm is not None else None
+            base["creepage_pass"] = self.creepage_passed
             base["clearance_pass"] = self.clearance_passed
         base["provenance"] = self.provenance
         return base
@@ -1395,8 +1418,8 @@ def _net_labelled_geoms_on_layer(pcb: PCB, layer_name: str) -> dict[int, list[tu
 
     Reuses ``segment_copper_polygon`` (traces), ``_pad_polygon`` (pads, true
     outline), a buffered point (vias), and ``_fill_solid_region`` (zone fills).
-    Labels (#8301): pad ``REF.pin``; ``segment:<uuid>`` / ``via:<uuid>`` /
-    ``zone:<uuid>``.
+    Labels (#8301): pad ``REF.pin``; ``segment:<uuid>`` / ``arc:<uuid>`` /
+    ``via:<uuid>`` / ``zone:<uuid>``.
     """
     from shapely.geometry import LineString, Point  # type: ignore[import-untyped]
 
@@ -2081,6 +2104,59 @@ def board_edge_geometry(pcb: PCB) -> Any | None:
     return unary_union(lines)
 
 
+def _classified_rings(edge_geometry: Any) -> list[tuple[str, str, Any]] | None:
+    """Closed Edge.Cuts rings as ``(role, contour_id, ring)``, or ``None``.
+
+    A dangling stroke or branched contour leaves the physical profile uncertain
+    (``None``). The distance gate still uses its original full linework.
+
+    Nesting depth decides a ring's role: even depth (0, 2, ...) is a board
+    exterior -- including a separate body sitting inside a window -- while odd
+    depth (1, 3, ...) is a slot/window rim (``interior_contour``). This is
+    independent of contour winding or area. A lone exterior ring is identified
+    as ``perimeter``; with several exterior bodies each is ``exterior@(x,y)``.
+    Interior rings are ``cutout@(x,y)`` (bounds centre, as ``_cross_face_rims``).
+    """
+    from shapely.geometry import Polygon
+    from shapely.ops import linemerge
+
+    if edge_geometry is None or edge_geometry.is_empty:
+        return None
+    merged = (
+        linemerge(edge_geometry) if edge_geometry.geom_type == "MultiLineString" else edge_geometry
+    )
+    rings = list(merged.geoms) if merged.geom_type == "MultiLineString" else [merged]
+    if not all(ring.is_ring for ring in rings):
+        return None
+    polys = [Polygon(ring) for ring in rings]
+    roles: list[str] = []
+    for i, p in enumerate(polys):
+        depth = sum(1 for j, q in enumerate(polys) if j != i and q.contains(p))
+        roles.append("external_perimeter" if depth % 2 == 0 else "interior_contour")
+    n_exterior = roles.count("external_perimeter")
+    out: list[tuple[str, str, Any]] = []
+    for role, ring in zip(roles, rings, strict=True):
+        minx, miny, maxx, maxy = ring.bounds
+        centre = f"@({(minx + maxx) / 2:.1f},{(miny + maxy) / 2:.1f})"
+        if role == "interior_contour":
+            cid = f"cutout{centre}"
+        else:
+            cid = "perimeter" if n_exterior == 1 else f"exterior{centre}"
+        out.append((role, cid, ring))
+    return out
+
+
+def _external_perimeter(edge_geometry: Any) -> Any | None:
+    """Exterior of the closed profile(s), for attribution of an all-Edge.Cuts witness."""
+    from shapely.ops import unary_union
+
+    classified = _classified_rings(edge_geometry)
+    if not classified:
+        return None
+    keep = [ring for role, _cid, ring in classified if role == "external_perimeter"]
+    return unary_union(keep) if keep else None
+
+
 # ---------------------------------------------------------------------------
 # Cross-face bore / edge rims (#9704)
 # ---------------------------------------------------------------------------
@@ -2728,8 +2804,8 @@ def compute_creepage_census(
     When ``selected_pairs`` (``[(net_a, net_b), ...]`` board net names) is
     supplied the census is replaced by a *limited diagnostic*: ``hv_nets`` is
     ignored, only the requested unordered pairs are measured (neither endpoint
-    needs to be HV; a reversed duplicate is measured once), board-edge rows are
-    skipped, and a passing cross-face-only path is reported.  The geometry, the
+    needs to be HV; a reversed duplicate is measured once). Request the board edge
+    explicitly with BOARD_EDGE_LABEL. A passing cross-face-only path is reported.  The geometry, the
     distance / voltage-interval / pair-bound / rule / witness calculations are
     the census's own.  A pair that cannot be measured (unknown net, net with no
     copper, no path, or -- with a ``voltage_map`` -- an endpoint absent from the
@@ -2985,14 +3061,15 @@ def compute_creepage_census(
 
     sel_partners: dict[int, list[int]] = {}
     sel_keys: list[tuple[int, int]] = []
+    selected_edges: set[int] = set()
     if selected_pairs is not None:
-        hv_nets, sel_partners, sel_keys = _resolve_selected_pairs(
+        hv_nets, sel_partners, sel_keys, selected_edges = _resolve_selected_pairs(
             pcb,
             selected_pairs,
             set(norm_vmap) if map_mode else None,
             report,
             net_key,
-            _pair_requirement if map_mode else None,
+            (lambda a, b: _pair_requirement(a, b, edge=b is None)) if map_mode else None,
         )
         report.hv_nets = []
 
@@ -3550,18 +3627,66 @@ def compute_creepage_census(
             report.unresolved_pairs.append({"nets": [na, nb], "reason": reason, "detail": detail})
 
     # --- HV-vs-board-edge pairs (copper union across all layers) ---
-    edge_geom = None if selected_mode else board_edge_geometry(pcb)
-    if edge_geom is not None and not edge_geom.is_empty:
+    edge_nets = selected_edges if selected_mode else hv_nets.keys()
+    if edge_nets:
         from shapely.ops import unary_union
 
-        for hv_num in hv_nets:
+        edge_geom = board_edge_geometry(pcb)
+        classified_rings = _classified_rings(edge_geom)
+        perimeter = _external_perimeter(edge_geom)
+        for hv_num in edge_nets:
             parts = [unions[hv_num] for unions in layer_unions.values() if hv_num in unions]
-            if not parts:
+            if not parts or edge_geom is None or edge_geom.is_empty:
+                if selected_mode:
+                    report.unresolved_pairs.append(
+                        {
+                            "nets": [hv_nets[hv_num], BOARD_EDGE_LABEL],
+                            "reason": "no_copper" if not parts else "no_board_edge",
+                            "detail": "no measurable copper"
+                            if not parts
+                            else "no Edge.Cuts geometry",
+                        }
+                    )
                 continue
             hv_all = unary_union(parts)
             clearance, creepage = surface_path_length(hv_all, edge_geom, obstacles, _bridged=True)
             hv_items = [it for li in layer_items.values() for it in li.get(hv_num, [])]
             edge_witness = _witness(hv_all, edge_geom, hv_items, "Edge.Cuts")
+            if edge_witness is not None:
+                if perimeter is None or classified_rings is None:
+                    edge_witness["edge_boundary"] = "unclassified"
+                    edge_witness["edge_boundary_note"] = (
+                        "Edge.Cuts linework does not close into simple rings"
+                    )
+                else:
+                    from shapely.geometry import Point
+                    from shapely.ops import nearest_points
+
+                    edge_point = Point(edge_witness["point_b_mm"])
+                    matched = [
+                        (role, cid)
+                        for role, cid, ring in classified_rings
+                        if edge_point.distance(ring) <= _EPS
+                    ]
+                    # A shared vertex belongs to several rings; its label cannot
+                    # identify which physical boundary governs this witness.
+                    if len(matched) == 1:
+                        edge_witness["edge_boundary"], edge_witness["edge_contour_id"] = matched[0]
+                        edge_witness["external_perimeter_clearance_mm"] = hv_all.distance(perimeter)
+                        pa, pb = nearest_points(hv_all, perimeter)
+                        edge_witness["external_perimeter_point_a_mm"] = [pa.x, pa.y]
+                        edge_witness["external_perimeter_point_b_mm"] = [pb.x, pb.y]
+                    else:
+                        edge_witness["edge_boundary"] = "unclassified"
+                        roles = {role for role, _cid in matched}
+                        edge_witness["edge_boundary_note"] = (
+                            "witness point is shared by an external perimeter "
+                            "and an interior contour"
+                            if len(roles) == 2
+                            else "witness point is shared by several contours"
+                            if matched
+                            else "witness point could not be matched to a single contour"
+                        )
             if map_mode:
                 req_creep, req_clear, prov = _pair_requirement(hv_nets[hv_num], None, edge=True)
                 report.pairs.append(
@@ -3597,6 +3722,10 @@ def compute_creepage_census(
                 row.provenance.get("voltage", {}).get("delta_v_v") if map_mode else working_voltage
             )
 
+    # An inner-layer minimum can hide an actionable outer approach. Keep the
+    # geometric diagnostics independent of surface-path, air and waiver verdicts.
+    _add_outer_face_witnesses(report.pairs, number_to_name, layer_unions, layer_items)
+
     # Deterministic ordering: by net A, then edge last, then net B; within a
     # net pair the collapsed/#8232 rows keep their historical order
     # (same-footprint before board), and the #10317 per-pad-pair rows sort by
@@ -3614,25 +3743,84 @@ def compute_creepage_census(
     return finish_report()
 
 
+NO_COMMON_PAIR = "no common pair"
+OUTER_FACE_GAPS_BASIS = (
+    "net-wide geometric, direct same-face copper distances; not a surface path "
+    "around a slot, not a through-air path around a sidewall, and not a "
+    "solid-insulation qualification"
+)
+
+
+def _add_outer_face_witnesses(
+    pairs: list[CreepagePair],
+    number_to_name: dict[int, str],
+    layer_unions: dict[str, dict[int, Any]],
+    layer_items: dict[str, Labelled],
+) -> None:
+    by_name = {name: number for number, name in number_to_name.items()}
+    faces = ("F.Cu", "B.Cu")
+    inner_layers = layer_unions.keys() - set(faces)
+    cache: dict[tuple[int, int], dict[str, dict[str, Any]]] = {}
+    for pair in pairs:
+        if pair.kind != "conductor" or pair.layer not in inner_layers:
+            continue
+        num_a, num_b = by_name.get(pair.net_a), by_name.get(pair.net_b)
+        if num_a is None or num_b is None:
+            # Undeclared net number: no net-wide union to measure (same
+            # degradation as the census's other net-name lookups).
+            continue
+        key = (num_a, num_b)
+        if key not in cache:
+            gaps: dict[str, dict[str, Any]] = {}
+            for face in faces:
+                unions = layer_unions.get(face, {})
+                a, b = key
+                witness = None
+                if a in unions and b in unions:
+                    items = layer_items[face]
+                    witness = _witness(unions[a], unions[b], items[a], items[b])
+                if witness is None:
+                    # AC2 (#10984): never omit a face silently.
+                    gaps[face] = {"status": NO_COMMON_PAIR}
+                else:
+                    gaps[face] = {
+                        "direct_gap_mm": round(unions[a].distance(unions[b]), 4),
+                        "point_a_mm": [round(v, 4) for v in witness["point_a_mm"]],
+                        "point_b_mm": [round(v, 4) for v in witness["point_b_mm"]],
+                        "item_a": witness["item_a"],
+                        "item_b": witness["item_b"],
+                    }
+            cache[key] = gaps
+        pair.outer_face_copper_gaps = cache[key]
+
+
 def _resolve_selected_pairs(
     pcb: PCB,
     selected_pairs: Sequence[tuple[str, str]],
     mapped_keys: set[str] | None,
     report: CreepageReport,
     net_key: Callable[[str], str],
-    requirement: Callable[[str, str], tuple[float, float, dict[str, Any]]] | None,
-) -> tuple[dict[int, str], dict[int, list[int]], list[tuple[int, int]]]:
+    requirement: Callable[[str, str | None], tuple[float, float, dict[str, Any]]] | None,
+) -> tuple[dict[int, str], dict[int, list[int]], list[tuple[int, int]], set[int]]:
     """Resolve requested net-name pairs to board net numbers (#10342).
 
     Records the de-duplicated request on ``report.selected_pairs`` and every pair
     that cannot be measured on ``report.unresolved_pairs`` (``unknown_net``,
     ``identical_nets``, ``no_potential``).  ``mapped_keys`` is the board-resolved
     voltage-map key set, or ``None`` when no per-net potentials are in play.
-    Returns ``(first_endpoint_nets, partners, ordered (a, b) number pairs)``;
+    Returns first endpoint nets, partners, ordered copper pairs and edge-selection net numbers;
     each unordered pair appears once, oriented as first requested.
     """
     by_name = {net.name: net.number for net in pcb.nets.values() if net.number and net.name}
     number_to_name = {num: name for name, num in by_name.items()}
+
+    # KiCad net numbers are nonnegative. This token is local to resolving requests.
+    edge_token = -1
+    number_to_name[edge_token] = BOARD_EDGE_LABEL
+    edge_nets: set[int] = set()
+
+    def resolve(name: str) -> int | None:
+        return edge_token if name == BOARD_EDGE_LABEL else by_name.get(net_key(name))
 
     first_nets: dict[int, str] = {}
     partners: dict[int, list[int]] = {}
@@ -3640,7 +3828,7 @@ def _resolve_selected_pairs(
     seen: set[frozenset[Any]] = set()
     report.selected_pairs = []
     for raw_a, raw_b in selected_pairs:
-        a_num, b_num = by_name.get(net_key(raw_a)), by_name.get(net_key(raw_b))
+        a_num, b_num = resolve(raw_a), resolve(raw_b)
         ident = frozenset(
             (a_num if a_num is not None else ("?", _norm_net_key(raw_a)),)
             + (b_num if b_num is not None else ("?", _norm_net_key(raw_b)),)
@@ -3669,9 +3857,13 @@ def _resolve_selected_pairs(
                 }
             )
             continue
+        if a_num == edge_token:
+            a_num, b_num = b_num, a_num
         if mapped_keys is not None:
             absent = [
-                number_to_name[n] for n in (a_num, b_num) if number_to_name[n] not in mapped_keys
+                number_to_name[n]
+                for n in (a_num, b_num)
+                if n != edge_token and number_to_name[n] not in mapped_keys
             ]
             if absent:
                 report.unresolved_pairs.append(
@@ -3687,16 +3879,21 @@ def _resolve_selected_pairs(
                 continue
         if requirement is not None:
             try:
-                requirement(number_to_name[a_num], number_to_name[b_num])
+                requirement(
+                    number_to_name[a_num], None if b_num == edge_token else number_to_name[b_num]
+                )
             except StandardLookupError as exc:
                 report.unresolved_pairs.append(
                     {"nets": [raw_a, raw_b], "reason": "standard_lookup", "detail": str(exc)}
                 )
                 continue
         first_nets[a_num] = number_to_name[a_num]
+        if b_num == edge_token:
+            edge_nets.add(a_num)
+            continue
         partners.setdefault(a_num, []).append(b_num)
         ordered.append((a_num, b_num))
-    return first_nets, partners, ordered
+    return first_nets, partners, ordered, edge_nets
 
 
 def apply_census_waivers(report: CreepageReport, *, waive_same_footprint: bool = False) -> None:

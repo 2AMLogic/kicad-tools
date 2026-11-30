@@ -451,7 +451,8 @@ class TestEndpointFailClosed:
         assert result == 2
         errors = [v for v in _path_ampacity_violations(report) if v["severity"] == "error"]
         assert len(errors) == 1
-        assert "P2.1 has no routed copper touching it" in errors[0]["message"]
+        assert "P2.1" in errors[0]["message"]
+        assert "no modeled terminal attachment" in errors[0]["message"]
 
     def test_moved_pad_reports_error_not_silent_pass(self, adequate_pcb: Path, tmp_path: Path):
         """A declared endpoint that no longer resolves is a visible error --
@@ -1547,3 +1548,261 @@ class TestFinishedWidthScreenThroughCheck:
         assert {v["margin_status"] for v in finished} == {"finished_width_shortfall"}
         # Same waiver identity either way: the class is a label, not a key.
         assert {v["key"] for v in nominal} == {v["key"] for v in finished}
+
+
+# --------------------------------------------------------------------------
+# Governing-bound attribution (Issue #10839)
+# --------------------------------------------------------------------------
+
+# A 5.0 mm neck (J1 -> junction) followed by a 5.5 mm bar (junction -> J2) in
+# series on F.Cu.  For a trace class confirmed at a 5.45 mm floor the floor
+# governs the bar, and its fallback -- the JLCPCB profile's -20% -- governs
+# the neck: one path, two bounds behind its two reported widths.
+_MIXED_WIDTH_PCB_TEMPLATE = """(kicad_pcb
+  (version 20240108)
+  (generator "test")
+  (generator_version "8.0")
+  (general (thickness 1.6) (legacy_teardrops no))
+  (paper "A4")
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+  (net 1 "NET1")
+  (gr_rect (start 0 0) (end 200 120)
+    (stroke (width 0.1) (type default))
+    (fill none)
+    (layer "Edge.Cuts")
+  )
+  (footprint "TH:Pad"
+    (layer "F.Cu")
+    (at 20 50)
+    (fp_text reference "J1" (at 0 -3) (layer "F.SilkS"))
+    (pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu") (net 1 "NET1"))
+  )
+  (footprint "TH:Pad"
+    (layer "F.Cu")
+    (at 120 50)
+    (fp_text reference "J2" (at 0 -3) (layer "F.SilkS"))
+    (pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu") (net 1 "NET1"))
+  )
+  (segment (start 20 50) (end 60 50) (width {neck_width}) (layer "F.Cu") (net 1)
+    (uuid "00000000-0000-0000-0000-000000000011"))
+  (segment (start 60 50) (end 120 50) (width {bar_width}) (layer "F.Cu") (net 1)
+    (uuid "00000000-0000-0000-0000-000000000012"))
+)
+"""
+
+FLOOR_CLASS_ENTRY = {
+    "min_finished_width_mm": 5.45,
+    "basis": "order_confirmed",
+    "source": "JLCPCB order 12345 confirmation",
+    "retrieved": "2026-11-29",
+}
+PROFILE_ENTRY = {
+    "minus_pct": 20.0,
+    "source": JLCPCB_PAGE,
+    "basis": "capability_page",
+    "retrieved": "2026-11-29",
+}
+
+
+def _write_mixed_width_pcb(path: Path, *, neck_width: float, bar_width: float) -> Path:
+    path.write_text(_MIXED_WIDTH_PCB_TEMPLATE.format(neck_width=neck_width, bar_width=bar_width))
+    return path
+
+
+@pytest.fixture
+def floor_class_sidecar(tmp_path: Path) -> Path:
+    """The TRUNK path at 7.5 A (4.838 mm on 1 oz) in the 5.45 mm ``power_bar`` class."""
+    data = _trunk_sidecar_dict(
+        trace_width_tolerance={"trace_classes": {"power_bar": FLOOR_CLASS_ENTRY}}
+    )
+    data["paths"][0].update(trace_class="power_bar", continuous_a=7.5)
+    sidecar = tmp_path / "cp.json"
+    sidecar.write_text(json.dumps(data))
+    return sidecar
+
+
+class TestGoverningBoundAttribution:
+    """A finding and a record cite the bound that gave the figure, not the class entry it superseded."""
+
+    def test_a_mixed_width_path_reports_each_figure_with_its_own_bound(
+        self, tmp_path: Path, floor_class_sidecar: Path
+    ):
+        pcb = _write_mixed_width_pcb(tmp_path / "board.kicad_pcb", neck_width=5.0, bar_width=5.5)
+        report = tmp_path / "report.json"
+
+        result = _run_check(pcb, report, extra=["--current-paths", str(floor_class_sidecar)])
+
+        assert result == 2
+        (error,) = _trunk_errors(report)
+        assert error["severity"] == "error"
+        assert error["margin_status"] == "finished_width_shortfall"
+        assert error["actual_value"] == pytest.approx(4.0)
+        assert error["required_value"] == pytest.approx(4.838, abs=1e-3)
+        assert (
+            "derated to 4.000mm by -20% track-width tolerance "
+            f"(capability page: {JLCPCB_PAGE}, retrieved 2026-11-29)"
+        ) in error["message"]
+        assert "order 12345" not in error["message"]
+        (screening,) = _trunk_screenings(report)
+        assert screening["trace_class"] == "power_bar"
+        assert screening["status"] == "finished_width_shortfall"
+        # The record's own tolerance is the one behind the failing element ...
+        assert screening["tolerance"] == PROFILE_ENTRY
+        assert screening["tolerance_source"] == "manufacturer_profile"
+        # ... and each element names the bound behind its own figure.
+        neck, bar = screening["elements"]
+        assert (neck["artwork_width_mm"], neck["derated_width_mm"], neck["status"]) == (
+            5.0,
+            4.0,
+            "finished_width_shortfall",
+        )
+        assert (neck["tolerance"], neck["tolerance_source"]) == (
+            PROFILE_ENTRY,
+            "manufacturer_profile",
+        )
+        assert (bar["artwork_width_mm"], bar["derated_width_mm"], bar["status"]) == (
+            5.5,
+            pytest.approx(5.45),
+            "pass",
+        )
+        assert (bar["tolerance"], bar["tolerance_source"]) == (FLOOR_CLASS_ENTRY, "trace_class")
+
+    def test_the_verbose_table_names_the_bound_behind_each_figure(
+        self, tmp_path: Path, capsys, floor_class_sidecar: Path
+    ):
+        from kicad_tools.cli.check_cmd import main
+
+        pcb = _write_mixed_width_pcb(tmp_path / "board.kicad_pcb", neck_width=5.0, bar_width=5.5)
+        argv = [
+            str(pcb),
+            "--mfr",
+            "jlcpcb",
+            "--only",
+            "path_ampacity",
+            "--allow-incomplete",
+            "--current-paths",
+            str(floor_class_sidecar),
+            "--verbose",
+        ]
+
+        assert main(argv) == 2
+        out = capsys.readouterr().out
+        assert (
+            "'TRUNK' on NET1 (trace class 'power_bar', 7.5A): finished_width_shortfall, "
+            "tolerance -20% (manufacturer profile)"
+        ) in out
+        assert (
+            "track F.Cu (1oz external): artwork 5.000mm, derated 4.000mm, "
+            "requires 4.838mm -> finished_width_shortfall"
+        ) in out
+        assert (
+            "track F.Cu (1oz external): artwork 5.500mm, derated 5.450mm, requires 4.838mm "
+            "-> pass after min 5.45mm (trace class)"
+        ) in out
+        assert f"provenance: -20%: capability_page {JLCPCB_PAGE} (retrieved 2026-11-29)" in out
+        assert (
+            "provenance: min 5.45mm: order_confirmed JLCPCB order 12345 confirmation "
+            "(retrieved 2026-11-29)"
+        ) in out
+
+
+class TestVerboseTableMemberSources:
+    """The verbose table names each layer's own governing bound (Issue #10839)."""
+
+    @staticmethod
+    def _member(layer, artwork, derated, tol, source):
+        return {
+            "layer": layer,
+            "layer_class": "external",
+            "copper_weight_oz": 1.0,
+            "artwork_width_mm": artwork,
+            "derated_width_mm": derated,
+            "tolerance": tol,
+            "tolerance_source": source,
+            "required_width_mm": 4.838,
+        }
+
+    def _print(self, capsys, elements, record_tol, record_src):
+        from kicad_tools.cli.check_cmd import print_path_ampacity_screenings_stanza
+
+        print_path_ampacity_screenings_stanza(
+            [
+                {
+                    "path": "TRUNK",
+                    "net": "NET1",
+                    "trace_class": "power_bar",
+                    "thermal_current_a": 7.5,
+                    "status": "pass",
+                    "tolerance": record_tol,
+                    "tolerance_source": record_src,
+                    "elements": elements,
+                }
+            ]
+        )
+        return capsys.readouterr().out
+
+    def test_mixed_parallel_group_names_each_member_source(self, capsys):
+        group = {
+            "kind": "group",
+            "layer": "F.Cu+B.Cu",
+            "copper_weight_oz": 1.0,
+            "layer_class": "external",
+            "artwork_width_mm": 11.0,
+            "derated_width_mm": 9.45,
+            "required_width_mm": 4.838,
+            "status": "pass",
+            "tolerance": PROFILE_ENTRY,
+            "tolerance_source": "manufacturer_profile",
+            "members": [
+                self._member("F.Cu", 5.0, 4.0, PROFILE_ENTRY, "manufacturer_profile"),
+                self._member("B.Cu", 6.0, 5.45, FLOOR_CLASS_ENTRY, "trace_class"),
+            ],
+        }
+        out = self._print(capsys, [group], PROFILE_ENTRY, "manufacturer_profile")
+        assert "F.Cu 5.000mm -> 4.000mm after -20% (manufacturer profile)" in out
+        assert "B.Cu 6.000mm -> 5.450mm after min 5.45mm (trace class)" in out
+        assert "provenance: min 5.45mm: order_confirmed" in out
+
+    def test_equal_ratio_group_with_distinct_sources_still_names_both(self, capsys):
+        floor = dict(FLOOR_CLASS_ENTRY)
+        group = {
+            "kind": "group",
+            "layer": "F.Cu+B.Cu",
+            "copper_weight_oz": 1.0,
+            "layer_class": "external",
+            "artwork_width_mm": 10.0,
+            "derated_width_mm": 8.0,
+            "required_width_mm": 4.838,
+            "status": "pass",
+            "tolerance": PROFILE_ENTRY,
+            "tolerance_source": "manufacturer_profile",
+            "members": [
+                self._member("F.Cu", 5.0, 4.0, PROFILE_ENTRY, "manufacturer_profile"),
+                self._member("B.Cu", 5.0, 4.0, floor, "trace_class"),
+            ],
+        }
+        out = self._print(capsys, [group], PROFILE_ENTRY, "manufacturer_profile")
+        assert "after -20% (manufacturer profile)" in out
+        assert "after min 5.45mm (trace class)" in out
+
+    def test_nominal_only_serial_row_is_identified(self, capsys):
+        track = {
+            "kind": "track",
+            "layer": "F.Cu",
+            "copper_weight_oz": 1.0,
+            "layer_class": "external",
+            "artwork_width_mm": 5.0,
+            "derated_width_mm": 5.0,
+            "required_width_mm": 4.838,
+            "status": "pass",
+            "tolerance": None,
+            "tolerance_source": None,
+        }
+        out = self._print(capsys, [track], FLOOR_CLASS_ENTRY, "trace_class")
+        assert "nominal only: no tolerance applied to this row" in out

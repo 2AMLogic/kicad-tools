@@ -859,31 +859,39 @@ class TestMountingHoleDeclaration:
         )
         assert declaration.pads == ["1", "2"]
 
-    def test_requires_exactly_two_pads(self):
-        from pydantic import ValidationError
-
+    @pytest.mark.parametrize("pads", [["A1"], ["A1", "A2", "13", "14", "21", "22"]])
+    def test_diameter_only_accepts_all_named_pads(self, pads):
         from kicad_tools.spec.schema import MountingHoleDeclaration
 
-        limits = {"min_mm": 1.9, "max_mm": 2.1}
-        with pytest.raises(ValidationError):
-            MountingHoleDeclaration(pads=["1"], hole_diameter=limits, source="drawing")
-        with pytest.raises(ValidationError):
-            MountingHoleDeclaration(pads=["1", "2", "3"], hole_diameter=limits, source="drawing")
-        with pytest.raises(ValidationError):
-            MountingHoleDeclaration(pads="1 2", hole_diameter=limits, source="drawing")
+        declaration = MountingHoleDeclaration(
+            pads=pads, hole_diameter={"min_mm": 1.30, "max_mm": 1.40}, source="relay drawing"
+        )
+        assert declaration.pads == pads
+        assert declaration.pitch is None
 
-    def test_requires_two_distinct_pads(self):
+    @pytest.mark.parametrize("pads", [[], "1 2", ["1", " "], ["1", "1"], ["1", "2", 2]])
+    def test_requires_distinct_nonblank_pad_numbers(self, pads):
         from pydantic import ValidationError
 
         from kicad_tools.spec.schema import MountingHoleDeclaration
 
         with pytest.raises(ValidationError):
             MountingHoleDeclaration(
-                pads=["1", "1"], hole_diameter={"min_mm": 1.9, "max_mm": 2.1}, source="drawing"
+                pads=pads, hole_diameter={"min_mm": 1.9, "max_mm": 2.1}, source="drawing"
             )
+
+    @pytest.mark.parametrize("pads", [["1"], ["1", "2", "3"]])
+    def test_pitch_identifies_exactly_one_pair(self, pads):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import MountingHoleDeclaration
+
         with pytest.raises(ValidationError):
             MountingHoleDeclaration(
-                pads=["1", " "], hole_diameter={"min_mm": 1.9, "max_mm": 2.1}, source="drawing"
+                pads=pads,
+                hole_diameter={"min_mm": 1.9, "max_mm": 2.1},
+                pitch={"min_mm": 9.9, "max_mm": 10.1},
+                source="drawing",
             )
 
     def test_requires_hole_diameter_limits(self):
@@ -1201,6 +1209,94 @@ class TestWireTerminationDeclarations:
         assert "bom_entries" not in path.read_text()
 
 
+class TestNoLeadPadDeclarations:
+    """Plated through-hole pads declared to have no inserted lead (Issue #10812)."""
+
+    def test_no_lead_pads_parse_without_bom_entry(self, tmp_path):
+        from kicad_tools.spec.parser import collect_unknown_keys, load_spec
+
+        spec_file = tmp_path / "project.kct"
+        spec_file.write_text(
+            "kct_version: '1.0'\n"
+            "project:\n"
+            "  name: T\n"
+            "no_lead_pads:\n"
+            "  - ref: TP0-TP40\n"
+            "    pad: 1\n"
+            "    source: assembly drawing note 4, bare plated probe points\n"
+        )
+        spec = load_spec(spec_file)
+        assert spec.bom_entries is None
+        assert spec.no_lead_pads is not None
+        (decl,) = spec.no_lead_pads
+        assert decl.ref == "TP0-TP40"
+        assert decl.pad == "1"
+        assert decl.source == "assembly drawing note 4, bare plated probe points"
+        assert collect_unknown_keys(spec) == []
+
+    def test_pad_accepts_integer_or_string(self):
+        from kicad_tools.spec.schema import NoLeadPad
+
+        decl = NoLeadPad(ref=" TP0 ", pad=1, source="probe point plan")
+        assert decl.ref == "TP0"
+        assert decl.pad == "1"
+        assert NoLeadPad(ref="TP1", pad="A1", source="probe point plan").pad == "A1"
+
+    @pytest.mark.parametrize("pad", [None, True, 2.5, "", "  "])
+    def test_invalid_pad_rejected(self, pad):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import NoLeadPad
+
+        with pytest.raises(ValidationError, match="pad number"):
+            NoLeadPad(ref="TP0", pad=pad, source="probe point plan")
+
+    @pytest.mark.parametrize("ref", ["", "  "])
+    def test_blank_reference_rejected(self, ref):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import NoLeadPad
+
+        with pytest.raises(ValidationError, match="reference designator"):
+            NoLeadPad(ref=ref, pad="1", source="probe point plan")
+
+    def test_missing_source_rejected(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import NoLeadPad
+
+        with pytest.raises(ValidationError, match="source"):
+            NoLeadPad(ref="TP0", pad="1")
+
+    @pytest.mark.parametrize("source", [None, "", "   "])
+    def test_blank_or_null_source_rejected(self, source):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import NoLeadPad
+
+        with pytest.raises(ValidationError, match="source"):
+            NoLeadPad(ref="TP0", pad="1", source=source)
+
+    def test_no_lead_pads_round_trip(self, tmp_path):
+        """save_spec -> load_spec preserves no_lead_pads without adding bom_entries."""
+        from kicad_tools.spec.parser import load_spec, save_spec
+        from kicad_tools.spec.schema import NoLeadPad, ProjectMetadata, ProjectSpec
+
+        spec = ProjectSpec(
+            project=ProjectMetadata(name="T"),
+            no_lead_pads=[
+                NoLeadPad(ref="TP0-TP40", pad=1, source="assembly drawing note 4"),
+                NoLeadPad(ref="TP41", pad="A1", source="test plan section 2"),
+            ],
+        )
+        path = tmp_path / "project.kct"
+        save_spec(spec, path)
+        loaded = load_spec(path)
+        assert loaded.bom_entries is None
+        assert loaded.no_lead_pads == spec.no_lead_pads
+        assert "bom_entries" not in path.read_text()
+
+
 class TestSmdLandPattern:
     """Verified SMD land-pattern declarations on a BOM entry (Issue #10505)."""
 
@@ -1367,6 +1463,298 @@ class TestSmdLandPattern:
         assert loaded.bom_entries is not None
         entry = loaded.bom_entries[0]
         assert entry.land_pattern == spec.bom_entries[0].land_pattern
+
+
+def _type_a_header_pads() -> dict:
+    """Synthetic six-position header lands: 1.02 x 3.20 mm on 2.54 mm pitch, odd pins at +1.60 mm."""
+    return {
+        n: {
+            "shape": "rect",
+            "x_mm": 2.54 * (n - 1),
+            "y_mm": 1.6 if n % 2 else -1.6,
+            "width_mm": 1.02,
+            "height_mm": 3.2,
+        }
+        for n in range(1, 7)
+    }
+
+
+def _circle_pad() -> dict:
+    """Synthetic round land: a 2.00 mm circle centred on the footprint origin."""
+    return {"shape": "circle", "x_mm": 0.0, "y_mm": 0.0, "width_mm": 2.0, "height_mm": 2.0}
+
+
+class TestSmdLandPatternNumberedPads:
+    """Numbered per-pad SMD land-pattern declarations for multi-pad parts (Issue #11021)."""
+
+    SOURCE = "Synthetic 1x6P header drawing, page 1"
+
+    def test_pad_keys_accept_strings_and_integers(self):
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        pattern = SmdLandPattern(source=self.SOURCE, pads=_type_a_header_pads())
+        assert pattern.mode == "pads"
+        assert list(pattern.pads) == ["1", "2", "3", "4", "5", "6"]
+        assert pattern.pad_shape is None and pattern.pitch_mm is None
+        assert not pattern.declares_paste
+        assert pattern.effective_paste("3") is None
+
+    def test_pad_keys_are_normalized_to_strings(self):
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        pads: dict = dict(_type_a_header_pads())
+        pads[" 2 "] = pads.pop(2)
+        pattern = SmdLandPattern(source=self.SOURCE, pads=pads)
+        assert set(pattern.pads) == {"1", "2", "3", "4", "5", "6"}
+        assert pattern.pads["2"].x_mm == pytest.approx(2.54)
+
+    def test_optional_paste_per_pad_and_pattern_default(self):
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        pads = dict(_type_a_header_pads())
+        pads[1] = {
+            "shape": "rect",
+            "x_mm": 0.0,
+            "y_mm": 1.6,
+            "width_mm": 1.02,
+            "height_mm": 3.2,
+            "paste": {"width_mm": 0.6, "height_mm": 2.0},
+        }
+        pattern = SmdLandPattern(
+            source=self.SOURCE,
+            pads=pads,
+            paste={"width_mm": 0.82, "height_mm": 3.0},
+        )
+        assert pattern.declares_paste
+        assert pattern.effective_paste("1").width_mm == pytest.approx(0.6)
+        assert pattern.effective_paste("2").width_mm == pytest.approx(0.82)
+
+    def test_paste_defaults_shape_and_centre_to_owning_pad(self):
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        pattern = SmdLandPattern(
+            source=self.SOURCE,
+            pads=_type_a_header_pads(),
+            paste={"width_mm": 0.82, "height_mm": 3.0},
+        )
+        paste = pattern.effective_paste("4")
+        assert paste.shape is None and paste.x_mm is None and paste.y_mm is None
+        assert paste.width_mm == pytest.approx(0.82)
+
+    def test_numbered_pads_yaml_round_trip(self, tmp_path):
+        from kicad_tools.spec.parser import collect_unknown_keys, load_spec, save_spec
+        from kicad_tools.spec.schema import BOMEntry, ProjectMetadata, ProjectSpec, SmdLandPattern
+
+        spec = ProjectSpec(
+            project=ProjectMetadata(name="T"),
+            bom_entries=[
+                BOMEntry(
+                    ref="J12",
+                    part="SYN-1X6P-HEADER",
+                    land_pattern=SmdLandPattern(
+                        source=self.SOURCE,
+                        pads=_type_a_header_pads(),
+                        paste={"width_mm": 0.82, "height_mm": 3.0},
+                    ),
+                )
+            ],
+        )
+        path = tmp_path / "project.kct"
+        save_spec(spec, path)
+        text = path.read_text()
+        assert "'1':" in text  # normalized string key survives the write
+        loaded = load_spec(path)
+        assert loaded.bom_entries[0].land_pattern == spec.bom_entries[0].land_pattern
+        assert collect_unknown_keys(loaded) == []
+
+        # A typo inside one pad target is reported at its dotted path, not dropped.
+        text = path.read_text()
+        path.write_text(
+            text.replace(
+                "      '1':\n        shape: rect\n",
+                "      '1':\n        shape: rect\n        colour: red\n",
+            )
+        )
+        assert "bom_entries[0].land_pattern.pads.1.colour" in collect_unknown_keys(load_spec(path))
+
+    def test_mixed_two_terminal_fields_and_pads_rejected(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        with pytest.raises(ValidationError, match="two-terminal fields must be omitted: pad_shape"):
+            SmdLandPattern(source=self.SOURCE, pads=_type_a_header_pads(), pad_shape="rect")
+        with pytest.raises(
+            ValidationError, match="two-terminal fields must be omitted: outer_span_mm"
+        ):
+            SmdLandPattern(source=self.SOURCE, pads=_type_a_header_pads(), outer_span_mm=8.0)
+
+    def test_neither_form_rejected_with_both_options_named(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        with pytest.raises(
+            ValidationError, match="pad_shape, pad_depth_mm, pad_width_mm or a numbered pads"
+        ):
+            SmdLandPattern(source=self.SOURCE)
+
+    def test_pattern_paste_requires_numbered_pads(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        with pytest.raises(ValidationError, match="requires a numbered pads declaration"):
+            SmdLandPattern(
+                pad_shape="rect",
+                pad_depth_mm=3.0,
+                pad_width_mm=3.5,
+                outer_span_mm=8.0,
+                paste={"width_mm": 2.0, "height_mm": 3.0},
+                source=self.SOURCE,
+            )
+
+    def test_pattern_paste_inherited_by_circle_pad_requires_equal_axes(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        with pytest.raises(
+            ValidationError,
+            match=r"paste aperture with shape 'circle' requires equal width and height \(1\.0 vs 2\.0\)",
+        ):
+            SmdLandPattern(
+                source=self.SOURCE,
+                paste={"width_mm": 1.0, "height_mm": 2.0},
+                pads={"1": _circle_pad()},
+            )
+
+    @pytest.mark.parametrize(
+        ("paste", "pads"),
+        [
+            ({"width_mm": 1.0, "height_mm": 1.0}, {"1": _circle_pad()}),
+            ({"width_mm": 1.0, "height_mm": 1.001}, {"1": _circle_pad()}),
+            (
+                {"width_mm": 1.0, "height_mm": 2.0},
+                {
+                    "1": {
+                        "shape": "rect",
+                        "x_mm": 5.0,
+                        "y_mm": 0.0,
+                        "width_mm": 1.0,
+                        "height_mm": 1.0,
+                    },
+                    "2": _circle_pad() | {"paste": {"width_mm": 0.8, "height_mm": 0.8}},
+                },
+            ),
+        ],
+    )
+    def test_pattern_paste_axes_checked_only_for_pads_that_inherit_it(self, paste, pads):
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        pattern = SmdLandPattern(source=self.SOURCE, paste=paste, pads=pads)
+        assert pattern.mode == "pads"
+        assert pattern.effective_paste("1").width_mm == pytest.approx(paste["width_mm"])
+
+    def test_overlapping_lands_rejected_but_touching_lands_allowed(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        land = {"shape": "rect", "x_mm": 0.0, "y_mm": 0.0, "width_mm": 1.0, "height_mm": 1.0}
+        shifted = land | {"x_mm": 0.9985}  # 0.0015 mm of overlap on both axes
+        with pytest.raises(ValidationError, match="pads 1 and 2 overlap"):
+            SmdLandPattern(source=self.SOURCE, pads={"1": land, "2": shifted})
+        touching = land | {"x_mm": 1.0}  # shares an edge: no interior overlap
+        pattern = SmdLandPattern(source=self.SOURCE, pads={"1": land, "2": touching})
+        assert pattern.mode == "pads"
+
+    @pytest.mark.parametrize(
+        ("pads", "match"),
+        [
+            ({}, "at least one pad"),
+            (
+                {"": {"shape": "rect", "x_mm": 0, "y_mm": 0, "width_mm": 1, "height_mm": 1}},
+                "non-empty pad numbers",
+            ),
+            (
+                {"   ": {"shape": "rect", "x_mm": 0, "y_mm": 0, "width_mm": 1, "height_mm": 1}},
+                "non-empty pad numbers",
+            ),
+            (
+                {1.5: {"shape": "rect", "x_mm": 0, "y_mm": 0, "width_mm": 1, "height_mm": 1}},
+                "non-empty pad numbers",
+            ),
+            (
+                {
+                    1: {"shape": "rect", "x_mm": 0, "y_mm": 0, "width_mm": 1, "height_mm": 1},
+                    "1": {"shape": "rect", "x_mm": 2, "y_mm": 0, "width_mm": 1, "height_mm": 1},
+                },
+                "duplicate pad number '1'",
+            ),
+            (
+                {"1": {"shape": "rect", "x_mm": 0, "y_mm": 0, "width_mm": 0, "height_mm": 1}},
+                "greater than 0",
+            ),
+            (
+                {"1": {"shape": "trapezoid", "x_mm": 0, "y_mm": 0, "width_mm": 1, "height_mm": 1}},
+                "trapezoid",
+            ),
+            (
+                {
+                    "1": {
+                        "shape": "circle",
+                        "x_mm": 0,
+                        "y_mm": 0,
+                        "width_mm": 1.0,
+                        "height_mm": 1.002,
+                    }
+                },
+                "circle",
+            ),
+            (
+                {
+                    "1": {
+                        "shape": "rect",
+                        "x_mm": 0,
+                        "y_mm": 0,
+                        "width_mm": 1,
+                        "height_mm": 1,
+                        "paste": {"width_mm": -0.1, "height_mm": 1},
+                    }
+                },
+                "greater than 0",
+            ),
+            (
+                {
+                    "1": {
+                        "shape": "rect",
+                        "x_mm": 0,
+                        "y_mm": 0,
+                        "width_mm": 1,
+                        "height_mm": 1,
+                        "paste": {"shape": "circle", "width_mm": 1.0, "height_mm": 1.5},
+                    }
+                },
+                "circle",
+            ),
+        ],
+    )
+    def test_invalid_numbered_declarations_fail_cleanly(self, pads, match):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        with pytest.raises(ValidationError, match=match):
+            SmdLandPattern(source=self.SOURCE, pads=pads)
+
+    def test_blank_source_rejected_for_numbered_pads(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        with pytest.raises(ValidationError, match="source"):
+            SmdLandPattern(source="   ", pads=_type_a_header_pads())
 
 
 class TestPurchasingEntries:

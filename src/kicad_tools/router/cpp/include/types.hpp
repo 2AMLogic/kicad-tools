@@ -409,7 +409,14 @@ namespace router {
 // to an already stored same-net via against the trace-population slit band.
 // v78 (Issue #9273): grade each facing leg, including shallow joins to stored vias.
 // v79 (Issue #9851): grade and emit pad stubs on the serialized coordinate grid.
-constexpr int ROUTER_CPP_BUILD_VERSION = 79;
+// v80 (Issue #9424): ``DesignRules::same_net_pad_mask_clearance_mm`` /
+// ``solder_mask_margin_mm`` + the same-net pad mask-opening refusal in the A* via
+// check (``same_net_pad_mask_ring_exposed``).  A v79 .so seats via annuli across
+// their own pads' solder-mask openings, a ``mask_to_copper`` error under
+// ``kct check --mfr``.
+// v81 (Issue #9424): the mask-opening guard measures in the pad's own rotated
+// frame (``PadInfo::mask_corner_radius``), not its rotated AABB.
+constexpr int ROUTER_CPP_BUILD_VERSION = 81;
 
 
 // Issue #4071: fixed-capacity owner-set size for per-cell corridor
@@ -837,6 +844,14 @@ struct DesignRules {
     // acceptable regions as the pad edge, measured against stored own-net
     // segments.  0 (Python ``None``) disables: never a literal.
     float same_net_trace_gap_band_edge_mm = 0.0f;
+    // Issue #9424: the distance a via ANNULUS keeps from its own net's SMD
+    // pad solder-mask opening (pad copper grown by ``solder_mask_margin_mm``),
+    // unless the ring sits wholly inside the pad's copper (Python
+    // ``DesignRules.same_net_pad_mask_clearance_mm``: the cited mask policy's
+    // advisory tier ``kct check --mfr`` grades with).  0 (Python ``None``)
+    // disables: never a literal.
+    float same_net_pad_mask_clearance_mm = 0.0f;
+    float solder_mask_margin_mm = 0.0f;
     // Issue #4071: soft corridor-attractor bonus (mirrors Python
     // ``DesignRules.cost_corridor_attractor``, default 3.0).  Subtracted
     // from a cell's positive step cost when the cell is reserved for the
@@ -914,6 +929,10 @@ struct PadInfo {
     // the short side for circle/oval, ``rratio * min(w, h)`` for a known
     // roundrect.  Negative = unknown: the inscribed stadium (conservative).
     float copper_corner_radius = -1.0f;
+    // Issue #9424: the copper's corner radius in the pad's OWN frame (rotation
+    // ignored), for the mask-opening guard, from Python
+    // ``via_clearance.pad_mask_corner_radius``.  Negative = unknown.
+    float mask_corner_radius = -1.0f;
 };
 
 // Issue #8994: half extents of the AABB the Python pad model gives a pad --
@@ -1020,6 +1039,51 @@ inline bool same_net_pad_gap_in_band(double wx, double wy, double annulus_half_m
     const bool union_ok = std::hypot(cdx, cdy) - r <= -kUnionDepthSlackMm &&
                           cdx <= reach && cdy <= reach;
     return !union_ok;
+}
+
+// Issue #9424: the mask twin of the slit band.  The annulus must either sit
+// wholly inside its own SMD pad's copper or keep ``clearance_mm`` from the
+// pad's solder-mask opening (its copper outline grown by ``margin_mm``).  A
+// ring that crosses the pad's outline reaches past the opening and leaves
+// copper beside it: a ``mask_to_copper`` error under ``kct check --mfr``,
+// although the slit band above accepts the seat as one copper union.  The pad
+// is the same AABB-with-corner-radius model ``same_net_pad_gap_in_band``
+// measures; its exact signed distance (the rounded-box SDF, sharp box
+// included) is negative inside the copper.
+inline bool same_net_pad_mask_ring_exposed(double wx, double wy, double annulus_half_mm,
+                                           const PadInfo& pad, double margin_mm,
+                                           double clearance_mm) {
+    // The pad's OWN frame: width/height are its unrotated half extents and
+    // ``rotation`` the residual board-space turn (same convention as the
+    // #7296 blocks).  Never the rotated AABB, which encloses air at 45 deg.
+    double half_w = static_cast<double>(pad.width) / 2.0;
+    double half_h = static_cast<double>(pad.height) / 2.0;
+    double lx = wx - static_cast<double>(pad.x);
+    double ly = wy - static_cast<double>(pad.y);
+    if (pad.is_circular) {
+        half_w = half_h = std::max(half_w, half_h);
+    } else if (pad.rotation != 0.0f) {
+        const double theta = static_cast<double>(pad.rotation) * 3.14159265358979323846 / 180.0;
+        const double c = std::cos(theta), s = std::sin(theta);
+        const double rx = c * lx - s * ly;
+        ly = s * lx + c * ly;
+        lx = rx;
+    }
+    const double full = std::max(0.0, std::min(half_w, half_h));
+    const double corner = pad.mask_corner_radius < 0.0f
+        ? full
+        : std::min(static_cast<double>(pad.mask_corner_radius), full);
+    const double qx = std::abs(lx) - (half_w - corner);
+    const double qy = std::abs(ly) - (half_h - corner);
+    const double outline = std::hypot(std::max(qx, 0.0), std::max(qy, 0.0))
+                           + std::min(std::max(qx, qy), 0.0) - corner;
+    const double r = std::max(annulus_half_mm, 0.0);
+    // Inside: the ring's far side stays within the copper.  Clear: the ring's
+    // near side stays outside the opening by the policy distance.  The 1e-9
+    // slack mirrors the slit band's band-edge tolerance.
+    const bool inside = outline + r <= -1e-9;
+    const bool clear = outline - r - margin_mm >= clearance_mm - 1e-9;
+    return !(inside || clear);
 }
 
 // Stored segment for validation (Issue #2439)

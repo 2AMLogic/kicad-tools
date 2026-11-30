@@ -383,6 +383,39 @@ class TestLayerChangeVia:
         assert "changes layer" in res.errors[0].message
         assert res.errors[0].required_value == 15.0
 
+    @pytest.mark.parametrize("case", ["matched", "other_net", "other_layer", "nearby", "pad"])
+    def test_wire_endpoint_names_the_unqualified_joint_without_changing_capacity(self, case):
+        from kicad_tools.validate.rules.reinforcement_incomplete import WiredLeg, _Anchor
+
+        pcb = _layer_change_pcb(drill=1.416)
+        via = pcb.vias[0]
+        if case == "nearby":
+            # Physically nearby but not one of the vias carrying the layer change.
+            from dataclasses import replace
+
+            via = replace(via, position=(60.1, 50))
+        leg = WiredLeg(
+            net="OTHER" if case == "other_net" else "NET1",
+            layer="In1.Cu" if case == "other_layer" else "B.Cu",
+            points=((60, 50), (70, 50)),
+            width=6.3,
+            gauge=16,
+            anchors=(_Anchor(via.position, 0, None if case == "pad" else via, via.size / 2),),
+        )
+        specs = [_trunk_spec(), _sense_spec()]
+        baseline = PathAmpacityRule(specs=specs).check(pcb, _design_rules_2oz()).errors
+        actual = (
+            PathAmpacityRule(specs=specs, wired_legs=[leg]).check(pcb, _design_rules_2oz()).errors
+        )
+        assert len(actual) == len(baseline) == 1
+        assert actual[0].actual_value == baseline[0].actual_value
+        assert actual[0].required_value == baseline[0].required_value
+        if case == "matched":
+            assert "reinforcement-wire endpoint (16 AWG)" in actual[0].message
+            assert "plated barrels only" in actual[0].message
+        else:
+            assert actual[0].message == baseline[0].message
+
     def test_warning_when_not_reinforcement_eligible(self):
         import dataclasses
 
@@ -1773,6 +1806,109 @@ def _undetermined(results) -> list:
 
 
 class TestOperatingCasePulses:
+    @pytest.mark.parametrize(
+        ("overlap", "sense_sign", "reverse", "fails"),
+        [
+            ("coincident", 1, False, True),
+            ("coincident", 1, True, True),
+            ("disjoint", 1, False, False),
+            ("coincident", -1, False, False),
+        ],
+    )
+    def test_local_pulse_fusing(self, overlap, sense_sign, reverse, fails) -> None:
+        pcb = _t_network_pcb(trunk_width=1.8, sense_width=1.8)
+        if reverse:
+            feed = pcb.segments[0]
+            feed.start, feed.end = feed.end, feed.start
+        specs = [
+            dataclasses.replace(s, pulsed_a=15, duty_cycle=0.01, pulse_duration_s=2)
+            for s in (_trunk_spec(0.1), _sense_spec(0.1))
+        ]
+        result = _case_check(
+            pcb,
+            [_case("both", ("TRUNK", 0.1), ("SENSE", sense_sign * 0.1), overlap=overlap)],
+            specs=specs,
+        )
+        assert len(result.errors) == int(fails)
+        assert not result.warnings
+        if fails:
+            error = result.errors[0]
+            assert error.location == pytest.approx((40, 50))
+            assert error.actual_value == pytest.approx(30)
+            assert error.required_value == pytest.approx(25.72, abs=0.02)
+
+    def test_single_pulse_on_steady_feed_uses_finished_width(self) -> None:
+        from kicad_tools.manufacturers import get_profile
+
+        pcb = _t_network_pcb(trunk_width=1.8, sense_width=1.8)
+        rules = get_profile("jlcpcb").get_design_rules(2, 2.0)
+        specs = [
+            _trunk_spec(1.5),
+            dataclasses.replace(
+                _sense_spec(0.1), pulsed_a=20, duty_cycle=0.001, pulse_duration_s=2
+            ),
+        ]
+        result = PathAmpacityRule(
+            specs=specs, cases=[_case("start", ("TRUNK", 1.5), ("SENSE", 0.1))]
+        ).check(pcb, rules)
+        (error,) = result.errors
+        assert error.location == pytest.approx((40, 50))
+        assert error.actual_value == pytest.approx(21.5)
+        assert error.required_value == pytest.approx(25.72 * 0.8, abs=0.02)
+
+    def test_shared_wire_fusing_credit_ends_at_the_anchors(self) -> None:
+        pcb = _t_network_pcb(trunk_width=1.8, sense_width=1.8)
+        wire = WiredLeg("NET1", "F.Cu", ((20, 50), (60, 50)), 1.8, 16, (5, 35))
+        specs = [
+            dataclasses.replace(s, pulsed_a=15, duty_cycle=0.01, pulse_duration_s=2)
+            for s in (_trunk_spec(0.1), _sense_spec(0.1))
+        ]
+        rule = PathAmpacityRule(
+            specs=specs,
+            wired_legs=[wire],
+            cases=[_case("start", ("TRUNK", 0.1), ("SENSE", 0.1), overlap="coincident")],
+        )
+        errors = rule.check(pcb, _design_rules_2oz()).errors
+        assert sorted(error.location for error in errors) == [(22.5, 50), (57.5, 50)]
+        assert all(error.actual_value == 30 for error in errors)
+
+    def test_combined_exposure_already_judged_on_the_single_path(self) -> None:
+        pcb = _t_network_pcb(trunk_width=1.8, sense_width=1.8)
+        specs = [
+            dataclasses.replace(_trunk_spec(0.1), pulsed_a=30, duty_cycle=0.01, pulse_duration_s=2),
+            _sense_spec(1),
+        ]
+        result = _case_check(pcb, [_case("both", ("TRUNK", 0.1), ("SENSE", -1))], specs=specs)
+        assert len(result.errors) == 2
+        assert all(e.items[0] == "TRUNK" for e in result.errors)
+
+    def test_missing_duration_names_the_contributor(self) -> None:
+        specs = [
+            dataclasses.replace(_trunk_spec(0.1), pulsed_a=8, duty_cycle=0.01),
+            dataclasses.replace(_sense_spec(0.1), pulsed_a=8, duty_cycle=0.01, pulse_duration_s=2),
+        ]
+        result = _case_check(
+            _t_network_pcb(trunk_width=1.8, sense_width=1.8),
+            [_case("start", ("TRUNK", 0.1), ("SENSE", 0.1), overlap="coincident")],
+            specs=specs,
+        )
+        assert not result.errors
+        assert any("pulse_duration_s for TRUNK" in warning.message for warning in result.warnings)
+
+    def test_fusing_flags_unknown_pulse_edges(self) -> None:
+        specs = [
+            dataclasses.replace(s, pulsed_a=8, duty_cycle=0.01, pulse_duration_s=t)
+            for s, t in [(_trunk_spec(0.1), 1), (_sense_spec(0.1), 2)]
+        ]
+        result = _case_check(
+            _t_network_pcb(trunk_width=1.8, sense_width=1.8),
+            [_case("start", ("TRUNK", 0.1), ("SENSE", 0.1), overlap="coincident")],
+            specs=specs,
+        )
+        assert not result.errors
+        (warning,) = result.warnings
+        assert "unequal coincident durations" in warning.message
+
     @staticmethod
     def _pulsed(spec: CurrentPathSpec, duty: float | None) -> CurrentPathSpec:
         return dataclasses.replace(spec, pulsed_a=4.0, duty_cycle=duty)
@@ -1910,6 +2046,102 @@ class TestOperatingCaseViaTransfer:
         transfers = [v for v in results.violations if "layer change" in v.message]
         assert len(transfers) == 1
         assert transfers[0].location == pytest.approx((30.0, 50.0))
+
+    @pytest.mark.parametrize("case", ["matched", "other_net", "other_layer", "nearby", "pad"])
+    def test_wire_endpoint_names_the_unqualified_joint_in_operating_case(self, case: str) -> None:
+        from kicad_tools.validate.rules.reinforcement_incomplete import WiredLeg, _Anchor
+
+        # 1.416 mm drill carries ~4.75 A: enough for 3 A alone, not for 3 A + 3 A.
+        pcb = _series_via_pcb(drill=1.416)
+        via = pcb.vias[0]
+        if case == "nearby":
+            via = dataclasses.replace(via, position=(30.1, 50))
+        leg = WiredLeg(
+            net="OTHER" if case == "other_net" else "NET1",
+            layer="In1.Cu" if case == "other_layer" else "B.Cu",
+            points=((30, 50), (60, 50)),
+            width=3.0,
+            gauge=16,
+            anchors=(_Anchor(via.position, 0, None if case == "pad" else via, via.size / 2),),
+        )
+        specs = [_trunk_spec(3), _sense_spec(3)]
+        cases = [_case("both", ("TRUNK", 3.0), ("SENSE", 3.0))]
+        baseline = PathAmpacityRule(specs=specs, cases=cases).check(pcb, _design_rules_2oz()).errors
+        actual = (
+            PathAmpacityRule(specs=specs, cases=cases, wired_legs=[leg])
+            .check(pcb, _design_rules_2oz())
+            .errors
+        )
+        assert len(actual) == len(baseline) == 1
+        assert actual[0].severity == baseline[0].severity == "error"
+        assert actual[0].actual_value == baseline[0].actual_value
+        assert actual[0].required_value == baseline[0].required_value == pytest.approx(6.0)
+        if case == "matched":
+            assert "reinforcement-wire endpoint (16 AWG)" in actual[0].message
+            assert "plated barrels only" in actual[0].message
+            assert (
+                "Qualify through-wire and solder-joint current capacity separately."
+                in actual[0].message
+            )
+        else:
+            assert actual[0].message == baseline[0].message
+
+    def test_wire_endpoint_matches_any_contributing_cover_net(self) -> None:
+        from kicad_tools.router.current_paths import LayerChange
+        from kicad_tools.validate.rules.path_operating_cases import (
+            CombinedCurrent,
+            Cover,
+            ElementResult,
+        )
+        from kicad_tools.validate.rules.reinforcement_incomplete import WiredLeg, _Anchor
+
+        pcb = _series_via_pcb(drill=1.416)
+        via = pcb.vias[0]
+        change = LayerChange(
+            position=via.position,
+            from_layer="F.Cu",
+            to_layer="B.Cu",
+            vias=((via.position, via.drill, via.size),),
+        )
+        first_spec = dataclasses.replace(_trunk_spec(3), net_name="OTHER")
+        second_spec = _sense_spec(3)
+        cover_a = Cover("transfer", ("transfer", "OTHER"), 0.0, 3.0, 1, change, first_spec)
+        cover_b = Cover("transfer", ("transfer", "NET1"), 0.0, 3.0, 1, change, second_spec)
+        combined = CombinedCurrent(6.0, "continuous")
+        element = ElementResult(
+            cover=cover_a,
+            x0=0.0,
+            x1=3.0,
+            lo=combined,
+            hi=combined,
+            covers=(cover_a, cover_b),
+            independent_a=3.0,
+        )
+        leg = WiredLeg(
+            net="NET1",
+            layer="B.Cu",
+            points=((30, 50), (60, 50)),
+            width=3.0,
+            gauge=16,
+            anchors=(_Anchor(via.position, 0, via, via.size / 2),),
+        )
+        rule = PathAmpacityRule(specs=[first_spec, second_spec], wired_legs=[leg])
+        violation = rule._case_violation(
+            _case("both", ("TRUNK", 3.0), ("SENSE", 3.0)),
+            element,
+            {
+                "key": ("transfer",),
+                "kind": "transfer",
+                "capacity_a": change.current_capacity_a(),
+                "location": change.position,
+            },
+            {"TRUNK": 3.0, "SENSE": 3.0},
+            sure=True,
+            lo_a=6.0,
+            hi_a=6.0,
+        )
+        assert "reinforcement-wire endpoint (16 AWG)" in violation.message
+        assert "plated barrels only" in violation.message
 
 
 @pytest.mark.parametrize(

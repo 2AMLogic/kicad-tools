@@ -61,7 +61,10 @@ __all__ = [
     "TerminalAssignment",
     "LeadProfile",
     "WireTermination",
+    "NoLeadPad",
     "SmdLandPattern",
+    "SmdPadTarget",
+    "SmdPasteAperture",
     "MountingHoleDeclaration",
     "DimensionLimits",
     "FinishedHoleGuarantee",
@@ -711,9 +714,19 @@ class FinishedHoleGuarantee(SpecModel):
         return self
 
 
+class FinishedSlotTolerance(SpecModel):
+    """Lower deviation of both finished dimensions of a plated routed slot."""
+
+    lower_mm: float = Field(le=0, strict=True, allow_inf_nan=False)
+    source: str = Field(pattern=r"\S", description="Fabricator specification or order guarantee.")
+
+
 class ManufacturingRequirements(SpecModel):
     """Manufacturing requirements and constraints."""
 
+    finished_slot_tolerance: FinishedSlotTolerance | None = Field(
+        default=None, description="Finished plated-slot tolerance on both axes for this order."
+    )
     order_thickness_mm: float | None = Field(
         default=None,
         gt=0,
@@ -1057,6 +1070,14 @@ class LeadProfile(SpecModel):
     """
 
     shape: Literal["round", "rectangular"] = Field(..., description="Lead cross-section shape")
+    slot_angle_deg: float | None = Field(
+        default=None,
+        ge=0,
+        le=180,
+        strict=True,
+        allow_inf_nan=False,
+        description="Angle between the rectangular lead width and the slot long axis, in degrees.",
+    )
     diameter_mm: float | None = Field(
         default=None,
         gt=0,
@@ -1091,6 +1112,8 @@ class LeadProfile(SpecModel):
     def _validate_dimensions(self) -> LeadProfile:
         """Each shape takes exactly its own dimensions; source must be non-blank."""
         if self.shape == "round":
+            if self.slot_angle_deg is not None:
+                raise ValueError("slot_angle_deg describes the width axis of a rectangular lead")
             if self.diameter_mm is None:
                 raise ValueError("lead shape 'round' requires diameter_mm")
             if self.width_mm is not None or self.thickness_mm is not None:
@@ -1207,31 +1230,226 @@ class WireTermination(SpecModel):
         return source
 
 
-class SmdLandPattern(SpecModel):
-    """Source-attributed two-terminal SMD land pattern for an exact BOM MPN (Issue #10505).
+class NoLeadPad(SpecModel):
+    """A plated through-hole pad declared to have no inserted lead or wire (Issue #10812).
 
-    Assembly preflight compares these target copper dimensions against the placed
-    two-terminal SMD footprint after undoing placement rotation and front-to-back
-    mirroring.  Either ``pitch_mm`` (center-to-center spacing), ``outer_span_mm``
-    (outer copper-to-copper extent along the terminal axis), or both may be
-    declared: for two equal pads along the terminal axis,
-    ``outer_span_mm = pitch_mm + pad_depth_mm``.  ``source`` must identify the
+    A bare probe-only plated test point has no component lead and no soldered
+    wire entering the hole, so there is no lead-fit dimension to verify.  The
+    designer names the pad by its exact KiCad reference (or an explicit
+    dash-separated reference range such as ``TP0-TP40``) and pad number, plus a
+    non-empty ``source`` recording where it is documented that no hardware is
+    installed there.  A reference prefix, BOM exclusion, or absent part number
+    never excuses a pad automatically.
+    """
+
+    ref: str = Field(
+        ...,
+        description=(
+            "Exact KiCad reference designator or explicit dash-separated range "
+            "(e.g. 'TP0' or 'TP0-TP40'); never a prefix or wildcard."
+        ),
+    )
+    pad: str = Field(..., description="Exact KiCad pad number (e.g. '1' or 'A1')")
+    source: str = Field(
+        ...,
+        description=(
+            "Where it is recorded that no hardware is installed in this pad "
+            "(e.g. assembly drawing note, test-point plan, or design record)."
+        ),
+    )
+
+    @field_validator("ref")
+    @classmethod
+    def validate_reference(cls, ref: str) -> str:
+        if not ref.strip():
+            raise ValueError("a no-lead pad declaration requires a reference designator")
+        return ref.strip()
+
+    @field_validator("pad", mode="before")
+    @classmethod
+    def normalize_pad(cls, value: Any) -> Any:
+        """Accept the pad number as a string or integer, like ``WireTermination.pad``."""
+        if type(value) is int:
+            value = str(value)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("a no-lead pad declaration requires a pad number (string or integer)")
+        return value.strip()
+
+    @field_validator("source")
+    @classmethod
+    def validate_source(cls, source: str) -> str:
+        if not source.strip():
+            raise ValueError(
+                "a no-lead pad declaration requires a non-empty source "
+                "(assembly drawing note or design record)"
+            )
+        return source
+
+
+class SmdPasteAperture(SpecModel):
+    """A stencil (solder-paste) aperture declared apart from its copper land (Issue #11021).
+
+    ``width_mm`` and ``height_mm`` are the aperture's extents along the
+    footprint-local X and Y axes.  ``shape``, ``x_mm`` and ``y_mm`` default to
+    the owning pad's copper shape and centre, so a drawing that only gives a
+    reduced aperture size needs no coordinates of its own.
+    """
+
+    width_mm: float = Field(
+        ...,
+        gt=0,
+        allow_inf_nan=False,
+        strict=True,
+        description="Aperture extent along the footprint-local X axis, in millimetres.",
+    )
+    height_mm: float = Field(
+        ...,
+        gt=0,
+        allow_inf_nan=False,
+        strict=True,
+        description="Aperture extent along the footprint-local Y axis, in millimetres.",
+    )
+    shape: Literal["rect", "roundrect", "oval", "circle"] | None = Field(
+        default=None,
+        description="Aperture shape; defaults to the owning pad's copper ``shape``.",
+    )
+    x_mm: float | None = Field(
+        default=None,
+        allow_inf_nan=False,
+        strict=True,
+        description="Aperture centre along the footprint-local X axis; defaults to the pad's.",
+    )
+    y_mm: float | None = Field(
+        default=None,
+        allow_inf_nan=False,
+        strict=True,
+        description="Aperture centre along the footprint-local Y axis; defaults to the pad's.",
+    )
+
+    @model_validator(mode="after")
+    def _validate_aperture(self) -> SmdPasteAperture:
+        if self.shape == "circle":
+            _require_equal_circle_axes(self.width_mm, self.height_mm, "paste aperture")
+        return self
+
+
+class SmdPadTarget(SpecModel):
+    """One numbered copper land of a multi-pad SMD part, in footprint-local millimetres (Issue #11021).
+
+    The frame is the unflipped front-side footprint frame (``+X`` right,
+    ``+Y`` down), the same frame the manufacturer's recommended PCB layout
+    uses, keyed by the KiCad pad number.  ``width_mm`` and ``height_mm`` are
+    the land's extents along the local X and Y axes.  An optional ``paste``
+    declares a separate stencil aperture for this land.
+    """
+
+    shape: Literal["rect", "roundrect", "oval", "circle"] = Field(
+        ...,
+        description="Expected copper land shape (e.g. 'rect', 'roundrect').",
+    )
+    x_mm: float = Field(
+        ...,
+        allow_inf_nan=False,
+        strict=True,
+        description="Land centre along the footprint-local X axis, in millimetres.",
+    )
+    y_mm: float = Field(
+        ...,
+        allow_inf_nan=False,
+        strict=True,
+        description="Land centre along the footprint-local Y axis, in millimetres.",
+    )
+    width_mm: float = Field(
+        ...,
+        gt=0,
+        allow_inf_nan=False,
+        strict=True,
+        description="Land extent along the footprint-local X axis, in millimetres.",
+    )
+    height_mm: float = Field(
+        ...,
+        gt=0,
+        allow_inf_nan=False,
+        strict=True,
+        description="Land extent along the footprint-local Y axis, in millimetres.",
+    )
+    paste: SmdPasteAperture | None = Field(
+        default=None,
+        description=(
+            "Separate stencil aperture for this land; omitted when the drawing "
+            "gives no paste dimensions."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _validate_target(self) -> SmdPadTarget:
+        if self.shape == "circle":
+            _require_equal_circle_axes(self.width_mm, self.height_mm, "pad target")
+        if self.paste is not None and self.paste.shape is None and self.shape == "circle":
+            _require_equal_circle_axes(self.paste.width_mm, self.paste.height_mm, "paste aperture")
+        return self
+
+
+def _require_equal_circle_axes(width_mm: float, height_mm: float, what: str) -> None:
+    """A circular target must have equal extents on both axes (within 0.001 mm)."""
+    if abs(Decimal(str(width_mm)) - Decimal(str(height_mm))) > Decimal("0.001"):
+        raise ValueError(
+            f"SMD land pattern {what} with shape 'circle' requires equal width and height "
+            f"({width_mm} vs {height_mm})"
+        )
+
+
+def _pad_boxes_overlap(a: SmdPadTarget, b: SmdPadTarget) -> bool:
+    """True when two lands' bounding boxes overlap by more than 0.001 mm on both axes."""
+    tol = Decimal("0.001")
+    ax0 = Decimal(str(a.x_mm)) - Decimal(str(a.width_mm)) / 2
+    ax1 = Decimal(str(a.x_mm)) + Decimal(str(a.width_mm)) / 2
+    bx0 = Decimal(str(b.x_mm)) - Decimal(str(b.width_mm)) / 2
+    bx1 = Decimal(str(b.x_mm)) + Decimal(str(b.width_mm)) / 2
+    ay0 = Decimal(str(a.y_mm)) - Decimal(str(a.height_mm)) / 2
+    ay1 = Decimal(str(a.y_mm)) + Decimal(str(a.height_mm)) / 2
+    by0 = Decimal(str(b.y_mm)) - Decimal(str(b.height_mm)) / 2
+    by1 = Decimal(str(b.y_mm)) + Decimal(str(b.height_mm)) / 2
+    overlap_x = min(ax1, bx1) - max(ax0, bx0)
+    overlap_y = min(ay1, by1) - max(ay0, by0)
+    return overlap_x > tol and overlap_y > tol
+
+
+class SmdLandPattern(SpecModel):
+    """Source-attributed SMD land pattern for an exact BOM MPN (Issues #10505, #11021).
+
+    Two mutually exclusive forms exist:
+
+    * **Two-terminal** (Issue #10505): ``pad_shape``, ``pad_depth_mm``,
+      ``pad_width_mm`` and ``pitch_mm`` (center-to-center spacing) and/or
+      ``outer_span_mm`` (outer copper-to-copper extent along the terminal
+      axis).  For two equal pads along the terminal axis,
+      ``outer_span_mm = pitch_mm + pad_depth_mm``.
+    * **Numbered pads** (Issue #11021): ``pads`` keyed by normalized
+      non-empty KiCad pad number (string or integer YAML key), each with an
+      expected ``shape``, footprint-local centre ``x_mm``/``y_mm`` and local
+      extents ``width_mm``/``height_mm``, for parts whose pin-number-to-land
+      association a scalar pitch cannot express.  An optional pattern-level
+      ``paste`` aperture is the stencil default for every pad that declares
+      none of its own.
+
+    Mixing the two forms is rejected.  ``source`` must identify the
     manufacturer drawing and page.
     """
 
-    pad_shape: Literal["rect", "roundrect", "oval", "circle"] = Field(
-        ...,
+    pad_shape: Literal["rect", "roundrect", "oval", "circle"] | None = Field(
+        default=None,
         description="Expected copper pad shape for both terminals (e.g. 'rect', 'roundrect').",
     )
-    pad_depth_mm: float = Field(
-        ...,
+    pad_depth_mm: float | None = Field(
+        default=None,
         gt=0,
         allow_inf_nan=False,
         strict=True,
         description="Expected pad extent along the terminal axis, in millimetres.",
     )
-    pad_width_mm: float = Field(
-        ...,
+    pad_width_mm: float | None = Field(
+        default=None,
         gt=0,
         allow_inf_nan=False,
         strict=True,
@@ -1257,6 +1475,20 @@ class SmdLandPattern(SpecModel):
             "Derived as ``pitch_mm + pad_depth_mm`` when omitted."
         ),
     )
+    pads: dict[str, SmdPadTarget] | None = Field(
+        default=None,
+        description=(
+            "Issue #11021: numbered per-pad copper lands keyed by KiCad pad number, "
+            "for multi-pad SMD parts.  Exclusive with the two-terminal fields."
+        ),
+    )
+    paste: SmdPasteAperture | None = Field(
+        default=None,
+        description=(
+            "Issue #11021: stencil aperture every numbered pad uses unless it "
+            "declares its own ``paste``."
+        ),
+    )
     source: str = Field(
         ...,
         description=(
@@ -1265,22 +1497,71 @@ class SmdLandPattern(SpecModel):
         ),
     )
 
+    @field_validator("pads", mode="before")
+    @classmethod
+    def _normalize_pad_keys(cls, value: Any) -> Any:
+        """Accept pad numbers as strings or integers, like ``BOMEntry.pad_leads`` keys."""
+        if not isinstance(value, dict):
+            return value
+        normalized: dict[str, Any] = {}
+        for key, target in value.items():
+            if type(key) is int:
+                key = str(key)
+            if not isinstance(key, str) or not key.strip():
+                raise ValueError(
+                    "SMD land pattern pads must be keyed by non-empty pad numbers "
+                    "(string or integer)"
+                )
+            key = key.strip()
+            if key in normalized:
+                raise ValueError(f"duplicate pad number {key!r} in SMD land pattern pads")
+            normalized[key] = target
+        return normalized
+
+    @field_validator("pads")
+    @classmethod
+    def _validate_pads_nonempty(
+        cls, pads: dict[str, SmdPadTarget] | None
+    ) -> dict[str, SmdPadTarget] | None:
+        if pads is not None and not pads:
+            raise ValueError("SMD land pattern pads must declare at least one pad")
+        return pads
+
     @model_validator(mode="after")
     def _validate_land_pattern(self) -> SmdLandPattern:
-        """Require non-blank source, valid span/pitch geometry and non-overlapping pads."""
+        """Require non-blank source, one declaration form and non-overlapping lands."""
         if not (self.source and self.source.strip()):
             raise ValueError(
                 "SMD land pattern requires a non-empty source (manufacturer drawing and page)"
             )
+        if self.pads is not None:
+            return self._validate_numbered_pads()
+
+        if self.paste is not None:
+            raise ValueError("a pattern-level paste aperture requires a numbered pads declaration")
+        pad_shape, depth_mm, width_mm = self.pad_shape, self.pad_depth_mm, self.pad_width_mm
+        if pad_shape is None or depth_mm is None or width_mm is None:
+            missing = [
+                name
+                for name, value in (
+                    ("pad_shape", pad_shape),
+                    ("pad_depth_mm", depth_mm),
+                    ("pad_width_mm", width_mm),
+                )
+                if value is None
+            ]
+            raise ValueError(
+                f"SMD land pattern requires {', '.join(missing)} or a numbered pads declaration"
+            )
         if self.pitch_mm is None and self.outer_span_mm is None:
             raise ValueError("SMD land pattern requires pitch_mm, outer_span_mm, or both")
 
-        depth = Decimal(str(self.pad_depth_mm))
-        width = Decimal(str(self.pad_width_mm))
-        if self.pad_shape == "circle" and abs(depth - width) > Decimal("0.001"):
+        depth = Decimal(str(depth_mm))
+        width = Decimal(str(width_mm))
+        if pad_shape == "circle" and abs(depth - width) > Decimal("0.001"):
             raise ValueError(
                 f"SMD land pattern with pad_shape 'circle' requires equal pad_depth_mm "
-                f"({self.pad_depth_mm}) and pad_width_mm ({self.pad_width_mm})"
+                f"({depth_mm}) and pad_width_mm ({width_mm})"
             )
 
         if self.pitch_mm is not None and self.outer_span_mm is not None:
@@ -1299,6 +1580,60 @@ class SmdLandPattern(SpecModel):
                 "2 * pad_depth_mm) so the two pads do not overlap"
             )
         return self
+
+    def _validate_numbered_pads(self) -> SmdLandPattern:
+        pads = self.pads
+        assert pads is not None
+        two_terminal = [
+            name
+            for name, value in (
+                ("pad_shape", self.pad_shape),
+                ("pad_depth_mm", self.pad_depth_mm),
+                ("pad_width_mm", self.pad_width_mm),
+                ("pitch_mm", self.pitch_mm),
+                ("outer_span_mm", self.outer_span_mm),
+            )
+            if value is not None
+        ]
+        if two_terminal:
+            raise ValueError(
+                "SMD land pattern declares numbered pads; two-terminal fields must be "
+                f"omitted: {', '.join(two_terminal)}"
+            )
+        items = list(pads.items())
+        for index, (first_number, first) in enumerate(items):
+            for second_number, second in items[index + 1 :]:
+                if _pad_boxes_overlap(first, second):
+                    raise ValueError(
+                        f"SMD land pattern pads {first_number} and {second_number} overlap"
+                    )
+        paste = self.paste
+        if (
+            paste is not None
+            and paste.shape is None
+            and any(target.paste is None and target.shape == "circle" for target in pads.values())
+        ):
+            _require_equal_circle_axes(paste.width_mm, paste.height_mm, "paste aperture")
+        return self
+
+    @property
+    def mode(self) -> Literal["pads", "two_terminal"]:
+        """Which declaration form this pattern uses."""
+        return "pads" if self.pads is not None else "two_terminal"
+
+    @property
+    def declares_paste(self) -> bool:
+        """True when any numbered pad has a stencil target (its own or the pattern default)."""
+        return self.paste is not None or any(
+            target.paste is not None for target in (self.pads or {}).values()
+        )
+
+    def effective_paste(self, pad_number: str) -> SmdPasteAperture | None:
+        """The stencil target for one numbered pad: its own, else the pattern default."""
+        target = (self.pads or {}).get(pad_number)
+        if target is not None and target.paste is not None:
+            return target.paste
+        return self.paste
 
     def resolved_pitch_decimal_mm(self) -> Decimal:
         """Exact decimal center-to-center pad pitch along the terminal axis."""
@@ -1326,9 +1661,9 @@ class MountingHoleDeclaration(SpecModel):
 
     A snap-in or similar termination is specified by the finished holes its
     package drawing requires, not by a lead a hole must clear.  The
-    declaration names the two numbered plated through-hole pads, the
-    inclusive finished-hole diameter limits and -- when the drawing gives
-    them -- the inclusive limits of the two holes' centre-to-centre pitch.
+    declaration names the numbered plated through-hole pads, the
+    inclusive finished-hole diameter limits and, for a pair of pads, optional
+    inclusive limits on their centre-to-centre pitch.
     :attr:`source` must cite the drawing.  Assembly preflight compares the
     nominal drill and each evidenced end of the fabricator's finished-hole
     interval with the diameter limits, and the nominal pitch between the
@@ -1337,9 +1672,8 @@ class MountingHoleDeclaration(SpecModel):
 
     pads: list[str] = Field(
         ...,
-        min_length=2,
-        max_length=2,
-        description="The two KiCad pad numbers (e.g. ['1', '2']) whose holes the drawing specifies.",
+        min_length=1,
+        description="KiCad pad numbers covered by the same finished-hole diameter limits.",
     )
     hole_diameter: DimensionLimits = Field(
         ..., description="Allowed finished-hole diameter of each pad, in millimetres (inclusive)."
@@ -1349,7 +1683,7 @@ class MountingHoleDeclaration(SpecModel):
         description=(
             "Allowed centre-to-centre distance of the two holes, in millimetres "
             "(inclusive).  Omit it when the drawing gives no pitch tolerance; "
-            "the pitch is then not assessed."
+            "the pitch is then not assessed. A pitch declaration requires exactly two pads."
         ),
     )
     source: str = Field(
@@ -1368,10 +1702,16 @@ class MountingHoleDeclaration(SpecModel):
     @classmethod
     def _validate_pads(cls, pads: list[str]) -> list[str]:
         if any(not isinstance(pad, str) or not pad.strip() for pad in pads):
-            raise ValueError("mounting_holes pads must be two non-empty pad numbers")
-        if pads[0] == pads[1]:
-            raise ValueError("mounting_holes requires two distinct pad numbers")
+            raise ValueError("mounting_holes pads must be non-empty pad numbers")
+        if len(set(pads)) != len(pads):
+            raise ValueError("mounting_holes requires distinct pad numbers")
         return pads
+
+    @model_validator(mode="after")
+    def _validate_pitch_pair(self) -> MountingHoleDeclaration:
+        if self.pitch is not None and len(self.pads) != 2:
+            raise ValueError("mounting_holes pitch requires exactly two pad numbers")
+        return self
 
     @field_validator("source")
     @classmethod
@@ -1379,6 +1719,29 @@ class MountingHoleDeclaration(SpecModel):
         if not source.strip():
             raise ValueError("mounting_holes requires a source (drawing document and page)")
         return source
+
+
+class StraightLeadPitch(SpecModel):
+    """Free pitch of two straight round component leads, measured before insertion."""
+
+    pads: tuple[str, str]
+    pitch: DimensionLimits
+    source: str
+
+    @field_validator("pads", mode="before")
+    @classmethod
+    def _normalize_pair(cls, pads: Any) -> Any:
+        if isinstance(pads, (list, tuple)):
+            return tuple(str(p).strip() if type(p) in (int, str) else p for p in pads)
+        return pads
+
+    @model_validator(mode="after")
+    def _validate_pair(self) -> StraightLeadPitch:
+        if not all(self.pads) or self.pads[0] == self.pads[1]:
+            raise ValueError("lead_pitch requires two distinct non-empty pad numbers")
+        if not self.source.strip():
+            raise ValueError("lead_pitch requires a source for the component pitch interval")
+        return self
 
 
 class BOMEntry(SpecModel):
@@ -1406,6 +1769,7 @@ class BOMEntry(SpecModel):
     exempt_reason: str | None = Field(
         default=None, description="Why the ref is exempt (required when 'exempt' is set)"
     )
+    lead_pitch: StraightLeadPitch | None = None
     lead: LeadProfile | None = Field(
         default=None,
         description=(
@@ -1427,7 +1791,8 @@ class BOMEntry(SpecModel):
         description=(
             "Issue #10505: source-attributed manufacturer SMD land pattern for "
             "this exact BOM MPN, compared by assembly preflight against placed "
-            "two-terminal SMD copper pads."
+            "two-terminal SMD copper pads.  Issue #11021: numbered per-pad "
+            "lands (and optional separate paste apertures) for multi-pad SMD parts."
         ),
     )
     mounting_holes: MountingHoleDeclaration | None = Field(
@@ -1791,6 +2156,14 @@ class ProjectSpec(SpecModel):
         description=(
             "Issue #10473: wire or ferrule landings that assembly preflight "
             "assesses without a bom_entries part assignment, one per pad."
+        ),
+    )
+    no_lead_pads: list[NoLeadPad] | None = Field(
+        default=None,
+        description=(
+            "Issue #10812: plated through-hole pads declared to have no inserted "
+            "component lead or wire (e.g. bare probe-only test points), with an "
+            "auditable source."
         ),
     )
     progress: Progress | None = Field(default=None, description="Progress tracking")

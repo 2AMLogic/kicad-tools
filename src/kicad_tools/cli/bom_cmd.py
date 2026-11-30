@@ -561,6 +561,11 @@ def output_availability_table(result) -> None:
             f"{item.reference:<{ref_width}}  {item.value:<{val_width}}  "
             f"{lcsc:<{lcsc_width}}  {item.quantity_needed:>6}  {stock_str:>8}  "
             f"{symbol} {item.status.value}"
+            + (
+                f" (need {item.stock_demand} across rows)"
+                if item.stock_demand != item.quantity_needed
+                else ""
+            )
         )
 
     # Summary
@@ -599,6 +604,7 @@ def output_availability_csv(result) -> None:
             "Unit Price",
             "Extended Price",
             "Error",
+            "Order Quantity Needed",
         ]
     )
 
@@ -618,6 +624,7 @@ def output_availability_csv(result) -> None:
                 item.unit_price or "",
                 item.extended_price or "",
                 item.error or "",
+                item.stock_demand,
             ]
         )
 

@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import csv
 from pathlib import Path
+from zipfile import ZipFile
 
 import pytest
 
@@ -468,6 +469,25 @@ def test_board06_repeat_export_keeps_reviewed_spec_lcsc(tmp_path, auto_lcsc):
     assert before == _snapshot_dir(BOARD06)
 
 
+@pytest.mark.parametrize(
+    ("board", "part", "references"),
+    [
+        ("01-voltage-divider", "C7501260", ["J1", "J2"]),
+        ("05-bldc-motor-controller", "C7501260", ["J1", "J5"]),
+        ("06-diffpair-test", "C492407", ["J2", "J3"]),
+    ],
+)
+def test_published_bom_groups_matching_headers(board, part, references):
+    output = Path(__file__).resolve().parents[1] / "boards" / board / "output"
+    with ZipFile(output / "manufacturing.zip") as archive:
+        (member,) = [name for name in archive.namelist() if Path(name).name == "bom_jlcpcb.csv"]
+        bom = archive.read(member)
+    assert bom == (output / "manufacturing" / "bom_jlcpcb.csv").read_bytes()
+    rows = csv.DictReader(bom.decode("utf-8-sig").splitlines())
+    groups = [sorted(row["Designator"].split(",")) for row in rows if row["LCSC Part #"] == part]
+    assert groups == [references]
+
+
 def test_snapshot_dir_ignores_transient_kicad_lock(tmp_path):
     """A lock file present only in the "before" snapshot does not count (#6338)."""
     out = tmp_path / "output"
@@ -492,7 +512,7 @@ class TestMergeLcscFrom:
     """Explicit LCSC merge source (issue #8260)."""
 
     @staticmethod
-    def _export(tmp_path, manufacturer="jlcpcb-tier1", **cfg):
+    def _export(tmp_path, manufacturer="jlcpcb-tier1", parts_cache=None, **cfg):
         from unittest.mock import MagicMock, patch
 
         from kicad_tools.export.assembly import AssemblyConfig, AssemblyPackage
@@ -503,7 +523,7 @@ class TestMergeLcscFrom:
         mock._get_client.return_value = None
         with (
             patch("kicad_tools.export.bom_enrich.PartSuggester", return_value=mock),
-            patch("kicad_tools.parts.cache.PartsCache", return_value=None),
+            patch("kicad_tools.parts.cache.PartsCache", return_value=parts_cache),
         ):
             config = AssemblyConfig(
                 include_bom=True, include_pnp=False, include_gerbers=False, auto_lcsc=False, **cfg
@@ -541,22 +561,27 @@ class TestMergeLcscFrom:
         """
         import csv
 
-        src = self._write_source(tmp_path / "prev" / "bom_jlcpcb.csv", "C25744")
+        from kicad_tools.parts.cache import PartsCache
+        from kicad_tools.parts.models import Part
+
+        cache = PartsCache(db_path=tmp_path / "parts.db")
+        cache.put(Part(lcsc_part="C22775", value="100Ω", package="0603"))
+        src = self._write_source(tmp_path / "prev" / "bom_jlcpcb.csv", "C22775")
         baseline = self._export(tmp_path / "base", no_spec=True)
         with baseline.bom_path.open(newline="") as f:
             assert not any(r["LCSC Part #"] for r in csv.DictReader(f))
-        assert "C25744" not in baseline.bom_path.read_text()
+        assert "C22775" not in baseline.bom_path.read_text()
 
-        result = self._export(tmp_path, no_spec=True, merge_lcsc_from=src)
+        result = self._export(tmp_path, no_spec=True, merge_lcsc_from=src, parts_cache=cache)
         assert result.lcsc_merge_count >= 1
         assert str(src) in result.lcsc_merge_source
         assert result.lcsc_merge_source.endswith(f"({result.lcsc_merge_count} parts merged)")
         with result.bom_path.open(newline="") as f:
             rows = list(csv.DictReader(f))
         r1 = next(r for r in rows if "R1" in r["Designator"].split(","))
-        assert r1["LCSC Part #"] == "C25744"
+        assert r1["LCSC Part #"] == "C22775"
         # Only the matching (value, footprint) group picked it up.
-        assert sum(1 for r in rows if r["LCSC Part #"] == "C25744") == 1
+        assert sum(1 for r in rows if r["LCSC Part #"] == "C22775") == 1
         assert not result.lcsc_merge_conflicts
 
     def test_merge_disabled_ignores_explicit_source(self, tmp_path):

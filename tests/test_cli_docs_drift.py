@@ -1,4 +1,4 @@
-"""Docs-vs-parser drift guard for three ``docs/reference/cli.md`` sections (Issue #7070).
+"""Docs-vs-parser drift guard for selected ``docs/reference/cli.md`` sections (Issue #7070).
 
 ``cli.md`` is hand-written, so it drifts from ``kicad_tools.cli.parser``:
 ``optimize-traces`` documented a ``--length-match`` flag that was never
@@ -73,6 +73,8 @@ def _section(heading: str) -> str:
 
 # (cli.md heading, parser path, check subcommands instead of options)
 SECTIONS = [
+    pytest.param("creepage", ("creepage",), False, id="creepage"),
+    pytest.param("finished-width", ("finished-width",), False, id="finished-width"),
     pytest.param("optimize-traces", ("optimize-traces",), False, id="optimize-traces"),
     pytest.param("parts", ("parts",), True, id="parts-subcommands"),
     pytest.param("parts import", ("parts", "import"), False, id="parts-import"),

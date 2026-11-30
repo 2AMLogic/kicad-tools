@@ -116,7 +116,10 @@ ADVANCED_PAD_FEATURES = ("primitives", "chamfer", "chamfer_ratio", "padstack", "
 
 def pad_mask_sides(pad: Any) -> list[str]:
     """``"F"``/``"B"`` for each mask side the pad opens."""
-    return [side for side in ("F", "B") if f"{side}.Mask" in pad.layers or "*.Mask" in pad.layers]
+    layers = getattr(pad, "layers", None) or ()
+    if "*.Mask" in layers or "F&B.Mask" in layers:
+        return ["F", "B"]
+    return [side for side in ("F", "B") if f"{side}.Mask" in layers]
 
 
 def board_mask_margin(pcb: Any) -> tuple[float | None, bool]:

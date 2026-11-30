@@ -2755,28 +2755,20 @@ def _run_diffpair_skew_tuning(
             )
         return None
 
-    from kicad_tools.router.diffpair_detection import detect_diff_pairs
+    from kicad_tools.router.diffpair_detection import build_synth_routing, detect_diff_pairs
 
-    if mode == "length_critical":
-        if not quiet:
+    if not quiet:
+        if mode == "length_critical":
             print("\n--- Length-Match Diff-Pairs (Epic #2556 Phase 3I) ---")
-        detected_pairs = detect_diff_pairs(net_names=router.net_names)
-    else:
-        if not quiet:
+        else:
             print("\n--- Diff-Pair Skew Tuning (lattice, kct check skew limit; Issue #6664) ---")
-        # Issue #6664 (#6447 item 4): detect with the class map, so
-        # class-declared pairs (diffpair_partner) are found, not only
-        # _P/_N-suffixed ones -- the same synthesis ``kct check`` uses.
-        from kicad_tools.router.diffpair_detection import build_synth_routing
-
-        class_routing, net_to_class = build_synth_routing(
-            getattr(router, "net_class_map", None) or {}
-        )
-        detected_pairs = detect_diff_pairs(
-            net_names=router.net_names,
-            net_class_routing=class_routing or None,
-            net_to_class=net_to_class or None,
-        )
+    class_routing, net_to_class = build_synth_routing(getattr(router, "net_class_map", None) or {})
+    detected_pairs = detect_diff_pairs(
+        net_names=router.net_names,
+        net_class_routing=class_routing,
+        net_to_class=net_to_class,
+        kicad_groups=getattr(router, "kicad_diff_pair_groups", None),
+    )
     if not detected_pairs:
         if not quiet:
             print("  No differential pairs detected; nothing to tune.")
@@ -12564,6 +12556,29 @@ def _resolve_route_mask_guard(manufacturer, pcb_path) -> tuple[float, float] | N
     return request.policy.clearance_mm, margin
 
 
+def _resolve_route_mask_via_clearance(manufacturer, mask_guard) -> float | None:
+    """The distance a via ring keeps from its own net's pad mask openings.
+
+    Issue #9424.  The cited mask policy's advisory tier,
+    ``max(clearance_mm, warning_clearance_mm)`` -- the distance
+    ``drc.repair_mask_copper`` prefers when it relocates copper -- so a
+    seated ring is neither an error nor a warning under ``kct check --mfr``.
+    The guard models a pad's opening as its copper grown by one board margin
+    (``mask_guard``, Issue #9424's optimizer guard): ``None`` -- no
+    manufacturer, no cited policy, or a board without one margin -- keeps
+    the guard off.
+    """
+    from kicad_tools.validate.mask_copper import default_request_for_manufacturer
+
+    if mask_guard is None:
+        return None
+    request = default_request_for_manufacturer(str(manufacturer) if manufacturer else None)
+    if request is None or request.policy is None:
+        return None
+    policy = request.policy
+    return max(policy.clearance_mm, policy.warning_clearance_mm or 0.0)
+
+
 def _apply_manufacturer_trace_width_floor(args, pcb_path, *, quiet: bool = False) -> int:
     """Resolve the trace-width default/floor from the manufacturer profile.
 
@@ -12658,6 +12673,10 @@ def _apply_manufacturer_trace_width_floor(args, pcb_path, *, quiet: bool = False
     )
 
     args._mfr_mask_guard = _resolve_route_mask_guard(manufacturer, pcb_path)
+    args._mfr_mask_via_clearance = _resolve_route_mask_via_clearance(
+        manufacturer, args._mfr_mask_guard
+    )
+    args._mfr_mask_margin = args._mfr_mask_guard[1] if args._mfr_mask_guard else None
 
     explicit_width = getattr(args, "trace_width", None)
     with contextlib.suppress(AttributeError):
@@ -14363,6 +14382,9 @@ def route_with_layer_escalation(
         same_net_pad_gap_band_edge_mm=getattr(args, "_mfr_pad_gap_band_edge", None),
         # Issue #9215: the trace-population sibling edge (the #9208 guard).
         same_net_trace_gap_band_edge_mm=getattr(args, "_mfr_trace_gap_band_edge", None),
+        # Issue #9424: via rings keep off their own net's pad mask openings.
+        same_net_pad_mask_clearance_mm=getattr(args, "_mfr_mask_via_clearance", None),
+        solder_mask_margin_mm=getattr(args, "_mfr_mask_margin", None),
         # Issue #2891: forward escalation-in-progress flag so the escape
         # router demotes the #2880 ERROR log when an outer wrapper will
         # retry on a tier that supports via-in-pad.
@@ -16010,6 +16032,9 @@ def route_with_rule_relaxation(
             # Issue #9215: the trace-population sibling edge (the #9208
             # guard).
             same_net_trace_gap_band_edge_mm=getattr(args, "_mfr_trace_gap_band_edge", None),
+            # Issue #9424: via rings keep off their own net's pad mask openings.
+            same_net_pad_mask_clearance_mm=getattr(args, "_mfr_mask_via_clearance", None),
+            solder_mask_margin_mm=getattr(args, "_mfr_mask_margin", None),
             # Issue #2891: forward escalation-in-progress flag.
             auto_mfr_tier_in_progress=getattr(args, "_auto_mfr_tier_in_progress", False),
             # Issue #4433: forward --strict-layers (hard per-net avoid_layers).
@@ -18590,6 +18615,9 @@ def route_with_combined_escalation(
                 # Issue #9215: the trace-population sibling edge (the #9208
                 # guard).
                 same_net_trace_gap_band_edge_mm=getattr(args, "_mfr_trace_gap_band_edge", None),
+                # Issue #9424: via rings keep off their own net's pad mask openings.
+                same_net_pad_mask_clearance_mm=getattr(args, "_mfr_mask_via_clearance", None),
+                solder_mask_margin_mm=getattr(args, "_mfr_mask_margin", None),
                 # Issue #2891: forward escalation-in-progress flag.
                 auto_mfr_tier_in_progress=getattr(args, "_auto_mfr_tier_in_progress", False),
                 # Issue #4433: forward --strict-layers (hard per-net avoid_layers).
@@ -27084,6 +27112,9 @@ def _run_main_impl(args, parser, argv) -> int:
         same_net_pad_gap_band_edge_mm=getattr(args, "_mfr_pad_gap_band_edge", None),
         # Issue #9215: the trace-population sibling edge (the #9208 guard).
         same_net_trace_gap_band_edge_mm=getattr(args, "_mfr_trace_gap_band_edge", None),
+        # Issue #9424: via rings keep off their own net's pad mask openings.
+        same_net_pad_mask_clearance_mm=getattr(args, "_mfr_mask_via_clearance", None),
+        solder_mask_margin_mm=getattr(args, "_mfr_mask_margin", None),
         # Issue #2891: forward escalation-in-progress flag so the escape
         # router demotes the #2880 ERROR log when an outer wrapper will
         # retry on a tier that supports via-in-pad.

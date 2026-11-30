@@ -423,7 +423,11 @@ def test_finished_board_that_regresses_after_refill_reverts_to_input(
             )
             == 0
         )
-    assert pour.call_count == 1 and pour.call_args.kwargs == {"pack": False}
+    assert pour.call_count == 1 and pour.call_args.kwargs == {
+        "pack": False,
+        "mask_screen": None,
+        "movable_nets": None,
+    }
     data = json.loads(capsys.readouterr().out)
     assert out.read_bytes() == pcb.read_bytes() == original
     assert data["success"] and data["saved"] == (not in_place)
@@ -468,7 +472,11 @@ def test_public_command_reports_successful_pour_pass(pcb, vmap, tmp_path, capsys
         patch("kicad_tools.cli.optimize_cmd._run_pour_slot_pass", return_value=summary) as pour,
     ):
         assert public_main(args) == 0
-    assert pour.call_count == 1 and pour.call_args.kwargs == {"pack": pack}
+    assert pour.call_count == 1 and pour.call_args.kwargs == {
+        "pack": pack,
+        "mask_screen": None,
+        "movable_nets": None,
+    }
     data = json.loads(capsys.readouterr().out)
     assert data["saved"] and data["pour_slots"] == summary
     assert pcb.read_bytes() == original and output.read_bytes() != original

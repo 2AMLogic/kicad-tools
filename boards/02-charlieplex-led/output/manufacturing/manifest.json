@@ -53,15 +53,15 @@
       "size": 5328
     },
     "README.txt": {
-      "sha256": "4cfe71b2bd1eec87cc94682b14b3f4d42674089a65aa45a735f88c5d7f10ff93",
+      "sha256": "4a52909b1381283bc792df3fdd6459af1c98e507fa1511d20078501fe89af837",
       "size": 4128
     },
     "assembly-back.pdf": {
-      "sha256": "4c730a8154daa22e2ba320b6d4a17b4a93f38526b0a0e3eb6acdb9e4882866c7",
+      "sha256": "3330d4d668b80f11ed1a0ec04170f32be62f80919168e5104d1b2b5ad2f0051d",
       "size": 19965
     },
     "assembly-front.pdf": {
-      "sha256": "fcb5a1791df9e2f17329840fb8bd6dd4c087d430eb5b3ded0e5c1773a02b98bd",
+      "sha256": "cad366c5189422887c2531e5208935cbcc84e6251694ce0c9e9d8dcc7b961d9f",
       "size": 38206
     },
     "bom_jlcpcb.csv": {
@@ -69,8 +69,8 @@
       "size": 512
     },
     "check-report.json": {
-      "sha256": "d98cb361bc6a50e27382b47f1b422b9f4f4d423bbb3bac24c3deb56b0fa3b44f",
-      "size": 512908
+      "sha256": "501e422d91376683f2233dbe0b47a60dbe82e20f2c6b08cbbe32bf0210a4fe4f",
+      "size": 521689
     },
     "cpl_jlcpcb.csv": {
       "sha256": "22d4873578c1cf13bec2985c0f85ee25b9628ca767c44a06aa2c74ed36e153ab",
@@ -129,8 +129,8 @@
       "size": 277628
     },
     "kct-check.json": {
-      "sha256": "d98cb361bc6a50e27382b47f1b422b9f4f4d423bbb3bac24c3deb56b0fa3b44f",
-      "size": 512908
+      "sha256": "501e422d91376683f2233dbe0b47a60dbe82e20f2c6b08cbbe32bf0210a4fe4f",
+      "size": 521689
     },
     "kicad_project.zip": {
       "sha256": "cbb1e5e618c03f4fed20c5d5852d21cec49274c83303c49520613b6f8505909f",
@@ -145,7 +145,7 @@
       "size": 252
     },
     "native-erc.json": {
-      "sha256": "7b2c88dfddd55b13968f44a1cb5818d7735fb2146b11815ef969546415bcd39b",
+      "sha256": "c0c7e934064a0bb7399a8fd65664539582b9a3347494d53ca2e5f35596e570c5",
       "size": 988
     },
     "project.kct": {
@@ -173,23 +173,25 @@
       "size": 532
     },
     "report.md": {
-      "sha256": "0c86c8c2a0726c418eefc22d22dbc8b7cd0e0b9cf47e6a64afb3cb1dbe68f7b9",
+      "sha256": "49fad9ee2f9a2c609e9e492a7dcc6e3e2fda8a80efbff817d2e5c75cf02ccfdf",
       "size": 3147
     },
     "report.pdf": {
-      "sha256": "22e3e41554701af9545395503d11124c49469f301745e9f9c302d184683155e3",
-      "size": 1719617
+      "sha256": "0c54875dea474b5146d11da6f0183bcac574aca7e62d227015ab8cafa8590184",
+      "size": 1719618
     },
     "schematic.pdf": {
-      "sha256": "c129a5b64441d9250208fb0759b18a1c3cad4908d891198c3c76c6aa735530d3",
+      "sha256": "3589d6a886b1b97d98d93ee57d18329ad5c44a45ba1a6c74b9213d338a092784",
       "size": 86059
     }
   },
-  "generated_at": "2026-11-29T02:44:11Z",
+  "generated_at": "2026-11-30T09:25:00Z",
   "kicad_tools_version": "0.29.0",
   "manufacturer": "jlcpcb",
   "mode": "assembly",
+  "native_rule_source": "existing_project_files",
   "ordered_copper": {
+    "board_thickness_mm": 1.6,
     "layers": 2,
     "ordered_inner_oz": 0.0,
     "ordered_outer_oz": 1.0,
@@ -203,8 +205,6 @@
         0.0
       ]
     ],
-    "source": "https://jlcpcb.com/help/article/jlcpcb-copper-weight",
-    "source_verified": "2026-10-18",
     "stackup_inner_oz": null,
     "stackup_outer_oz": null,
     "status": "undeclared"
@@ -499,6 +499,8 @@
             },
             "mismatched_fields": [],
             "mpn": "0805W8F1002T5E",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN 0805W8F1002T5E",
             "reference": "R5",
             "source": null,
@@ -527,6 +529,8 @@
             },
             "mismatched_fields": [],
             "mpn": "0805W8F3300T5E",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN 0805W8F3300T5E",
             "reference": "R1",
             "source": null,
@@ -555,6 +559,8 @@
             },
             "mismatched_fields": [],
             "mpn": "17-21SURC/S530-A2/TR8",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN 17-21SURC/S530-A2/TR8",
             "reference": "D1",
             "source": null,
@@ -583,6 +589,8 @@
             },
             "mismatched_fields": [],
             "mpn": "17-21SURC/S530-A2/TR8",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN 17-21SURC/S530-A2/TR8",
             "reference": "D8",
             "source": null,
@@ -611,6 +619,8 @@
             },
             "mismatched_fields": [],
             "mpn": "0805W8F3300T5E",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN 0805W8F3300T5E",
             "reference": "R3",
             "source": null,
@@ -639,6 +649,8 @@
             },
             "mismatched_fields": [],
             "mpn": "0805W8F3300T5E",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN 0805W8F3300T5E",
             "reference": "R4",
             "source": null,
@@ -667,6 +679,8 @@
             },
             "mismatched_fields": [],
             "mpn": "17-21SURC/S530-A2/TR8",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN 17-21SURC/S530-A2/TR8",
             "reference": "D2",
             "source": null,
@@ -695,6 +709,8 @@
             },
             "mismatched_fields": [],
             "mpn": "17-21SURC/S530-A2/TR8",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN 17-21SURC/S530-A2/TR8",
             "reference": "D4",
             "source": null,
@@ -723,6 +739,8 @@
             },
             "mismatched_fields": [],
             "mpn": "17-21SURC/S530-A2/TR8",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN 17-21SURC/S530-A2/TR8",
             "reference": "D3",
             "source": null,
@@ -751,6 +769,8 @@
             },
             "mismatched_fields": [],
             "mpn": "0805W8F3300T5E",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN 0805W8F3300T5E",
             "reference": "R2",
             "source": null,
@@ -779,6 +799,8 @@
             },
             "mismatched_fields": [],
             "mpn": "CL21A475KAQNNNE",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN CL21A475KAQNNNE",
             "reference": "C2",
             "source": null,
@@ -807,6 +829,8 @@
             },
             "mismatched_fields": [],
             "mpn": "CC0805KRX7R9BB104",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN CC0805KRX7R9BB104",
             "reference": "C1",
             "source": null,
@@ -835,6 +859,8 @@
             },
             "mismatched_fields": [],
             "mpn": "17-21SURC/S530-A2/TR8",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN 17-21SURC/S530-A2/TR8",
             "reference": "D7",
             "source": null,
@@ -863,6 +889,8 @@
             },
             "mismatched_fields": [],
             "mpn": "17-21SURC/S530-A2/TR8",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN 17-21SURC/S530-A2/TR8",
             "reference": "D9",
             "source": null,
@@ -891,6 +919,8 @@
             },
             "mismatched_fields": [],
             "mpn": "17-21SURC/S530-A2/TR8",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN 17-21SURC/S530-A2/TR8",
             "reference": "D6",
             "source": null,
@@ -919,6 +949,8 @@
             },
             "mismatched_fields": [],
             "mpn": "17-21SURC/S530-A2/TR8",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN 17-21SURC/S530-A2/TR8",
             "reference": "D5",
             "source": null,
@@ -948,9 +980,12 @@
           "finished_hole_tolerance_mm": null,
           "finished_hole_tolerance_source": null,
           "finished_hole_tolerance_upper_mm": null,
+          "hole_to_hole_pitch_tolerance_mm": null,
+          "hole_to_hole_pitch_tolerance_source": null,
           "holes": 0,
           "invalid_declarations": 0,
           "order_unassessed": 0,
+          "pitch_order_unassessed": 0,
           "pitch_pairs": 0,
           "unassessed": 0
         }
@@ -1017,15 +1052,15 @@
             "verified": false
           },
           {
-            "age_days": 0,
+            "age_days": 1,
             "lcsc": "C17414",
             "per_board": 1,
             "refs": [
               "R5"
             ],
             "source": "live",
-            "stock": 43023345,
-            "verified": true
+            "stock": 43010792,
+            "verified": false
           },
           {
             "age_days": null,
@@ -1042,26 +1077,26 @@
             "verified": false
           },
           {
-            "age_days": 0,
+            "age_days": 1,
             "lcsc": "C1779",
             "per_board": 1,
             "refs": [
               "C2"
             ],
             "source": "live",
-            "stock": 2497874,
-            "verified": true
+            "stock": 2497516,
+            "verified": false
           },
           {
-            "age_days": 0,
+            "age_days": 1,
             "lcsc": "C49678",
             "per_board": 1,
             "refs": [
               "C1"
             ],
             "source": "live",
-            "stock": 19412597,
-            "verified": true
+            "stock": 19399067,
+            "verified": false
           },
           {
             "age_days": null,
@@ -1086,7 +1121,7 @@
             "verified": false
           },
           {
-            "age_days": 0,
+            "age_days": 1,
             "lcsc": "C965497",
             "per_board": 1,
             "refs": [
@@ -1094,7 +1129,7 @@
             ],
             "source": "live",
             "stock": 421,
-            "verified": true
+            "verified": false
           }
         ],
         "sources": {

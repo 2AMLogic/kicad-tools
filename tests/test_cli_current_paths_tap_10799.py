@@ -409,8 +409,14 @@ class TestAmpacityCheck:
         # takeoff layer would also name an undersized spur on that layer.
         assert notice["layer"] == ""
         assert notice["key"] != "path_ampacity|BANK_PROBE,NET1||F.Cu"
-        # No uncovered-copper warning either: the spur is covered by the proof.
-        assert findings == [notice]
+        (rail,) = [v for v in findings if "BANK_FORCE" in v["items"]]
+        assert rail["items"] == ["BANK_FORCE", "NET1", "parallel member thermal estimate"]
+        assert rail["severity"] == "info"
+        assert "An additional track contact can redistribute the branch current." in rail["message"]
+        assert rail["nets"] == ["NET1"]
+        assert rail["layer"] == "B.Cu"
+        assert rail["location"] == [70.0, 50.0]
+        assert len(findings) == 2
 
     def test_insufficient_spur_is_reported_as_the_spur(self, tmp_path: Path) -> None:
         """1 A needs ~0.30 mm on 1 oz external; the 0.2 mm spur does not carry it."""
@@ -631,7 +637,10 @@ class TestDeclaration:
         code, findings = _run_check(pcb, sidecar, tmp_path)
         assert code == 0, findings
         assert not any("cannot be evaluated" in v["message"] for v in findings)
-        assert [v["severity"] for v in findings] == ["info"]
+        assert sorted((v["items"][0], v["severity"]) for v in findings) == [
+            ("BANK_FORCE", "info"),
+            ("BANK_PROBE", "info"),
+        ]
 
 
 # ---------------------------------------------------------------------------

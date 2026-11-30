@@ -76,7 +76,7 @@ class MaskCreepageAudit:
 
     def compare(self, before: str, after: str, stage: str) -> set[str]:
         """Record every regressed pair and return its board net names."""
-        from kicad_tools.creepage.output_audit import pair_key, shortfall_units
+        from kicad_tools.creepage.output_audit import metric_shortfalls, pair_key
 
         nets: set[str] = set()
         unavailable = []
@@ -92,7 +92,13 @@ class MaskCreepageAudit:
             old = {(pair_key(row), row["relationship"]): row for row in baseline}
             for row in candidate:
                 previous = old.get((pair_key(row), row["relationship"]), {})
-                if shortfall_units(row) <= shortfall_units(previous):
+                previous_units = metric_shortfalls(previous)
+                worse = [
+                    metric
+                    for metric, units in metric_shortfalls(row).items()
+                    if units > previous_units.get(metric, 0)
+                ]
+                if not worse:
                     continue
                 nets.update((row["net_a"], row["net_b"]))
                 self.findings.append(
@@ -100,6 +106,11 @@ class MaskCreepageAudit:
                         "map": name,
                         "stage": stage,
                         "reason": "creepage_worse",
+                        "worsened_metrics": worse,
+                        "clearance_mm_before": previous.get("clearance_mm"),
+                        "clearance_mm_after": row.get("clearance_mm"),
+                        "clearance_margin_mm_before": previous.get("clearance_margin_mm"),
+                        "clearance_margin_mm_after": row.get("clearance_margin_mm"),
                         "net_a": row["net_a"],
                         "net_b": row["net_b"],
                         "layer": row["layer"],
@@ -124,8 +135,10 @@ class MaskCreepageAudit:
             if row["reason"] == "unverifiable":
                 print(f"{prefix} census unavailable")
             else:
-                print(
-                    f"{prefix} {row['net_a']} / {row['net_b']} on {row['layer']}: "
-                    f"{row['creepage_mm_before']} -> {row['creepage_mm_after']} mm, "
-                    f"margin {row['margin_mm_before']} -> {row['margin_mm_after']} mm"
-                )
+                for metric in row["worsened_metrics"]:
+                    margin = "margin_mm" if metric == "creepage" else "clearance_margin_mm"
+                    print(
+                        f"{prefix} {row['net_a']} / {row['net_b']} on {row['layer']}: "
+                        f"{metric} {row[metric + '_mm_before']} -> {row[metric + '_mm_after']} mm, "
+                        f"margin {row[margin + '_before']} -> {row[margin + '_after']} mm"
+                    )

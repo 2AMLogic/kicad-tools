@@ -40,6 +40,8 @@ independently of that choice.
 
 ## Finished pitch of snap-in mounting holes
 
+For relays and connectors whose drawing specifies the same finished diameter on several terminals, list every applicable pad in `bom_entries[].mounting_holes.pads` and omit `pitch`. For example, a TE SR2M uses `[A1, A2, "13", "14", "21", "22"]` with `hole_diameter: {min_mm: 1.30, max_mm: 1.40}`. Cite the drawing in `source`. Preflight reports one diameter result per terminal. A pitch declaration requires exactly two pad numbers. [TE PCB layout, page 2](https://docs.rs-online.com/b4c1/0900766b80eaef72.pdf#page=2)
+
 For a part with a `bom_entries[].mounting_holes.pitch` drawing limit, preflight reports the nominal distance and the range the fabrication process can deliver. Specify the relative tolerance between two holes drilled in the same pass. Use the value published or quoted for the order's fabricator. An individual hole's position tolerance does not establish that value.
 
 ```yaml
@@ -53,6 +55,30 @@ requirements:
 `target_fab` must be one of the registered `--mfr` profiles (for example `jlcpcb`, `pcbway`, `oshpark`), and the finished pitch is assessed only when the export runs at that same fab. An unregistered name is dropped with a `ignoring project.kct target_fab` warning, the export falls back to the default profile, and the pitch stays unassessed. A fabricator without a manufacturer profile therefore needs one added before its published tolerance can be used here. The tolerance and its source must be the figure published or quoted by the fab you name; the 0.05 mm above is illustrative.
 
 This example covers the mounting pattern. For a 10.08 mm pitch with a 10.10 mm drawing maximum, preflight reports a finished upper limit of 10.13 mm and a 0.03 mm overrun. The export manifest records both ends and the source under `assembly_mounting_hole_fit.data.pitch[].fabricated`. An absent or inapplicable tolerance leaves the finished pitch unassessed and keeps the nominal result visible. Verify finished pitch on the physical boards according to the order's inspection requirements.
+
+For radial parts whose drawing specifies the pitch of the component leads, add a
+`lead_pitch` to the BOM assignment. Both named pads need verified round lead
+diameters through `lead` or `pad_leads`.
+
+```yaml
+bom_entries:
+  - ref: C1-C40
+    part: ADCR-S03R0SA256MB
+    lead: {shape: round, diameter_mm: 0.85, source: "Abracon ADCR-S03R0S rev E, p. 2"}
+    lead_pitch:
+      pads: ["1", "2"]
+      pitch: {min_mm: 7.0, max_mm: 8.0}
+      source: "Abracon ADCR-S03R0S rev E, p. 2"
+```
+
+Each round hole allows a straight lead to move by half its diametral clearance.
+The sum of those two distances must cover the worst difference between component
+and hole pitch. Each lead must also fit its own hole. The `assembly_lead_pitch`
+result records nominal fit and the applicable order limits. Supply a sourced
+hole-to-hole pitch tolerance for the selected fabrication process to assess the
+finished pair. An individual hole's position tolerance needs a separate
+engineering interpretation. Check insertion and solder fill on the physical assembly.
+
 
 ## The Editable Project: One Basename, One Working Revision
 
@@ -282,6 +308,31 @@ returning a non-empty list as "go" for the export pipeline below.
 See also: [CLI Reference → fleet status](../reference/cli.md#fleet-status).
 
 ---
+
+## Plated-slot lead fit
+
+For a rectangular through-hole lead, declare the angle between its width and the plated slot's long axis. Zero degrees means the two axes are parallel. A per-pad declaration allows the other leads on the part to keep their existing round-hole checks. Specify the lower finished-slot size deviation on the manufacturing order. It applies to both overall slot dimensions.
+
+```yaml
+requirements:
+  manufacturing:
+    target_fab: jlcpcb
+    finished_slot_tolerance:
+      lower_mm: -0.13
+      source: "JLCPCB capabilities, plated slot size tolerance"
+bom_entries:
+  - ref: Q1A
+    part: STW70N60DM2
+    pad_leads:
+      "1":
+        shape: rectangular
+        width_mm: 1.40
+        thickness_mm: 0.80
+        slot_angle_deg: 0
+        source: "Package drawing, Table 8 and assembly orientation"
+```
+
+For a 2.50 × 1.65 mm slot, this example gives a minimum finished size of 2.37 × 1.52 mm and 0.275 mm from the centred lead to the nearest wall. Preflight measures the corners of a rectangular lead against the rounded ends of the slot. Round leads and prepared wires use their maximum outside diameter. An unspecified slot tolerance leaves the minimum-finish result unassessed. The calculation assumes the declared orientation and a centred lead. [JLCPCB slot tolerances](https://jlcpcb.com/capabilities/pcb-capabilities/)
 
 ## Routing Completeness Preflight
 
@@ -885,6 +936,158 @@ The result is `OK` when coverage is complete and every intersection is
 declared, and `WARN` otherwise; it never blocks the export. A standard export
 does not run the measurement.
 
+## Exposed Copper Spacing at a Sourced Conductor Tolerance (`--exposed-space-*`)
+
+Native DRC measures the nominal artwork, so a gap that a fabrication
+tolerance takes below the project's finished-spacing target passes it and is
+never reported. The opt-in screen measures the Gerber copper the export has
+just written -- traces, pad and via flashes, and regions -- and reports every
+different-net pair on an exposed face whose finished bound falls below its
+target (Issues #10995, #11008). Two models of the finished gap exist and
+exactly one is given per screen; both together is an error.
+
+### Percentage reduction (`--exposed-space-reduction`)
+
+A fabricator that publishes a percentage reduction in *conductor space*
+states a different model from a track-width tolerance. The finished gap is
+`nominal_gap × (1 − reduction)`, and it applies to every different-net pair,
+pad-to-trace and pad-to-pad included. A 2.53702 mm front gap that a 30 %
+reduction takes to 1.77591 mm passes native DRC and misses a 2.50 mm target:
+
+```bash
+kct export board.kicad_pcb --mfr jlcpcb --format json \
+  --exposed-space-reduction 30 \
+  --exposed-space-target 2.5 \
+  --exposed-space-reduction-source "https://www.multi-circuit-boards.eu/en/quality/manufacturing-tolerances.html" \
+  --exposed-space-target-source "project routing class"
+```
+
+### Absolute edge allowance (`--exposed-space-edge-allowance`)
+
+A fabricator's capabilities matrix that labels an *etch tolerance* is read
+the way you say it is; the screen never infers it from the label. State the
+figure, what it displaces, and where it comes from:
+
+```bash
+kct export board.kicad_pcb --mfr jlcpcb --format json \
+  --exposed-space-edge-allowance 0.0254 \
+  --exposed-space-edge-interpretation per_edge \
+  --exposed-space-edge-source "AdvancedPCB capabilities, 1 oz copper without via fill: etch tolerance, taken per edge"
+```
+
+- `--exposed-space-edge-allowance MM` is positive and finite. Zero is no
+  tolerance and is refused, as a zero percentage is.
+- `--exposed-space-edge-interpretation` is required and has no default:
+  `per_edge` moves each of the two opposing copper edges inward by `MM`, so
+  `bound = nominal_gap − 2 × MM`; `whole_gap` takes `MM` off the gap as a
+  whole, so `bound = nominal_gap − MM`. A per-edge input of 0.0254 mm is a
+  total gap reduction of 0.0508 mm, and the two readings give different
+  bounds for the same gap.
+- `--exposed-space-edge-source TEXT` cites the supplier's matrix, document or
+  URL, and how it labels the tolerance.
+
+On a two-layer fixture a 2.536152 mm pad-to-track gap with a 0.0254 mm
+per-edge allowance finishes at 2.485352 mm: 0.014648 mm below a 2.50 mm
+project target that nominal DRC reports as met.
+
+### Targets (`--exposed-space-target`)
+
+A board can have several finished-spacing targets. Each named net pair is
+held to the larger of its two nets' resolved net-class clearances, read from
+the board's own `.kicad_pro` with KiCad's priority and inheritance rules, and
+each finding names the class and net that supplied its target. An explicit
+`--exposed-space-target MM --exposed-space-target-source TEXT` is a floor
+every pair is held to: a class with a larger clearance raises the target for
+its pairs, and the explicit target supplies it on a tie. The explicit target
+is required with the percentage model and optional with the absolute one; an
+absolute allowance with no explicit target is judged against net classes
+alone, so `kct export` refuses it before any output when the board has no
+`.kicad_pro`.
+
+A net that resolves to no class while classes are in use -- a project whose
+classes cannot be read, or use a schema this tool does not model -- makes
+coverage `incomplete`; no clearance is substituted for it.
+
+### Inputs
+
+Every `--exposed-space-*` input of the chosen model is required together and
+none has a default: the screen has no built-in per-fabricator figure or
+interpretation. A missing option, a reduction outside `0 < PCT < 100`, an
+allowance at or below `0` mm, a non-positive or non-finite target, an empty
+source, or both models at once is refused with an error before any output is
+written. Without the options the export does not run the screen and its
+output is unchanged.
+
+```json
+{
+  "name": "exposed_space_screen",
+  "status": "WARN",
+  "data": {
+    "schema_version": 2,
+    "model": {
+      "space_reduction_pct": null,
+      "edge_allowance_mm": 0.0254, "edge_allowance_interpretation": "per_edge",
+      "opposing_edges": 2, "gap_reduction_mm": 0.0508,
+      "target_mm": null, "target_source": null, "reach_mm": null,
+      "tolerance": "a 0.0254 mm per-edge allowance"
+    },
+    "targets": {
+      "net_classes": {"GND": {"clearance_mm": 0.25, "source_class": "Default"},
+                      "VCC": {"clearance_mm": 2.5, "source_class": "HV"}},
+      "problem": null
+    },
+    "faces": {
+      "F": {"layer": "F.Cu", "status": "complete", "features": 12,
+            "reach_mm": 2.5508, "candidate_pairs": 3, "findings": 1}
+    },
+    "findings": [
+      {"face": "F", "layer": "F.Cu", "net_a": "GND", "net_b": "VCC",
+       "a": {"kind": "pad", "component": "U1", "pad": "3"},
+       "b": {"kind": "trace"},
+       "nominal_gap_mm": 2.536152, "allowance_mm": 0.0508,
+       "allowance_interpretation": "per_edge",
+       "bound_mm": 2.485352,
+       "target_mm": 2.5, "target_source": "net class HV (net VCC)",
+       "target_class": "HV", "target_net": "VCC",
+       "margin_mm": -0.014648,
+       "overlap_mm2": 0.0, "closest_points_mm": [[110.0, 60.5], [110.0, 63.036152]]}
+    ],
+    "summary": {"findings": 1, "by_face": {"F": 1, "B": 0}},
+    "coverage": {"status": "complete", "reasons": []}
+  }
+}
+```
+
+- Each finding names the nominal edge-to-edge gap, the allowance taken off
+  it (`allowance_mm`: `proportional` for a percentage, `per_edge` or
+  `whole_gap` for an absolute one), the finished bound, the target and what
+  supplied it, and the signed `margin_mm` (`bound_mm − target_mm`; negative
+  is below), with the face and layer, the net pair, the object kinds
+  (`trace`, `pad`, `via` or `region`) and the closest points of the two
+  boundaries in the board's sheet frame. A zero gap is a tangent
+  (`overlap_mm2` zero) or an overlap (`overlap_mm2` positive).
+- Same-net pairs are excluded: copper of one named net is not spaced against
+  itself. Copper plotted with no net is measured against every neighbour.
+- `coverage.status` is `complete` only when both faces' copper members were
+  read, no copper without an X2 net attribute lies within the reach, and no
+  named net of a measured pair resolves to no class while classes are in use.
+  Otherwise `reasons` names `<Layer>:missing_artwork`,
+  `<Layer>:unattributed_copper` or `<Layer>:unresolved_class`, and the
+  findings of the measured faces are kept; a zero is only a measured zero
+  under complete coverage.
+- **The bound is a project routing target: not creepage, insulation
+  certification or order acceptance.** It is a layout target, not an
+  insulation verdict, and no voltage-based threshold is applied. The
+  supplier's submitted-artwork minimum (`min_artwork_gap_mm` of `kct
+  finished-width`) and track-width tolerances are separate inputs: neither is
+  read here, and no tolerance is stacked on geometry another model already
+  widened. Edge-to-board, mask-to-copper, cross-layer and slot or drill
+  checks have their own models.
+
+The result is `OK` only with complete coverage and no finding, and `WARN`
+otherwise; it never blocks the export. A standard export does not run the
+screen.
+
 ## Publish Only Reviewed Copper (`--verify-reviewed-copper`)
 
 `kct export` regenerates the manufacturer `.kicad_dru` and refills the zones,
@@ -957,6 +1160,65 @@ export again: the copper is then identical and the package publishes.
 The comparison needs Gerber artwork, so `--no-gerbers --verify-reviewed-copper`
 is refused before anything is written. A standard export does not run the
 comparison and keeps its in-place refill.
+
+## Simulation Limits and Fault-Case Evidence (optional)
+
+Copper DRC cannot see circuit operating limits, such as an optotriac driven past its
+datasheet RMS current. A board can attach **externally produced** simulation results to
+the export. `kct export` only reads the declared files: it never runs a simulator or a
+project command, parses no waveforms and converts no units. Boards without a
+declaration export exactly as before.
+
+Declare the cases beside the board, in `<board stem>.simulations.json`. Both the
+declaration itself and every path it names must stay inside the project root (symlinks
+that leave it are rejected). `inputs` lists extra files beyond `deck` and must not
+repeat the deck or duplicate a path. Bounds are inclusive; give `upper`, `lower` or
+both.
+
+```json
+{"cases": [
+  {"name": "fault-installed-ballast", "deck": "sim/installed.cir",
+   "result": "sim/installed.result.json",
+   "quantity": "optotriac_irms", "unit": "mA", "upper": 100,
+   "inputs": ["sim/models/opto.lib"]}
+]}
+```
+
+The producer writes one result record per case. It names the case, quantity and unit
+(compared exactly) and carries a finite `value` plus the SHA-256 of the bytes it tested:
+`deck_sha256`, and an `inputs` map for each extra declared input.
+
+```json
+{"case": "fault-installed-ballast", "quantity": "optotriac_irms", "unit": "mA",
+ "value": 85.6, "deck_sha256": "<sha256 of sim/installed.cir>",
+ "inputs": {"sim/models/opto.lib": "<sha256>"}}
+```
+
+The recorded digests are compared with the current files **before** the limit is
+checked, so an obsolete measurement cannot pass. Each case gets one verdict:
+
+| Verdict | Meaning |
+|---|---|
+| `pass` | measured value within the bound and the tested inputs are current |
+| `out_of_range` | measured value violates the bound |
+| `stale` | a deck or input changed after the result was produced |
+| `missing` | a declared deck, result or input file does not exist |
+| `invalid` | malformed declaration or record, mismatched case/quantity/unit, non-finite value |
+
+A case may not be named `declaration.json`: that is the packaged declaration's own path,
+so such a case is `invalid`.
+
+Verdicts appear as one row per case in the bundle `README.txt` (next to a separate
+`Native DRC:` line reserved for `kicad-cli` reports) and in `manifest.json` under
+`simulation`, with the tested and current digests. They are reported as export warnings
+and never change the export outcome, and native DRC and preflight results are untouched.
+The declaration, decks, results and inputs are copied under `simulation/<case>/` and
+hashed in `files`, so `verify_manifest` works after the bundle leaves the source tree;
+an evidence file that cannot be written (a path too long, a full disk) is named in a
+warning and left out of the manifest. Stale cleanup removes only files owned by the
+prior export manifest and leaves unrelated files under `simulation/` untouched. If a
+required evidence path already contains an authored file or an edited copy of earlier
+evidence, the export stops and names the conflicting path. The existing file is preserved.
 
 ## Other Manufacturers
 

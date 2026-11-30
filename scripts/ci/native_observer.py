@@ -184,6 +184,86 @@ class Recorder:
         self.live = live
 
 
+class OutstandingPhases:
+    """Tail the pytest event files and track each process's open test phase.
+
+    A ``phase_start`` with no ``test_report`` for the same test and phase is
+    open. The controller writes no phases; each worker file holds at most one
+    open phase because a worker runs one test at a time.
+    """
+
+    def __init__(self, output):
+        self.output = output
+        self.offsets = {}
+        self.open = {}
+        self.announced = {}
+
+    def _tail(self, path):
+        try:
+            with path.open("rb") as stream:
+                stream.seek(self.offsets.get(path, 0))
+                data = stream.read()
+        except OSError:
+            return
+        consumed = data.rfind(b"\n") + 1
+        self.offsets[path] = self.offsets.get(path, 0) + consumed
+        for raw in data[:consumed].split(b"\n")[:-1]:
+            try:
+                event = json.loads(raw)
+                pid = int(path.stem.split("-")[-1])
+            except ValueError:
+                continue
+            if not isinstance(event, dict):
+                continue
+            if event.get("event") == "phase_start":
+                self.open[path] = {
+                    "pid": pid,
+                    "worker": event.get("worker"),
+                    "nodeid": _single_line(event.get("nodeid")),
+                    "phase": _single_line(event.get("phase")),
+                    "start_ns": event.get("time_ns"),
+                }
+            elif (
+                event.get("event") == "test_report"
+                and path in self.open
+                and self.open[path]["nodeid"] == event.get("nodeid")
+                and self.open[path]["phase"] == event.get("phase")
+            ):
+                del self.open[path]
+
+    def items(self, live_pids, now_ns):
+        """Describe open phases with their sampled liveness."""
+        for path in sorted(self.output.glob("pytest-*.jsonl")):
+            self._tail(path)
+        items = []
+        for item in self.open.values():
+            if item["start_ns"] is None:
+                continue
+            age_s = (now_ns - item["start_ns"]) / 1e9
+            items.append({**item, "age_s": round(age_s, 1), "live": item["pid"] in live_pids})
+        return items
+
+    def due(self, items, now_ns, repeat_ns):
+        """Return the items to announce now: new, changed liveness, or a repeat interval."""
+        due = []
+        current = set()
+        for item in items:
+            key = (item["pid"], item["nodeid"], item["phase"])
+            current.add(key)
+            previous = self.announced.get(key)
+            if previous is None or previous[0] != item["live"] or now_ns - previous[1] >= repeat_ns:
+                due.append(item)
+                self.announced[key] = (item["live"], now_ns)
+        cleared = set(self.announced) - current
+        for key in cleared:
+            del self.announced[key]
+        return due, bool(cleared)
+
+
+def _single_line(value):
+    return " ".join(str(value or "").split()) or None
+
+
 def degraded_notice(stage):
     """Best effort, fixed vocabulary: exception text may contain secrets."""
     # A closed/full stderr must not become a second supervision failure.
@@ -196,15 +276,42 @@ def degraded_notice(stage):
         )
 
 
+def report_outstanding(phases, records, output, after_s):
+    """Announce long-open phases on stderr (the job log) and in ``observer.jsonl``."""
+    now_ns = time.time_ns()
+    items = phases.items({record["pid"] for record in records}, now_ns)
+    overdue = [item for item in items if item["age_s"] >= after_s]
+    due, cleared = phases.due(overdue, now_ns, repeat_ns=int(after_s * 1e9))
+    for item in due:
+        print(
+            "native observer: outstanding pytest"
+            f" pid={item['pid']} worker={item['worker']} phase={item['phase']}"
+            f" age_s={item['age_s']} live={item['live']} nodeid={item['nodeid']}",
+            file=sys.stderr,
+            flush=True,
+        )
+    if due or cleared:
+        append(output, {"event": "outstanding", "items": overdue, "cleared": cleared})
+    return overdue
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--interval", type=float, default=0.1)
+    parser.add_argument(
+        "--outstanding-after",
+        type=float,
+        default=120.0,
+        help="seconds a test phase must be open before it is reported (default: 120)",
+    )
     parser.add_argument("command", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     command = args.command[1:] if args.command[:1] == ["--"] else args.command
     if not command or not 0 < args.interval <= 10:
         parser.error("command and positive sampling interval <=10 required")
+    if not 0 <= args.outstanding_after <= 3600:
+        parser.error("--outstanding-after must be 0..3600 seconds")
     if not Path("/proc/self/stat").exists():
         parser.error("Linux /proc is required; no workload launched")
     args.output.mkdir(parents=True, exist_ok=False)
@@ -231,6 +338,10 @@ def main():
         },
     )
     recorder = Recorder(args.output / "processes.jsonl")
+    phases = OutstandingPhases(args.output)
+    tail_interval = min(1.0, max(args.interval, 0.25))
+    last_tail = None
+    records = []
     child = subprocess.Popen(command, env=env)  # Inherit output, cwd and all workload timeouts.
     degraded = False
     try:
@@ -245,6 +356,11 @@ def main():
                     "unreadable_proc_entries": unreadable,
                 },
             )
+            if last_tail is None or time.monotonic() - last_tail >= tail_interval:
+                last_tail = time.monotonic()
+                report_outstanding(
+                    phases, records, args.output / "observer.jsonl", args.outstanding_after
+                )
             if child.poll() is not None:
                 break
             time.sleep(args.interval)
@@ -262,6 +378,11 @@ def main():
             if initial is not None and final is not None
             else None
         )
+        outstanding = [
+            item
+            for item in phases.items({record["pid"] for record in records}, time.time_ns())
+            if item["age_s"] >= args.outstanding_after
+        ]
         append(
             args.output / "observer.jsonl",
             {
@@ -270,6 +391,7 @@ def main():
                 "memory": after,
                 "memory_events_delta": delta,
                 "diagnostics_degraded": degraded,
+                "outstanding": outstanding,
                 "still_observed": [
                     {"pid": p, "start_ticks": tick} for p, tick in sorted(recorder.live)
                 ],
