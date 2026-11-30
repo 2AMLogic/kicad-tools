@@ -173,6 +173,9 @@ class _Parser:
                 self._next()
                 args.append(self._or())
         assert self._next() == ")", f"unbalanced call to {name}()"
+        if name == "always":
+            assert not args
+            return True
         if name == "cancelled":
             assert not args
             return bool(self._context.get("__cancelled__", False))
@@ -228,6 +231,7 @@ def _merge_group_context(**overrides: Any) -> dict[str, Any]:
         "needs": {
             "changes": {"result": "skipped", "outputs": {}},
             "kicad_pin": {"result": "success", "outputs": {"skip": "true"}},
+            "test": {"result": "failure"},
         },
         "vars": {},
     }
@@ -414,6 +418,15 @@ def test_pr_only_job_needed_without_cancelled_is_detected() -> None:
     mutated["jobs"]["lint"]["needs"] = "changes"  # no `if:`, implicit success()
     problems = _merge_group_gate_violations(mutated)
     assert any(p.startswith("lint:") for p in problems)
+
+
+@pytest.mark.parametrize("result", ["success", "failure", "cancelled", "skipped"])
+def test_aggregate_test_gate_runs_for_every_unskipped_matrix(result: str) -> None:
+    gate = _unwrap(WORKFLOW["jobs"]["test-result"]["if"])
+    context = _merge_group_context(
+        needs={"test": {"result": result}}, __cancelled__=result == "cancelled"
+    )
+    assert _evaluate(gate, context) is (result != "skipped")
 
 
 def test_merge_group_concurrency_is_sha_scoped_and_never_cancels() -> None:
