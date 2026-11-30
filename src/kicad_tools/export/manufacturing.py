@@ -3460,7 +3460,9 @@ class ManufacturingPackage:
         """Record the outer/inner copper weight the order requests (#7209).
 
         Taken from the board stackup (matched against the fab profile), not a
-        constant.  Best-effort: failures leave ``result.ordered_copper`` unset.
+        constant.  Any ``source`` / ``source_verified`` come from the matched
+        profile entry (Issue #10983), never from a profile-wide literal.
+        Best-effort: failures leave ``result.ordered_copper`` unset.
         """
         try:
             from ..schema.pcb import PCB
@@ -3468,9 +3470,6 @@ class ManufacturingPackage:
 
             info = resolve_ordered_copper(PCB.load(str(self.pcb_path)), self.manufacturer)
             if info["ordered_outer_oz"] is not None:
-                if self.manufacturer.startswith("jlcpcb"):
-                    info["source"] = "https://jlcpcb.com/help/article/jlcpcb-copper-weight"
-                    info["source_verified"] = "2026-10-18"
                 result.ordered_copper = info
         except Exception as e:
             logger.debug("Could not resolve ordered copper: %s", e)
@@ -4428,7 +4427,9 @@ class ManufacturingPackage:
                 f"({oc['layers']} layers; board stackup: {oc['status']})"
             )
             if oc.get("source"):
-                lines.append(f"  Source: {oc['source']} (verified {oc['source_verified']})")
+                verified = oc.get("source_verified")
+                suffix = f" (verified {verified})" if verified else ""
+                lines.append(f"  Source: {oc['source']}{suffix}")
             lines.append("")
 
         # Issue #10109: the editable-project handoff contract.  Only written
