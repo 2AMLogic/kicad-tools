@@ -3536,7 +3536,10 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
     bundle predates the exporter writing them (#8749). Pass/fail is unchanged.
     """
     from kicad_tools.pcb.reinforcement_sidecar import SIDECAR_SUFFIX
-    from kicad_tools.router.current_paths import current_paths_sidecar_candidates
+    from kicad_tools.router.current_paths import (
+        CURRENT_PATHS_SIDECAR_BASENAME,
+        current_paths_sidecar_candidates,
+    )
     from kicad_tools.sidecars import net_class_map_sidecar_candidates
 
     archive = options.output_dir / "kicad_project.zip"
@@ -3557,6 +3560,7 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
             pcb = options.pcb.resolve()
             board_member = layout.names[pcb] if layout.names[pcb] in names else layout.checked(pcb)
             wire_member = board_member + SIDECAR_SUFFIX
+            selected: dict[str, str | None] = {}
             for label, candidates, source in (
                 (
                     "net-class map",
@@ -3578,6 +3582,7 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
                     (p.as_posix() for p in candidates if p.as_posix() in names),
                     None,
                 )
+                selected[label] = member
                 if source is None:
                     if member is not None:
                         problems.append(f"{member} inside kicad_project.zip has no checked source")
@@ -3589,6 +3594,14 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
                     )
             for name in names:
                 if name.endswith(".kicad_pcb" + SIDECAR_SUFFIX) and name != wire_member:
+                    problems.append(f"{name} inside kicad_project.zip has no checked source")
+            declared = selected["current-path declarations"]
+            for name in names:
+                basename = name.rsplit("/", 1)[-1]
+                if name != declared and (
+                    basename == CURRENT_PATHS_SIDECAR_BASENAME
+                    or basename.endswith("." + CURRENT_PATHS_SIDECAR_BASENAME)
+                ):
                     problems.append(f"{name} inside kicad_project.zip has no checked source")
             delivered_layout = False
             checked_layout: list[str] = []
