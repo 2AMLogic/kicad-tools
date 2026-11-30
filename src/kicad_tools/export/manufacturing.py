@@ -246,6 +246,11 @@ class ManufacturingResult:
     simulation: dict | None = None
     simulation_paths: list[Path] = field(default_factory=list)
     simulation_evidence: Any | None = field(default=None, repr=False)
+    # Issue #11078: nominal clearance of the board's declared flat links
+    # against the shipped films (``to_dict()`` of
+    # :class:`~kicad_tools.export.flat_link_clearance.FlatLinkClearanceReport`),
+    # or ``None`` when the board has no flat-link sidecar.
+    flat_link_clearance: dict | None = None
 
     @property
     def success(self) -> bool:
@@ -2113,6 +2118,7 @@ class ManufacturingPackage:
         # Step 1.6: measure the Gerber archive that will ship (Issue #10422),
         # before the report, README and manifest are written from it.
         self._measure_reinforcement_clearance(result)
+        self._measure_flat_link_clearance(result)
         if self.config.preflight is None or not self.config.preflight.skip_all:
             self._check_gerber_job_clearance(result)
         # Supplementary purchasing list (Issue #10431).  Staged, or
@@ -2793,6 +2799,35 @@ class ManufacturingPackage:
             logger.warning("Reinforcement clearance measurement skipped: %s", e)
             return
         result.reinforcement_clearance = report.to_dict()
+        result.preflight_results.append(report.preflight_result())
+
+    def _measure_flat_link_clearance(self, result: ManufacturingResult) -> None:
+        """Step 1.7: measure the shipped films against the flat-link sidecar (Issue #11078).
+
+        Only a board with a ``<board>.flat-links.json`` sidecar is measured;
+        without one nothing is recorded and the package is byte-for-byte what
+        it was. A sidecar that cannot be read is reported as such, never
+        skipped. The measurements are nominal geometry with no verdict: they
+        become one preflight entry, whose status says only whether every link
+        could be measured, so they never turn into an export error, a
+        clearance verdict or an ampacity credit.
+        """
+        from .flat_link_clearance import measure_flat_link_clearance, read_flat_link_sidecar
+
+        sidecar = read_flat_link_sidecar(self._lookup_pcb_path)
+        if sidecar is None:
+            return
+        try:
+            assembly = result.assembly_result
+            report = measure_flat_link_clearance(
+                assembly.gerber_path if assembly is not None else None,
+                sidecar,
+                plot_origin_mm=self._gerber_plot_origin(),
+            )
+        except Exception as e:  # noqa: BLE001 - a nominal measurement must never fail an export
+            logger.warning("Flat-link clearance measurement skipped: %s", e)
+            return
+        result.flat_link_clearance = report.to_dict()
         result.preflight_results.append(report.preflight_result())
 
     def _measure_via_land_overlap(self, result: ManufacturingResult) -> None:
@@ -4558,6 +4593,20 @@ class ManufacturingPackage:
                 "board's electrical spacing decision and the fabrication checks are separate. "
                 "Distances and artwork digests: manifest.json, preflight entry "
                 "reinforcement_clearance."
+            )
+            lines.append("")
+
+        if result.flat_link_clearance:
+            from .flat_link_clearance import summary_lines as flat_link_lines
+
+            clearance = result.flat_link_clearance
+            title = "Flat-link clearance (nominal, measured on the shipped films):"
+            lines.append(title)
+            lines.append("-" * len(title))
+            lines.extend(flat_link_lines(clearance))
+            lines.append(
+                "  Nominal geometry for engineering review, with no verdict: distances and "
+                "artwork digests are in manifest.json, preflight entry flat_link_clearance."
             )
             lines.append("")
 
