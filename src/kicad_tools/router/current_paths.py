@@ -4522,6 +4522,7 @@ def _loop_branches(
     return route. Each branch is ``{"start", "end", "layers", "segments",
     "vias"}``: its end junctions (board-relative), the copper layers it
     runs on, and how many routed segments and via barrels it holds.
+    The segment_uuids list identifies its source tracks when the board supplies IDs.
     """
     roots, ends = _contracted_component(graph, start, arrays)
     if closing not in ends:
@@ -4576,6 +4577,7 @@ def _loop_branches(
                 "end": junction_point(b),
                 "layers": layers,
                 "segments": len(segments),
+                "segment_uuids": [s.uuid for s in segments.values() if s.uuid],
                 "vias": sum(1 for _, e in arc if e.segment is None),
             }
         )
@@ -5132,6 +5134,9 @@ def describe_witness(witness: dict[str, object], origin: tuple[float, float] = (
                 f"{_witness_point(b['start'], origin)}->{_witness_point(b['end'], origin)}"
                 f" {location} ({detail})"
             )
+            track_ids = cast("list[str]", b.get("segment_uuids") or [])
+            if b["segments"] == 1 and track_ids:
+                parts[-1] += f" [track {track_ids[0]}]"
         out += f" [loop branches: {'; '.join(parts)}]"
     return out
 

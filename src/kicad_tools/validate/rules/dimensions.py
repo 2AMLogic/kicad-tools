@@ -8,12 +8,11 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from kicad_tools.core.geometry import rotate_pad_offset
-
 from ..clearance_shapes import KVia as _KVia
 from ..clearance_shapes import hole_gap as _kernel_hole_gap
 from ..violations import DRCResults, DRCViolation
 from .base import DRC_TOLERANCE, DRCRule
+from .clearance import _transform_pad_position
 
 if TYPE_CHECKING:
     from kicad_tools.manufacturers import DesignRules
@@ -33,6 +32,7 @@ class DimensionRules(DRCRule):
     - Minimum via outer diameter
     - Minimum annular ring (via outer - via drill) / 2
     - Drill-to-drill clearance (hole edge to hole edge)
+    - Minimum plated slot length relative to drill width, when specified
     """
 
     rule_id = "dimensions"
@@ -64,10 +64,38 @@ class DimensionRules(DRCRule):
         # Check drill-to-drill clearance
         self._check_drill_clearance(pcb, design_rules, results)
 
-        # 5 rule categories checked
         results.rules_checked = 5
+        ratio = getattr(design_rules, "min_plated_slot_length_width_ratio", None)
+        if ratio is not None:
+            self._check_plated_slots(pcb, ratio, results)
+            results.rules_checked += 1
 
         return results
+
+    def _check_plated_slots(self, pcb: PCB, ratio: float, results: DRCResults) -> None:
+        """Check overall nominal plated slot length, including both round ends."""
+        for fp in pcb.footprints:
+            for pad in fp.pads:
+                if pad.type != "thru_hole" or pad.drill_size is None:
+                    continue
+                width, length = sorted(pad.drill_size)
+                if width <= 0 or length == width or length + DRC_TOLERANCE >= ratio * width:
+                    continue
+                item = f"{fp.reference}.{pad.number}"
+                results.add(
+                    DRCViolation(
+                        rule_id="dimension_plated_slot_length",
+                        severity="error",
+                        message=(
+                            f"{item} plated slot {length:g} × {width:g} mm has length/width "
+                            f"{length / width:.3f}, below the {ratio:g}:1 minimum"
+                        ),
+                        location=_transform_pad_position(pad, fp),
+                        actual_value=length,
+                        required_value=ratio * width,
+                        items=(item,),
+                    )
+                )
 
     def _check_trace_widths(
         self,
@@ -253,18 +281,7 @@ class DimensionRules(DRCRule):
         for fp in pcb.footprints:
             for pad in fp.pads:
                 if pad.type == "thru_hole" and pad.drill > 0:
-                    # Pad position is stored footprint-local and must be
-                    # rotated by the footprint orientation before translating
-                    # to board coordinates (KiCad's negated-angle convention;
-                    # see core.geometry.rotate_pad_offset, issue #3739). A
-                    # naive add ignores rotation and produces phantom
-                    # hole-to-hole violations on rotated/flipped footprints
-                    # (issue #4044).
-                    rotated_x, rotated_y = rotate_pad_offset(
-                        pad.position[0], pad.position[1], fp.rotation
-                    )
-                    abs_x = fp.position[0] + rotated_x
-                    abs_y = fp.position[1] + rotated_y
+                    position = _transform_pad_position(pad, fp)
                     # As with vias above, every floating pad has net_number == 0
                     # and net_name == "", so this fallback produces the same
                     # "net:0" placeholder for all of them (they collide, not
@@ -274,7 +291,7 @@ class DimensionRules(DRCRule):
                     net_name = pad.net_name if pad.net_name else f"net:{pad.net_number}"
                     drills.append(
                         (
-                            (abs_x, abs_y),
+                            position,
                             pad.drill,
                             f"{fp.reference}-{pad.number}:{net_name}",
                             fp.reference,

@@ -351,6 +351,45 @@ class ElementResult:
         return tuple(dict.fromkeys(c.spec.name for c in self.covers))
 
 
+def shared_pulse_exposure(
+    element: ElementResult, currents: dict[str, float], overlap: str | None
+) -> tuple[tuple[float, float] | None, str]:
+    """The rectangular event with the largest I²t on this shared conductor."""
+    from kicad_tools.router.current_paths import PULSE_OVERLAP_COINCIDENT
+
+    if len(element.paths) < 2:
+        return None, ""
+    pulsed = [c for c in element.covers if c.spec.pulsed_a is not None]
+    if not pulsed:
+        return None, ""
+    missing = [c.spec.name for c in pulsed if c.spec.pulse_duration_s is None]
+    if missing:
+        return None, f"pulse_duration_s for {', '.join(missing)}"
+    if len(pulsed) > 1 and overlap is None:
+        return None, "pulse_overlap for the pulsed contributors"
+    if element.cover.kind in ("group", "transfer"):
+        return None, "pulse current in each parallel conductor or barrel"
+    if any(c.sign == 0 or c.optional for c in element.covers):
+        return None, "the traversal direction and current through the shared conductor"
+
+    base = sum(c.sign * currents[c.spec.name] for c in element.covers)
+    events: list[tuple[float, float]] = []
+    for cover in pulsed:
+        spec = cover.spec
+        assert spec.pulsed_a is not None and spec.pulse_duration_s is not None
+        idle = currents[spec.name]
+        delta = cover.sign * (math.copysign(spec.pulsed_a, idle) - idle)
+        events.append((delta, spec.pulse_duration_s))
+    if len(events) > 1 and overlap == PULSE_OVERLAP_COINCIDENT:
+        duration = events[0][1]
+        if any(t != duration for _, t in events):
+            return None, "relative pulse edges for unequal coincident durations"
+        return (abs(base + sum(delta for delta, _ in events)), duration), ""
+    # A lone pulse, or each explicitly disjoint pulse riding the other loads.
+    exposures = [(abs(base + delta), duration) for delta, duration in events]
+    return max(exposures, key=lambda event: event[0] ** 2 * event[1]), ""
+
+
 def _extremes(
     members: Sequence[tuple[Member, int]], overlap: str | None
 ) -> tuple[CombinedCurrent, CombinedCurrent]:

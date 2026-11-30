@@ -957,6 +957,38 @@ def test_loop_branch_without_track_segments_names_its_conductor(barrels, locatio
     assert ("via barrel" in text) == bool(barrels)
 
 
+def _two_single_segment_witness(uuids_a, uuids_b):
+    def branch(uuids):
+        b = {"start": [1, 2], "end": [3, 2], "layers": ["F.Cu"], "segments": 1, "vias": 0}
+        if uuids is not None:
+            b["segment_uuids"] = uuids
+        return b
+
+    return {
+        "kind": "segment",
+        "layer": "F.Cu",
+        "start": [1, 2],
+        "end": [3, 2],
+        "loop_branches": [branch(uuids_a), branch(uuids_b)],
+    }
+
+
+def test_two_single_segment_loop_branches_report_distinct_track_ids():
+    """Two same-layer one-segment arms between the same junctions are told apart."""
+    text = describe_witness(_two_single_segment_witness(["uuid-aaa"], ["uuid-bbb"]))
+    assert "[track uuid-aaa]" in text
+    assert "[track uuid-bbb]" in text
+
+
+@pytest.mark.parametrize("uuids", [None, []])
+def test_loop_branches_without_uuids_keep_the_old_text(uuids):
+    """A board without track UUIDs yields the old text: no tag, no crash, no None."""
+    text = describe_witness(_two_single_segment_witness(uuids, uuids))
+    assert "[track" not in text
+    assert "None" not in text
+    assert text.count("1 segment(s))") == 2
+
+
 def test_loop_branches_take_the_origin():
     pcb = _with_loop(tripled())
     witness = resolve_current_path(pcb, _spec()).witness
@@ -1242,6 +1274,11 @@ def test_cli_audit_quotes_loop_branches_in_the_sheet_frame(tmp_path, capsys):
     for b in branches:
         assert sorted([tuple(b["start"]), tuple(b["end"])]) == [(98.5, 105.0), (118.5, 105.0)]
     assert "[loop branches: " in res["reason"]
+    tracks = PCB.load(pcb_path).segments
+    main, detour = sorted(branches, key=lambda branch: branch["segments"])
+    assert main["segment_uuids"] == [s.uuid for s in tracks if s.width == 2.0]
+    assert set(detour["segment_uuids"]) == {s.uuid for s in tracks if s.width == 0.25}
+    assert main["segment_uuids"][0] in res["reason"]
 
 
 def test_cli_reinforce_json_reports_partial_anchoring(tmp_path, capsys):

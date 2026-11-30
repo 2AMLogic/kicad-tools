@@ -149,6 +149,7 @@ from kicad_tools.physics.ampacity import (
 from kicad_tools.physics.constants import copper_thickness_from_oz
 from kicad_tools.physics.wire_gauge import bare_copper_diameter_mm
 
+from ..parallel_thermal import estimate_parallel_members
 from ..violations import DRCResults, DRCViolation
 from .base import DRCRule
 from .reinforcement_incomplete import ANCHOR_ON_LEG_SLACK_MM, WiredLeg
@@ -164,7 +165,7 @@ from .reinforcement_incomplete import ANCHOR_ON_LEG_SLACK_MM, WiredLeg
 # instead, mirroring ``DRCChecker.check_ampacity``'s
 # ``from .ampacity_specs import derive_ampacity_specs`` lazy import.
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterable, Iterator, Sequence
 
     from kicad_tools.manufacturers import DesignRules, TraceWidthTolerance
     from kicad_tools.router.current_paths import (
@@ -180,8 +181,11 @@ if TYPE_CHECKING:
         UnmodeledCopper,
         ViaRowGeometry,
         ViaRowRail,
+        _CapJoint,
     )
     from kicad_tools.schema.pcb import PCB, Segment
+
+    from .path_operating_cases import ElementResult
 
 # Matches AmpacityRule / manufacturers/dru_generator.py's external/internal
 # copper-layer split exactly, so all three producers of an IPC-2221 width
@@ -778,7 +782,13 @@ class PathAmpacityRule(DRCRule):
                     )
                     if fusing is not None:
                         results.add(fusing)
-            self._finish_screening(screening, elements)
+            width_status = self._finish_screening(screening, elements)
+            if resolution.parallel_groups:
+                over_target = self._check_parallel_members(
+                    pcb, resolution, binding, thermal, screening, results
+                )
+                if over_target and width_status == "pass":
+                    screening["status"] = "parallel_member_over_target"
 
         if self.cases:
             self._check_cases(pcb, design_rules, audit, wire_areas, results, tolerance_by_spec)
@@ -796,6 +806,92 @@ class PathAmpacityRule(DRCRule):
     # ------------------------------------------------------------------
     # Finished-width screening (Issue #10803)
     # ------------------------------------------------------------------
+
+    def _check_parallel_members(
+        self,
+        pcb: PCB,
+        resolution: PathResolution,
+        binding: _ToleranceBinding,
+        thermal: ThermalDesignCurrent,
+        screening: dict[str, object],
+        results: DRCResults,
+    ) -> bool:
+        from kicad_tools.manufacturers import canonical_manufacturer_id
+        from kicad_tools.manufacturers.base import load_trace_width_tolerance
+
+        spec = resolution.spec
+        upper = binding.tolerance
+        # DesignRules projects the catalog declaration onto its lower bound.
+        # Recover the upper bound only when this is the same declaration.
+        if (
+            upper
+            and upper.upper_bound is None
+            and binding.source == TOLERANCE_SOURCE_MANUFACTURER
+            and self.manufacturer_id
+        ):
+            catalog_id = canonical_manufacturer_id(self.manufacturer_id).replace("-", "_")
+            catalog = load_trace_width_tolerance(catalog_id)
+            if catalog is not None and catalog.lower_only() == upper:
+                upper = catalog
+        reports = []
+        over_target = False
+        for group in resolution.parallel_groups:
+            estimate = estimate_parallel_members(
+                pcb,
+                resolution,
+                group,
+                thermal.current_a,
+                binding.tolerance,
+                binding.fallback,
+                upper,
+                wired=any(leg.net == spec.net_name for leg in self.wired_legs),
+                nominal_only=not self.apply_trace_width_tolerance,
+            )
+            reports.append(estimate.to_dict())
+            if estimate.status == "over_target":
+                over_target = True
+                member = max(estimate.members, key=lambda m: m.hottest_case()[1].estimated_rise_c)
+                scenario, point = member.hottest_case()
+                section = member.sections[point.limiting_section_index]
+                location = tuple(
+                    (a + b) / 2 for a, b in zip(section.start, section.end, strict=True)
+                )
+                results.add(
+                    DRCViolation(
+                        rule_id=self.rule_id,
+                        severity="error",
+                        layer=member.layer,
+                        items=(spec.name, spec.net_name, "parallel member thermal estimate"),
+                        location=(location[0], location[1]),
+                        actual_value=point.estimated_rise_c,
+                        required_value=estimate.target_rise_c,
+                        value_unit="°C",
+                        nets=(spec.net_name,),
+                        message=(
+                            f"Current path {spec.name!r} on {member.layer} has an estimated "
+                            f"IPC-2221 rise of {point.estimated_rise_c:.2f} °C against "
+                            f"{estimate.target_rise_c:g} °C at {point.current_a:.3f} A "
+                            f"({scenario.replace('_', ' ')}, {point.limiting_width_mm:.3f} mm "
+                            "limiting section, equipotential terminals)."
+                        ),
+                    )
+                )
+            if estimate.limitation:
+                # Mark a segment of the group whose current sharing is uncertain.
+                first = group.branches[0][0]
+                results.add(
+                    DRCViolation(
+                        rule_id=self.rule_id,
+                        severity="info",
+                        layer=first.layer,
+                        location=self._segment_midpoint(first),
+                        nets=(spec.net_name,),
+                        items=(spec.name, spec.net_name, "parallel member thermal estimate"),
+                        message=f"Current path {spec.name!r} parallel member screening. {estimate.limitation}",
+                    )
+                )
+        screening["parallel_thermal"] = reports
+        return over_target
 
     def _resolve_tolerance(
         self, spec: CurrentPathSpec, design_rules: DesignRules, results: DRCResults
@@ -1277,6 +1373,17 @@ class PathAmpacityRule(DRCRule):
                     )
                 )
 
+        self._check_case_fusing(
+            case,
+            element,
+            currents,
+            design_rules,
+            wire_areas,
+            results,
+            reported_pulses,
+            tolerance_by_spec or {},
+        )
+
         eps = 1e-9
         hi_a, lo_a = element.hi.current_a, element.lo.current_a
         if hi_a <= element.independent_a + eps:
@@ -1302,6 +1409,112 @@ class PathAmpacityRule(DRCRule):
             )
             if "row" in failure:
                 self._record_case_screening(case, element, failure["row"], hi_a)
+
+    def _check_case_fusing(
+        self,
+        case: OperatingCase,
+        element: ElementResult,
+        currents: dict[str, float],
+        design_rules: DesignRules,
+        wire_areas: Sequence[tuple[WiredLeg, float]],
+        results: DRCResults,
+        reported: set[tuple],
+        tolerances: dict[int, _ToleranceBinding],
+    ) -> None:
+        """Check the combined pulse even when its RMS adds no width requirement."""
+        from .path_operating_cases import shared_pulse_exposure
+
+        exposure, missing = shared_pulse_exposure(element, currents, case.pulse_overlap)
+        if missing:
+            token = ("fusing", element.paths, missing)
+            if token not in reported:
+                reported.add(token)
+                location, layer = self._element_location(element)
+                results.add(
+                    DRCViolation(
+                        rule_id=self.rule_id,
+                        severity="warning",
+                        message=f"Operating case {case.name!r}: shared pulse fusing was not checked "
+                        f"for {', '.join(element.paths)}; need {missing}",
+                        location=location,
+                        layer=layer,
+                        items=(case.name, *element.paths),
+                    )
+                )
+            return
+        if exposure is None:
+            return
+
+        peak, duration = exposure
+        bindings = self._row_tolerances(element, tolerances)
+        for segment, span, t0, t1 in self._case_credit_spans(element, design_rules, wire_areas):
+            external = self._is_external_layer(segment.layer)
+            weight = self._copper_weight_oz(design_rules, external=external)
+            finished, _, _ = self._screen_width(segment.width, bindings)
+            effective = finished + span.credit_mm
+            limit = (
+                adiabatic_fusing_current(effective, copper_weight_oz=weight, duration_s=duration)
+                if effective > 0
+                else 0.0
+            )
+            if peak <= 0 or peak < limit:
+                continue
+            # The independent finding already covers an equal or more stressful
+            # pulse on the same section, provided it used as strict a width bound.
+            already_judged = any(
+                c.spec.pulsed_a is not None
+                and c.spec.pulse_duration_s is not None
+                and c.spec.pulsed_a**2 * c.spec.pulse_duration_s >= peak**2 * duration
+                and self._screen_width(segment.width, [tolerances[id(c.spec)]])[0] <= finished
+                for c in element.covers
+                if id(c.spec) in tolerances
+            )
+            if already_judged:
+                continue
+            results.add(
+                DRCViolation(
+                    rule_id=self.rule_id,
+                    severity="error",
+                    message=f"Operating case {case.name!r} ({', '.join(element.paths)}): "
+                    f"the combined {peak:.4g}A pulse for {duration:.4g}s reaches the "
+                    f"{limit:.4g}A adiabatic fusing limit on {segment.layer} "
+                    f"({effective:.3f}mm effective finished width, {weight:g}oz copper)",
+                    location=self._span_midpoint(segment, t0, t1),
+                    layer=segment.layer,
+                    actual_value=peak,
+                    required_value=limit,
+                    items=(case.name, *element.paths, element.cover.spec.net_name),
+                )
+            )
+
+    def _case_credit_spans(
+        self,
+        element: ElementResult,
+        design_rules: DesignRules,
+        wire_areas: Sequence[tuple[WiredLeg, float]],
+    ) -> Iterator[tuple[Segment, _CreditSpan, float, float]]:
+        """Intersect the shared interval with the actually reinforced copper."""
+        kind = element.cover.kind
+        if kind == "joint":
+            joint = cast("_CapJoint", element.cover.ref)
+            segment, pinch = joint.span, joint.pinch
+        else:
+            segment, pinch = cast("Segment", element.cover.ref), None
+        for span in self._segment_credit_spans(
+            element.cover.spec,
+            segment,
+            segment.layer,
+            external=self._is_external_layer(segment.layer),
+            design_rules=design_rules,
+            wire_areas=wire_areas,
+            pinch=pinch,
+        ):
+            t0, t1 = span.t0, span.t1
+            if kind == "track":
+                t0, t1 = max(t0, element.x0), min(t1, element.x1)
+                if t1 - t0 <= 1e-6:
+                    continue
+            yield segment, span, t0, t1
 
     def _record_case_screening(
         self,
@@ -1405,25 +1618,10 @@ class PathAmpacityRule(DRCRule):
             return failures
 
         segment = ref if kind == "track" else ref.span
-        pinch = ref.pinch if kind == "joint" else None
         layer = getattr(segment, "layer", "F.Cu")
         external = self._is_external_layer(layer)
         required = self._required_width_mm(current_a, design_rules, external=external)
-        for span in self._segment_credit_spans(
-            spec,
-            segment,
-            layer,
-            external=external,
-            design_rules=design_rules,
-            wire_areas=wire_areas,
-            pinch=pinch,
-        ):
-            if kind == "track":
-                t0, t1 = max(span.t0, element.x0), min(span.t1, element.x1)
-                if t1 - t0 <= 1e-6:
-                    continue
-            else:
-                t0, t1 = span.t0, span.t1
+        for segment, span, t0, t1 in self._case_credit_spans(element, design_rules, wire_areas):
             width = getattr(segment, "width", 0.0)
             effective = width + span.credit_mm
             derated_copper, tolerance, source = self._screen_width(width, bindings)
@@ -1485,6 +1683,9 @@ class PathAmpacityRule(DRCRule):
         kind = failure["kind"]
         if kind == "transfer":
             ref = element.cover.ref
+            wire_clause = self._layer_change_wire_clause(
+                ref, {c.spec.net_name for c in element.covers}
+            )
             layer = ref.from_layer
             severity = (
                 "error" if any(c.spec.reinforcement_eligible for c in element.covers) else "warning"
@@ -1502,6 +1703,7 @@ class PathAmpacityRule(DRCRule):
                     f"own {hottest.capacity_a:.2f}A limit (projected rise {hottest.rise_c:.1f}C "
                     f"against the {sharing.delta_t_c:g}C screen; resistive ladder, see the "
                     "path's own findings for the rail and port geometry assumed)"
+                    f"{wire_clause}"
                 )
                 actual: float | None = hottest.current_a
                 required_value: float | None = hottest.capacity_a
@@ -1509,7 +1711,7 @@ class PathAmpacityRule(DRCRule):
                 message = (
                     f"{head}: layer change {ref.from_layer} -> {ref.to_layer} through "
                     f"{ref.count} via(s) has capacity {failure['capacity_a']:.2f}A, below "
-                    f"{current_clause}"
+                    f"{current_clause}{wire_clause}"
                 )
                 actual = failure["capacity_a"]
                 required_value = hi_a
@@ -1668,6 +1870,35 @@ class PathAmpacityRule(DRCRule):
             row,
         )
 
+    def _layer_change_wire_clause(self, change: LayerChange, net_names: Iterable[str]) -> str:
+        """Describe verified reinforcement-wire endpoints terminating in ``change`` (#10955).
+
+        Both ``LayerChange`` via tuples and ``_Anchor.via`` come from the same
+        ``PCB.vias`` objects, so exact ``(position, drill, size)`` membership
+        identifies the same physical via without admitting a merely nearby hole.
+        """
+        if not self.wired_legs:
+            return ""
+        nets = set(net_names)
+        layers = (change.from_layer, change.to_layer)
+        member_vias = {*change.vias, *change.tie_vias}
+        anchor_gauges = {
+            leg.gauge
+            for leg in self.wired_legs
+            if leg.net in nets and leg.layer in layers
+            for anchor in leg.anchors
+            if (via := anchor.via) is not None
+            and (via.position, via.drill, via.size) in member_vias
+        }
+        if not anchor_gauges:
+            return ""
+        gauges = ", ".join(f"{gauge} AWG" for gauge in sorted(anchor_gauges))
+        return (
+            f". This transfer includes a reinforcement-wire endpoint ({gauges}). "
+            "The reported capacity covers the plated barrels only. "
+            "Qualify through-wire and solder-joint current capacity separately."
+        )
+
     def _layer_change_violation(
         self,
         spec: CurrentPathSpec,
@@ -1695,6 +1926,7 @@ class PathAmpacityRule(DRCRule):
             detail = ", ".join(f"{n} {reason}" for reason, n in change.excluded_tie_vias)
             total = sum(n for _, n in change.excluded_tie_vias)
             excluded_clause = f"; {total} same-net via(s) not counted: {detail}"
+        wire_clause = self._layer_change_wire_clause(change, (spec.net_name,))
         return DRCViolation(
             rule_id=self.rule_id,
             severity="error" if spec.reinforcement_eligible else "warning",
@@ -1705,7 +1937,7 @@ class PathAmpacityRule(DRCRule):
                 f"(drill {change.drill:.3f}mm, pad {change.pad_diameter:.3f}mm) with "
                 f"combined capacity {capacity_a:.2f}A, below {thermal.description} "
                 f"(barrel model: {VIA_PLATING_THICKNESS_MM * 1000:.0f}um plating, "
-                f"IPC-2221 external, 10C rise){excluded_clause}"
+                f"IPC-2221 external, 10C rise){excluded_clause}{wire_clause}"
             ),
             location=change.position,
             layer=change.from_layer,
@@ -2085,6 +2317,8 @@ class PathAmpacityRule(DRCRule):
         spec = resolution.spec
         status = resolution.status
         reason = resolution.reason + describe_witness(resolution.witness, origin)
+        if status == "ambiguous":
+            reason += ". Per-member current sharing is indeterminate."
         return DRCViolation(
             rule_id=self.rule_id,
             severity="error",

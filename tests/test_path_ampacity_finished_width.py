@@ -343,13 +343,20 @@ class TestManufacturerProfiles:
             for r in load_design_rules_from_yaml(manufacturer).values()
         )
 
-    def test_trace_width_tolerance_is_the_last_design_rules_field(self) -> None:
+    def test_plated_slot_ratio_preserves_the_positional_trace_width_tolerance(self) -> None:
         fields = [f.name for f in dataclasses.fields(DesignRules)]
-        assert fields[-1] == "trace_width_tolerance"
-        # Positional construction of every earlier field is unaffected.
+        # Before the slot ratio was added, tolerance was the 43rd positional argument.
+        assert fields[42:44] == ["trace_width_tolerance", "min_plated_slot_length_width_ratio"]
         rules = DesignRules(0.127, 0.127, 0.2, 0.45, 0.13)
         assert rules.trace_width_tolerance is None
         assert rules.to_dict()["trace_width_tolerance"] is None
+
+        tolerance = _jlcpcb().trace_width_tolerance
+        assert tolerance is not None
+        earlier_args = [getattr(rules, name) for name in fields[:42]]
+        positional = DesignRules(*earlier_args, tolerance)
+        assert positional.trace_width_tolerance is tolerance
+        assert positional.min_plated_slot_length_width_ratio is None
 
     def test_to_dict_serializes_the_tolerance(self) -> None:
         data = _jlcpcb().to_dict()

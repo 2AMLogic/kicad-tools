@@ -900,6 +900,7 @@ def _create_project_zip(
     *,
     project_root: Path | None = None,
     net_class_map: bytes | None = None,
+    cpl_sidecar: bytes | None = None,
     current_paths: bytes | None = None,
     power_sidecars: dict[str, bytes] | None = None,
 ) -> Path:
@@ -1043,6 +1044,11 @@ def _create_project_zip(
                 zf.write(source, member)
         for alias in aliases:
             zf.write(alias, layout.names[alias])
+        if cpl_sidecar is not None:
+            from .rotation_overrides import SIDECAR_NAME
+
+            member = Path(layout.names[identity.pcb]).with_name(SIDECAR_NAME).as_posix()
+            zf.writestr(member, cpl_sidecar)
         for suffix, data in power_sidecars.items():
             zf.writestr(delivered_board.with_suffix(suffix).as_posix(), data)
         if net_class_map is not None:
@@ -4573,6 +4579,14 @@ class ManufacturingPackage:
         """Create ZIP of KiCad project files."""
         try:
             selected = self._net_class_map_input
+            review = result.assembly_result.rotation_review if result.assembly_result else None
+            cpl_sidecar = None
+            if review and review.sidecar:
+                cpl_sidecar = Path(review.sidecar).read_bytes()
+                if hashlib.sha256(cpl_sidecar).hexdigest() != review.sidecar_sha256:
+                    raise ValueError(
+                        "CPL sidecar changed after placement export; regenerate the package"
+                    )
             paths = self._current_paths_input if self.config.archive_current_paths else None
             config = self._reviewed.live_config if self._reviewed is not None else self.config
             result.project_zip_path = _create_project_zip(
@@ -4581,6 +4595,7 @@ class ManufacturingPackage:
                 self.config.project_zip_name,
                 schematic_path=self.schematic_path,
                 project_root=self.config.project_root,
+                cpl_sidecar=cpl_sidecar,
                 net_class_map=selected[1] if selected is not None else None,
                 current_paths=paths[1] if paths is not None else None,
                 # The check and ZIP share the captured declaration above. During

@@ -9,11 +9,11 @@
       "size": 2462
     },
     "assembly-back.pdf": {
-      "sha256": "baa230c8e19ad9afbf968e3ce0155aa7d84fdcfa713799925dfb7b2ac15bbc87",
+      "sha256": "b188446b2da63df78e7cba4a01818900bd482c7bd201f904b31fbf9d58ab2460",
       "size": 73697
     },
     "assembly-front.pdf": {
-      "sha256": "6bbd842b591358b0c192d83c1e8d52ca0db9f31a345e8b569c97362b9c27ddfe",
+      "sha256": "65023fe3719705d079d8bc7649e6b6351e05fc008a0becf05a94e670f643da96",
       "size": 102566
     },
     "bom_jlcpcb.csv": {
@@ -21,8 +21,8 @@
       "size": 1079
     },
     "check-report.json": {
-      "sha256": "c388c733d614f623a2e8052be79c1b10a7918d9f1be0604e835acfefad41d105",
-      "size": 2382648
+      "sha256": "d717626e730d970b099c9af62c6b07624e47992ce88e0908abe11fa510575e25",
+      "size": 2419272
     },
     "cpl_jlcpcb.csv": {
       "sha256": "f31483ec5d24ceef3208334eb783590d09ac05f2e6ce37cfc85e114d0ae4d6a7",
@@ -217,8 +217,8 @@
       "size": 412266
     },
     "images/schematic_matchgroup_test.png": {
-      "sha256": "359cd1772fb3bd8ec0443518f3406ce0cae7e4a05027137dfc06c03c1ccaad5c",
-      "size": 394937
+      "sha256": "d75f45309823f99362d959e33ec21561dd077624b645238241cd26f446546381",
+      "size": 394913
     },
     "kicad_project.zip": {
       "sha256": "7562a894bee427832bf1274e41c5ab4f3986b32a812394fbbc52d9a4f889cf28",
@@ -249,11 +249,11 @@
       "size": 4678
     },
     "report.pdf": {
-      "sha256": "f7562ba5571701caec3168807a5f1bf9c6fd8d271eef36a02ed43c2fff2e7d1c",
-      "size": 3832382
+      "sha256": "386f9700e94b7cbaa29252612616b6e6208f85c1d7743b268364b2620ad7459d",
+      "size": 3884324
     },
     "schematic.pdf": {
-      "sha256": "01b85f4aa58a9b12a1e232fcacd13a5ecf42cf626f22fd2a68291b2ef462237e",
+      "sha256": "63dd665a1fd109422135e6b3ee53f540ad62787502c5ec507f1eaf452c661cfe",
       "size": 196679
     }
   },
@@ -470,6 +470,8 @@
           {
             "reference": "C20",
             "mpn": "CL10A475KP8NNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -498,6 +500,8 @@
           {
             "reference": "R4",
             "mpn": "0603WAF1001T5E",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Resistor_SMD:R_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -526,6 +530,8 @@
           {
             "reference": "R2",
             "mpn": "0603WAF1002T5E",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Resistor_SMD:R_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -554,6 +560,8 @@
           {
             "reference": "C27",
             "mpn": "CL10A106KP8NNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -582,6 +590,8 @@
           {
             "reference": "D1",
             "mpn": "LTST-C190KGKT",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "LED_SMD:LED_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -610,6 +620,8 @@
           {
             "reference": "R3",
             "mpn": "0603WAF1002T5E",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Resistor_SMD:R_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -638,6 +650,8 @@
           {
             "reference": "D2",
             "mpn": "LTST-C190KRKT",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "LED_SMD:LED_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -666,6 +680,8 @@
           {
             "reference": "R5",
             "mpn": "0603WAF1001T5E",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Resistor_SMD:R_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -694,6 +710,8 @@
           {
             "reference": "R1",
             "mpn": "0603WAF0000T5E",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Resistor_SMD:R_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -722,6 +740,8 @@
           {
             "reference": "C26",
             "mpn": "CL10A106KP8NNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -750,6 +770,8 @@
           {
             "reference": "C28",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -778,6 +800,8 @@
           {
             "reference": "C21",
             "mpn": "CL10A475KP8NNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -806,6 +830,8 @@
           {
             "reference": "C4",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -834,6 +860,8 @@
           {
             "reference": "C22",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -862,6 +890,8 @@
           {
             "reference": "C13",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -890,6 +920,8 @@
           {
             "reference": "C11",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -918,6 +950,8 @@
           {
             "reference": "C24",
             "mpn": "CL10A225KO8NNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -946,6 +980,8 @@
           {
             "reference": "C29",
             "mpn": "CL10B103KB8NNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -974,6 +1010,8 @@
           {
             "reference": "C15",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1002,6 +1040,8 @@
           {
             "reference": "C19",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1030,6 +1070,8 @@
           {
             "reference": "C25",
             "mpn": "CL10A225KO8NNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1058,6 +1100,8 @@
           {
             "reference": "C7",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1086,6 +1130,8 @@
           {
             "reference": "C3",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1114,6 +1160,8 @@
           {
             "reference": "C30",
             "mpn": "CL10B103KB8NNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1142,6 +1190,8 @@
           {
             "reference": "C6",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1170,6 +1220,8 @@
           {
             "reference": "C8",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1198,6 +1250,8 @@
           {
             "reference": "C16",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1226,6 +1280,8 @@
           {
             "reference": "C2",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1254,6 +1310,8 @@
           {
             "reference": "C10",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1282,6 +1340,8 @@
           {
             "reference": "C14",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1310,6 +1370,8 @@
           {
             "reference": "C17",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1338,6 +1400,8 @@
           {
             "reference": "C23",
             "mpn": "CL10A105KB8NNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1366,6 +1430,8 @@
           {
             "reference": "C1",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1394,6 +1460,8 @@
           {
             "reference": "C9",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1422,6 +1490,8 @@
           {
             "reference": "C18",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1450,6 +1520,8 @@
           {
             "reference": "C12",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1478,6 +1550,8 @@
           {
             "reference": "C5",
             "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0603_1608Metric",
             "source": null,
             "expected": null,
@@ -1523,6 +1597,9 @@
         "summary": {
           "holes": 0,
           "pitch_pairs": 0,
+          "hole_to_hole_pitch_tolerance_mm": null,
+          "hole_to_hole_pitch_tolerance_source": null,
+          "pitch_order_unassessed": 0,
           "failed": 0,
           "unassessed": 0,
           "order_unassessed": 0,
@@ -1565,7 +1642,7 @@
     {
       "name": "bom_lcsc_values",
       "status": "OK",
-      "message": "43 of 43 assigned item(s) verified against offline catalog and parts cache; no LCSC value/package mismatches"
+      "message": "43 of 43 assigned item(s) verified against offline catalog; no LCSC value/package mismatches"
     },
     {
       "name": "bom_lcsc_stock",
@@ -1624,10 +1701,10 @@
               "C9"
             ],
             "per_board": 21,
-            "stock": 45523704,
+            "stock": 50349394,
             "verified": false,
-            "source": "live",
-            "age_days": 1
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C15849",
@@ -1635,10 +1712,10 @@
               "C23"
             ],
             "per_board": 1,
-            "stock": 13131967,
+            "stock": 9868521,
             "verified": false,
-            "source": "live",
-            "age_days": 22
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C1589",
@@ -1693,10 +1770,10 @@
               "R1"
             ],
             "per_board": 1,
-            "stock": 19226360,
+            "stock": 24128786,
             "verified": false,
-            "source": "live",
-            "age_days": 22
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C21190",
@@ -1705,10 +1782,10 @@
               "R5"
             ],
             "per_board": 2,
-            "stock": 37165331,
+            "stock": 24277749,
             "verified": false,
-            "source": "live",
-            "age_days": 1
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C23630",
@@ -1717,10 +1794,10 @@
               "C25"
             ],
             "per_board": 2,
-            "stock": 2363695,
+            "stock": 3527026,
             "verified": false,
-            "source": "live",
-            "age_days": 22
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C25804",
@@ -1729,10 +1806,10 @@
               "R3"
             ],
             "per_board": 2,
-            "stock": 39848188,
+            "stock": 32380385,
             "verified": false,
-            "source": "live",
-            "age_days": 1
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C37208",
@@ -1762,10 +1839,10 @@
               "U3"
             ],
             "per_board": 1,
-            "stock": 10752,
+            "stock": 12535,
             "verified": false,
-            "source": "live",
-            "age_days": 18
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C84808",
@@ -1792,7 +1869,7 @@
         ],
         "unresolved": [],
         "sources": {
-          "parts_cache": "hit",
+          "parts_cache": "miss",
           "offline_catalog": "hit"
         }
       }
@@ -1832,11 +1909,10 @@
         1.0
       ]
     ],
+    "board_thickness_mm": 1.6,
     "ordered_outer_oz": 1.0,
     "ordered_inner_oz": 0.5,
-    "status": "match",
-    "source": "https://jlcpcb.com/help/article/jlcpcb-copper-weight",
-    "source_verified": "2026-10-18"
+    "status": "match"
   },
   "mode": "assembly"
 }
