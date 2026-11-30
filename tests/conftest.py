@@ -306,6 +306,22 @@ def _snapshot_hashes(rel_paths: list[str]) -> dict[str, str | None]:
     return snap
 
 
+def pytest_configure(config):
+    """Register the xdist worker-crash guard with the controller (Issue #11065).
+
+    The guard's hooks only act in the controller of a ``--dist loadgroup`` or
+    ``--dist loadscope`` session; registering it everywhere keeps local
+    ``pytest -n`` runs and the bulk CI job on the same code path.
+    """
+    if hasattr(config, "workerinput"):
+        return
+    from tests import xdist_replacement_followup
+
+    config.pluginmanager.register(
+        xdist_replacement_followup, xdist_replacement_followup.PLUGIN_NAME
+    )
+
+
 def pytest_report_header(config):
     """Show which kicad-cli the session uses (#8779)."""
     from tests.kicad_docker_session import report_header
