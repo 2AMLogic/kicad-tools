@@ -2193,10 +2193,14 @@ The tolerance in force for a path is resolved in this order:
   `manufacturer_profile`), the worst `status`, and one `elements` entry per
   piece of copper judged holding `artwork_width_mm`, `wire_credit_mm`,
   `derated_width_mm`, `required_width_mm`, `copper_weight_oz`,
-  `layer_class` and `location` (a group's layers under `members`). The
-  record's `tolerance` and `tolerance_source` are those of the element that
-  decides its `status`, and every `elements` entry (and a group's `members`
-  entries) also carries the `tolerance` and `tolerance_source` of the bound
+  `layer_class` and `location` (a group's layers under `members`). In both
+  path and operating-case reports, `segment_uuid` on a `track` entry identifies
+  the original track in the editable `.kicad_pcb`. Clipped spans of one track
+  share its UUID. Tracks without a UUID, synthetic `joint` entries and aggregate
+  `group` entries omit the field. The record's `tolerance` and `tolerance_source`
+  are those of the element that decides its `status`, and every `elements`
+  entry (and a group's `members` entries) also carries the `tolerance` and
+  `tolerance_source` of the bound
   behind its own `derated_width_mm` (issue #10839), so a path with a
   floor-governed bar and a fallback-governed neck reports each width with
   the data that produced it.
