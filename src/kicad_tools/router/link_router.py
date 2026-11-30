@@ -1887,7 +1887,11 @@ def route_link_junction(
         cap = Point(written)
         if cap.distance(pad_areas[seg.layer]) < fmt(rules.width_for(seg.layer)) / 2 - 1e-9:
             continue
-        target = LinkTerminal(f"junction {seg.layer}", site, {seg.layer: Point(site)})
+        # Issue #11095: a host end snapped to the raw ``seg.start``/``seg.end``
+        # carries the board origin's float noise on a centred board, so the
+        # goal is the grid's own point; the junction keeps the raw end.
+        goal = (round(site[0], digits), round(site[1], digits))
+        target = LinkTerminal(f"junction {seg.layer}", goal, {seg.layer: Point(goal)})
         route = route_link(
             pcb,
             net_number,
@@ -1897,11 +1901,11 @@ def route_link_junction(
             rules,
             model=model,
             allowed_layers=allowed_layers,
-            grid_anchor=site,
+            grid_anchor=goal,
             grid_digits=digits,
             plane_corridor=plane_corridor,
         )
-        if route is None or not route.segments or route.segments[-1][2:] != (*site, seg.layer):
+        if route is None or not route.segments or route.segments[-1][2:] != (*goal, seg.layer):
             continue
         if source.exact_pad_lands is not None:
             # A small pad can lose its inset entirely. Check the serialized
