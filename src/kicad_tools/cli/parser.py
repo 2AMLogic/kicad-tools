@@ -31,6 +31,7 @@ from kicad_tools.cli.export_cmd import (
     STACKUP_ID_HELP,
     USE_PROJECT_RULES_HELP,
     VERIFY_REVIEWED_COPPER_HELP,
+    export_manufacturer_name,
 )
 from kicad_tools.cli.format_options import add_format_flag
 from kicad_tools.cli.placement_options import add_decoupling_radius_argument
@@ -10828,6 +10829,7 @@ def _add_export_parser(subparsers) -> None:
         "-m",
         dest="export_mfr",
         default=None,
+        type=export_manufacturer_name,
         choices=[*get_all_manufacturer_names(), "generic"],
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
     )

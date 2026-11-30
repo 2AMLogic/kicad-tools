@@ -73,6 +73,11 @@ EXPOSED_SPACE_TARGET_SOURCE_HELP = (
 )
 
 
+def export_manufacturer_name(value: str) -> str:
+    """Trim and lowercase the manufacturer spelling used in export packages."""
+    return value.strip().lower()
+
+
 def _boards_arg(value: str) -> int:
     """argparse type for ``--boards``: an integer >= 1 (Issue #8121)."""
     try:
@@ -137,6 +142,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--mfr",
         "-m",
         default="jlcpcb",
+        type=export_manufacturer_name,
         choices=[*get_all_manufacturer_names(), "generic"],
         help="Target manufacturer (default: jlcpcb)",
     )
