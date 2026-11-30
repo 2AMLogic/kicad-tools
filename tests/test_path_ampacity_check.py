@@ -1773,6 +1773,109 @@ def _undetermined(results) -> list:
 
 
 class TestOperatingCasePulses:
+    @pytest.mark.parametrize(
+        ("overlap", "sense_sign", "reverse", "fails"),
+        [
+            ("coincident", 1, False, True),
+            ("coincident", 1, True, True),
+            ("disjoint", 1, False, False),
+            ("coincident", -1, False, False),
+        ],
+    )
+    def test_local_pulse_fusing(self, overlap, sense_sign, reverse, fails) -> None:
+        pcb = _t_network_pcb(trunk_width=1.8, sense_width=1.8)
+        if reverse:
+            feed = pcb.segments[0]
+            feed.start, feed.end = feed.end, feed.start
+        specs = [
+            dataclasses.replace(s, pulsed_a=15, duty_cycle=0.01, pulse_duration_s=2)
+            for s in (_trunk_spec(0.1), _sense_spec(0.1))
+        ]
+        result = _case_check(
+            pcb,
+            [_case("both", ("TRUNK", 0.1), ("SENSE", sense_sign * 0.1), overlap=overlap)],
+            specs=specs,
+        )
+        assert len(result.errors) == int(fails)
+        assert not result.warnings
+        if fails:
+            error = result.errors[0]
+            assert error.location == pytest.approx((40, 50))
+            assert error.actual_value == pytest.approx(30)
+            assert error.required_value == pytest.approx(25.72, abs=0.02)
+
+    def test_single_pulse_on_steady_feed_uses_finished_width(self) -> None:
+        from kicad_tools.manufacturers import get_profile
+
+        pcb = _t_network_pcb(trunk_width=1.8, sense_width=1.8)
+        rules = get_profile("jlcpcb").get_design_rules(2, 2.0)
+        specs = [
+            _trunk_spec(1.5),
+            dataclasses.replace(
+                _sense_spec(0.1), pulsed_a=20, duty_cycle=0.001, pulse_duration_s=2
+            ),
+        ]
+        result = PathAmpacityRule(
+            specs=specs, cases=[_case("start", ("TRUNK", 1.5), ("SENSE", 0.1))]
+        ).check(pcb, rules)
+        (error,) = result.errors
+        assert error.location == pytest.approx((40, 50))
+        assert error.actual_value == pytest.approx(21.5)
+        assert error.required_value == pytest.approx(25.72 * 0.8, abs=0.02)
+
+    def test_shared_wire_fusing_credit_ends_at_the_anchors(self) -> None:
+        pcb = _t_network_pcb(trunk_width=1.8, sense_width=1.8)
+        wire = WiredLeg("NET1", "F.Cu", ((20, 50), (60, 50)), 1.8, 16, (5, 35))
+        specs = [
+            dataclasses.replace(s, pulsed_a=15, duty_cycle=0.01, pulse_duration_s=2)
+            for s in (_trunk_spec(0.1), _sense_spec(0.1))
+        ]
+        rule = PathAmpacityRule(
+            specs=specs,
+            wired_legs=[wire],
+            cases=[_case("start", ("TRUNK", 0.1), ("SENSE", 0.1), overlap="coincident")],
+        )
+        errors = rule.check(pcb, _design_rules_2oz()).errors
+        assert sorted(error.location for error in errors) == [(22.5, 50), (57.5, 50)]
+        assert all(error.actual_value == 30 for error in errors)
+
+    def test_combined_exposure_already_judged_on_the_single_path(self) -> None:
+        pcb = _t_network_pcb(trunk_width=1.8, sense_width=1.8)
+        specs = [
+            dataclasses.replace(_trunk_spec(0.1), pulsed_a=30, duty_cycle=0.01, pulse_duration_s=2),
+            _sense_spec(1),
+        ]
+        result = _case_check(pcb, [_case("both", ("TRUNK", 0.1), ("SENSE", -1))], specs=specs)
+        assert len(result.errors) == 2
+        assert all(e.items[0] == "TRUNK" for e in result.errors)
+
+    def test_missing_duration_names_the_contributor(self) -> None:
+        specs = [
+            dataclasses.replace(_trunk_spec(0.1), pulsed_a=8, duty_cycle=0.01),
+            dataclasses.replace(_sense_spec(0.1), pulsed_a=8, duty_cycle=0.01, pulse_duration_s=2),
+        ]
+        result = _case_check(
+            _t_network_pcb(trunk_width=1.8, sense_width=1.8),
+            [_case("start", ("TRUNK", 0.1), ("SENSE", 0.1), overlap="coincident")],
+            specs=specs,
+        )
+        assert not result.errors
+        assert any("pulse_duration_s for TRUNK" in warning.message for warning in result.warnings)
+
+    def test_fusing_flags_unknown_pulse_edges(self) -> None:
+        specs = [
+            dataclasses.replace(s, pulsed_a=8, duty_cycle=0.01, pulse_duration_s=t)
+            for s, t in [(_trunk_spec(0.1), 1), (_sense_spec(0.1), 2)]
+        ]
+        result = _case_check(
+            _t_network_pcb(trunk_width=1.8, sense_width=1.8),
+            [_case("start", ("TRUNK", 0.1), ("SENSE", 0.1), overlap="coincident")],
+            specs=specs,
+        )
+        assert not result.errors
+        (warning,) = result.warnings
+        assert "unequal coincident durations" in warning.message
+
     @staticmethod
     def _pulsed(spec: CurrentPathSpec, duty: float | None) -> CurrentPathSpec:
         return dataclasses.replace(spec, pulsed_a=4.0, duty_cycle=duty)

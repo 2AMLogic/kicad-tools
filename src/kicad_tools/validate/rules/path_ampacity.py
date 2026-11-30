@@ -164,7 +164,7 @@ from .reinforcement_incomplete import ANCHOR_ON_LEG_SLACK_MM, WiredLeg
 # instead, mirroring ``DRCChecker.check_ampacity``'s
 # ``from .ampacity_specs import derive_ampacity_specs`` lazy import.
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterator, Sequence
 
     from kicad_tools.manufacturers import DesignRules, TraceWidthTolerance
     from kicad_tools.router.current_paths import (
@@ -180,8 +180,11 @@ if TYPE_CHECKING:
         UnmodeledCopper,
         ViaRowGeometry,
         ViaRowRail,
+        _CapJoint,
     )
     from kicad_tools.schema.pcb import PCB, Segment
+
+    from .path_operating_cases import ElementResult
 
 # Matches AmpacityRule / manufacturers/dru_generator.py's external/internal
 # copper-layer split exactly, so all three producers of an IPC-2221 width
@@ -1277,6 +1280,17 @@ class PathAmpacityRule(DRCRule):
                     )
                 )
 
+        self._check_case_fusing(
+            case,
+            element,
+            currents,
+            design_rules,
+            wire_areas,
+            results,
+            reported_pulses,
+            tolerance_by_spec or {},
+        )
+
         eps = 1e-9
         hi_a, lo_a = element.hi.current_a, element.lo.current_a
         if hi_a <= element.independent_a + eps:
@@ -1302,6 +1316,112 @@ class PathAmpacityRule(DRCRule):
             )
             if "row" in failure:
                 self._record_case_screening(case, element, failure["row"], hi_a)
+
+    def _check_case_fusing(
+        self,
+        case: OperatingCase,
+        element: ElementResult,
+        currents: dict[str, float],
+        design_rules: DesignRules,
+        wire_areas: Sequence[tuple[WiredLeg, float]],
+        results: DRCResults,
+        reported: set[tuple],
+        tolerances: dict[int, _ToleranceBinding],
+    ) -> None:
+        """Check the combined pulse even when its RMS adds no width requirement."""
+        from .path_operating_cases import shared_pulse_exposure
+
+        exposure, missing = shared_pulse_exposure(element, currents, case.pulse_overlap)
+        if missing:
+            token = ("fusing", element.paths, missing)
+            if token not in reported:
+                reported.add(token)
+                location, layer = self._element_location(element)
+                results.add(
+                    DRCViolation(
+                        rule_id=self.rule_id,
+                        severity="warning",
+                        message=f"Operating case {case.name!r}: shared pulse fusing was not checked "
+                        f"for {', '.join(element.paths)}; need {missing}",
+                        location=location,
+                        layer=layer,
+                        items=(case.name, *element.paths),
+                    )
+                )
+            return
+        if exposure is None:
+            return
+
+        peak, duration = exposure
+        bindings = self._row_tolerances(element, tolerances)
+        for segment, span, t0, t1 in self._case_credit_spans(element, design_rules, wire_areas):
+            external = self._is_external_layer(segment.layer)
+            weight = self._copper_weight_oz(design_rules, external=external)
+            finished, _, _ = self._screen_width(segment.width, bindings)
+            effective = finished + span.credit_mm
+            limit = (
+                adiabatic_fusing_current(effective, copper_weight_oz=weight, duration_s=duration)
+                if effective > 0
+                else 0.0
+            )
+            if peak <= 0 or peak < limit:
+                continue
+            # The independent finding already covers an equal or more stressful
+            # pulse on the same section, provided it used as strict a width bound.
+            already_judged = any(
+                c.spec.pulsed_a is not None
+                and c.spec.pulse_duration_s is not None
+                and c.spec.pulsed_a**2 * c.spec.pulse_duration_s >= peak**2 * duration
+                and self._screen_width(segment.width, [tolerances[id(c.spec)]])[0] <= finished
+                for c in element.covers
+                if id(c.spec) in tolerances
+            )
+            if already_judged:
+                continue
+            results.add(
+                DRCViolation(
+                    rule_id=self.rule_id,
+                    severity="error",
+                    message=f"Operating case {case.name!r} ({', '.join(element.paths)}): "
+                    f"the combined {peak:.4g}A pulse for {duration:.4g}s reaches the "
+                    f"{limit:.4g}A adiabatic fusing limit on {segment.layer} "
+                    f"({effective:.3f}mm effective finished width, {weight:g}oz copper)",
+                    location=self._span_midpoint(segment, t0, t1),
+                    layer=segment.layer,
+                    actual_value=peak,
+                    required_value=limit,
+                    items=(case.name, *element.paths, element.cover.spec.net_name),
+                )
+            )
+
+    def _case_credit_spans(
+        self,
+        element: ElementResult,
+        design_rules: DesignRules,
+        wire_areas: Sequence[tuple[WiredLeg, float]],
+    ) -> Iterator[tuple[Segment, _CreditSpan, float, float]]:
+        """Intersect the shared interval with the actually reinforced copper."""
+        kind = element.cover.kind
+        if kind == "joint":
+            joint = cast("_CapJoint", element.cover.ref)
+            segment, pinch = joint.span, joint.pinch
+        else:
+            segment, pinch = cast("Segment", element.cover.ref), None
+        for span in self._segment_credit_spans(
+            element.cover.spec,
+            segment,
+            segment.layer,
+            external=self._is_external_layer(segment.layer),
+            design_rules=design_rules,
+            wire_areas=wire_areas,
+            pinch=pinch,
+        ):
+            t0, t1 = span.t0, span.t1
+            if kind == "track":
+                t0, t1 = max(t0, element.x0), min(t1, element.x1)
+                if t1 - t0 <= 1e-6:
+                    continue
+            yield segment, span, t0, t1
 
     def _record_case_screening(
         self,
@@ -1405,25 +1525,10 @@ class PathAmpacityRule(DRCRule):
             return failures
 
         segment = ref if kind == "track" else ref.span
-        pinch = ref.pinch if kind == "joint" else None
         layer = getattr(segment, "layer", "F.Cu")
         external = self._is_external_layer(layer)
         required = self._required_width_mm(current_a, design_rules, external=external)
-        for span in self._segment_credit_spans(
-            spec,
-            segment,
-            layer,
-            external=external,
-            design_rules=design_rules,
-            wire_areas=wire_areas,
-            pinch=pinch,
-        ):
-            if kind == "track":
-                t0, t1 = max(span.t0, element.x0), min(span.t1, element.x1)
-                if t1 - t0 <= 1e-6:
-                    continue
-            else:
-                t0, t1 = span.t0, span.t1
+        for segment, span, t0, t1 in self._case_credit_spans(element, design_rules, wire_areas):
             width = getattr(segment, "width", 0.0)
             effective = width + span.credit_mm
             derated_copper, tolerance, source = self._screen_width(width, bindings)
