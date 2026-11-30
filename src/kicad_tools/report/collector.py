@@ -56,6 +56,7 @@ class ReportDataCollector:
 
     Args:
         pcb_path: Path to .kicad_pcb file.
+        project_board: Source board for the fabrication order when reporting on a staged PCB.
         manufacturer: Target manufacturer ID (default: "jlcpcb").
         quantity: Quantity for cost estimation (default: 5).
         skip_erc: Skip ERC check (default: False).
@@ -87,6 +88,7 @@ class ReportDataCollector:
         net_class_map_path: str | Path | None = None,
         schematic_path: str | Path | None = None,
         design_rules: Any | None = None,
+        project_board: Path | None = None,
     ) -> None:
         self.pcb_path = Path(pcb_path)
         self.schematic_path = Path(schematic_path) if schematic_path is not None else None
@@ -97,6 +99,7 @@ class ReportDataCollector:
             Path(net_class_map_path) if net_class_map_path is not None else None
         )
         self.design_rules = design_rules
+        self.project_board = project_board
 
     def collect_all(self, output_dir: Path) -> dict[str, Path]:
         """Run all collectors, write JSON files, return mapping of name to path.
@@ -133,6 +136,7 @@ class ReportDataCollector:
                 net_class_map_path=self.net_class_map_path,
                 schematic_path=self.schematic_path,
                 design_rules=self.design_rules,
+                project_board=self.project_board,
             )
             audit_result = audit.run()
         except Exception:
