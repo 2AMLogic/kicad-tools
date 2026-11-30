@@ -3500,6 +3500,19 @@ def test_elbow_selective_undo_preserves_both_authored_ends_when_other_action_is_
 def test_elbow_keeps_native_clearance_when_pad_connectivity_is_disabled(
     tmp_path, monkeypatch, capsys, pad_clearance, permitted
 ):
+    """The elbow flip (#9939) on the knife-edge: leg A's authored end sits
+    exactly on SW1's pad edge (y = 39.60).
+
+    The pad is the pre-#10978 geometry ``(at 0 0) (size 1.7 1)``; c8f4deb1d
+    had nudged it 0.01 mm clear because the closed-set ``own_pad_entry``
+    test read that end as an own-pad entry, withholding the flip (offered
+    only to a pass-through finding), and both parametrisations failed
+    (measured on the pinned image). The label is heading-aware on the
+    boundary since issue #11048: leg A runs along the edge it ends on, so it
+    reads pass-through and the flip is offered again, while the edge-stopped
+    escape of the same #9939 meets its edge at 45 degrees and keeps the
+    entry label that carries it into the pad (issue #11038).
+    """
     from kicad_tools.cli.kicad_toolchain import evidence_toolchain
     from kicad_tools.drc.geometric import run_geometric_drc
 

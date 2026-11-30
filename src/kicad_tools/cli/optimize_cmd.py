@@ -398,6 +398,7 @@ def _run_pour_slot_pass(
     rules_from: Path | None,
     pack: bool = False,
     mask_screen: Any | None = None,
+    movable_nets: set[str] | None = None,
 ) -> dict:
     """Run the refereed pour-slot cleanup on the written board (Issue #8440).
 
@@ -451,7 +452,9 @@ def _run_pour_slot_pass(
                         score[f"mask_to_copper@{key}"] = n
             return score
 
-    result = cleanup_pour_slots(pcb, clearances, referee=referee, pack=pack)
+    result = cleanup_pour_slots(
+        pcb, clearances, referee=referee, pack=pack, movable_nets=movable_nets
+    )
     if mask_screen is not None and mask_status == "off":
         # Nothing was attempted (no resolvable pair, or kicad-cli could not
         # run the baseline), so the referee never screened: report what it
@@ -516,15 +519,33 @@ def _build_collision_checker(pcb_path: Path, project_path: Path | None = None):
     """
     import contextlib
 
+    from kicad_tools.router.board_clearance_rules import BoardClearanceRules, parse_dru
     from kicad_tools.router.io import load_pcb_for_routing
     from kicad_tools.router.optimizer import make_collision_checker
     from kicad_tools.router.optimizer.collision import CollisionChecker
+    from kicad_tools.router.optimizer.trace import board_rules_collision_checker
 
+    rules_base = project_path if project_path is not None else pcb_path
+    # Issue #11053: a ``.kicad_dru`` ``parse_dru`` rejects makes the
+    # ``BoardRulesCollisionChecker`` refuse every rewrite, so refuse up front,
+    # before the grid is built, and say why.  The reason comes from
+    # ``parse_dru`` rather than ``dru_error``: the latter names only the file's
+    # basename and describes route-auto's netclass fallback, which does not
+    # apply here.
+    board_rules = BoardClearanceRules.from_board(rules_base)
+    if board_rules.dru_error is not None:
+        dru_path = rules_base.with_suffix(".kicad_dru")
+        _, reason = parse_dru(dru_path)
+        raise ValueError(f"cannot apply {dru_path}: {reason or board_rules.dru_error}")
     with contextlib.redirect_stdout(sys.stderr):
         router, _net_map = load_pcb_for_routing(
             str(pcb_path),
             project_path=project_path,
-            rules=_declared_design_rules(pcb_path),
+            rules=_declared_design_rules(
+                pcb_path,
+                project_path=project_path,
+                include_conditional_dru=False,
+            ),
             router_class_floors=False,
             validate_drc=False,
             load_existing_routes=True,
@@ -548,10 +569,19 @@ def _build_collision_checker(pcb_path: Path, project_path: Path | None = None):
 
         clearance = max(float(getattr(router.rules, "trace_clearance", 0.0)), 0.25)
         checker = HoleClearanceChecker(checker, holes, clearance)
+
+    # Issue #10980: evaluate conditional ``.kicad_dru`` ``clearance`` and
+    # ``physical_clearance`` rules per pair, failing closed on ``dru_error``.
+    checker = board_rules_collision_checker(checker, router, board_rules)
     return router, checker
 
 
-def _declared_design_rules(pcb_path: Path):
+def _declared_design_rules(
+    pcb_path: Path,
+    project_path: Path | None = None,
+    *,
+    include_conditional_dru: bool = True,
+):
     """The board's ``DesignRules`` with the clearance its own DRC enforces (#8269).
 
     ``load_pcb_for_routing`` reads clearance only from the ``.kicad_pcb``.  A
@@ -574,8 +604,34 @@ def _declared_design_rules(pcb_path: Path):
     from kicad_tools.router.io import parse_pcb_design_rules
 
     resolved = resolve_routing_clearances(pcb_path, target_mm=0.0)
-    trace_mm = resolved.trace.required_mm
-    via_mm = resolved.via.required_mm
+    if project_path is not None or not include_conditional_dru:
+        from kicad_tools.router.clearance_resolver import (
+            read_declared_clearance_rules,
+            resolve_base_clearance,
+            resolve_via_clearance,
+        )
+
+        declared = read_declared_clearance_rules(project_path or pcb_path)
+        if not include_conditional_dru:
+            declared = replace(declared, dru_conditional_mm=None)
+        trace = resolve_base_clearance(
+            target_mm=0.0,
+            declared=declared,
+            fab_floor_mm=resolved.fab_floor_mm,
+            manufacturer=resolved.manufacturer,
+        )
+        via = resolve_via_clearance(
+            declared=declared,
+            fab_floor_mm=resolved.fab_floor_mm,
+            manufacturer=resolved.manufacturer,
+            default_mm=0.0,
+            trace_clearance_mm=trace.required_mm,
+        )
+        trace_mm = trace.required_mm
+        via_mm = via.required_mm
+    else:
+        trace_mm = resolved.trace.required_mm
+        via_mm = resolved.via.required_mm
     if trace_mm <= 0 or via_mm <= 0:
         return None
     rules = parse_pcb_design_rules(Path(pcb_path).read_text()).to_design_rules()
@@ -1471,6 +1527,9 @@ def _run_optimization(args: argparse.Namespace, files: contextlib.ExitStack) -> 
                 Path(args.project) if args.project else None,
                 pack=args.pour_slots_pack,
                 mask_screen=mask_screen,
+                movable_nets={row.net for row in stats.per_net}
+                if args.net or args.net_pattern
+                else None,
             )
         except Exception as exc:
             if candidate == destination:
@@ -1773,12 +1832,16 @@ def _run_optimization(args: argparse.Namespace, files: contextlib.ExitStack) -> 
             if pour_slots["refused_reason"]:
                 print(f"Pour slots: not cleaned ({pour_slots['refused_reason']})")
             else:
+                rerouted = pour_slots.get("rerouted", 0)
                 print(
                     f"Pour slots: {pour_slots['spread']} spread, {pour_slots['packed']} packed, "
-                    f"{pour_slots['left_alone']} left alone "
+                    + (f"{rerouted} rerouted, " if rerouted else "")
+                    + f"{pour_slots['left_alone']} left alone "
                     f"({pour_slots['pairs_before']} -> {pour_slots['pairs_after']} slot pairs)"
                     f"{_pour_slot_mask_note(pour_slots)}"
                 )
+                for report in pour_slots.get("reroute_reports", []):
+                    print(f"  rerouted: {report}")
                 for why, count in sorted(pour_slots.get("left_alone_by_reason", {}).items()):
                     print(f"  left alone: {count} x {why}")
         elif args.pour_slots and args.dry_run:

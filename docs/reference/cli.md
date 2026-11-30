@@ -68,6 +68,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `clean` | Clean up old/orphaned files from KiCad projects |
 | **Libraries** | `lib` | Symbol and footprint library tools |
 | | `footprint` | Footprint generation and tools |
+| | `footprint promote` | Promote repeated edited footprint instances into a project-local library and rebind schematic + PCB (#10903) |
 | | `parts` | LCSC parts lookup and search |
 | | `datasheet` | Datasheet search and PDF parsing |
 | **PCB Operations** | `route` | Autoroute a PCB |
@@ -917,6 +918,8 @@ With a `current_paths.json` sidecar, the screen stages one lower geometry for ea
 
 `current_paths.paths` records each path's status, reason, witness and implicated track UUIDs. Its `lower_case` field names the staged lower geometry for that path. A status of `ambiguous` means the screen could not prove a single branch. A status of `unresolved` means it found no continuous copper path. A proof change appears in `differing_proofs` and fails the affected geometry. Determining actual current sharing requires separate analysis. Native DRC and the voltage census run on the nominal and upper geometries. `kct check` evaluates connection and ampacity findings that persist at every width.
 
+When the upper case reports native findings, `cases.upper.physical.finding_groups` groups the clearance rows that together prove one fixed pad-channel deficit: two parallel traces on one layer running between two rectangular pads whose facing edges are parallel to the traces, where the pad walls keep their submitted size while the traces widen, so the span between the pads can no longer hold both traces and their required clearances. The key appears on the upper case only, and only when the geometry and an unambiguous native rule and measurement for each of the three gaps prove such a channel; otherwise it is absent and the findings stand ungrouped. The grouped rows stay in `physical.findings`, and the verdict and exit code never depend on the key. Each group carries `finding_indices`, the positions in `physical.findings` of its pad-trace, trace-trace and trace-pad rows, and `member_count`, their number. Its `channel_deficit` record gives the `layer`; the two `pads`, each as a `pad` reference and number with its `uuid`; and the two `traces`, each by `uuid`, `net`, `nominal_width_mm` and the `corner_width_mm` of the upper geometry. `cross_section_mm` is the pair of sheet-coordinate points, one on each pad wall, where the span is measured, and `overlap_length_mm` is the length over which both pads and both traces overlap. `gaps` lists the three clearances in pad-trace, trace-trace, trace-pad order, each with its two `items` UUIDs, the rule `source` the native report names, `required_clearance_mm` and `measured_gap_mm`. `required_span_mm` is the two upper trace widths plus the required gaps, `nominal_required_span_mm` the same at the authored widths, `available_span_mm` the span between the facing pad edges, and `deficit_mm` the amount by which the required span exceeds it.
+
 The receipt includes the process and source, each track's widths and identity, the board and rule hashes, native witnesses, and distances and requirements for each state. A negative signed gap between two straight tracks records overlap in millimetres. Exit 0 means every case passed the selected screens, exit 1 means a case failed or a branch proof changed, and exit 2 means the screen could not run. The native receipt uses the pinned KiCad release. On a host with a different release, run with `KCT_KICAD_DOCKER=1`.
 
 ---
@@ -1756,9 +1759,36 @@ kct footprint <subcommand> [options]
 | Subcommand | Description |
 |------------|-------------|
 | `generate` | Generate parametric footprints |
+| `promote` | Promote repeated, edited footprint instances into a project-local library (#10903) |
 
 Pad-spacing validation and repair live in the top-level
 `kct validate-footprints` and `kct fix-footprints` commands.
+
+**`footprint promote`** -- when a finisher has edited every instance of a
+footprint on the board, `kicad-cli pcb drc` reports one `lib_footprint_mismatch`
+per instance. The report groups the board's footprints by normalized geometry
+(pads, graphics, models; back-side instances de-flipped, every instance
+un-rotated, pose / net / field data ignored) and lists each group with its
+members, any instance that diverges from its group, and whether the group still
+matches its library footprint. It is read-only until `--apply`:
+
+```bash
+kct footprint promote board.kicad_pcb                      # report
+kct footprint promote board.kicad_pcb --format json
+kct footprint promote board.kicad_pcb --apply --group <id> --name Project:CP_Radial_silk
+```
+
+`--apply` writes one `.kicad_mod` into `<project>/<Lib>.pretty`, registers the
+library in the project `fp-lib-table`, and rebinds the PCB footprints and the
+schematic `Footprint` properties together (`--schematic` overrides the
+`<board>.kicad_sch` default). It is fail-closed: the library footprint is placed
+back at every member's pose and compared layer by layer (copper, mask, paste,
+silk, fab) against the board instance, and nothing is written if any layer
+differs, a group has a single member, a name collides (without `--overwrite`) or
+a schematic symbol is missing. Placement, reference and value text and symbol
+links are left untouched; the promoted footprint keeps the lands, the 3D model
+and the upstream `descr` / `tags`, and records the source library id in a
+hidden field. `--dry-run` runs every check and writes nothing.
 
 ```bash
 kct footprint generate <type> [options]
@@ -2207,10 +2237,14 @@ The tolerance in force for a path is resolved in this order:
   `manufacturer_profile`), the worst `status`, and one `elements` entry per
   piece of copper judged holding `artwork_width_mm`, `wire_credit_mm`,
   `derated_width_mm`, `required_width_mm`, `copper_weight_oz`,
-  `layer_class` and `location` (a group's layers under `members`). The
-  record's `tolerance` and `tolerance_source` are those of the element that
-  decides its `status`, and every `elements` entry (and a group's `members`
-  entries) also carries the `tolerance` and `tolerance_source` of the bound
+  `layer_class` and `location` (a group's layers under `members`). In both
+  path and operating-case reports, `segment_uuid` on a `track` entry identifies
+  the original track in the editable `.kicad_pcb`. Clipped spans of one track
+  share its UUID. Tracks without a UUID, synthetic `joint` entries and aggregate
+  `group` entries omit the field. The record's `tolerance` and `tolerance_source`
+  are those of the element that decides its `status`, and every `elements`
+  entry (and a group's `members` entries) also carries the `tolerance` and
+  `tolerance_source` of the bound
   behind its own `derated_width_mm` (issue #10839), so a path with a
   floor-governed bar and a fallback-governed neck reports each width with
   the data that produced it.
@@ -2331,6 +2365,8 @@ With `VOUT_LOAD` declaring `"pulsed_a": 6.0` and `VOUT_HOLDUP`
 `"pulsed_a": 4.0`, both at `"duty_cycle": 0.1`, the `burst` case puts 1.0 A
 on the shared feed between pulses and 10 A at the coincident peak, and
 sizes the feed for their 3.30 A RMS (`sqrt(0.1*10² + 0.9*1²)`).
+The example omits pulse durations, so the shared-feed fusing check also
+reports the missing durations for both contributors.
 
 `pulse_overlap` is read only where two or more pulsed members share copper.
 A lone pulsed member needs none: that copper is judged at its RMS when the
@@ -2344,9 +2380,16 @@ With two or more pulsed members on shared copper:
 | `"disjoint"` | At most one pulse is up at a time. | A `duty_cycle` on every pulsed path, summing to at most 1. |
 
 When the duty-cycle requirement is not met, only the steady sum is checked
-and a `warning` reports what is missing. Fusing is never combined: the
-Onderdonk check (`pulse_duration_s`) stays a per-path check at each path's
-own `pulsed_a`.
+and a `warning` reports what is missing.
+
+The Onderdonk check also evaluates shared traces at minimum finished
+copper width, including reinforcement only along the bonded length.
+A single pulse includes the other members' steady current. Coincident
+pulses of equal duration add with their traversal signs. For disjoint
+pulses the check uses the individual event with the greatest I²t.
+A warning identifies missing durations, ambiguous traversal, unequal
+coincident pulse edges, or an unknown split between parallel conductors.
+The per-path checks still run on every arm.
 
 ##### Low-current tap on a verified doubled rail (`branch_check`)
 

@@ -103,7 +103,8 @@ _K_INTERNAL = 0.024
 
 # IPC-2221 exponents.
 _DELTA_T_EXPONENT = 0.44
-_AREA_EXPONENT = 0.725
+IPC2221_AREA_EXPONENT = 0.725
+DEFAULT_TRACE_RISE_C = 10.0
 
 # Unit conversions.
 _MILS_PER_OZ = 1.378  # 1 oz/ft**2 copper ~= 1.378 mils (~= 0.035 mm) thick
@@ -129,13 +130,35 @@ _CIRCULAR_MILS_PER_SQUARE_MIL = 4.0 / math.pi
 
 
 def _required_area_mils2(current_a: float, k: float, delta_t_c: float) -> float:
-    return float((current_a / (k * delta_t_c**_DELTA_T_EXPONENT)) ** (1.0 / _AREA_EXPONENT))
+    return float((current_a / (k * delta_t_c**_DELTA_T_EXPONENT)) ** (1.0 / IPC2221_AREA_EXPONENT))
+
+
+def trace_section_thermal(
+    current_a: float,
+    area_mm2: float,
+    *,
+    external: bool,
+    target_rise_c: float = DEFAULT_TRACE_RISE_C,
+) -> tuple[float, float]:
+    """IPC-2221 current at the target rise (A) and estimated rise at the supplied current (°C).
+
+    Use the physical cross-section including the foil thickness on this layer.
+    """
+    if not all(math.isfinite(value) for value in (current_a, area_mm2, target_rise_c)):
+        raise ValueError("current, physical area and target rise must be finite")
+    if current_a < 0 or area_mm2 <= 0 or target_rise_c <= 0:
+        raise ValueError("current must be nonnegative and area and target rise must be positive")
+    k = _K_EXTERNAL if external else _K_INTERNAL
+    area_mils2 = area_mm2 / _MM_PER_MIL**2
+    capacity_a = k * target_rise_c**_DELTA_T_EXPONENT * area_mils2**IPC2221_AREA_EXPONENT
+    rise_c = target_rise_c * (current_a / capacity_a) ** (1.0 / _DELTA_T_EXPONENT)
+    return float(capacity_a), float(rise_c)
 
 
 def width_for_current(
     current_a: float,
     copper_weight_oz: float,
-    delta_t_c: float = 10.0,
+    delta_t_c: float = DEFAULT_TRACE_RISE_C,
     layer: str = "external",
 ) -> float:
     """Derive the minimum trace width (mm) for a target current via IPC-2221.
@@ -217,7 +240,7 @@ def via_barrel_current_capacity(
         return 0.0
     area_mm2 = math.pi * plating_mm * (drill_mm + plating_mm)
     area_mils2 = area_mm2 / (_MM_PER_MIL**2)
-    return float(_K_EXTERNAL * delta_t_c**_DELTA_T_EXPONENT * area_mils2**_AREA_EXPONENT)
+    return float(_K_EXTERNAL * delta_t_c**_DELTA_T_EXPONENT * area_mils2**IPC2221_AREA_EXPONENT)
 
 
 def via_drill_for_current(current_a: float) -> float:
@@ -273,7 +296,7 @@ def via_barrel_temperature_rise(
         return math.inf
     area_mm2 = math.pi * plating_mm * (drill_mm + plating_mm)
     area_mils2 = area_mm2 / (_MM_PER_MIL**2)
-    rated = _K_EXTERNAL * area_mils2**_AREA_EXPONENT
+    rated = _K_EXTERNAL * area_mils2**IPC2221_AREA_EXPONENT
     return float((current_a / rated) ** (1.0 / _DELTA_T_EXPONENT))
 
 

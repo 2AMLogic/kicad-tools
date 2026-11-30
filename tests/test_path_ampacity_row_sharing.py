@@ -31,10 +31,15 @@ from kicad_tools.physics.ampacity import (
     via_row_current_sharing,
 )
 from kicad_tools.physics.constants import copper_thickness_from_oz
+from kicad_tools.physics.wire_gauge import anchor_drill_for_awg
 from kicad_tools.router.current_paths import resolve_current_path
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.validate.rules.path_ampacity import PathAmpacityRule
-from kicad_tools.validate.rules.reinforcement_incomplete import WiredLeg
+from kicad_tools.validate.rules.reinforcement_incomplete import (
+    ReinforcementIncompleteRule,
+    WiredLeg,
+    _Anchor,
+)
 from tests.test_path_ampacity_check import (
     _add_pad_footprint,
     _design_rules_2oz,
@@ -149,6 +154,35 @@ def test_reported_figures_are_reproduced():
     assert finished.rise_c == pytest.approx(17.96, abs=0.5)
     wider = _row(drills=(1.62, 1.62, 1.62), collector=12.0).hottest
     assert wider.rise_c == pytest.approx(15.55, abs=0.5)
+
+
+def test_reported_opposite_ends_figures_are_reproduced():
+    """The comparative check's aside (not measurements): its 1.62 mm / 20 um
+    case with the ports at opposite ends of the row, the current entering the
+    collector at the first barrel and leaving through a bare 2.4 mm back
+    trace at the last. A wider collector carries more current to the far end,
+    so the exit-side barrel at the back-trace port rises from 7.27 A to
+    7.63 A while the barrel at the entry end falls from 3.11 A to 2.66 A."""
+    thickness = copper_thickness_from_oz(2.0)
+
+    def opposite_ends(collector: float):
+        return via_row_current_sharing(
+            barrels=[(0, 1.62), (1, 1.62), (2, 1.62)],
+            rail_a=[RailSpan(PITCH, collector, thickness)] * 2,
+            rail_b=[RailSpan(PITCH, 2.4, thickness)] * 2,
+            entry=0,
+            exit=2,
+            current_a=CURRENT,
+            barrel_length_mm=1.6,
+        )
+
+    narrower, wider = opposite_ends(8.0), opposite_ends(12.0)
+    assert narrower.barrels[2].current_a == pytest.approx(7.27, abs=0.05)
+    assert wider.barrels[2].current_a == pytest.approx(7.63, abs=0.05)
+    assert wider.barrels[2].current_a > narrower.barrels[2].current_a
+    assert narrower.barrels[0].current_a == pytest.approx(3.105, abs=0.05)
+    assert wider.barrels[0].current_a == pytest.approx(2.660, abs=0.05)
+    assert wider.barrels[0].current_a < narrower.barrels[0].current_a
 
 
 def test_mirrored_feed_mirrors_the_sharing():
@@ -373,6 +407,56 @@ def _back_wire(pcb, spec, *, anchor_arc, gauge=16):
     )
 
 
+#: The anchor drill of a 16 AWG wire: a row barrel of this drill is an
+#: anchor hole ``ReinforcementIncompleteRule`` accepts as a wire's end.
+ANCHOR_DRILL_16AWG = anchor_drill_for_awg(16)
+
+#: The clause every failing layer-change message carries once a verified
+#: wire ends on one of its vias (Issue #10955).
+WIRE_ENDPOINT_CLAUSE = (
+    ". This transfer includes a reinforcement-wire endpoint (16 AWG). "
+    "The reported capacity covers the plated barrels only. "
+    "Qualify through-wire and solder-joint current capacity separately."
+)
+
+
+def _wired_row_pcb():
+    """``_row_pcb`` with 16 AWG anchor-drill barrels and a wire ending on one.
+
+    The back trace's wire is hand-terminated rather than placed: its sidecar
+    record names the first barrel as its start anchor, a mask-open anchor via
+    beside the trace (off the row axis, so the ladder still sees the row) is
+    its other anchor, and a B.Mask strip opens the leg between them. Returns
+    the board, the spec and the legs ``ReinforcementIncompleteRule`` judged
+    fully wired -- the first barrel is the first leg's anchor via.
+    """
+    pcb, spec = _row_pcb(drills=(ANCHOR_DRILL_16AWG,) * 3)
+    pcb.add_via(145.0, 52.0, size=ANCHOR_DRILL_16AWG + 0.3, drill=ANCHOR_DRILL_16AWG, net="NET1")
+    for via in pcb.vias:
+        via.tenting_front = via.tenting_back = "no"
+    pcb.add_graphic_line((FIRST, 50.0), (150.0, 50.0), "B.Mask")
+    records = [
+        {
+            "net": "NET1",
+            "layer": "B.Cu",
+            "kind": "run",
+            "path": spec.name,
+            "paths": [spec.name],
+            "leg_start": {"x": FIRST, "y": 50.0},
+            "leg_end": {"x": 150.0, "y": 50.0},
+            "anchors": [{"x": FIRST, "y": 50.0}, {"x": 145.0, "y": 52.0}],
+            "wire_gauge_awg": 16,
+            "max_end_shift_mm": 12,
+            "status": "full",
+            "reason": "",
+        }
+    ]
+    legs = ReinforcementIncompleteRule(specs=[spec], wires=records).fully_wired_legs(
+        pcb, _design_rules_2oz()
+    )
+    return pcb, spec, legs
+
+
 class TestRowSharingFinding:
     def test_row_passing_the_aggregate_but_overloading_one_barrel_is_an_error(self):
         pcb, spec = _row_pcb()
@@ -582,6 +666,87 @@ class TestRowSharingFinding:
         rule = PathAmpacityRule(specs=[spec, twin], cases=[case])
         results = rule.check(pcb, _design_rules_2oz())
         assert _case_findings(results) == []
+
+    def test_a_wire_ending_on_a_barrel_is_named_in_the_sharing_failure(self):
+        """Issue #11043: a wire ``ReinforcementIncompleteRule`` verified ends on
+        a barrel of the row, so the static sharing failure names its endpoint
+        and disclaims the wire's capacity, as its operating-case twin does."""
+        pcb, spec, legs = _wired_row_pcb()
+        (leg,) = legs
+        barrel, _ = leg.anchors
+        assert barrel.via is not None and barrel.via.position == (FIRST, 50.0)
+        # The row still passes the aggregate and overloads one barrel, with
+        # the wire credited to the back rail as a parallel conductor.
+        rule, results = _check(pcb, spec, wired_legs=legs)
+        (finding,) = _sharing_findings(results)
+        assert list(results.violations) == [finding]
+        assert finding.severity == "error" and finding.layer == "F.Cu"
+        assert finding.actual_value > finding.required_value
+        record = rule.screenings[0]["via_rows"][0]
+        assert record["status"] == "hottest_barrel_over_limit"
+        assert record["wire_bonds"] == [
+            {"layer": "B.Cu", "from_mm": 0.0, "to_mm": 45.0, "gauge_awg": 16}
+        ]
+        message = finding.message
+        assert "meets the aggregate barrel rating" in message
+        assert "the hottest barrel" in message and "above its own" in message
+        assert "+ 16 AWG wire bonded from 0mm to 45mm" in message
+        assert message.endswith(WIRE_ENDPOINT_CLAUSE)
+        assert message.count("reinforcement-wire endpoint") == 1
+
+    @pytest.mark.parametrize("case", ["matched", "other_net", "other_layer", "nearby", "pad"])
+    def test_the_clause_names_only_a_wire_anchored_on_a_barrel_of_the_row(self, case):
+        """The clause follows the anchor via, not the wire: a wire of another
+        net or layer, a merely nearby hole, or a through-hole pad leaves the
+        message byte-identical to a run with no ``wired_legs`` at all."""
+        pcb, spec = _row_pcb(drills=(ANCHOR_DRILL_16AWG,) * 3)
+        via = pcb.vias[2]
+        if case == "nearby":
+            # Physically nearby but not one of the barrels of the change.
+            via = dataclasses.replace(via, position=(FIRST + 2 * ROW_PITCH + 0.1, 50.0))
+        # The leg leaves the row perpendicularly, so it bonds to no rail and
+        # the ladder solve is the baseline's: only the clause can differ.
+        leg = WiredLeg(
+            net="OTHER" if case == "other_net" else spec.net_name,
+            layer="In1.Cu" if case == "other_layer" else "B.Cu",
+            points=((FIRST + 2 * ROW_PITCH, 50.0), (FIRST + 2 * ROW_PITCH, 40.0)),
+            width=5.6,
+            gauge=16,
+            anchors=(_Anchor(via.position, 0.0, None if case == "pad" else via, via.size / 2),),
+        )
+        (plain,) = _sharing_findings(PathAmpacityRule(specs=[spec]).check(pcb, _design_rules_2oz()))
+        assert "reinforcement-wire endpoint" not in plain.message
+        assert plain.message.endswith("plating (barrel model: IPC-2221 external)")
+        rule, results = _check(pcb, spec, wired_legs=[leg])
+        (finding,) = _sharing_findings(results)
+        assert list(results.violations) == [finding]
+        assert rule.screenings[0]["via_rows"][0]["wire_bonds"] == []
+        assert finding.severity == plain.severity
+        assert finding.location == plain.location
+        assert finding.actual_value == plain.actual_value
+        assert finding.required_value == plain.required_value
+        if case == "matched":
+            assert finding.message == plain.message + WIRE_ENDPOINT_CLAUSE
+        else:
+            assert finding.message == plain.message
+
+    def test_a_single_barrel_change_never_reaches_the_sharing_clause(self):
+        """One barrel has no row to share along: the wire on it is the
+        aggregate finding's business (#10955), never a sharing finding's."""
+        pcb, spec = _row_pcb(drills=(ANCHOR_DRILL_16AWG,), current_a=4.0)
+        (via,) = pcb.vias
+        leg = WiredLeg(
+            net=spec.net_name,
+            layer="B.Cu",
+            points=((FIRST, 50.0), (150.0, 50.0)),
+            width=5.6,
+            gauge=16,
+            anchor_arc=(0.0, 50.0),
+            anchors=(_Anchor(via.position, 0.0, via, via.size / 2),),
+        )
+        rule, results = _check(pcb, spec, wired_legs=[leg])
+        assert results.violations == []
+        assert rule.screenings[0]["via_rows"] == []
 
 
 # --------------------------------------------------------------------------

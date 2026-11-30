@@ -24,7 +24,10 @@ copper reads ``0.0`` with ``exposed`` true, an edge contact ``0.0`` with
 **Span backing.** For a registered strip, measure the area outside copper
 attributed to the run's X2 net. Areas exclude the anchor openings. Copper
 with an unknown net in that area makes the backing attribution incomplete.
-The plotted areas remain available for review.
+The plotted areas remain available for review. The backing is one of the
+measurements the report's coverage counts, exactly as the two minima are:
+an incomplete attribution makes the ``coverage`` ``incomplete`` and the
+preflight entry ``WARN``, never an export failure.
 
 **No verdict.** The numbers are nominal geometry for engineering review. No
 voltage or creepage threshold is applied, the board-specific electrical spacing

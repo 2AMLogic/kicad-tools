@@ -88,3 +88,36 @@ def test_readiness_uses_the_current_path_input_selected_by_check(tmp_path):
     assert any(
         "no checked source" in p for p in readiness_cmd._verify_project_provenance(suppressed)
     )
+
+
+@pytest.mark.parametrize(
+    "stray, selected",
+    [
+        ("other.current_paths.json", "board.current_paths.json"),
+        ("current_paths.json", "board.current_paths.json"),
+        ("other.current_paths.json", "current_paths.json"),
+    ],
+    ids=["other-board", "stray-bare", "bare-selected"],
+)
+def test_resealed_current_paths_declaration_for_another_board_is_rejected(
+    tmp_path, stray, selected
+):
+    board = staged_design(tmp_path)
+    design = board / "output"
+    args = ("--sch", str(design / "board.kicad_sch"))
+    generate(board, *args)
+    options = options_for(board, *args)
+    qualified = board / "qualified.json"
+    qualified.write_text(json.dumps({"paths": []}) + "\n")
+    explicit = replace(options, check_args=("--current-paths", str(qualified)))
+    readiness_cmd._normalize_project_archive(explicit)
+    assert readiness_cmd._verify_project_provenance(explicit) == []
+
+    def plant_stray(members):
+        members[selected] = members.pop("board.current_paths.json")
+        members[stray] = b'{"paths":[]}'
+
+    reseal(explicit, plant_stray)
+    assert readiness_cmd._verify_project_provenance(explicit) == [
+        f"{stray} inside kicad_project.zip has no checked source"
+    ]

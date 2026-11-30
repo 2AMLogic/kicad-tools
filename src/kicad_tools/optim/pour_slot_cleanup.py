@@ -40,6 +40,15 @@ the joint moves and the run is jogged back to it, as for a via-ended run.  A
 run that ends on a *same-net* via keeps that end on the via and reaches the
 shifted line through a short 45-degree jog leg (Issue #8459); only axis-aligned
 runs are jogged, and a different-net via at an endpoint still refuses the run.
+
+A run that ends on a **pad** cannot be shifted at all -- the end would leave the
+pad -- so the pair used to be left alone with ``endpoint on a pad``.  Such a
+run is now *rerouted* instead (Issue #11025): it is cut, and the link router
+(:func:`~kicad_tools.router.link_router.route_link`) searches from the pad to a
+track of the same net, nearest junction first, under the project's clearance
+rules and at the run's own width.  The first approach that clears the slot and
+passes the referee is kept; when none does, the original run is put back and
+the reason says why the reroute failed.
 """
 
 from __future__ import annotations
@@ -67,6 +76,10 @@ SPREAD_MARGIN_MM = 0.005
 MIN_SHIFT_MM = 0.001
 #: Endpoint-coincidence tolerance (mm).
 _TOL = 1e-3
+#: Issue #11025: pad-ended reroute candidates per run that may reach the
+#: referee.  Each is one kicad-cli run on a real board, so a run no approach
+#: can repair stays bounded.
+_REROUTE_REFEREE_TRIES = 3
 
 #: ``referee(pcb)`` -> ``{category: count}`` or ``None`` when it cannot run.
 Referee = Callable[[Any], "Mapping[str, int] | None"]
@@ -86,10 +99,14 @@ class PourSlotCleanupResult:
     left_alone_reasons: list[str] = field(default_factory=list)
     buses_repitched: int = 0
     bus_reports: list[str] = field(default_factory=list)
+    #: Issue #11025: pad-ended runs replaced by a routed approach, and one
+    #: line per replacement naming the pad and the copper it joined.
+    rerouted: int = 0
+    reroute_reports: list[str] = field(default_factory=list)
 
     @property
     def changed(self) -> bool:
-        return bool(self.spread or self.packed or self.buses_repitched)
+        return bool(self.spread or self.packed or self.buses_repitched or self.rerouted)
 
     @property
     def left_alone_by_reason(self) -> dict[str, int]:
@@ -110,6 +127,8 @@ class PourSlotCleanupResult:
             "refused_reason": self.refused_reason,
             "buses_repitched": self.buses_repitched,
             "bus_reports": list(self.bus_reports),
+            "rerouted": self.rerouted,
+            "reroute_reports": list(self.reroute_reports),
         }
 
 
@@ -513,6 +532,7 @@ def _repitch_bus(
     runs: list,
     bus_pairs: list[PourSlotPair],
     pads: list,
+    movable_nets: set[str] | None = None,
 ) -> tuple[list | None, str | None]:
     """Try to re-pitch ``runs`` jointly.
 
@@ -561,6 +581,9 @@ def _repitch_bus(
         for run, d in zip(runs, deltas, strict=True):
             if abs(d) < MIN_SHIFT_MM:
                 continue
+            if movable_nets is not None and run.net_name not in movable_nets:
+                why = "bus re-pitch would move an unselected net"
+                break
             sub, why = _plan_shift(pcb, run, n[0] * d, n[1] * d, pads)
             if why:
                 break
@@ -578,14 +601,295 @@ def _repitch_bus(
     return None, last_why
 
 
+def _pad_end(pcb: Any, mover: Any) -> tuple[str, str] | None:
+    """``(reference, number)`` of the same-net pad a run endpoint lies inside.
+
+    ``_pad_positions`` refuses a shift on a bounding-circle test; the reroute
+    needs the pad the run actually bonds to, so the copper land is tested.
+    """
+    from shapely.geometry import Point  # type: ignore[import-untyped]
+
+    from kicad_tools.router.link_router import terminal_for_pad
+
+    for fp in getattr(pcb, "footprints", None) or []:
+        for pad in fp.pads:
+            if pad.net_number != mover.net_number:
+                continue
+            try:
+                pos = pcb.get_pad_position(fp.reference, pad.number)
+            except Exception:
+                pos = None
+            if pos is None:
+                continue
+            size = getattr(pad, "size", None) or (0.0, 0.0)
+            reach = max(size) / 2 + _TOL
+            if all(math.dist(pt, pos) > reach for pt in (mover.start, mover.end)):
+                continue
+            terminal = terminal_for_pad(pcb, fp.reference, str(pad.number))
+            if terminal is None or mover.layer not in terminal.layers:
+                continue
+            land = terminal.layers[mover.layer].buffer(1e-6)
+            if any(land.covers(Point(pt)) for pt in (mover.start, mover.end)):
+                return fp.reference, str(pad.number)
+    return None
+
+
+def _reroute_rules(
+    pcb: Any, mover: Any, pair: PourSlotPair, clearances: PourSlotClearances | None
+) -> Any:
+    """Link rules for a replacement approach: the run's width under the project rules.
+
+    With project rules every foreign item keeps its own resolved clearance
+    (``LinkRouteRules.clearance_parts``); the floor is the run's netclass
+    clearance.  A bare netclass map, or nothing, falls back to the pair's own
+    conservative track-to-zone clearance.
+    """
+    from kicad_tools.router.board_clearance_rules import BoardClearanceRules
+    from kicad_tools.router.link_router import LinkRouteRules
+
+    if isinstance(clearances, BoardClearanceRules):
+        return LinkRouteRules(
+            trace_width=mover.width,
+            clearance=clearances.class_clearance_of(mover.net_name),
+            board_rules=clearances,
+            net_names={num: net.name for num, net in pcb.nets.items() if net.name},
+        )
+    floor = pair.clearance
+    if clearances:
+        floor = max(floor, clearances.get(mover.net_name, 0.0) or 0.0)
+    return LinkRouteRules(trace_width=mover.width, clearance=floor)
+
+
+def _add_approach(
+    pcb: Any, segments: list[tuple[float, float, float, float, str]], mover: Any
+) -> list:
+    """Place the candidate geometry at the width and net of the run it replaces."""
+    added: list = []
+    try:
+        for x1, y1, x2, y2, layer in segments:
+            added.extend(
+                pcb.add_trace(
+                    (x1, y1),
+                    (x2, y2),
+                    width=mover.width,
+                    layer=layer,
+                    net=mover.net_name,
+                    dedupe=False,
+                )
+            )
+    except Exception:
+        pcb.remove_segments(added)
+        raise
+    return added
+
+
+def _reroute_pad_run(
+    pcb: Any,
+    mover: Any,
+    pair: PourSlotPair,
+    clearances: PourSlotClearances | None,
+    referee: Referee,
+    baseline: Mapping[str, int],
+    current: list,
+) -> tuple[list | None, Mapping[str, int] | None, str | None]:
+    """Replace a pad-ended slot run with a routed approach to same-net copper.
+
+    Issue #11025.  The run ends on a fixed pad, so ``_plan_shift`` declines to
+    move it.  Here it is cut instead and :func:`route_link` searches from that
+    pad to a track of the same net -- the junctions :func:`junction_sites`
+    offers on the net's largest remaining island, nearest first -- on the
+    run's own layer only, so no via is placed.  The first approach that
+    clears the slot and is no worse under the referee is kept; every other
+    is undone, and when none passes the original run is put back untouched.
+
+    Returns ``([(mover, added)], score, report)`` for an accepted edit,
+    ``(None, None, reason)`` when nothing passed, or ``(None, None, None)``
+    when the run does not end inside a same-net pad and nothing was tried.
+    """
+    from copy import deepcopy
+    from dataclasses import replace
+
+    from shapely.geometry import Point
+
+    from kicad_tools.router.link_router import (
+        _JUNCTION_DIGITS,
+        _JUNCTION_END_TOL,
+        LinkTerminal,
+        _build_model,
+        _holds,
+        _junction_pad_areas,
+        _native_junction,
+        collapse_link_route,
+        junction_sites,
+        net_components,
+        route_clears_floors,
+        route_link,
+        terminal_for_pad,
+    )
+
+    fixed = _pad_end(pcb, mover)
+    if fixed is None:
+        return None, None, None
+    ref, number = fixed
+    layer, net_number, net_name = mover.layer, mover.net_number, mover.net_name
+    rules = _reroute_rules(pcb, mover, pair, clearances)
+    origin = pcb.board_origin
+
+    # Cutting and re-adding a refused track mints a new KiCad UUID. Search
+    # on a copy so a later accepted edit can safely save the original board.
+    trial = deepcopy(pcb)
+    trial.remove_segments([mover])
+    source = terminal_for_pad(trial, ref, number)
+    if source is None or layer not in source.layers:
+        return None, None, f"pad {ref}.{number} has no modelled land on {layer}"
+    if source.exact_pad_lands is not None:
+        lands = {ly: g for ly, g in source.exact_pad_lands.items() if ly in source.layers}
+        if not lands:
+            return None, None, f"pad {ref}.{number} has no exact land on {layer}"
+        source = replace(source, layers=lands)
+    model = _build_model(trial)
+    components = net_components(model, net_number)
+    own = next(
+        (
+            i
+            for i, comp in enumerate(components)
+            if layer in comp and comp[layer].intersects(source.layers[layer])
+        ),
+        None,
+    )
+    rest = [comp for i, comp in enumerate(components) if i != own]
+    if own is None or not rest:
+        return None, None, f"no {net_name} copper left to join {ref}.{number} to"
+    target = rest[0]  # the net's largest island, largest first
+    if layer not in target:
+        return None, None, f"no {net_name} copper on {layer} to join {ref}.{number} to"
+    # A same-net pad on that island anchors the junction search: its tracks
+    # are the ones electrically connected to the net body the pad must reach.
+    destination, best = None, math.inf
+    for fp in trial.footprints:
+        for pad in fp.pads:
+            if pad.net_number != net_number or (fp.reference, str(pad.number)) == fixed:
+                continue
+            terminal = terminal_for_pad(trial, fp.reference, str(pad.number))
+            if terminal is None or layer not in terminal.layers:
+                continue
+            land = terminal.layers[layer]
+            if not land.intersects(target[layer]):
+                continue
+            d = land.distance(Point(source.point))
+            if d < best:
+                destination, best = terminal, d
+    if destination is None:
+        return None, None, f"no {net_name} pad on {layer} beside {ref}.{number} to route to"
+    pad_areas, _ = _junction_pad_areas(trial, model, destination)
+    if not pad_areas:
+        return None, None, "pad mask openings are not modelled"
+    sites = junction_sites(
+        trial,
+        model,
+        net_number,
+        destination,
+        source.point,
+        rules,
+        endpoint_layer=layer,
+        allowed_layers=[layer],
+        pad_areas=pad_areas,
+    )
+    reached = 0
+    refereed = 0
+    referee_reason = None
+    for _dist, seg, raw in sites:
+        # The junction as the writer stores it: on the host's own end when it
+        # is one, else the nearest file-representable point on its centreline.
+        site = (round(raw[0], 2), round(raw[1], 2))
+        digits = 2
+        for end in (seg.start, seg.end):
+            if math.dist(site, end) <= _JUNCTION_END_TOL:
+                site = end
+                break
+        if not _holds(site, seg.start, seg.end, origin):
+            digits = _JUNCTION_DIGITS
+            site = _native_junction(raw, seg, origin)
+        if not _holds(site, seg.start, seg.end, origin):
+            continue
+        goal = LinkTerminal(f"junction {layer}", site, {layer: Point(site)})
+        route = route_link(
+            trial,
+            net_number,
+            net_name,
+            source,
+            goal,
+            rules,
+            model=model,
+            allowed_layers=[layer],
+            grid_anchor=site,
+            grid_digits=digits,
+        )
+        if route is None or not route.segments or route.segments[-1][2:] != (*site, layer):
+            continue
+        # Commit the collapsed geometry (collinear runs and grid staircases
+        # merged) when an exact re-check keeps it legal, as ``kct route-link``
+        # does; otherwise keep the raw route.
+        collapsed = collapse_link_route(route)
+        if (
+            collapsed.segments != route.segments
+            and collapsed.segments
+            and collapsed.segments[-1][2:] == (*site, layer)
+            and route_clears_floors(collapsed, model, rules)
+        ):
+            route = collapsed
+        x, y, _x2, _y2, first = route.segments[0]
+        if not source.layers.get(first, Point()).covers(Point((x, y))):
+            continue  # must bond inside the pad, not beside it
+        added = _add_approach(trial, route.segments, mover)
+        reached += 1
+        if not _reduces_slots(current, _slots(trial, clearances)):
+            trial.remove_segments(added)
+            continue
+        score = referee(trial)
+        if score is not None and _no_worse(score, baseline):
+            length = sum(math.hypot(x2 - x1, y2 - y1) for x1, y1, x2, y2, _ in route.segments)
+            added = _add_approach(pcb, route.segments, mover)
+            pcb.remove_segments([mover])
+            return (
+                [(mover, added)],
+                score,
+                (
+                    f"{net_name} approach to {ref}.{number} rerouted: {len(added)} segment(s), "
+                    f"{length:.2f} mm, joined {net_name} copper at ({site[0]:.2f}, {site[1]:.2f})"
+                ),
+            )
+        trial.remove_segments(added)
+        refereed += 1
+        referee_reason = (
+            _regressed_reason(score, baseline)
+            if score is not None
+            else "referee unavailable for candidate"
+        )
+        if refereed >= _REROUTE_REFEREE_TRIES:
+            break
+    if referee_reason is not None:
+        return None, None, referee_reason
+    if reached:
+        return (
+            None,
+            None,
+            f"no slot-free approach found (reached {reached} of {len(sites)} offered)",
+        )
+    if sites:
+        return None, None, f"no routable approach to the offered junctions ({len(sites)} tried)"
+    return None, None, "no same-net track outside every pad to join"
+
+
 def cleanup_pour_slots(
     pcb: Any,
     netclass_clearances: PourSlotClearances | None = None,
     *,
     referee: Referee,
     pack: bool = False,
+    movable_nets: set[str] | None = None,
 ) -> PourSlotCleanupResult:
-    """Spread (and, with ``pack=True``, pack) pour-slot pairs in place, refereed per edit."""
+    """Repair pour slots on movable nets, measuring the full board before and after each edit."""
     result = PourSlotCleanupResult()
     pairs = _slots(pcb, netclass_clearances)
     result.pairs_before = result.pairs_after = len(pairs)
@@ -629,7 +933,7 @@ def cleanup_pour_slots(
             if bkey in dead_buses:
                 continue
             bus_step = True
-            done, why = _repitch_bus(pcb, runs, bus_pairs, pads)
+            done, why = _repitch_bus(pcb, runs, bus_pairs, pads, movable_nets)
             if done is not None:
                 after = _slots(pcb, netclass_clearances)
                 score = referee(pcb) if _reduces_slots(current, after) else None
@@ -656,8 +960,14 @@ def cleanup_pour_slots(
         a, b = pair.first, pair.second
         la = math.hypot(a.end[0] - a.start[0], a.end[1] - a.start[1])
         lb = math.hypot(b.end[0] - b.start[0], b.end[1] - b.start[1])
-        mover_order = (1, 0) if lb <= la else (0, 1)  # move the shorter run first
-        for mover_idx in mover_order:
+        mover_order = (b, a) if lb <= la else (a, b)  # move the shorter run first
+        mover_nets = [
+            s.net_name for s in mover_order if movable_nets is None or s.net_name in movable_nets
+        ]
+        if not mover_nets:
+            last_why = "neither net selected for editing"
+        reroute_reasons = []
+        for mover_net in mover_nets:
             for kind in ("spread", "pack") if pack else ("spread",):
                 # An undone attempt re-adds fresh segment objects, so look the
                 # pair up again rather than holding stale references.
@@ -665,14 +975,17 @@ def cleanup_pour_slots(
                     (
                         p
                         for p in _slots(pcb, netclass_clearances)
-                        if not p.unresolved_rules and _pair_key(p) == key
+                        if not p.unresolved_rules
+                        and _pair_key(p) == key
+                        and mover_net in (p.first.net_name, p.second.net_name)
                     ),
                     None,
                 )
                 if cur is None:
                     break
-                pr = (cur.first, cur.second)
-                mover, anchor = pr[mover_idx], pr[1 - mover_idx]
+                mover, anchor = cur.first, cur.second
+                if mover.net_name != mover_net:
+                    mover, anchor = anchor, mover
                 ux, uy = anchor.end[0] - anchor.start[0], anchor.end[1] - anchor.start[1]
                 n = math.hypot(ux, uy)
                 nx, ny = -uy / n, ux / n
@@ -688,6 +1001,20 @@ def cleanup_pour_slots(
                 if abs(shift) < MIN_SHIFT_MM:
                     continue
                 plan, why = _plan_shift(pcb, mover, nx * shift, ny * shift, pads)
+                if why == "endpoint on a pad" and kind == "spread":
+                    # Issue #11025: a shift would lift the run off its pad.
+                    # Try a replacement approach from that pad instead.
+                    done, score, note = _reroute_pad_run(
+                        pcb, mover, cur, netclass_clearances, referee, baseline, current
+                    )
+                    if done is not None and score is not None:
+                        baseline = dict(score)
+                        result.rerouted += 1
+                        result.reroute_reports.append(note or "")
+                        resolved = True
+                        break
+                    if note is not None:
+                        reroute_reasons.append(f"{mover_net}: {note}")
                 if why:
                     last_why = why
                     continue
@@ -713,6 +1040,8 @@ def cleanup_pour_slots(
         if not resolved:
             dead.add(_pair_key(pair))
             result.left_alone += 1
+            if reroute_reasons:
+                last_why = "endpoint on a pad; reroute " + " / ".join(reroute_reasons)
             result.left_alone_reasons.append(last_why)
 
     result.pairs_after = len(current)

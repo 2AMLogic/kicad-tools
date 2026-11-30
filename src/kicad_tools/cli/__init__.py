@@ -13,7 +13,7 @@ Provides CLI commands for common KiCad operations via the `kicad-tools` or `kct`
     kicad-tools sch <command> <file>   - Schematic analysis tools
     kicad-tools pcb <command> <file>   - PCB query tools
     kicad-tools lib <command> <file>   - Symbol library tools
-    kicad-tools footprint <command>    - Footprint generation tools
+    kicad-tools footprint <command>    - Footprint generation and promotion tools
     kicad-tools mfr <command>          - Manufacturer tools
     kicad-tools parts <command>        - LCSC parts lookup and search
     kicad-tools datasheet <command>    - Datasheet search, download, and PDF parsing
@@ -1217,6 +1217,16 @@ def _run_export_command(args) -> int:
         sub_argv.append("--via-land-overlap")
     if getattr(args, "export_verify_reviewed_copper", False):
         sub_argv.append("--verify-reviewed-copper")
+    if getattr(args, "export_exposed_space_reduction_pct", None) is not None:
+        sub_argv.extend(["--exposed-space-reduction", str(args.export_exposed_space_reduction_pct)])
+    if getattr(args, "export_exposed_space_target_mm", None) is not None:
+        sub_argv.extend(["--exposed-space-target", str(args.export_exposed_space_target_mm)])
+    if getattr(args, "export_exposed_space_reduction_source", None) is not None:
+        sub_argv.extend(
+            ["--exposed-space-reduction-source", args.export_exposed_space_reduction_source]
+        )
+    if getattr(args, "export_exposed_space_target_source", None) is not None:
+        sub_argv.extend(["--exposed-space-target-source", args.export_exposed_space_target_source])
     if hasattr(args, "export_format") and args.export_format != "text":
         sub_argv.extend(["--format", args.export_format])
 

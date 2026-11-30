@@ -123,6 +123,12 @@ def _expand_aperture_macro(
     both unit modes (the outline vertex count and rotations stay unscaled).
     Shapely callables are passed in by the caller so the module keeps exactly
     one (lazy) import site per shapely module.
+
+    A zero-diameter circle or zero-width vector line contributes no area and is
+    skipped -- KiCad 10 flashes a square-cornered ``roundrect`` land that way
+    (Issue #11060) -- but a negative size still rejects the layer, a skipped
+    primitive still has its rotation evaluated, and a macro left with no
+    geometry rejects it too.
     """
 
     def evaluate(text: str) -> float:
@@ -133,10 +139,13 @@ def _expand_aperture_macro(
 
     shape = None
     for primitive in primitives:
+        angle = evaluate(primitive.rotation) if primitive.rotation is not None else 0.0
         if primitive.code == 1:
             diameter, cx, cy = (length(a) for a in primitive.args)
-            if diameter <= 0:
+            if diameter < 0:
                 raise GerberGeometryError(f"Nonpositive macro circle in macro {name}")
+            if diameter == 0:
+                continue
             piece = _buffer(Point(cx, cy), diameter / 2)
         elif primitive.code == 4:
             count = int(evaluate(primitive.args[0]))
@@ -147,10 +156,11 @@ def _expand_aperture_macro(
             piece = Polygon(points)
         else:
             width, x1, y1, x2, y2 = (length(a) for a in primitive.args)
-            if width <= 0:
+            if width < 0:
                 raise GerberGeometryError(f"Nonpositive macro line in macro {name}")
+            if width == 0:
+                continue
             piece = _buffer(LineString([(x1, y1), (x2, y2)]), width / 2)
-        angle = evaluate(primitive.rotation) if primitive.rotation is not None else 0.0
         if angle:
             piece = rotate(piece, angle, origin=(0, 0))
         if piece.is_empty or not piece.is_valid:

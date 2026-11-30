@@ -10,6 +10,12 @@ require a ``ready`` report with zero warnings:
   the reviewed ``routing-plan.json``, so the routed PCB keeps its copper by
   construction.  The recipe is run, then ``check_manufacturing.py``, then the
   recipe again so the bundle manifest covers the fresh check report.  The
+  three public native reports (``native-drc.json``, ``native-refilled-drc.json``
+  and ``native-erc.json``) are then written from the pinned toolchain's own
+  checks of the final routed PCB, an independent refill of it and the final
+  schematic, ahead of the manifest and the outer archive so both bind the
+  bytes the receipt is earned on (Issue #11030).  A report that cannot be
+  obtained fails the package with the previous reports left in place.  The
   outer archive is rebuilt deterministically and ``kct readiness --verify``
   issues the receipt.  The receipt is promoted to ``output/readiness.json``
   with the additive exact-source bindings main carried.  It is *blocked*
@@ -222,8 +228,175 @@ SUPPLEMENTAL_BINDINGS = (
     "routing_plan.py",
 )
 
+#: The public native reports at the top of board 03's ``output/manufacturing/``
+#: (Issue #11030).  ``native-drc.json`` is kicad-cli on the saved routed PCB
+#: under its project and rules, ``native-refilled-drc.json`` is kicad-cli on an
+#: independent refill of a copy, and ``native-erc.json`` is kicad-cli on the
+#: final schematic.
+PUBLIC_NATIVE_REPORTS = ("native-drc.json", "native-refilled-drc.json", "native-erc.json")
+ROUTED_PCB = "usb_joystick_routed.kicad_pcb"
+SCHEMATIC = "usb_joystick.kicad_sch"
 
-def board03(base_commit: str, checked_at: str | None = None, known: tuple[str, ...] = ()) -> None:
+
+class NativeReportUnavailable(RuntimeError):
+    """A current native report could not be obtained; nothing is published."""
+
+
+def native_erc(schematic: Path, report: Path) -> bytes:
+    """``kicad-cli sch erc`` of exactly ``schematic``, as the recipe's ERC runs it."""
+    from kicad_tools.cli.runner import run_erc
+
+    result = run_erc(schematic, output_path=report)
+    if not result.success or not report.is_file() or report.stat().st_size == 0:
+        raise NativeReportUnavailable(
+            f"native ERC of {schematic.name} did not run: {result.stderr or 'no report'}"
+        )
+    return report.read_bytes()
+
+
+def require_current_report(data: bytes, source: str, what: str) -> dict:
+    """Refuse a kicad-cli report that is not a current check of ``source``.
+
+    The report must name the packaged file, come from the pinned KiCad, and
+    describe the board rather than the environment that produced it (a
+    library the producing configuration lacked, Issue #6962).
+    """
+    from kicad_tools.cli.kicad_toolchain import MISSING_LIBRARY_TEXT, PINNED_KICAD_VERSION
+
+    try:
+        report = json.loads(data)
+    except ValueError as exc:
+        raise NativeReportUnavailable(f"{what} is not a kicad-cli JSON report: {exc}") from exc
+    sheets = report.get("sheets") if isinstance(report, dict) else None
+    if not isinstance(report, dict) or (
+        sheets is not None
+        and not all(
+            isinstance(sheet, dict) and isinstance(sheet.get("violations"), list)
+            for sheet in sheets
+        )
+    ):
+        raise NativeReportUnavailable(f"{what} is not a kicad-cli JSON report")
+    if report.get("source") != source:
+        raise NativeReportUnavailable(
+            f"{what} checks {report.get('source')!r}, not the packaged {source}"
+        )
+    if report.get("kicad_version") != PINNED_KICAD_VERSION:
+        raise NativeReportUnavailable(
+            f"{what} was produced by KiCad {report.get('kicad_version')}, not the pinned "
+            f"{PINNED_KICAD_VERSION}"
+        )
+    findings = [f for f in report.get("violations") or [] if isinstance(f, dict)]
+    findings += [
+        finding
+        for sheet in sheets or []
+        for finding in sheet["violations"]
+        if isinstance(finding, dict)
+    ]
+    for finding in findings:
+        if MISSING_LIBRARY_TEXT in str(finding.get("description", "")):
+            raise NativeReportUnavailable(
+                f"{what} describes the producing environment, not the board: "
+                f"{finding['description']}"
+            )
+    return report
+
+
+def native_drc_report(pcb: Path, scratch: Path, engines) -> bytes:
+    """The readiness verifier's native DRC of exactly ``pcb`` (Issue #6962 toolchain)."""
+    report = scratch / "native-drc.json"
+    run = engines.native_drc(pcb, report)
+    raw = report.with_name("native-drc-raw.json")
+    try:
+        payload = json.loads(report.read_text()) if report.is_file() else {}
+    except ValueError:
+        payload = {}
+    if not isinstance(payload, dict):
+        payload = {}
+    if not run.ok or not raw.is_file() or not payload.get("ran"):
+        detail = run.detail or payload.get("note") or "no report"
+        raise NativeReportUnavailable(f"native DRC of {pcb.name} did not run: {detail}")
+    if payload.get("pcb_sha256") != sha256(pcb):
+        raise NativeReportUnavailable(f"native DRC of {pcb.name} checked other bytes")
+    return raw.read_bytes()
+
+
+def current_native_reports(out: Path, scratch: Path, engines=None) -> dict[str, bytes]:
+    """The three public reports, each computed from the final files under *out*.
+
+    Nothing under *out* is written.  A report that cannot be obtained, or
+    that kicad-cli produced for other bytes, raises before any is published.
+    """
+    from kicad_tools.cli import readiness_cmd
+
+    engines = engines or readiness_cmd.Engines()
+    pcb, schematic = out / ROUTED_PCB, out / SCHEMATIC
+    saved = native_drc_report(pcb, scratch / "saved-native", engines)
+    # The independent refill runs on a copy staged with its project, rules and
+    # libraries, exactly as ``kct readiness`` stages it; ``pcb`` is never touched.
+    evidence: dict = {}
+    try:
+        readiness_cmd.saved_vs_refilled(
+            pcb,
+            readiness_cmd.DEFAULT_FILL_TOLERANCE_MM2,
+            engines=engines,
+            snapshot_dir=scratch,
+            evidence=evidence,
+        )
+    except readiness_cmd.FillRefillUnavailable as exc:
+        raise NativeReportUnavailable(
+            f"independent refill of {pcb.name} did not run: {exc.detail}"
+        ) from exc
+    refilled = native_drc_report(
+        Path(evidence["refilled_pcb"]), scratch / "refilled-native", engines
+    )
+    erc = native_erc(schematic, scratch / "native-erc.json")
+    reports = {
+        "native-drc.json": saved,
+        "native-refilled-drc.json": refilled,
+        "native-erc.json": erc,
+    }
+    for name, data in reports.items():
+        require_current_report(data, SCHEMATIC if name == "native-erc.json" else pcb.name, name)
+    return reports
+
+
+def publish_native_reports(mfg: Path, reports: dict[str, bytes]) -> list[str]:
+    """Write the public reports into the bundle; return the names whose bytes changed.
+
+    A report equal to the one already published in every field but kicad-cli's
+    run ``date`` keeps its bytes (Issue #7384), so a repeated run on a
+    refreshed output directory rewrites nothing.  Should any write fail, the
+    previous reports are put back before the error propagates.
+    """
+    previous = {
+        name: (mfg / name).read_bytes() if (mfg / name).is_file() else None
+        for name in PUBLIC_NATIVE_REPORTS
+    }
+    changed: list[str] = []
+    try:
+        for name in PUBLIC_NATIVE_REPORTS:
+            if refresh_tools.settle_report(mfg / name, reports[name]) != previous[name]:
+                changed.append(name)
+    except BaseException:
+        for name, data in previous.items():
+            if data is None:
+                (mfg / name).unlink(missing_ok=True)
+            else:
+                (mfg / name).write_bytes(data)
+        raise
+    return changed
+
+
+def refresh_native_reports(out: Path, engines=None) -> list[str]:
+    """Write board 03's public native reports from checks of the final files."""
+    with tempfile.TemporaryDirectory(prefix="regen-03-native-") as tmp:
+        reports = current_native_reports(out, Path(tmp), engines)
+    return publish_native_reports(out / "manufacturing", reports)
+
+
+def board03(
+    base_commit: str, checked_at: str | None = None, known: tuple[str, ...] = (), engines=None
+) -> None:
     log("== board 03")
     board = BOARDS / "03-usb-joystick"
     out, mfg = board / "output", board / "output/manufacturing"
@@ -233,7 +406,7 @@ def board03(base_commit: str, checked_at: str | None = None, known: tuple[str, .
     run([py, str(board / "generate_design.py"), str(out)])
     log("  recipe: ERC/route-replay/fill/DRC/LVS/export PASS")
     proc = subprocess.run(
-        [py, str(board / "check_manufacturing.py"), str(out / "usb_joystick_routed.kicad_pcb"),
+        [py, str(board / "check_manufacturing.py"), str(out / ROUTED_PCB),
          str(mfg / "check-report.json")], capture_output=True, text=True,
     )  # fmt: skip
     data = json.loads((mfg / "check-report.json").read_text())
@@ -242,6 +415,13 @@ def board03(base_commit: str, checked_at: str | None = None, known: tuple[str, .
         f"{data['summary']['warnings']} warnings")  # fmt: skip
     run([py, str(board / "generate_design.py"), str(out)])  # manifest now covers check-report
     drop_bytecode(board)
+    # Issue #11030: the public native reports come from checks of the files
+    # that just shipped, before the manifest and the outer archive are rebuilt
+    # so both bind the bytes the receipt is earned on.  A report that cannot
+    # be obtained fails the package with the previous reports left in place.
+    changed = refresh_native_reports(out, engines)
+    log(f"  native reports: {', '.join(changed) or 'unchanged'}")
+    refresh_tools.refresh_manifest_files(mfg)
     refresh_tools.rebuild_archive(out / "manufacturing.zip", [mfg])
     board03_receipt(base_commit, checked_at, known)
 

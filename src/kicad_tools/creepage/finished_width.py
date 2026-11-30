@@ -22,6 +22,7 @@ from kicad_tools.creepage.engine import (
     voltage_map_from_dict,
 )
 from kicad_tools.creepage.standards import CreepageStandard, get_standard
+from kicad_tools.geometry.channel_deficit import channel_deficit_groups
 from kicad_tools.geometry.copper import segment_centerline_distance
 from kicad_tools.manufacturers import get_profile
 from kicad_tools.manufacturers.base import TraceWidthTolerance, load_trace_width_tolerance
@@ -366,7 +367,7 @@ def _copper_items(pcb: PCB) -> dict[str, dict]:
     return items
 
 
-def _physical(report: dict, pcb: PCB) -> dict:
+def _physical(report: dict, pcb: PCB, *, nominal_widths: dict[str, float] | None = None) -> dict:
     items = _copper_items(pcb)
     straight = {seg.uuid: seg for seg in pcb.segments if seg.uuid}
     findings = []
@@ -397,7 +398,7 @@ def _physical(report: dict, pcb: PCB) -> dict:
     ignored = sorted(
         r["key"] for r in report.get("ignored_checks", []) if r["key"] in _COPPER_CHECKS
     )
-    return {
+    physical = {
         "passed": not findings and not ignored and not unmodelled,
         "unmodelled_native_types": dict(sorted(unmodelled.items())),
         "findings": findings,
@@ -407,6 +408,10 @@ def _physical(report: dict, pcb: PCB) -> dict:
             v for v in report["violations"] if v["type"] == "solder_mask_bridge"
         ],
     }
+    if nominal_widths is not None and findings:
+        if groups := channel_deficit_groups(pcb, findings, nominal_widths):
+            physical["finding_groups"] = groups
+    return physical
 
 
 _PROOF_ASPECTS = ("status", "reason", "tracks", "branch_proof", "sense_taps")
@@ -768,6 +773,7 @@ def screen(
     extra_mm = Decimal(str(bound.get("plus_mm", 0)))
     declared = _declared_paths(pcb_path, source, bound["manufacturer"])
     audit: dict[str, dict] = {}
+    nominal_widths: dict[str, float] = {}
     proofs: dict[str, list[dict]] = {}
     with tempfile.TemporaryDirectory(prefix="kct-finished-width-") as temp:
         base = Path(temp).resolve()
@@ -801,7 +807,13 @@ def screen(
                         raise ValueError(
                             f"Native DRC could not check {name}: {result.stderr or result.stdout}"
                         )
-                    physical = _physical(json.loads(native_path.read_bytes()), pcb)
+                    if name == "nominal":
+                        nominal_widths = {t.uuid: t.width for t in pcb.segments}
+                    physical = _physical(
+                        json.loads(native_path.read_bytes()),
+                        pcb,
+                        nominal_widths=nominal_widths if name == "upper" else None,
+                    )
                     voltages = voltage_states(pcb, pcb_path, states, pairs, **census_options)
                     copper_gap = _copper_gap(pcb, bound, name)
                     entry.update(

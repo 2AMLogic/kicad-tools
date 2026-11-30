@@ -752,6 +752,7 @@ class DRCChecker:
         "dimension_via_diameter": CATEGORY_MANUFACTURING,
         "dimension_via_drill": CATEGORY_MANUFACTURING,
         "dimension_annular_ring": CATEGORY_MANUFACTURING,
+        "dimension_plated_slot_length": CATEGORY_MANUFACTURING,
         # Issue #5875: the same fab-blocking failures as the four
         # ``dimension_*`` ids above, caught from the ``.kicad_pro``
         # netclass *declaration* before any copper exists.  Explicit

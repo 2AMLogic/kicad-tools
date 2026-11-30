@@ -8,6 +8,7 @@ manufacturer profiles that can be used across different fabrication houses.
 from __future__ import annotations
 
 import fnmatch
+import math
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
@@ -721,6 +722,8 @@ class DesignRules:
     # ``None`` means no tolerance data is recorded for this fab: path ampacity
     # is checked at nominal artwork width only and says so.
     trace_width_tolerance: TraceWidthTolerance | None = None
+    # Overall plated slot length divided by tool diameter. None leaves slots ungraded.
+    min_plated_slot_length_width_ratio: float | None = None
 
     def __post_init__(self) -> None:
         """Enforce ``min_inner_clearance_mm <= min_clearance_mm`` (Issue #9113).
@@ -733,6 +736,9 @@ class DesignRules:
         rather than in the YAML loader, also covers ``dataclasses.replace``
         and hand-built profiles.
         """
+        ratio = self.min_plated_slot_length_width_ratio
+        if ratio is not None and (not math.isfinite(ratio) or ratio < 1):
+            raise ValueError("min_plated_slot_length_width_ratio must be finite and at least 1")
         inner = self.min_inner_clearance_mm
         if inner is not None and inner > self.min_clearance_mm:
             raise ValueError(
@@ -820,6 +826,7 @@ class DesignRules:
             "blind_buried_vias_supported": self.blind_buried_vias_supported,
             "micro_vias_supported": self.micro_vias_supported,
             "trace_width_warning_mm": self.trace_width_warning_mm,
+            "min_plated_slot_length_width_ratio": self.min_plated_slot_length_width_ratio,
             "trace_width_tolerance": (
                 self.trace_width_tolerance.to_dict()
                 if self.trace_width_tolerance is not None

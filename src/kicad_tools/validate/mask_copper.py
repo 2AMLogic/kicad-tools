@@ -24,13 +24,28 @@ same-net pour) is also declarable through a ``MaskEscapeIntent``.
 ``<net relation>`` is one of
 
 - ``same-net own-pad entry`` -- the conductor shares the opening owner's net
-  and terminates inside the opening: for ``segment``/``arc`` conductors one of
-  the conductor's endpoints (the farthest-apart pair of boundary points of its
-  copper, i.e. the rounded track caps) lies within the opening; for a ``via``
-  its center stands in for an endpoint. This is a track entering or leaving its
+  and has an endpoint in or on the opening. Straight segments use their
+  authored endpoints. Without source endpoints, segments and arcs use the
+  farthest pair of points on the conductor boundary. A via uses its center.
+  An endpoint exactly on the opening boundary counts as in it (a closed-set
+  test): an escape that stops on its own pad's edge is the pad's own escape,
+  and the repairer carries it on into the pad as one (issue #9939). A
+  strict test withholds that repair (measured on the pinned image, issue
+  #11038). A straight segment's authored end on the boundary counts as in it
+  only when the segment meets the boundary there: when its centreline runs
+  along the edge it sits on (parallel to a boundary segment through the end
+  within 5 degrees), it skims the opening without crossing into it and reads
+  ``same-net pass-through`` instead (issue #11048) -- the label the
+  repairer's mirror elbow flip is offered to. An end strictly inside is
+  always an entry. ``_within_own_pad`` condition 4 is stricter -- an
+  edge-sitting end is not inside the pad -- so such a finding reads
+  ``own-pad entry`` and keeps its measured verdict, which is the intended
+  pairing: the label says what the copper is, the class whether it is clean.
+  This is a track entering or leaving its
   own pad, the shape a fab reports when the exposure is the pad's own escape.
 - ``same-net pass-through`` -- same net, but no endpoint inside: the track
-  passes or bends across the opening without terminating there.
+  passes or bends across the opening without terminating there, or hugs its
+  own pad's edge with an end on it (issue #11048).
 - ``different-net`` -- the conductor's identified net differs from the
   opening owner's.
 - ``same-net`` -- same net, but the entry/pass-through distinction does not
@@ -190,6 +205,7 @@ from __future__ import annotations
 import math
 from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -643,6 +659,83 @@ _AREA_EPSILON_MM2 = 1e-9
 #: a polygon-approximation allowance, never a licence to treat 0.20 mm and
 #: 0.21 mm tracks as one width.
 _AUTHORED_WIDTH_TOLERANCE_MM = 1e-6
+
+#: An authored end within this of an opening's boundary is *on* it (mm): the
+#: same nanometre grid, so an end 1 µm inside is strictly inside.
+_BOUNDARY_BAND_MM = 1e-6
+
+#: Sine of the largest angle between a track's centreline and a boundary edge
+#: that still reads as the track running along that edge. A plotted circle or
+#: arc is a chain of chords (0.7 degrees off the tangent at ``quad_segs=64``,
+#: Gerber arc facets 1 to 3 degrees); a 45 degree escape is far above it.
+_TANGENT_SIN = math.sin(math.radians(5.0))
+
+
+def _boundary_lines(boundary):
+    """The ``LineString`` pieces of an opening's boundary."""
+    if boundary.geom_type in ("LineString", "LinearRing"):
+        yield boundary
+    elif hasattr(boundary, "geoms"):
+        for part in boundary.geoms:
+            yield from _boundary_lines(part)
+
+
+def _runs_along_incident_edge(boundary, point, dx, dy):
+    """Whether the heading ``(dx, dy)`` at *point* of *boundary* runs along it.
+
+    True when the heading is parallel to a non-degenerate boundary segment
+    within ``_BOUNDARY_BAND_MM`` of *point*, within the ``_TANGENT_SIN``
+    angle. A degenerate heading (a zero-length segment) has no direction to
+    run along anything and reads ``False``.
+    """
+    px, py = point.x, point.y
+    norm = math.hypot(dx, dy)
+    if norm == 0.0:
+        return False
+    for line in _boundary_lines(boundary):
+        coords = list(line.coords)
+        for (ux, uy), (vx, vy) in pairwise(coords):
+            ex, ey = vx - ux, vy - uy
+            edge_norm = math.hypot(ex, ey)
+            if edge_norm == 0.0:
+                continue
+            wx, wy = px - ux, py - uy
+            t = min(1.0, max(0.0, (wx * ex + wy * ey) / (edge_norm * edge_norm)))
+            if math.hypot(px - (ux + t * ex), py - (uy + t * ey)) > _BOUNDARY_BAND_MM:
+                continue
+            if abs(dx * ey - dy * ex) <= _TANGENT_SIN * norm * edge_norm:
+                return True
+    return False
+
+
+def _segment_own_pad_entry(opening, endpoints_mm):
+    """Whether a straight segment's authored ends make it an own-pad entry.
+
+    The closed-set rule stands (issue #11038): an end in or on the opening
+    counts, an end outside it does not, and an end strictly inside the
+    opening is an entry. An end on the boundary (within ``_BOUNDARY_BAND_MM``
+    of it) is an entry unless the segment's centreline runs along the edge it
+    sits on (issue #11048): a leg that hugs its own pad's edge skims the
+    opening without crossing into it, so it is a pass-through. Both #9939
+    repairs act on an end on the edge and need opposite labels -- an escape
+    stopped on the edge meets it at an angle and keeps the entry label that
+    carries it on into the pad, while the hugging elbow leg reads
+    pass-through, the only finding the mirror elbow flip is offered to.
+    """
+    from shapely.geometry import Point
+
+    (ax, ay), (bx, by) = endpoints_mm
+    boundary = opening.boundary
+    on_boundary = []
+    for x, y in ((ax, ay), (bx, by)):
+        point = Point(x, y)
+        if not opening.intersects(point):
+            continue
+        if boundary.distance(point) > _BOUNDARY_BAND_MM:
+            return True
+        on_boundary.append(point)
+    dx, dy = bx - ax, by - ay
+    return any(not _runs_along_incident_edge(boundary, p, dx, dy) for p in on_boundary)
 
 
 def _tracks_at(conductors, index, net, point, tolerance):
@@ -1830,7 +1923,7 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
     # The shapely.geometry stubs error is consumed at the first import site
     # (_conductor_endpoints above); a second ignore here would read as unused.
     from shapely import STRtree
-    from shapely.geometry import GeometryCollection, box
+    from shapely.geometry import GeometryCollection, MultiPoint, box
     from shapely.ops import nearest_points, unary_union
 
     binding = source_binding(geometry)
@@ -2184,20 +2277,26 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                 owner_ref = owner_items[0].get("pad_ref") if single_pad_owner else None
                 own_pad_entry = None
                 if same_net and single_pad_owner and item["kind"] in ("segment", "arc", "via"):
-                    # Endpoint within the opening = the conductor terminates
+                    # Endpoint in or on the opening = the conductor terminates
                     # at its own pad (own-pad entry); otherwise it merely
                     # passes or bends through (pass-through). A via has no
-                    # endpoint; its center stands in for one (docstring).
+                    # endpoint; its center stands in for one (docstring). A
+                    # straight segment with authored ends is judged by them,
+                    # heading-aware on the boundary (issue #11048).
                     if item["kind"] == "via":
                         endpoint = copper.centroid
+                        own_pad_entry = bool(opening.intersects(endpoint))
+                    elif item["kind"] == "segment" and item.get("endpoints_mm"):
+                        own_pad_entry = _segment_own_pad_entry(opening, item["endpoints_mm"])
                     else:
                         endpoint = endpoint_cache.get(identity)
                         if endpoint is None:
-                            endpoint = _conductor_endpoints(copper)
+                            ends = item.get("endpoints_mm")
+                            endpoint = MultiPoint(ends) if ends else _conductor_endpoints(copper)
                             endpoint_cache[identity] = endpoint
-                    own_pad_entry = (
-                        bool(opening.intersects(endpoint)) if endpoint is not None else False
-                    )
+                        own_pad_entry = (
+                            bool(opening.intersects(endpoint)) if endpoint is not None else False
+                        )
                 # Issue #9315: copper that a reinforce wire run exposes on
                 # purpose is not an error. The opening is attributed to its
                 # sidecar record; the run's own track, anchor vias and
