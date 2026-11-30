@@ -63,6 +63,7 @@ from tests.test_current_paths_via_group_9725 import tripled
 from tests.test_path_ampacity_check import (
     _add_pad_footprint,
     _force_spec,
+    _wired_legs,
     _wired_trunk,
 )
 
@@ -174,13 +175,31 @@ class TestTraceWidthTolerance:
     def test_min_finished_width_never_inflates_a_narrower_segment(self) -> None:
         floor = _order_confirmed(min_finished_width_mm=5.45)
         process = _tolerance(minus_pct=20.0)
-        # At or above the floor the confirmed figure is the bound ...
-        assert floor.derated_width_mm(5.5) == pytest.approx(5.45)
-        assert floor.derated_width_mm(6.0) == pytest.approx(5.45)
-        # ... a narrower neck is NOT inflated to it: it falls back to the
+        # A narrower neck is NOT inflated to the floor: it falls back to the
         # process tolerance, or keeps its artwork width when there is none.
         assert floor.derated_width_mm(5.0) == pytest.approx(5.0)
         assert floor.derated_width_mm(5.0, fallback=process) == pytest.approx(4.0)
+
+    def test_min_finished_width_never_derates_below_the_fallback(self) -> None:
+        floor = _order_confirmed(min_finished_width_mm=5.45)
+        process = _tolerance(minus_pct=20.0)
+        # At or above the floor the confirmed figure is the bound while it is
+        # the looser of the two ...
+        assert floor.derated_width_mm(5.5, fallback=process) == pytest.approx(5.45)
+        assert floor.derated_width_mm(6.0, fallback=process) == pytest.approx(5.45)
+        # ... but a 20 mm trunk is held to the process bound (16 mm), not
+        # over-derated to the floor (Issue #10835).
+        assert floor.derated_width_mm(20.0, fallback=process) == pytest.approx(16.0)
+        # Where the two bounds meet (5.45 mm = 80 % of 6.8125 mm) either governs.
+        assert floor.derated_width_mm(6.8125, fallback=process) == pytest.approx(5.45)
+        # A floor-form fallback whose own floor does not apply (6.0 mm < 8.0 mm)
+        # guarantees nothing: it must not credit the raw artwork width.
+        order_floor = _order_confirmed(min_finished_width_mm=8.0)
+        assert floor.derated_width_mm(6.0, fallback=order_floor) == pytest.approx(5.45)
+        assert floor.derated_width_mm(20.0, fallback=order_floor) == pytest.approx(8.0)
+        # With no fallback the floor alone is the bound, however wide the artwork.
+        assert floor.derated_width_mm(6.0) == pytest.approx(5.45)
+        assert floor.derated_width_mm(20.0) == pytest.approx(5.45)
 
     @pytest.mark.parametrize(
         "bound",
@@ -620,6 +639,50 @@ class TestSingleSidedNeck:
         assert error.margin_status == MARGIN_FINISHED_WIDTH_SHORTFALL
 
 
+def test_pulse_fusing_uses_finished_copper_at_low_duty_cycle() -> None:
+    pcb = _straight_pcb(2.30)
+    rule = PathAmpacityRule([_bank_spec(continuous_a=0.1, duty_cycle=0.001)])
+    assert rule.check(pcb, _bare()).errors == []
+
+    results = rule.check(pcb, _jlcpcb())
+    assert _width_errors(results) == []
+    (error,) = results.errors
+    assert "would fuse" in error.message
+    assert "1.840mm" in error.message
+    assert "finished" in error.message
+    assert error.required_value == pytest.approx(26.30, abs=0.03)
+
+
+def test_fusing_derates_only_the_copper_on_a_reinforced_span() -> None:
+    pcb, wires = _wired_trunk(trace_width=6.0)
+    spec = _force_spec(continuous_a=1.0, pulsed_a=600.0, duty_cycle=0.0005, pulse_duration_s=1.0)
+    rule = PathAmpacityRule([spec], wired_legs=_wired_legs(pcb, wires, spec))
+    errors = rule.check(pcb, _jlcpcb(2.0)).errors
+
+    fused = [error for error in errors if "would fuse" in error.message]
+    (wired,) = [error for error in fused if "16 AWG wire" in error.message]
+    assert "23.500mm effective" in wired.message
+    assert sum("4.800mm of 2.0oz" in error.message for error in fused) == 2
+
+
+def test_pulse_fusing_reports_zero_limit_when_finished_width_reaches_zero() -> None:
+    pcb = _straight_pcb(0.08)
+    spec = _bank_spec(continuous_a=0.1, duty_cycle=0.001)
+    tolerances = TraceWidthToleranceOverrides(default=_order_confirmed(minus_mm=0.1))
+    rule = PathAmpacityRule([spec], trace_width_tolerances=tolerances, manufacturer_id="jlcpcb")
+
+    results = rule.check(pcb, _jlcpcb())
+
+    assert len(_width_errors(results)) == 1
+    fused = [error for error in results.errors if "would fuse" in error.message]
+    (error,) = fused
+    assert error.required_value == 0.0
+    assert error.actual_value == pytest.approx(PULSE_A)
+    assert "0A adiabatic fusing current" in error.message
+    assert "0.000mm of 1.0oz copper" in error.message
+    assert "minimum finished width (0.080mm nominal effective)" in error.message
+
+
 class TestTraceClassOverrides:
     @pytest.mark.parametrize(
         "bound",
@@ -710,6 +773,42 @@ class TestTraceClassOverrides:
         assert element["artwork_width_mm"] == 5.0
         assert element["derated_width_mm"] == pytest.approx(4.0)
         assert element["derated_width_mm"] < floor.min_finished_width_mm
+
+    def test_a_floor_does_not_over_derate_a_trunk_wider_than_the_floor(self) -> None:
+        floor = _order_confirmed(min_finished_width_mm=5.45)
+        rule = PathAmpacityRule(
+            [_bank_spec(trace_class="power_bar")],
+            trace_width_tolerances=TraceWidthToleranceOverrides(trace_classes={"power_bar": floor}),
+            manufacturer_id="jlcpcb",
+        )
+        # A 20 mm trunk in a class whose bars are 5.50 mm: at the profile's
+        # -20% it finishes at 16 mm, clear of the 10.848 mm requirement. Held
+        # to the 5.45 mm floor it would fail -- more strictly than the same
+        # trunk with no order confirmation at all (Issue #10835).
+        results = rule.check(_straight_pcb(20.0), _jlcpcb(1.0))
+        assert _width_errors(results) == []
+        assert results.warnings == []
+        record = _screening(rule)
+        assert record["tolerance_source"] == "trace_class"
+        assert record["status"] == "pass"
+        (element,) = record["elements"]
+        assert element["artwork_width_mm"] == 20.0
+        assert element["derated_width_mm"] == pytest.approx(16.0)
+
+    def test_an_inapplicable_order_floor_does_not_credit_artwork_width(self) -> None:
+        # 6.00 mm artwork: the class guarantees 5.45 mm; the 8.00 mm order
+        # default floor does not apply to it and must not credit 6.00 mm.
+        rule = PathAmpacityRule(
+            [_bank_spec(trace_class="power_bar")],
+            trace_width_tolerances=TraceWidthToleranceOverrides(
+                trace_classes={"power_bar": _order_confirmed(min_finished_width_mm=5.45)},
+                default=_order_confirmed(min_finished_width_mm=8.0),
+            ),
+            manufacturer_id="jlcpcb",
+        )
+        rule.check(_straight_pcb(6.0), _jlcpcb(1.0))
+        (element,) = _screening(rule)["elements"]
+        assert element["derated_width_mm"] == pytest.approx(5.45)
 
     def test_an_undeclared_trace_class_fails_closed(self) -> None:
         rule = PathAmpacityRule(

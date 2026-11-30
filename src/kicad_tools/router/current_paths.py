@@ -3225,16 +3225,47 @@ def _array_contacts_modeled(
     return True
 
 
+def _paired_pad_tracks(graph: _CopperGraph, terminals: set[_Node]) -> set[_GraphEdge]:
+    """One redundant edge of each direct, coincident two-layer span between pad hubs.
+
+    Equal hubs on different copper layers require a plated transfer in the graph.
+    A split track, a via junction or an additional load along a rail needs its
+    own proof. Only the local endpoint tree walk uses this connectivity view.
+    """
+    redundant = set()
+    for node in terminals:
+        spans: dict[_Node, list[_GraphEdge]] = {}
+        for other, edge in graph.adjacency.get(node, ()):
+            if node < other and other in terminals:
+                spans.setdefault(other, []).append(edge)
+        for edges in spans.values():
+            if len(edges) != 2:
+                continue
+            first, second = edges
+            a, b = first.segment, second.segment
+            if a is None or b is None or a.layer == b.layer or first.overlaid or second.overlaid:
+                continue
+            ends = {_node_key(a.start), _node_key(a.end)}
+            if ends == {_node_key(b.start), _node_key(b.end)} and all(
+                edge.span is not None and set(edge.span) == ends for edge in edges
+            ):
+                redundant.add(second)
+    return redundant
+
+
 def _proved_load_exits(
     graph: _CopperGraph,
     array_nodes: set[_Node],
     exits: list[tuple[_Node, _Node, _GraphEdge]],
+    *,
+    allow_remote_pad_tracks: bool = False,
 ) -> bool:
     """Every outgoing tree must end at pads, with no loops or return to the array."""
     if not exits:
         return False
     pad_nodes = set(graph.pads.values())
     terminals = pad_nodes - array_nodes
+    redundant = _paired_pad_tracks(graph, terminals) if allow_remote_pad_tracks else set()
     visited: set[_Node] = set()
     for _, first, incoming in exits:
         pending = [(first, incoming)]
@@ -3243,7 +3274,9 @@ def _proved_load_exits(
             if node in array_nodes or node in visited:
                 return False
             visited.add(node)
-            onward = [(n, e) for n, e in graph.adjacency[node] if e is not previous]
+            onward = [
+                (n, e) for n, e in graph.adjacency[node] if e is not previous and e not in redundant
+            ]
             if not onward and node not in terminals and not previous.barrel_has_transfer:
                 return False
             pending.extend(onward)
@@ -5234,7 +5267,10 @@ def resolve_current_path(
                     )
                     >= 2
                     or not _proved_load_exits(
-                        adjacency, {hub}, [(hub, node, edge) for node, edge in arms]
+                        adjacency,
+                        {hub},
+                        [(hub, node, edge) for node, edge in arms],
+                        allow_remote_pad_tracks=True,
                     )
                 )
             ):
@@ -5421,6 +5457,20 @@ def resolve_current_path(
             reason="physical via-to-bar contacts do not form a proved parallel layer change",
         )
 
+    if parallel_groups and proved is None:
+        # A remote pad-to-pad bar can prove that the component reduces to a
+        # tree without carrying any of this declaration's current.
+        remote_tracks = {
+            id(edge.segment) for edge in _paired_pad_tracks(adjacency, set(adjacency.pads.values()))
+        }
+        routed = {id(seg) for seg in path_segments}
+        parallel_groups = [
+            group
+            for group in parallel_groups
+            if len(group.segments) != 2
+            or not any(id(seg) in remote_tracks for seg in group.segments)
+            or any(id(seg) in routed for seg in group.segments)
+        ]
     if parallel_groups:
         group_ids = {id(seg) for group in parallel_groups for seg in group.segments}
         arm_edges = {

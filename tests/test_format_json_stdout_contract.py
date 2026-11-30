@@ -74,6 +74,10 @@ CONTRACT_ARGV: dict[str, list[str]] = {
     "apply": ["{pcb}", "{dir}/probe_items.json", "--checked"],
     "creepage": ["{pcb}", "--min", "1.0"],
     "creepage-export-rules": ["{pro}"],
+    # Issue #10909: a deliberately-absent peers file walks the JSON error path
+    # ({"error": ..., "success": false}); the real document is exercised in
+    # tests/creepage/test_creepage_coverage.py.
+    "creepage-coverage": ["{pcb}", "{pcb}", "--peers", "{dir}/missing_peers.json"],
     "repair-creepage": ["{pcb}", "--min", "1.0", "--dry-run"],
     "finished-width": ["{pcb}"],
     # Issue #9582: deliberately-absent inputs walk the JSON error path
