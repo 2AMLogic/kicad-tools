@@ -1,0 +1,844 @@
+{
+  "schema": "board03-acute-branch-measurement/2",
+  "issue": 10732,
+  "measured_at": "2026-11-29T08:05:42Z",
+  "input": {
+    "path": "/coordinated/usb_joystick_routed.kicad_pcb",
+    "sha256": "28abe0206cc0f39302c0338056bc112d4878abbc9650cec2a80444153fe06bbf"
+  },
+  "routing_plan": {
+    "path": "/reviewed/routing-plan.json",
+    "sha256": "1a061a05d8adb37f54e85bad5d63c8d8ce79ce06a6cbdf0d6a3f8709fc14679b"
+  },
+  "producer": {
+    "head": "930c6e39eab7bf29e6f60bf7eaa1d09962465459",
+    "dirty": false,
+    "script_sha256": "989a5a12b9b78e3fce11feac580dfcae14879640ea3883f42b3ec82097d99767"
+  },
+  "stages": {
+    "input": {
+      "sharp_trace_corner": [
+        {
+          "net": "BTN1",
+          "layer": "F.Cu",
+          "x": 142.1,
+          "y": 86.7,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN2",
+          "layer": "B.Cu",
+          "x": 158.9,
+          "y": 103.5,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN2",
+          "layer": "F.Cu",
+          "x": 141.3,
+          "y": 95.5,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN2",
+          "layer": "F.Cu",
+          "x": 142.1,
+          "y": 95.9,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN2",
+          "layer": "F.Cu",
+          "x": 150.1,
+          "y": 103.1,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN3",
+          "layer": "B.Cu",
+          "x": 141.7,
+          "y": 91.1,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN3",
+          "layer": "B.Cu",
+          "x": 141.7,
+          "y": 92.3,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN3",
+          "layer": "B.Cu",
+          "x": 148.9,
+          "y": 103.5,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN4",
+          "layer": "F.Cu",
+          "x": 153.3,
+          "y": 94.3,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "JOY_X",
+          "layer": "B.Cu",
+          "x": 135.7,
+          "y": 88.7,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "JOY_X",
+          "layer": "B.Cu",
+          "x": 139.3,
+          "y": 87.5,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "JOY_X",
+          "layer": "F.Cu",
+          "x": 145.3,
+          "y": 84.7,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "JOY_Y",
+          "layer": "B.Cu",
+          "x": 148.5,
+          "y": 84.7,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "JOY_Y",
+          "layer": "F.Cu",
+          "x": 150.1,
+          "y": 84.7,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "RESET",
+          "layer": "B.Cu",
+          "x": 142.9,
+          "y": 83.1,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "RESET",
+          "layer": "B.Cu",
+          "x": 148.5,
+          "y": 83.1,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "RESET",
+          "layer": "B.Cu",
+          "x": 152.9,
+          "y": 83.1,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "VBUS",
+          "layer": "F.Cu",
+          "x": 143.7,
+          "y": 74.7,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "VBUS",
+          "layer": "F.Cu",
+          "x": 143.7,
+          "y": 75.1,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        }
+      ],
+      "sha256": "28abe0206cc0f39302c0338056bc112d4878abbc9650cec2a80444153fe06bbf",
+      "kct_check": {
+        "errors": 0,
+        "warnings": 135,
+        "by_rule": {
+          "bypass_distance_unassociated": 7,
+          "diffpair_routing_continuity": 1,
+          "mask_to_copper": 358,
+          "mask_to_copper_openings": 1,
+          "netclass_sidecar_mismatch": 5,
+          "plane_split": 2,
+          "pour_slot": 7,
+          "redundant_copper_staircase": 2,
+          "sharp_trace_corner": 19
+        },
+        "mask_assessment_coverage": [
+          "complete"
+        ],
+        "mask_findings": 359
+      },
+      "native_saved": {
+        "ran": true,
+        "violations": 0,
+        "opens": 0,
+        "by_type": {},
+        "all_by_type": {},
+        "sha256": null
+      },
+      "native_refilled": {
+        "ran": true,
+        "violations": 0,
+        "opens": 0,
+        "by_type": {},
+        "all_by_type": {},
+        "sha256": "1ba063661b3e91234329ef8cc641e5d6adf6f676b59322231a1a42bb89716356",
+        "pad_groups": {
+          "groups": 27,
+          "pads": 142,
+          "membership_sha256": "c5e07810440c7e472a25861efa901c712554b06dc59bedc0f28919a405515a9b"
+        }
+      },
+      "pad_groups": {
+        "groups": 27,
+        "pads": 142,
+        "membership_sha256": "c5e07810440c7e472a25861efa901c712554b06dc59bedc0f28919a405515a9b"
+      },
+      "lvs": {
+        "copper_clean": true,
+        "label_clean": true,
+        "copper_bound_pad_count": 129,
+        "mismatches": 0,
+        "copper_mismatches": 0
+      },
+      "usb_geometry": {
+        "lengths_mm": {
+          "USB_D+": 15.91719461611885,
+          "USB_D-": 15.924846874036351,
+          "USB_MCU_D+": 3.8015688147772657,
+          "USB_MCU_D-": 3.7320054962265274
+        },
+        "common_coupled_mm": 4.070927124746197,
+        "branch_skew_mm": 0.007652257917500904
+      },
+      "strict_manufacturing_check": {
+        "summary": {
+          "errors": 0,
+          "warnings": 35,
+          "infos": 19,
+          "waived": 0
+        },
+        "meta_overall": "FAILED",
+        "meta_checks": {
+          "drc": {
+            "status": "FAILED",
+            "detail": "0 errors, 35 warnings; reviewed 0.45 mm pad-hole floor"
+          },
+          "erc": {
+            "status": "PASSED",
+            "detail": "0 error(s), 0 warning(s)"
+          },
+          "lvs": {
+            "status": "PASSED",
+            "detail": "label + copper: 0 mismatch(es)"
+          },
+          "manifest": {
+            "status": "NOT RUN",
+            "detail": "no manufacturing bundle; run `kct export` first"
+          },
+          "schematic": {
+            "status": null,
+            "detail": null
+          }
+        }
+      }
+    },
+    "dedupe": {
+      "removed": {
+        "segments": 0,
+        "vias": 0
+      },
+      "sha256_before": "28abe0206cc0f39302c0338056bc112d4878abbc9650cec2a80444153fe06bbf",
+      "sha256": "28abe0206cc0f39302c0338056bc112d4878abbc9650cec2a80444153fe06bbf",
+      "sharp_trace_corner": [
+        {
+          "net": "BTN1",
+          "layer": "F.Cu",
+          "x": 142.1,
+          "y": 86.7,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN2",
+          "layer": "B.Cu",
+          "x": 158.9,
+          "y": 103.5,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN2",
+          "layer": "F.Cu",
+          "x": 141.3,
+          "y": 95.5,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN2",
+          "layer": "F.Cu",
+          "x": 142.1,
+          "y": 95.9,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN2",
+          "layer": "F.Cu",
+          "x": 150.1,
+          "y": 103.1,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN3",
+          "layer": "B.Cu",
+          "x": 141.7,
+          "y": 91.1,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN3",
+          "layer": "B.Cu",
+          "x": 141.7,
+          "y": 92.3,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN3",
+          "layer": "B.Cu",
+          "x": 148.9,
+          "y": 103.5,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN4",
+          "layer": "F.Cu",
+          "x": 153.3,
+          "y": 94.3,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "JOY_X",
+          "layer": "B.Cu",
+          "x": 135.7,
+          "y": 88.7,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "JOY_X",
+          "layer": "B.Cu",
+          "x": 139.3,
+          "y": 87.5,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "JOY_X",
+          "layer": "F.Cu",
+          "x": 145.3,
+          "y": 84.7,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "JOY_Y",
+          "layer": "B.Cu",
+          "x": 148.5,
+          "y": 84.7,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "JOY_Y",
+          "layer": "F.Cu",
+          "x": 150.1,
+          "y": 84.7,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "RESET",
+          "layer": "B.Cu",
+          "x": 142.9,
+          "y": 83.1,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "RESET",
+          "layer": "B.Cu",
+          "x": 148.5,
+          "y": 83.1,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "RESET",
+          "layer": "B.Cu",
+          "x": 152.9,
+          "y": 83.1,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "VBUS",
+          "layer": "F.Cu",
+          "x": 143.7,
+          "y": 74.7,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "VBUS",
+          "layer": "F.Cu",
+          "x": 143.7,
+          "y": 75.1,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        }
+      ]
+    },
+    "redundant-copper": {
+      "exit": 2,
+      "sha256": "352f7d0be11c281266533e8a7360320a20e34b3b19e20ff91def5f07460da4d6",
+      "findings": 2,
+      "repaired": 2,
+      "edits": [
+        {
+          "net": "VBUS",
+          "layer": "F.Cu",
+          "detail": "replaced 3 segment(s) with 2: (36.000, 16.400) -> (36.400, 16.400) -> (39.858, 12.942)"
+        },
+        {
+          "net": "VBUS",
+          "layer": "F.Cu",
+          "detail": "replaced 3 segment(s) with 2: (38.000, 11.638) -> (38.000, 14.400) -> (36.000, 16.400)"
+        }
+      ],
+      "unrepaired": [],
+      "sharp_trace_corner": [
+        {
+          "net": "BTN1",
+          "layer": "F.Cu",
+          "x": 142.1,
+          "y": 86.7,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN2",
+          "layer": "B.Cu",
+          "x": 158.9,
+          "y": 103.5,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN2",
+          "layer": "F.Cu",
+          "x": 141.3,
+          "y": 95.5,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN2",
+          "layer": "F.Cu",
+          "x": 142.1,
+          "y": 95.9,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN2",
+          "layer": "F.Cu",
+          "x": 150.1,
+          "y": 103.1,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN3",
+          "layer": "B.Cu",
+          "x": 141.7,
+          "y": 91.1,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN3",
+          "layer": "B.Cu",
+          "x": 141.7,
+          "y": 92.3,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN3",
+          "layer": "B.Cu",
+          "x": 148.9,
+          "y": 103.5,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "BTN4",
+          "layer": "F.Cu",
+          "x": 153.3,
+          "y": 94.3,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "JOY_X",
+          "layer": "B.Cu",
+          "x": 135.7,
+          "y": 88.7,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "JOY_X",
+          "layer": "B.Cu",
+          "x": 139.3,
+          "y": 87.5,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "JOY_X",
+          "layer": "F.Cu",
+          "x": 145.3,
+          "y": 84.7,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "JOY_Y",
+          "layer": "B.Cu",
+          "x": 148.5,
+          "y": 84.7,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "JOY_Y",
+          "layer": "F.Cu",
+          "x": 150.1,
+          "y": 84.7,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "RESET",
+          "layer": "B.Cu",
+          "x": 142.9,
+          "y": 83.1,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "RESET",
+          "layer": "B.Cu",
+          "x": 148.5,
+          "y": 83.1,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "RESET",
+          "layer": "B.Cu",
+          "x": 152.9,
+          "y": 83.1,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "VBUS",
+          "layer": "F.Cu",
+          "x": 143.7,
+          "y": 74.7,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        },
+        {
+          "net": "VBUS",
+          "layer": "F.Cu",
+          "x": 143.7,
+          "y": 75.1,
+          "angle_deg": 45.0,
+          "corner_class": "junction"
+        }
+      ],
+      "kct_check": {
+        "errors": 0,
+        "warnings": 133,
+        "by_rule": {
+          "bypass_distance_unassociated": 7,
+          "diffpair_routing_continuity": 1,
+          "mask_to_copper": 358,
+          "mask_to_copper_openings": 1,
+          "netclass_sidecar_mismatch": 5,
+          "plane_split": 2,
+          "pour_slot": 7,
+          "sharp_trace_corner": 19
+        },
+        "mask_assessment_coverage": [
+          "complete"
+        ],
+        "mask_findings": 359
+      }
+    },
+    "acute-branch": {
+      "exit": 2,
+      "sha256": "42366798b363320414d1750862053e1bcf30082617eefb56d6afd6c7263e75c3",
+      "findings": 19,
+      "repaired": 19,
+      "edits": [
+        {
+          "net": "BTN1",
+          "layer": "F.Cu",
+          "detail": "tap met the BTN1 carrier at 45 deg at (33.600, 29.200); now (33.600, 30.000) -> (33.600, 29.717) -> (33.859, 29.459) at 0.200 mm"
+        },
+        {
+          "net": "BTN1",
+          "layer": "F.Cu",
+          "detail": "replaced 3 segment(s) with 2: (33.859, 29.459) -> (34.259, 29.459) -> (36.000, 31.200)"
+        },
+        {
+          "net": "BTN2",
+          "layer": "F.Cu",
+          "detail": "tap met the BTN2 carrier at 45 deg at (32.800, 38.000); now (33.200, 38.000) -> (33.000, 38.200) at 0.200 mm"
+        },
+        {
+          "net": "BTN2",
+          "layer": "F.Cu",
+          "detail": "tap met the BTN2 carrier at 45 deg at (33.600, 38.400); now (33.200, 38.400) -> (33.400, 38.200) at 0.200 mm"
+        },
+        {
+          "net": "BTN2",
+          "layer": "F.Cu",
+          "detail": "tap met the BTN2 carrier at 45 deg at (41.600, 45.600); now (41.600, 46.400) -> (41.600, 46.000) -> (41.800, 45.800) at 0.200 mm"
+        },
+        {
+          "net": "BTN2",
+          "layer": "B.Cu",
+          "detail": "tap met the BTN2 carrier at 45 deg at (50.400, 46.000); now (50.000, 45.600) -> (50.000, 46.000) at 0.200 mm"
+        },
+        {
+          "net": "BTN3",
+          "layer": "B.Cu",
+          "detail": "tap met the BTN3 carrier at 45 deg at (33.200, 33.600); now (31.200, 31.600) -> (32.600, 33.000) -> (33.200, 33.000) at 0.200 mm"
+        },
+        {
+          "net": "BTN3",
+          "layer": "B.Cu",
+          "detail": "tap met the BTN3 carrier at 45 deg at (33.200, 34.800); now (32.000, 33.600) -> (33.200, 33.600) at 0.200 mm"
+        },
+        {
+          "net": "BTN3",
+          "layer": "B.Cu",
+          "detail": "replaced 3 segment(s) with 2: (31.200, 32.400) -> (32.400, 33.600) -> (33.200, 33.600)"
+        },
+        {
+          "net": "BTN3",
+          "layer": "B.Cu",
+          "detail": "tap met the BTN3 carrier at 45 deg at (40.400, 46.000); now (45.600, 46.000) -> (40.683, 46.000) -> (40.541, 46.141) at 0.200 mm"
+        },
+        {
+          "net": "BTN4",
+          "layer": "F.Cu",
+          "detail": "tap met the BTN4 carrier at 45 deg at (44.800, 36.800); now (44.000, 36.800) -> (44.400, 36.400) at 0.200 mm"
+        },
+        {
+          "net": "JOY_X",
+          "layer": "F.Cu",
+          "detail": "tap met the JOY_X carrier at 45 deg at (36.800, 27.200); now (35.200, 28.800) -> (35.200, 27.200) at 0.200 mm"
+        },
+        {
+          "net": "JOY_X",
+          "layer": "F.Cu",
+          "detail": "replaced 3 segment(s) with 2: (35.200, 27.200) -> (36.000, 26.400) -> (43.662, 26.400)"
+        },
+        {
+          "net": "JOY_X",
+          "layer": "B.Cu",
+          "detail": "tap met the JOY_X carrier at 45 deg at (27.200, 31.200); now (26.800, 31.600) -> (26.800, 31.200) at 0.200 mm"
+        },
+        {
+          "net": "JOY_X",
+          "layer": "B.Cu",
+          "detail": "tap met the JOY_X carrier at 45 deg at (30.800, 30.000); now (31.200, 30.000) -> (31.000, 29.800) at 0.200 mm"
+        },
+        {
+          "net": "JOY_Y",
+          "layer": "F.Cu",
+          "detail": "tap met the JOY_Y carrier at 45 deg at (41.600, 27.200); now (40.800, 28.000) -> (40.900, 27.900) -> (40.900, 27.200) at 0.200 mm"
+        },
+        {
+          "net": "JOY_Y",
+          "layer": "B.Cu",
+          "detail": "tap met the JOY_Y carrier at 45 deg at (40.000, 27.200); now (40.800, 28.000) -> (40.700, 27.900) -> (40.700, 27.200) at 0.200 mm"
+        },
+        {
+          "net": "RESET",
+          "layer": "B.Cu",
+          "detail": "tap met the RESET carrier at 45 deg at (34.400, 25.600); now (34.000, 25.200) -> (34.100, 25.300) -> (34.100, 25.600) at 0.200 mm"
+        },
+        {
+          "net": "RESET",
+          "layer": "B.Cu",
+          "detail": "replaced 3 segment(s) with 2: (33.600, 25.200) -> (33.700, 25.200) -> (34.100, 25.600)"
+        },
+        {
+          "net": "RESET",
+          "layer": "B.Cu",
+          "detail": "tap met the RESET carrier at 45 deg at (40.000, 25.600); now (42.000, 27.600) -> (42.000, 25.600) at 0.200 mm"
+        },
+        {
+          "net": "RESET",
+          "layer": "B.Cu",
+          "detail": "tap met the RESET carrier at 45 deg at (44.400, 25.600); now (44.000, 25.200) -> (44.000, 25.600) at 0.200 mm"
+        },
+        {
+          "net": "VBUS",
+          "layer": "F.Cu",
+          "detail": "tap met the VBUS carrier at 45 deg at (35.200, 17.200); now (36.000, 16.400) -> (35.200, 16.400) at 0.500 mm"
+        },
+        {
+          "net": "VBUS",
+          "layer": "F.Cu",
+          "detail": "tap met the VBUS carrier at 45 deg at (35.200, 17.600); now (30.400, 12.800) -> (33.500, 15.900) -> (35.200, 15.900) at 0.500 mm"
+        }
+      ],
+      "unrepaired": [],
+      "sharp_trace_corner": [],
+      "kct_check": {
+        "errors": 0,
+        "warnings": 114,
+        "by_rule": {
+          "bypass_distance_unassociated": 7,
+          "diffpair_routing_continuity": 1,
+          "mask_to_copper": 358,
+          "mask_to_copper_openings": 1,
+          "netclass_sidecar_mismatch": 5,
+          "plane_split": 2,
+          "pour_slot": 7
+        },
+        "mask_assessment_coverage": [
+          "complete"
+        ],
+        "mask_findings": 359
+      },
+      "native_saved": {
+        "ran": true,
+        "violations": 0,
+        "opens": 0,
+        "by_type": {},
+        "all_by_type": {},
+        "sha256": null
+      },
+      "native_refilled": {
+        "ran": true,
+        "violations": 0,
+        "opens": 0,
+        "by_type": {},
+        "all_by_type": {},
+        "sha256": "0347eb972eb6076dd9752b5f44e061d4011c3adfc47c381fdb5fe487805cb7dd",
+        "pad_groups": {
+          "groups": 27,
+          "pads": 142,
+          "membership_sha256": "c5e07810440c7e472a25861efa901c712554b06dc59bedc0f28919a405515a9b"
+        }
+      },
+      "pad_groups": {
+        "groups": 27,
+        "pads": 142,
+        "membership_sha256": "c5e07810440c7e472a25861efa901c712554b06dc59bedc0f28919a405515a9b"
+      },
+      "lvs": {
+        "copper_clean": true,
+        "label_clean": true,
+        "copper_bound_pad_count": 129,
+        "mismatches": 0,
+        "copper_mismatches": 0
+      },
+      "usb_geometry": {
+        "lengths_mm": {
+          "USB_D+": 15.91719461611885,
+          "USB_D-": 15.924846874036351,
+          "USB_MCU_D+": 3.8015688147772657,
+          "USB_MCU_D-": 3.7320054962265274
+        },
+        "common_coupled_mm": 4.070927124746197,
+        "branch_skew_mm": 0.007652257917500904
+      },
+      "strict_manufacturing_check": {
+        "summary": {
+          "errors": 0,
+          "warnings": 14,
+          "infos": 19,
+          "waived": 0
+        },
+        "meta_overall": "FAILED",
+        "meta_checks": {
+          "drc": {
+            "status": "FAILED",
+            "detail": "0 errors, 14 warnings; reviewed 0.45 mm pad-hole floor"
+          },
+          "erc": {
+            "status": "PASSED",
+            "detail": "0 error(s), 0 warning(s)"
+          },
+          "lvs": {
+            "status": "PASSED",
+            "detail": "label + copper: 0 mismatch(es)"
+          },
+          "manifest": {
+            "status": "NOT RUN",
+            "detail": "no manufacturing bundle; run `kct export` first"
+          },
+          "schematic": {
+            "status": null,
+            "detail": null
+          }
+        }
+      }
+    }
+  },
+  "toolchain": {
+    "kicad_version": "10.0.6",
+    "image": null
+  },
+  "elapsed_s": 496
+}

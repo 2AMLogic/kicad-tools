@@ -711,9 +711,19 @@ class FinishedHoleGuarantee(SpecModel):
         return self
 
 
+class FinishedSlotTolerance(SpecModel):
+    """Lower deviation of both finished dimensions of a plated routed slot."""
+
+    lower_mm: float = Field(le=0, strict=True, allow_inf_nan=False)
+    source: str = Field(pattern=r"\S", description="Fabricator specification or order guarantee.")
+
+
 class ManufacturingRequirements(SpecModel):
     """Manufacturing requirements and constraints."""
 
+    finished_slot_tolerance: FinishedSlotTolerance | None = Field(
+        default=None, description="Finished plated-slot tolerance on both axes for this order."
+    )
     order_thickness_mm: float | None = Field(
         default=None,
         gt=0,
@@ -816,6 +826,46 @@ class ManufacturingRequirements(SpecModel):
             "side unassessed.  Requires ``finished_hole_tolerance_source``."
         ),
     )
+    hole_to_hole_pitch_tolerance_mm: float | None = Field(
+        default=None,
+        ge=0,
+        strict=True,
+        allow_inf_nan=False,
+        description=(
+            "Issue #10825: the fabricator's maximum deviation, in millimetres, "
+            "of the relative PTH centre distance between two holes drilled in "
+            "the same pass (a symmetric +/- band applied to every assessed "
+            "mounting-hole pitch pair).  E.g. 0.05 turns a 10.08 mm nominal "
+            "pitch into a finished 10.03-10.13 mm interval.  An individual "
+            "hole's position tolerance is not this value.  Applies only to "
+            "the spec's target fab (which must be a registered manufacturer "
+            "profile), is read by the ``assembly_mounting_hole_fit`` preflight "
+            "check, and requires ``hole_to_hole_pitch_tolerance_source``."
+        ),
+    )
+    hole_to_hole_pitch_tolerance_source: str | None = Field(
+        default=None,
+        validate_default=True,
+        description=(
+            "Issue #10825: citation for ``hole_to_hole_pitch_tolerance_mm`` -- "
+            "the fabricator document, version, page and table row.  Required "
+            "(non-empty) whenever the tolerance is set; recorded in the "
+            "export manifest."
+        ),
+    )
+
+    @field_validator("hole_to_hole_pitch_tolerance_source")
+    @classmethod
+    def validate_pitch_tolerance_source(
+        cls, source: str | None, info: ValidationInfo
+    ) -> str | None:
+        if (
+            info.data.get("hole_to_hole_pitch_tolerance_mm") is not None
+            and not (source or "").strip()
+        ):
+            raise ValueError("hole-to-hole pitch tolerance requires a non-empty process source")
+        return source
+
     finished_hole_guarantees: list[FinishedHoleGuarantee] | None = Field(
         default=None,
         description=(
@@ -1017,6 +1067,14 @@ class LeadProfile(SpecModel):
     """
 
     shape: Literal["round", "rectangular"] = Field(..., description="Lead cross-section shape")
+    slot_angle_deg: float | None = Field(
+        default=None,
+        ge=0,
+        le=180,
+        strict=True,
+        allow_inf_nan=False,
+        description="Angle between the rectangular lead width and the slot long axis, in degrees.",
+    )
     diameter_mm: float | None = Field(
         default=None,
         gt=0,
@@ -1051,6 +1109,8 @@ class LeadProfile(SpecModel):
     def _validate_dimensions(self) -> LeadProfile:
         """Each shape takes exactly its own dimensions; source must be non-blank."""
         if self.shape == "round":
+            if self.slot_angle_deg is not None:
+                raise ValueError("slot_angle_deg describes the width axis of a rectangular lead")
             if self.diameter_mm is None:
                 raise ValueError("lead shape 'round' requires diameter_mm")
             if self.width_mm is not None or self.thickness_mm is not None:

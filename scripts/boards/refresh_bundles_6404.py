@@ -62,7 +62,10 @@ gate passes.  Stages, in order:
    rebuilds, manifest re-hash (only ``files`` may change), its gates
    (refilled native DRC, ``kct check``, ``net-status``, ``validate --sync``),
    metric comparison, and the ``readiness.json`` re-pin validated by
-   ``read_readiness()``.
+   ``read_readiness()``.  A board registered with ``tier_check`` is also
+   judged by the public verifier's generic check, and what it measures is the
+   receipt published: ``blocked`` names the unaccepted findings and exits 1
+   (Issue #10662).
 
 Usage (repository root, KiCad 10 ``kicad-cli`` on PATH or ``KICAD_CLI_DIR``)::
 
@@ -73,21 +76,31 @@ Usage (repository root, KiCad 10 ``kicad-cli`` on PATH or ``KICAD_CLI_DIR``)::
 A rerun with the same ``--checked-at`` and ``--reuse-erc`` publishes 0 files.
 ``--build-dir DIR`` keeps board 07's ``build.py`` output in DIR, and replays
 it when DIR already holds one.  ``--dry-run`` runs every gate and publishes
-nothing.
+nothing.  ``--check`` (Issue #10692) is a ``--dry-run`` that anchors each board
+to the ``checked_at`` its committed ``readiness.json`` already carries (so
+``--checked-at`` is optional) and exits 1 when any bundle would publish a
+file: a committed bundle can be self-consistent and still disagree with what
+the current rules emit, and only a fresh run on the pinned toolchain shows it.
+Its verdict names, per drifted board, the invocation that repairs it: the
+plain refresh, or ``--force-replot`` when only committed check reports
+disagree, because a current archive never re-runs the checker and a plain
+refresh publishes nothing for that case (Issue #10727).
 """
 
 from __future__ import annotations
 
 import argparse
+import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
 import tempfile
 import zipfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -104,6 +117,10 @@ log = rr.log
 sha256 = rr.sha256
 
 REPO_ROOT = rr.REPO_ROOT
+
+#: This driver as the ``--check`` remediation names it (Issue #10727): the interpreter
+#: invocation the nightly workflow uses, since the script is not executable (mode 100644).
+DRIVER = "uv run python " + Path(__file__).resolve().relative_to(REPO_ROOT).as_posix()
 
 
 #: ``gerbers.zip`` members plotted from the saved copper fills / the front silk.
@@ -146,7 +163,9 @@ class BundleConfig:
     check_reports: tuple[str, ...] = ("output/manufacturing/check-report.json",)
     #: Board-relative copies of the schematic-parity native DRC report on the
     #: saved fills (board 04): must be finding-free; rewritten only when its
-    #: findings change, so a rerun keeps the committed ``date``.
+    #: findings change, so a rerun keeps the committed ``date``.  The comparison
+    #: runs against the board's own root schematic and is refused when kicad-cli
+    #: skips it or writes no complete report (Issue #10764).
     parity_drc_reports: tuple[str, ...] = ()
     #: When set, the re-plot swaps just these ``gerbers/gerbers.zip`` members for
     #: a fresh plot, instead of a whole ``kct export`` (board 04, Issue #7357).
@@ -274,10 +293,19 @@ def archive_is_current(
     *,
     derived: dict[str, bytes] | None = None,
     replaces: frozenset[str] = frozenset(),
+    pinned: dict[str, bytes] | None = None,
 ) -> bool:
-    """Compare the delivered project or its older, source-named layout."""
+    """Compare the delivered project or its older, source-named layout.
+
+    *pinned* members -- the selected net-class map a legacy archive keeps
+    beside its checked-basename PCB (Issue #10637) -- must be present with
+    exactly those bytes; they are not looked up under *search*.
+    """
+    pinned = pinned or {}
     with zipfile.ZipFile(archive) as existing:
         names = existing.namelist()
+        if any(name not in names or existing.read(name) != data for name, data in pinned.items()):
+            return False
         if replaces.isdisjoint(names) and derived:
             if any(
                 name not in names or existing.read(name) != data for name, data in derived.items()
@@ -286,7 +314,7 @@ def archive_is_current(
         else:
             derived = {}
         for name in names:
-            if name in derived or name.endswith("/"):
+            if name in derived or name in pinned or name.endswith("/"):
                 continue
             for base in search:
                 candidate = base / name
@@ -523,23 +551,53 @@ def stage_refill(staged: Path, cfg: rr.BoardConfig) -> dict:
 
 # --------------------------------------------------------------------------- stage 3
 def _is_zone_clearance(violation: dict) -> bool:
-    return violation.get("type") == "clearance" and any(
-        item.get("description", "").startswith("Zone ") for item in violation.get("items", [])
+    # ``items`` is only inspected for the zone match, never counted: an entry
+    # without its usual shape is not a zone item, not a crash.
+    items = violation.get("items", [])
+    return (
+        violation.get("type") == "clearance"
+        and isinstance(items, list)
+        and any(
+            isinstance(item, dict)
+            and isinstance(item.get("description"), str)
+            and item["description"].startswith("Zone ")
+            for item in items
+        )
     )
 
 
 def saved_fill_findings(report: dict) -> dict[str, int]:
-    """Error, zone-clearance and unconnected counts of a no-refill DRC report."""
-    violations = report.get("violations", [])
+    """Error, zone-clearance and unconnected counts of a no-refill DRC report.
+
+    Both arrays must be present: a report without one is an incomplete run, not
+    a clean board (Issue #10823).  Every violation must be an object, so a
+    malformed entry is refused rather than counted or crashing the gate.
+    """
+    for key in ("violations", "unconnected_items"):
+        if not isinstance(report.get(key), list):
+            raise GateFailure(f"kicad-cli DRC (saved fills) report has no {key} array")
+    for index, violation in enumerate(report["violations"]):
+        if not isinstance(violation, dict):
+            raise GateFailure(
+                f"kicad-cli DRC (saved fills) report violations[{index}] is not an object"
+            )
+    violations = report["violations"]
     return {
         "errors": sum(1 for v in violations if v.get("severity") == "error"),
         "zone_clearance": sum(1 for v in violations if _is_zone_clearance(v)),
-        "unconnected": len(report.get("unconnected_items", [])),
+        "unconnected": len(report["unconnected_items"]),
     }
 
 
 def gate_saved_fill_drc(staged: Path, cfg: rr.BoardConfig) -> bytes:
-    """Native DRC on the *saved* fills (no ``--refill-zones``): must be clean."""
+    """Native DRC on the *saved* fills (no ``--refill-zones``): must be clean.
+
+    Refused unless kicad-cli affirmatively ran it (Issue #10823): a non-zero
+    exit, or a report that is not a complete DRC report, is no evidence of a
+    clean board however few findings it lists.
+    """
+    from kicad_tools.drc.geometric import describe_returncode, read_kicad_cli_json_report
+
     with tempfile.TemporaryDirectory(prefix="refresh-bundles-drc-") as tmp:
         work = _fill_context(staged / cfg.routed_pcb, Path(tmp) / "board")
         report = Path(tmp) / "native-drc.json"
@@ -556,10 +614,18 @@ def gate_saved_fill_drc(staged: Path, cfg: rr.BoardConfig) -> bytes:
                 str(report),
             ]
         )
-        if not report.is_file():
-            raise GateFailure(f"kicad-cli DRC (saved fills) did not run: {proc.stderr}")
-        data = report.read_bytes()
-    counts = saved_fill_findings(json.loads(data))
+        # This command omits --exit-code-violations, so even findings return zero.
+        failure = "kicad-cli DRC (saved fills) did not produce a complete report"
+        detail = proc.stderr.strip()[-500:]
+        if proc.returncode:
+            reason = describe_returncode(proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
+            raise GateFailure(f"{failure}: {reason}" + (f": {detail}" if detail else ""))
+        try:
+            data = read_kicad_cli_json_report(report)
+        except ValueError as exc:
+            raise GateFailure(f"{failure}: {exc}" + (f": {detail}" if detail else "")) from exc
+        raw = report.read_bytes()
+    counts = saved_fill_findings(data)
     log(
         f"  gate kicad-cli DRC (saved fills, no refill): {counts['errors']} error(s), "
         f"{counts['zone_clearance']} zone clearance, {counts['unconnected']} unconnected"
@@ -569,30 +635,76 @@ def gate_saved_fill_drc(staged: Path, cfg: rr.BoardConfig) -> bytes:
             f"saved zone fills fail native DRC without --refill-zones ({counts}); refusing to "
             "publish a bundle plotted from stale fills"
         )
-    return data
+    return raw
 
 
 def parity_drc_findings(report: dict) -> dict[str, int]:
     """Violation, unconnected and schematic-parity counts of a parity DRC report."""
+    for key in ("violations", "unconnected_items", "schematic_parity"):
+        if not isinstance(report.get(key), list):
+            raise GateFailure(f"kicad-cli DRC report has no {key} array")
     return {
-        "violations": len(report.get("violations", [])),
-        "unconnected": len(report.get("unconnected_items", [])),
-        "parity": len(report.get("schematic_parity", [])),
+        "violations": len(report["violations"]),
+        "unconnected": len(report["unconnected_items"]),
+        "parity": len(report["schematic_parity"]),
     }
+
+
+def parity_finding_types(findings: list[dict]) -> str:
+    """``type=count`` per kind of schematic-parity finding, sorted (empty when none)."""
+    types: dict[str, int] = {}
+    for index, finding in enumerate(findings):
+        kind = finding.get("type") if isinstance(finding, dict) else None
+        if not isinstance(kind, str) or not kind.strip():
+            raise GateFailure(
+                f"kicad-cli DRC report schematic_parity[{index}] lacks a nonempty finding type"
+            )
+        types[kind] = types.get(kind, 0) + 1
+    return ", ".join(f"{kind}={count}" for kind, count in sorted(types.items()))
+
+
+def _parity_stage(staged: Path, cfg: rr.BoardConfig, destination: Path) -> Path:
+    """The staged routed PCB beside its root schematic, under the board's name.
+
+    ``kicad-cli pcb drc --schematic-parity`` takes no schematic argument: it
+    reads ``<pcb-stem>.kicad_sch`` next to the board.  A root sheet named after
+    the project (``stm32_devboard.kicad_sch``) is never that, so the shared
+    ``stage_pcb_for_parity`` (Issue #7147) mirrors the board folder -- the
+    checked project and rules, the local library tables, symbol libraries and
+    sub-sheets -- with ``cfg.schematic`` under the routed PCB's stem.  Returns
+    the staged PCB path inside *destination*.
+    """
+    from kicad_tools.cli.runner import stage_pcb_for_parity
+
+    schematic = staged / cfg.schematic
+    if not schematic.is_file():
+        raise GateFailure(
+            f"{cfg.schematic}: the root schematic the parity gate compares the routed PCB "
+            "against is missing"
+        )
+    destination.mkdir(parents=True, exist_ok=True)
+    return stage_pcb_for_parity(staged / cfg.routed_pcb, schematic, destination)
 
 
 def gate_parity_drc(staged: Path, cfg: rr.BoardConfig, bundle: BundleConfig) -> None:
     """Schematic-parity native DRC on the saved fills: must report nothing (board 04).
 
-    Writes ``bundle.parity_drc_reports`` only when the findings differ from the
-    committed copy (kicad-cli stamps a wall-clock ``date``).
+    The comparison runs against the board's own root schematic, project and
+    rules (``_parity_stage``) and is refused unless kicad-cli affirmatively ran
+    it: when it cannot fetch the schematic netlist it says so, exits 0 and
+    writes ``"schematic_parity": []`` -- the array a clean board gets too
+    (Issue #10764: staged without its root sheet, this gate read that skip as
+    ``0 parity``).  Writes ``bundle.parity_drc_reports`` only when the findings
+    differ from the committed copy (kicad-cli stamps a wall-clock ``date``).
     """
     from kicad_tools.cli.kicad_toolchain import finalize_native_drc_report
+    from kicad_tools.cli.runner import parity_skipped_in_output
+    from kicad_tools.drc.geometric import describe_returncode, read_kicad_cli_json_report
 
     with tempfile.TemporaryDirectory(prefix="refresh-bundles-parity-") as tmp:
-        work = _fill_context(staged / cfg.routed_pcb, Path(tmp) / "board")
+        work = _parity_stage(staged, cfg, Path(tmp) / "board")
         report = Path(tmp) / "native-drc.json"
-        run(
+        proc = run(
             [
                 "kicad-cli",
                 "pcb",
@@ -609,17 +721,36 @@ def gate_parity_drc(staged: Path, cfg: rr.BoardConfig, bundle: BundleConfig) -> 
                 str(work),
             ]
         )
-        if not report.is_file():
-            raise GateFailure("kicad-cli DRC (schematic parity) did not run")
+        # This command omits --exit-code-violations, so even findings return zero.
+        failure = "kicad-cli DRC (schematic parity) did not produce a complete report"
+        detail = proc.stderr.strip()[-500:]
+        if proc.returncode:
+            reason = describe_returncode(proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
+            raise GateFailure(f"{failure}: {reason}" + (f": {detail}" if detail else ""))
+        try:
+            data = read_kicad_cli_json_report(report)
+        except ValueError as exc:
+            raise GateFailure(f"{failure}: {exc}" + (f": {detail}" if detail else "")) from exc
+        if parity_skipped_in_output(proc.stdout, proc.stderr):
+            raise GateFailure(
+                "kicad-cli skipped the schematic parity check (it could not fetch the "
+                f"schematic netlist from {cfg.schematic}); an empty parity array is not a "
+                "clean board"
+            )
+        counts = parity_drc_findings(data)
+        types = parity_finding_types(data["schematic_parity"])
         data = finalize_native_drc_report(report)  # Issue #6962: refuses lib findings
         raw = report.read_bytes()
-    counts = parity_drc_findings(data)
+    found = f" ({types})" if types else ""
     log(
         f"  gate kicad-cli DRC (schematic parity): {counts['violations']} violation(s), "
-        f"{counts['unconnected']} unconnected, {counts['parity']} parity"
+        f"{counts['unconnected']} unconnected, {counts['parity']} parity{found}"
     )
     if any(counts.values()):
-        raise GateFailure(f"native DRC (schematic parity) is not clean ({counts})")
+        raise GateFailure(
+            f"native DRC (schematic parity) is not clean ({counts})"
+            + (f": parity findings {types}" if types else "")
+        )
     for target in bundle.parity_drc_reports:
         path = staged / target
         if not path.is_file():
@@ -639,14 +770,55 @@ def _project_archive(cfg: rr.BoardConfig) -> tuple[str, tuple[str, ...]]:
     raise GateFailure("board configuration has no kicad_project.zip archive")
 
 
+def _legacy_project_map(staged: Path, cfg: rr.BoardConfig) -> dict[str, bytes]:
+    """The selected map under the member the archived checked-basename PCB selects.
+
+    Empty for a delivered-layout archive (its map rides in ``derived``) and for a
+    board that selects no map (Issue #10637).
+    """
+    archive, _ = _project_archive(cfg)
+    with zipfile.ZipFile(staged / archive) as existing:
+        return rr.legacy_net_class_map_member(
+            existing.namelist(), staged / cfg.routed_pcb, staged / cfg.schematic, add=True
+        )
+
+
 def bundle_is_stale(staged: Path, cfg: rr.BoardConfig) -> bool:
     archive, search = _project_archive(cfg)
     derived, replaces = rr.delivered_project_members(
         staged / cfg.routed_pcb, staged / cfg.schematic
     )
     return not archive_is_current(
-        staged / archive, [staged / s for s in search], derived=derived, replaces=replaces
+        staged / archive,
+        [staged / s for s in search],
+        derived=derived,
+        replaces=replaces,
+        pinned=_legacy_project_map(staged, cfg),
     )
+
+
+def stage_project_map(staged: Path, cfg: rr.BoardConfig) -> list[str]:
+    """Deliver the selected net-class map inside a legacy ``kicad_project.zip`` (Issue #10637).
+
+    ``kct readiness --verify`` resolves the map an extracted board loads, and a
+    legacy archive keeps the checked PCB basename, so the map is filed under the
+    name that PCB probes.  Every existing member keeps its bytes.  The plain
+    receipt refresh deliberately never adds members to a legacy archive, so the
+    producer that owns the bundle adds it here.
+    """
+    archive, search = _project_archive(cfg)
+    pinned = _legacy_project_map(staged, cfg)
+    if not pinned:
+        return []
+    changed = rr.rebuild_archive(
+        staged / archive,
+        [staged / s for s in search],
+        additional_members=tuple(pinned),
+        pinned=pinned,
+    )
+    if changed:
+        log(f"  {archive}: net-class map delivered {changed}")
+    return changed
 
 
 def check_recipe_drc_preflight(staged: Path, cfg: rr.BoardConfig, *, refresh: bool = False) -> bool:
@@ -869,14 +1041,94 @@ def stage_replot(
     return written
 
 
-def stage_check_report(staged: Path, cfg: rr.BoardConfig, bundle: BundleConfig) -> None:
-    """Write the bundle's ``kct check`` report (board-relative path, so reproducible).
+#: Exit statuses of a check that ran to completion: ``0`` is a pass and ``2``
+#: measured findings.  ``kct check`` and board 04's ``check_manufacturing.py``
+#: share the ``check`` exit ladder; anything else, including a signal, is a
+#: checker that did not finish (Issue #10823).
+CHECK_COMPLETED_EXITS = (0, 2)
+
+
+def check_claims_pass(data: dict) -> bool:
+    """Whether a check report says the board passed, as each producer records it.
+
+    ``kct check`` writes its ``verdict``.  A board-local check script records
+    none and exits on ``meta_checks.overall`` (board 04), so its report claims
+    a pass only with no errors and no warnings under a PASSED rollup.
+    """
+    verdict = data.get("verdict")
+    if verdict is not None:
+        return verdict == "pass"
+    summary, meta = data.get("summary", {}), data.get("meta_checks")
+    return (
+        isinstance(summary, dict)
+        and summary.get("errors") == 0
+        and summary.get("warnings") == 0
+        and isinstance(meta, dict)
+        and meta.get("overall") == "PASSED"
+    )
+
+
+def completed_check_report(report: Path, proc: subprocess.CompletedProcess, label: str) -> bytes:
+    """``report``'s bytes once they describe a check that ran to completion.
+
+    Refuses a checker that exited outside ``CHECK_COMPLETED_EXITS`` however
+    complete the file it left looks, a file that is missing or not a check
+    report (a ``summary`` object and a ``violations`` array), and an exit ``2``
+    run whose report claims a pass.
+    """
+    failure = f"{label} did not produce a complete report"
+    detail = proc.stderr.strip()[-500:]
+    tail = f": {detail}" if detail else ""
+    if proc.returncode not in CHECK_COMPLETED_EXITS:
+        status = (
+            f"was killed by signal {-proc.returncode}"
+            if proc.returncode < 0
+            else f"exited with status {proc.returncode}"
+        )
+        raise GateFailure(f"{failure}: the check {status}{tail}")
+    try:
+        raw = report.read_bytes()
+    except FileNotFoundError:
+        raise GateFailure(f"{label} did not produce a report{tail}") from None
+    except OSError as exc:
+        raise GateFailure(f"{failure}: unreadable ({exc}){tail}") from exc
+    if not raw.strip():
+        raise GateFailure(f"{failure}: the report is empty{tail}")
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except UnicodeDecodeError as exc:
+        raise GateFailure(f"{failure}: the report is not valid UTF-8{tail}") from exc
+    except ValueError as exc:
+        raise GateFailure(f"{failure}: the report is not valid JSON (truncated?){tail}") from exc
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("summary"), dict)
+        or not isinstance(data.get("violations"), list)
+    ):
+        raise GateFailure(
+            f"{failure}: not a check report (no summary object or violations array){tail}"
+        )
+    if proc.returncode == 2 and check_claims_pass(data):
+        raise GateFailure(
+            f"{failure}: the check exited with status 2 (findings measured) but the report "
+            "claims a pass"
+        )
+    return raw
+
+
+def run_check_report(staged: Path, cfg: rr.BoardConfig) -> bytes:
+    """Run the bundle's ``kct check`` (board-relative path, so reproducible); return the report.
 
     A board with a ``check_script`` (board 04) runs that instead, as its gate does.
+    The report is returned only when it describes a check that ran to completion
+    (:func:`completed_check_report`); one that measured findings still is, so
+    ``publish_blocked`` (Issue #10662) and the ``--check`` comparison (Issue
+    #10692) keep reading it.
     """
     with tempfile.TemporaryDirectory(prefix="refresh-bundles-check-") as tmp:
         report = Path(tmp) / "check.json"
         if cfg.check_script is not None:
+            label = cfg.check_script
             command = [
                 sys.executable,
                 str(staged / cfg.check_script),
@@ -885,6 +1137,7 @@ def stage_check_report(staged: Path, cfg: rr.BoardConfig, bundle: BundleConfig) 
             ]
             env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
         else:
+            label = "kct check"
             command = rr.kct(
                 "check",
                 cfg.routed_pcb,
@@ -896,11 +1149,58 @@ def stage_check_report(staged: Path, cfg: rr.BoardConfig, bundle: BundleConfig) 
                 str(report),
             )
             env = None
-        run(command, cwd=staged, env=env)
-        if not report.is_file():
-            raise GateFailure("the check did not produce a report")
-        data = report.read_bytes()
-    _write_targets(staged, bundle.check_reports, data)
+        proc = run(command, cwd=staged, env=env)
+        return completed_check_report(report, proc, label)
+
+
+def stage_check_report(staged: Path, cfg: rr.BoardConfig, bundle: BundleConfig) -> None:
+    """Write the bundle's ``kct check`` report into every committed target."""
+    _write_targets(staged, bundle.check_reports, run_check_report(staged, cfg))
+
+
+def rule_counts(report: bytes) -> dict[tuple[str, str], int] | None:
+    """Count findings by rule and severity. Return ``None`` for an unreadable report."""
+    try:
+        violations = json.loads(report)["violations"]
+        if not isinstance(violations, list):
+            return None
+        counts: dict[tuple[str, str], int] = {}
+        for violation in violations:
+            rule, severity = violation["rule_id"], violation["severity"]
+            if (
+                not isinstance(rule, str)
+                or not rule
+                or not isinstance(severity, str)
+                or not severity
+            ):
+                return None
+            key = (rule, severity)
+            counts[key] = counts.get(key, 0) + 1
+    except (ValueError, KeyError, TypeError):
+        return None
+    return counts
+
+
+def stale_check_reports(
+    board: Path, staged: Path, cfg: rr.BoardConfig, bundle: BundleConfig
+) -> list[str]:
+    """Committed check reports whose per-rule counts differ from the current checker (Issue #10692).
+
+    The refresh only re-runs the checker when the archive is stale, so a bundle
+    that is self-consistent but was checked under older rules would otherwise
+    compare clean.  Counts are compared per rule and severity. The report's bytes also
+    carry archive-level noise that is not checker drift.
+    """
+    committed_targets = [t for t in bundle.check_reports if (board / t).is_file()]
+    if not committed_targets:
+        return []
+    fresh = rule_counts(run_check_report(staged, cfg))
+    stale = []
+    for target in committed_targets:
+        committed = board / target
+        if fresh is None or rule_counts(committed.read_bytes()) != fresh:
+            stale.append(target)
+    return stale
 
 
 def stage_recipe_drc(
@@ -944,6 +1244,19 @@ def stage_recipe_drc(
     log(f"  recipe {proc.stdout.strip().splitlines()[-1] if proc.stdout.strip() else 'run_drc'}")
 
 
+def _same_zip_members(previous: bytes, fresh: Path) -> bool:
+    """Compare the full member inventory and uncompressed contents across ZIP writers."""
+    try:
+        with zipfile.ZipFile(io.BytesIO(previous)) as old, zipfile.ZipFile(fresh) as new:
+            names = old.namelist()
+            if len(set(names)) != len(names) or sorted(names) != sorted(new.namelist()):
+                return False
+            return all(old.read(name) == new.read(name) for name in names)
+    except zipfile.BadZipFile:
+        # A forced export can replace a damaged archive.
+        return False
+
+
 def stage_recipe_manufacturing(staged: Path, cfg: rr.BoardConfig, bundle: BundleConfig) -> None:
     """Regenerate ``output/manufacturing`` through the recipe (board 04, #9536).
 
@@ -954,6 +1267,9 @@ def stage_recipe_manufacturing(staged: Path, cfg: rr.BoardConfig, bundle: Bundle
     Gerber-member and assembly-drawing refresh lands on the final bundle.
     """
     assert bundle.recipe_manufacturing is not None
+    archive_name, _ = _project_archive(cfg)
+    project_zip = staged / archive_name
+    previous = project_zip.read_bytes() if project_zip.is_file() else None
     snippet = (
         "import runpy, sys; from pathlib import Path; "
         "recipe = runpy.run_path(sys.argv[1], run_name='refresh_bundles_recipe'); "
@@ -977,6 +1293,9 @@ def stage_recipe_manufacturing(staged: Path, cfg: rr.BoardConfig, bundle: Bundle
             f"{bundle.recipe_manufacturing} generate_manufacturing failed: "
             f"{proc.stdout[-2000:]}{proc.stderr[-2000:]}"
         )
+    # The recipe rewrites the ZIP even when every delivered member stayed the same.
+    if previous is not None and _same_zip_members(previous, project_zip):
+        project_zip.write_bytes(previous)
     log("  recipe generate_manufacturing: bundle regenerated under the reviewed process")
 
 
@@ -992,6 +1311,9 @@ def refresh_bundle(
     dry_run: bool = False,
     known_issue: list[str] | None = None,
     resolve_known_issue: list[str] | None = None,
+    on_verdict: Callable[[str], None] | None = None,
+    compare_checks: bool = False,
+    on_check_drift: Callable[[list[str]], None] | None = None,
 ) -> list[str]:
     cfg = rr.BOARDS[board.name]
     bundle = BUNDLES[board.name]
@@ -1031,6 +1353,7 @@ def refresh_bundle(
             if bundle.recipe_manufacturing is not None:
                 stage_recipe_manufacturing(staged, cfg, bundle)
             stage_replot(staged, cfg, bundle, saved_drc=saved_drc)
+            stage_project_map(staged, cfg)
             _write_targets(staged, bundle.saved_drc_reports, saved_drc)
             _write_targets(staged, bundle.fill_consistency, _json_bytes(refill["deltas_mm2"]))
             routed = staged / cfg.routed_pcb
@@ -1069,7 +1392,7 @@ def refresh_bundle(
                         "published DRC preflight disagrees with output/drc_report.json"
                     )
 
-        return rr.repin_staged(
+        would_publish = rr.repin_staged(
             board,
             staged,
             cfg,
@@ -1080,13 +1403,152 @@ def refresh_bundle(
             known_issue=known_issue,
             resolve_known_issue=resolve_known_issue,
             after_manifest=after_manifest if stale else None,
+            on_verdict=on_verdict,
         )
+        if compare_checks and not stale:
+            # Issue #10692: a current archive skips the checker above, so compare
+            # the committed per-rule counts to a fresh run here.  A plain refresh
+            # republishes none of them (Issue #10727), so they are reported apart.
+            check_drift = [
+                target
+                for target in stale_check_reports(board, staged, cfg, bundle)
+                if target not in would_publish
+            ]
+            would_publish.extend(check_drift)
+            if on_check_drift is not None:
+                on_check_drift(check_drift)
+        return would_publish
+
+
+def committed_checked_at(board: Path) -> str:
+    """The ``checked_at`` a board's committed ``readiness.json`` was pinned at (Issue #10692)."""
+    report = json.loads((board / "output" / "readiness.json").read_text())
+    return report["checked_at"]
+
+
+def _source_date_epoch(checked_at: str) -> str:
+    """``SOURCE_DATE_EPOCH`` for an ISO ``checked_at``; the ``Z`` suffix parses on 3.10 too."""
+    return str(int(datetime.fromisoformat(checked_at.replace("Z", "+00:00")).timestamp()))
+
+
+def repair_command(
+    board: Path, checked_at: str, *, force_replot: bool, input_args: Sequence[str] = ()
+) -> str:
+    """This driver's invocation, without ``--check``, that republishes ``board`` (Issue #10727).
+
+    A plain run needs ``--checked-at`` (``--check`` reads the committed value for
+    itself), and only a re-plot re-runs the checker on a current archive, so that
+    repair adds ``--force-replot``.
+    """
+    where = (
+        board.relative_to(REPO_ROOT).as_posix() if board.is_relative_to(REPO_ROOT) else str(board)
+    )
+    args = [
+        where,
+        *(["--force-replot"] if force_replot else []),
+        *input_args,
+        "--checked-at",
+        checked_at,
+    ]
+    return f"{DRIVER} {shlex.join(args)}"
+
+
+def _repair_input_args(args: argparse.Namespace) -> list[str]:
+    """Preserve the producer inputs and receipt edits used for this preview."""
+    inputs = []
+    for flag, path in (("--reuse-erc", args.reuse_erc), ("--build-dir", args.build_dir)):
+        if path is not None:
+            inputs.extend([flag, str(path.resolve())])
+    for flag, values in (
+        ("--known-issue", args.known_issue),
+        ("--resolve-known-issue", args.resolve_known_issue),
+    ):
+        for value in values:
+            inputs.extend([flag, value])
+    return inputs
+
+
+def drift_exit_status(
+    drift: dict[str, list[str]],
+    refused: list[str] | None = None,
+    blocked: list[str] | None = None,
+    *,
+    check_only: dict[str, list[str]] | None = None,
+    boards: dict[str, Path] | None = None,
+    anchors: dict[str, str] | None = None,
+    force_replot: bool = False,
+    input_args: Sequence[str] = (),
+) -> int:
+    """The ``--check`` verdict (Issue #10692).
+
+    1 when any board would publish, was refused by a gate, or does not verify
+    ready (a ``blocked`` receipt, Issue #10662 -- the nightly stays red for
+    such a board until its defect is fixed); else 0.  The "clean" line is only
+    printed when none of those happened, so a red run never reads as clean.
+
+    Each drifted board is followed by the invocation that repairs it
+    (Issue #10727), in one of two classes.  Files a plain refresh would publish
+    are repaired by that refresh.  ``check_only[name]`` are the committed check
+    reports the ``--check`` comparison added: the archive is current, so a
+    plain refresh never re-runs the checker and leaves them stale.  Only a
+    re-plot does, and it regenerates the whole bundle -- measured on Board 04,
+    ``--force-replot`` would have republished five files including both ZIPs
+    while both check reports already agreed.  ``boards`` and ``anchors`` carry
+    each board's path and the ``checked_at`` it was checked at.  ``drift``,
+    ``check_only``, ``boards`` and ``anchors`` are keyed by the board's resolved
+    path, not its basename: two inputs may share a basename (Issue #10727), and
+    the printed repair must name the directory that drifted.  Only the header
+    label shows the basename.
+    """
+    refused, blocked = refused or [], blocked or []
+    check_only, boards, anchors = check_only or {}, boards or {}, anchors or {}
+    if not (drift or refused or blocked):
+        log("== --check: every bundle reproduces on the pinned toolchain; nothing to publish")
+        return 0
+    for key, files in drift.items():
+        name = Path(key).name
+        log(f"== --check DRIFT {name}: a fresh run would publish {len(files)} file(s)")
+        for path in files:
+            log(f"    {path}")
+        replot = force_replot or bool(check_only.get(key))
+        if check_only.get(key):
+            log(
+                "  --check: committed check report(s) disagree with a fresh checker run while "
+                "the archive is current. A plain refresh does not re-run the checker, so it "
+                "leaves them stale; re-run with --force-replot, which does, on the pinned "
+                "toolchain and commit the result:"
+            )
+        elif force_replot:
+            log("  Repeat the requested re-plot on the pinned toolchain and commit its output.")
+        else:
+            log(
+                "  --check: the committed bundle disagrees with a fresh run. Refresh it with "
+                "this driver (without --check) on the pinned toolchain and commit the result:"
+            )
+        if key in boards and key in anchors:
+            command = repair_command(
+                boards[key], anchors[key], force_replot=replot, input_args=input_args
+            )
+            log(f"    {command}")
+        if replot:
+            log(
+                "  A forced re-plot regenerates the whole bundle: that commit also carries the "
+                "re-plotted archives, not only the check report."
+            )
+    for name in refused:
+        log(f"== --check REFUSED {name}: a gate refused the fresh run; drift is unknown")
+    for name in blocked:
+        log(f"== --check BLOCKED {name}: the board does not verify ready (not drift)")
+    return 1
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     parser.add_argument("boards", nargs="+", type=Path, help="board directories")
-    parser.add_argument("--checked-at", required=True, help="ISO timestamp for readiness.json")
+    parser.add_argument(
+        "--checked-at",
+        help="ISO timestamp for readiness.json (with --check: defaults to each board's committed value)",
+    )
     parser.add_argument("--reuse-erc", type=Path, help="replay ERC reports saved by --save-erc")
     parser.add_argument("--save-erc", type=Path, help="keep the native ERC reports here")
     parser.add_argument(
@@ -1098,6 +1560,11 @@ def main(argv: list[str] | None = None) -> int:
         "--force-replot", action="store_true", help="re-plot even if the bundle is current"
     )
     parser.add_argument("--dry-run", action="store_true", help="run every gate, publish nothing")
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="publish nothing; exit 1 when any bundle would publish files (Issue #10692)",
+    )
     parser.add_argument(
         "--known-issue",
         action="append",
@@ -1113,41 +1580,98 @@ def main(argv: list[str] | None = None) -> int:
         help="drop a recorded known issue by number (repeatable, Issue #7323)",
     )
     args = parser.parse_args(argv)
+    if not args.checked_at and not args.check:
+        parser.error("--checked-at is required unless --check reads each board's committed value")
     # Issue #9536: anchor every exporter wall-clock stamp (manifest
     # ``generated_at``, README ``Generated at``, report date -- and weasyprint
-    # PDF metadata) to ``--checked-at`` via the reproducible-builds
+    # PDF metadata) to the board's ``checked_at`` via the reproducible-builds
     # ``SOURCE_DATE_EPOCH`` convention, so a repeated publish with the same
-    # inputs writes byte-identical evidence.  ``setdefault`` keeps an explicit
-    # caller override.
-    try:
-        from datetime import datetime as _dt
-
-        _anchored = str(int(_dt.fromisoformat(args.checked_at).timestamp()))
-        os.environ.setdefault("SOURCE_DATE_EPOCH", _anchored)
-    except ValueError:
-        parser.error(f"--checked-at is not an ISO timestamp: {args.checked_at}")
+    # inputs writes byte-identical evidence.  It is set per board, because
+    # ``--check`` takes each board's own committed anchor; a value already in
+    # the environment is an explicit caller override and is kept.
+    ambient_epoch = os.environ.get("SOURCE_DATE_EPOCH")
     status = 0
+    drift: dict[str, list[str]] = {}
+    check_only: dict[str, list[str]] = {}
+    boards: dict[str, Path] = {}
+    anchors: dict[str, str] = {}
+    refused: list[str] = []
+    blocked: list[str] = []
     for board in args.boards:
         board = board.resolve()
         if board.name not in BUNDLES:
             parser.error(f"{board.name}: no bundle configuration (known: {sorted(BUNDLES)})")
         log(f"== {board.name}")
+        verdict = rr.Verdict()
+        if args.checked_at:
+            checked_at, origin = args.checked_at, "--checked-at"
+        else:
+            origin = f"{board.name}: committed checked_at"
+            try:
+                checked_at = committed_checked_at(board)
+            except (OSError, KeyError, ValueError):
+                parser.error(f"{origin} is unreadable in output/readiness.json")
         try:
-            for name in refresh_bundle(
+            anchored = _source_date_epoch(checked_at)
+        except ValueError:
+            parser.error(f"{origin} is not an ISO timestamp: {checked_at}")
+        key = str(board)
+        boards[key] = board
+        anchors[key] = checked_at
+        added: list[str] = []
+        if ambient_epoch is None:
+            os.environ["SOURCE_DATE_EPOCH"] = anchored
+        try:
+            would_publish = refresh_bundle(
                 board,
-                args.checked_at,
+                checked_at,
                 reuse_erc=args.reuse_erc,
                 save_erc=args.save_erc,
                 build_dir=args.build_dir.resolve() if args.build_dir else None,
                 force_replot=args.force_replot,
-                dry_run=args.dry_run,
+                dry_run=args.dry_run or args.check,
+                compare_checks=args.check,
                 known_issue=args.known_issue,
                 resolve_known_issue=args.resolve_known_issue,
-            ):
-                log(f"    {name}")
+                on_verdict=verdict.publish,
+                on_check_drift=added.extend,
+            )
+            for name in would_publish:
+                if name not in added:
+                    log(f"    {name}")
+            if added:
+                check_only[key] = added
+                log(
+                    f"  --check: {len(added)} committed check report(s) whose per-rule counts "
+                    "differ from a fresh run (not counted above):"
+                )
+                for name in added:
+                    log(f"    {name}")
+            if would_publish:
+                drift[key] = would_publish
         except GateFailure as exc:
             log(f"  REFUSED: {exc} -- nothing published for {board.name}")
             status = 1
+            refused.append(board.name)
+            continue
+        if verdict.status != "ready":
+            log(f"  BLOCKED: {board.name} does not verify ready (exit 1)")
+            status = 1
+            blocked.append(board.name)
+    if args.check:
+        status = (
+            drift_exit_status(
+                drift,
+                refused=refused,
+                blocked=blocked,
+                check_only=check_only,
+                boards=boards,
+                anchors=anchors,
+                force_replot=args.force_replot,
+                input_args=_repair_input_args(args),
+            )
+            or status
+        )
     return status
 
 

@@ -99,10 +99,14 @@ def _make_violation(
     }
 
 
-def _make_kct_json(violations: list[dict]) -> str:
+def _make_kct_json(violations: list[dict], summary_extra: dict | None = None) -> str:
     """Build a ``kct check --format json`` payload around a violation list.
 
     Mirrors ``src/kicad_tools/cli/drc_cmd.py::output_json``.
+    ``summary_extra`` merges extra ``summary`` keys into the payload -- the
+    Issue #9706 tests use it for ``coverage_blocking_unknown``, the only
+    incomplete-run signal that survives ``--errors-only`` (an info
+    ``<rule>_incomplete`` record does not).
     """
     payload = {
         "source": "synthetic.kicad_pcb",
@@ -110,6 +114,7 @@ def _make_kct_json(violations: list[dict]) -> str:
         "summary": {
             "errors": sum(1 for v in violations if v.get("severity") == "error"),
             "warnings": sum(1 for v in violations if v.get("severity") != "error"),
+            **(summary_extra or {}),
         },
         "violations": violations,
     }
@@ -587,6 +592,129 @@ class TestIdentityAllowance:
         assert "REPAIRED_NET" in msg
         assert "delete its allowance entry" in msg
 
+    def test_incomplete_pass_fails_as_did_not_run_not_stale(self) -> None:
+        """Issue #9706: an incomplete ``mask_to_copper`` pass (info
+        ``mask_to_copper_incomplete`` record, zero findings -- the shape a
+        host without the qualified native toolchain produces, e.g. bare
+        ubuntu-latest CI) must fail the gate as "did not run", never as
+        stale: the old behaviour told authors to delete healthy allowance
+        entries off a pass that never executed."""
+        violations = [_make_violation("mask_to_copper_incomplete", severity="info")]
+        allowance = {("mask_to_copper", "GND"): 8858, ("mask_to_copper", "VOUT"): 8858}
+        with self._stub_kct(_make_kct_json(violations)):
+            passed, msg, _errors = self.helper.check_file(
+                Path("synthetic.kicad_pcb"), allowed=0, allowance=allowance
+            )
+        assert not passed
+        assert "did not run" in msg
+        assert "mask_to_copper_incomplete" in msg
+        assert "native KiCad toolchain required" in msg
+        assert "Stale identity allowance" not in msg
+
+    def test_incomplete_pass_keeps_stale_arm_for_completed_rules(self) -> None:
+        """The incomplete arm silences stale text only for the rule that
+        did not run; a COMPLETED rule's stale entry still surfaces (Issue
+        #9706: stale detection for rules that did complete is unchanged --
+        ``test_stale_entry_fails_the_gate`` above is the all-completed
+        control)."""
+        violations = [
+            _make_violation("mask_to_copper_incomplete", severity="info"),
+            _make_violation("physical_copper_gap", nets=["GND"]),
+        ]
+        allowance = {
+            ("mask_to_copper", "GND"): 8858,
+            ("physical_copper_gap", "GND"): 8858,
+            ("physical_copper_gap", "REPAIRED_NET"): 8858,
+        }
+        with self._stub_kct(_make_kct_json(violations)):
+            passed, msg, _errors = self.helper.check_file(
+                Path("synthetic.kicad_pcb"), allowed=0, allowance=allowance
+            )
+        assert not passed
+        assert "did not run" in msg
+        assert "Stale identity allowance" in msg
+        assert "REPAIRED_NET" in msg
+
+    def test_incomplete_marker_via_summary_fails_as_did_not_run(self) -> None:
+        """Filtered reports can carry the coverage gap only in the summary."""
+        payload = _make_kct_json([], {"coverage_blocking_unknown": ["mask_to_copper"]})
+        allowance = {("mask_to_copper", "GND"): 8858, ("mask_to_copper", "VOUT"): 8858}
+        with self._stub_kct(payload):
+            passed, msg, _errors = self.helper.check_file(
+                Path("synthetic.kicad_pcb"), allowed=0, allowance=allowance
+            )
+        assert not passed
+        assert "did not run" in msg
+        assert "mask_to_copper" in msg
+        assert "native KiCad toolchain required" in msg
+        assert "Stale identity allowance" not in msg
+
+    def test_gate_keeps_info_markers_for_a_rule_with_identity_allowances(self):
+        marker = _make_violation("silk_over_copper_incomplete", severity="info")
+
+        def check(cmd, **kwargs):
+            records = [] if "--errors-only" in cmd else [marker]
+            return subprocess.CompletedProcess(cmd, 0, _make_kct_json(records), "")
+
+        with patch.object(subprocess, "run", side_effect=check):
+            passed, message, errors = self.helper.check_file(
+                Path("synthetic.kicad_pcb"),
+                allowed=0,
+                allowance={("silk_over_copper", "GND"): 9706},
+            )
+        assert not passed and errors == 0
+        assert "silk_over_copper did not run" in message
+        assert "Stale identity allowance" not in message
+
+    @pytest.mark.parametrize("report", ["info", "summary", "legacy-summary"])
+    def test_required_mask_pass_survives_removing_last_allowance(self, report):
+        def check(cmd, **kwargs):
+            mask = _make_violation("mask_to_copper_incomplete", severity="info")
+            if report == "info":
+                payload = _make_kct_json([] if "--errors-only" in cmd else [mask])
+            else:
+                data = {"summary": {"errors": 0, "coverage_blocking_unknown": ["mask_to_copper"]}}
+                if report == "summary":
+                    data["violations"] = []
+                payload = json.dumps(data)
+            return subprocess.CompletedProcess(cmd, 0, payload, "")
+
+        with patch.object(subprocess, "run", side_effect=check):
+            passed, message, errors = self.helper.check_file(Path("strict.kicad_pcb"), allowed=0)
+        assert not passed and errors == 0
+        assert "mask_to_copper did not run" in message
+
+    @pytest.mark.parametrize("unknown,expected_pass", [(["mask_to_copper"], False), ([], True)])
+    def test_summary_only_report_preserves_allowance_coverage(self, unknown, expected_pass):
+        summary: dict[str, object] = {"errors": 0}
+        if unknown:
+            summary["coverage_blocking_unknown"] = unknown
+        with self._stub_kct(json.dumps({"summary": summary}), returncode=0):
+            passed, message, errors = self.helper.check_file(
+                Path("synthetic.kicad_pcb"), allowed=0, allowance={("mask_to_copper", "GND"): 9706}
+            )
+        assert passed is expected_pass and errors == 0
+        if unknown:
+            assert "mask_to_copper did not run" in message
+
+    def test_incomplete_marker_for_rule_without_allowance_ignored(self) -> None:
+        """An ``<rule>_incomplete`` record for a rule with NO allowance
+        entries (``physical_copper_gap_incomplete``, info) is not this
+        gate's business: the verdict is unchanged, because the incomplete
+        detection is scoped to the rules the board actually judges by
+        identity (Issue #9706)."""
+        violations = [
+            _make_violation("physical_copper_gap_incomplete", severity="info"),
+            _make_violation("mask_to_copper", nets=["GND"]),
+        ]
+        allowance = {("mask_to_copper", "GND"): 8858}
+        with self._stub_kct(_make_kct_json(violations)):
+            passed, _msg, errors = self.helper.check_file(
+                Path("synthetic.kicad_pcb"), allowed=0, allowance=allowance
+            )
+        assert passed
+        assert errors == 0
+
     def test_advisory_findings_are_never_unallowed(self) -> None:
         """Advisory connectivity records carry no identity judgment: they
         stay out of the unallowed list (and the count) entirely."""
@@ -603,18 +731,18 @@ class TestIdentityAllowance:
         assert errors == 0
         assert "connectivity=1" in msg
 
-    def test_release_allowances_cite_the_tracker(self) -> None:
-        """Every shipped identity_allowances entry cites issue #8858 (the
-        umbrella that stays open until the last gate skip is gone), keys a
-        rule the identity model covers, and points at a release PCB that
-        exists in the tree."""
+    def test_release_boards_count_mask_findings(self) -> None:
+        """#9706 removed the five release boards' mask allowances."""
         import yaml
 
         data = yaml.safe_load((REPO_ROOT / ".github" / "routed-drc-tolerance.yml").read_text())
         raw = data.get("identity_allowances", {})
-        assert raw, "identity_allowances block disappeared from the YAML"
         for key, rules in raw.items():
             assert (REPO_ROOT / key).is_file(), f"allowance keys a missing PCB: {key}"
+            if key.startswith(
+                ("boards/01-", "boards/02-", "boards/03-", "boards/05-", "boards/07-")
+            ):
+                assert "mask_to_copper" not in rules, f"{key} exempts real solder-mask findings"
             for rule_id, identities in rules.items():
                 assert rule_id in self.helper_identity_rules(), (
                     f"{key}: rule {rule_id!r} is not identity-keyed by "
@@ -714,25 +842,83 @@ class TestMfrCliOverride:
         assert "jlcpcb-tier1" in out
 
 
-@pytest.mark.parametrize("meta_status", ["PASSED", "FAILED"])
-def test_reviewed_paid_drill_gate_requires_complete_meta_checks(monkeypatch, meta_status):
-    module = _load_internal_module()
+def _stub_paid_drill_gate(monkeypatch, module, *, meta_status, mask_payload: str):
+    """Answer the board04 dispatch's two subprocesses: the reviewed checker and
+    the public ``kct check`` whose ``mask_to_copper`` population the gate adds."""
 
     def run(cmd, **kwargs):
         assert cmd[0] == sys.executable
-        assert Path(cmd[1]).name == "check_manufacturing.py"
-        assert Path(cmd[2]) == module.PAID_DRILL_BOARD
-        data = json.loads(_make_kct_json([]))
-        data["meta_checks"] = {"overall": meta_status}
-        Path(cmd[-1]).write_text(json.dumps(data))
-        return subprocess.CompletedProcess(cmd, 0, "", "")
+        if Path(cmd[1]).name == "check_manufacturing.py":
+            assert Path(cmd[2]) == module.PAID_DRILL_BOARD
+            data = json.loads(_make_kct_json([]))
+            data["meta_checks"] = {"overall": meta_status}
+            Path(cmd[-1]).write_text(json.dumps(data))
+            return subprocess.CompletedProcess(cmd, 0, "", "")
+        assert cmd[1:5] == ["-m", "kicad_tools.cli", "check", str(module.PAID_DRILL_BOARD)]
+        return subprocess.CompletedProcess(
+            cmd, 2 if '"severity": "error"' in mask_payload else 0, mask_payload, ""
+        )
 
     monkeypatch.setattr(module.subprocess, "run", run)
+
+
+@pytest.mark.parametrize("meta_status", ["PASSED", "FAILED"])
+def test_reviewed_paid_drill_gate_requires_complete_meta_checks(monkeypatch, meta_status):
+    module = _load_internal_module()
+    _stub_paid_drill_gate(
+        monkeypatch, module, meta_status=meta_status, mask_payload=_make_kct_json([])
+    )
     if meta_status == "PASSED":
         assert module.count_errors(module.PAID_DRILL_BOARD, "jlcpcb-tier1")[0] == 0
     else:
         with pytest.raises(RuntimeError, match="meta-checks"):
             module.count_errors(module.PAID_DRILL_BOARD, "jlcpcb-tier1")
+
+
+def test_reviewed_paid_drill_gate_counts_the_public_mask_population(monkeypatch):
+    """Issue #10740: the reviewed validator does not select ``mask_to_copper``.
+
+    The gate adds the public check's mask errors to the reviewed count and
+    reads nothing else from that report: its stock-tier1 via dimensions are
+    the paid process's reviewed override, not a regression.
+    """
+    module = _load_internal_module()
+    payload = _make_kct_json(
+        [
+            _make_violation("mask_to_copper", message="Mask-to-copper overlap: opening pad:U2/25"),
+            _make_violation("mask_to_copper", severity="warning"),
+            _make_violation("dimension_via_drill"),
+        ]
+    )
+    _stub_paid_drill_gate(monkeypatch, module, meta_status="PASSED", mask_payload=payload)
+    blocking, advisory, outcome = module.count_errors(module.PAID_DRILL_BOARD, "jlcpcb-tier1")
+    assert blocking == 1 and outcome.raw_blocking == 1 and not outcome.applied
+    assert advisory == {}
+
+
+@pytest.mark.parametrize(
+    "incomplete",
+    [
+        {"violations": [_make_violation("mask_to_copper_incomplete", severity="info")]},
+        {
+            "violations": [],
+            "mask_copper_assessments": [
+                {"coverage": "incomplete", "reasons": ["F.Mask: unattributed native mask region"]}
+            ],
+        },
+    ],
+    ids=["incomplete_record", "incomplete_assessment"],
+)
+def test_reviewed_paid_drill_gate_fails_closed_when_the_mask_pass_did_not_run(
+    monkeypatch, incomplete
+):
+    """Zero findings from a pass that measured nothing are not a clean board."""
+    module = _load_internal_module()
+    _stub_paid_drill_gate(
+        monkeypatch, module, meta_status="PASSED", mask_payload=json.dumps(incomplete)
+    )
+    with pytest.raises(RuntimeError, match="mask_to_copper did not run to completion"):
+        module.count_errors(module.PAID_DRILL_BOARD, "jlcpcb-tier1")
 
 
 def test_reviewed_paid_drill_gate_rejects_wrong_process():

@@ -1016,6 +1016,45 @@ class TestPhysicalLayerGraph:
         pcb.get_footprint("J1").pads[0].shape = shape
         assert resolve_current_path(pcb, _trunk_spec()).status == "unresolved"
 
+    def _collector_board(self, start, rotation=0, tab_start=0.4):
+        from kicad_tools.sexp import parse_string
+
+        pcb = _t_network_pcb()
+        pad = pcb.get_footprint("J1").pads[0]
+        pad.type, pad.shape, pad.drill = "smd", "custom", 0.0
+        pad.layers, pad.rotation = ["F.Cu"], rotation
+        pad._sexp_node = parse_string(
+            f'(pad "1" smd custom (at 0 0 {rotation}) (size 1 1) (layers "F.Cu")'
+            " (options (clearance outline) (anchor rect))"
+            f" (primitives (gr_poly (pts (xy {tab_start} -0.75) (xy 3 -0.75)"
+            f" (xy 3 0.75) (xy {tab_start} 0.75)) (width 0) (fill yes))))"
+        )
+        pcb.segments[0].start = start
+        return pcb
+
+    @pytest.mark.parametrize(
+        ("start", "rotation", "tab_start", "status"),
+        [
+            ((22.25, 50.4), 0, 0.4, "resolved"),
+            ((20.4, 47.75), 90, 0.4, "resolved"),
+            ((20.0, 50.7), 0, 0.4, "unresolved"),  # Empty bounding-box corner.
+            ((22.25, 50.4), 0, 1.0, "unresolved"),  # Island separated from anchor.
+        ],
+    )
+    def test_custom_collector_contact(self, start, rotation, tab_start, status):
+        pcb = self._collector_board(start, rotation, tab_start)
+        assert resolve_current_path(pcb, _trunk_spec()).status == status
+
+    def test_custom_collector_lateral_track_contact(self):
+        pcb = self._collector_board((22.25, 50.4))
+        pcb.add_trace((21, 49), (22, 49), width=1, layer="F.Cu", net="NET1")
+        assert resolve_current_path(pcb, _trunk_spec()).status == "unresolved"
+
+    def test_custom_collector_overlapping_via_ring(self):
+        pcb = self._collector_board((22.25, 50.4))
+        pcb.add_via(21, 48.9, size=1.2, drill=0.3, net="NET1")
+        assert resolve_current_path(pcb, _trunk_spec()).status == "unresolved"
+
     def test_roundrect_clipped_corner_not_copper(self):
         pcb = _t_network_pcb()
         pad = pcb.get_footprint("J1").pads[0]

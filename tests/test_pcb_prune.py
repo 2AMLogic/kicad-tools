@@ -2909,6 +2909,19 @@ def test_prune_removes_verified_pour_branch_and_second_pass_is_quiet(tmp_path, c
     assert _snapshot(tmp_path) == again
 
 
+def test_pour_stub_via_removal_is_listed_in_removed_vias(tmp_path, capsys):
+    """Issue #10819: ``removed_vias`` must agree with ``vias_removed`` for pour stubs."""
+    from tests.test_pour_stub_10137 import require_native_refill
+
+    require_native_refill()
+    path = _pour_board(tmp_path, "connected", via=True)
+    assert _pour_run(path) == 0
+    out = json.loads(capsys.readouterr().out)
+    (net,) = out["nets"]
+    assert net["vias_removed"] == 1
+    assert net["removed_vias"] == [{"at": [6.0, 5.0]}]
+
+
 def test_prune_keeps_sole_plane_bridge(tmp_path, capsys):
     from tests.test_pour_stub_10137 import require_native_refill
 

@@ -1,11 +1,11 @@
 {
-  "after_sha256": "716d270e82df33950d7bc65c27aecc02cd4932ca9c6112429361a13db21791fb",
-  "before_sha256": "716d270e82df33950d7bc65c27aecc02cd4932ca9c6112429361a13db21791fb",
+  "after_sha256": "cc49279ef5190700ebde75bd91a7137bd3b302d641fc40a39076eb68517df891",
+  "before_sha256": "cc49279ef5190700ebde75bd91a7137bd3b302d641fc40a39076eb68517df891",
   "byte_identical": true,
   "fill_identical": true,
   "native_rule_sha256": {
-    ".kicad_dru": "51c411e4dbbb48d70364da6ada60a327b4c61ad718c503b5db7503836919d2b3",
-    ".kicad_pro": "631b225f4cd529c8a2d8ce94d5e40cbedb01139984528a132430dcc3adae63b7"
+    ".kicad_dru": "c6cc909f1b1fe676c8a21f75ad028bd079a463d3ae4903876a6ce617fdbef51c",
+    ".kicad_pro": "285bd5ec73c3129d76ec70544309fd2e794f9df53df4bb23b0d439219b9a0f5a"
   },
   "native_unconnected_items": 0,
   "native_violations": 0,

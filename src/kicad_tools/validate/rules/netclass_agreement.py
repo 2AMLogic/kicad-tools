@@ -20,8 +20,9 @@ geometric width-step audit over the board alone; this one needs the PCB *path*
 Resolution is :func:`kicad_tools.core.project_clearance.authored_netclass_widths`
 -- native priority/inheritance semantics, exact assignments and patterns, and
 non-``Default`` classes only.  ``Default``'s width is the board-wide base owned
-by the fab tier / ``--trace-width``, so it is out of this rule's reach: a net
-that resolves to ``Default`` is never reported.
+by the fab tier / ``--trace-width``, so it is excluded from width comparisons.
+An explicit named sidecar class that resolves only to ``Default`` in KiCad is
+a class assignment mismatch (#10894).
 
 Severity is ``warning`` (and the ids are advisory in
 ``DRCChecker.RULE_CATEGORY``): a hand-edited class is legitimate until the
@@ -44,7 +45,7 @@ from __future__ import annotations
 
 import math
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -71,12 +72,59 @@ def _number(value: Any) -> float | None:
     return float(value)
 
 
+Pt = tuple[float, float]
+
+
+def pad_escape_reach(pad_size: tuple[float, ...], class_width: float, clearance: float) -> float:
+    """Landing radius of a class pad-escape neck, measured from the pad attachment.
+
+    The radius :func:`_pad_necks` exempts a necked leg to. A writer that
+    emits a leg narrower than its class must land it inside this radius, or
+    the audit reports it (Issue #9424: the pour-completion weld).
+    """
+    from kicad_tools.router.lattice.geometry import DEFAULT_FINE_PITCH_MM, pad_stub_radius
+
+    return pad_stub_radius(DEFAULT_FINE_PITCH_MM, *pad_size) + class_width / 2 + clearance
+
+
+def _dogleg_lands(start: Pt, finish: Pt, path_length: float, reach: float) -> bool:
+    """Whether a two-leg neck from ``start`` to ``finish`` is one 45-degree pad dogleg.
+
+    Its landing is within ``reach`` of the attachment and its path length is
+    exactly that of a monotone 45-degree dogleg: ``max(dx, dy) + (sqrt(2) -
+    1) * min(dx, dy)``.  ``reach`` already carries ``DRC_TOLERANCE``.
+    """
+    dx, dy = abs(finish[0] - start[0]), abs(finish[1] - start[1])
+    dogleg = max(dx, dy) + (math.sqrt(2) - 1) * min(dx, dy)
+    return math.hypot(dx, dy) <= reach and abs(path_length - dogleg) <= DRC_TOLERANCE
+
+
+def pad_escape_lands(points: Sequence[Pt], reach: float) -> bool:
+    """Whether the equal-width stub ``points`` is one pad-escape neck.
+
+    ``points`` is a written stub polyline whose first point lies on its own
+    pad; ``reach`` is :func:`pad_escape_reach` for that pad.  True exactly
+    when :func:`_pad_necks` would exempt every leg against the class width:
+    a straight leg landing inside ``reach``, or one 45-degree dogleg
+    (:func:`_dogleg_lands`).  Anything longer, or that bends more than once,
+    is copper below class and is reported.
+    """
+    if len(points) not in (2, 3):
+        return False
+    limit = reach + DRC_TOLERANCE
+    first = math.dist(points[0], points[1])
+    if first > limit:
+        return False
+    if len(points) == 2:
+        return True
+    return _dogleg_lands(points[0], points[2], first + math.dist(points[1], points[2]), limit)
+
+
 def _pad_necks(pcb: PCB, tracks: list[Segment], class_width: float, clearance: float) -> set[int]:
     """Identify a pad entry and its optional second leg in saved copper."""
     from shapely import Point, STRtree  # type: ignore[import-untyped]
 
     from kicad_tools.core.layers import via_spans_layer
-    from kicad_tools.router.lattice.geometry import DEFAULT_FINE_PITCH_MM, pad_stub_radius
     from kicad_tools.schema.pcb import Arc, iter_copper_pads
 
     from .clearance import _pad_on_layer, _pad_polygon
@@ -109,7 +157,7 @@ def _pad_necks(pcb: PCB, tracks: list[Segment], class_width: float, clearance: f
         # kct route refines at or below its fine pitch, and subtracts the
         # base agent radius from the class's width/clearance expansion.
         # The saved board lacks that lattice. Use its conservative reach.
-        reach = pad_stub_radius(DEFAULT_FINE_PITCH_MM, *pad.size) + class_width / 2 + clearance
+        reach = pad_escape_reach(tuple(pad.size), class_width, clearance)
         for k in index.query(copper, predicate="covers"):
             node = nodes[k]
             if _pad_on_layer(pad, node[0]):
@@ -142,14 +190,8 @@ def _pad_necks(pcb: PCB, tracks: list[Segment], class_width: float, clearance: f
             if other not in lengths or abs(next_track.width - track.width) > DRC_TOLERANCE:
                 continue
             finish = next_track.end if next_track.start == tip else next_track.start
-            # A 45-degree pad dogleg moves monotonically towards the landing:
-            # its path length is max(dx,dy) + (sqrt(2) - 1) * min(dx,dy).
-            dx, dy = abs(finish[0] - start[0]), abs(finish[1] - start[1])
-            dogleg = max(dx, dy) + (math.sqrt(2) - 1) * min(dx, dy)
-            if (
-                math.hypot(dx, dy) <= reach
-                and abs(lengths[i] + lengths[other] - dogleg) <= DRC_TOLERANCE
-            ):
+            # A 45-degree pad dogleg moves monotonically towards the landing.
+            if _dogleg_lands(start, finish, lengths[i] + lengths[other], reach):
                 necks.add(other)
     return necks
 
@@ -184,6 +226,7 @@ def check_netclass_agreement(
     from kicad_tools.core.project_clearance import (
         authored_netclass_clearances,
         authored_netclass_widths,
+        resolved_netclass_names,
     )
 
     from .netclass_clearance_copper import load_project
@@ -194,34 +237,40 @@ def check_netclass_agreement(
 
     net_names = {num: net.name for num, net in pcb.nets.items() if net.name}
     try:
-        authored = authored_netclass_widths(project, list(net_names.values()))
+        authored = authored_netclass_widths(project, net_names.values())
+        resolved_names = resolved_netclass_names(project, net_names.values())
         clearances = authored_netclass_clearances(project, net_names.values())
     except Exception:  # noqa: BLE001 - a project the resolver can't model is a silent pass
         return results
-    if not authored:
+    if not authored and not resolved_names:
         return results
 
     findings: list[tuple[tuple[str, str], DRCViolation]] = []
 
     # --- sidecar vs project -------------------------------------------------
-    for net, resolved in authored.items():
+    for net, resolved_class in resolved_names.items():
         entry = net_class_map.get(net)
         if entry is None:
             continue
+        resolved = authored.get(net)
         side_class = getattr(entry, "name", None)
         side_width = _number(getattr(entry, "trace_width", None))
         problems: list[str] = []
-        if isinstance(side_class, str) and side_class and side_class != resolved.source_class:
-            problems.append(
-                f"sidecar class {side_class!r} but project resolves {resolved.source_class!r}"
-            )
-        if side_width is not None and abs(side_width - resolved.width) > DRC_TOLERANCE:
+        if isinstance(side_class, str) and side_class and side_class != resolved_class:
+            problems.append(f"sidecar class {side_class!r} but project resolves {resolved_class!r}")
+        # Width comparison only for a non-Default class that supplies a width.
+        if (
+            resolved is not None
+            and side_width is not None
+            and abs(side_width - resolved.width) > DRC_TOLERANCE
+        ):
             problems.append(
                 f"sidecar trace_width {side_width:.3f}mm but project class "
                 f"{resolved.source_class!r} track_width {resolved.width:.3f}mm"
             )
         if not problems:
             continue
+        width_problem = resolved is not None and side_width is not None
         findings.append(
             (
                 (RULE_SIDECAR_MISMATCH, net),
@@ -229,9 +278,9 @@ def check_netclass_agreement(
                     rule_id=RULE_SIDECAR_MISMATCH,
                     severity="warning",
                     message=f"Net {net!r}: " + "; ".join(problems),
-                    actual_value=side_width,
-                    required_value=resolved.width,
-                    items=(f"net:{net}", f"netclass:{resolved.source_class}"),
+                    actual_value=side_width if width_problem else None,
+                    required_value=resolved.width if width_problem and resolved else None,
+                    items=(f"net:{net}", f"netclass:{resolved_class}"),
                     nets=(net,),
                 ),
             )

@@ -92,7 +92,11 @@ if TYPE_CHECKING:
     from kicad_tools.router import Autorouter, LayerStack
     from kicad_tools.router.checkpoint import BestCheckpointWriter
     from kicad_tools.router.clearance_resolver import DeclaredClearanceRules
-    from kicad_tools.router.current_paths import CurrentPathSpec, OperatingCase
+    from kicad_tools.router.current_paths import (
+        CurrentPathSpec,
+        OperatingCase,
+        TraceWidthToleranceOverrides,
+    )
     from kicad_tools.router.io import ClearanceViolation
     from kicad_tools.router.layer_intent import LayerIntentViolation
     from kicad_tools.router.net_names import NetClassMapResolution
@@ -1615,14 +1619,15 @@ _COPPER_LOSS_TRIVIAL_INPUT = 100
 class _OutputVerification:
     """Outcome of :func:`_verify_written_output` (issues #2264, #6371, #6376).
 
-    ``disconnected`` holds every multi-pad net with a disconnected pad in the
-    written file; ``regressed`` is the subset the router's own statistics had
-    counted as connected -- a false completion that exits 6 even without
-    ``--strict``.
+    ``connectivity`` holds the verifier's measurements for the written file.
+    ``disconnected`` holds the open multi-pad nets. ``regressed`` is the subset
+    the router counted as connected before writing. These false completions
+    exit 6 even without ``--strict``.
     """
 
     disconnected: dict[int, dict] = field(default_factory=dict)
     regressed: dict[int, dict] = field(default_factory=dict)
+    connectivity: dict[int, dict] = field(default_factory=dict)
 
     @property
     def has_disconnected(self) -> bool:
@@ -1675,6 +1680,7 @@ def _verify_written_output(
         net_pads=verify_net_pads,
         net_names=reverse_net_map,
     )
+    result.connectivity = output_connectivity
 
     disconnected_nets = {
         nid: info
@@ -1741,12 +1747,13 @@ def _verify_written_output(
 def _apply_output_verification(
     final_result, stats: dict, verification: _OutputVerification
 ) -> None:
-    """Carry a verified-open regression into an escalation flow's result.
+    """Carry the written board's connectivity into the selected routing attempt.
 
     Issue #6376: ``final_result`` (and therefore ``args._last_layer_result``,
     which the ``--auto-pcb-size`` wrapper reads) must report the verified
-    count, not the router's pre-write one.  No-op without a regression.
+    count, and its JSON must describe the board this attempt saved.
     """
+    final_result.saved_connectivity = verification.connectivity
     if not verification.regressed:
         return
     final_result.nets_routed = stats["nets_routed"]
@@ -2055,6 +2062,7 @@ def _optimize_traces(router: "Autorouter", args: argparse.Namespace, *, quiet: b
         TraceOptimizer,
         make_collision_checker,
         optimize_routes_grid_synced,
+        reconcile_same_net_routes,
     )
 
     if not quiet:
@@ -2106,6 +2114,10 @@ def _optimize_traces(router: "Autorouter", args: argparse.Namespace, *, quiet: b
         optimize_routes_grid_synced(
             router, optimizer, skip_nets=_committed_coupled_skip_nets(router)
         )
+        # Issue #9424: the connections of one net that leave a pad together
+        # each draw the escape leg, and the passes above align the copies on
+        # one line.  Keep the leg once, through the same grid transaction.
+        reconcile_same_net_routes(router, optimizer, skip_nets=_committed_coupled_skip_nets(router))
 
     _enforce_connectivity_invariant_or_exit(
         router,
@@ -2743,28 +2755,20 @@ def _run_diffpair_skew_tuning(
             )
         return None
 
-    from kicad_tools.router.diffpair_detection import detect_diff_pairs
+    from kicad_tools.router.diffpair_detection import build_synth_routing, detect_diff_pairs
 
-    if mode == "length_critical":
-        if not quiet:
+    if not quiet:
+        if mode == "length_critical":
             print("\n--- Length-Match Diff-Pairs (Epic #2556 Phase 3I) ---")
-        detected_pairs = detect_diff_pairs(net_names=router.net_names)
-    else:
-        if not quiet:
+        else:
             print("\n--- Diff-Pair Skew Tuning (lattice, kct check skew limit; Issue #6664) ---")
-        # Issue #6664 (#6447 item 4): detect with the class map, so
-        # class-declared pairs (diffpair_partner) are found, not only
-        # _P/_N-suffixed ones -- the same synthesis ``kct check`` uses.
-        from kicad_tools.router.diffpair_detection import build_synth_routing
-
-        class_routing, net_to_class = build_synth_routing(
-            getattr(router, "net_class_map", None) or {}
-        )
-        detected_pairs = detect_diff_pairs(
-            net_names=router.net_names,
-            net_class_routing=class_routing or None,
-            net_to_class=net_to_class or None,
-        )
+    class_routing, net_to_class = build_synth_routing(getattr(router, "net_class_map", None) or {})
+    detected_pairs = detect_diff_pairs(
+        net_names=router.net_names,
+        net_class_routing=class_routing,
+        net_to_class=net_to_class,
+        kicad_groups=getattr(router, "kicad_diff_pair_groups", None),
+    )
     if not detected_pairs:
         if not quiet:
             print("  No differential pairs detected; nothing to tune.")
@@ -4844,11 +4848,15 @@ _FALLBACK_RECEIPT_KEYS = (
     "python_fallback_stage_budget_s",
     "python_fallback_stage_spent_s",
     "python_fallback_stage_budget_skips",
+    # Issue #8486: goal-side probes of requests that hit the per-net wall clock.
+    "native_reverse_probes",
+    "native_reverse_proofs",
+    "native_reverse_seconds_saved",
 )
 
 
 def _fallback_receipt_fields(router: Any) -> dict[str, Any]:
-    """Small fallback diagnostics for the timeout receipt (issues #8370, #8413, #8485).
+    """Small fallback diagnostics for the timeout receipt (issues #8370, #8413, #8485, #8486).
 
     Always returns every key in ``_FALLBACK_RECEIPT_KEYS``; a value is ``None``
     when the stats are unavailable (no router, Python backend, or an error), so
@@ -6255,6 +6263,7 @@ def _write_current_paths_sidecar(
     quiet: bool = False,
     input_path: Path | None = None,
     current_path_cases: "Sequence[OperatingCase]" = (),
+    trace_width_tolerances: "TraceWidthToleranceOverrides | None" = None,
 ) -> None:
     """Persist the declared current-path intent next to the routed PCB (#4980).
 
@@ -6292,6 +6301,9 @@ def _write_current_paths_sidecar(
         quiet: If True, suppress the confirmation line.
         input_path: The resolved ``--current-paths`` INPUT path (or
             ``None``).  Used only to detect -- and avoid -- a self-overwrite.
+        trace_width_tolerances: The sidecar's finished-width tolerance
+            section (Issue #10803), re-emitted verbatim so the later
+            ``kct check`` screens at the same order-confirmed data.
     """
     import json
 
@@ -6300,7 +6312,7 @@ def _write_current_paths_sidecar(
         dump_current_path_specs,
     )
 
-    if not current_path_specs and not current_path_cases:
+    if not current_path_specs and not current_path_cases and not trace_width_tolerances:
         return
 
     sidecar_path = output_path.parent / CURRENT_PATHS_SIDECAR_BASENAME
@@ -6311,7 +6323,9 @@ def _write_current_paths_sidecar(
         diverted = True
 
     try:
-        payload = dump_current_path_specs(current_path_specs or (), current_path_cases)
+        payload = dump_current_path_specs(
+            current_path_specs or (), current_path_cases, trace_width_tolerances
+        )
         sidecar_path.write_text(json.dumps(payload, indent=2))
     except (OSError, TypeError, ValueError) as e:
         if not quiet:
@@ -6364,6 +6378,9 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
 
     args._loaded_current_paths = []
     args._loaded_current_path_cases = []
+    # Issue #10803: the sidecar's finished-width tolerance section, so the
+    # post-route DRC screens at it and the re-emitted sidecar keeps it.
+    args._loaded_trace_width_tolerances = None
     # The file the specs actually came from (explicit OR auto-discovered).
     # Threaded to the sidecar writer so the derived ``current_paths.json``
     # never rewrites the source file in place -- an auto-discovered sidecar
@@ -6415,6 +6432,7 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
         sidecar = load_current_path_sidecar(cp_path)
         args._loaded_current_paths = sidecar.specs
         args._loaded_current_path_cases = sidecar.cases
+        args._loaded_trace_width_tolerances = sidecar.trace_width_tolerances
     except (OSError, ValueError) as e:
         if explicit is not None:
             print(f"Error: parsing current-paths JSON: {e}", file=sys.stderr)
@@ -6943,6 +6961,7 @@ def run_post_route_drc(
     drc_cost_estimate: float = 0.0,
     edge_clearance: float | None = None,
     current_path_cases: "Sequence[OperatingCase]" = (),
+    trace_width_tolerances: "TraceWidthToleranceOverrides | None" = None,
 ) -> tuple[int, int]:
     """Run DRC validation on the routed PCB.
 
@@ -6991,6 +7010,9 @@ def run_post_route_drc(
             later ``kct check`` audits against identical declarations.
             ``None``/empty leaves ``path_ampacity`` inactive exactly as
             before.
+        trace_width_tolerances: The sidecar's finished-width tolerance
+            section (Issue #10803): screened by the post-route
+            ``path_ampacity`` check and re-emitted with the specs.
         preserve_filled_copper: Judge saved fills without refilling fixed
             placement-excluded copper in memory before checking it.
         current_paths_input_path: The resolved ``--current-paths`` INPUT
@@ -7072,6 +7094,7 @@ def run_post_route_drc(
         quiet=quiet,
         input_path=current_paths_input_path,
         current_path_cases=current_path_cases,
+        trace_width_tolerances=trace_width_tolerances,
     )
 
     # Issue #5519 (Epic #5510, Phase 1): persist the report-only
@@ -7181,6 +7204,9 @@ def run_post_route_drc(
             # flag-off route stays byte-identical to the pre-#4980 verdict.
             current_path_specs=current_path_specs,
             current_path_cases=current_path_cases,
+            # Issue #10803: screen the declared paths at the sidecar's
+            # finished-width tolerances too.
+            trace_width_tolerances=trace_width_tolerances,
         )
         results = checker.check_all()
         # Recorded even with no declared paths (an empty set): the entry is
@@ -8771,6 +8797,7 @@ class LayerEscalationResult:
     # Issue #6277: single-pad nets the router ignored; the JSON summary reports
     # them identically on the direct and escalation paths.
     single_pad_count: int = 0
+    saved_connectivity: dict[int, dict] | None = None
 
 
 @dataclass
@@ -8792,6 +8819,7 @@ class RuleRelaxationResult:
     layer_count: int = 2  # May be set by layer escalation integration
     stats: dict | None = None
     single_pad_count: int = 0  # Issue #6277
+    saved_connectivity: dict[int, dict] | None = None
 
 
 def _is_better_result(
@@ -11403,12 +11431,14 @@ def _run_pour_oracle_stage(output_path: Path, *, args, quiet: bool = False, rout
     --refill-zones`` which pads are still stranded on a pour and closes
     exactly those links (see :mod:`kicad_tools.router.oracle_completion`).
     Stashes the stranded-link count on ``args._stranded_pour_links`` (read by
-    the exit-code gate) and returns it.  Never raises: a missing kicad-cli, a
-    placement-preserving run or any internal failure leaves the board
-    untouched and the count at 0 (the strict-DRC machinery already reports a
-    kicad-cli that did not run).  Issue #6273: a check the ``--timeout``
-    stopped before its first DRC sets ``args._stranded_pour_unknown`` instead,
-    so the run exits :data:`EXIT_UNVERIFIED` rather than passing the gate.
+    the exit-code gate) and returns it.  Never raises: a missing kicad-cli or
+    a placement-preserving run leaves the board untouched and the count at 0
+    (the strict-DRC machinery already reports a kicad-cli that did not run).
+    Issue #6273: a check the ``--timeout`` stopped before its first DRC sets
+    ``args._stranded_pour_unknown`` instead, so the run exits
+    :data:`EXIT_UNVERIFIED` rather than passing the gate.  Issue #10710: an
+    internal failure of the loop sets it too -- that count was never measured
+    either.
     """
     from kicad_tools.router.completion_verdict import allow_stranded_pour_pads, oracle_rounds
     from kicad_tools.router.oracle_completion import (
@@ -11462,11 +11492,17 @@ def _run_pour_oracle_stage(output_path: Path, *, args, quiet: bool = False, rout
         def refill(path: Path) -> object:
             return run_fill_zones(path, kicad_cli=find_kicad_cli())
 
+        from kicad_tools.validate.mask_copper import default_request_for_manufacturer
+
+        mask_request = default_request_for_manufacturer(getattr(args, "manufacturer", None))
         closer = PourLinkCloser(
             via_size=float(getattr(args, "via_diameter", 0.6)),
             via_drill=float(getattr(args, "via_drill", 0.3)),
             clearance=float(getattr(args, "clearance", 0.2)),
             trace_width=float(getattr(args, "trace_width", 0.2)),
+            mask_entry_clearance=mask_request.policy.clearance_mm
+            if mask_request and mask_request.policy
+            else 0.0,
             refill=refill,
             # Issue #6374: new pour copper keeps each net's class clearance.
             net_class_map=_pour_closer_net_class_map(router, args),
@@ -11481,6 +11517,12 @@ def _run_pour_oracle_stage(output_path: Path, *, args, quiet: bool = False, rout
             # pad_edge_gap is threaded here).
             same_net_pad_gap_mm=float(
                 getattr(getattr(router, "rules", None), "same_net_pad_gap_band_edge_mm", 0.0) or 0.0
+            ),
+            # Issue #10627: full class-width weld stubs keep the fab-view
+            # same-net trace slit band too.
+            same_net_trace_gap_mm=float(
+                getattr(getattr(router, "rules", None), "same_net_trace_gap_band_edge_mm", 0.0)
+                or 0.0
             ),
             # Issue #8027: oracle copper keeps the --voltage-map pairwise gaps.
             pairwise_table=(
@@ -11514,6 +11556,14 @@ def _run_pour_oracle_stage(output_path: Path, *, args, quiet: bool = False, rout
         args._oracle_changed_copper = any(round_.kept for round_ in result.rounds)
     except Exception as exc:  # advisory machinery must never fail a route
         logger.warning("Oracle completion skipped: %s", exc)
+        # Issue #10710: the completion loop raised, so the stranded-pad count
+        # was never measured.  Reporting 0 would pass the #5785 gate vacuously;
+        # the run is reported unverified instead, exactly as for the STOP_*
+        # cases below.
+        args._stranded_pour_unknown = True
+        args._stranded_pour_failure = f"{type(exc).__name__}: {exc}"
+        if not quiet:
+            print("  stranded-pour status UNKNOWN -- the run is reported unverified")
         return 0
     try:
         if router is not None and getattr(args, "_pairwise_required", None) is not None:
@@ -15472,6 +15522,7 @@ def route_with_layer_escalation(
             # for kct check auto-discovery.
             current_path_specs=getattr(args, "_loaded_current_paths", None),
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
+            trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
             # RoutingPlan so it is serialized to
@@ -16532,6 +16583,7 @@ def route_with_rule_relaxation(
             # for kct check auto-discovery.
             current_path_specs=getattr(args, "_loaded_current_paths", None),
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
+            trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
             # RoutingPlan so it is serialized to
@@ -19153,6 +19205,7 @@ def route_with_combined_escalation(
             # for kct check auto-discovery.
             current_path_specs=getattr(args, "_loaded_current_paths", None),
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
+            trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
             # RoutingPlan so it is serialized to
@@ -25849,6 +25902,7 @@ def _emit_route_json_fallback(args, exit_code: int) -> None:
                 silk_fix=silk_fix,
                 post_route_drc_only=drc_result is not None,
                 exit_code=exit_code if layer_result is None else None,
+                saved_connectivity=getattr(last, "saved_connectivity", None),
             )
             return
         except Exception as exc:  # pragma: no cover - defensive
@@ -28776,6 +28830,7 @@ def _run_main_impl(args, parser, argv) -> int:
             # for kct check auto-discovery.
             current_path_specs=getattr(args, "_loaded_current_paths", None),
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
+            trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
             # RoutingPlan so it is serialized to
@@ -29082,6 +29137,7 @@ def _run_main_impl(args, parser, argv) -> int:
             verdict=_final_verdict,
             grid_selection=getattr(args, "_grid_selection", None),
             silk_fix=args._route_silk_fix,
+            saved_connectivity=output_verification.connectivity,
             # Consumers that finish the copper can recheck DRC on the final board.
             # Every other exit-3 cause keeps its original failure verdict.
             # Issue #10057: the condition lives in the shared

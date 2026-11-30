@@ -38,6 +38,22 @@ The named directory must contain the selected board. Omitting the option uses
 the board directory. An explicitly supplied `--spec` selects BOM information
 independently of that choice.
 
+## Finished pitch of snap-in mounting holes
+
+For a part with a `bom_entries[].mounting_holes.pitch` drawing limit, preflight reports the nominal distance and the range the fabrication process can deliver. Specify the relative tolerance between two holes drilled in the same pass. Use the value published or quoted for the order's fabricator. An individual hole's position tolerance does not establish that value.
+
+```yaml
+requirements:
+  manufacturing:
+    target_fab: jlcpcb
+    hole_to_hole_pitch_tolerance_mm: 0.05
+    hole_to_hole_pitch_tolerance_source: "<fabricator document, version, page and table row for PTH-to-PTH distance in one pass>"
+```
+
+`target_fab` must be one of the registered `--mfr` profiles (for example `jlcpcb`, `pcbway`, `oshpark`), and the finished pitch is assessed only when the export runs at that same fab. An unregistered name is dropped with a `ignoring project.kct target_fab` warning, the export falls back to the default profile, and the pitch stays unassessed. A fabricator without a manufacturer profile therefore needs one added before its published tolerance can be used here. The tolerance and its source must be the figure published or quoted by the fab you name; the 0.05 mm above is illustrative.
+
+This example covers the mounting pattern. For a 10.08 mm pitch with a 10.10 mm drawing maximum, preflight reports a finished upper limit of 10.13 mm and a 0.03 mm overrun. The export manifest records both ends and the source under `assembly_mounting_hole_fit.data.pitch[].fabricated`. An absent or inapplicable tolerance leaves the finished pitch unassessed and keeps the nominal result visible. Verify finished pitch on the physical boards according to the order's inspection requirements.
+
 ## The Editable Project: One Basename, One Working Revision
 
 KiCad opens a project through one basename: `board.kicad_pro` pairs with
@@ -185,6 +201,48 @@ package, signed manifest, readiness receipt and human fabrication review
 records you intend to retain into a versioned directory such as
 `releases/rev-d/`. These paths stay trackable alongside the editable design.
 
+## Several Installation States, One Receipt
+
+A board installed more than once, for example once with its negative terminal
+referenced and once with its positive terminal referenced, is reviewed under one
+voltage map per state. A readiness receipt covering a single map can sign off a
+board that fails under the other one. Declare every required state in the
+project TOML. The map paths are relative to that file. In this example
+the editable PCB is in `kicad/` and the receipt is written under `output/`.
+
+```toml
+[readiness]
+output_root = "output"
+
+[[readiness.hv_state]]
+name = "negative_ref"
+voltage_map = "hv/vmap_negative.json"
+
+[[readiness.hv_state]]
+name = "positive_ref"
+voltage_map = "hv/vmap_positive.json"
+```
+
+Pass the shared settings on the command line, once. `hv_isolation` passes only
+when every state passes, and each state's own result, map and SHA-256 are
+recorded in `output/readiness/hv-isolation.json`.
+
+```bash
+kct readiness kicad/controller.kicad_pcb --sch kicad/controller.kicad_sch --mfr jlcpcb \
+  --generate --hv-standard iec60664 --hv-pollution-degree 2
+kct readiness kicad/controller.kicad_pcb --sch kicad/controller.kicad_sch --mfr jlcpcb \
+  --verify --hv-standard iec60664 --hv-pollution-degree 2
+```
+
+To keep a board-local receipt with the same sibling `hv/` directory, omit
+`output_root` and pass `--project-root .` to both commands. The receipt
+records the sibling maps in `external_inputs`, relative to that root.
+
+`--verify` re-checks every state's map hash against the generated receipt and
+fails when any map, or the declaration itself, changed since sign-off.
+Declared states replace `--voltage-map`. Details in the
+[`readiness` reference](../reference/cli.md#readiness).
+
 ## Are We Ship-Ready? (`kct fleet status`)
 
 Before generating manufacturing artefacts, ask the repo whether every board
@@ -214,7 +272,8 @@ A board is "ship-ready" when **all** gates are green:
 5. No open known defect is recorded in `output/readiness.json` (Issue #7261).
    An open defect adds a `known defect #N` blocker. Boards that are ready but
    carry disclosed exceptions or advisories show `YES*` / `known: #N` instead
-   of a plain `YES`.
+   of a plain `YES`. A receipt its producer published as `blocked` is itself a
+   blocker, `readiness blocked: <first recorded blocker>` (Issue #10662).
 
 If any gate fails, the table view lists the first blocker; `--format json`
 emits the full per-board breakdown. Treat `kct fleet status --ship-only`
@@ -223,6 +282,31 @@ returning a non-empty list as "go" for the export pipeline below.
 See also: [CLI Reference → fleet status](../reference/cli.md#fleet-status).
 
 ---
+
+## Plated-slot lead fit
+
+For a rectangular through-hole lead, declare the angle between its width and the plated slot's long axis. Zero degrees means the two axes are parallel. A per-pad declaration allows the other leads on the part to keep their existing round-hole checks. Specify the lower finished-slot size deviation on the manufacturing order. It applies to both overall slot dimensions.
+
+```yaml
+requirements:
+  manufacturing:
+    target_fab: jlcpcb
+    finished_slot_tolerance:
+      lower_mm: -0.13
+      source: "JLCPCB capabilities, plated slot size tolerance"
+bom_entries:
+  - ref: Q1A
+    part: STW70N60DM2
+    pad_leads:
+      "1":
+        shape: rectangular
+        width_mm: 1.40
+        thickness_mm: 0.80
+        slot_angle_deg: 0
+        source: "Package drawing, Table 8 and assembly orientation"
+```
+
+For a 2.50 × 1.65 mm slot, this example gives a minimum finished size of 2.37 × 1.52 mm and 0.275 mm from the centred lead to the nearest wall. Preflight measures the corners of a rectangular lead against the rounded ends of the slot. Round leads and prepared wires use their maximum outside diameter. An unspecified slot tolerance leaves the minimum-finish result unassessed. The calculation assumes the declared orientation and a centred lead. [JLCPCB slot tolerances](https://jlcpcb.com/capabilities/pcb-capabilities/)
 
 ## Routing Completeness Preflight
 
@@ -898,6 +982,61 @@ export again: the copper is then identical and the package publishes.
 The comparison needs Gerber artwork, so `--no-gerbers --verify-reviewed-copper`
 is refused before anything is written. A standard export does not run the
 comparison and keeps its in-place refill.
+
+## Simulation Limits and Fault-Case Evidence (optional)
+
+Copper DRC cannot see circuit operating limits, such as an optotriac driven past its
+datasheet RMS current. A board can attach **externally produced** simulation results to
+the export. `kct export` only reads the declared files: it never runs a simulator or a
+project command, parses no waveforms and converts no units. Boards without a
+declaration export exactly as before.
+
+Declare the cases beside the board, in `<board stem>.simulations.json`. Both the
+declaration itself and every path it names must stay inside the project root (symlinks
+that leave it are rejected). `inputs` lists extra files beyond `deck` and must not
+repeat the deck or duplicate a path. Bounds are inclusive; give `upper`, `lower` or
+both.
+
+```json
+{"cases": [
+  {"name": "fault-installed-ballast", "deck": "sim/installed.cir",
+   "result": "sim/installed.result.json",
+   "quantity": "optotriac_irms", "unit": "mA", "upper": 100,
+   "inputs": ["sim/models/opto.lib"]}
+]}
+```
+
+The producer writes one result record per case. It names the case, quantity and unit
+(compared exactly) and carries a finite `value` plus the SHA-256 of the bytes it tested:
+`deck_sha256`, and an `inputs` map for each extra declared input.
+
+```json
+{"case": "fault-installed-ballast", "quantity": "optotriac_irms", "unit": "mA",
+ "value": 85.6, "deck_sha256": "<sha256 of sim/installed.cir>",
+ "inputs": {"sim/models/opto.lib": "<sha256>"}}
+```
+
+The recorded digests are compared with the current files **before** the limit is
+checked, so an obsolete measurement cannot pass. Each case gets one verdict:
+
+| Verdict | Meaning |
+|---|---|
+| `pass` | measured value within the bound and the tested inputs are current |
+| `out_of_range` | measured value violates the bound |
+| `stale` | a deck or input changed after the result was produced |
+| `missing` | a declared deck, result or input file does not exist |
+| `invalid` | malformed declaration or record, mismatched case/quantity/unit, non-finite value |
+
+Verdicts appear as one row per case in the bundle `README.txt` (next to a separate
+`Native DRC:` line reserved for `kicad-cli` reports) and in `manifest.json` under
+`simulation`, with the tested and current digests. They are reported as export warnings
+and never change the export outcome, and native DRC and preflight results are untouched.
+The declaration, decks, results and inputs are copied under `simulation/<case>/` and
+hashed in `files`, so `verify_manifest` works after the bundle leaves the source tree;
+stale cleanup removes only files owned by the prior export manifest and leaves unrelated
+files under `simulation/` untouched. If a required evidence path already contains
+an authored file or an edited copy of earlier evidence, the export stops and names
+the conflicting path. The existing file is preserved.
 
 ## Other Manufacturers
 

@@ -1553,10 +1553,11 @@ class TestButtressWireCreditThroughChecker:
     def test_check_path_ampacity_credits_placed_wires(self) -> None:
         from kicad_tools.validate.checker import DRCChecker
 
-        # The 14 mm end stretches carry 15 A on bare copper past the
-        # anchors even at the checker's default foil weight; the 2.0 mm
-        # middle is rescued by the wire.
-        pcb, wires = _wired_trunk(trace_width=2.0, end_width=14.0)
+        # The 16 mm end stretches carry 15 A on bare copper past the
+        # anchors even at the checker's default foil weight AND at the
+        # jlcpcb profile's -20% finished-width bound (12.8 mm, Issue
+        # #10803); the 2.0 mm middle is rescued by the wire.
+        pcb, wires = _wired_trunk(trace_width=2.0, end_width=16.0)
         checker = DRCChecker(pcb, current_path_specs=[_force_spec(15.0)], reinforcement_wires=wires)
         assert checker.check_path_ampacity().errors == []
 

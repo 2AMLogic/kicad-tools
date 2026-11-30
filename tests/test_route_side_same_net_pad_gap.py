@@ -428,15 +428,19 @@ def test_via_site_blocker_rejects_the_band():
     # ``_via_site_blocker`` delegates to the shared point predicate (bboxes),
     # never a local gap loop -- the same seat the escape router rejects.
     msg = _via_site_blocker(
-        _empty_link_model(), 1, (0.0, PAD_TOP + R + 0.0891), _link_rules(EDGE_1OZ)
+        _empty_link_model(), 1, "SIG", (0.0, PAD_TOP + R + 0.0891), _link_rules(EDGE_1OZ)
     )
-    assert msg is not None and "slit band" in msg
+    assert msg is not None and "slit band" in msg["reason"]
 
 
 def test_via_site_blocker_beyond_edge_is_clean():
     assert (
         _via_site_blocker(
-            _empty_link_model(), 1, (0.0, PAD_TOP + R + EDGE_1OZ + 0.05), _link_rules(EDGE_1OZ)
+            _empty_link_model(),
+            1,
+            "SIG",
+            (0.0, PAD_TOP + R + EDGE_1OZ + 0.05),
+            _link_rules(EDGE_1OZ),
         )
         is None
     )
@@ -445,13 +449,18 @@ def test_via_site_blocker_beyond_edge_is_clean():
 def test_via_site_blocker_overlapping_own_pad_is_band_clean():
     # gap <= 0: one copper union, the band accepts (via-in-pad itself is
     # other guards' business -- ``model.pad_geoms`` is empty here).
-    assert _via_site_blocker(_empty_link_model(), 1, (0.0, PAD_TOP), _link_rules(EDGE_1OZ)) is None
+    assert (
+        _via_site_blocker(_empty_link_model(), 1, "SIG", (0.0, PAD_TOP), _link_rules(EDGE_1OZ))
+        is None
+    )
 
 
 def test_via_site_blocker_guard_off_when_edge_unresolved():
     # The same in-band seat, accepted because the caller resolved no edge.
     assert (
-        _via_site_blocker(_empty_link_model(), 1, (0.0, PAD_TOP + R + 0.0891), _link_rules(0.0))
+        _via_site_blocker(
+            _empty_link_model(), 1, "SIG", (0.0, PAD_TOP + R + 0.0891), _link_rules(0.0)
+        )
         is None
     )
 

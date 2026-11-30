@@ -1158,21 +1158,17 @@ def test_output_tags_same_net_finding_headers(capsys):
 # ---- Issue #9034: pad_spacing band semantics pinned on a committed fixture --
 
 
-def test_pad_spacing_cases_fixture_pins_severities():
+@pytest.mark.parametrize("trace_edge_mm", [0.1016, 0.1524])
+def test_pad_spacing_cases_fixture_pins_severities(trace_edge_mm):
     """Issue #9034: the committed five-case fixture
     (``pad_spacing_cases.kicad_pcb``) pins each pad-band case's severity
-    against the recorded ``4layer_1oz`` bands (pad danger 0.15 mm, no
-    warning band):
+    against the 4-layer 1 oz and 2-layer 2 oz profiles. Both use a
+    0.15 mm pad danger edge with no warning band.
 
     * pad<->track different-net 0.10 mm -> error (net-blind, pad band);
     * pad<->track same-net 0.10 mm -> error (deliberate since #8938);
     * pad<->pad gap nominally at the 0.15 mm danger edge -> not reported
-      (suppression here is the scan tolerance dead-band alone: the
-      measured 0.14999999999999858 mm sits strictly below the edge, so
-      band semantics alone would call it an error -- only the exact
-      edge value is outside the error tier, pinned directly by
-      ``test_pad_band_edge_severity_boundaries``; a future TOLERANCE
-      change would flip this case to error);
+      even when the 2-layer 2 oz trace band widens the candidate scan;
     * pad<->pad 0.14 mm, just below the edge -> error;
     * pad+zone mix 0.10 mm -> info (zone-fill is never tiered, #8938);
     * pad<->pad 0.16 mm, above the detection edge -> not reported.
@@ -1185,10 +1181,12 @@ def test_pad_spacing_cases_fixture_pins_severities():
     """
     from pathlib import Path
 
+    from kicad_tools.validate.rules.physical_gap import FabGapPolicy, GapBand
+
     pcb = PCB.load(
         str(Path(__file__).parent / "fixtures" / "fab_dfm_parity" / "pad_spacing_cases.kicad_pcb")
     )
-    found = _fab(pcb, _one_oz())
+    found = _fab(pcb, FabGapPolicy(trace=GapBand(trace_edge_mm, None), pad=GapBand(0.15, None)))
     pin = sorted((v.severity, round(v.actual_value, 3), v.same_net, v.fab_band) for v in found)
     assert pin == [
         # Case 1: pad<->track, different nets, 0.10 mm.
@@ -1216,3 +1214,14 @@ def test_pad_band_edge_severity_boundaries():
     assert band.severity_for(0.15) is None
     assert band.severity_for(0.151) is None
     assert band.error_edge_mm == band.detection_edge_mm == pytest.approx(0.15)
+
+
+@pytest.mark.parametrize(("danger", "warning"), [(0.13, 0.15), (0.15, 0.13)])
+def test_subtraction_noise_at_gap_band_edges(danger, warning):
+    from kicad_tools.validate.rules.physical_gap import GapBand
+
+    band = GapBand(danger, warning)
+    assert band.severity_for(115.955 - 115.825) == "warning"
+    assert band.severity_for(115.975 - 115.825) is None
+    assert band.severity_for(0.13 - 0.000001) == "error"
+    assert band.severity_for(0.15 - 0.000001) == "warning"

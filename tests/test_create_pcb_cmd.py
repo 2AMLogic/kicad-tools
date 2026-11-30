@@ -136,6 +136,53 @@ def test_all_footprints_present_reports_success(tmp_path, monkeypatch, capsys):
     assert output_path.exists()
 
 
+@pytest.mark.parametrize("fallback", [False, True], ids=["native", "python"])
+@pytest.mark.parametrize("library_field", [False, True], ids=["new-field", "replace-field"])
+@pytest.mark.parametrize("empty_value", ["", "~"], ids=["empty", "tilde"])
+def test_create_pcb_preserves_component_datasheets(
+    tmp_path, monkeypatch, fallback, library_field, empty_value
+):
+    from kicad_tools.sexp import parse_file
+
+    source = _build_two_resistor_project(
+        tmp_path, footprints={"R1": "local:OnlyHere", "R2": "local:OnlyHere"}
+    )
+    if library_field:
+        footprint = tmp_path / "local.pretty" / "OnlyHere.kicad_mod"
+        footprint.write_text(
+            _TWO_PAD_FOOTPRINT.replace(
+                "(attr smd)",
+                '(attr smd) (property "Datasheet" "library-default" (at 0 3) '
+                '(layer "F.Fab") (hide yes) (effects (font (size 0.8 0.8))))',
+            )
+        )
+    sheet = parse_file(source)
+    schematic = {"R1": "https://example.org/parts/r1.pdf", "R2": empty_value}
+    # An empty/placeholder schematic Datasheet keeps the library value (if any).
+    expected = {
+        "R1": schematic["R1"],
+        "R2": "library-default" if library_field else "",
+    }
+    for symbol in sheet.find_children("symbol"):
+        fields = {p.get_string(0): p for p in symbol.find_children("property")}
+        fields["Datasheet"].set_value(1, schematic[fields["Reference"].get_string(1)])
+    source.write_text(sheet.to_string())
+    if fallback:
+        monkeypatch.setattr("kicad_tools.operations.netlist.find_kicad_cli", lambda: None)
+    output = tmp_path / "repro.kicad_pcb"
+    assert create_pcb_cmd.main([str(source), "--output", str(output)]) == 0
+
+    for footprint in parse_file(output).find_children("footprint"):
+        fields = {p.get_string(0): p for p in footprint.find_children("property")}
+        ref = fields["Reference"].get_string(1)
+        datasheet = fields.get("Datasheet")
+        assert (datasheet.get_string(1) if datasheet else "") == expected[ref]
+        if datasheet is not None:
+            assert datasheet.find_child("hide").get_string(0) == "yes"
+            if library_field:
+                assert datasheet.find_child("at").get_int(1) == 3
+
+
 def _native_netlist(schematic: Path):
     import subprocess
     from xml.etree import ElementTree

@@ -1106,6 +1106,55 @@ class TestPcbStrip:
         stripped = PCB.load(output_file)
         assert len(stripped.segments) == 1  # NET_B in-region survives the net filter
 
+    @pytest.mark.parametrize(
+        "end_x,removed,clipped,after,piece_mm",
+        [
+            (43.18, 1, 0, 0, None),  # Issue #10871 repro: endpoint on the edge
+            (43.180001, 0, 1, 1, 0.000001),  # 1 nm outside keeps a 1 nm piece
+            (43.19, 0, 1, 1, 0.010),  # 0.010 mm outside keeps the 0.010 mm piece
+        ],
+        ids=["on-edge", "1nm-outside", "0p010mm-outside"],
+    )
+    def test_strip_region_cli_boundary_counts_match_disk(
+        self, tmp_path, capsys, end_x, removed, clipped, after, piece_mm
+    ):
+        """JSON counts, the saved board and the parsed inventory agree at the edge."""
+        from kicad_tools.cli.commands.pcb import run_pcb_command
+        from kicad_tools.schema.pcb import PCB
+
+        # Sheet-centred board (origin 108.5, 57.5): 151.68 - 108.5 != 43.18 in floats.
+        pcb = PCB.create(width=80, height=95, center=True)
+        pcb.add_trace(
+            start=(40.68, 47.22), end=(end_x, 47.22), width=0.2, layer="F.Cu", net="SIGNAL"
+        )
+
+        input_file = tmp_path / "boundary.kicad_pcb"
+        pcb.save(input_file)
+        output_file = tmp_path / "cut.kicad_pcb"
+
+        args = self._region_strip_args(
+            input_file,
+            output_file,
+            "40.68,47.22,43.18,47.23",
+            nets="SIGNAL",
+            layers="F.Cu",
+            format="json",
+        )
+        result = run_pcb_command(args)
+
+        assert result == 0
+        data = json.loads(capsys.readouterr().out)
+        assert data["removed"]["segments"] == removed
+        assert data["removed"]["segments_clipped"] == clipped
+        assert data["after"]["segments"] == after
+
+        cut = PCB.load(output_file)
+        assert len(cut.segments) == after
+        for seg in cut.segments:
+            assert seg.start != seg.end
+            assert round(abs(seg.start[0] - seg.end[0]), 6) == piece_mm
+        assert ("(segment" in output_file.read_text()) == (after == 1)
+
     def test_strip_region_cli_invalid_wrong_count(self, tmp_path, capsys):
         """A --region with the wrong number of values fails fast."""
         from kicad_tools.cli.commands.pcb import run_pcb_command

@@ -29,6 +29,11 @@ STACKUP_ID_CHOICES: tuple[str, ...] = ("JLC04161H-3313", "JLC04161H-7628")
 STACKUP_ID_HELP = (
     "Verify this factory construction against actual PCB layers and bundle ordering metadata"
 )
+USE_PROJECT_RULES_HELP = (
+    "Use the sibling KiCad project's native rules. Verify the exported copper against the saved PCB. "
+    "The target manufacturer still selects package formats and preflight checks. "
+    "Use --no-silk-fix to preserve the authored silkscreen as well."
+)
 # Likewise shared with the unified ``kct export`` subparser (Issue #10492).
 VERIFY_REVIEWED_COPPER_HELP = (
     "Publish only when every copper layer of the package's Gerbers equals a native plot of "
@@ -147,6 +152,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip KiCad project ZIP creation",
     )
+    parser.add_argument("--use-project-rules", action="store_true", help=USE_PROJECT_RULES_HELP)
     parser.add_argument(
         "--no-ampacity-rules",
         action="store_true",
@@ -372,6 +378,7 @@ def build_manufacturing_config(
     include_report: bool = True,
     include_project_zip: bool = True,
     emit_ampacity_rules: bool = True,
+    emit_drc_constraints: bool = True,
     auto_lcsc: bool = True,
     no_spec: bool = False,
     spec_path: Path | None = None,
@@ -446,6 +453,7 @@ def build_manufacturing_config(
         include_report=include_report,
         include_project_zip=include_project_zip,
         emit_ampacity_rules=emit_ampacity_rules,
+        emit_drc_constraints=emit_drc_constraints,
         auto_lcsc=auto_lcsc,
         no_spec=no_spec,
         spec_path=spec_path,
@@ -526,6 +534,15 @@ def run_export(args: argparse.Namespace) -> int:
     # library refuses the same combination for callers that build the config
     # themselves.
     verify_reviewed_copper = getattr(args, "verify_reviewed_copper", False)
+    use_project_rules = getattr(args, "use_project_rules", False)
+    if use_project_rules and not pcb_path.with_suffix(".kicad_pro").is_file():
+        print(
+            f"Error: --use-project-rules needs {pcb_path.with_suffix('.kicad_pro')}",
+            file=sys.stderr,
+        )
+        return 1
+    if use_project_rules and not args.no_gerbers:
+        verify_reviewed_copper = True
     if verify_reviewed_copper and args.no_gerbers:
         print(
             "Error: --verify-reviewed-copper compares the package's Gerber copper with the "
@@ -546,6 +563,7 @@ def run_export(args: argparse.Namespace) -> int:
         include_report=not args.no_report,
         include_project_zip=not args.no_project_zip,
         emit_ampacity_rules=not getattr(args, "no_ampacity_rules", False),
+        emit_drc_constraints=not use_project_rules,
         auto_lcsc=args.auto_lcsc and not args.no_auto_lcsc,
         no_spec=getattr(args, "no_spec", False),
         spec_path=spec_path,

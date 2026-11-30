@@ -451,17 +451,17 @@ def _board07_like(group_clearance: float = 0.15) -> Autorouter:
 class TestPourNetsResolveToTheirMappedClass:
     """Issue #7594: board 07's GND / +3V3 / +3V3_A came out at the 0.15 mm
     Default class in the tuner's per-net map although the class map (and the
-    ``.kicad_pro`` that ``kct check`` / kicad-cli read) puts them in AUX
+    ``.kicad_pro`` that ``kct check`` / kicad-cli read) puts them in AUX_POWER
     (0.175 mm).  Their ids are not in ``net_names`` and their pads are net 0,
     so the name lookup missed them."""
 
-    def test_board07_map_puts_power_nets_in_aux(self):
+    def test_board07_map_puts_power_nets_in_aux_power(self):
         classes = _board07_classes()
-        for name in ("GND", "+3V3", "+3V3_A"):
-            assert classes[name].name == "AUX"
+        for name in ("+5V", "+3V3", "+3V3_A", "GND", "VCAP1", "VCAP2"):
+            assert classes[name].name == "AUX_POWER"
             assert classes[name].clearance == pytest.approx(0.175)
 
-    def test_power_nets_resolve_to_aux(self, monkeypatch):
+    def test_power_nets_resolve_to_mapped_clearance(self, monkeypatch):
         ar = _board07_like()
         assert GND_NET not in ar.net_names and P3V3_NET not in ar.net_names
         per_net = _captured_floors(ar, monkeypatch)["net_clearance_mm"]
@@ -484,10 +484,10 @@ class TestPourNetsResolveToTheirMappedClass:
         per_net = _captured_floors(ar, monkeypatch)["net_clearance_mm"]
         assert per_net[60] == pytest.approx(0.15)
 
-    def test_meander_keeps_aux_clearance_from_a_gnd_via(self):
+    def test_meander_keeps_mapped_clearance_from_a_gnd_via(self):
         """Tuner path: a 0.15 mm group meanders past a GND via.  Before the
         fix the via's net resolved to Default (0.15 mm) and a 0.16 mm gap was
-        accepted; AUX requires 0.175 mm."""
+        accepted; AUX_POWER requires 0.175 mm."""
         from kicad_tools.router.clearance_shapes import copper_gap, segment_shape, via_shape
 
         def tune(ar: Autorouter) -> list[Segment]:
@@ -505,7 +505,7 @@ class TestPourNetsResolveToTheirMappedClass:
         sign = 1.0 if max(outer.y1, outer.y2) - 10.0 > 0 else -1.0
         y_edge = max(outer.y1, outer.y2) if sign > 0 else min(outer.y1, outer.y2)
         # GND via whose edge sits 0.16 mm beyond the meander's copper edge:
-        # clears Default (0.15 mm), violates AUX (0.175 mm).
+        # clears Default (0.15 mm), violates AUX_POWER (0.175 mm).
         gnd = _pour_via(
             GND_NET, "GND", (outer.x1 + outer.x2) / 2, y_edge + sign * (0.1 + 0.16 + 0.25)
         )
@@ -513,11 +513,11 @@ class TestPourNetsResolveToTheirMappedClass:
         ar.existing_routes.append(gnd)
         segs = tune(ar)
         gap = min(copper_gap(segment_shape(s), via_shape(gnd.vias[0])) for s in segs)
-        assert gap + 1e-9 >= 0.175, f"meander {gap:.3f} mm from a GND (AUX 0.175 mm) via"
+        assert gap + 1e-9 >= 0.175, f"meander {gap:.3f} mm from a GND (AUX_POWER 0.175 mm) via"
 
-    def test_meander_keeps_aux_clearance_from_a_neutralised_gnd_pad(self):
+    def test_meander_keeps_mapped_clearance_from_a_neutralised_gnd_pad(self):
         """A pour pad is neutralised to net 0 but is still a GND pad in the
-        output board, so it is held to AUX (0.175 mm) -- not to the Default
+        output board, so it is held to AUX_POWER (0.175 mm) -- not to the Default
         class that ``net_clearance_mm[0]`` carries for real no-net copper."""
         from kicad_tools.router.clearance_shapes import copper_gap, pad_shape, segment_shape
 
@@ -536,7 +536,7 @@ class TestPourNetsResolveToTheirMappedClass:
         sign = 1.0 if max(outer.y1, outer.y2) - 10.0 > 0 else -1.0
         y_edge = max(outer.y1, outer.y2) if sign > 0 else min(outer.y1, outer.y2)
         # Pad edge 0.16 mm beyond the meander's copper edge: clears Default
-        # (0.15 mm), violates AUX (0.175 mm).
+        # (0.15 mm), violates AUX_POWER (0.175 mm).
         ar = _board07_like()
         pad = Pad(
             x=(outer.x1 + outer.x2) / 2,
@@ -552,10 +552,10 @@ class TestPourNetsResolveToTheirMappedClass:
         ar.pads = {("C1", "2"): pad}
         segs = tune(ar)
         gap = min(copper_gap(segment_shape(s), pad_shape(pad)) for s in segs)
-        assert gap + 1e-9 >= 0.175, f"meander {gap:.3f} mm from a neutralised GND (AUX) pad"
+        assert gap + 1e-9 >= 0.175, f"meander {gap:.3f} mm from a neutralised GND (AUX_POWER) pad"
 
     def test_pad_floor_map_covers_only_named_net_zero_pads(self, monkeypatch):
-        """A neutralised GND pad gets its AUX floor; unnamed no-net copper
+        """A neutralised GND pad gets its AUX_POWER floor; unnamed no-net copper
         gets none and stays Default."""
         ar = _board07_like()
         gnd = Pad(x=1.0, y=1.0, width=0.5, height=0.5, net=0, net_name="GND", ref="C1", pin="2")
@@ -564,8 +564,8 @@ class TestPourNetsResolveToTheirMappedClass:
         floors = _captured_floors(ar, monkeypatch)["pad_floor_mm"]
         assert floors == {id(gnd): pytest.approx(0.175)}
 
-    def test_gnd_with_no_floor_entry_still_resolves_to_aux(self, monkeypatch):
-        """The exact board 07 shape the Judge measured: GND is AUX 0.175 in
+    def test_gnd_with_no_floor_entry_still_resolves_to_mapped_clearance(self, monkeypatch):
+        """The exact board 07 shape the Judge measured: GND is AUX_POWER 0.175 in
         the class map, absent from ``net_names``, its pads on net 0, its
         preserved route named GND, and no ``net_clearance_floors`` entry.
         The authored-floor ``max`` alone cannot reach it; only the route-name
