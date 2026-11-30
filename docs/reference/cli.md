@@ -33,7 +33,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `drc` | Parse DRC reports with manufacturer rules |
 | | `check` | Pure Python DRC (no kicad-cli) |
 | | `creepage` | HV creepage/clearance census (surface-path distance) |
-| | `finished-width` | Screen nominal and maximum finished track widths for physical and voltage-dependent spacing |
+| | `finished-width` | Screen nominal and maximum finished track widths for physical and voltage-dependent spacing, and re-resolve declared current paths across finished widths |
 | | `creepage-export-rules` | Export voltage-domain netclasses + pairwise HV clearance rules so kicad-cli DRC enforces creepage |
 | | `creepage-coverage` | Coverage preflight for a grouped creepage review of a board revision: changed-copper nets and the changed-net/peer pairs a `--pair-groups` selection never requests |
 | | `validate` | Validation tools (schematic-to-PCB sync) |
@@ -900,7 +900,11 @@ Each case then carries a `copper_gap` block: a net-independent census of open sl
 
 The screen widens straight and curved track copper equally on both sides of each centerline on its own layer. It copies the board and project rules to temporary directories. Pads, vias, copper artwork, saved zone fills and mask apertures retain their submitted sizes. Mask bridges and opens are reported separately. Pad etch, mask registration, plating and lower-width ampacity require separate checks.
 
-The receipt includes the process and source, each track's widths and identity, the board and rule hashes, native witnesses, and distances and requirements for each state. A negative signed gap between two straight tracks records overlap in millimetres. Exit 0 means both cases passed the selected screens, exit 1 means a case failed, and exit 2 means the screen could not run. The native receipt uses the pinned KiCad release. On a host with a different release, run with `KCT_KICAD_DOCKER=1`.
+With a `current_paths.json` sidecar, the screen stages one lower geometry for each distinct finished-width tolerance and fallback. It uses the same order as `path_ampacity`. A path's declared trace class takes precedence over the sidecar default, followed by the manufacturer profile. Each lower geometry starts from the authored track widths and rounds down to KiCad's 1 nm grid. If a modeled track reaches zero on that grid, the command exits 2 before running native DRC. If the fabricator supplies no lower tolerance and the sidecar has none, the receipt identifies the paths for which only nominal and upper geometry were screened.
+
+`current_paths.paths` records each path's status, reason, witness and implicated track UUIDs. Its `lower_case` field names the staged lower geometry for that path. A status of `ambiguous` means the screen could not prove a single branch. A status of `unresolved` means it found no continuous copper path. A proof change appears in `differing_proofs` and fails the affected geometry. Determining actual current sharing requires separate analysis. Native DRC and the voltage census run on the nominal and upper geometries. `kct check` evaluates connection and ampacity findings that persist at every width.
+
+The receipt includes the process and source, each track's widths and identity, the board and rule hashes, native witnesses, and distances and requirements for each state. A negative signed gap between two straight tracks records overlap in millimetres. Exit 0 means every case passed the selected screens, exit 1 means a case failed or a branch proof changed, and exit 2 means the screen could not run. The native receipt uses the pinned KiCad release. On a host with a different release, run with `KCT_KICAD_DOCKER=1`.
 
 ---
 
