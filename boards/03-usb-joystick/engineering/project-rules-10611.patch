@@ -1,5 +1,9 @@
-Apply from boards/03-usb-joystick in the #8900 producer checkout before regenerating
-Board 03. This patch stages the editable-project rules fix for #10611.
+From the repository root in the #8900 producer checkout, apply both staged
+changes to the Board 03 recipe before regenerating its manufacturing package:
+
+  git apply --directory=boards/03-usb-joystick \
+    boards/03-usb-joystick/engineering/routing-widths-10854.patch \
+    boards/03-usb-joystick/engineering/project-rules-10611.patch
 
 diff --git a/generate_design.py b/generate_design.py
 index 8b513ac97..343c779e2 100644

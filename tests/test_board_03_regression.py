@@ -106,15 +106,20 @@ def test_staged_recipe_exports_one_canonical_rules_file(tmp_path, monkeypatch) -
     from kicad_tools.export.manufacturing import ManufacturingPackage, ManufacturingResult
 
     # The live generator stays paired with its archived copy until the #8900 reissue.
-    staged_recipe = tmp_path / "generate_design.py"
+    board = Path("boards") / BOARD_DIR.name
+    engineering = board / "engineering"
+    (tmp_path / engineering).mkdir(parents=True)
+    staged_recipe = tmp_path / board / "generate_design.py"
     shutil.copyfile(BOARD_DIR / staged_recipe.name, staged_recipe)
+    patches = [
+        engineering / name for name in ("routing-widths-10854.patch", "project-rules-10611.patch")
+    ]
+    for patch in patches:
+        shutil.copyfile(BOARD_DIR / "engineering" / patch.name, tmp_path / patch)
+    subprocess.run(["git", "init", "--quiet"], cwd=tmp_path, check=True)
+    subprocess.run(["git", "add", board], cwd=tmp_path, check=True)
     subprocess.run(
-        [
-            "git",
-            "apply",
-            BOARD_DIR / "engineering/routing-widths-10854.patch",
-            BOARD_DIR / "engineering/project-rules-10611.patch",
-        ],
+        ["git", "apply", f"--directory={board.as_posix()}", *patches],
         cwd=tmp_path,
         check=True,
     )
