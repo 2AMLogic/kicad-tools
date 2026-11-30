@@ -3089,12 +3089,13 @@ def _run_smd_land_pattern(pcb_path: Path, *, manufacturer: str = "jlcpcb"):
 class TestPreflightSmdLandPattern:
     """MPN-specific two-terminal SMD land-pattern checks (Issue #10505)."""
 
-    def test_discrete_reference_group_assigns_only_the_listed_lands(self, tmp_path):
+    @pytest.mark.parametrize("selector", ["R40,R42", "R40,R42,"])
+    def test_discrete_reference_group_assigns_only_the_listed_lands(self, tmp_path, selector):
         pcb = _create_pcb_with_smd_footprints(
             tmp_path,
             [{"ref": ref, "pads": _stackpole_rhc2512_pads()} for ref in ("R40", "R41", "R42")],
         )
-        _write_lead_spec(tmp_path, _STACKPOLE_RHC2512_YAML.replace("R40-R41", "R40,R42"))
+        _write_lead_spec(tmp_path, _STACKPOLE_RHC2512_YAML.replace("R40-R41", selector))
         result = _run_smd_land_pattern(pcb)
         assert {c["reference"]: c["status"] for c in result.data["components"]} == {
             "R40": "pass",

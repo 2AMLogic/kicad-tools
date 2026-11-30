@@ -209,25 +209,28 @@ def expand_ref_range(ref_spec: str) -> list[str]:
 
     Examples::
 
-        expand_ref_range("U1")        -> ["U1"]
-        expand_ref_range("Q1-Q4")     -> ["Q1", "Q2", "Q3", "Q4"]
-        expand_ref_range("Q1A-Q3A")   -> ["Q1A", "Q2A", "Q3A"]
-        expand_ref_range("Q09A-Q10A") -> ["Q09A", "Q10A"]
-        expand_ref_range("Q01A-Q1A")  -> ["Q01A-Q1A"]  (mixed spelling: literal)
-        expand_ref_range("R01-R02")   -> ["R1", "R2"]
-        expand_ref_range("R10-R12")   -> ["R10", "R11", "R12"]
+        expand_ref_range("U1")              -> ["U1"]
+        expand_ref_range("Q1-Q4")           -> ["Q1", "Q2", "Q3", "Q4"]
+        expand_ref_range("Q1A-Q3A")         -> ["Q1A", "Q2A", "Q3A"]
+        expand_ref_range("Q09A-Q10A")       -> ["Q09A", "Q10A"]
+        expand_ref_range("Q01A-Q1A")        -> ["Q01A-Q1A"]  (mixed spelling: literal)
+        expand_ref_range("R01-R02")         -> ["R1", "R2"]
+        expand_ref_range("R10-R12")         -> ["R10", "R11", "R12"]
+        expand_ref_range("R30,R32,R36-R38") -> ["R30", "R32", "R36", "R37", "R38"]
+        expand_ref_range("R1,,R4,")         -> ["R1", "R4"]
 
-    If the string cannot be parsed as a range it is returned as-is in a
-    single-element list.
+    Empty comma-separated items are skipped; if no non-empty items remain
+    (or if an item cannot be parsed as a range), the stripped string is
+    returned as-is in a single-element list.
     """
     if "," in ref_spec:
         refs: dict[str, None] = {}
         for member in ref_spec.split(","):
             if not member.strip():
-                return [ref_spec.strip()]
+                continue
             for ref in expand_ref_range(member):
                 refs[ref] = None
-        return list(refs)
+        return list(refs) if refs else [ref_spec.strip()]
 
     if "-" not in ref_spec:
         return [ref_spec.strip()]
