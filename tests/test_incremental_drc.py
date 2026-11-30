@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import threading
 import time
 from pathlib import Path
 
 import pytest
 
 from kicad_tools.drc.incremental import (
+    RTREE_AVAILABLE,
     DRCDelta,
     IncrementalDRC,
     Rectangle,
@@ -337,6 +339,50 @@ class TestSpatialIndex:
 
         index.remove("R1")
         assert len(index) == 1
+
+    @pytest.mark.skipif(not RTREE_AVAILABLE, reason="rtree is not installed")
+    def test_queries_on_one_index_do_not_overlap(self, monkeypatch: pytest.MonkeyPatch):
+        """Test concurrent users of one index never overlap inside the native rtree (#11072)."""
+        index = SpatialIndex()
+        index.insert("R1", Rectangle(0.0, 0.0, 10.0, 10.0))
+        index.insert("R2", Rectangle(5.0, 5.0, 15.0, 15.0))
+
+        first_inside = threading.Event()
+        release_first = threading.Event()
+        inside: list[str] = []
+        inside_lock = threading.Lock()
+        real_intersection = index._index.intersection
+
+        def gated_intersection(*args, **kwargs):
+            with inside_lock:
+                inside.append(threading.current_thread().name)
+            if threading.current_thread().name == "query-first":
+                first_inside.set()
+                release_first.wait(timeout=10)
+            return real_intersection(*args, **kwargs)
+
+        monkeypatch.setattr(index._index, "intersection", gated_intersection)
+
+        bounds = Rectangle(4.0, 4.0, 12.0, 12.0)
+        first = threading.Thread(target=index.query, args=(bounds,), name="query-first")
+        second = threading.Thread(target=index.query, args=(bounds,), name="query-second")
+        first.start()
+        try:
+            assert first_inside.wait(timeout=10)
+            second.start()
+            # The first call is parked until this test releases it, so the second
+            # can only still be alive because it is waiting for the index.
+            second.join(timeout=0.25)
+            assert second.is_alive()
+            with inside_lock:
+                assert inside == ["query-first"]
+        finally:
+            release_first.set()
+            first.join(timeout=10)
+            if second.ident is not None:
+                second.join(timeout=10)
+
+        assert index.query(bounds) == ["R1", "R2"]
 
 
 class TestDRCDelta:

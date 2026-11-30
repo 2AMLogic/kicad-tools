@@ -6,6 +6,9 @@ start_session -> query_move -> apply_move -> commit/rollback
 Also tests thread safety, session expiry, and the SessionManager class.
 """
 
+import dataclasses
+import sys
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -14,6 +17,7 @@ import pytest
 
 pytest.importorskip("pydantic")
 
+from kicad_tools.mcp.tools import session as session_tools
 from kicad_tools.mcp.tools.session import (
     apply_move,
     commit_session,
@@ -26,6 +30,7 @@ from kicad_tools.mcp.tools.session import (
     undo_move,
 )
 from kicad_tools.schema.pcb import PCB
+from tests.test_predictive_drc import PCB_THERMAL
 
 # Simple PCB with movable components for session testing
 SESSION_TEST_PCB = """(kicad_pcb
@@ -990,6 +995,139 @@ class TestSessionManagerThreadSafety:
                 future.result()
 
         assert len(errors) == 0
+
+        rollback_session(session_id)
+
+    def test_concurrent_query_move_results_match_sequential(self, session_pcb_path: str) -> None:
+        """Concurrent query_move calls to different targets each return what the same query
+        returns when run alone, and leave every component where it was (#11072)."""
+        num_threads = 5
+        targets = [(20.0 + i, 20.0 + 2.0 * i) for i in range(num_threads)]
+
+        def signature(result) -> dict:
+            data = dataclasses.asdict(result)
+            if data["drc_preview"] is not None:
+                data["drc_preview"]["check_time_ms"] = 0
+            return data
+
+        # Each query alone on its own fresh session is the expected answer.
+        expected = []
+        for x, y in targets:
+            baseline_id = start_session(session_pcb_path).session_id
+            expected.append(signature(query_move(baseline_id, "R1", x, y)))
+            rollback_session(baseline_id)
+
+        session_id = start_session(session_pcb_path).session_id
+        session = get_session_manager().get(session_id).session
+        positions_before = {c.ref: (c.x, c.y, c.rotation) for c in session._optimizer.components}
+
+        start_together = threading.Barrier(num_threads)
+        results: dict[int, dict] = {}
+
+        def run_query(i: int) -> None:
+            start_together.wait(timeout=10)
+            results[i] = signature(query_move(session_id, "R1", *targets[i]))
+
+        # A tiny switch interval makes the interpreter hand the GIL over inside
+        # query_move rather than after it returns, which is what exposes the race.
+        switch_interval = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)
+        try:
+            with ThreadPoolExecutor(max_workers=num_threads) as executor:
+                futures = [executor.submit(run_query, i) for i in range(num_threads)]
+                for future in as_completed(futures):
+                    future.result()
+        finally:
+            sys.setswitchinterval(switch_interval)
+
+        assert [results[i] for i in range(num_threads)] == expected
+        positions_after = {c.ref: (c.x, c.y, c.rotation) for c in session._optimizer.components}
+        assert positions_after == positions_before
+
+        rollback_session(session_id)
+
+
+class TestSessionLockHeldAcrossPredictions:
+    """Issue #11108: query_move / apply_move hold the session lock through their predictions."""
+
+    @pytest.fixture
+    def thermal_pcb_path(self, tmp_path: Path) -> str:
+        pcb_file = tmp_path / "thermal_board.kicad_pcb"
+        pcb_file.write_text(PCB_THERMAL)
+        return str(pcb_file)
+
+    @pytest.mark.parametrize(
+        ("parked_call", "other_call"),
+        [
+            pytest.param("query_move", "apply_move", id="query-then-apply"),
+            pytest.param("query_move", "query_move", id="query-then-query"),
+            pytest.param("apply_move", "apply_move", id="apply-then-apply"),
+            pytest.param("apply_move", "undo_move", id="apply-then-undo"),
+            pytest.param("apply_move", "query_move", id="apply-then-query"),
+        ],
+    )
+    def test_no_call_lands_between_operation_and_predictions(
+        self,
+        thermal_pcb_path: str,
+        monkeypatch: pytest.MonkeyPatch,
+        parked_call: str,
+        other_call: str,
+    ) -> None:
+        session_id = start_session(thermal_pcb_path).session_id
+        in_flight = threading.Event()
+        release = threading.Event()
+        real_get_predictions = session_tools._get_predictions
+
+        def gated_get_predictions(metadata, ref, new_pos):
+            if threading.current_thread().name == "held":
+                in_flight.set()
+                release.wait(timeout=10)
+            return real_get_predictions(metadata, ref, new_pos)
+
+        monkeypatch.setattr(session_tools, "_get_predictions", gated_get_predictions)
+
+        def parked():
+            if parked_call == "query_move":
+                return query_move(session_id, "U2", 75.0, 90.0)
+            return apply_move(session_id, "U2", 75.0, 90.0)
+
+        def competing():
+            if other_call == "query_move":
+                return query_move(session_id, "U3", 10.0, 50.0)
+            if other_call == "apply_move":
+                return apply_move(session_id, "U3", 10.0, 50.0)
+            return undo_move(session_id)
+
+        outcomes: dict[str, object] = {}
+        errors: list[BaseException] = []
+
+        def run(name: str, fn) -> None:
+            try:
+                outcomes[name] = fn()
+            except BaseException as e:  # noqa: BLE001
+                errors.append(e)
+
+        held = threading.Thread(target=run, args=("held", parked), name="held")
+        other = threading.Thread(target=run, args=("other", competing), name="other")
+        held.start()
+        try:
+            assert in_flight.wait(timeout=10)
+            other.start()
+            other.join(timeout=0.25)
+            assert other.is_alive()
+        finally:
+            release.set()
+            held.join(timeout=10)
+            other.join(timeout=10)
+
+        assert errors == []
+        assert "other" in outcomes
+        held_result = outcomes["held"]
+        assert held_result.success
+        if parked_call == "query_move":
+            assert [p.type for p in held_result.predictions] == ["thermal"]
+        else:
+            assert (held_result.move_id, held_result.pending_moves) == (1, 1)
 
         rollback_session(session_id)
 

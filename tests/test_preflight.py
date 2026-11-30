@@ -580,13 +580,15 @@ def _write_lead_spec(
     entries: str = "",
     manufacturing: str = "",
     wires: str = "",
+    no_lead: str = "",
 ) -> Path:
     """Write ``project.kct`` with optional ``bom_entries`` and manufacturing block.
 
     *entries* is the (already 2-space indented) ``bom_entries`` list YAML;
     *manufacturing* is the (already 4-space indented) content of
     ``requirements.manufacturing``; *wires* is the (already 2-space
-    indented) ``wire_terminations`` list YAML.
+    indented) ``wire_terminations`` list YAML; *no_lead* is the (already
+    2-space indented) ``no_lead_pads`` list YAML.
     """
     text = "kct_version: '1.0'\nproject:\n  name: T\n"
     if manufacturing:
@@ -595,6 +597,8 @@ def _write_lead_spec(
         text += "bom_entries:\n" + entries
     if wires:
         text += "wire_terminations:\n" + wires
+    if no_lead:
+        text += "no_lead_pads:\n" + no_lead
     spec_file = directory / "project.kct"
     spec_file.write_text(text)
     return spec_file
@@ -1783,6 +1787,522 @@ class TestPreflightLeadFit:
         control = [row for row in bom if row["Designator"] == "Q1"]
         assert [row["LCSC Part #"] for row in control] == ["C12345"]
         assert sorted(row["Designator"] for row in cpl) == ["J1", "Q1", "R5"]
+
+    # -- Issue #10812: bare plated probe points with no inserted lead --------
+
+    def test_no_lead_pad_reported_distinctly_and_excluded_from_unassessed(self, tmp_path):
+        """A declared no-lead pad reports status='no_lead', stays out of unassessed, and keeps OK."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {"Q1": [_tht_pad("1", 2.20)], "TP0": [_tht_pad("1", 1.00)]},
+        )
+        source = "assembly drawing note 4, bare plated probe point"
+        _write_lead_spec(
+            tmp_path,
+            _CONTROL_YAML,
+            _LEAD_FIT_TOLERANCE_YAML,
+            no_lead=f"  - ref: TP0\n    pad: 1\n    source: {source}\n",
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "OK"
+        assert "1 pad(s) declared no-lead" in result.message
+        assert result.data["summary"]["pads"] == 2
+        assert result.data["summary"]["failed"] == 0
+        assert result.data["summary"]["unassessed"] == 0
+        assert result.data["summary"]["no_lead"] == 1
+        assert result.data["no_lead_pads_not_applied"] == []
+
+        by_pad = _by_pad(result)
+        tp0 = by_pad[("TP0", "1")]
+        assert tp0["status"] == "no_lead"
+        assert tp0["no_lead"] == {"source": source}
+        assert tp0["lead"] is None
+        assert tp0["wire"] is None
+        assert tp0["mpn"] is None
+        assert source in tp0["reason"]
+        assert f"TP0 pad 1: no inserted lead declared: {source}" in result.details
+
+        q1 = by_pad[("Q1", "1")]
+        assert q1["status"] == "pass"
+        assert q1["no_lead"] is None
+
+        # A board with only declared no-lead pads and no hole tolerance stays OK.
+        only_probe_dir = tmp_path / "only_probe"
+        only_probe_dir.mkdir()
+        only_pcb = _create_pcb_with_lead_pads(only_probe_dir, {"TP0": [_tht_pad("1", 1.00)]})
+        _write_lead_spec(
+            only_probe_dir,
+            no_lead=f"  - ref: TP0\n    pad: 1\n    source: {source}\n",
+        )
+        only_result = _run_lead_fit(only_pcb)
+        assert only_result.status == "OK"
+        assert only_result.data["summary"]["no_lead"] == 1
+        assert only_result.data["summary"]["unassessed"] == 0
+        assert only_result.data["summary"]["tolerance_unassessed"] == 0
+        assert "1 plated through-hole pad(s) declared no-lead" in only_result.message
+
+    def test_no_lead_range_expansion_and_no_prefix_or_wildcard(self, tmp_path):
+        """Explicit ranges expand; prefixes, wildcards and reversed ranges match only literally."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {f"TP{i}": [_tht_pad("1", 1.00)] for i in range(4)},
+        )
+        source = "test plan section 3"
+        _write_lead_spec(
+            tmp_path,
+            "",
+            _LEAD_FIT_TOLERANCE_YAML,
+            no_lead=f"  - ref: TP0-TP2\n    pad: 1\n    source: {source}\n",
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "WARN"
+        assert result.data["summary"]["no_lead"] == 3
+        assert result.data["summary"]["unassessed"] == 1
+        assert result.data["no_lead_pads_not_applied"] == []
+        by_pad = _by_pad(result)
+        for i in range(3):
+            assert by_pad[(f"TP{i}", "1")]["status"] == "no_lead"
+        assert by_pad[("TP3", "1")]["status"] == "unassessed"
+
+        # Prefix, wildcard, and inverted range must never match TP0..TP3.
+        for bad_ref in ("TP", "TP*", "TP3-TP0"):
+            _write_lead_spec(
+                tmp_path,
+                "",
+                _LEAD_FIT_TOLERANCE_YAML,
+                no_lead=f"  - ref: '{bad_ref}'\n    pad: 1\n    source: {source}\n",
+            )
+            bad_result = _run_lead_fit(pcb)
+            assert bad_result.status == "WARN"
+            assert bad_result.data["summary"]["no_lead"] == 0
+            assert bad_result.data["summary"]["unassessed"] == 4
+            assert bad_result.data["no_lead_pads_not_applied"] == [
+                f"{bad_ref} pad 1: no matching plated through-hole pad on PCB"
+            ]
+
+    def test_no_lead_range_preserves_literal_zero_padded_spelling(self, tmp_path):
+        """TP01-TP02 covers TP01/TP02 only; a board with TP1/TP2 reports the declaration missing."""
+        source = "test plan section 3"
+        spec_kwargs = {
+            "no_lead": f"  - ref: TP01-TP02\n    pad: 1\n    source: {source}\n",
+        }
+
+        padded = tmp_path / "padded"
+        padded.mkdir()
+        pcb = _create_pcb_with_lead_pads(
+            padded, {"TP01": [_tht_pad("1", 1.00)], "TP02": [_tht_pad("1", 1.00)]}
+        )
+        _write_lead_spec(padded, "", _LEAD_FIT_TOLERANCE_YAML, **spec_kwargs)
+        result = _run_lead_fit(pcb)
+        assert result.status == "OK"
+        assert result.data["summary"]["no_lead"] == 2
+        assert result.data["no_lead_pads_not_applied"] == []
+
+        bare = tmp_path / "bare"
+        bare.mkdir()
+        pcb = _create_pcb_with_lead_pads(
+            bare, {"TP1": [_tht_pad("1", 1.00)], "TP2": [_tht_pad("1", 1.00)]}
+        )
+        _write_lead_spec(bare, "", _LEAD_FIT_TOLERANCE_YAML, **spec_kwargs)
+        result = _run_lead_fit(pcb)
+        assert result.status == "WARN"
+        assert result.data["summary"]["no_lead"] == 0
+        assert result.data["summary"]["unassessed"] == 2
+        assert result.data["no_lead_pads_not_applied"] == [
+            "TP01 pad 1: no matching plated through-hole pad on PCB",
+            "TP02 pad 1: no matching plated through-hole pad on PCB",
+        ]
+
+    def test_undeclared_test_point_and_populated_test_loop_remain_unassessed(self, tmp_path):
+        """TP prefix, missing MPN, or populated test loop without lead data stay unassessed."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {"TP0": [_tht_pad("1", 1.00)], "TP1": [_tht_pad("1", 1.00)]},
+        )
+        _write_lead_spec(
+            tmp_path,
+            "  - ref: TP1\n    part: KEYSTONE-5000\n",
+            _LEAD_FIT_TOLERANCE_YAML,
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "WARN"
+        assert result.data["summary"]["no_lead"] == 0
+        assert result.data["summary"]["unassessed"] == 2
+        by_pad = _by_pad(result)
+        assert by_pad[("TP0", "1")]["status"] == "unassessed"
+        assert by_pad[("TP1", "1")]["status"] == "unassessed"
+        assert by_pad[("TP1", "1")]["mpn"] == "KEYSTONE-5000"
+
+    def test_no_lead_stale_reference_and_non_plated_or_smd_warns(self, tmp_path):
+        """Declarations naming absent, NPTH, or SMD pads appear in no_lead_pads_not_applied."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {
+                "TP0": [_tht_pad("1", 1.00)],
+                "H1": [_np_pad("1", 3.20)],
+                "R1": [_smd_pad("1"), _smd_pad("2")],
+            },
+        )
+        source = "test plan"
+        _write_lead_spec(
+            tmp_path,
+            "",
+            _LEAD_FIT_TOLERANCE_YAML,
+            no_lead=(
+                f"  - ref: TP0\n    pad: 1\n    source: {source}\n"
+                f"  - ref: TP99\n    pad: 1\n    source: {source}\n"
+                f"  - ref: TP0\n    pad: 2\n    source: {source}\n"
+                f"  - ref: H1\n    pad: 1\n    source: {source}\n"
+                f"  - ref: R1\n    pad: 1\n    source: {source}\n"
+            ),
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "WARN"
+        assert result.data["summary"]["no_lead"] == 1
+        assert result.data["summary"]["unassessed"] == 0
+        assert result.data["no_lead_pads_not_applied"] == [
+            "TP99 pad 1: no matching plated through-hole pad on PCB",
+            "TP0 pad 2: no matching plated through-hole pad on PCB",
+            "H1 pad 1: no matching plated through-hole pad on PCB",
+            "R1 pad 1: no matching plated through-hole pad on PCB",
+        ]
+        assert "4 no-lead pad declaration(s) not applied" in result.message
+        assert (
+            "No-lead pad declaration not applied: "
+            "TP99 pad 1: no matching plated through-hole pad on PCB"
+        ) in result.details
+
+        # All-SMD board with a stale no_lead declaration warns instead of OK.
+        smd_dir = tmp_path / "smd_only"
+        smd_dir.mkdir()
+        smd_pcb = _create_pcb_with_lead_pads(smd_dir, {"R1": [_smd_pad("1"), _smd_pad("2")]})
+        _write_lead_spec(
+            smd_dir,
+            "",
+            _LEAD_FIT_TOLERANCE_YAML,
+            no_lead=f"  - ref: TP0\n    pad: 1\n    source: {source}\n",
+        )
+        smd_result = _run_lead_fit(smd_pcb)
+        assert smd_result.status == "WARN"
+        assert smd_result.data["pads"] == []
+        assert smd_result.data["no_lead_pads_not_applied"] == [
+            "TP0 pad 1: no matching plated through-hole pad on PCB"
+        ]
+        assert "1 no-lead pad declaration(s) not applied" in smd_result.message
+
+    @pytest.mark.parametrize(
+        ("wire_yaml", "expected_pad_status", "expected_result_status"),
+        [
+            ("  - ref: J1\n    pad: 1\n", "unassessed", "WARN"),
+            (_wire_yaml(1, "2.40", _WIRE_SOURCE), "pass", "WARN"),
+            (_wire_yaml(1, "3.10", _FERRULE_SOURCE), "fail", "FAIL"),
+        ],
+        ids=["wire-unassessed", "wire-pass", "wire-fail"],
+    )
+    def test_no_lead_conflicts_with_wire_termination(
+        self, tmp_path, wire_yaml, expected_pad_status, expected_result_status
+    ):
+        """A no-lead declaration conflicting with wire_terminations keeps the wire assessment."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"J1": [_tht_pad("1", _WIRE_HOLE_MM)]})
+        _write_lead_spec(
+            tmp_path,
+            "",
+            _LEAD_FIT_TOLERANCE_YAML,
+            wires=wire_yaml,
+            no_lead="  - ref: J1\n    pad: 1\n    source: accidental probe declaration\n",
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == expected_result_status
+        assert result.data["summary"]["no_lead"] == 0
+        (pad,) = result.data["pads"]
+        assert pad["status"] == expected_pad_status
+        assert pad["no_lead"] is None
+        assert pad["wire"] is not None
+        (conflict,) = result.data["no_lead_pads_not_applied"]
+        assert "J1 pad 1" in conflict and "wire" in conflict.lower()
+        assert f"No-lead pad declaration not applied: {conflict}" in result.details
+
+    def test_no_lead_conflicts_with_component_lead_and_pad_leads(self, tmp_path):
+        """Conflicts with bom_entries lead/pad_leads keep the lead assessment and warn."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {
+                "Q1": [_tht_pad("1", 2.20)],
+                "J2": [_tht_pad("1", 2.20), _tht_pad("2", 2.20)],
+            },
+        )
+        _write_lead_spec(
+            tmp_path,
+            _CONTROL_YAML
+            + (
+                "  - ref: J2\n"
+                "    part: HDR-2\n"
+                "    pad_leads:\n"
+                "      '1': {shape: round, diameter_mm: 1.0, source: header datasheet}\n"
+            ),
+            _LEAD_FIT_TOLERANCE_YAML,
+            no_lead=(
+                "  - ref: Q1\n    pad: 1\n    source: wrong part-level conflict\n"
+                "  - ref: J2\n    pad: 1\n    source: wrong pad_leads conflict\n"
+                "  - ref: J2\n    pad: 2\n    source: pin 2 omitted on assembly drawing\n"
+            ),
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "WARN"
+        assert result.data["summary"]["no_lead"] == 1
+        assert result.data["summary"]["unassessed"] == 0
+        by_pad = _by_pad(result)
+        assert by_pad[("Q1", "1")]["status"] == "pass"
+        assert by_pad[("Q1", "1")]["no_lead"] is None
+        assert by_pad[("J2", "1")]["status"] == "pass"
+        assert by_pad[("J2", "1")]["no_lead"] is None
+        assert by_pad[("J2", "2")]["status"] == "no_lead"
+        assert by_pad[("J2", "2")]["no_lead"] == {"source": "pin 2 omitted on assembly drawing"}
+
+        conflicts = result.data["no_lead_pads_not_applied"]
+        assert len(conflicts) == 2
+        assert any("Q1 pad 1" in c and "component lead" in c.lower() for c in conflicts)
+        assert any("J2 pad 1" in c and "component lead" in c.lower() for c in conflicts)
+
+    def test_no_lead_conflict_with_failing_component_lead_keeps_failure(self, tmp_path):
+        """A no-lead declaration never hides a failing component lead interference."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_tht_pad("1", 1.50)]})
+        _write_lead_spec(
+            tmp_path,
+            _RECT_LEAD_YAML,
+            _LEAD_FIT_TOLERANCE_YAML,
+            no_lead="  - ref: Q1\n    pad: 1\n    source: mistaken no-lead entry\n",
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "FAIL"
+        assert result.data["summary"]["failed"] == 1
+        assert result.data["summary"]["no_lead"] == 0
+        (pad,) = result.data["pads"]
+        assert pad["status"] == "fail"
+        assert pad["no_lead"] is None
+        (conflict,) = result.data["no_lead_pads_not_applied"]
+        assert "Q1 pad 1" in conflict and "component lead" in conflict.lower()
+
+    def test_duplicate_no_lead_declarations_are_not_applied(self, tmp_path):
+        """Overlapping no-lead declarations for the same pad warn instead of silently choosing."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"TP0": [_tht_pad("1", 1.00)]})
+        _write_lead_spec(
+            tmp_path,
+            "",
+            _LEAD_FIT_TOLERANCE_YAML,
+            no_lead=(
+                "  - ref: TP0-TP1\n    pad: 1\n    source: note A\n"
+                "  - ref: TP0\n    pad: 1\n    source: note B\n"
+            ),
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "WARN"
+        assert result.data["summary"]["no_lead"] == 0
+        assert result.data["summary"]["unassessed"] == 1
+        (pad,) = result.data["pads"]
+        assert pad["status"] == "unassessed"
+        assert any(
+            "TP0 pad 1" in note and "2 no-lead" in note
+            for note in result.data["no_lead_pads_not_applied"]
+        )
+        assert any(
+            "TP1 pad 1: no matching plated through-hole pad on PCB" in note
+            for note in result.data["no_lead_pads_not_applied"]
+        )
+
+    def test_no_lead_conflict_with_malformed_component_lead_stays_unassessed(self, tmp_path):
+        """A no-lead declaration cannot excuse a pad whose declared component lead is invalid."""
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_tht_pad("1", 2.20)]})
+        _write_lead_spec(
+            tmp_path,
+            "  - ref: Q1\n    part: CONTROL\n    lead: {shape: round, diameter_mm: -1, source: ds}\n",
+            _LEAD_FIT_TOLERANCE_YAML,
+            no_lead="  - ref: Q1\n    pad: 1\n    source: probe attempt\n",
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "WARN"
+        assert result.data["summary"]["no_lead"] == 0
+        assert result.data["summary"]["unassessed"] == 1
+        (pad,) = result.data["pads"]
+        assert pad["status"] == "unassessed"
+        assert "invalid lead" in pad["reason"]
+        (conflict,) = result.data["no_lead_pads_not_applied"]
+        assert "Q1 pad 1" in conflict
+
+    @pytest.mark.parametrize(
+        ("bad_row", "expected_prefix"),
+        [
+            ("  - ref: TP0\n    pad: 1\n", "no_lead_pads[0]: "),
+            ("  - ref: TP0\n    pad: 1\n    source: '   '\n", "no_lead_pads[0]: "),
+            ("  - pad: 1\n    source: missing ref\n", "no_lead_pads[0]: "),
+            ("  - just-a-string\n", "no_lead_pads[0]: "),
+        ],
+        ids=["missing-source", "blank-source", "missing-ref", "non-dict-row"],
+    )
+    def test_malformed_no_lead_row_dropped_without_disabling_siblings(
+        self, tmp_path, bad_row, expected_prefix
+    ):
+        """Malformed no_lead_pads rows are dropped individually; valid siblings still apply."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {"TP0": [_tht_pad("1", 1.00)], "TP1": [_tht_pad("1", 1.00)]},
+        )
+        _write_lead_spec(
+            tmp_path,
+            "",
+            _LEAD_FIT_TOLERANCE_YAML,
+            no_lead=bad_row + "  - ref: TP1\n    pad: 1\n    source: valid sibling note\n",
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "WARN"
+        by_pad = _by_pad(result)
+        assert by_pad[("TP0", "1")]["status"] == "unassessed"
+        assert by_pad[("TP1", "1")]["status"] == "no_lead"
+        assert result.data["summary"]["no_lead"] == 1
+        assert result.data["summary"]["unassessed"] == 1
+        (note,) = result.data["no_lead_pads_not_applied"]
+        assert note.startswith(expected_prefix)
+        assert f"No-lead pad declaration not applied: {note}" in result.details
+
+    def test_malformed_no_lead_list_shape_keeps_component_evidence(self, tmp_path):
+        """A non-list no_lead_pads value never fails the whole spec."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {"Q1": [_tht_pad("1", 2.20)], "TP0": [_tht_pad("1", 1.00)]},
+        )
+        _write_lead_spec(
+            tmp_path,
+            _CONTROL_YAML,
+            _LEAD_FIT_TOLERANCE_YAML,
+            no_lead="  ref: TP0\n  pad: 1\n  source: wrong shape\n",
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "WARN"
+        by_pad = _by_pad(result)
+        assert by_pad[("Q1", "1")]["status"] == "pass"
+        assert by_pad[("TP0", "1")]["status"] == "unassessed"
+        (note,) = result.data["no_lead_pads_not_applied"]
+        assert note.startswith("no_lead_pads: ")
+
+    def test_no_lead_slot_hole_pad_declared(self, tmp_path):
+        """A declared plated slot pad is reported as no_lead; an undeclared slot stays unassessed."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {"TP0": [_slot_pad("1", 1.20, 2.40)], "TP1": [_slot_pad("1", 1.20, 2.40)]},
+        )
+        source = "slotted probe land, no hardware"
+        _write_lead_spec(
+            tmp_path,
+            "",
+            _LEAD_FIT_TOLERANCE_YAML,
+            no_lead=f"  - ref: TP0\n    pad: 1\n    source: {source}\n",
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "WARN"
+        assert result.data["summary"]["no_lead"] == 1
+        assert result.data["summary"]["unassessed"] == 1
+        by_pad = _by_pad(result)
+        tp0 = by_pad[("TP0", "1")]
+        assert tp0["status"] == "no_lead"
+        assert tp0["hole"] == {"shape": "slot", "size_mm": [1.2, 2.4]}
+        assert tp0["no_lead"] == {"source": source}
+        assert by_pad[("TP1", "1")]["status"] == "unassessed"
+
+    def test_no_lead_int_and_string_pad_numbers(self, tmp_path):
+        """Both integer and alphanumeric string pad numbers match PCB pads."""
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {"TP0": [_tht_pad("1", 1.00), _tht_pad("A1", 1.00)]},
+        )
+        _write_lead_spec(
+            tmp_path,
+            "",
+            _LEAD_FIT_TOLERANCE_YAML,
+            no_lead=(
+                "  - ref: TP0\n    pad: 1\n    source: int pad\n"
+                "  - ref: TP0\n    pad: 'A1'\n    source: string pad\n"
+            ),
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "OK"
+        assert result.data["summary"]["no_lead"] == 2
+        assert result.data["summary"]["unassessed"] == 0
+        by_pad = _by_pad(result)
+        assert by_pad[("TP0", "1")]["status"] == "no_lead"
+        assert by_pad[("TP0", "A1")]["status"] == "no_lead"
+
+    def test_bank_fixture_41_probe_points_80_leads_2_wire_pads(self, tmp_path):
+        """Fixture mirroring issue #10812: 80 assessed leads, 2 unassessed wires, 41 no-lead probes."""
+        footprints: dict[str, list[str]] = {}
+        for i in range(1, 41):
+            footprints[f"BT{i}"] = [_tht_pad("1", 2.00), _tht_pad("2", 2.00)]
+        footprints["J1"] = [_tht_pad("1", 3.00), _tht_pad("2", 3.00)]
+        for i in range(41):
+            footprints[f"TP{i}"] = [_tht_pad("1", 1.00)]
+        pcb = _create_pcb_with_lead_pads(tmp_path, footprints)
+
+        _write_lead_spec(
+            tmp_path,
+            entries=(
+                "  - ref: BT1-BT40\n"
+                "    part: CELL-TAB\n"
+                "    lead: {shape: round, diameter_mm: 1.00, source: cell drawing p. 2}\n"
+            ),
+            manufacturing=_LEAD_FIT_TOLERANCE_YAML,
+            wires="  - ref: J1\n    pad: 1\n  - ref: J1\n    pad: 2\n",
+            no_lead=(
+                "  - ref: TP0-TP40\n"
+                "    pad: 1\n"
+                "    source: bank assembly drawing note 7, bare plated probe points\n"
+            ),
+        )
+
+        result = _run_lead_fit(pcb)
+
+        assert result.status == "WARN"
+        assert result.data["summary"]["pads"] == 123
+        assert result.data["summary"]["failed"] == 0
+        assert result.data["summary"]["unassessed"] == 2
+        assert result.data["summary"]["no_lead"] == 41
+        assert result.data["no_lead_pads_not_applied"] == []
+        assert result.data["wire_terminations_not_applied"] == []
+        assert "2 pad(s) unassessed" in result.message
+        assert "41 pad(s) declared no-lead" in result.message
+
+        by_pad = _by_pad(result)
+        assert by_pad[("J1", "1")]["status"] == "unassessed"
+        assert by_pad[("J1", "2")]["status"] == "unassessed"
+        for i in range(41):
+            assert by_pad[(f"TP{i}", "1")]["status"] == "no_lead"
+        for i in range(1, 41):
+            assert by_pad[(f"BT{i}", "1")]["status"] == "pass"
+            assert by_pad[(f"BT{i}", "2")]["status"] == "pass"
 
 
 # ---------------------------------------------------------------------------

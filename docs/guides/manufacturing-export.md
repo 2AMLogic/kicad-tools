@@ -936,17 +936,23 @@ The result is `OK` when coverage is complete and every intersection is
 declared, and `WARN` otherwise; it never blocks the export. A standard export
 does not run the measurement.
 
-## Exposed Copper Spacing at a Conductor-Space Reduction (`--exposed-space-*`)
+## Exposed Copper Spacing at a Sourced Conductor Tolerance (`--exposed-space-*`)
+
+Native DRC measures the nominal artwork, so a gap that a fabrication
+tolerance takes below the project's finished-spacing target passes it and is
+never reported. The opt-in screen measures the Gerber copper the export has
+just written -- traces, pad and via flashes, and regions -- and reports every
+different-net pair on an exposed face whose finished bound falls below its
+target (Issues #10995, #11008). Two models of the finished gap exist and
+exactly one is given per screen; both together is an error.
+
+### Percentage reduction (`--exposed-space-reduction`)
 
 A fabricator that publishes a percentage reduction in *conductor space*
-states a different model from a track-width tolerance. The finished gap between
-two conductors is `nominal_gap × (1 − reduction)`, and it applies to every
-different-net pair on an exposed face, pad-to-trace and pad-to-pad included.
-Native DRC measures the nominal artwork, so a 2.53702 mm front gap that a 30 %
-reduction takes to 1.77591 mm passes it and misses a 2.50 mm project target.
-The opt-in screen measures the Gerber copper the export has just written --
-traces, pad and via flashes, and regions -- and reports every different-net gap
-whose reduced bound is below the target (Issue #10995):
+states a different model from a track-width tolerance. The finished gap is
+`nominal_gap × (1 − reduction)`, and it applies to every different-net pair,
+pad-to-trace and pad-to-pad included. A 2.53702 mm front gap that a 30 %
+reduction takes to 1.77591 mm passes native DRC and misses a 2.50 mm target:
 
 ```bash
 kct export board.kicad_pcb --mfr jlcpcb --format json \
@@ -956,33 +962,95 @@ kct export board.kicad_pcb --mfr jlcpcb --format json \
   --exposed-space-target-source "project routing class"
 ```
 
-All four options are required together and none has a default: the screen has
-no built-in per-fabricator percentage. A missing option, a reduction outside
-`0 < PCT < 100`, a non-positive or non-finite target, or an empty source is
-refused with an error before any output is written. Without the options the
-export does not run the screen and its output is unchanged.
+### Absolute edge allowance (`--exposed-space-edge-allowance`)
+
+A fabricator's capabilities matrix that labels an *etch tolerance* is read
+the way you say it is; the screen never infers it from the label. State the
+figure, what it displaces, and where it comes from:
+
+```bash
+kct export board.kicad_pcb --mfr jlcpcb --format json \
+  --exposed-space-edge-allowance 0.0254 \
+  --exposed-space-edge-interpretation per_edge \
+  --exposed-space-edge-source "AdvancedPCB capabilities, 1 oz copper without via fill: etch tolerance, taken per edge"
+```
+
+- `--exposed-space-edge-allowance MM` is positive and finite. Zero is no
+  tolerance and is refused, as a zero percentage is.
+- `--exposed-space-edge-interpretation` is required and has no default:
+  `per_edge` moves each of the two opposing copper edges inward by `MM`, so
+  `bound = nominal_gap − 2 × MM`; `whole_gap` takes `MM` off the gap as a
+  whole, so `bound = nominal_gap − MM`. A per-edge input of 0.0254 mm is a
+  total gap reduction of 0.0508 mm, and the two readings give different
+  bounds for the same gap.
+- `--exposed-space-edge-source TEXT` cites the supplier's matrix, document or
+  URL, and how it labels the tolerance.
+
+On a two-layer fixture a 2.536152 mm pad-to-track gap with a 0.0254 mm
+per-edge allowance finishes at 2.485352 mm: 0.014648 mm below a 2.50 mm
+project target that nominal DRC reports as met.
+
+### Targets (`--exposed-space-target`)
+
+A board can have several finished-spacing targets. Each named net pair is
+held to the larger of its two nets' resolved net-class clearances, read from
+the board's own `.kicad_pro` with KiCad's priority and inheritance rules, and
+each finding names the class and net that supplied its target. An explicit
+`--exposed-space-target MM --exposed-space-target-source TEXT` is a floor
+every pair is held to: a class with a larger clearance raises the target for
+its pairs, and the explicit target supplies it on a tie. The explicit target
+is required with the percentage model and optional with the absolute one; an
+absolute allowance with no explicit target is judged against net classes
+alone, so `kct export` refuses it before any output when the board has no
+`.kicad_pro`.
+
+A net that resolves to no class while classes are in use -- a project whose
+classes cannot be read, or use a schema this tool does not model -- makes
+coverage `incomplete`; no clearance is substituted for it.
+
+### Inputs
+
+Every `--exposed-space-*` input of the chosen model is required together and
+none has a default: the screen has no built-in per-fabricator figure or
+interpretation. A missing option, a reduction outside `0 < PCT < 100`, an
+allowance at or below `0` mm, a non-positive or non-finite target, an empty
+source, or both models at once is refused with an error before any output is
+written. Without the options the export does not run the screen and its
+output is unchanged.
 
 ```json
 {
   "name": "exposed_space_screen",
   "status": "WARN",
   "data": {
+    "schema_version": 2,
     "model": {
-      "space_reduction_pct": 30.0, "reduction_factor": 0.7,
-      "target_mm": 2.5, "reach_mm": 3.571429,
-      "reduction_source": "https://www.multi-circuit-boards.eu/...",
-      "target_source": "project routing class"
+      "space_reduction_pct": null,
+      "edge_allowance_mm": 0.0254, "edge_allowance_interpretation": "per_edge",
+      "opposing_edges": 2, "gap_reduction_mm": 0.0508,
+      "target_mm": null, "target_source": null, "reach_mm": null,
+      "tolerance": "a 0.0254 mm per-edge allowance"
+    },
+    "targets": {
+      "net_classes": {"GND": {"clearance_mm": 0.25, "source_class": "Default"},
+                      "VCC": {"clearance_mm": 2.5, "source_class": "HV"}},
+      "problem": null
     },
     "faces": {
       "F": {"layer": "F.Cu", "status": "complete", "features": 12,
-            "candidate_pairs": 3, "findings": 1}
+            "reach_mm": 2.5508, "candidate_pairs": 3, "findings": 1}
     },
     "findings": [
       {"face": "F", "layer": "F.Cu", "net_a": "GND", "net_b": "VCC",
        "a": {"kind": "pad", "component": "U1", "pad": "3"},
        "b": {"kind": "trace"},
-       "nominal_gap_mm": 2.53702, "bound_mm": 1.775914, "target_mm": 2.5,
-       "overlap_mm2": 0.0, "closest_points_mm": [[110.0, 60.5], [110.0, 63.03702]]}
+       "nominal_gap_mm": 2.536152, "allowance_mm": 0.0508,
+       "allowance_interpretation": "per_edge",
+       "bound_mm": 2.485352,
+       "target_mm": 2.5, "target_source": "net class HV (net VCC)",
+       "target_class": "HV", "target_net": "VCC",
+       "margin_mm": -0.014648,
+       "overlap_mm2": 0.0, "closest_points_mm": [[110.0, 60.5], [110.0, 63.036152]]}
     ],
     "summary": {"findings": 1, "by_face": {"F": 1, "B": 0}},
     "coverage": {"status": "complete", "reasons": []}
@@ -990,24 +1058,31 @@ export does not run the screen and its output is unchanged.
 }
 ```
 
-- Each finding names the nominal edge-to-edge gap, the reduced bound, the face
-  and layer, the net pair, the object kinds (`trace`, `pad`, `via` or
-  `region`), the closest points of the two boundaries in the board's sheet
-  frame, and the target and reduction with their sources. A zero gap is a
-  tangent (`overlap_mm2` zero) or an overlap (`overlap_mm2` positive).
+- Each finding names the nominal edge-to-edge gap, the allowance taken off
+  it (`allowance_mm`: `proportional` for a percentage, `per_edge` or
+  `whole_gap` for an absolute one), the finished bound, the target and what
+  supplied it, and the signed `margin_mm` (`bound_mm − target_mm`; negative
+  is below), with the face and layer, the net pair, the object kinds
+  (`trace`, `pad`, `via` or `region`) and the closest points of the two
+  boundaries in the board's sheet frame. A zero gap is a tangent
+  (`overlap_mm2` zero) or an overlap (`overlap_mm2` positive).
 - Same-net pairs are excluded: copper of one named net is not spaced against
   itself. Copper plotted with no net is measured against every neighbour.
 - `coverage.status` is `complete` only when both faces' copper members were
-  read and no copper without an X2 net attribute lies within the target's
-  reach. Otherwise `reasons` names `<Layer>:missing_artwork` or
-  `<Layer>:unattributed_copper`, and the findings of the measured faces are
-  kept; a zero is only a measured zero under complete coverage.
-- **The bound is a layout target, not an insulation verdict.** No voltage-based
-  threshold is applied. The supplier's submitted-artwork minimum
-  (`min_artwork_gap_mm` of `kct finished-width`) and track-width tolerances
-  are separate inputs: neither is read here, and no percentage is stacked on
-  geometry another model already widened. Edge-to-board, mask-to-copper,
-  cross-layer and slot or drill checks have their own models.
+  read, no copper without an X2 net attribute lies within the reach, and no
+  named net of a measured pair resolves to no class while classes are in use.
+  Otherwise `reasons` names `<Layer>:missing_artwork`,
+  `<Layer>:unattributed_copper` or `<Layer>:unresolved_class`, and the
+  findings of the measured faces are kept; a zero is only a measured zero
+  under complete coverage.
+- **The bound is a project routing target: not creepage, insulation
+  certification or order acceptance.** It is a layout target, not an
+  insulation verdict, and no voltage-based threshold is applied. The
+  supplier's submitted-artwork minimum (`min_artwork_gap_mm` of `kct
+  finished-width`) and track-width tolerances are separate inputs: neither is
+  read here, and no tolerance is stacked on geometry another model already
+  widened. Edge-to-board, mask-to-copper, cross-layer and slot or drill
+  checks have their own models.
 
 The result is `OK` only with complete coverage and no finding, and `WARN`
 otherwise; it never blocks the export. A standard export does not run the
