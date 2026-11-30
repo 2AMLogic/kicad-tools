@@ -2041,6 +2041,8 @@ def _current_board_check_args(
 ) -> list[str]:
     """Use staged paths for checking and project-relative paths for the recorded invocation."""
     extra = list(options.check_args)
+    if relative_to is not None:
+        extra = list(_map_explicit_current_paths(extra, lambda path: path.relative_to(relative_to)))
     for flag, path in (
         ("--schematic", options.schematic),
         ("--net-class-map", None if options.net_class_map_implicit else options.net_class_map),
@@ -3333,6 +3335,9 @@ def _external_dependencies(options: ReadinessOptions) -> list[Path]:
     sources = set(_required_sources(options))
     if options.net_class_map is not None:
         sources.add(options.net_class_map.resolve())
+    for path in (_archive_current_paths_source(options), _archive_reinforcement_source(options)):
+        if path is not None:
+            sources.add(path.resolve())
     if options.schematic_spec is not None:
         sources.add(options.schematic_spec)
     # Declared-state voltage maps (Issue #10782) are staged like the sidecar so
@@ -3387,6 +3392,7 @@ def _normalize_project_archive(options: ReadinessOptions) -> None:
     names both files.
     """
     from kicad_tools.export.project_identity import ProjectIdentityError
+    from kicad_tools.pcb.reinforcement_sidecar import SIDECAR_SUFFIX
 
     archive = options.output_dir / "kicad_project.zip"
     if not archive.is_file():
@@ -3469,6 +3475,18 @@ def _normalize_project_archive(options: ReadinessOptions) -> None:
         rebuilt[layout.current_paths_member] = data
     elif current_paths is not None:
         rebuilt[layout.current_paths_member] = current_paths.read_bytes()
+    wire_source = _archive_reinforcement_source(options)
+    checked_wire = layout.checked(board) + SIDECAR_SUFFIX
+    delivered_wire = layout.names[board] + SIDECAR_SUFFIX
+    if checked_wire != delivered_wire and checked_wire in rebuilt:
+        if delivered_wire in rebuilt:
+            raise ProjectIdentityError(
+                f"kicad_project.zip contains both reinforcement records {checked_wire} "
+                f"and {delivered_wire}"
+            )
+        rebuilt[delivered_wire] = rebuilt.pop(checked_wire)
+    if wire_source is not None and delivered_wire not in rebuilt:
+        rebuilt[delivered_wire] = wire_source.read_bytes()
     if layout.record is not None:
         rebuilt[layout.record_name] = layout.record
     else:
@@ -3517,6 +3535,7 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
     project-local library member missing from the zip, one extra line says the
     bundle predates the exporter writing them (#8749). Pass/fail is unchanged.
     """
+    from kicad_tools.pcb.reinforcement_sidecar import SIDECAR_SUFFIX
     from kicad_tools.router.current_paths import current_paths_sidecar_candidates
     from kicad_tools.sidecars import net_class_map_sidecar_candidates
 
@@ -3537,16 +3556,26 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
             # a legacy archive that retains the checked PCB basename.
             pcb = options.pcb.resolve()
             board_member = layout.names[pcb] if layout.names[pcb] in names else layout.checked(pcb)
+            wire_member = board_member + SIDECAR_SUFFIX
             for label, candidates, source in (
-                ("net-class map", net_class_map_sidecar_candidates, options.net_class_map),
+                (
+                    "net-class map",
+                    net_class_map_sidecar_candidates(board_member),
+                    options.net_class_map,
+                ),
                 (
                     "current-path declarations",
-                    current_paths_sidecar_candidates,
+                    current_paths_sidecar_candidates(board_member),
                     _archive_current_paths_source(options),
+                ),
+                (
+                    "reinforcement record",
+                    [Path(wire_member)],
+                    _archive_reinforcement_source(options),
                 ),
             ):
                 member = next(
-                    (p.as_posix() for p in candidates(board_member) if p.as_posix() in names),
+                    (p.as_posix() for p in candidates if p.as_posix() in names),
                     None,
                 )
                 if source is None:
@@ -3558,6 +3587,9 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
                     problems.append(
                         f"{member} inside kicad_project.zip differs from the checked source"
                     )
+            for name in names:
+                if name.endswith(".kicad_pcb" + SIDECAR_SUFFIX) and name != wire_member:
+                    problems.append(f"{name} inside kicad_project.zip has no checked source")
             delivered_layout = False
             checked_layout: list[str] = []
             for source in sorted(sources):
@@ -3619,12 +3651,48 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
     return problems
 
 
+def _archive_reinforcement_source(options: ReadinessOptions) -> Path | None:
+    """The selected PCB's wire inventory, within its project boundary."""
+    from kicad_tools.pcb.reinforcement_sidecar import sidecar_path
+
+    path = sidecar_path(options.pcb)
+    if not path.is_file():
+        return None
+    if not path.resolve().is_relative_to(options.root):
+        raise ValueError(f"Reinforcement record {path} resolves outside {options.root}")
+    return path
+
+
 def _archive_current_paths_source(options: ReadinessOptions) -> Path | None:
     """Use the check gate's selection within the declared project boundary."""
     path = _cleanup_current_paths_sidecar(options)
-    if path is not None and not path.resolve().is_relative_to(options.project_base):
-        raise ValueError(f"Current paths {path} resolves outside {options.project_base}")
+    if path is not None:
+        if not path.resolve().is_relative_to(options.root):
+            raise ValueError(f"Current paths {path} resolves outside {options.root}")
+        if not path.is_file():
+            raise ValueError(f"Current paths {path} is not a file")
     return path
+
+
+def _explicit_current_paths_arg(args: Sequence[str]) -> tuple[int, Path] | None:
+    """Locate the effective explicit filename in either argparse spelling."""
+    for index in reversed(range(len(args))):
+        if index and args[index - 1] == "--current-paths":
+            return index, Path(args[index]).resolve()
+        if args[index].startswith("--current-paths="):
+            return index, Path(args[index].removeprefix("--current-paths=")).resolve()
+    return None
+
+
+def _map_explicit_current_paths(
+    args: Sequence[str], map_path: Callable[[Path], Path]
+) -> tuple[str, ...]:
+    explicit = _explicit_current_paths_arg(args)
+    if explicit is None:
+        return tuple(args)
+    index, path = explicit
+    prefix = "--current-paths=" if args[index].startswith("--current-paths=") else ""
+    return (*args[:index], prefix + str(map_path(path)), *args[index + 1 :])
 
 
 def _cleanup_current_paths_sidecar(options: ReadinessOptions) -> Path | None:
@@ -3637,24 +3705,10 @@ def _cleanup_current_paths_sidecar(options: ReadinessOptions) -> Path | None:
     cleanup's prune step then applies the declared-current width test with
     the same declarations the very next gate audits.
     """
-    explicit: str | None = None
-    suppressed = False
-    tokens = list(options.check_args)
-    i = 0
-    while i < len(tokens):
-        token = tokens[i]
-        if token == "--current-paths" and i + 1 < len(tokens):
-            explicit = tokens[i + 1]
-            i += 2
-            continue
-        if token.startswith("--current-paths="):
-            explicit = token.split("=", 1)[1]
-        elif token == "--no-current-paths":
-            suppressed = True
-        i += 1
+    explicit = _explicit_current_paths_arg(options.check_args)
     if explicit is not None:
-        return Path(explicit).resolve()
-    if suppressed:
+        return explicit[1]
+    if "--no-current-paths" in options.check_args:
         return None
     from kicad_tools.router.current_paths import discover_current_paths_sidecar
 
@@ -4900,6 +4954,8 @@ def _hashable_inputs(options: ReadinessOptions) -> list[Path]:
         options.schematic,
         options.project,
         options.net_class_map,
+        _archive_current_paths_source(options),
+        _archive_reinforcement_source(options),
         options.hv_voltage_map,
         # Every declared state's map is evidence (Issue #10782): the receipt's
         # ``inputs`` bind each one, so a consumer sees any state's drift.
@@ -5565,6 +5621,7 @@ def run_readiness(options: ReadinessOptions, engines: Engines | None = None) -> 
                 )
             staged = replace(
                 options,
+                check_args=_map_explicit_current_paths(options.check_args, remap_required),
                 board_dir=candidate,
                 project_root=candidate_source_root,
                 declared_project_root=candidate_root if options.declared_project_root else None,
