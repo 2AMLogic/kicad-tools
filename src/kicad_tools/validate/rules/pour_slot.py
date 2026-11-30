@@ -65,6 +65,13 @@ from shapely.ops import unary_union  # type: ignore[import-untyped]
 
 from kicad_tools.core.layers import is_declared_copper_layer, pad_copper_layers
 from kicad_tools.core.project_clearance import DEFAULT_NETCLASS_CLEARANCE_MM
+from kicad_tools.geometry.copper import (
+    custom_pad_board_outline,
+    pad_board_center,
+    pad_copper_outline,
+    pad_outline_is_exact,
+    padstack_copper_outlines,
+)
 from kicad_tools.router.board_clearance_rules import (
     CLEARANCE,
     BoardClearanceRules,
@@ -75,7 +82,6 @@ from kicad_tools.schema.pcb import _segment_dedup_key
 from ..copper_refs import Origin, board_origin, segment_witness
 from ..violations import DRCResults, DRCViolation
 from .base import DRCRule
-from .clearance import _pad_polygon
 
 if TYPE_CHECKING:
     from kicad_tools.manufacturers import DesignRules
@@ -151,11 +157,20 @@ def _same_net_land(
         for pad in footprint.pads:
             if pad.type == "np_thru_hole" or not pad.net_number:
                 continue
-            for layer in pad_copper_layers(pad.layers, copper):
-                if layer in layers:
-                    polygon = _pad_polygon(pad, footprint)
-                    if polygon is not None and not polygon.is_empty:
-                        parts[(layer, pad.net_number)].append(polygon)
+            poured_layers = pad_copper_layers(pad.layers, copper).intersection(layers)
+            if not poured_layers:
+                continue
+            lands = padstack_copper_outlines(footprint, pad, poured_layers)
+            if lands is None:
+                if pad_outline_is_exact(pad):
+                    polygon = pad_copper_outline(pad, footprint.position, footprint.rotation)
+                else:
+                    center = pad_board_center(pad, footprint.position, footprint.rotation)
+                    polygon = custom_pad_board_outline(pad, center)
+                lands = dict.fromkeys(poured_layers, polygon)
+            for layer, polygon in lands.items():
+                if polygon is not None and not polygon.is_empty:
+                    parts[(layer, pad.net_number)].append(polygon)
     return {key: unary_union(polys).buffer(-PAD_COVER_TOL_MM) for key, polys in parts.items()}
 
 

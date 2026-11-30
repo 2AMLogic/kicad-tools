@@ -66,13 +66,15 @@ def _probe(
     pad_shape: str = "rect",
     pad_rotation: float = 0.0,
     net2_run: tuple[float, float] = (11.0, 19.0),
+    track_layer: str = "F.Cu",
+    padstack: str = "",
 ) -> PCB:
     """The issue's probe board; ``pad_size`` absent places no pad."""
-    pcb = PCB.create(width=50, height=40, center=False)
-    pcb.add_trace((11, 15), (19, 15), width=0.4, layer="F.Cu", net="NET1")
+    pcb = PCB.create(width=50, height=40, layers=4 if padstack else 2, center=False)
+    pcb.add_trace((11, 15), (19, 15), width=0.4, layer=track_layer, net="NET1")
     if net2_track:
         pcb.add_trace(
-            (net2_run[0], 15.95), (net2_run[1], 15.95), width=0.4, layer="F.Cu", net="NET2"
+            (net2_run[0], 15.95), (net2_run[1], 15.95), width=0.4, layer=track_layer, net="NET2"
         )
     pcb.add_via(8, 20, size=0.6, drill=0.3, net="GND")
     if pad_size:
@@ -80,15 +82,16 @@ def _probe(
         # The footprint's rotation is folded into the pad's own angle token,
         # which is how KiCad serialises a rotated footprint.
         pad_at = f"(at 0 0 {pad_rotation})" if pad_rotation else "(at 0 0)"
+        pad_type, drill = ("thru_hole", "(drill 0.3)") if padstack else ("smd", "")
         pcb._sexp.append(
             parse_string(
                 f'(footprint "Probe:Pad" (layer "F.Cu") (at {pad_center[0]} {pad_center[1]} '
                 f'{pad_rotation}) (property "Reference" "C6" (at 0 0) (layer "F.Fab")) '
-                f'(pad "1" smd {pad_shape} {pad_at} (size {pad_size}) '
-                f'(layers "{pad_layer}") (net {number} "{pad_net}")))'
+                f'(pad "1" {pad_type} {pad_shape} {pad_at} (size {pad_size}) {drill} '
+                f'(layers "{pad_layer}") (net {number} "{pad_net}") {padstack}))'
             )
         )
-    pcb._sexp.append(parse_string(ZONE))
+    pcb._sexp.append(parse_string(ZONE.replace('"F.Cu"', f'"{track_layer}"')))
     path = tmp_path / "probe.kicad_pcb"
     pcb.save(str(path))
     return PCB.load(str(path))
@@ -107,6 +110,37 @@ def _public_pour_slot_count(board: Path, capsys) -> int:
     report = json.loads(capsys.readouterr().out)
     assert report["coverage"]["pour_slot"]["state"] == "checked"
     return sum(f["rule_id"] == "pour_slot" for f in report["findings"])
+
+
+@pytest.mark.parametrize(
+    ("front", "back", "layer", "warnings"),
+    [
+        (9, 1, "F.Cu", 0),
+        (9, 1, "B.Cu", 1),
+        (1, 9, "F.Cu", 1),
+        (1, 9, "B.Cu", 0),
+        (9, 9, "In2.Cu", 1),
+    ],
+)
+def test_plated_pad_covers_only_its_land_on_the_track_layer(
+    tmp_path, capsys, front, back, layer, warnings
+):
+    stack = (
+        '(padstack (mode front_inner_back) (layer "Inner" (shape rect) (size 1 0.8)) '
+        f'(layer "B.Cu" (shape rect) (size {back} 0.8)))'
+    )
+    _probe(tmp_path, f"{front} 0.8", "*.Cu", track_layer=layer, padstack=stack)
+    assert _public_pour_slot_count(tmp_path / "probe.kicad_pcb", capsys) == warnings
+
+
+@pytest.mark.parametrize(("layer", "warnings"), [("In1.Cu", 0), ("In2.Cu", 1)])
+def test_custom_padstack_resolves_named_inner_layers(tmp_path, capsys, layer, warnings):
+    stack = (
+        '(padstack (mode custom) (layer "In1.Cu" (shape rect) (size 9 0.8)) '
+        '(layer "In2.Cu" (shape rect) (size 1 0.8)) (layer "B.Cu" (shape rect) (size 1 0.8)))'
+    )
+    _probe(tmp_path, "1 0.8", "*.Cu", track_layer=layer, padstack=stack)
+    assert _public_pour_slot_count(tmp_path / "probe.kicad_pcb", capsys) == warnings
 
 
 @pytest.mark.parametrize(("name", "pad", "layer", "track", "warnings"), CONTROL_MATRIX)
