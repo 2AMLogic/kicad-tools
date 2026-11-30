@@ -2949,17 +2949,11 @@ def _parallel_pad_entries(
     hub: _Node,
     groups: Sequence[ParallelGroup],
 ) -> list[ParallelGroup]:
-    """Credit matching terminal entries on both arms of a proved two-layer link.
+    """Group the in-pad entries of a proved link with one arm per copper layer.
 
-    Each proved front/back arm lands inside the plated terminal at the
-    same off-centre point, and the copper from that shared landing to the
-    pad centre -- the current's terminal -- is in series with both arms,
-    so the two layers' entries pair into one parallel group judged at each
-    layer's narrowest chained piece. A straight entry subdivided at
-    collinear vertices keeps its original segments as that layer's branch
-    (#10300); the pair fires only when both layers carry a chained entry
-    to the same landing, so removing or narrowing one layer's entry
-    leaves the other layer's width standing alone.
+    Each participating layer must have a continuous entry from the pad centre
+    to the shared landing. Retain each original segment so the narrowest
+    piece of each layer determines that layer's contribution.
     """
     centres = graph.pad_centres.get(hub, set())
     if len(centres) != 1:
@@ -2971,10 +2965,8 @@ def _parallel_pad_entries(
     pairs = []
     seen = set()
     for group in groups:
-        if len(group.branches) != 2 or {arm[0].layer for arm in group.branches} != {
-            "F.Cu",
-            "B.Cu",
-        }:
+        layers = [arm[0].layer for arm in group.branches]
+        if len(layers) < 2 or len(set(layers)) != len(layers):
             continue
         arm_ends = [
             {_node_key(point) for seg in arm for point in (seg.start, seg.end)}
@@ -2983,17 +2975,12 @@ def _parallel_pad_entries(
         for landing in sorted(set.intersection(*arm_ends)):
             if landing in seen or math.dist(landing, centre) <= _PAD_EPS:
                 continue
-            branches = [
-                branch
-                for branch in (
-                    _pad_entry_branch(internal, centre, landing, layer)
-                    for layer in ("F.Cu", "B.Cu")
-                )
-                if branch
-            ]
-            if len(branches) == 2:
+            branches = tuple(
+                _pad_entry_branch(internal, centre, landing, layer) for layer in layers
+            )
+            if all(branches):
                 seen.add(landing)
-                pairs.append(ParallelGroup(tuple(branches)))
+                pairs.append(ParallelGroup(branches))
     return pairs
 
 
