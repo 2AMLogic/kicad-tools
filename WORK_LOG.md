@@ -14,8 +14,197 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - [2026-02](work_log/WORK_LOG_2026-02.md)
 - [2026-01](work_log/WORK_LOG_2026-01.md)
 
+### 2026-11-30
+
+- **PR #11007**: test: assert fallback_source in finished-width lower-bound parity test
+- **Issue #11016** (closed): Identify external outline versus internal cutout at the nearest creepage edge witness
+- **Issue #11003** (closed): Finished-width parity test compares three values with a four-field tolerance binding
+- **PR #10972**: fix(router): account for plated terminal entries on inner layers
+- **PR #10953**: fix: mirror footprint inner copper through the board stack
+- **Issue #11004** (closed): main is red: test_lower_bound_resolution_is_path_ampacity_s compares a 3-tuple to the 4-field _ToleranceBinding
+- **Issue #10971** (closed): Current-path audit drops the inner and back terminal entries of a proved four-layer link
+- **Issue #10928** (closed): fix: mirror strategy keeps inner-copper footprint items on their original layer on 4+ layer boards
+- **PR #10992**: docs: cite the parallel-copper fragment and add its upgrade note
+- **PR #10970**: feat: judge via-row barrels one by one with a resistive ladder in path_ampacity
+- **PR #10950**: Attribute parallel copper to the current paths that traverse it
+- **PR #10965**: test(create-pcb): assert board-only footprints keep their library Datasheet
+- **PR #10924**: Support JLCPCB four-layer heavy-inner copper orders
+- **Issue #10988** (closed): changelog.d/10949.fixed.md: add the upgrade note and match the fragment bullet convention
+- **Issue #10958** (closed): path_ampacity: check current sharing along multi-via transfer rows with resistive rails
+- **Issue #10949** (closed): Current-path audit assigns parallel copper on a dead-end load branch to the through route
+- **Issue #10960** (closed): create-pcb: no automated test that a board-only footprint keeps its library Datasheet
+- **Issue #10923** (closed): Recognize JLCPCB four-layer 1.6 mm heavy-inner stackups in order preflight
+- **PR #10964**: fix: check conditional project clearance before suggesting trace shortcuts
+- **PR #10959**: test: pin plated-slot corner-overhang case that a bounding-box check would pass
+- **PR #10946**: fix: keep kct export succeeding when simulation evidence cannot be packaged
+- **PR #10944**: Explain physical terminal contacts outside the current-path model
+- **PR #10901**: Carry current-path declarations in the editable manufacturing project
+- **PR #10845**: fix: cite the bound that gave a finished width in path_ampacity findings and records
+- **PR #10712**: chore: resync installed Loom surfaces
+- **Issue #10963** (closed): Staircase advice routes a sense trace through a conditional project clearance
+- **Issue #10957** (closed): Pin the plated-slot corner-overhang case: a lead that fits the bounding box but not the capsule
+- **Issue #10942** (closed): Distinguish an unmodeled physical terminal bond from an open in current-path diagnostics
+- **Issue #10900** (closed): Preserve current-path declarations in the exported editable KiCad project
+- **Issue #10539** (closed): Simulation-evidence packaging OSError fails the whole kct export (case name 'declaration.json' collides with the declaration path)
+- **PR #10962**: fix: identify contact-only branches in current-path diagnostics
+- **PR #10921**: feat: re-resolve declared current paths on each finished-width geometry
+- **PR #10954**: test(board03): warn 30 days before the USB window exception expires
+- **PR #10952**: test: cover gerber_job_clearance through ManufacturingPackage.export
+- **PR #10947**: fix: reject a moved mask_to_copper exposure in the per-net DRC-aware gate
+- **Issue #10961** (closed): Current-path witness describes a same-layer copper contact as via barrels with zero vias
+- **Issue #10951** (closed): Cover the gerber_job_clearance export diagnostic through ManufacturingPackage.export (including --skip-preflight)
+- **Issue #10935** (closed): Per-net DRC-aware pass compares mask_to_copper as a total, so a moved exposure passes
+- **Issue #10913** (closed): Re-resolve same-net current-path branches across finished trace widths
+- **Issue #10839** (closed): path_ampacity: a finding cites the floor entry when the fallback bound actually governed
+- **PR #10518**: Reject simulation results with undeclared measured inputs
+- **PR #10945**: fix: recognize remote plated rail pairs in the via-array endpoint proof
+- **PR #10899**: Let single-ended channels opt out of differential-pair suffix inference
+- **PR #10922**: Preserve schematic Datasheet fields in create-pcb
+- **PR #10896**: Report named sidecar classes missing from the KiCad project
+- **PR #10933**: Assess rectangular leads against finished plated slots
+- **PR #10934**: fix: swap FootprintText.justify in keep_texts_upright alongside the S-expression node
+- **PR #10886**: chore(claude): add permissions.deny for osascript/AppleEvents to .claude/settings.json
+- **PR #10926**: feat: bind finished-width copper-gap thresholds to the stage they describe
+- **PR #10931**: fix: toggle text mirror only on side-specific layers when flipping footprints
+- **PR #10905**: fix(export): flag nonpositive Gerber job track spacing against a positive project minimum
+- **PR #10911**: fix: check pulsed-path fusing at minimum finished width
+- **PR #10427**: Reject incompatible automatic parts in assembly BOM exports
+- **PR #10916**: feat: add kct creepage-coverage preflight for grouped creepage reviews
+- **PR #10915**: fix(finished-width): validate voltage states before native DRC
+- **PR #10474**: feat(export): report revision-bound simulation limits and fault-case evidence
+- **Issue #10517** (closed): Simulation evidence can pass after a model identified by the result is dropped from the declaration
+- **Issue #10941** (closed): Via-array endpoints still go ambiguous on a remote plated doubled rail
+- **Issue #10897** (closed): Allow independent analog channels to override suffix-based differential-pair inference
+- **Issue #10920** (closed): create-pcb drops the schematic Datasheet field from linked footprints
+- **Issue #10894** (closed): Netclass agreement silently accepts an explicit routing class missing from a Default-only KiCad project
+- **Issue #10932** (closed): Evaluate rectangular leads against the finished plated slot in assembly preflight
+- **Issue #10930** (closed): fix: keep_texts_upright swaps justification in the S-expression node but not in the parsed FootprintText.justify
+- **Issue #10882** (closed): Installed .claude/settings.json is missing the permissions.deny block Loom defaults ship (osascript / AppleEvents)
+- **Issue #10917** (closed): Distinguish artwork and finished same-net copper gaps in width-corner reports
+- **Issue #10589** (closed): lcsc_value_check._watts matches <size>W<digit> inside UNI-ROYAL MPNs when description or value holds an MPN
+- **Issue #10918** (closed): fix: footprint flip mirrors text on side-neutral layers instead of toggling it on side-specific ones
+- **Issue #10904** (closed): Flag zero Gerber job track clearance when the KiCad project declares a positive board minimum
+- **Issue #10910** (closed): Use minimum finished copper width for pulsed-path fusing checks
+- **Issue #10424** (closed): BOM enrichment assigns incompatible packages, tolerance and wattage despite explicit schematic intent
+- **Issue #10909** (closed): Flag missing changed-net comparisons in grouped creepage reviews
+- **Issue #10912** (closed): finished-width/creepage: document --pair-groups in cli.md and hoist per-state validation ahead of native DRC
+- **Issue #10468** (closed): Manufacturing review: include revision-bound simulation limits and fault-case evidence
+
 ### 2026-11-29
 
+- **PR #10908**: perf(route-link): precheck drill clearance before writing a simplified route
+- **PR #10902**: fix: make the datasheet cache schema-version insert idempotent
+- **PR #10892**: fix: screen pour-slot cleanup edits against the mask_to_copper rule
+- **PR #10890**: Recognize direct plated rail pairs in remote load branches
+- **PR #10888**: Allow explicit edge measurements in selected creepage and finished-width checks
+- **PR #10880**: fix: retain power inputs in editable manufacturing packages
+- **PR #10875**: fix: evaluate strip region membership on KiCad's 1 nm grid
+- **Issue #10898** (closed): Concurrent first use of the datasheet cache can fail to insert the SQLite schema version
+- **Issue #10889** (closed): Current-path audit attributes a remote plated parallel rail to the via-fed sense pad
+- **Issue #10887** (closed): Measure the board edge in selected creepage pairs and finished-width reviews
+- **Issue #10883** (closed): Pour-slot cleanup can save a new mask-to-copper error during DRC-aware optimization
+- **Issue #10878** (closed): Retain current-path and reinforcement inputs in the editable manufacturing project ZIP
+- **Issue #10871** (closed): Regional PCB strip writes a zero-length track at an inclusive boundary
+- **Issue #10540** (closed): route-link: the collapsed-route pre-check ignores hole_rules, so a drill-floor cut is caught only by the DRC round trip
+- **PR #10893**: docs: correct Board 03 sharp-corner measurements
+- **PR #10884**: feat: support net-pair groups in finished-width screens
+- **PR #10879**: fix: match mask apertures to the copper land on each face
+- **PR #10873**: feat(mfr): share finished trace-width tolerances across manufacturing checks
+- **PR #10872**: fix: finished-width treats drill-to-drill DRC rows as non-gating
+- **PR #10870**: test(board03): refresh the original 19-corner repair record
+- **PR #10868**: test: make test_each_alone_passes run the check on each single-member sidecar
+- **PR #10864**: docs(board07): correct TMDS_D2 skew margin wording in changelog and pad-exit comment
+- **PR #10861**: test: make Board 03 acute-branch note fixture tolerate a zero-residual record
+- **PR #10858**: fix(board03): stage map-backed power and clock widths for the reissue
+- **PR #10855**: fix(board07): hold TMDS_D2 to its native mm skew rule in the final retune
+- **PR #10842**: fix: key the optimizer mask gate's separate aperture by its resolved land
+- **PR #10841**: fix: stop a min_finished_width floor over-derating wide trunks
+- **PR #10836**: fix(prune): report via-bound redundant branches and cut them with their vias on --nets nets
+- **PR #10817**: feat: prove a low-current tap on a doubled rail arm by arm (`branch_check`)
+- **PR #10815**: feat: screen upper finished track widths against native copper and voltage rules
+- **PR #10757**: fix(router): pour links land inside the land a pad's mask opens
+- **PR #10520**: fix(route-link): resolve the non-plated hole clearance through the board's rules
+- **Issue #10907** (closed): config-resolver.sh: jq --argjson hits MAX_ARG_STRLEN, create-issue.sh exits 126 on loom workers
+- **Issue #10885** (closed): Sync changelog.d/10732.added.md with the regenerated Board 03 acute-branch record (18 of 19 -> 19 of 19)
+- **Issue #10881** (closed): finished-width: accept the same checked-in net-pair groups as creepage
+- **Issue #10869** (closed): Clean up stale split-aperture note in board-05 research doc and minor link_router mask-land follow-ups
+- **Issue #10867** (closed): test_each_alone_passes asserts nothing, leaving the shared-rail control unpinned
+- **Issue #10866** (closed): Unify the JLCPCB published track-width tolerance: trace_width_tolerance and capabilities.trace_width_upper declare the same fact twice
+- **Issue #10865** (closed): kct finished-width: derive the native DRC type classification from the pinned kicad-cli key set
+- **Issue #10862** (closed): Correct the Board 07 changelog’s TMDS_D2 skew margin
+- **Issue #10860** (closed): Regenerate Board 03 acute-branch-10732 record on original input (operator inputs)
+- **Issue #10859** (closed): Regenerate Board 03's acute-branch-10732 record and re-measure its tests after #10847
+- **Issue #10849** (closed): TMDS_D2 leaves the lattice tuner 4.5 µm under its mm-form skew rule; both tuners judge the warning-severity .kicad_dru rule in ps only
+- **Issue #10835** (closed): path_ampacity: a min_finished_width_mm trace class over-derates artwork wider than the floor
+- **Issue #10819** (closed): PCB prune misses a redundant back-layer route and three vias on an explicitly selected signal net
+- **Issue #10809** (closed): Check upper finished trace widths for shorts, clearance and creepage
+- **Issue #10802** (closed): pad_slits mask_opening_check does not model a separate mask-only aperture, so the optimizer never declines copper across one
+- **Issue #10799** (closed): Current-path audit needs an explicit low-current tap on a verified doubled power rail
+- **Issue #10504** (closed): route-link: non-plated-hole clearance ignores the board's hole_clearance rule
+- **PR #10851**: fix(drc): keep an acute tap with the staircase rewrite its entry uncovers
+- **PR #10850**: fix(board07): mirror the TMDS_D2_N in-via stub onto TMDS_D2_P
+- **PR #10848**: fix: recognize package-bound assembly spacing reviews during verification
+- **PR #10838**: fix: refuse incomplete saved-fill DRC and check reports in the bundle publisher
+- **Issue #10847** (closed): Clear a Board 03 acute tap together with its newly exposed JOY_X staircase
+- **Issue #10844** (closed): Readiness verification drops the recorded Board 02 assembly gap review
+- **Issue #10843** (closed): Board 07 coupled route exceeds its TMDS_D2 skew limit after retuning
+- **Issue #10823** (closed): Board publisher's saved-fill DRC and check-report gates still read a failed kicad-cli run as clean
+- **PR #10837**: feat(fix-drc): straighten two-segment pad escapes by relocating their plane via
+- **PR #10840**: fix: allow clean resolved-land entries in mask-copper gap checks
+- **PR #10816**: fix: name sub-0.01 mm endpoint gaps when curved board outlines refuse placement
+- **PR #10544**: perf(router): prove a timed-out connection from its goal side before repeating its search
+- **Issue #10822** (closed): fix-drc: straighten a two-segment pad escape by relocating its plane via
+- **Issue #10801** (closed): repair_mask_copper gap checks still refuse a leg ending on a two-pad land short of its opening
+- **Issue #10811** (closed): Curved Edge.Cuts outlines lose the 0.01mm stitching tolerance board-wide
+- **PR #10826**: Check finished hole-to-hole pitch in assembly preflight
+- **PR #10833**: test: re-pin board 02 route length to 318.87mm after the #9424 mask-opening shortcut guard
+- **PR #10832**: fix(export): surface placed MPN on unassessed SMD land patterns
+- **Issue #10853** (closed): Curved-outline gap diagnostic names only one gap when a board has several
+- **Issue #10825** (closed): Mounting-hole preflight: check the finished hole-to-hole pitch interval
+- **Issue #10852** (closed): Dead "nominal" arm in the mounting-hole-fit OK message after #10825
+- **Issue #10828** (closed): Investigate the historical Board 02 route moving from 318.78 to 318.87 mm on both platforms
+- **Issue #10830** (closed): SMD land preflight drops the placed MPN from unassessed findings
+- **PR #10831**: fix: bound current-path via fanouts by a custom pad's authored copper, not its anchor
+- **PR #10791**: feat: record one HV isolation result per declared readiness installation state
+- **PR #10794**: fix(boards): reissue Board 02 with the corrected VCC route
+- **PR #10792**: Export with authored project rules and verify saved copper
+- **PR #10821**: feat: screen path ampacity at the fabricator's finished trace width
+- **PR #10820**: perf: batch creepage endpoint visibility across slot vertices
+- **PR #10804**: fix: judge prospective own-pad entries against the resolved mask land
+- **PR #10814**: fix(parts): label later search pages and keep the live diagnostic on the offline page decline
+- **PR #10808**: fix(drc): accept exact physical gap band edges
+- **PR #10786**: Select creepage comparisons from named net groups
+- **PR #10829**: docs(changelog): cite the mask-opening border report
+- **PR #10507**: fix(boards): declare Board 07's reviewed class widths and re-pin its SDRAM evidence
+- **PR #10805**: test(route): isolate deadline cases from shared output locks
+- **PR #10795**: Measure the copper border around each matched mask opening
+- **PR #10800**: Resolve current paths on authored custom SMD lands
+- **PR #10772**: fix(boards): stage the root schematic for the bundle publisher's parity gate
+- **PR #10532**: Expand BOM reference intervals with matching designator suffixes
+- **PR #10789**: Reuse cutout interiors in the creepage visibility graph
+- **PR #10783**: Reject ambiguous voltage maps in single-state readiness receipts
+- **PR #10776**: feat(parts): page through live component searches
+- **PR #10780**: Support rounded Edge.Cuts slots in reference placement
+- **Issue #10824** (closed): Current-path via-fanout bounds use a custom pad's anchor `size`, not its authored copper extent
+- **Issue #10782** (closed): Record every required installation voltage map in the manufacturing readiness receipt
+- **Issue #10671** (closed): Board 02: the current recipe routes a different board than the committed reviewed PCB (8 power segments at C1)
+- **Issue #10790** (closed): Expose the authored KiCad project and rules as the rule source for manufacturing exports
+- **Issue #10803** (closed): Screen current paths against the fabricator’s finished trace-width tolerance
+- **Issue #10818** (closed): Creepage source/sink seeding is now the per-pair cost on many-vertex slots
+- **Issue #10784** (closed): clean_own_pad_entry ignores the resolved land the mask checker now uses (two-pad terminals, separate apertures)
+- **Issue #10810** (closed): parts search --page: untested currentPage wiring, lost live diagnostic on the offline decline, and unlabelled later pages in text output
+- **Issue #10807** (closed): Exact 0.150 mm pad gaps fail the 2 oz fabrication band after coordinate subtraction
+- **Issue #10785** (closed): creepage: select and report comparisons between named net groups in an operating state
+- **Issue #10385** (closed): Refresh maintained board schematics after the instance Datasheet fix
+- **Issue #10451** (closed): Restore Board 07 SDRAM validation and evidence publication under the reviewed net classes
+- **Issue #10797** (closed): test flake: test_finite_main_is_supervised_without_resetting_budget shares its output lock
+- **Issue #10793** (closed): Report the minimum copper border around attributed solder-mask openings
+- **Issue #10798** (closed): Current-path audit rejects an ordinary trace landed on a SOT-89 custom collector tab
+- **Issue #10764** (closed): Build/runtime failure on main: Board 04 parity publisher omits the root schematic
+- **Issue #10530** (closed): Expand BOM numeric reference ranges with a shared suffix such as Q1A-Q4A
+- **Issue #10787** (closed): Avoid re-buffering every cutout for each edge of the creepage visibility graph
+- **Issue #10775** (closed): Let parts search inspect later catalogue pages when package filtering is incomplete
+- **Issue #10777** (closed): A rounded relay slot makes every silkscreen designator unplaceable
 - **PR #10769**: fix(boards): judge board 04's staircase replacements under the board's mask policy
 - **PR #10788**: docs: correct Board 03 acute-junction count in the changelog
 - **PR #9711**: fix: routed-DRC identity gate fails on incomplete mask_to_copper pass, CI runs it pinned
@@ -4574,65 +4763,6 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - **Issue #5700** (closed): Board 06 / diff-pair pours=BROKEN: exact-disc halo lets routing wall in plane-net pad J1.A4's stitch-via site
 - **Issue #5660** (closed): [Epic #5509] Phase 3a: switch halo marking (grid.py + grid.cpp) to the clearance kernel
 - **PR #5668**: feat(router): halo marking is the clearance kernel's exact dilation (#5660)
-
-### 2026-09-30
-
-- **PR #5850**: fix(router): reserve a stitch-via site per plane-net pad before routing (#5700)
-- **PR #5849**: docs(ecosystem): re-evaluate tscircuit, register its autorouter
-- **Issue #5843** (closed): Ecosystem registry: CLI silently drops unmapped categories; GitLab SPDX normalization is case-wrong
-- **PR #5846**: fix(ecosystem): guard CLI category listing and fix GitLab SPDX casing
-- **Issue #5815** (closed): label LVS: preserve sheet-qualified local net identities instead of reporting false mismatches
-- **PR #5844**: fix(lvs): walk every placement of a repeated sheet, with its own refs
-- **Issue #5839** (closed): feat: ecosystem registry — track related projects and where kicad-tools sits
-- **PR #5840**: feat(ecosystem): add tracked registry of related projects with drift detection
-- **Issue #5820** (closed): kct mcp serve should name the [mcp] extra when its dependencies are missing
-- **PR #5836**: fix: name the mcp extra when kicad_tools.mcp.server import fails
-- **Issue #5837** (closed): champion-epic.md Phase Progression's child-issue query misses title-prefix and prose-only phase issues
-- **PR #5838**: docs(loom): widen champion-epic phase queries to title-prefix children
-- **Issue #5826** (closed): Reconcile PR #5824 vs main's sheet-qualified LVS fix (b96acde2) — both have verified correctness bugs
-- **PR #5835**: fix: reconcile sheet-qualified LVS across #5809 and PR #5824 (#5826)
-- **Issue #5817** (closed): physical-gap: support filled footprint copper polygons used by standard net ties
-- **PR #5834**: fix(physical-gap): model filled and stroked footprint copper polygons
-- **Issue #5813** (closed): Feature: readiness should collect legitimate project dependencies outside the PCB directory
-- **PR #5830**: feat(readiness): collect project dependencies outside the PCB directory
-- **Issue #5818** (closed): native mask geometry: accept geometry-neutral silk_clearance rule context
-- **PR #5833**: fix: accept geometry-neutral silk_clearance in native mask rule context
-- **Issue #5810** (closed): CLI parser drift: kct check rejects mixed-copper values (--copper outer=X,inner=Y)
-- **PR #5831**: fix: kct check accepts keyed --copper outer=X,inner=Y
-- **Issue #5812** (closed): readiness: engine fingerprint records consumer repository HEAD for a dependency installed in its venv
-- **PR #5832**: fix: bind readiness engine fingerprint to kct's own provenance, not the venv's host repo
-- **Issue #5814** (closed): mask-to-copper: source guard rejects freshly loaded KiCad 10 name-only nets
-- **PR #5828**: fix: canonicalize both sides of the mask-to-copper source guard
-- **Issue #5811** (closed): check: polygonal silkscreen is silently omitted from clearance geometry
-- **PR #5829**: fix: model polygon silkscreen in the silk clearance geometry
-- **Issue #5816** (closed): readiness: unified CLI omits --generate and --verify supported by standalone runner
-- **PR #5827**: fix(cli): forward --generate/--verify to kct readiness
-- **Issue #5809** (closed): LVS: root-sheet local net names produce false label mismatches against KiCad-created PCB bindings
-- **PR #5823**: fix: sheet-qualify local net identities in label LVS (#5809)
-- **Issue #5804** (closed): Move jsonschema from core to mcp extra: only used by MCP server
-- **PR #5821**: chore(deps): move jsonschema from core dependencies to the mcp extra
-- **Issue #5807** (closed): readiness: HV isolation subcheck accepts unverified text as passing audit evidence
-- **PR #5822**: fix(readiness): bind the HV isolation gate to a measured audit, not free text
-- **Issue #5808** (closed): create-pcb: ignores project fp-lib-table and exits successfully after omitting required components
-- **PR #5819**: fix: create-pcb resolves footprints via project fp-lib-table, fails loudly on drops
-
-### 2026-09-29
-
-- **PR #5806**: chore(loom): pin #5783's lease-guard files so resync stops failing
-- **PR #5799**: docs(research): benchmark KRT on boards 04/05/07 and fix the harness timeout leak
-- **Issue #5790** (closed): research: extend KRT benchmark to boards 04/05/07 (fanout, length-matching, dense bundles) + fix reproduce command
-- **PR #5797**: fix(router): default kct route to reserve declared plane layers from signal
-- **PR #5796**: chore(claude): fix malformed ./scripts/** Bash permission rules
-- **PR #5794**: fix(router): exclude already-connected nets from --preserve-existing route set
-- **PR #5793**: chore(loom): discover_epic_children gains a title-prefix epic-child source
-- **PR #5792**: chore(loom): scope sweep-lease peer check to same-issue, add worktree co-occupancy guard
-- **Issue #5791** (closed): champion-common.md: discover_epic_children misses title-prefix-only phase issues (recurred on #5774 and #5784)
-- **Issue #5789** (closed): kct route routes signals on declared reference-plane layers by default (board 06: 22.8 mm on In1.Cu); default --reserve-plane-layers on
-- **Issue #5788** (closed): kct route --preserve-existing re-routes already-complete nets and drops their copper (board 06a: 64/64 LVDS segments lost)
-- **Issue #5783** (closed): loom: sweep-lease mechanism failed to prevent 4-way concurrent claim + worktree collision on issue #5781
-- **PR #5780**: ci(release): tag merged release SHA, GitHub Release, PyPI check (#5777)
-- **Issue #5777** (closed): [Epic #5774] Phase 3: tag merged SHA, publish via workflow_call, GitHub Release on release-PR merge
-- **Issue #5774** (closed): Epic: automated daily releases through CI
 
 ### 2026-07-20 (evening)
 

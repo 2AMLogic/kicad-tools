@@ -44,7 +44,12 @@ if TYPE_CHECKING:
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-    from kicad_tools.router.current_paths import CurrentPathSpec, OperatingCase
+    from kicad_tools.router.current_paths import (
+        CurrentPathSpec,
+        OperatingCase,
+        TraceWidthToleranceOverrides,
+    )
+    from kicad_tools.router.diffpair_detection import DetectedPair
     from kicad_tools.router.rules import NetClassRouting
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.validate.filters import ViolationFilter
@@ -157,6 +162,8 @@ class DRCChecker:
         declared_reference_height_mm: float | None = None,
         prove_pour_stubs: bool = False,
         current_path_cases: Sequence[OperatingCase] | None = None,
+        trace_width_tolerances: TraceWidthToleranceOverrides | None = None,
+        apply_trace_width_tolerance: bool = True,
     ) -> None:
         """Initialize the DRC checker.
 
@@ -278,6 +285,17 @@ class DRCChecker:
                 ``None``.  Relaxes the ``silkscreen_text_height`` floor for
                 reference designators only; labels and board text keep the fab
                 floor (Issue #9448).
+            trace_width_tolerances: The current-paths sidecar's order-level
+                and per-trace-class finished-width tolerances (Issue #10803),
+                threaded into :meth:`check_path_ampacity`. ``None`` leaves
+                the manufacturer profile's ``trace_width_tolerance`` as the
+                only process-level figure.
+            apply_trace_width_tolerance: ``False`` keeps
+                :meth:`check_path_ampacity` at nominal artwork width with no
+                tolerance warning -- for callers that size copper nominally
+                themselves (``route-link``'s commit gate). ``True`` (the
+                default) screens every declared path at the finished-width
+                lower bound too.
 
         Raises:
             ValueError: If manufacturer ID is not recognized
@@ -336,6 +354,15 @@ class DRCChecker:
         self.current_path_cases: list[OperatingCase] = (
             list(current_path_cases) if current_path_cases else []
         )
+        # Issue #10803: the sidecar's order-level / per-trace-class
+        # finished-width tolerances, and whether ``check_path_ampacity``
+        # screens at the finished-width lower bound at all.
+        self.trace_width_tolerances = trace_width_tolerances
+        self.apply_trace_width_tolerance = apply_trace_width_tolerance
+        # Set by :meth:`check_path_ampacity`; read by ``kct check`` so a
+        # passing run still exposes artwork width, tolerance + provenance,
+        # copper weight, derated width and required width together.
+        self.path_ampacity_screenings: list[dict] = []
         # Issue #8746: wire records (gauge source) and nets whose ampacity
         # waiver cites reinforcement, for ``reinforcement_incomplete``.
         self.reinforcement_wires: list[dict] = list(reinforcement_wires or [])
@@ -725,6 +752,7 @@ class DRCChecker:
         "dimension_via_diameter": CATEGORY_MANUFACTURING,
         "dimension_via_drill": CATEGORY_MANUFACTURING,
         "dimension_annular_ring": CATEGORY_MANUFACTURING,
+        "dimension_plated_slot_length": CATEGORY_MANUFACTURING,
         # Issue #5875: the same fab-blocking failures as the four
         # ``dimension_*`` ids above, caught from the ``.kicad_pro``
         # netclass *declaration* before any copper exists.  Explicit
@@ -1028,7 +1056,9 @@ class DRCChecker:
         Returns:
             DRCResults containing clearance violations
         """
-        rule = ClearanceRule()
+        rule = ClearanceRule(
+            detected_pairs=self._diff_pair_detections() if self.net_class_map else None
+        )
         return self._absolutize(rule.check(self.pcb, self.design_rules))
 
     def check_segment_zone_clearances(self) -> DRCResults:
@@ -1250,10 +1280,9 @@ class DRCChecker:
         inter-pair manufacturer minimum (that's the whole point of diff-pair
         coupling), but they must still respect the intra threshold.
 
-        Diff-pair detection uses the suffix-inference matcher in
-        ``router/diffpair`` (USB_D+/USB_D-, HDMI_D0_P/HDMI_D0_N, etc.).
-        Single-ended refusal patterns (``USB_CC1``/``USB_CC2``,
-        ``SBU1``/``SBU2``) are correctly excluded per #2558.
+        With a routing class map, pair detection honors explicit partners,
+        KiCad groups and per-net suffix inference. Without a map the legacy
+        suffix matcher recognizes names such as USB_D+/USB_D-.
 
         The threshold per pair is the gap the router lays (Issue #6575):
         ``DesignRules.pair_gap(nc).gap_mm`` =
@@ -1269,7 +1298,6 @@ class DRCChecker:
             DRCResults containing intra-pair clearance violations.
         """
 
-        probe = DiffPairClearanceIntraRule()
         authored = self.authored_min_clearance_mm
         fallback = max(self.design_rules.min_clearance_mm, authored or 0.0)
         router_rules = None
@@ -1287,7 +1315,15 @@ class DRCChecker:
             )
         names = {net.number: net.name for net in self.pcb.nets.values()}
         threshold_map: dict[tuple[int, int], float] = {}
-        for key in probe._build_diff_pair_set(self.pcb):
+        if class_map:
+            pair_ids: set[tuple[int, int]] = set()
+            for detection in self._diff_pair_detections():
+                p_id, n_id = detection.pair.get_net_ids()
+                if p_id and n_id:
+                    pair_ids.add((min(p_id, n_id), max(p_id, n_id)))
+        else:
+            pair_ids = DiffPairClearanceIntraRule()._build_diff_pair_set(self.pcb)
+        for key in pair_ids:
             nc = None
             if router_rules is not None and class_map:
                 for nid in key:
@@ -1299,7 +1335,9 @@ class DRCChecker:
             else:
                 threshold_map[key] = fallback
 
-        rule = DiffPairClearanceIntraRule(intra_pair_clearance_map=threshold_map)
+        rule = DiffPairClearanceIntraRule(
+            intra_pair_clearance_map=threshold_map, detected_pairs=pair_ids
+        )
         return self._absolutize(rule.check(self.pcb, self.design_rules))
 
     def _warn_inactive_skew_rule(self, rule_name: str) -> None:
@@ -1588,11 +1626,18 @@ class DRCChecker:
             resolved path, an ``error`` per unresolved/ambiguous
             (fail-closed) declared path, and a ``warning`` per segment of
             a declared net not covered by any resolved path. Empty when no
-            path is declared.
+            path is declared. Under-width findings are classified by
+            ``margin_status`` (Issue #10803): the artwork width itself, or
+            the finished-width lower bound of the active tolerance; a
+            named fab with no recorded tolerance adds a ``warning`` per
+            resolved path that only nominal width was checked.
         """
         rule = PathAmpacityRule(
             specs=self.current_path_specs,
             cases=self.current_path_cases,
+            trace_width_tolerances=self.trace_width_tolerances,
+            manufacturer_id=self.manufacturer,
+            apply_trace_width_tolerance=self.apply_trace_width_tolerance,
             # Issue #9648: a leg reinforcement_incomplete judges fully wired
             # credits its buttress wire's cross-section here -- the same
             # board-derived verdict (and sidecar gauge) that rule reports,
@@ -1605,7 +1650,58 @@ class DRCChecker:
                 waived_nets=self.reinforcement_waived_nets,
             ).fully_wired_legs(self.pcb, self.design_rules),
         )
-        return self._absolutize(rule.check(self.pcb, self.design_rules))
+        results = self._absolutize(rule.check(self.pcb, self.design_rules))
+        self.path_ampacity_screenings = self._absolutize_screenings(rule.screenings)
+        return results
+
+    def _absolutize_screenings(self, screenings: list[dict]) -> list[dict]:
+        """Shift screening-record element locations to sheet-absolute, like findings.
+
+        The rule builds element locations in the same board-relative frame
+        as :class:`DRCViolation.location`; :meth:`_absolutize` shifts the
+        findings, so the records that describe the same copper must shift
+        with them or a JSON consumer cannot line the two up. The per-barrel
+        sharing records of via rows (Issue #10958) carry their own
+        locations -- the row, its barrels and its ports -- shifted the same
+        way.
+        """
+        ox, oy = getattr(self.pcb, "board_origin", (0.0, 0.0))
+        if ox == 0.0 and oy == 0.0:
+            return list(screenings)
+
+        def shifted(point: object) -> object:
+            if isinstance(point, (list, tuple)) and len(point) == 2:
+                return [round(float(point[0]) + ox, 3), round(float(point[1]) + oy, 3)]
+            return point
+
+        def shifted_row(row: dict) -> dict:
+            data = dict(row)
+            data["location"] = shifted(data.get("location"))
+            if "hottest_barrel_location" in data:
+                data["hottest_barrel_location"] = shifted(data["hottest_barrel_location"])
+            data["barrels"] = [
+                {**barrel, "location": shifted(barrel.get("location"))}
+                for barrel in data.get("barrels", ())
+            ]
+            for port in ("entry", "exit"):
+                if isinstance(data.get(port), dict):
+                    data[port] = {**data[port], "location": shifted(data[port].get("location"))}
+            return data
+
+        shifted_records: list[dict] = []
+        for record in screenings:
+            elements = []
+            for element in record.get("elements", ()):
+                data = dict(element)
+                location = data.get("location")
+                if location is not None:
+                    data["location"] = shifted(location)
+                elements.append(data)
+            copy = dict(record)
+            copy["elements"] = elements
+            copy["via_rows"] = [shifted_row(row) for row in record.get("via_rows", ())]
+            shifted_records.append(copy)
+        return shifted_records
 
     def check_reinforcement_incomplete(self) -> DRCResults:
         """Verify reinforced runs are buildable (Issue #8746, #8741 slice 4b).
@@ -1680,7 +1776,7 @@ class DRCChecker:
             traces match any spec (the standalone-CLI common case for
             boards without declared controlled-impedance nets).
         """
-        detected_pairs = self._impedance_detected_pairs()
+        detected_pairs = [detection.pair for detection in self._diff_pair_detections()]
         if self.net_class_map is None:
             # No router context -> no declared single-ended impedance.
             # The rule's SE name-pattern heuristics stay suppressed
@@ -1711,8 +1807,8 @@ class DRCChecker:
         self.impedance_unmeasured_pairs = list(rule.unmeasured_pairs)
         return results
 
-    def _impedance_detected_pairs(self) -> list:
-        """Differential pairs for the impedance rule (Issue #7293).
+    def _diff_pair_detections(self) -> list[DetectedPair]:
+        """Differential pairs and their source for impedance and both clearance rules.
 
         Declared ``diffpair_partner`` entries win; otherwise the layered
         detector falls back to net-name suffix inference.
@@ -1726,13 +1822,12 @@ class DRCChecker:
         if not net_names:
             return []
         synth_routing, net_to_class = build_synth_routing(self.net_class_map or {})
-        detected = detect_diff_pairs(
+        return detect_diff_pairs(
             net_names,
             net_class_routing=synth_routing,
             net_to_class=net_to_class,
             kicad_groups=getattr(self.pcb, "kicad_diff_pair_groups", None),
         )
-        return [d.pair for d in detected]
 
     def check_match_group_length_skew(self) -> DRCResults:
         """Check routed-length skew for declared N-trace match groups.

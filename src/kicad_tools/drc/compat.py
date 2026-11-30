@@ -50,6 +50,7 @@ def drc_results_to_report(
         if v.location:
             loc_list.append(Location(x_mm=v.location[0], y_mm=v.location[1], layer=v.layer or ""))
 
+        in_mm = v.value_unit in (None, "mm")
         violations.append(
             ReportViolation(
                 type=vtype,
@@ -60,8 +61,8 @@ def drc_results_to_report(
                 items=list(v.items),
                 nets=list(v.nets),
                 witnesses=list(v.witnesses),
-                required_value_mm=v.required_value,
-                actual_value_mm=v.actual_value,
+                required_value_mm=v.required_value if in_mm else None,
+                actual_value_mm=v.actual_value if in_mm else None,
             )
         )
 

@@ -246,7 +246,7 @@ class TestAgreement:
     def test_net_absent_from_sidecar_still_gets_copper_check(self, tmp_path: Path):
         pcb = _write_pcb(tmp_path, _seg(100, 110, 0.3, 1))
         _write_project(pcb, _project())
-        ncm = {"SIG": NetClassRouting(name="Digital", trace_width=0.2)}
+        ncm = {"SIG": NetClassRouting(name="Default", trace_width=0.2)}
         assert _ids(_run(pcb, ncm)) == [RULE_TRACK_WIDTH_MISMATCH]
 
     def test_findings_are_sorted_and_deterministic(self, tmp_path: Path):
@@ -296,7 +296,38 @@ class TestSilentPasses:
         project["net_settings"]["classes"] = [project["net_settings"]["classes"][0]]
         project["net_settings"]["netclass_assignments"] = {}
         _write_project(pcb, project)
-        assert _run(pcb, _ncm()).violations == []
+        results = _run(pcb, _ncm())
+        assert _ids(results) == [RULE_SIDECAR_MISMATCH]
+        assert "'Power' but project resolves 'Default'" in results.violations[0].message
+        assert _run(pcb, {"VCC": NetClassRouting(name="Default", trace_width=12)}).violations == []
+        assert _run(pcb, {"GHOST": NetClassRouting(name="Power", trace_width=0.5)}).violations == []
+
+    def test_default_only_project_without_track_width(self, tmp_path: Path):
+        pcb = self._bad_board(tmp_path)
+        project = _project()
+        default = {"name": "Default", "clearance": 0.15, "priority": 2**31 - 1}
+        project["net_settings"]["classes"] = [default]
+        project["net_settings"]["netclass_assignments"] = {}
+        _write_project(pcb, project)
+        results = _run(pcb, _ncm())
+        assert _ids(results) == [RULE_SIDECAR_MISMATCH]
+        assert "'Power' but project resolves 'Default'" in results.violations[0].message
+        assert _run(pcb, {"VCC": NetClassRouting(name="Default")}).violations == []
+
+    def test_unassigned_net_flagged_when_default_has_no_width_but_other_nets_have(
+        self, tmp_path: Path
+    ):
+        pcb = self._bad_board(tmp_path)
+        project = _project(assignments={"SIG": "Power"})
+        del project["net_settings"]["classes"][0]["track_width"]
+        _write_project(pcb, project)
+        ncm = {
+            "VCC": NetClassRouting(name="Power", trace_width=0.5),
+            "SIG": NetClassRouting(name="Power", trace_width=0.5),
+        }
+        results = _run(pcb, ncm)
+        assert [v.nets for v in results.violations] == [("VCC",)]
+        assert "'Power' but project resolves 'Default'" in results.violations[0].message
 
     def test_named_class_without_track_width(self, tmp_path: Path):
         pcb = self._bad_board(tmp_path)
@@ -313,11 +344,11 @@ class TestSilentPasses:
         _write_project(pcb, _project(power_width="wide"))  # type: ignore[arg-type]
         assert _run(pcb, _ncm()).violations == []
 
-    def test_net_resolving_to_default_is_not_reported(self, tmp_path: Path):
+    def test_unassigned_net_reports_named_sidecar_without_sizing_its_copper(self, tmp_path: Path):
         pcb = _write_pcb(tmp_path, _seg(100, 110, 0.1, 2, y=112))
         _write_project(pcb, _project())
         ncm = {"SIG": NetClassRouting(name="Whatever", trace_width=0.9)}
-        assert _run(pcb, ncm).violations == []
+        assert _ids(_run(pcb, ncm)) == [RULE_SIDECAR_MISMATCH]
 
 
 class TestWiring:
@@ -357,7 +388,7 @@ class TestWiring:
         _write_project(pcb, _project(power_width=power_width))
         ncm = {
             "VCC": {"name": "Power", "trace_width": 0.5},
-            "SIG": {"name": "Digital", "trace_width": 0.2},
+            "SIG": {"name": "Default", "trace_width": 0.2},
         }
         (tmp_path / "board.net_class_map.json").write_text(json.dumps(ncm), encoding="utf-8")
         return pcb
@@ -391,6 +422,17 @@ class TestWiring:
         }
         assert {v["severity"] for v in report["violations"]} == {"warning"}
         assert code == 0
+
+    def test_cli_explicit_sidecar_and_default_only_project(self, tmp_path, capsys):
+        pcb = self._routed_board(tmp_path, power_width=0.5)
+        project = _project(assignments={})
+        project["net_settings"]["classes"] = project["net_settings"]["classes"][:1]
+        _write_project(pcb, project)
+        code, report = self._check(pcb, tmp_path, capsys)
+        (finding,) = report["violations"]
+        assert finding["rule_id"] == RULE_SIDECAR_MISMATCH
+        assert finding["nets"] == ["VCC"]
+        assert finding["severity"] == "warning" and code == 0
 
     def test_cli_agreeing_board_is_clean(self, tmp_path: Path, capsys):
         pcb = self._routed_board(tmp_path, power_width=0.5)

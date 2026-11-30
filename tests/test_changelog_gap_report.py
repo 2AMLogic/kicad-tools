@@ -755,3 +755,89 @@ def test_cli_pr_mode_reads_live_labels_via_gh(tmp_path: Path, monkeypatch, capsy
     monkeypatch.setattr(gap_report, "_run", lambda cmd, check=True: None)
     assert gap_report.main(args) == 2
     assert "`gh pr view 5` failed" in capsys.readouterr().err
+
+
+# --- INTERNAL_ISSUES ledger: test-only #11003 (issue #11044) ----------------
+
+
+#: The 59e7b21c shape on Board 03 PR #10612: a non-conventional sync-commit
+#: subject ending in the test-only PR's number, which tier 2 resolves to that
+#: PR's own issue (#11003) rather than to the PR it landed on (#10611).
+_SYNC_AFTER_11007 = "Merge main after the shared finished-width parity repair (#11007)"
+_RESOLVES_11007_TO_11003 = _StubResolver({11007: 11003})
+_BOARD_03_SUBJECT = "fix: package Board 03 rules only under the editable project name"
+_BOARD_03_PR = {
+    "title": _BOARD_03_SUBJECT,
+    "body": "Closes #10611\n",
+    "head_ref": "feature/issue-10611",
+}
+
+
+def test_issue_11003_is_in_the_internal_issues_ledger() -> None:
+    assert 11003 in gap_report.INTERNAL_ISSUES
+    assert "test-only" in gap_report.INTERNAL_ISSUES[11003]
+    assert list(gap_report.INTERNAL_ISSUES) == sorted(gap_report.INTERNAL_ISSUES)
+
+
+def test_sync_commit_citing_test_only_pr_11007_passes_the_pr_check() -> None:
+    """Per-commit rule: the sync commit resolving to #11003 needs no citation."""
+    commits = [
+        _resolved(_BOARD_03_SUBJECT, "Closes #10611\n"),
+        _resolved(_SYNC_AFTER_11007, "", _RESOLVES_11007_TO_11003),
+    ]
+    assert commits[1].issues == [11003] and commits[1].tier == "branch"
+    verdict = gap_report.evaluate_pr(
+        _pr(**_BOARD_03_PR), {10611}, ["changelog.d/10611.fixed.md"], commits
+    )
+    assert verdict.ok, verdict.reason
+
+
+def test_sync_commit_citing_test_only_pr_11007_is_not_a_release_gap(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Release walk: ``build_report`` reads the same ledger."""
+    changelog, fragments = _repo_with_release_section(
+        tmp_path,
+        "# Changelog\n\n## [Unreleased]\n",
+        (_BOARD_03_SUBJECT, "Closes #10611"),
+        (_SYNC_AFTER_11007, ""),
+    )
+    (fragments / "10611.fixed.md").write_text("- **A** (Issue #10611).\n")
+    monkeypatch.setattr(gap_report, "REPO_ROOT", tmp_path)
+
+    report = gap_report.build_report(
+        "v1.2.3", "HEAD", changelog, "Unreleased", _RESOLVES_11007_TO_11003, fragments
+    )
+    assert report.ok and report.gaps == []
+    assert report.overridden == [11003]
+
+
+def test_ledger_entry_for_11003_does_not_excuse_the_board_03_commit(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Negative control: the ledger entry is issue-specific (#11044).
+
+    With no fragment citing #10611, the feature commit (the 64432b3f shape)
+    still fails through both readers, and #11003 is not named as the cause.
+    """
+    commits = [
+        _resolved(_BOARD_03_SUBJECT, "Closes #10611\n"),
+        _resolved(_SYNC_AFTER_11007, "", _RESOLVES_11007_TO_11003),
+    ]
+    verdict = gap_report.evaluate_pr(_pr(**_BOARD_03_PR), set(), [], commits)
+    assert not verdict.ok
+    assert "#10611" in verdict.reason
+    assert "#11003" not in verdict.reason
+
+    changelog, fragments = _repo_with_release_section(
+        tmp_path,
+        "# Changelog\n\n## [Unreleased]\n",
+        (_BOARD_03_SUBJECT, "Closes #10611"),
+        (_SYNC_AFTER_11007, ""),
+    )
+    monkeypatch.setattr(gap_report, "REPO_ROOT", tmp_path)
+    report = gap_report.build_report(
+        "v1.2.3", "HEAD", changelog, "Unreleased", _RESOLVES_11007_TO_11003, fragments
+    )
+    assert report.gaps == [10611]
+    assert report.overridden == [11003]

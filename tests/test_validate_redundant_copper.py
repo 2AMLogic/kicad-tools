@@ -558,6 +558,28 @@ def test_netclass_case_control_fab_floor_alone_reports(tmp_path):
     assert len(_checker_stairs(_netclass_board(tmp_path))) == 1
 
 
+@pytest.mark.parametrize(
+    ("net", "layer", "constraint", "reported"),
+    [
+        ("OTHER", "F.Cu", "clearance", False),
+        ("OTHER", "F.Cu", "physical_clearance", False),
+        ("OTHER", "B.Cu", "clearance", True),
+        ("UNRELATED", "F.Cu", "clearance", True),
+    ],
+)
+def test_staircase_checks_conditional_project_clearance(tmp_path, net, layer, constraint, reported):
+    pcb = _netclass_board(tmp_path)
+    _power_project(pcb.path, "UNUSED")
+    pcb.path.with_suffix(".kicad_dru").write_text(
+        f"""(version 1)
+(rule "sense clearance" (layer "{layer}")
+  (condition "A.NetName == 'SIG' && B.NetName == '{net}'")
+  (constraint {constraint} (min 0.22mm)))
+"""
+    )
+    assert bool(_checker_stairs(pcb)) == reported
+
+
 @pytest.mark.parametrize("power_net", ["SIG", "OTHER"])
 def test_shortcut_inside_netclass_clearance_not_reported(tmp_path, power_net):
     """Board 02 [VCC]: the shortcut clears the fab floor but not the class.

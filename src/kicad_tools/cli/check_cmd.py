@@ -67,6 +67,7 @@ from kicad_tools.physics.stackup import stackup_copper_oz
 from kicad_tools.router.current_paths import (
     CurrentPathSpec,
     OperatingCase,
+    TraceWidthToleranceOverrides,
     current_paths_sidecar_candidates,
     discover_current_paths_sidecar,
     load_current_path_sidecar,
@@ -2522,6 +2523,9 @@ def main(argv: list[str] | None = None) -> int:
     # malformed-file contract as --net-class-map above.
     current_path_specs: list[CurrentPathSpec] = []
     current_path_cases: list[OperatingCase] = []
+    # Issue #10803: the sidecar's order-level / per-trace-class finished-width
+    # tolerances (empty when the section is absent).
+    trace_width_tolerances: TraceWidthToleranceOverrides | None = None
     cp_explicit = args.current_paths is not None
     cp_suppressed = bool(getattr(args, "no_current_paths", False))
     cp_candidates: list[Path] = []
@@ -2542,6 +2546,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             sidecar = load_current_path_sidecar(cp_path)
             current_path_specs, current_path_cases = sidecar.specs, sidecar.cases
+            trace_width_tolerances = sidecar.trace_width_tolerances
         except (OSError, ValueError) as e:
             if cp_explicit:
                 print(f"Error: parsing current-paths JSON: {e}", file=sys.stderr)
@@ -2552,6 +2557,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             current_path_specs = []
             current_path_cases = []
+            trace_width_tolerances = None
         else:
             if not cp_explicit:
                 print(
@@ -2814,6 +2820,8 @@ def main(argv: list[str] | None = None) -> int:
             # intent (--current-paths sidecar, auto-discovered).
             current_path_specs=current_path_specs,
             current_path_cases=current_path_cases,
+            # Issue #10803: the sidecar's finished-width tolerance overrides.
+            trace_width_tolerances=trace_width_tolerances,
             # Issue #8746: gauge source + reinforcement-citing ampacity waivers
             # for reinforcement_incomplete.
             reinforcement_wires=load_wires_if_present(pcb_path),
@@ -3273,6 +3281,7 @@ def main(argv: list[str] | None = None) -> int:
             copper_weights=copper_weights,
             fab_dfm_parity=fab_dfm_parity,
             declared_deviations=declared_deviations,
+            path_ampacity_screenings=checker.path_ampacity_screenings,
         )
     elif args.format == "summary":
         output_summary(violations, results, pcb_path)
@@ -3297,6 +3306,10 @@ def main(argv: list[str] | None = None) -> int:
             print_meta_check_stanza(meta, args.verbose)
         if routing_quality is not None:
             print_routing_quality_stanza(routing_quality)
+        # Issue #10803: under --verbose, show what each screened path was
+        # judged at -- passing paths included, so a pass is never silent.
+        if args.verbose:
+            print_path_ampacity_screenings_stanza(checker.path_ampacity_screenings)
     # Issue #5946: "unknown is not pass" -- name every check that could not
     # evaluate this board.  Kept off the --drc-only legacy stdout and out of
     # the JSON stream (the JSON carries the full ``coverage`` map).
@@ -3328,6 +3341,7 @@ def main(argv: list[str] | None = None) -> int:
             copper_weights=copper_weights,
             fab_dfm_parity=fab_dfm_parity,
             declared_deviations=declared_deviations,
+            path_ampacity_screenings=checker.path_ampacity_screenings,
         )
 
     # Issue #4375: optionally emit DRC-constraint sidecars from the SAME
@@ -3831,11 +3845,13 @@ def build_check_rule_set(
 
     current_path_specs: list[CurrentPathSpec] = []
     current_path_cases: list[OperatingCase] = []
+    trace_width_tolerances: TraceWidthToleranceOverrides | None = None
     cp_path = discover_current_paths_sidecar(project_pcb_path)
     if cp_path is not None:
         try:
             sidecar = load_current_path_sidecar(cp_path)
             current_path_specs, current_path_cases = sidecar.specs, sidecar.cases
+            trace_width_tolerances = sidecar.trace_width_tolerances
         except (OSError, ValueError) as exc:
             notes.append(f"ignoring malformed current-paths sidecar {cp_path}: {exc}")
 
@@ -3877,6 +3893,7 @@ def build_check_rule_set(
         strict_connectivity=True,
         current_path_specs=current_path_specs,
         current_path_cases=current_path_cases,
+        trace_width_tolerances=trace_width_tolerances,
         reinforcement_wires=load_wires_if_present(project_pcb_path),
         declared_spec_currents=resolve_declared_currents_for_pcb(project_pcb_path),
     )
@@ -5023,7 +5040,10 @@ def _print_violation(v: DRCViolation, verbose: bool, indent: str = "  ") -> None
         if v.layer:
             print(f"{indent}    Layer: {v.layer}")
         if v.actual_value is not None and v.required_value is not None:
-            print(f"{indent}    Actual: {v.actual_value:.3f}mm, Required: {v.required_value:.3f}mm")
+            unit = f" {v.value_unit}" if v.value_unit else "mm"
+            print(
+                f"{indent}    Actual: {v.actual_value:.3f}{unit}, Required: {v.required_value:.3f}{unit}"
+            )
         if v.items:
             print(f"{indent}    Items: {', '.join(v.items)}")
         if v.nets and not net_shown:
@@ -5144,6 +5164,150 @@ def _orphan_waiver_count(results) -> int:
     )
 
 
+def _screening_tolerance_label(tolerance: dict | None) -> str:
+    """A tolerance dict's bound, e.g. ``-20%`` or ``min 5.45mm``; ``none`` when absent."""
+    if not tolerance:
+        return "none (nominal width only)"
+    if tolerance.get("minus_pct") is not None:
+        return f"-{tolerance['minus_pct']:g}%"
+    if tolerance.get("minus_mm") is not None:
+        return f"-{tolerance['minus_mm']:g}mm"
+    return f"min {tolerance.get('min_finished_width_mm'):g}mm"
+
+
+def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
+    """Print the finished-width screening records under ``--verbose`` (Issue #10803).
+
+    One line per screened element of every declared current path, passing
+    ones included: artwork width, the tolerance assumed and where it came
+    from, copper weight, derated width and the required width together --
+    the same six values a finished-width finding states. An element whose
+    figure came from another bound than the record's own is marked with it
+    (Issue #10839), and every bound named gets its provenance line. A
+    multi-barrel layer change adds its per-barrel sharing line (Issue
+    #10958): the hottest barrel against its own limit and the entry/exit
+    stations assumed, or why no estimate was made. Purely descriptive; the
+    findings above are what the verdict is built from.
+    """
+    if not screenings:
+        return
+    print()
+    print("Path ampacity finished-width screening:")
+    for record in screenings:
+        tolerance = record.get("tolerance")
+        scope = f"case {record['case']!r}, " if record.get("case") else ""
+        if record.get("trace_class"):
+            scope += f"trace class {record['trace_class']!r}, "
+        tolerance_label = _screening_tolerance_label(tolerance)
+        if tolerance and record.get("tolerance_source"):
+            tolerance_label += f" ({record['tolerance_source'].replace('_', ' ')})"
+        current = record.get("case_current_a", record.get("thermal_current_a"))
+        print(
+            f"  {record['path']!r} on {record['net']} ({scope}{current:.4g}A): "
+            f"{record['status']}, tolerance {tolerance_label}"
+        )
+        named = [tolerance] if tolerance else []
+        for element in record.get("elements", ()):
+            weight = element.get("copper_weight_oz")
+            weight_clause = (
+                f"{weight:g}oz {element['layer_class']}" if weight is not None else "mixed weights"
+            )
+            artwork = f"artwork {element['artwork_width_mm']:.3f}mm"
+            if element.get("wire_credit_mm"):
+                artwork += f" + {element['wire_credit_mm']:g}mm wire credit"
+            required = element.get("required_width_mm")
+            required_clause = (
+                f"requires {required:.3f}mm"
+                if required is not None
+                else "requires per layer (see JSON)"
+            )
+            line = (
+                f"    {element['kind']} {element['layer']} ({weight_clause}): {artwork}, "
+                f"derated {element['derated_width_mm']:.3f}mm, {required_clause} -> "
+                f"{element['status']}"
+            )
+            members = element.get("members") or ()
+            element_tolerance = element.get("tolerance")
+            if members:
+                # Mixed parallel group: name each layer's own governing bound
+                # (Issue #10839), not only the group's worst one.
+                parts = []
+                for member in members:
+                    member_tolerance = member.get("tolerance")
+                    if member_tolerance:
+                        where = (member.get("tolerance_source") or "").replace("_", " ")
+                        label = f"{_screening_tolerance_label(member_tolerance)} ({where})"
+                        if member_tolerance not in named:
+                            named.append(member_tolerance)
+                    else:
+                        label = "nominal only, no tolerance applied"
+                    parts.append(
+                        f"{member['layer']} {member['artwork_width_mm']:.3f}mm -> "
+                        f"{member['derated_width_mm']:.3f}mm after {label}"
+                    )
+                if len({str(m.get("tolerance")) for m in members}) > 1 or any(
+                    m.get("tolerance") != tolerance for m in members
+                ):
+                    line += "; per layer: " + "; ".join(parts)
+            elif element_tolerance and element_tolerance != tolerance:
+                where = (element.get("tolerance_source") or "").replace("_", " ")
+                line += f" after {_screening_tolerance_label(element_tolerance)} ({where})"
+                if element_tolerance not in named:
+                    named.append(element_tolerance)
+            elif not element_tolerance and tolerance:
+                line += " (nominal only: no tolerance applied to this row)"
+            print(line)
+        for estimate in record.get("parallel_thermal", ()):
+            print(
+                f"    Parallel member screen ({estimate['status']}, {estimate['target_rise_c']:g} °C target). {estimate['model']}"
+            )
+            if estimate["limitation"]:
+                print(f"      {estimate['limitation']}")
+            for member in estimate["members"]:
+                thickness = member["copper_thickness_mm"] * 1000
+                print(f"      {member['layer']} ({thickness:g} µm copper)")
+                for label in ("nominal", "all_lower", "independent_worst"):
+                    case = member[label]
+                    if case is None:
+                        continue
+                    section = member["sections"][case["limiting_section_index"]]
+                    print(
+                        f"        {label.replace('_', ' ')} {case['current_a']:.3f} A, "
+                        f"{case['resistance_ohm'] * 1000:.3f} mΩ, estimated {case['estimated_rise_c']:.2f} °C, "
+                        f"limiting section {case['limiting_width_mm']:.3f} mm from "
+                        f"{tuple(section['start'])} to {tuple(section['end'])}"
+                    )
+        for row in record.get("via_rows", ()):
+            print(f"    {_via_row_text(row)}")
+        for item in named:
+            bound = f"{_screening_tolerance_label(item)}: " if len(named) > 1 else ""
+            print(
+                f"    provenance: {bound}{item['basis']} {item['source']} "
+                f"(retrieved {item['retrieved']})"
+            )
+
+
+def _via_row_text(row: dict) -> str:
+    """One per-barrel current-sharing record of a via row (Issue #10958)."""
+    head = (
+        f"via row {row['from_layer']}->{row['to_layer']} ({row['via_count']} via(s)): "
+        f"aggregate {row['aggregate_capacity_a']:.2f}A for {row['current_a']:.4g}A"
+    )
+    status = row.get("status")
+    if status in ("not_estimated", "not_supported"):
+        return f"{head}; {row.get('reason', status)}"
+    hottest = (
+        f"hottest barrel {row['hottest_barrel_a']:.2f}A of {row['hottest_barrel_limit_a']:.2f}A"
+    )
+    if "hottest_barrel_rise_c" in row:
+        hottest += f" at {row['hottest_barrel_rise_c']:.1f}C"
+    entry, exit_ = row["entry"], row["exit"]
+    return (
+        f"{head}; {hottest} -> {status}; entry {entry['layer']} at station "
+        f"{entry['station_mm']:g}mm, exit {exit_['layer']} at station {exit_['station_mm']:g}mm"
+    )
+
+
 def output_json(
     violations: list[DRCViolation],
     results: DRCResults,
@@ -5161,6 +5325,7 @@ def output_json(
     declared_deviations: list[dict] | None = None,
     copper_weights: dict | None = None,
     fab_dfm_parity: dict | None = None,
+    path_ampacity_screenings: list[dict] | None = None,
 ) -> None:
     """Output violations as JSON.
 
@@ -5269,6 +5434,9 @@ def output_json(
     if scope is not None:
         data["scope"] = scope
     data["project_rules"] = list(project_rules or [])
+    # Issue #10803: additive; omitted when no declared path was screened.
+    if path_ampacity_screenings:
+        data["path_ampacity_screenings"] = path_ampacity_screenings
     print(json.dumps(data, indent=2))
 
 
@@ -5324,6 +5492,7 @@ def write_json_report(
     copper_weights: dict | None = None,
     fab_dfm_parity: dict | None = None,
     declared_deviations: list[dict] | None = None,
+    path_ampacity_screenings: list[dict] | None = None,
 ) -> None:
     """Write DRC results as a JSON report file.
 
@@ -5412,6 +5581,10 @@ def write_json_report(
     # Issue #8016: additive; omitted without --bbox/--refs/--nets.
     if scope is not None:
         data["scope"] = scope
+    # Issue #10803: parity with ``output_json`` -- gates reading the
+    # ``--output`` file see the screening records too.
+    if path_ampacity_screenings:
+        data["path_ampacity_screenings"] = path_ampacity_screenings
     output_path.write_text(json.dumps(data, indent=2) + "\n")
 
 

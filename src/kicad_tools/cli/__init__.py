@@ -401,10 +401,20 @@ def _dispatch_command(args) -> int:
 
         return run_creepage_command(args)
 
+    elif args.command == "finished-width":
+        from .commands.finished_width import run
+
+        return run(args)
+
     elif args.command == "creepage-export-rules":
         from .commands.creepage_export_rules import run_creepage_export_rules_command
 
         return run_creepage_export_rules_command(args)
+
+    elif args.command == "creepage-coverage":
+        from .commands.creepage_coverage import run_creepage_coverage_command
+
+        return run_creepage_coverage_command(args)
 
     elif args.command == "voltage-map-merge":
         from .commands.voltage_map_merge import run_voltage_map_merge_command
@@ -1150,6 +1160,8 @@ def _run_export_command(args) -> int:
         sub_argv.append("--no-cpl")
     if getattr(args, "export_no_project_zip", False):
         sub_argv.append("--no-project-zip")
+    if getattr(args, "export_use_project_rules", False):
+        sub_argv.append("--use-project-rules")
     if getattr(args, "export_no_ampacity_rules", False):
         sub_argv.append("--no-ampacity-rules")
     if getattr(args, "export_no_silk_fix", False):
@@ -1205,6 +1217,16 @@ def _run_export_command(args) -> int:
         sub_argv.append("--via-land-overlap")
     if getattr(args, "export_verify_reviewed_copper", False):
         sub_argv.append("--verify-reviewed-copper")
+    if getattr(args, "export_exposed_space_reduction_pct", None) is not None:
+        sub_argv.extend(["--exposed-space-reduction", str(args.export_exposed_space_reduction_pct)])
+    if getattr(args, "export_exposed_space_target_mm", None) is not None:
+        sub_argv.extend(["--exposed-space-target", str(args.export_exposed_space_target_mm)])
+    if getattr(args, "export_exposed_space_reduction_source", None) is not None:
+        sub_argv.extend(
+            ["--exposed-space-reduction-source", args.export_exposed_space_reduction_source]
+        )
+    if getattr(args, "export_exposed_space_target_source", None) is not None:
+        sub_argv.extend(["--exposed-space-target-source", args.export_exposed_space_target_source])
     if hasattr(args, "export_format") and args.export_format != "text":
         sub_argv.extend(["--format", args.export_format])
 

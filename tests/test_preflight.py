@@ -933,6 +933,80 @@ class TestPreflightLeadFit:
         assert finding["tolerance"]["minimum_margin_mm"] == pytest.approx(0.120)
         assert finding["status"] == "pass"
 
+    @pytest.mark.parametrize("slot", [(2.50, 1.65), (1.65, 2.50)])
+    def test_oriented_rectangular_slot_minimum_finish(self, tmp_path, slot):
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", *slot)]})
+        lead = _RECT_LEAD_YAML.replace(
+            "      width_mm:", "      slot_angle_deg: 0\n      width_mm:"
+        )
+        order = _LEAD_FIT_TOLERANCE_YAML + (
+            "    target_fab: jlcpcb\n"
+            "    finished_slot_tolerance: {lower_mm: -0.13, source: plated-slot table}\n"
+        )
+        _write_lead_spec(tmp_path, lead, order)
+        result = _run_lead_fit(pcb)
+        (row,) = result.data["pads"]
+        assert result.status == "OK"
+        assert sorted(row["tolerance"]["minimum_size_mm"]) == [1.52, 2.37]
+        assert row["tolerance"]["wall_clearance_mm"] == pytest.approx(0.275)
+        assert "plated-slot table" in result.details
+
+    @pytest.mark.parametrize(("angle", "status"), [(0, "pass"), (90, "fail"), (45, "fail")])
+    def test_slot_corners_and_lead_orientation(self, tmp_path, angle, status):
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 1.85, 1.15)]})
+        lead = _RECT_LEAD_YAML.replace(
+            "      width_mm:", f"      slot_angle_deg: {angle}\n      width_mm:"
+        )
+        _write_lead_spec(tmp_path, lead, _LEAD_FIT_TOLERANCE_YAML)
+        result = _run_lead_fit(pcb)
+        (row,) = result.data["pads"]
+        assert row["nominal_status"] == status
+        assert row["tolerance"]["status"] == "unassessed"
+        assert result.status == ("WARN" if status == "pass" else "FAIL")
+
+    def test_slot_corner_overhang_fails_despite_bounding_box_fit(self, tmp_path):
+        """Issue #10957: a lead that fits the slot's bounding box but overhangs a rounded end.
+
+        Half-extents 1.20 <= 1.25 and 0.80 <= 0.825 pass a bounding-box check, yet the
+        corner sits 1.114 mm from the capsule centreline against a 0.825 mm radius.
+        """
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.50, 1.65)]})
+        lead = (
+            _RECT_LEAD_YAML.replace("      width_mm: 1.40", "      width_mm: 2.40")
+            .replace("      thickness_mm: 0.80", "      thickness_mm: 1.60")
+            .replace("      width_mm:", "      slot_angle_deg: 0\n      width_mm:")
+        )
+        _write_lead_spec(tmp_path, lead, _LEAD_FIT_TOLERANCE_YAML)
+        result = _run_lead_fit(pcb)
+        (row,) = result.data["pads"]
+        assert row["nominal_status"] == "fail"
+        assert row["nominal_wall_clearance_mm"] < 0
+        assert row["nominal_wall_clearance_mm"] == pytest.approx(-0.289)
+        assert result.status == "FAIL"
+
+    def test_finished_slot_failure_binding_and_recovery(self, tmp_path):
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path, {"Q1": [_slot_pad("1", 1.85, 1.15), _tht_pad("2", 2.20)]}
+        )
+        lead = _RECT_LEAD_YAML.replace(
+            "      width_mm:", "      slot_angle_deg: 0\n      width_mm:"
+        )
+        for fab, lower, source, verdict in [
+            ("jlcpcb", -0.30, "order", "fail"),
+            ("pcbway", -0.30, "order", "unassessed"),
+            ("jlcpcb", -0.30, "  ", "unassessed"),
+        ]:
+            order = (
+                _LEAD_FIT_TOLERANCE_YAML
+                + f'    target_fab: {fab}\n    finished_slot_tolerance: {{lower_mm: {lower}, source: "{source}"}}\n'
+            )
+            _write_lead_spec(tmp_path, lead, order)
+            result = _run_lead_fit(pcb)
+            slot, other = result.data["pads"]
+            assert slot["nominal_status"] == other["nominal_status"] == "pass"
+            assert slot["tolerance"]["status"] == verdict
+            assert other["tolerance"]["status"] == ("unassessed" if fab == "pcbway" else "pass")
+
     def test_slot_hole_unassessed_with_both_axes(self, tmp_path):
         """A slot's long axis must not be mistaken for a round hole diameter."""
         pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 1.00, 2.20)]})
@@ -1602,7 +1676,7 @@ class TestPreflightLeadFit:
         assert result.data["summary"]["tolerance_unassessed"] == 6
 
     def test_wire_pad_keeps_slot_and_plating_rules(self, tmp_path):
-        """A declared wire never turns a slot into a fit or a non-plated hole into a pad."""
+        """A round wire fits the nominal slot, whose finish needs its own tolerance."""
         pcb = _create_pcb_with_lead_pads(
             tmp_path,
             {"J1": [_slot_pad("1", 3.00, 4.00), _np_pad("2", 3.00), _tht_pad("3", 3.00)]},
@@ -1619,8 +1693,9 @@ class TestPreflightLeadFit:
         assert result.status == "WARN"
         slot, wired = result.data["pads"]
         assert (slot["pad"], wired["pad"]) == ("1", "3")
-        assert slot["status"] == "unassessed"
-        assert "slot hole 3.000 x 4.000 mm" in slot["reason"]
+        assert slot["nominal_status"] == "pass"
+        assert slot["nominal_wall_clearance_mm"] == 0.3
+        assert slot["tolerance"]["status"] == "unassessed"
         assert slot["wire"]["diameter_mm"] == pytest.approx(2.4)
         assert wired["status"] == "pass"
 
@@ -2237,11 +2312,15 @@ def _create_mounting_pcb(
     )
 
 
-def _snap_in_order_yaml(upper_mm: str | None = "0.13", lower_mm: str = "-0.08") -> str:
+def _snap_in_order_yaml(
+    upper_mm: str | None = "0.13", lower_mm: str = "-0.08", *, pitch_mm: str | None = "0.05"
+) -> str:
     """JLCPCB's ordinary -0.08/+0.13 mm through-hole tolerance for the spec."""
     text = f"    target_fab: jlcpcb\n    finished_hole_tolerance_mm: {lower_mm}\n"
     if upper_mm is not None:
         text += f"    finished_hole_tolerance_upper_mm: {upper_mm}\n"
+    if pitch_mm is not None:
+        text += f"    hole_to_hole_pitch_tolerance_mm: {pitch_mm}\n    hole_to_hole_pitch_tolerance_source: PTH pitch drawing\n"
     return text + f"    finished_hole_tolerance_source: {_MOUNTING_ORDER_SOURCE}\n"
 
 
@@ -2342,6 +2421,102 @@ def _export_project(tmp_path, order: str | None = None, c1: list[str] | None = N
 
 class TestPreflightMountingHoleFit:
     """Snap-in mounting holes vs a sourced drawing and the fab's finished-hole interval."""
+
+    def test_diameter_only_reports_every_relay_terminal(self, tmp_path):
+        pads = ["A1", "A2", "13", "14", "21"]
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {
+                "K1": [
+                    _tht_pad_at(pad, 1.50 if pad == "21" else 1.35, i * 5)
+                    for i, pad in enumerate(pads)
+                ]
+            },
+        )
+        entries = (
+            "  - ref: K1\n    part: 1393258-5\n    mounting_holes:\n"
+            "      pads: [A1, A2, '13', '14', '21', '22']\n"
+            "      hole_diameter: {min_mm: 1.30, max_mm: 1.40}\n"
+            "      source: TE SR2M PCB layout\n"
+        )
+        _write_lead_spec(tmp_path, entries, _snap_in_order_yaml(lower_mm="-0.05", upper_mm="0.05"))
+        result = _run_mounting_fit(pcb)
+        assert result.status == "FAIL"
+        assert {row["pad"]: row["status"] for row in result.data["diameters"]} == {
+            "A1": "pass",
+            "A2": "pass",
+            "13": "pass",
+            "14": "pass",
+            "21": "fail",
+            "22": "unassessed",
+        }
+        assert result.data["pitch"] == []
+
+    @pytest.mark.parametrize(
+        ("second_y", "side"),
+        [(5.08, "upper"), (4.92, "lower"), (5.05, None), (4.95, None)],
+    )
+    def test_finished_pitch_interval(self, tmp_path, second_y, side):
+        pcb = _create_mounting_pcb(tmp_path, c1=_snap_in_pads(second_y=second_y))
+        order = _snap_in_order_yaml(upper_mm="0.1")
+        _write_snap_in_spec(tmp_path, order=order)
+        result = _run_mounting_fit(pcb)
+        by_ref = {p["reference"]: p for p in result.data["pitch"]}
+        assert by_ref["C1"]["nominal"]["status"] == "pass"
+        assert by_ref["C2"]["fabricated"]["status"] == "pass"
+        interval = by_ref["C1"]["fabricated"]
+        assert interval["min_mm"] == pytest.approx(second_y + 5 - 0.05)
+        assert interval["max_mm"] == pytest.approx(second_y + 5 + 0.05)
+        assert interval["basis"] == "artwork_only"
+        assert interval["source"] == "PTH pitch drawing"
+        assert "finished pitch" in result.details
+        assert "(artwork only)" in result.details
+        if side is None:
+            assert result.status == "OK"
+            assert interval["status"] == "pass"
+        else:
+            assert result.status == "FAIL"
+            end = "min" if side == "lower" else "max"
+            assert interval[end] == {"status": "fail", "side": side, "overrun_mm": 0.03}
+
+    @pytest.mark.parametrize(
+        ("field", "target", "manufacturer", "reason"),
+        [
+            ("", "jlcpcb", "jlcpcb", "no finished hole-to-hole pitch tolerance declared"),
+            ("-0.1\n    hole_to_hole_pitch_tolerance_source: spec", "jlcpcb", "jlcpcb", "invalid"),
+            ("0.1\n    hole_to_hole_pitch_tolerance_source: '  '", "jlcpcb", "jlcpcb", "invalid"),
+            (
+                "0.1\n    hole_to_hole_pitch_tolerance_source: spec",
+                "",
+                "jlcpcb",
+                "requires a target_fab",
+            ),
+            (
+                "0.1\n    hole_to_hole_pitch_tolerance_source: spec",
+                "jlcpcb",
+                "pcbway",
+                "no applicable",
+            ),
+        ],
+    )
+    def test_finished_pitch_needs_applicable_evidence(
+        self, tmp_path, field, target, manufacturer, reason
+    ):
+        pcb = _create_mounting_pcb(tmp_path)
+        order = _snap_in_order_yaml(upper_mm="0.1", pitch_mm=None).replace(
+            "    target_fab: jlcpcb\n", f"    target_fab: {target}\n" if target else ""
+        )
+        if field:
+            order += f"    hole_to_hole_pitch_tolerance_mm: {field}\n"
+        _write_snap_in_spec(tmp_path, order=order)
+        result = _run_mounting_fit(pcb, manufacturer=manufacturer)
+        assert len(result.data["diameters"]) == 4
+        assert result.status == "WARN"
+        assert result.data["summary"]["pitch_order_unassessed"] == 2
+        for pitch in result.data["pitch"]:
+            assert pitch["nominal"]["status"] == "pass"
+            assert pitch["fabricated"]["status"] == "unassessed"
+            assert reason in pitch["fabricated"]["reason"]
 
     def test_snap_in_holes_report_upper_order_overrun(self, tmp_path):
         """The reported case: four nominally correct 2.00 mm holes overrun 2.10 mm by 0.03 mm."""
@@ -2514,7 +2689,9 @@ class TestPreflightMountingHoleFit:
         ]
         pcb = _create_mounting_pcb(tmp_path, c1=pads)
         _write_snap_in_spec(
-            tmp_path, order=_snap_in_order_yaml() + _guarantee_yaml(_guarantee_item(refs="C1, C2"))
+            tmp_path,
+            order=_snap_in_order_yaml(pitch_mm="0.0")
+            + _guarantee_yaml(_guarantee_item(refs="C1, C2")),
         )
 
         result = _run_mounting_fit(pcb)
@@ -2549,7 +2726,8 @@ class TestPreflightMountingHoleFit:
             entries=_snap_in_entry_yaml().replace(
                 "{min_mm: 9.90, max_mm: 10.10}", "{min_mm: 5.08, max_mm: 5.18}"
             ),
-            order=_snap_in_order_yaml() + _guarantee_yaml(_guarantee_item(refs="C1, C2")),
+            order=_snap_in_order_yaml(pitch_mm="0.0")
+            + _guarantee_yaml(_guarantee_item(refs="C1, C2")),
         )
 
         result = _run_mounting_fit(pcb)
@@ -2745,7 +2923,8 @@ class TestPreflightMountingHoleFit:
             assert finding["order"]["status"] == "unassessed"
             assert reason in json.dumps(finding["order"])
             assert finding["status"] == "unassessed"
-        assert [f["status"] for f in result.data["pitch"]] == ["pass", "pass"]
+        assert all(f["nominal"]["status"] == "pass" for f in result.data["pitch"])
+        assert [f["status"] for f in result.data["pitch"]] == ["unassessed", "unassessed"]
         expected = (
             "order unassessed: no applicable tolerance for pcbway"
             if manufacturer == "pcbway"
@@ -3141,6 +3320,15 @@ class TestPreflightMountingHoleFit:
         assert recorded["status"] == "FAIL"
         return recorded
 
+    def test_finished_pitch_survives_manifest_serialization(self, tmp_path, monkeypatch):
+        order = _snap_in_order_yaml(upper_mm="0.10")
+        pcb = _export_project(tmp_path, order=order, c1=_snap_in_pads(second_y=5.08))
+        record = self._export_mounting_record(pcb, tmp_path / "out", monkeypatch)
+        pitch = next(p for p in record["data"]["pitch"] if p["reference"] == "C1")
+        assert record["status"] == "FAIL"
+        assert pitch["fabricated"]["max_mm"] == 10.13
+        assert pitch["fabricated"]["max"]["overrun_mm"] == 0.03
+
     def test_small_overruns_survive_manifest_serialization(self, tmp_path, monkeypatch):
         order = _snap_in_order_yaml() + _guarantee_yaml(_guarantee_item(high="2.1004"))
         pcb = _export_project(
@@ -3310,7 +3498,9 @@ def _create_pcb_with_smd_footprints(
     ``ref``, ``pads`` (list of pad s-expr strings), and optional
     ``lib_id`` (default ``Resistor_SMD:R_2512_6332Metric``),
     ``layer`` (default ``F.Cu``), ``rotation`` (default ``0``),
-    ``attr`` (default ``smd``).
+    ``attr`` (default ``smd``), ``value`` (default ``4k7``) and ``props``
+    (ordered ``(name, value)`` pairs emitted as footprint properties
+    after Reference and Value).
     """
     fp_blocks = []
     for idx, spec in enumerate(footprints):
@@ -3319,13 +3509,19 @@ def _create_pcb_with_smd_footprints(
         layer = spec.get("layer", "F.Cu")
         rot = spec.get("rotation", 0.0)
         attr = spec.get("attr", "smd")
+        value = spec.get("value", "4k7")
         at = f"{10 + idx * 15} 20 {rot}" if rot else f"{10 + idx * 15} 20"
         pad_lines = "\n    ".join(spec["pads"])
+        prop_lines = "".join(
+            f'    (property "{name}" "{prop_value}" (at 0 0) (layer "{layer[0]}.Fab"))\n'
+            for name, prop_value in spec.get("props", ())
+        )
         fp_blocks.append(
             f'  (footprint "{lib_id}" (layer "{layer}")\n'
             f"    (at {at})\n"
             f'    (property "Reference" "{ref}" (at 0 0) (layer "{layer[0]}.SilkS"))\n'
-            f'    (property "Value" "4k7" (at 0 2) (layer "{layer[0]}.Fab"))\n'
+            f'    (property "Value" "{value}" (at 0 2) (layer "{layer[0]}.Fab"))\n'
+            f"{prop_lines}"
             f"    (attr {attr})\n"
             f"    {pad_lines}\n"
             f"  )"
@@ -3970,6 +4166,27 @@ class TestPreflightSmdLandPattern:
 
         assert "R41 [RHC2512FT4K70]: pass per 'Stackpole RHC series, page 2'" in result.details
 
+    def test_inherited_drawing_keeps_wrong_pad_count_in_report(self, tmp_path):
+        """Every placement of the reviewed MPN is covered even when a pad is missing."""
+        pads = _stackpole_rhc2512_pads()
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "R40", "pads": pads}, {"ref": "R41", "pads": pads[:1]}]
+        )
+        _write_lead_spec(
+            tmp_path,
+            "  - ref: R40\n    part: RHC2512FT4K70\n"
+            + _rhc2512_land_pattern_yaml("Stackpole RHC series, page 2")
+            + "  - ref: R41\n    part: RHC2512FT4K70\n",
+        )
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "WARN"
+        findings = {row["reference"]: row for row in result.data["components"]}
+        assert findings["R40"]["status"] == "pass"
+        assert findings["R41"]["status"] == "unassessed"
+        assert "expected 2 copper SMD pads, found 1" in findings["R41"]["reason"]
+
     def test_same_mpn_conflicting_declarations_leave_undeclared_row_unassessed(self, tmp_path):
         """Same geometry with different source text conflicts for an undeclared third row."""
         pcb = _create_pcb_with_smd_footprints(
@@ -4133,6 +4350,146 @@ class TestPreflightSmdLandPattern:
         assert [c["reference"] for c in result.data["components"]] == refs
         assert all(c["status"] == "fail" for c in result.data["components"])
         assert "R45 [RHC2512FT4K70]: fail" in result.details
+
+    def test_unassigned_reference_reports_pcb_mpn_with_provenance(self, tmp_path):
+        """An unassigned reference surfaces its placed footprint MPN as PCB-sourced (Issue #10830)."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {
+                    "ref": "R23",
+                    "lib_id": "Resistor_SMD:R_0201_6031Metric",
+                    "pads": _stock_2512_pads(),
+                    "props": [("MPN", "201007F6802T4E")],
+                },
+                {"ref": "R40", "pads": _stackpole_rhc2512_pads()},
+            ],
+        )
+        _write_lead_spec(tmp_path, _STACKPOLE_RHC2512_YAML)
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "WARN"
+        by_ref = {c["reference"]: c for c in result.data["components"]}
+        r23 = by_ref["R23"]
+        assert r23["mpn"] is None
+        assert r23["pcb_mpn"] == "201007F6802T4E"
+        assert r23["mpn_source"] == "pcb_property"
+        assert r23["status"] == "unassessed"
+        assert r23["source"] is None
+        assert "no bom_entries assignment" in r23["reason"]
+        assert "R23 [pcb MPN 201007F6802T4E]: unassessed: " in result.details
+        assert "R23 [201007F6802T4E]" not in result.details
+
+        # Control: the assigned reference with a declared drawing is unchanged.
+        r40 = by_ref["R40"]
+        assert r40["status"] == "pass"
+        assert r40["mpn"] == "RHC2512FT4K70"
+        assert r40["source"] == "Stackpole RHC series, page 2"
+        assert r40["pcb_mpn"] is None
+        assert r40["mpn_source"] == "bom_entries"
+        assert "R40 [RHC2512FT4K70]: pass" in result.details
+        assert result.data["summary"] == {
+            "components": 2,
+            "passed": 1,
+            "failed": 0,
+            "unassessed": 1,
+        }
+
+    @pytest.mark.parametrize(
+        ("props", "expected"),
+        [
+            ([("MPN", "SYN-ALIAS-PN")], "SYN-ALIAS-PN"),
+            ([("mfr_pn", "SYN-ALIAS-PN")], "SYN-ALIAS-PN"),
+            ([("Manufacturer_PN", "SYN-ALIAS-PN")], "SYN-ALIAS-PN"),
+            ([("pn", "SYN-ALIAS-PN")], "SYN-ALIAS-PN"),
+            ([("MPN", "SYN-FIRST"), ("pn", "SYN-SECOND")], "SYN-SECOND"),
+            ([("MPN", "SYN-FIRST"), ("pn", "   ")], "SYN-FIRST"),
+            ([("pn", ""), ("MPN", "SYN-SECOND")], "SYN-SECOND"),
+            ([("MPN", "   ")], None),
+            ([], None),
+        ],
+    )
+    def test_pcb_mpn_aliases_and_precedence_match_bom_reader(self, tmp_path, props, expected):
+        """The PCB MPN shares the BOM reader's aliases and last-populated-wins order."""
+        from kicad_tools.schema.bom import extract_bom_from_pcb
+
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "R44", "pads": _stock_2512_pads(), "props": props}]
+        )
+        _write_lead_spec(tmp_path)
+
+        result = _run_smd_land_pattern(pcb)
+
+        (finding,) = result.data["components"]
+        (item,) = extract_bom_from_pcb(str(pcb)).items
+        assert finding["pcb_mpn"] == expected
+        assert item.mpn == (expected or "")
+        assert finding["mpn_source"] == ("pcb_property" if expected else None)
+
+    @pytest.mark.parametrize("value", ["R_0201_6031Metric", "201007F6802T4E"])
+    def test_footprint_without_mpn_property_never_infers_one(self, tmp_path, value):
+        """A footprint name or value alone never yields an MPN; the finding is otherwise unchanged."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {
+                    "ref": "R44",
+                    "lib_id": "Resistor_SMD:R_0201_6031Metric",
+                    "value": value,
+                    "pads": _stock_2512_pads(),
+                }
+            ],
+        )
+        _write_lead_spec(tmp_path)
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "WARN"
+        (finding,) = result.data["components"]
+        assert finding["mpn"] is None
+        assert finding["pcb_mpn"] is None
+        assert finding["mpn_source"] is None
+        assert finding["status"] == "unassessed"
+        assert "no bom_entries assignment" in finding["reason"]
+        assert result.details.startswith("R44: unassessed: ")
+        assert "R44 [" not in result.details
+
+    def test_pcb_mpn_matching_another_references_drawing_stays_unassessed(self, tmp_path):
+        """A drawing declared for an MPN on another reference never adopts an unassigned one."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {"ref": "R40", "pads": _stackpole_rhc2512_pads()},
+                {
+                    "ref": "R45",
+                    "pads": _stackpole_rhc2512_pads(),
+                    "props": [("MPN", "RHC2512FT4K70")],
+                },
+            ],
+        )
+        _write_lead_spec(tmp_path, _STACKPOLE_RHC2512_YAML)
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "WARN"
+        by_ref = {c["reference"]: c for c in result.data["components"]}
+        assert by_ref["R40"]["status"] == "pass"
+        r45 = by_ref["R45"]
+        assert r45["status"] == "unassessed"
+        assert r45["mpn"] is None
+        assert r45["pcb_mpn"] == "RHC2512FT4K70"
+        assert r45["mpn_source"] == "pcb_property"
+        assert r45["source"] is None
+        assert r45["expected"] is None
+        assert r45["mismatched_fields"] == []
+        assert "no bom_entries assignment" in r45["reason"]
+        assert result.data["summary"] == {
+            "components": 2,
+            "passed": 1,
+            "failed": 0,
+            "unassessed": 1,
+        }
 
 
 # ---------------------------------------------------------------------------
@@ -5755,3 +6112,104 @@ class TestPreflightFabFamilyTHT:
         )
         checker._get_manufacturer_limits()
         assert seen == ["jlcpcb-tier1"]
+
+
+class TestPairedLeadPitch:
+    entry = (
+        "  - ref: C1\n    part: RADIAL\n"
+        "    lead: {shape: round, diameter_mm: 0.85, source: lead drawing}\n"
+        "    lead_pitch: {pads: [1, 2], pitch: {min_mm: 7.0, max_mm: 8.0}, source: cell drawing}\n"
+    )
+
+    def check(self, tmp_path, pads, order=None, entry=None):
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"C1": pads})
+        _write_lead_spec(
+            tmp_path,
+            entries=self.entry if entry is None else entry,
+            manufacturing=_snap_in_order_yaml(pitch_mm="0.152") if order is None else order,
+        )
+        results = PreflightChecker(
+            pcb_path=pcb, config=PreflightConfig(skip_drc=True, skip_erc=True)
+        ).run_all()
+        result = _find_result(results, "assembly_lead_pitch")
+        assert result is not None
+        return result
+
+    @pytest.mark.parametrize(
+        ("holes", "status", "margin"),
+        [
+            ((1.2, 1.2), "FAIL", -0.382),
+            ((1.65, 1.65), "OK", 0.068),
+            ((1.55, 1.75), "OK", 0.068),
+            ((1.582, 1.582), "OK", 0.0),
+            ((1.58199, 1.58199), "FAIL", -0.00001),
+        ],
+    )
+    def test_pitch_and_individual_holes(self, tmp_path, holes, status, margin):
+        # A reversed vertical footprint has the same 7.5 mm centre distance.
+        pads = [_tht_pad_at("1", holes[0], 0, 7.5), _tht_pad_at("2", holes[1], 0, 0)]
+        r = self.check(tmp_path, pads)
+        assert r.status == status
+        row = r.data["pairs"][0]
+        assert row["fabricated"]["pitch_margin_mm"] == pytest.approx(margin)
+        assert row["reference"] == "C1" and row["pads"] == ["1", "2"]
+
+    def test_single_oversized_lead_cannot_borrow_other_hole(self, tmp_path):
+        r = self.check(tmp_path, [_tht_pad_at("1", 0.84, 0), _tht_pad_at("2", 3.8, 7.5)])
+        row = r.data["pairs"][0]
+        assert r.status == "FAIL" and row["nominal"]["individual_margins_mm"][0] < 0
+        assert row["nominal"]["pitch_margin_mm"] > 0
+
+    @pytest.mark.parametrize(("hole", "status"), [(1.65, "WARN"), (1.2, "FAIL")])
+    def test_missing_order_pitch(self, tmp_path, hole, status):
+        r = self.check(
+            tmp_path,
+            [_tht_pad_at("1", hole, 0), _tht_pad_at("2", hole, 7.5)],
+            order=_snap_in_order_yaml(pitch_mm=None),
+        )
+        assert r.status == status
+        assert r.data["pairs"][0]["fabricated"]["status"] == "unassessed"
+
+    def test_unsupported_slot(self, tmp_path):
+        r = self.check(
+            tmp_path,
+            [
+                _tht_pad_at("1", 1.65, 0),
+                _tht_pad_at("2", 1.65, 7.5).replace("(drill 1.65)", "(drill oval 2.4 1.2)"),
+            ],
+        )
+        assert r.status == "WARN" and "slot" in r.details
+
+    def test_invalid_and_absent_declarations(self, tmp_path):
+        r = self.check(
+            tmp_path,
+            [_tht_pad_at("1", 1.65, 0)],
+            entry=self.entry.replace("C1", "C1-C2").replace("pads: [1, 2]", "pads: [1, 1]"),
+        )
+        assert r.status == "WARN" and "distinct" in r.details
+        assert {p["reference"] for p in r.data["pairs"]} == {"C1", "C2"}
+
+    def test_tight_pitch_fails_even_without_finished_diameter(self, tmp_path):
+        order = (
+            "    target_fab: jlcpcb\n    hole_to_hole_pitch_tolerance_mm: 0.20\n"
+            "    hole_to_hole_pitch_tolerance_source: finished pitch drawing\n"
+        )
+        r = self.check(
+            tmp_path, [_tht_pad_at("1", 1.45, 0), _tht_pad_at("2", 1.45, 7.5)], order=order
+        )
+        row = r.data["pairs"][0]
+        assert r.status == "FAIL" and row["nominal"]["status"] == "pass"
+        assert row["nominal_holes_at_finished_pitch"]["pitch_margin_mm"] == pytest.approx(-0.1)
+
+    def test_invalid_override_and_missing_footprint_stay_unassessed(self, tmp_path):
+        entry = (
+            self.entry.replace("C1", "C1-C2")
+            + "    pad_leads: {'1': {shape: round, diameter_mm: -1, source: typo}}\n"
+        )
+        r = self.check(
+            tmp_path, [_tht_pad_at("1", 1.65, 0), _tht_pad_at("2", 1.65, 7.5)], entry=entry
+        )
+        assert r.status == "WARN"
+        assert len(r.data["pairs"]) == 2 and all(
+            p["status"] == "unassessed" for p in r.data["pairs"]
+        )

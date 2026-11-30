@@ -15,7 +15,8 @@ from pathlib import Path
 
 import pytest
 
-BOARD = Path(__file__).resolve().parent.parent / "boards" / "03-usb-joystick"
+ROOT = Path(__file__).resolve().parent.parent
+BOARD = ROOT / "boards" / "03-usb-joystick"
 ENGINEERING = BOARD / "engineering"
 SCRIPT = ENGINEERING / "acute_branch_10732.py"
 RECORD = ENGINEERING / "acute-branch-10732.json"
@@ -35,15 +36,28 @@ def test_committed_note_is_what_the_script_renders_from_the_committed_record():
     assert _script().render_note(record) == NOTE.read_text()
 
 
+def test_unreleased_fragment_reports_the_coordinated_input_counts():
+    fragment = ROOT / "changelog.d" / "10732.added.md"
+    if not fragment.exists():
+        # The release assembler freezes the entry and removes the fragment.
+        assert "(Issue #10732)" in (ROOT / "CHANGELOG.md").read_text()
+        return
+
+    stage = json.loads(RECORD.read_text())["stages"]["acute-branch"]
+    expected = (
+        "On the coordinated Board 03 reissue input it repaired "
+        f"{stage['repaired']} of {stage['findings']} junctions."
+    )
+    assert expected in " ".join(fragment.read_text().split())
+
+
 def test_note_names_the_measured_board_plan_and_each_taps_disposition():
     record = json.loads(RECORD.read_text())
     record["input"] = {"path": "candidate/rebuilt.kicad_pcb", "sha256": "board-digest"}
     record["routing_plan"] = {"path": "candidate/reviewed.json", "sha256": "plan-digest"}
     stage = record["stages"]["acute-branch"]
-    src = stage["sharp_trace_corner"][0]
-    stage["sharp_trace_corner"] = [
-        {**src, "net": "SIG", "layer": "F.Cu", "x": x, "y": 2.0} for x in (5.0, 8.0)
-    ]
+    seed = {"layer": "F.Cu", "y": 2.0, "angle_deg": 45.0, "corner_class": "junction"}
+    stage["sharp_trace_corner"] = [{**seed, "net": "SIG", "x": x} for x in (5.0, 8.0)]
     stage["unrepaired"] = [
         {"net": "SIG", "layer": "F.Cu", "location": [x, 2.0], "uuid": uid, "reason": reason}
         for x, uid, reason in [
@@ -67,6 +81,17 @@ def test_note_names_the_measured_board_plan_and_each_taps_disposition():
     ]:
         assert any(f"({x}." in row and uid in row and reason in row for row in note.splitlines())
     assert "public stand-in" not in note and "Each residual is a tap" not in note
+
+
+def test_note_renders_a_record_whose_acute_branch_stage_cleared_every_corner():
+    record = json.loads(RECORD.read_text())
+    stage = record["stages"]["acute-branch"]
+    stage["sharp_trace_corner"] = []
+    stage["unrepaired"] = []
+    note = _script().render_note(record)
+    assert "| `acute-branch` | 0 |" in note
+    residual_table = note.split("| Residual site", 1)[1].split("## Saved and refilled copper", 1)[0]
+    assert not any(line.startswith("| `") for line in residual_table.splitlines())
 
 
 def test_explicit_routing_plan_is_checked_against_the_physical_board(tmp_path):
@@ -126,9 +151,10 @@ def test_acute_branch_stage_carries_the_criterion_and_each_residuals_reason():
         (item["net"], item["layer"], *item["location"]) for item in last["unrepaired"]
     }
     assert all(item["reason"] for item in last["unrepaired"])
-    # The tool clears most of what the redundant-copper cleanup leaves.
+    # The tap repair clears every sharp corner left by redundant-copper cleanup.
     before = len(record["stages"]["redundant-copper"]["sharp_trace_corner"])
-    assert (before, last["repaired"], len(residuals)) == (19, 18, 1)
+    assert (before, last["repaired"], len(residuals)) == (19, 19, 0)
+    assert f"cleared {last['repaired']} sharp corners" in NOTE.read_text()
     for stage in (record["stages"]["input"], last):
         for key in ("native_saved", "native_refilled"):
             assert (stage[key]["violations"], stage[key]["opens"]) == (0, 0)

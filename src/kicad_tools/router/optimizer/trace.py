@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from collections.abc import Set as AbstractSet
 from contextlib import AbstractContextManager
+from dataclasses import replace
+from typing import Any
 
+from ..board_clearance_rules import BoardClearanceRules, ItemProps, item_props_for_type
 from ..layers import Layer
 from ..pairwise_clearance import (
     PairwisePathChecker,
@@ -13,7 +17,7 @@ from ..pairwise_clearance import (
     route_pairwise_violation,
     violation_pair_key,
 )
-from ..primitives import Route, Segment
+from ..primitives import Pad, Route, Segment, pad_half_extents
 from .algorithms import (
     _find_staircase_end,
     _optimal_path,
@@ -30,7 +34,16 @@ from .algorithms import (
     straighten_pad_entry_pass,
 )
 from .chain import sort_into_chains
-from .collision import CollisionChecker
+from .collision import (
+    CollisionChecker,
+    _candidate_shape,
+    _path_clear_of_pad,
+    _path_clear_of_segment,
+    _path_clear_of_via,
+    _routed_copper_index_key,
+    _RoutedCopperIndex,
+    _via_spans_layer,
+)
 from .config import OptimizationConfig, OptimizationStats
 from .geometry import (
     PadMaskZone,
@@ -179,6 +192,307 @@ def pairwise_route_gate(router: object) -> PairwiseRouteGate | None:
     if checker is None:
         return None
     return PairwiseRouteGate(checker)
+
+
+class BoardRulesCollisionChecker:
+    """AND-composes ``.kicad_dru`` per-pair clearance rules onto a checker (Issue #10980).
+
+    The scalar grid checkers evaluate a single ``trace_clearance`` / ``via_clearance``
+    (plus authored netclass floors), and ``PairwisePathChecker`` evaluates only
+    the ``--voltage-map`` matrix.  This wrapper evaluates ``BoardClearanceRules``
+    (``clearance`` and ``physical_clearance``) per candidate segment against
+    nearby foreign segments, vias, and pads, remaining conservative when a rule
+    condition is undecided and failing closed when ``board_rules.dru_error`` is set.
+    """
+
+    def __init__(
+        self,
+        inner: CollisionChecker,
+        *,
+        grid: Any,
+        board_rules: BoardClearanceRules,
+        id_to_name: dict[int, str],
+        custom_gap: float,
+    ) -> None:
+        self.inner = inner
+        self.grid = grid
+        self.board_rules = board_rules
+        self.id_to_name = id_to_name
+        self._custom_gap = custom_gap
+        trace_default = float(getattr(getattr(grid, "rules", None), "trace_clearance", 0.0) or 0.0)
+        if (
+            board_rules._project is None
+            and "Default" not in board_rules.class_clearance
+            and trace_default > 0.0
+        ):
+            self._rules = replace(
+                board_rules,
+                class_clearance={"Default": trace_default, **board_rules.class_clearance},
+                _cache={},
+            )
+        else:
+            self._rules = board_rules
+        self._route_index: _RoutedCopperIndex | None = None
+        self._route_index_key: tuple[Any, ...] | None = None
+        self._pad_bins: dict[tuple[int, int], list[Pad]] = {}
+        pads = getattr(grid, "pads", None)
+        if isinstance(pads, tuple):
+            for pad in pads:
+                hw, hh = pad_half_extents(pad)
+                if pad.through_hole and not (pad.width > 0 and pad.height > 0):
+                    side = (pad.drill + 0.7) if pad.drill > 0 else 1.7
+                    hw = hh = side / 2.0
+                for key in _RoutedCopperIndex._bins(pad.x - hw, pad.y - hh, pad.x + hw, pad.y + hh):
+                    self._pad_bins.setdefault(key, []).append(pad)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    def _copper_index(self) -> _RoutedCopperIndex | None:
+        routes = getattr(self.grid, "routes", None)
+        if not isinstance(routes, list):
+            return None
+        key = _routed_copper_index_key(self.grid)
+        if self._route_index is None or key != self._route_index_key:
+            self._route_index = _RoutedCopperIndex(routes)
+            self._route_index_key = key
+        return self._route_index
+
+    def _pads_near(self, bounds: tuple[float, float, float, float]) -> Iterator[Pad]:
+        seen: set[int] = set()
+        for key in _RoutedCopperIndex._bins(*bounds):
+            for pad in self._pad_bins.get(key, ()):
+                if id(pad) not in seen:
+                    seen.add(id(pad))
+                    yield pad
+
+    def ignoring(self, segment_ids: AbstractSet[int]) -> Callable[..., bool]:
+        inner_ignoring = getattr(self.inner, "ignoring", None)
+        base_fn = (
+            inner_ignoring(segment_ids) if callable(inner_ignoring) else self.inner.path_is_clear
+        )
+
+        def path_is_clear(
+            x1: float,
+            y1: float,
+            x2: float,
+            y2: float,
+            layer: Layer,
+            width: float,
+            exclude_net: int,
+        ) -> bool:
+            if self.board_rules.dru_error:
+                return False
+            if not base_fn(x1, y1, x2, y2, layer, width, exclude_net):
+                return False
+            return self._board_rules_clear(x1, y1, x2, y2, layer, width, exclude_net, segment_ids)
+
+        return path_is_clear
+
+    def path_is_clear(
+        self,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        layer: Layer,
+        width: float,
+        exclude_net: int,
+    ) -> bool:
+        if self.board_rules.dru_error:
+            return False
+        if not self.inner.path_is_clear(x1, y1, x2, y2, layer, width, exclude_net):
+            return False
+        return self._board_rules_clear(x1, y1, x2, y2, layer, width, exclude_net, frozenset())
+
+    def _board_rules_clear(
+        self,
+        x1: float,
+        y1: float,
+        x2: float,
+        y2: float,
+        layer: Layer,
+        width: float,
+        exclude_net: int,
+        ignored: AbstractSet[int],
+    ) -> bool:
+        if self._custom_gap <= 0.0 or self.grid is None:
+            return True
+        try:
+            layer_idx = self.grid.layer_to_index(layer.value)
+        except Exception:
+            return False
+
+        layer_name = layer.kicad_name
+        cand_name = self.id_to_name.get(exclude_net) if exclude_net > 0 else None
+        track = ItemProps(
+            "Track",
+            cand_name,
+            layer=layer_name,
+            footprint_ref="",
+            footprint_lib_id="",
+            width_mm=width,
+        )
+        candidate = _candidate_shape(x1, y1, x2, y2, width)
+        reach = width / 2.0 + self._custom_gap
+        bounds = (
+            min(x1, x2) - reach,
+            min(y1, y2) - reach,
+            max(x1, x2) + reach,
+            max(y1, y2) + reach,
+        )
+        rules = self._rules
+        index = self._copper_index()
+
+        segments_iter: Iterator[Segment]
+        vias_iter: Iterator[Any]
+        if index is not None:
+            segments_iter = index.segments_near(layer.value, bounds)
+            vias_iter = index.vias_near(bounds)
+        else:
+            routes = getattr(self.grid, "routes", ()) or ()
+            segments_iter = (
+                seg for route in routes for seg in route.segments if seg.layer.value == layer.value
+            )
+            vias_iter = (via for route in routes for via in route.vias)
+
+        for other_seg in segments_iter:
+            if id(other_seg) in ignored:
+                continue
+            other_name = other_seg.net_name or self.id_to_name.get(other_seg.net, "")
+            if (exclude_net > 0 and other_seg.net == exclude_net) or (
+                bool(cand_name) and other_name == cand_name
+            ):
+                continue
+            if _path_clear_of_segment(candidate, other_seg, self._custom_gap):
+                continue
+            neighbour = ItemProps(
+                "Track",
+                other_name,
+                layer=layer_name,
+                footprint_ref="",
+                footprint_lib_id="",
+                width_mm=other_seg.width,
+            )
+            required = max(
+                rules.clearance(track, neighbour, layer_name),
+                rules.physical_clearance(track, neighbour, layer_name),
+            )
+            if required > 0.0 and not _path_clear_of_segment(candidate, other_seg, required):
+                return False
+
+        for via in vias_iter:
+            other_name = via.net_name or self.id_to_name.get(via.net, "")
+            if (exclude_net > 0 and via.net == exclude_net) or (
+                bool(cand_name) and other_name == cand_name
+            ):
+                continue
+            if not _via_spans_layer(self.grid, via, layer_idx):
+                continue
+            if _path_clear_of_via(candidate, via, self._custom_gap):
+                continue
+            neighbour = ItemProps(
+                "Via",
+                other_name,
+                plated=True,
+                footprint_ref="",
+                footprint_lib_id="",
+            )
+            required = max(
+                rules.clearance(track, neighbour, layer_name),
+                rules.physical_clearance(track, neighbour, layer_name),
+            )
+            if required > 0.0 and not _path_clear_of_via(candidate, via, required):
+                return False
+
+        for pad in self._pads_near(bounds):
+            other_name = pad.net_name or self.id_to_name.get(pad.net, "")
+            if (exclude_net > 0 and pad.net == exclude_net) or (
+                bool(cand_name) and other_name == cand_name
+            ):
+                continue
+            if not pad.through_hole:
+                try:
+                    if self.grid.layer_to_index(pad.layer.value) != layer_idx:
+                        continue
+                except Exception:
+                    pass
+            if _path_clear_of_pad(candidate, pad, self._custom_gap):
+                continue
+            fp_layer = (pad.side or pad.layer).kicad_name
+            is_npth = not pad.through_hole and pad.drill > 0
+            neighbour = item_props_for_type(
+                "pad",
+                other_name,
+                plated=pad.through_hole,
+                pad_type="thru_hole"
+                if pad.through_hole
+                else ("np_thru_hole" if is_npth else "smd"),
+                layer=fp_layer,
+                footprint_ref=pad.ref or None,
+                footprint_lib_id=pad.footprint_name if pad.ref else None,
+            )
+            required = max(
+                rules.clearance(track, neighbour, layer_name),
+                rules.physical_clearance(track, neighbour, layer_name),
+            )
+            if required > 0.0 and not _path_clear_of_pad(candidate, pad, required):
+                return False
+
+        return True
+
+
+def board_rules_collision_checker(
+    inner: CollisionChecker,
+    router: object | None,
+    board_rules: BoardClearanceRules,
+) -> CollisionChecker:
+    """Wrap *inner* with :class:`BoardRulesCollisionChecker`, or return *inner* when dormant."""
+    custom_gap = max(
+        (
+            value
+            for rule in board_rules.dru_rules
+            for kind, value in rule.constraints
+            if kind in ("clearance", "physical_clearance") and not rule.ignored
+        ),
+        default=0.0,
+    )
+    if not board_rules.dru_error and custom_gap <= 0.0:
+        return inner
+
+    grid = getattr(router, "grid", None) if router is not None else getattr(inner, "grid", None)
+    id_to_name: dict[int, str] = {}
+    if router is not None:
+        for net_id, name in (getattr(router, "net_names", None) or {}).items():
+            if name and int(net_id) > 0:
+                id_to_name[int(net_id)] = str(name)
+        name_to_id_fn = getattr(router, "_net_name_to_id", None)
+        if callable(name_to_id_fn):
+            for name, net_id in sorted(name_to_id_fn().items()):
+                if name and int(net_id) > 0:
+                    id_to_name.setdefault(int(net_id), str(name))
+        for route_attr in ("existing_routes", "routes"):
+            for route in getattr(router, route_attr, None) or ():
+                if route.net > 0 and route.net_name:
+                    id_to_name.setdefault(int(route.net), route.net_name)
+        for pad in (getattr(router, "pads", None) or {}).values():
+            if pad.net > 0 and pad.net_name:
+                id_to_name.setdefault(int(pad.net), pad.net_name)
+    if grid is not None:
+        for route in getattr(grid, "routes", None) or ():
+            if route.net > 0 and route.net_name:
+                id_to_name.setdefault(int(route.net), route.net_name)
+        for pad in getattr(grid, "pads", None) or ():
+            if pad.net > 0 and pad.net_name:
+                id_to_name.setdefault(int(pad.net), pad.net_name)
+
+    return BoardRulesCollisionChecker(
+        inner,
+        grid=grid,
+        board_rules=board_rules,
+        id_to_name=id_to_name,
+        custom_gap=custom_gap,
+    )
 
 
 def _segment_key(seg: Segment, step: float) -> tuple:
@@ -476,6 +790,7 @@ class TraceOptimizer:
         config: OptimizationConfig | None = None,
         collision_checker: CollisionChecker | None = None,
         net_anchors: dict[int, list[tuple[float, float]]] | None = None,
+        board_rules: BoardClearanceRules | None = None,
     ):
         """Initialize the trace optimizer.
 
@@ -490,7 +805,15 @@ class TraceOptimizer:
                 without both (Issue #8217).  A net absent from the map is
                 left untouched by that pass (use this to exclude constrained
                 nets).
+            board_rules: Optional :class:`BoardClearanceRules` (Issue #10980)
+                composed onto *collision_checker* when supplied directly.
         """
+        if (
+            board_rules is not None
+            and collision_checker is not None
+            and not isinstance(collision_checker, BoardRulesCollisionChecker)
+        ):
+            collision_checker = board_rules_collision_checker(collision_checker, None, board_rules)
         self.config = config or OptimizationConfig()
         self.collision_checker = collision_checker
         self._pad_gap_check = pad_gap_check(getattr(collision_checker, "grid", None))

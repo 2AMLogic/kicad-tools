@@ -35,6 +35,16 @@ Deliberately conservative in both directions, and documented as such:
   here.  Both sides of every comparison carry the same over-count, so only
   a rewrite that moves copper near such an opening can be (conservatively)
   rolled back.
+
+:meth:`MaskExposureScreen.count_modeled` is the per-edit variant the
+``--pour-slots`` cleanup referee uses (Issue #10883): it counts against the
+openings an *incomplete* snapshot still modeled and hands back the gaps.  A
+relative before/after count over the same openings stays comparable where the
+whole-board verdict above has to be refused.  The per-net referee keeps that
+whole-board verdict but needs the same per-opening resolution
+(Issue #10935): :meth:`MaskExposureScreen.count_by_opening` is :meth:`~MaskExposureScreen.count`
+under the identical strict gate, keyed the way ``count_modeled_by_opening``
+keys, so both referees can reject an edit that *moves* an exposure.
 """
 
 from __future__ import annotations
@@ -79,6 +89,31 @@ class MaskExposureScreen:
         not evaluate this board (incomplete snapshot) and no ``mask_to_copper``
         count may be claimed for it.
         """
+        snapshot = self._complete_snapshot(board_path)
+        return None if snapshot is None else self._count_pairs(snapshot, pcb)
+
+    def count_by_opening(self, board_path: str | Path, pcb: Any) -> dict[str, int] | None:
+        """:meth:`count` with its findings keyed by the opening they hit.
+
+        Issue #10935: the per-net ``--drc-aware`` referee needs the whole-board
+        contract of :meth:`count` -- ``None`` and the latch on an incomplete
+        snapshot, :attr:`status` kept -- but a bare total cannot tell a rewrite
+        that clears an exposure at one opening and creates one at another from
+        a neutral one.  The keys are exactly
+        :meth:`count_modeled_by_opening`'s, so the per-net and pour-slot
+        referees compare the same openings; the values sum to :meth:`count`.
+        """
+        snapshot = self._complete_snapshot(board_path)
+        return None if snapshot is None else self._pair_findings(snapshot, pcb)
+
+    def _complete_snapshot(self, board_path: str | Path) -> Any | None:
+        """The board's snapshot when it is complete, else ``None`` and latched.
+
+        The strict whole-board gate :meth:`count` and :meth:`count_by_opening`
+        share: an incomplete snapshot is not counted at all, and latches the
+        screen off so the baseline and every later trial count the same
+        categories.
+        """
         if self._latched_off:
             return None
         from kicad_tools.validate.mask_geometry import inspect_mask_geometry
@@ -92,9 +127,56 @@ class MaskExposureScreen:
             self._latched_off = True
             return None
         self.status = "screened"
-        return self._count_pairs(snapshot, pcb)
+        return snapshot
+
+    def count_modeled(self, board_path: str | Path, pcb: Any) -> tuple[int | None, tuple[str, ...]]:
+        """Error-class pairs against the openings the snapshot *did* model.
+
+        Issue #10883: a per-edit referee needs a *relative* count -- the same
+        openings before and after one edit -- not the whole-board verdict
+        :meth:`count` stands for, and most real boards never get that verdict:
+        a project ``.kicad_dru`` alone makes the snapshot incomplete, as does a
+        pad without a UUID.  So an incomplete snapshot is not refused here.
+        The standard pad/via openings it still produced are screened with
+        exactly :meth:`count`'s pair rules, and the snapshot's unsupported
+        features come back as ``gaps`` so the caller can report what was not
+        seen.  Returns ``(None, gaps)`` when nothing was modeled, so no count
+        may be claimed.  Neither :attr:`status` nor the latch is read or
+        written: :meth:`count` keeps its strict contract.
+        """
+        by_opening, gaps = self.count_modeled_by_opening(board_path, pcb)
+        return (None if by_opening is None else sum(by_opening.values())), gaps
+
+    def count_modeled_by_opening(
+        self, board_path: str | Path, pcb: Any
+    ) -> tuple[dict[str, int] | None, tuple[str, ...]]:
+        """:meth:`count_modeled` with the findings keyed by the opening they hit.
+
+        Issue #10883: a bare total cannot tell an edit that clears an exposure
+        at one opening and creates one at another from a neutral edit, so the
+        per-edit referee compares these per-opening counts instead.  Keys are
+        ``"<mask layer>:<opening source uuid>"`` and only openings with at
+        least one finding appear.  ``None`` means nothing was modeled.
+        """
+        from kicad_tools.validate.mask_geometry import inspect_mask_geometry
+
+        try:
+            snapshot = inspect_mask_geometry(board_path)
+        except Exception:
+            snapshot = None
+        if snapshot is None:
+            return None, ("snapshot",)
+        gaps = tuple(sorted({str(item.get("feature", "")) for item in snapshot.unsupported}))
+        if not snapshot.openings:
+            # A complete snapshot with no opening has nothing to expose copper
+            # through; an incomplete one may simply have failed to model them.
+            return ({}, ()) if snapshot.complete else (None, gaps)
+        return self._pair_findings(snapshot, pcb), gaps
 
     def _count_pairs(self, snapshot: Any, pcb: Any) -> int:
+        return sum(self._pair_findings(snapshot, pcb).values())
+
+    def _pair_findings(self, snapshot: Any, pcb: Any) -> dict[str, int]:
         from shapely import STRtree  # type: ignore[import-untyped]
         from shapely.geometry import Point, box  # type: ignore[import-untyped]
 
@@ -150,7 +232,7 @@ class MaskExposureScreen:
             for layer, conductors in by_layer.items()
         }
 
-        findings = 0
+        findings: dict[str, int] = {}
         for opening in snapshot.openings:
             layer = opening.layer.replace(".Mask", ".Cu")
             tree = trees.get(layer)
@@ -200,7 +282,8 @@ class MaskExposureScreen:
                     )
                 ):
                     continue
-                findings += 1
+                key = f"{opening.layer}:{opening.source_uuid}"
+                findings[key] = findings.get(key, 0) + 1
         return findings
 
 

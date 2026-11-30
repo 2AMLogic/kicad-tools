@@ -132,6 +132,14 @@ def _severity(result):
     return found[0] if found else None
 
 
+def _message(result):
+    return next(
+        v.message
+        for v in assessment_results(result).violations
+        if v.rule_id == "mask_to_copper" and OTHER in v.items
+    )
+
+
 # --- the wide bar: copper covers the pad's whole perimeter band -----------------------
 
 
@@ -273,3 +281,62 @@ def test_own_pour_thermal_still_rejects_a_custom_pad():
     from kicad_tools.validate.mask_copper import _WITHIN_OWN_PAD_OWNER_KINDS
 
     assert "pad:custom" not in _WITHIN_OWN_PAD_OWNER_KINDS
+
+
+@pytest.mark.parametrize("end_y,expected_entry", [(0, True), (-2.1, False)])
+def test_offset_fuse_entry_uses_track_centerline(end_y, expected_entry):
+    pad = Point(0, 0).buffer(1.65, quad_segs=64)
+    copper, source = track((0.30, -7.70), (0.30, end_y), width=4.0)
+    result, measurement = _only(_geometry(copper, pad=pad, owner_kind="pad:circle", extra=source))
+    assert measurement.own_pad_entry is expected_entry
+    assert measurement.relation == "overlap"
+    assert _severity(result) == "error"
+
+
+# --- an authored end exactly on the opening boundary (issue #11038) ---------------------
+
+_EDGE = 1.2
+
+
+@pytest.mark.parametrize(
+    "end_x", [_EDGE - 1e-3, _EDGE, _EDGE + 1e-3], ids=["inside", "edge", "outside"]
+)
+def test_own_pad_entry_brackets_the_opening_edge(end_x):
+    """One micrometre either side of the edge, and the edge itself: the
+    boundary is closed, so the edge reads with the inside."""
+    result, m = _only(_segment((5.0, 0.0), (end_x, 0.0), 0.2))
+    assert m is not None and m.relation == "overlap"
+    assert m.own_pad_entry is (end_x <= _EDGE)
+
+
+@pytest.mark.parametrize(
+    "a, b",
+    [
+        ((5.0, 0.0), (_EDGE, 0.0)),  # arrives at the edge head-on
+        ((_EDGE, 0.0), (2.0, 0.8)),  # the edge-stopped escape, leaving at 45 degrees
+        ((-5.0, -_EDGE), (0.0, -_EDGE)),  # the elbow leg, running along the edge
+    ],
+    ids=["head-on", "escape", "along-edge"],
+)
+def test_authored_end_on_the_opening_edge_is_an_own_pad_entry(a, b):
+    """What PR #10978 left un-asserted: an end exactly on the opening boundary
+    is ``own-pad entry``, whatever the track's heading there.
+
+    The closed-set test stands because the repairer carries an escape stopped
+    on its own pad's edge on into the pad (#9939,
+    ``mask_edge_stopped_escape``); a strict test withholds that repair, which
+    was measured on the pinned image along with the converse (a strict test
+    does restore the mirror elbow flip for a leg running along the edge, but
+    that leg is the one case the closed-set label gets wrong -- tracked
+    apart from this pin). ``_within_own_pad`` condition 4 (strictly inside,
+    #9261) still fails every such end, so the class keeps its measured
+    verdict: the label names what the copper is, the class whether it is
+    clean.
+    """
+    result, m = _only(_segment(a, b, 0.2))
+    assert m is not None and m.relation == "overlap"
+    assert m.own_pad_entry is True
+    assert m.within_own_pad_failed_condition == 4
+    assert m.disposition == "violation"
+    assert "same-net own-pad entry" in _message(result)
+    assert "same-net pass-through" not in _message(result)

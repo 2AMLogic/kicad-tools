@@ -61,7 +61,7 @@ def _new_segs(path: Path, before: list[tuple]) -> list[tuple]:
     return out
 
 
-def _fine_pitch_board(tmp_path: Path, *, thermal: bool = False) -> Path:
+def _fine_pitch_board(tmp_path: Path, *, thermal: bool = False, spread: bool = False) -> Path:
     """U1.2 (GND, 0.40 mm tall on 0.65 mm pitch) can only be left along its axis.
 
     Its neighbours are 0.50 mm tall, so a 0.50 mm stub beside them keeps
@@ -69,6 +69,8 @@ def _fine_pitch_board(tmp_path: Path, *, thermal: bool = False) -> Path:
     and the GND plane is on B.Cu, so the pad is welded, not routed.  With
     ``thermal`` the blocker is U1.29, a GND thermal pad 0.525 mm to the left
     on F.Cu and there is no plane: the pad is joined to it on its own layer.
+    With ``spread`` too, U1.29 is board 05's shape: a 1.0 mm land that opens
+    the mask inside a 1.3 mm copper-only heat spreader.
     """
 
     def pad(num: str, net: int, name: str, y: float, w: float = 1.575, h: float = 0.5) -> str:
@@ -77,6 +79,18 @@ def _fine_pitch_board(tmp_path: Path, *, thermal: bool = False) -> Path:
             f'(layers "F.Cu") (net {net} "{name}"))\n'
         )
 
+    if thermal and spread:
+        blocker = (
+            '    (pad "29" smd rect (at -1.8125 0) (size 1.0 4.0) '
+            '(layers "F.Cu" "F.Mask") (net 1 "GND"))\n'
+            '    (pad "29" smd rect (at -1.8125 0) (size 1.3 4.0) (layers "F.Cu") (net 1 "GND"))\n'
+        )
+    else:
+        blocker = (
+            pad("29", 1, "GND", 0.0, w=1.0, h=4.0).replace("(at 0 0)", "(at -1.8125 0)")
+            if thermal
+            else pad("4", 3, "SIG", 0.0, w=1.2, h=4.0).replace("(at 0 0)", "(at -1.6 0)")
+        )
     text = (
         '(kicad_pcb (version 20240108) (generator "pcbnew")\n'
         '  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))\n'
@@ -86,11 +100,7 @@ def _fine_pitch_board(tmp_path: Path, *, thermal: bool = False) -> Path:
         + pad("1", 2, "V3P3", -0.65)
         + pad("2", 1, "GND", 0.0, h=0.4)
         + pad("3", 3, "SIG", 0.65)
-        + (
-            pad("29", 1, "GND", 0.0, w=1.0, h=4.0).replace("(at 0 0)", "(at -1.8125 0)")
-            if thermal
-            else pad("4", 3, "SIG", 0.0, w=1.2, h=4.0).replace("(at 0 0)", "(at -1.6 0)")
-        )
+        + blocker
         + "  )\n"
     )
     if not thermal:
@@ -558,6 +568,81 @@ class TestNeckedLink:
         widths = [s.width for s in PCB.load(str(board)).segments]
         assert widths and all(w == pytest.approx(0.2) for w in widths), widths
         assert not any("link router" in n for n in attempt.notes), attempt.notes
+
+
+class TestNeckedLinkLandsInTheMaskLand:
+    """Board 05's U2.29: the copper-only heat spreader is wider than the land its mask opens."""
+
+    #: U1.29 at (120 - 1.8125, 110): the 1.0 mm land the mask opens, and the
+    #: 1.3 mm copper-only spreader around it (absolute coordinates).
+    LAND = box(117.6875, 108.0, 118.6875, 112.0)
+    SPREADER = box(117.5375, 108.0, 118.8375, 112.0)
+
+    def _route(self, tmp_path: Path, **closer_kw):
+        board = _fine_pitch_board(tmp_path, thermal=True, spread=True)
+        closer = PourLinkCloser(
+            via_size=0.6,
+            via_drill=0.3,
+            clearance=0.2,
+            trace_width=0.2,
+            net_class_map={"GND": NetClassRouting(**GND)},
+            **closer_kw,
+        )
+        attempt = ClosureAttempt()
+        closer._route_links(board, [_gnd_zone_link()], attempt)
+        saved = PCB.load(str(board))
+        assert attempt.applied == 1, attempt.notes
+        (segment,) = saved.segments
+        ox, oy = saved.board_origin  # the loader reports board-relative coordinates
+        start = (segment.start[0] + ox, segment.start[1] + oy)
+        end = (segment.end[0] + ox, segment.end[1] + oy)
+        return start, end, segment.width
+
+    def _one_clean_entry(self, start, end, width) -> bool:
+        """The native ``within_own_pad`` test, as the optimizer's screen applies it.
+
+        The opening's owner is the land the mask opens; the copper-only
+        spreader around it is not part of that pad's opening.
+        """
+        from shapely.geometry import LineString
+
+        from kicad_tools.validate.mask_copper import clean_own_pad_entry
+
+        return clean_own_pad_entry(
+            self.LAND,
+            LineString([start, end]).buffer(width / 2),
+            self.LAND,
+            "pad:rect",
+            width,
+            (start, end),
+            clearance_mm=0.09,
+            uncertainty_mm=0.0101,
+            margin_mm=0.0,
+        )
+
+    def test_the_escape_ends_strictly_inside_the_opened_land(self, tmp_path):
+        """The first copper the ray meets is the spreader, 0.15 mm outside the opening."""
+        start, end, width = self._route(tmp_path, mask_entry_clearance=0.09)
+        assert end[0] < self.LAND.bounds[2]  # inside the land the mask opens ...
+        assert end[0] > self.LAND.bounds[0]
+        assert start == pytest.approx((120.0, 110.0)) and end[1] == pytest.approx(110.0)
+        assert self._one_clean_entry(start, end, width)
+
+    def test_control_the_spreader_edge_is_not_a_clean_landing(self, tmp_path):
+        """Not vacuous: a leg that stops on the copper-only margin is a mask finding.
+
+        That is where the escape landed before the keepout read the mask land
+        (and where it still lands without a mask policy, next test).
+        """
+        end = (118.80, 110.0)
+        assert self.SPREADER.covers(Point(end))
+        assert not self._one_clean_entry((120.0, 110.0), end, GND["neck_trace_width"])
+
+    def test_without_a_mask_policy_the_landing_is_unchanged(self, tmp_path):
+        """No policy, no keepout: the escape still stops at the first copper, as before."""
+        _, end, _ = self._route(tmp_path)
+        assert end[0] == pytest.approx(118.80)  # the spreader's edge, on the ray's grid
+        assert end[0] > self.LAND.bounds[2]
 
 
 class TestEscapePolyline:

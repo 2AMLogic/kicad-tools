@@ -1,5 +1,5 @@
 {
-  "pcb_sha256": "45943c244519945ee5d51c4b58a28a901cf67b092129c64dcd2ea90a11d2bc84",
+  "pcb_sha256": "63ab5241a329664dfc26cbdc83195ee21efafd0cb2ca6c19b40af7de66ac50d4",
   "scope": "All data/control track and via pairs on F.Cu within 5 mm. Clock-to-other-copper spacing on all signal layers is checked separately by clock_spacing.py.",
   "trace_width_mm": 0.18,
   "via_diameter_mm": 0.5,

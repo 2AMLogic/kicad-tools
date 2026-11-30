@@ -27,6 +27,13 @@ a dropped-island slot on the film, while a 0.395 mm gap (5 um below packed)
 leaves only the clearance void, inside a pad row whose own 0.250 mm pad-edge
 gap produces the same channel with no tracks at all.
 
+Only a track's *exposed* run can carve a slot (Issue #10987).  A track whose
+copper lies inside same-layer, same-net land copper adds nothing beyond the
+pad, so the pour sees the pad's edge there and no track-induced strip exists;
+the pair is judged over the part of the shared run that leaves the land, and
+dropped when nothing of it does.  Land on another net, or on another layer,
+covers nothing.  Vias and zones are not considered.
+
 Which fill-gap case the threshold matches (see :meth:`Zone.fill_inflation`):
 that docstring's ``gap <= min_thickness`` row is about when two *fill
 fragments* are electrically bonded, which is a different question.  Here the
@@ -51,13 +58,20 @@ from dataclasses import dataclass, replace
 from itertools import chain, product
 from typing import TYPE_CHECKING, Any
 
-from shapely import get_parts  # type: ignore[import-untyped]
+from shapely import get_coordinates, get_parts  # type: ignore[import-untyped]
 from shapely.geometry import LineString, Polygon  # type: ignore[import-untyped]
 from shapely.geometry.base import BaseGeometry  # type: ignore[import-untyped]
 from shapely.ops import unary_union  # type: ignore[import-untyped]
 
 from kicad_tools.core.layers import is_declared_copper_layer, pad_copper_layers
 from kicad_tools.core.project_clearance import DEFAULT_NETCLASS_CLEARANCE_MM
+from kicad_tools.geometry.copper import (
+    custom_pad_board_outline,
+    pad_board_center,
+    pad_copper_outline,
+    pad_outline_is_exact,
+    padstack_copper_outlines,
+)
 from kicad_tools.router.board_clearance_rules import (
     CLEARANCE,
     BoardClearanceRules,
@@ -83,6 +97,13 @@ MIN_OVERLAP_MM = 0.01
 #: Packed-pair tolerance (mm): ``gap <= sum of clearances + PACKED_GAP_TOL_MM``
 #: leaves no fillable strip between the clearance keep-outs (Issue #10121).
 PACKED_GAP_TOL_MM = 1e-3
+#: Land is shrunk by this (mm) before it covers a track, so track copper that
+#: merely touches the land's edge counts as exposed (Issue #10987).
+PAD_COVER_TOL_MM = 1e-3
+
+#: One collected track: the segment, its unit vector and length, and the
+#: parameter intervals of its run that leave same-net land copper.
+_Item = tuple[Any, tuple[float, float, float], tuple[tuple[float, float], ...]]
 
 
 def _unit(seg: Any) -> tuple[float, float, float] | None:
@@ -120,6 +141,86 @@ def _effective_pours(pours: list[_Pour]) -> list[_Pour]:
         if not outline.is_empty:
             result.append(replace(pour, outline=outline))
     return result
+
+
+def _same_net_land(
+    pcb: PCB, copper: list[str], layers: dict[str, list[_Pour]]
+) -> dict[tuple[str, int], BaseGeometry]:
+    """Shrunk same-net pad copper per ``(poured layer, net)`` (Issue #10987).
+
+    Only pads with copper on a poured layer matter, and only for tracks on
+    their own net, so the geometry is keyed by both.  A board-like object
+    without footprints has no land to collect.
+    """
+    parts: dict[tuple[str, int], list[BaseGeometry]] = defaultdict(list)
+    for footprint in getattr(pcb, "footprints", ()):
+        for pad in footprint.pads:
+            if pad.type == "np_thru_hole" or not pad.net_number:
+                continue
+            poured_layers = pad_copper_layers(pad.layers, copper).intersection(layers)
+            if not poured_layers:
+                continue
+            lands = padstack_copper_outlines(footprint, pad, poured_layers)
+            if lands is None:
+                if pad_outline_is_exact(pad):
+                    polygon = pad_copper_outline(pad, footprint.position, footprint.rotation)
+                else:
+                    center = pad_board_center(pad, footprint.position, footprint.rotation)
+                    polygon = custom_pad_board_outline(pad, center)
+                lands = dict.fromkeys(poured_layers, polygon)
+            for layer, polygon in lands.items():
+                if polygon is not None and not polygon.is_empty:
+                    parts[(layer, pad.net_number)].append(polygon)
+    return {key: unary_union(polys).buffer(-PAD_COVER_TOL_MM) for key, polys in parts.items()}
+
+
+def _exposed_runs(
+    land: BaseGeometry | None,
+    start: tuple[float, float],
+    end: tuple[float, float],
+    width: float,
+    unit: tuple[float, float, float],
+) -> tuple[tuple[float, float], ...]:
+    """Parameter intervals along a track whose copper leaves ``land``.
+
+    ``land`` is the track's own net's shrunk pad copper on the track's layer,
+    or ``None`` when there is none.  The track's rounded copper minus the land
+    is projected on the track's axis and clipped to its centreline, so a run
+    that ends under a pad reports only from the pad's edge.  Empty when the
+    land covers the whole track.
+    """
+    ux, uy, length = unit
+    if land is None or land.is_empty:
+        return ((0.0, length),)
+    centre = LineString([start, end])
+    if not centre.intersects(land):
+        return ((0.0, length),)
+    exposed = centre.buffer(width / 2).difference(land)
+    runs = []
+    for part in get_parts(exposed):
+        if part.is_empty:
+            continue
+        ts = [(x - start[0]) * ux + (y - start[1]) * uy for x, y in get_coordinates(part)]
+        low, high = max(0.0, min(ts)), min(length, max(ts))
+        if high > low:
+            runs.append((low, high))
+    return tuple(sorted(runs))
+
+
+def _shared_runs(
+    first: tuple[tuple[float, float], ...],
+    second: tuple[tuple[float, float], ...],
+    low: float,
+    high: float,
+) -> list[tuple[float, float]]:
+    """Intervals inside ``low..high`` covered by both sorted run lists."""
+    shared = []
+    for a0, a1 in first:
+        for b0, b1 in second:
+            lo, hi = max(a0, b0, low), min(a1, b1, high)
+            if hi > lo:
+                shared.append((lo, hi))
+    return sorted(shared)
 
 
 @dataclass(frozen=True)
@@ -325,8 +426,10 @@ class PourSlotRule(DRCRule):
         # unordered endpoints) are already reported by
         # ``redundant_copper_duplicate``; collect each geometry once so a
         # duplicated track does not report the same slot once per copy
-        # (Issue #8503).
-        by_layer: dict[str, list[tuple[Any, tuple[float, float, float]]]] = defaultdict(list)
+        # (Issue #8503).  Each track keeps only the run that leaves its own
+        # net's land copper (Issue #10987).
+        land = _same_net_land(pcb, copper, zones)
+        by_layer: dict[str, list[_Item]] = defaultdict(list)
         collected: set[Any] = set()
         for seg in pcb.segments:
             if seg.layer in zones and seg.width > 0 and seg.net_number:
@@ -336,7 +439,10 @@ class PourSlotRule(DRCRule):
                 u = _unit(seg)
                 if u is not None:
                     collected.add(key)
-                    by_layer[seg.layer].append((seg, u))
+                    runs = _exposed_runs(
+                        land.get((seg.layer, seg.net_number)), seg.start, seg.end, seg.width, u
+                    )
+                    by_layer[seg.layer].append((seg, u, runs))
 
         for layer, items in by_layer.items():
             yield from self._check_layer(layer, items, zones[layer])
@@ -377,12 +483,12 @@ class PourSlotRule(DRCRule):
     def _check_layer(
         self,
         layer: str,
-        items: list[tuple[Any, tuple[float, float, float]]],
+        items: list[_Item],
         zlist: list[_Pour],
     ) -> Iterator[PourSlotPair]:
         # Use the same electrical requirements for the search radius and the
         # candidate strip width. Zones on one net can have distinct local clearances.
-        nets = {seg.net_name for seg, _ in items}
+        nets = {seg.net_name for seg, _u, _runs in items}
         clearances = {
             (net, zone_net): self._track_clearance(net, zone_net, layer)
             for zone_net in {z.net_name for z in zlist}
@@ -390,12 +496,12 @@ class PourSlotRule(DRCRule):
         }
         max_clear = max(max(clearances.values()), max(z.clearance for z in zlist))
         max_thick = max(z.min_thickness for z in zlist)
-        max_w = max(s.width for s, _u in items)
+        max_w = max(s.width for s, _u, _runs in items)
         reach = 2 * max_clear + max_thick + max_w  # centre-to-centre search radius
         cell = max(reach, 0.1)
 
         grid: dict[tuple[int, int], list[int]] = defaultdict(list)
-        for i, (seg, _u) in enumerate(items):
+        for i, (seg, _u, _runs) in enumerate(items):
             xs = (seg.start[0], seg.end[0])
             ys = (seg.start[1], seg.end[1])
             for cx in range(int((min(xs) - reach) // cell), int((max(xs) + reach) // cell) + 1):
@@ -417,15 +523,15 @@ class PourSlotRule(DRCRule):
     def _check_pair(
         self,
         layer: str,
-        first: tuple[Any, tuple[float, float, float]],
-        second: tuple[Any, tuple[float, float, float]],
+        first: _Item,
+        second: _Item,
         zlist: list[_Pour],
     ) -> PourSlotPair | None:
         # Use the same projection axis for either serialization of the pair.
         if first[0].net_number > second[0].net_number:
             first, second = second, first
-        a, (ux, uy, la) = first
-        b, (vx, vy, _lb) = second
+        a, (ux, uy, la), runs_a = first
+        b, (vx, vy, lb), runs_b = second
         if a.net_number == b.net_number:
             return None
         if abs(ux * vy - uy * vx) > PARALLEL_SIN_TOL:
@@ -443,6 +549,19 @@ class PourSlotRule(DRCRule):
         overlap = end_t - start_t
         if overlap < MIN_OVERLAP_MM:
             return None
+        # Only where both tracks leave their own land can the strip between
+        # them be track-induced (Issue #10987).  b's run parameters map
+        # linearly onto a's frame; the scale has one sign, so the ordering
+        # of every mapped run follows it.
+        scale = (tb1 - tb0) / lb
+        runs_b = (
+            tuple((tb0 + s0 * scale, tb0 + s1 * scale) for s0, s1 in runs_b)
+            if scale >= 0
+            else tuple((tb0 + s1 * scale, tb0 + s0 * scale) for s0, s1 in runs_b)
+        )
+        shared = _shared_runs(runs_a, runs_b, start_t, end_t)
+        if not shared:
+            return None
         half_widths = (a.width + b.width) / 2
         slope = (db1 - db0) / (tb1 - tb0)
 
@@ -459,29 +578,29 @@ class PourSlotRule(DRCRule):
             # slot boundary. Within each interval the signed distance is linear.
             low = half_widths + packed_gap + PACKED_GAP_TOL_MM
             high = half_widths + threshold - 1e-6
-            cuts = [start_t, end_t]
-            if slope:
-                for boundary in (-high, -low, low, high):
-                    t = tb0 + (boundary - db0) / slope
-                    if start_t < t < end_t:
-                        cuts.append(t)
-                cuts.sort()
-
             midpoint_shift = (a.width - b.width) / 4 + (clearance_a - clearance_b) / 2
             runs = []
-            for left, right in zip(cuts, cuts[1:], strict=False):
-                distance = separation((left + right) / 2)
-                if not low < abs(distance) < high:
-                    continue
-                shift = math.copysign(1, distance) * midpoint_shift
-                ends = []
-                for t in (left, right):
-                    offset = separation(t) / 2 + shift
-                    ends.append(
-                        (a.start[0] + ux * t - uy * offset, a.start[1] + uy * t + ux * offset)
-                    )
-                covered = zone.outline.intersection(LineString(ends))
-                runs.extend(get_parts(covered))
+            for lo, hi in shared:
+                cuts = [lo, hi]
+                if slope:
+                    for boundary in (-high, -low, low, high):
+                        t = tb0 + (boundary - db0) / slope
+                        if lo < t < hi:
+                            cuts.append(t)
+                    cuts.sort()
+                for left, right in zip(cuts, cuts[1:], strict=False):
+                    distance = separation((left + right) / 2)
+                    if not low < abs(distance) < high:
+                        continue
+                    shift = math.copysign(1, distance) * midpoint_shift
+                    ends = []
+                    for t in (left, right):
+                        offset = separation(t) / 2 + shift
+                        ends.append(
+                            (a.start[0] + ux * t - uy * offset, a.start[1] + uy * t + ux * offset)
+                        )
+                    covered = zone.outline.intersection(LineString(ends))
+                    runs.extend(get_parts(covered))
             run = max(runs, key=lambda part: part.length, default=None)
             if run is None or run.length < MIN_OVERLAP_MM:
                 return None

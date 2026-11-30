@@ -45,6 +45,9 @@ from .clearance import (
 
 # Polygon approximation and comparison tolerance, in millimetres.
 TOLERANCE = 0.001
+# Coordinate subtraction can place an exact fab band edge a few ulps below
+# its decimal value. One picometre is well below KiCad's nanometre grid.
+_BAND_EDGE_EPS_MM = 1e-9
 # Per-end shave of a gap connector for the cheap copper-crossing prefilter; twice
 # this stays within the 1e-8 mm overlap threshold, so results are unchanged.
 _CONNECTOR_SHAVE_MM = 4e-9
@@ -147,9 +150,9 @@ class GapBand:
 
     def severity_for(self, distance_mm: float) -> str | None:
         """``"error"`` / ``"warning"`` / ``None`` (not a fab finding)."""
-        if distance_mm < self.error_edge_mm:
+        if distance_mm < self.error_edge_mm - _BAND_EDGE_EPS_MM:
             return "error"
-        if distance_mm < self.detection_edge_mm:
+        if distance_mm < self.detection_edge_mm - _BAND_EDGE_EPS_MM:
             return "warning"
         return None
 

@@ -810,12 +810,10 @@ def _convert_violation(
             )
         )
 
-    # Generate fix suggestion
-    fix_suggestion = _generate_fix_suggestion(
-        violation.rule_id,
-        violation.required_value,
-        violation.actual_value,
-    )
+    in_mm = getattr(violation, "value_unit", None) in (None, "mm")
+    required_mm = violation.required_value if in_mm else None
+    actual_mm = violation.actual_value if in_mm else None
+    fix_suggestion = _generate_fix_suggestion(violation.rule_id, required_mm, actual_mm)
 
     return DRCViolation(
         id=f"drc-{index:04d}-{uuid.uuid4().hex[:8]}",
@@ -825,8 +823,8 @@ def _convert_violation(
         location=location,
         affected_items=affected_items,
         fix_suggestion=fix_suggestion,
-        required_value_mm=violation.required_value,
-        actual_value_mm=violation.actual_value,
+        required_value_mm=required_mm,
+        actual_value_mm=actual_mm,
     )
 
 

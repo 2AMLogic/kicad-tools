@@ -92,7 +92,11 @@ if TYPE_CHECKING:
     from kicad_tools.router import Autorouter, LayerStack
     from kicad_tools.router.checkpoint import BestCheckpointWriter
     from kicad_tools.router.clearance_resolver import DeclaredClearanceRules
-    from kicad_tools.router.current_paths import CurrentPathSpec, OperatingCase
+    from kicad_tools.router.current_paths import (
+        CurrentPathSpec,
+        OperatingCase,
+        TraceWidthToleranceOverrides,
+    )
     from kicad_tools.router.io import ClearanceViolation
     from kicad_tools.router.layer_intent import LayerIntentViolation
     from kicad_tools.router.net_names import NetClassMapResolution
@@ -2751,28 +2755,20 @@ def _run_diffpair_skew_tuning(
             )
         return None
 
-    from kicad_tools.router.diffpair_detection import detect_diff_pairs
+    from kicad_tools.router.diffpair_detection import build_synth_routing, detect_diff_pairs
 
-    if mode == "length_critical":
-        if not quiet:
+    if not quiet:
+        if mode == "length_critical":
             print("\n--- Length-Match Diff-Pairs (Epic #2556 Phase 3I) ---")
-        detected_pairs = detect_diff_pairs(net_names=router.net_names)
-    else:
-        if not quiet:
+        else:
             print("\n--- Diff-Pair Skew Tuning (lattice, kct check skew limit; Issue #6664) ---")
-        # Issue #6664 (#6447 item 4): detect with the class map, so
-        # class-declared pairs (diffpair_partner) are found, not only
-        # _P/_N-suffixed ones -- the same synthesis ``kct check`` uses.
-        from kicad_tools.router.diffpair_detection import build_synth_routing
-
-        class_routing, net_to_class = build_synth_routing(
-            getattr(router, "net_class_map", None) or {}
-        )
-        detected_pairs = detect_diff_pairs(
-            net_names=router.net_names,
-            net_class_routing=class_routing or None,
-            net_to_class=net_to_class or None,
-        )
+    class_routing, net_to_class = build_synth_routing(getattr(router, "net_class_map", None) or {})
+    detected_pairs = detect_diff_pairs(
+        net_names=router.net_names,
+        net_class_routing=class_routing,
+        net_to_class=net_to_class,
+        kicad_groups=getattr(router, "kicad_diff_pair_groups", None),
+    )
     if not detected_pairs:
         if not quiet:
             print("  No differential pairs detected; nothing to tune.")
@@ -4852,11 +4848,15 @@ _FALLBACK_RECEIPT_KEYS = (
     "python_fallback_stage_budget_s",
     "python_fallback_stage_spent_s",
     "python_fallback_stage_budget_skips",
+    # Issue #8486: goal-side probes of requests that hit the per-net wall clock.
+    "native_reverse_probes",
+    "native_reverse_proofs",
+    "native_reverse_seconds_saved",
 )
 
 
 def _fallback_receipt_fields(router: Any) -> dict[str, Any]:
-    """Small fallback diagnostics for the timeout receipt (issues #8370, #8413, #8485).
+    """Small fallback diagnostics for the timeout receipt (issues #8370, #8413, #8485, #8486).
 
     Always returns every key in ``_FALLBACK_RECEIPT_KEYS``; a value is ``None``
     when the stats are unavailable (no router, Python backend, or an error), so
@@ -6263,6 +6263,7 @@ def _write_current_paths_sidecar(
     quiet: bool = False,
     input_path: Path | None = None,
     current_path_cases: "Sequence[OperatingCase]" = (),
+    trace_width_tolerances: "TraceWidthToleranceOverrides | None" = None,
 ) -> None:
     """Persist the declared current-path intent next to the routed PCB (#4980).
 
@@ -6300,6 +6301,9 @@ def _write_current_paths_sidecar(
         quiet: If True, suppress the confirmation line.
         input_path: The resolved ``--current-paths`` INPUT path (or
             ``None``).  Used only to detect -- and avoid -- a self-overwrite.
+        trace_width_tolerances: The sidecar's finished-width tolerance
+            section (Issue #10803), re-emitted verbatim so the later
+            ``kct check`` screens at the same order-confirmed data.
     """
     import json
 
@@ -6308,7 +6312,7 @@ def _write_current_paths_sidecar(
         dump_current_path_specs,
     )
 
-    if not current_path_specs and not current_path_cases:
+    if not current_path_specs and not current_path_cases and not trace_width_tolerances:
         return
 
     sidecar_path = output_path.parent / CURRENT_PATHS_SIDECAR_BASENAME
@@ -6319,7 +6323,9 @@ def _write_current_paths_sidecar(
         diverted = True
 
     try:
-        payload = dump_current_path_specs(current_path_specs or (), current_path_cases)
+        payload = dump_current_path_specs(
+            current_path_specs or (), current_path_cases, trace_width_tolerances
+        )
         sidecar_path.write_text(json.dumps(payload, indent=2))
     except (OSError, TypeError, ValueError) as e:
         if not quiet:
@@ -6372,6 +6378,9 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
 
     args._loaded_current_paths = []
     args._loaded_current_path_cases = []
+    # Issue #10803: the sidecar's finished-width tolerance section, so the
+    # post-route DRC screens at it and the re-emitted sidecar keeps it.
+    args._loaded_trace_width_tolerances = None
     # The file the specs actually came from (explicit OR auto-discovered).
     # Threaded to the sidecar writer so the derived ``current_paths.json``
     # never rewrites the source file in place -- an auto-discovered sidecar
@@ -6423,6 +6432,7 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
         sidecar = load_current_path_sidecar(cp_path)
         args._loaded_current_paths = sidecar.specs
         args._loaded_current_path_cases = sidecar.cases
+        args._loaded_trace_width_tolerances = sidecar.trace_width_tolerances
     except (OSError, ValueError) as e:
         if explicit is not None:
             print(f"Error: parsing current-paths JSON: {e}", file=sys.stderr)
@@ -6951,6 +6961,7 @@ def run_post_route_drc(
     drc_cost_estimate: float = 0.0,
     edge_clearance: float | None = None,
     current_path_cases: "Sequence[OperatingCase]" = (),
+    trace_width_tolerances: "TraceWidthToleranceOverrides | None" = None,
 ) -> tuple[int, int]:
     """Run DRC validation on the routed PCB.
 
@@ -6999,6 +7010,9 @@ def run_post_route_drc(
             later ``kct check`` audits against identical declarations.
             ``None``/empty leaves ``path_ampacity`` inactive exactly as
             before.
+        trace_width_tolerances: The sidecar's finished-width tolerance
+            section (Issue #10803): screened by the post-route
+            ``path_ampacity`` check and re-emitted with the specs.
         preserve_filled_copper: Judge saved fills without refilling fixed
             placement-excluded copper in memory before checking it.
         current_paths_input_path: The resolved ``--current-paths`` INPUT
@@ -7080,6 +7094,7 @@ def run_post_route_drc(
         quiet=quiet,
         input_path=current_paths_input_path,
         current_path_cases=current_path_cases,
+        trace_width_tolerances=trace_width_tolerances,
     )
 
     # Issue #5519 (Epic #5510, Phase 1): persist the report-only
@@ -7189,6 +7204,9 @@ def run_post_route_drc(
             # flag-off route stays byte-identical to the pre-#4980 verdict.
             current_path_specs=current_path_specs,
             current_path_cases=current_path_cases,
+            # Issue #10803: screen the declared paths at the sidecar's
+            # finished-width tolerances too.
+            trace_width_tolerances=trace_width_tolerances,
         )
         results = checker.check_all()
         # Recorded even with no declared paths (an empty set): the entry is
@@ -15504,6 +15522,7 @@ def route_with_layer_escalation(
             # for kct check auto-discovery.
             current_path_specs=getattr(args, "_loaded_current_paths", None),
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
+            trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
             # RoutingPlan so it is serialized to
@@ -16564,6 +16583,7 @@ def route_with_rule_relaxation(
             # for kct check auto-discovery.
             current_path_specs=getattr(args, "_loaded_current_paths", None),
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
+            trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
             # RoutingPlan so it is serialized to
@@ -19185,6 +19205,7 @@ def route_with_combined_escalation(
             # for kct check auto-discovery.
             current_path_specs=getattr(args, "_loaded_current_paths", None),
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
+            trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
             # RoutingPlan so it is serialized to
@@ -28809,6 +28830,7 @@ def _run_main_impl(args, parser, argv) -> int:
             # for kct check auto-discovery.
             current_path_specs=getattr(args, "_loaded_current_paths", None),
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
+            trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
             # RoutingPlan so it is serialized to

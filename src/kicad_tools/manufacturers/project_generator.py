@@ -42,6 +42,7 @@ import copy
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 import shutil
@@ -1172,6 +1173,42 @@ def apply_router_netclasses(
     return project_data
 
 
+def _set_router_track_widths(
+    project: dict, net_class_map: Mapping[str, NetClassRouting], class_names: Sequence[str]
+) -> None:
+    """Set preferred widths only on class definitions this emission generated."""
+    validate_router_netclass_containers(project)
+    declared, assigned = router_netclass_provenance(project)
+    selected = set(class_names).intersection(declared)
+    if not selected:
+        return
+    widths: dict[str, float] = {}
+    for net in assigned:
+        routing = net_class_map[net]
+        if routing.name not in selected:
+            continue
+        width = routing.trace_width
+        if (
+            isinstance(width, bool)
+            or not isinstance(width, (int, float))
+            or not math.isfinite(width)
+            or width <= 0
+        ):
+            raise ValueError(
+                f"Router class {routing.name!r}: invalid track width {width!r} on {net}"
+            )
+        previous = widths.setdefault(routing.name, width)
+        if width != previous:
+            raise ValueError(
+                f"Router class {routing.name!r}: track width {width:g} mm on {net} "
+                f"conflicts with {previous:g} mm in the same class"
+            )
+    for row in project.get("net_settings", {}).get("classes", []):
+        name = row.get("name") if isinstance(row, dict) else None
+        if isinstance(name, str) and name in widths:
+            row["track_width"] = widths[name]
+
+
 #: ``design_settings`` keys whose values kct's fabrication-floor merge owns.
 #: :func:`_owned_digest` ignores them, so a reviewed script that adjusts a
 #: floor after kct wrote the project (board 04's paid-drill annular ring)
@@ -1711,6 +1748,7 @@ def write_drc_constraints(
     source_pcb_path: str | Path | None = None,
     preserve_board_rules: str | None = None,
     router_net_classes: Mapping[str, NetClassRouting] | None = None,
+    router_track_width_classes: Sequence[str] = (),
     router_coupled_pairs: Iterable[tuple[str, str]] | None = None,
     router_pair_gaps: Iterable[tuple[str, str, float]] | None = None,
     router_pair_limits: Iterable[PairLimits] | None = None,
@@ -1761,7 +1799,8 @@ def write_drc_constraints(
     the reviewed rules of :func:`generate_project_dru`, or under
     ``KCT_PRESERVE_BOARD_RULES=0`` through their own managed block (see
     :mod:`kicad_tools.manufacturers.netclass_dru`).  ``None`` keeps whatever
-    a previous route declared.
+    a previous route declared. ``router_track_width_classes`` opts selected
+    generated classes into the preferred track widths from that map.
 
     Issue #10555: the incoming project is checked for a valid kct stamp
     *before* it is merged or stamped here.  Without one, the definitions of
@@ -1875,6 +1914,7 @@ def write_drc_constraints(
                 net_classes=net_classes,
                 preserve_board_rules=preserve_board_rules,
                 router_net_classes=router_net_classes,
+                router_track_width_classes=router_track_width_classes,
                 router_coupled_pairs=router_coupled_pairs,
                 router_pair_gaps=router_pair_gaps,
                 router_pair_limits=router_pair_limits,
@@ -1956,6 +1996,8 @@ def write_drc_constraints(
             board_net_names(board) if board.exists() else None,
             keep_unverified_definitions=not owned_before_merge,
         )
+        if router_track_width_classes:
+            _set_router_track_widths(project_data, router_net_classes, router_track_width_classes)
     if router_coupled_pairs is not None:
         apply_router_coupled_pairs(
             project_data,
