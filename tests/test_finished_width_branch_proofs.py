@@ -205,6 +205,42 @@ def _screen(board: Path, manufacturer: str = "jlc", order: dict | None = None) -
     return screen(board, manufacturer, order, {}, [], allow_default_rules=True)
 
 
+@pytest.mark.parametrize("explicit_stack", [False, True])
+def test_path_rules_follow_board_copper(tmp_path, native_screen, explicit_stack):
+    board = tmp_path / "clamp.kicad_pcb"
+    source = clamp_board()
+    if explicit_stack:
+        source = source.replace(
+            '(31 "B.Cu" signal)',
+            '(2 "In1.Cu" power) (4 "In2.Cu" power) (31 "B.Cu" signal)',
+        ).replace(
+            "(setup ",
+            '(setup (stackup (layer "F.Cu" (type "copper") (thickness 0.070)) '
+            '(layer "In1.Cu" (type "copper") (thickness 0.061)) '
+            '(layer "In2.Cu" (type "copper") (thickness 0.061)) '
+            '(layer "B.Cu" (type "copper") (thickness 0.070))) ',
+        )
+    board.write_text(source)
+    write_sidecar(tmp_path)
+    rules = _screen(board, manufacturer="jlcpcb")["current_paths"]["design_rules"]
+    assert rules["min_clearance_mm"] == pytest.approx(0.15 if explicit_stack else 0.127)
+    assert rules["copper_oz"] == (2.0 if explicit_stack else 1.0)
+    assert rules["stackup_outer_oz"] == (2.0 if explicit_stack else None)
+    assert rules["stackup_inner_oz"] == (pytest.approx(61 / 35) if explicit_stack else None)
+
+
+def test_inner_copper_uses_only_its_matching_dfm_entry():
+    from kicad_tools.manufacturers import get_profile
+
+    profile = get_profile("jlcpcb")
+    ordinary = profile.get_design_rules(4, 1.0)
+    heavy_inner = profile.get_design_rules(4, 1.0, inner_copper_oz=61 / 35)
+    assert ordinary.trace_width_warning_mm == pytest.approx(0.1524)
+    assert heavy_inner.inner_copper_oz == pytest.approx(61 / 35)
+    assert heavy_inner.trace_width_warning_mm is None
+    assert profile.get_design_rules(4, 1.0) == ordinary
+
+
 def test_tap_touching_the_rail_only_at_nominal_changes_every_proof(tmp_path, native_screen):
     board = tmp_path / "clamp.kicad_pcb"
     board.write_text(clamp_board())
@@ -625,3 +661,188 @@ def test_lower_bound_resolution_is_path_ampacity_s(
     assert binding.fallback_source == fallback_source
     assert origin == source
     assert (note is not None) == bool(results.violations)
+
+
+def _stacked_board(inner_layers: int, outer_mm: float) -> str:
+    """The clamp board with ``inner_layers`` inner coppers and an explicit stackup."""
+    names = [f"In{n}.Cu" for n in range(1, inner_layers + 1)]
+    layer_defs = "".join(f'({2 * n} "{name}" power) ' for n, name in enumerate(names, 1))
+    stack = f'(layer "F.Cu" (type "copper") (thickness {outer_mm})) '
+    stack += "".join(f'(layer "{name}" (type "copper") (thickness 0.035)) ' for name in names)
+    stack += f'(layer "B.Cu" (type "copper") (thickness {outer_mm}))'
+    return (
+        clamp_board(WIDE_PITCH_MM)
+        .replace('(31 "B.Cu" signal)', f'{layer_defs}(31 "B.Cu" signal)')
+        .replace("(setup ", f"(setup (stackup {stack}) ")
+    )
+
+
+@pytest.mark.parametrize(
+    ("inner_layers", "outer_mm", "expected_copper_oz", "expected_clearance_mm"),
+    [
+        (2, 0.105, 1.0, 0.1016),
+        (2, 0.0175, 1.0, 0.1016),
+        (2, 0.0525, 1.0, 0.1016),
+        (6, 0.035, 1.0, 0.127),
+    ],
+    ids=["3oz", "half_oz", "one_and_half_oz", "8layer"],
+)
+@pytest.mark.parametrize("sidecar_tolerance", [False, True])
+def test_unmatched_stack_inherits_no_profile_tolerance(
+    tmp_path,
+    native_screen,
+    inner_layers,
+    outer_mm,
+    expected_copper_oz,
+    expected_clearance_mm,
+    sidecar_tolerance,
+):
+    board = tmp_path / "clamp.kicad_pcb"
+    board.write_text(_stacked_board(inner_layers, outer_mm))
+    override = {"default": {"plus_pct": 3, "minus_pct": 4, **_sidecar_meta()}}
+    write_sidecar(tmp_path, tolerances=override if sidecar_tolerance else None)
+
+    current = _screen(board, manufacturer="jlcpcb")["current_paths"]
+
+    rules = current["design_rules"]
+    assert rules["stack_resolution"] == "unmatched"
+    assert rules["copper_oz"] == pytest.approx(expected_copper_oz)
+    assert rules["min_clearance_mm"] == pytest.approx(expected_clearance_mm)
+    messages = [note["message"] for note in current["notes"]]
+    unmatched_warnings = [
+        note["message"]
+        for note in current["notes"]
+        if note["severity"] == "warning" and "no matching 'jlcpcb' profile entry" in note["message"]
+    ]
+    assert len(unmatched_warnings) == 1
+    warning = unmatched_warnings[0]
+    assert "nearest" not in warning.lower()
+    assert f"fallback {rules['copper_oz']:g} oz preset" in warning
+    assert f"({rules['min_clearance_mm']:.4f} mm min clearance)" in warning
+    sources = {path["tolerance_source"] for path in current["paths"]}
+    if sidecar_tolerance:
+        assert sources == {"order_default"}
+    else:
+        assert sources == {None}
+        assert any("tolerance data is unavailable" in m for m in messages)
+
+
+def test_cli_unmatched_stack_receipt_names_selected_preset_and_clearance(
+    tmp_path, native_screen, capsys
+):
+    """Public ``kct finished-width`` pins unmatched warning text to the selected rules."""
+    from kicad_tools.cli import main
+
+    # 4-layer 3 oz control: JLCPCB falls back to the 1 oz (0.1016 mm) preset, not 2 oz (0.1500 mm).
+    three_oz_dir = tmp_path / "three_oz"
+    three_oz_dir.mkdir()
+    three_oz_board = three_oz_dir / "clamp.kicad_pcb"
+    three_oz_board.write_text(_stacked_board(2, 0.105))
+    write_sidecar(three_oz_dir)
+
+    assert (
+        main(["finished-width", str(three_oz_board), "--mfr", "jlcpcb", "--allow-default-rules"])
+        == 0
+    )
+    three_oz_current = json.loads(capsys.readouterr().out)["current_paths"]
+    three_oz_rules = three_oz_current["design_rules"]
+    assert three_oz_rules["layers"] == 4
+    assert three_oz_rules["stack_resolution"] == "unmatched"
+    assert three_oz_rules["copper_oz"] == pytest.approx(1.0)
+    assert three_oz_rules["stackup_outer_oz"] == pytest.approx(3.0)
+    assert three_oz_rules["min_clearance_mm"] == pytest.approx(0.1016)
+    three_oz_warning = three_oz_current["notes"][0]
+    assert three_oz_warning["severity"] == "warning"
+    assert "nearest" not in three_oz_warning["message"].lower()
+    assert "fallback 1 oz preset (0.1016 mm min clearance)" in three_oz_warning["message"]
+    assert {p["tolerance_source"] for p in three_oz_current["paths"]} == {None}
+
+    # 4-layer 1.5 oz with a sidecar override: keeps the order override and names the 1 oz fallback.
+    override_dir = tmp_path / "one_and_half_oz_override"
+    override_dir.mkdir()
+    override_board = override_dir / "clamp.kicad_pcb"
+    override_board.write_text(_stacked_board(2, 0.0525))
+    write_sidecar(
+        override_dir,
+        tolerances={"default": {"plus_pct": 3, "minus_pct": 4, **_sidecar_meta()}},
+    )
+
+    assert (
+        main(["finished-width", str(override_board), "--mfr", "jlcpcb", "--allow-default-rules"])
+        == 0
+    )
+    override_current = json.loads(capsys.readouterr().out)["current_paths"]
+    assert override_current["design_rules"]["stack_resolution"] == "unmatched"
+    assert override_current["design_rules"]["copper_oz"] == pytest.approx(1.0)
+    assert override_current["design_rules"]["min_clearance_mm"] == pytest.approx(0.1016)
+    assert len(override_current["notes"]) == 1
+    assert "nearest" not in override_current["notes"][0]["message"].lower()
+    assert (
+        "fallback 1 oz preset (0.1016 mm min clearance)" in override_current["notes"][0]["message"]
+    )
+    assert {p["tolerance_source"] for p in override_current["paths"]} == {"order_default"}
+
+    # Matched 4-layer 2 oz control: selects 2 oz (0.15 mm) with no unmatched warning.
+    two_oz_dir = tmp_path / "two_oz"
+    two_oz_dir.mkdir()
+    two_oz_board = two_oz_dir / "clamp.kicad_pcb"
+    two_oz_board.write_text(_stacked_board(2, 0.070))
+    write_sidecar(two_oz_dir)
+
+    assert (
+        main(["finished-width", str(two_oz_board), "--mfr", "jlcpcb", "--allow-default-rules"]) == 0
+    )
+    two_oz_current = json.loads(capsys.readouterr().out)["current_paths"]
+    assert two_oz_current["design_rules"]["stack_resolution"] == "declared"
+    assert two_oz_current["design_rules"]["copper_oz"] == pytest.approx(2.0)
+    assert two_oz_current["design_rules"]["min_clearance_mm"] == pytest.approx(0.15)
+    assert two_oz_current["notes"] == []
+    assert {p["tolerance_source"] for p in two_oz_current["paths"]} == {"manufacturer_profile"}
+
+    # Unmatched 8-layer 1 oz control: JLCPCB falls back to 2-layer 1 oz (0.1270 mm).
+    eight_layer_dir = tmp_path / "eight_layer"
+    eight_layer_dir.mkdir()
+    eight_layer_board = eight_layer_dir / "clamp.kicad_pcb"
+    eight_layer_board.write_text(_stacked_board(6, 0.035))
+    write_sidecar(eight_layer_dir)
+
+    assert (
+        main(
+            [
+                "finished-width",
+                str(eight_layer_board),
+                "--mfr",
+                "jlcpcb",
+                "--allow-default-rules",
+            ]
+        )
+        == 0
+    )
+    eight_current = json.loads(capsys.readouterr().out)["current_paths"]
+    assert eight_current["design_rules"]["layers"] == 8
+    assert eight_current["design_rules"]["stack_resolution"] == "unmatched"
+    assert eight_current["design_rules"]["copper_oz"] == pytest.approx(1.0)
+    assert eight_current["design_rules"]["min_clearance_mm"] == pytest.approx(0.127)
+    assert "nearest" not in eight_current["notes"][0]["message"].lower()
+    assert "fallback 1 oz preset (0.1270 mm min clearance)" in eight_current["notes"][0]["message"]
+
+
+def test_declared_and_fallback_stacks_keep_the_profile_tolerance(tmp_path, native_screen):
+    declared = tmp_path / "declared"
+    declared.mkdir()
+    (declared / "clamp.kicad_pcb").write_text(_stacked_board(2, 0.035))
+    write_sidecar(declared)
+    fallback = tmp_path / "fallback"
+    fallback.mkdir()
+    (fallback / "clamp.kicad_pcb").write_text(clamp_board(WIDE_PITCH_MM))
+    write_sidecar(fallback)
+
+    for directory, label in ((declared, "declared"), (fallback, "fallback")):
+        current = _screen(directory / "clamp.kicad_pcb", manufacturer="jlcpcb")["current_paths"]
+        assert current["design_rules"]["stack_resolution"] == label
+        assert {p["tolerance_source"] for p in current["paths"]} == {"manufacturer_profile"}
+        assert current["notes"] == []
+
+
+def _sidecar_meta() -> dict:
+    return {"source": "order 12345", "basis": "order_confirmed", "retrieved": RETRIEVED}
