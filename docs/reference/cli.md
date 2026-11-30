@@ -535,6 +535,52 @@ status is `incomplete` with reason `unattributed_copper`. The
 `uncovered_area_mm2` is null because its net is unknown. A missing or
 ambiguous strip has a null backing measurement and a reason on the opening.
 
+**Flat links (#11078).** A hand-soldered flat link -- a copper part with two
+eyes on existing plated bores, laid on one face -- is declared in a
+`<board>.flat-links.json` sidecar next to the board, and `kct export` measures
+it the same way, as one `flat_link_clearance` preflight entry. The sidecar is
+`{"version": 1, "flat_links": [...]}`, one record per link, in sheet-absolute
+millimetres like the wire sidecar:
+
+```json
+{"label": "C110-LINK1", "face": "B",
+ "outline_mm": [[8.8, 9.0], [14.0, 9.0], [14.0, 8.0], [16.0, 8.0], [16.0, 11.0], [8.8, 11.0]],
+ "eyes": [{"x": 10.0, "y": 10.0, "net": "PGND"}, {"x": 14.854, "y": 10.0, "net": "PGND"}],
+ "allowances_mm": {"profile": 0.1, "registration": 0.05, "solder": 0.3, "board_edge": 1.0},
+ "films": {"max_width": "films/max-width.zip"}}
+```
+
+`outline_mm` is the B.Fab flat pattern as installed (a closed polygon), `face`
+the face it is soldered on, `eyes` the two eye centres with the net each must
+land on, and `allowances_mm` the owner's profile, registration and solder
+tolerances and the board-edge allowance; all four are required and a zero is
+allowed. The installed hull is the true outline grown by the profile,
+registration and solder allowances together -- an offset hull, never a radial
+envelope around the eyes. The shipped archive is the `nominal` film; `films`
+names further archives by a path relative to the sidecar (for example a
+maximum-width plot). Each film is read by its X2 copper and mask member names
+with SHA-256 digests, the eyes are placed on the Excellon members the archive
+ships, and the board edge is the Edge.Cuts member's cut path. For each eye the
+report records the bore it matched (member, digest, centre, diameter, plating)
+and the mask opening on the installed face; on both faces of each film it gives
+the hull's two edge-to-edge minima in mm (any other-net copper, and the part of
+it that face's mask leaves exposed), the installed face marked and the other
+described as the outline projected there for the other-side trial; and the
+distance to the finished edge with the owner's allowance and the margin left.
+An eye that lands on no plated bore, on a non-plated one, on copper of another
+net than declared, or on no mask opening is `incomplete` with a reason that
+names the eye, and no minimum is taken until the hull's position is proven; a
+missing or mislabelled member, copper without an X2 net attribute near the
+hull, a missing Edge.Cuts member and a record that lacks an allowance or a
+closed outline are reported the same way, and the valid results are kept. The
+films carry no flat pattern, so the hull's orientation about the eye axis is
+the record's declaration -- a mirror that moves an eye off its bore is refused,
+one that does not is stated as unproven. The measurements carry no verdict:
+they never fail the export, apply no threshold, earn the outline no ampacity,
+thermal or electrical credit, and leave `reinforcement_clearance`, the
+path-ampacity results and the wire sidecar unchanged. An unreadable sidecar is
+reported, never skipped.
+
 Declared current paths that do not resolve (moved/removed pad, ambiguous
 loop) are listed under `unresolved_paths` and warned about on stderr; they
 get no anchors and the exit code stays 0. `--format json` adds `anchor_mode`,
@@ -3089,7 +3135,7 @@ kct optimize-traces <pcb_file> [options]
 | `--chamfer-size` | 45-degree chamfer size in mm (default: 0.5) |
 | `--verbose`, `-v` | Print a per-net table (segments and length before/after, `(rolled back)` marker) after the summary |
 | `--dry-run` | Show results without writing |
-| `--pour-slots` | Spread parallel tracks on different nets to clear `pour_slot` advisories. Requires `kicad-cli` and is skipped during a dry run. After each proposed edit, KiCad refills the zones and runs DRC. The optimizer rolls back the edit if any violation count or the number of unconnected items increases. With `--drc-aware`, it also rolls back an edit that would expose copper through a mask opening (the manufacturer's `mask_to_copper` rule), and the `pour_slots` summary reports whether that screen ran (`mask_to_copper`: `screened`, `partial` with `mask_to_copper_gaps`, or `not_evaluated`). |
+| `--pour-slots` | Spread parallel tracks on different nets to clear `pour_slot` advisories. Requires `kicad-cli` and is skipped during a dry run. After each proposed edit, KiCad refills the zones and runs DRC. The optimizer rolls back the edit if any violation count or the number of unconnected items increases, or if the refilled pour is worse than the unedited board's: pour area lost (whole mm^2, rounded up) or a gap the edit opened that did not fill again, reported as `pour_fill` in the `left alone` reason. With `--drc-aware`, it also rolls back an edit that would expose copper through a mask opening (the manufacturer's `mask_to_copper` rule), and the `pour_slots` summary reports whether that screen ran (`mask_to_copper`: `screened`, `partial` with `mask_to_copper_gaps`, or `not_evaluated`). |
 | `--pour-slots-pack` | With `--pour-slots`, try moving a pair closer together when spreading it fails. Packing closes the gap to the clearance limit and removes the intervening strip of ground copper, so no fillable strip (and no pour slot) remains. |
 | `--quiet`, `-q` | Suppress progress output |
 | `--drc-aware` | Roll back per-net optimizations that increase DRC violations (requires `--mfr`) |

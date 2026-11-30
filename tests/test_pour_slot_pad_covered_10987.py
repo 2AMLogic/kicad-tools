@@ -340,6 +340,9 @@ def test_cleanup_selects_the_same_pairs(
         "kicad_tools.cli.optimize_cmd._refill_written_board", lambda *a, **kw: (True, None)
     )
     monkeypatch.setattr("kicad_tools.cli.optimize_cmd._kicad_cli_drc_counts", lambda *a, **kw: {})
+    monkeypatch.setattr(
+        "kicad_tools.cli.optimize_cmd._make_pour_fill_referee", lambda *a, **kw: lambda p, g: {}
+    )
     assert main(["optimize-traces", str(board), "--pour-slots", "--format", "json"]) == 0
     result = json.loads(capsys.readouterr().out)["pour_slots"]
     assert result["pairs_before"] == warnings, name

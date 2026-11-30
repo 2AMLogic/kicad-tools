@@ -34,6 +34,10 @@
         "ends_snapped": 0,
         "segments_removed": 0,
         "status": "applied"
+      },
+      "redundant_copper": {
+        "findings": 0,
+        "status": "not-needed"
       }
     }
   },
@@ -43,15 +47,15 @@
   },
   "files": {
     "README.txt": {
-      "sha256": "78941cb6c8220f6be6a6cb60b8a03826f3c030cfa8a1b63ea669e19aad7eb018",
-      "size": 2214
+      "sha256": "0802beaf2ce5f5a845111492c7572f8c9751d3167549707c5a3db5a2f732d0ce",
+      "size": 2254
     },
     "assembly-back.pdf": {
-      "sha256": "fabd165a4caa03d91c40d88ea3a3d8f0f919503c0c11990c178cac69452d2012",
+      "sha256": "1472ddb9cd461827a80b2f19108bf624fbb95d69eaa6b1df65b97591fda092ec",
       "size": 7497
     },
     "assembly-front.pdf": {
-      "sha256": "7fb18ea2f13c50e35b4b660fe737dbd2283aee3a00d32cc4c77a51783b9f7061",
+      "sha256": "343b0a23786e48cff6174121f821b6d4750f8d8f1dceb21b3fbc6b54aae13555",
       "size": 17513
     },
     "bom_jlcpcb.csv": {
@@ -59,8 +63,8 @@
       "size": 194
     },
     "check-report.json": {
-      "sha256": "6cc672beb2b7e1840ab6ee09a376adaf7fc6e6b42ab8e69c20130b21bf98348b",
-      "size": 82984
+      "sha256": "ae0dadcd7f3942135029da8a022a4d677afb2fb06858420ff8d094f960a70691",
+      "size": 84454
     },
     "cpl_jlcpcb.csv": {
       "sha256": "aae5fc27c33e43d1e058dab990fddd66a2092c4c9ada334c6f839e16a56cf811",
@@ -95,8 +99,8 @@
       "size": 235243
     },
     "images/schematic_simple_led.png": {
-      "sha256": "ee6225e17a3ea7f6f4c076639be1465b2ae3537911bd0eeccf3ff708e42a306f",
-      "size": 117856
+      "sha256": "c90b07e37b51eb037d80cf8bcac2ab4392d8eca7868d0f6409ff154e62b7727a",
+      "size": 117853
     },
     "kicad_project.zip": {
       "sha256": "1087c9665db09fd14fcbe06f08df639dcd90f5f6121e5520ef4a745153f30c0d",
@@ -111,23 +115,25 @@
       "size": 12096
     },
     "report.md": {
-      "sha256": "f2dcb96b2cbef540b707475245f9be18af1088ee2298255e48a9edd9213e40f8",
+      "sha256": "b68c7b3b969d0d60019ace9bf792c3eed60a4c519c026710af9713eb2787ca03",
       "size": 2528
     },
     "report.pdf": {
-      "sha256": "c1b917bb8c474906fd5d2d07bfcdf3f675361b2227c0712707ab8458458493da",
-      "size": 969632
+      "sha256": "72ea7274413eeb13df3354fc708f31baa6816c45defd0cbe6c0e58ef35429590",
+      "size": 947902
     },
     "schematic.pdf": {
-      "sha256": "88a27d6c808d50cf65ccac8c5fc5ab7ebd1f4511e42ef9a8a22efd50b5d0befc",
+      "sha256": "7ae2eb1fa49771bad312da659b03b98b63c8dc2d358d9f05356bf2b72e99e0a3",
       "size": 47252
     }
   },
-  "generated_at": "2026-11-27T20:59:51+00:00",
+  "generated_at": "2026-11-30T09:25:00Z",
   "kicad_tools_version": "0.29.0",
   "manufacturer": "jlcpcb",
   "mode": "assembly",
+  "native_rule_source": "existing_project_files",
   "ordered_copper": {
+    "board_thickness_mm": 1.6,
     "layers": 2,
     "ordered_inner_oz": 0.0,
     "ordered_outer_oz": 1.0,
@@ -141,8 +147,6 @@
         0.0
       ]
     ],
-    "source": "https://jlcpcb.com/help/article/jlcpcb-copper-weight",
-    "source_verified": "2026-10-18",
     "stackup_inner_oz": null,
     "stackup_outer_oz": null,
     "status": "undeclared"
@@ -281,6 +285,8 @@
             },
             "mismatched_fields": [],
             "mpn": "0805W8F3300T5E",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN 0805W8F3300T5E",
             "reference": "R1",
             "source": null,
@@ -310,9 +316,12 @@
           "finished_hole_tolerance_mm": null,
           "finished_hole_tolerance_source": null,
           "finished_hole_tolerance_upper_mm": null,
+          "hole_to_hole_pitch_tolerance_mm": null,
+          "hole_to_hole_pitch_tolerance_source": null,
           "holes": 0,
           "invalid_declarations": 0,
           "order_unassessed": 0,
+          "pitch_order_unassessed": 0,
           "pitch_pairs": 0,
           "unassessed": 0
         }
@@ -350,7 +359,7 @@
       "status": "OK"
     },
     {
-      "message": "3 of 3 assigned item(s) verified against offline catalog; no LCSC value/package mismatches",
+      "message": "3 of 3 assigned item(s) verified against offline catalog and parts cache; no LCSC value/package mismatches",
       "name": "bom_lcsc_values",
       "status": "OK"
     },
@@ -395,7 +404,7 @@
         ],
         "sources": {
           "offline_catalog": "hit",
-          "parts_cache": "miss"
+          "parts_cache": "hit"
         },
         "strict": false,
         "unresolved": []
