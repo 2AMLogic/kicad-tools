@@ -1891,6 +1891,11 @@ def route_link_junction(
         # carries the board origin's float noise on a centred board, so the
         # goal is the grid's own point; the junction keeps the raw end.
         goal = (round(site[0], digits), round(site[1], digits))
+        # The goal must serialize to the same file point as the junction, or
+        # the branch and the host halves stop sharing one coordinate (an
+        # origin that is not a multiple of the grid moves them apart).
+        if math.dist(_written_point(*goal, origin, digits), written) > 1e-9:
+            continue
         target = LinkTerminal(f"junction {seg.layer}", goal, {seg.layer: Point(goal)})
         route = route_link(
             pcb,

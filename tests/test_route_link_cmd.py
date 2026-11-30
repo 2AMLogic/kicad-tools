@@ -164,7 +164,9 @@ def _plated_destination(tmp_path: Path, host: str, pad: str, source_y: float = 9
     return board
 
 
-def _offset_tee(tmp_path: Path, o: float, end_first: bool = False) -> Path:
+def _offset_tee(
+    tmp_path: Path, o: float, end_first: bool = False, far: tuple[float, float] = (10.2, 8.2)
+) -> Path:
     """The tee pads at board-relative (4,3), (4,13) and (11,8) on an outline
     whose corner -- the board origin -- sits at ``o`` on both axes.
 
@@ -174,7 +176,7 @@ def _offset_tee(tmp_path: Path, o: float, end_first: bool = False) -> Path:
     subtraction's float noise (the file's 117.7 comes back as 10.200000000000003).
     ``end_first`` writes the host with that end as its ``start``.
     """
-    a, b = ((10.2, 8.2), (4.0, 13.0)) if end_first else ((4.0, 13.0), (10.2, 8.2))
+    a, b = (far, (4.0, 13.0)) if end_first else ((4.0, 13.0), far)
     mm = lambda v: f"{v + o:g}"  # noqa: E731
     out = tmp_path / "offset.kicad_pcb"
     out.write_text(
@@ -389,6 +391,14 @@ class TestProbe:
         link = doc["links"][0]
         assert rc == 0 and link["routable"] and link["vias"] == 0
         assert link["junction"] == {"x": file_end[0], "y": file_end[1], "layer": "F.Cu"}
+
+    def test_join_track_declines_a_goal_the_writer_would_move(self, tmp_path, capsys):
+        # An origin that is not a multiple of 0.01 lets the rounded goal
+        # serialize apart from the host end: decline rather than mis-write.
+        board = _offset_tee(tmp_path, 7.505, far=(9.505, 7.505))
+        rc, doc = _run(capsys, str(board), *TEE_ARGS, "--join-track", "--probe")
+        link = doc["links"][0]
+        assert link["routable"] and "junction" not in link and link["join_track_skipped"]
 
     def test_join_track_needs_a_pad_destination(self, tee, capsys):
         rc, doc = _run(capsys, str(tee), "--link", "SENSE P3.1 5,9@F.Cu", "--join-track", "--probe")
