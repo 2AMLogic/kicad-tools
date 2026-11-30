@@ -408,6 +408,22 @@ measured distance was taken:
 }
 ```
 
+Board-edge rows (`kind == "edge"`) add boundary attribution keys (Issue #10966):
+
+```json
+"witness": {
+  "point_a_mm": [x, y],
+  "point_b_mm": [x, y],
+  "item_a": "U1.1",
+  "item_b": "Edge.Cuts",
+  "edge_boundary": "interior_contour",
+  "edge_contour_id": "cutout@(118.5,110.0)",
+  "external_perimeter_clearance_mm": 9.0,
+  "external_perimeter_point_a_mm": [x, y],
+  "external_perimeter_point_b_mm": [x, y]
+}
+```
+
 - **Coordinates** are board millimetres rounded to 4 decimals. The points are
   straight-line closest points (`nearest_points`), so
   `|point_a_mm - point_b_mm|` equals the row's `clearance_mm` to within
@@ -417,6 +433,33 @@ measured distance was taken:
   a pad is `REF.pin`; otherwise `segment:<uuid>`, `via:<uuid>` or
   `zone:<uuid>`. When the uuid is missing the label is the bare kind
   (`segment`, `via`, `zone`). A board-edge row's `item_b` is `Edge.Cuts`.
+- **Board-edge attribution (`kind == "edge"` only, Issue #10966):**
+  - `edge_boundary` is `"external_perimeter"`, `"interior_contour"`, or
+    `"unclassified"`.
+  - `external_perimeter_clearance_mm` is the straight-line distance (mm,
+    rounded to 4 decimals) from the net's copper union to the external
+    perimeter ring(s). It is present when `edge_boundary` is
+    `"external_perimeter"` or `"interior_contour"`, and omitted when
+    `"unclassified"`. It is informational only: `clearance_mm`,
+    `creepage_mm`, and `pass` still gate on the full `Edge.Cuts` geometry,
+    and no electrical/floating status is inferred for interior contours.
+  - `edge_contour_id` names the single closed Edge.Cuts ring the witness
+    point lies on (Issue #10891). A lone exterior ring is `"perimeter"`; with
+    several exterior bodies each is `"exterior@(x,y)"`; interior rings are
+    `"cutout@(x,y)"`. `(x,y)` is the ring's bounds centre in mm to 1 decimal,
+    the same convention as cross-face slot rims. Present exactly when
+    `edge_boundary` is `"external_perimeter"` or `"interior_contour"`.
+    A witness point that lies on more than one ring (a shared vertex) is
+    `"unclassified"` and carries no ID.
+  - `external_perimeter_point_a_mm` / `external_perimeter_point_b_mm` are the
+    closest points (mm, 4 decimals) between the net's copper union and the
+    external perimeter: the copper side and the perimeter side. Present
+    exactly when `external_perimeter_clearance_mm` is, and
+    `|point_a - point_b|` equals it to within rounding.
+  - `edge_boundary_note` is a short reason string present only when
+    `edge_boundary` is `"unclassified"` (for example, non-closing or branched
+    `Edge.Cuts` linework, or a witness point shared by an external perimeter
+    and an interior contour, or by several contours).
 - **Which pair each row reports:**
   - main rows: the binding layer's pair;
   - the extra `board` row added for a waived minimum (Issue #8232): the
@@ -430,9 +473,14 @@ measured distance was taken:
   #8232 difference geometry), so the label is the right item to inspect, not a
   containment guarantee.
 
-The table output is unchanged by default; `--witness` adds a
-`x,y item_a -> item_b` column to both table renderers. With `witness` removed,
-the JSON is identical to the pre-#8301 shape.
+The table output is unchanged by default; `--witness` adds a `Witness` column
+to all table renderers (standard, manual `--min`, and selected-pair). Conductor
+rows render `x,y item_a -> item_b`. Board-edge rows append the boundary label
+and contour ID, then either the external-perimeter distance with its closest
+points `[ax,ay -> bx,by]`, or the unclassified reason, e.g.
+`118.500,110.000 U1.1 -> Edge.Cuts (interior contour cutout@(118.5,110.0)), external perimeter 9.000 mm [118.500,109.000 -> 118.500,100.000]`
+or `11.000,11.000 U1.1 -> Edge.Cuts (unclassified: Edge.Cuts linework does not close into simple rings)`.
+With `witness` removed, the JSON is identical to the pre-#8301 shape.
 
 ### `--lint-gate` verdict (`kct route`, `kct route-auto`)
 
