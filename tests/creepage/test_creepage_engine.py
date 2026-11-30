@@ -1422,6 +1422,29 @@ def test_external_perimeter_keeps_disjoint_profiles_and_omits_their_cutouts():
     assert _external_perimeter(unary_union([a, b, slot])).equals(unary_union([a, b]))
 
 
+def test_external_perimeter_keeps_body_nested_inside_a_window():
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    from kicad_tools.creepage.engine import _external_perimeter
+
+    outer = box(100, 100, 150, 130).boundary
+    window = box(104, 104, 146, 126).boundary
+    body = box(115, 108, 135, 122).boundary
+    result = _external_perimeter(unary_union([outer, window, body]))
+    assert result.equals(unary_union([outer, body]))
+    # Nearest point on a pad 0.6 mm from the nested body's exterior.
+    from shapely.geometry import Point
+
+    assert result.distance(Point(114.4, 115)) == pytest.approx(0.6)
+
+    # Row 6 variant: the nested body has its own slot (depth 3, dropped).
+    slot = box(119.2, 110, 121, 119).boundary
+    result = _external_perimeter(unary_union([outer, window, body, slot]))
+    assert result.equals(unary_union([outer, body]))
+    assert result.distance(Point(114.4, 115)) == pytest.approx(0.6)
+
+
 def test_same_footprint_and_extra_board_row_have_distinct_witnesses(tmp_path):
     pcb = _load(tmp_path, board_same_footprint_hides_board_source(board_gap_mm=0.8))
     report = _census_samefp(pcb)

@@ -2105,9 +2105,19 @@ def _external_perimeter(edge_geometry: Any) -> Any | None:
     rings = merged.geoms if merged.geom_type == "MultiLineString" else [merged]
     if not all(ring.is_ring for ring in rings):
         return None
-    # Unioning filled loops removes contained slot rims while retaining every
-    # disjoint board exterior, independently of contour winding or area.
-    return unary_union([Polygon(ring) for ring in rings]).boundary
+    # Nesting depth decides the role of a ring: even depth (0, 2, ...) is a
+    # board exterior -- including a separate body sitting inside a window --
+    # while odd depth (1, 3, ...) is a slot/window rim. Keep even-depth rings
+    # only, independently of contour winding or area.
+    polys = [Polygon(ring) for ring in rings]
+    keep = []
+    for p, ring in zip(polys, rings):
+        depth = sum(1 for q in polys if q is not p and q.contains(p))
+        if depth % 2 == 0:
+            keep.append(ring)
+    if not keep:
+        return None
+    return unary_union(keep)
 
 
 # ---------------------------------------------------------------------------
