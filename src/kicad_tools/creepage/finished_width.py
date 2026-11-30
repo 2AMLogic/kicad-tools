@@ -26,6 +26,7 @@ from kicad_tools.geometry.channel_deficit import channel_deficit_groups
 from kicad_tools.geometry.copper import segment_centerline_distance
 from kicad_tools.manufacturers import get_profile
 from kicad_tools.manufacturers.base import TraceWidthTolerance, load_trace_width_tolerance
+from kicad_tools.physics.stackup import stackup_copper_oz
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.sexp import parse_string, source_span
 from kicad_tools.sidecars import resolve_project_rules
@@ -502,14 +503,49 @@ def _declared_paths(pcb_path: Path, source: str, manufacturer: str) -> dict | No
         loaded = load_current_path_sidecar(sidecar)
     except ValueError as exc:
         raise ValueError(f"current-paths sidecar {sidecar}: {exc}") from exc
-    layers = len(PCB.load(pcb_path).copper_layers)
-    design_rules = get_profile(manufacturer).get_design_rules(layers, 1.0)
+    pcb = PCB.load(pcb_path)
+    layers = len(pcb.copper_layers)
+    outer_oz, inner_oz = stackup_copper_oz(pcb)
+    profile = get_profile(manufacturer)
+    notes = []
+    if outer_oz is None:
+        # No declared stack: the 1 oz preset stands in, as it always has.
+        stack_resolution = "fallback"
+        design_rules = profile.get_design_rules(layers, 1.0, inner_copper_oz=inner_oz)
+        profile_tolerance = design_rules.trace_width_tolerance
+    else:
+        exact = profile.design_rules.get(f"{layers}layer_{outer_oz:.0f}oz")
+        if exact is not None and abs(float(exact.outer_copper_oz) - outer_oz) < 1e-6:
+            stack_resolution = "declared"
+            design_rules = profile.get_design_rules(layers, outer_oz, inner_copper_oz=inner_oz)
+            profile_tolerance = design_rules.trace_width_tolerance
+        else:
+            # No profile entry for this stack: screen against the profile's fallback
+            # preset, but never let another stack's order-specific tolerance stand in
+            # for this one's.
+            stack_resolution = "unmatched"
+            design_rules = profile.get_design_rules(
+                layers, outer_oz, strict=False, inner_copper_oz=inner_oz
+            )
+            profile_tolerance = None
+            notes.append(
+                {
+                    "severity": "warning",
+                    "message": (
+                        f"The board's declared stack ({layers} layers, {outer_oz:g} oz outer "
+                        f"copper) has no matching {manufacturer!r} profile entry; its clearance "
+                        f"floors come from the fallback {design_rules.outer_copper_oz:g} oz "
+                        f"preset ({design_rules.min_clearance_mm:.4f} mm min clearance) and it "
+                        "inherits no profile 'trace_width_tolerance'. Only a current-paths "
+                        "sidecar 'trace_width_tolerance' applies"
+                    ),
+                }
+            )
     cases: dict[tuple[TraceWidthTolerance, TraceWidthTolerance | None], str] = {}
     specs = []
-    notes = []
     for spec in loaded.specs:
         tolerance, fallback, origin, problem = _lower_binding(
-            spec, loaded.trace_width_tolerances, design_rules.trace_width_tolerance, manufacturer
+            spec, loaded.trace_width_tolerances, profile_tolerance, manufacturer
         )
         if problem is not None:
             notes.append(problem)
@@ -528,6 +564,9 @@ def _declared_paths(pcb_path: Path, source: str, manufacturer: str) -> dict | No
         "sidecar": sidecar,
         "layers": layers,
         "design_rules": design_rules,
+        "stack_resolution": stack_resolution,
+        "stackup_outer_oz": outer_oz,
+        "stackup_inner_oz": inner_oz,
         "specs": specs,
         "notes": notes,
         "lower": lower,
@@ -906,7 +945,10 @@ def screen(
             "sidecar_sha256": hashlib.sha256(declared["sidecar"].read_bytes()).hexdigest(),
             "design_rules": {
                 "layers": declared["layers"],
+                "stack_resolution": declared["stack_resolution"],
                 "copper_oz": rules_used.outer_copper_oz,
+                "stackup_outer_oz": declared["stackup_outer_oz"],
+                "stackup_inner_oz": declared["stackup_inner_oz"],
                 "min_clearance_mm": rules_used.min_clearance_mm,
                 "min_hole_to_hole_mm": rules_used.min_hole_to_hole_mm,
             },

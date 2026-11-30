@@ -34,6 +34,7 @@ Example:
 from __future__ import annotations
 
 import math
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -202,6 +203,9 @@ class SpatialIndex:
     Uses the rtree library for O(log n) spatial queries instead of O(n)
     linear scans. Falls back to linear scan if rtree is not installed.
 
+    Safe to share between threads: every operation takes the index's own lock,
+    so concurrent callers never overlap inside the native rtree (issue #11072).
+
     Example:
         >>> index = SpatialIndex()
         >>> index.insert("U1", Rectangle(10, 10, 20, 20))
@@ -216,6 +220,8 @@ class SpatialIndex:
         self._reverse_map: dict[int, str] = {}
         self._bounds: dict[str, Rectangle] = {}
         self._next_id = 0
+        # Re-entrant: insert() calls remove(), update() calls both
+        self._lock = threading.RLock()
 
         if RTREE_AVAILABLE:
             # Use in-memory index for best performance
@@ -232,18 +238,19 @@ class SpatialIndex:
             ref: Reference identifier for the item (e.g., "U1", "R3")
             bounds: Bounding box of the item
         """
-        # Remove existing entry if present
-        if ref in self._id_map:
-            self.remove(ref)
+        with self._lock:
+            # Remove existing entry if present
+            if ref in self._id_map:
+                self.remove(ref)
 
-        idx = self._next_id
-        self._next_id += 1
-        self._id_map[ref] = idx
-        self._reverse_map[idx] = ref
-        self._bounds[ref] = bounds
+            idx = self._next_id
+            self._next_id += 1
+            self._id_map[ref] = idx
+            self._reverse_map[idx] = ref
+            self._bounds[ref] = bounds
 
-        if self._index is not None:
-            self._index.insert(idx, bounds.as_tuple())
+            if self._index is not None:
+                self._index.insert(idx, bounds.as_tuple())
 
     def remove(self, ref: str) -> None:
         """Remove an item from the spatial index.
@@ -251,18 +258,19 @@ class SpatialIndex:
         Args:
             ref: Reference identifier to remove
         """
-        if ref not in self._id_map:
-            return
+        with self._lock:
+            if ref not in self._id_map:
+                return
 
-        idx = self._id_map[ref]
-        bounds = self._bounds[ref]
+            idx = self._id_map[ref]
+            bounds = self._bounds[ref]
 
-        if self._index is not None:
-            self._index.delete(idx, bounds.as_tuple())
+            if self._index is not None:
+                self._index.delete(idx, bounds.as_tuple())
 
-        del self._id_map[ref]
-        del self._reverse_map[idx]
-        del self._bounds[ref]
+            del self._id_map[ref]
+            del self._reverse_map[idx]
+            del self._bounds[ref]
 
     def query(self, bounds: Rectangle) -> list[str]:
         """Find all items intersecting the given bounds.
@@ -273,16 +281,17 @@ class SpatialIndex:
         Returns:
             List of reference identifiers for items in the region
         """
-        if self._index is not None:
-            ids = list(self._index.intersection(bounds.as_tuple()))
-            return [self._reverse_map[i] for i in ids if i in self._reverse_map]
-        else:
-            # Fallback to linear scan
-            result = []
-            for ref, item_bounds in self._bounds.items():
-                if bounds.intersects(item_bounds):
-                    result.append(ref)
-            return result
+        with self._lock:
+            if self._index is not None:
+                ids = list(self._index.intersection(bounds.as_tuple()))
+                return [self._reverse_map[i] for i in ids if i in self._reverse_map]
+            else:
+                # Fallback to linear scan
+                result = []
+                for ref, item_bounds in self._bounds.items():
+                    if bounds.intersects(item_bounds):
+                        result.append(ref)
+                return result
 
     def update(self, ref: str, new_bounds: Rectangle) -> None:
         """Update the bounds of an existing item.
@@ -291,9 +300,10 @@ class SpatialIndex:
             ref: Reference identifier
             new_bounds: New bounding box
         """
-        if ref in self._id_map:
-            self.remove(ref)
-        self.insert(ref, new_bounds)
+        with self._lock:
+            if ref in self._id_map:
+                self.remove(ref)
+            self.insert(ref, new_bounds)
 
     def get_bounds(self, ref: str) -> Rectangle | None:
         """Get the stored bounds for an item.
@@ -304,15 +314,18 @@ class SpatialIndex:
         Returns:
             Rectangle bounds or None if not found
         """
-        return self._bounds.get(ref)
+        with self._lock:
+            return self._bounds.get(ref)
 
     def __len__(self) -> int:
         """Return the number of items in the index."""
-        return len(self._id_map)
+        with self._lock:
+            return len(self._id_map)
 
     def __contains__(self, ref: str) -> bool:
         """Check if a reference is in the index."""
-        return ref in self._id_map
+        with self._lock:
+            return ref in self._id_map
 
 
 @dataclass
