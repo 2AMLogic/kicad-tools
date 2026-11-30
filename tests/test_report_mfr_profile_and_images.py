@@ -135,6 +135,7 @@ class TestProfileThreading:
                 net_class_map_path=None,
                 schematic_path=None,
                 design_rules=None,
+                project_board=None,
             ):
                 captured["manufacturer"] = manufacturer
                 captured["net_class_map_path"] = net_class_map_path
@@ -252,6 +253,7 @@ class TestProfileThreading:
                 net_class_map_path=None,
                 schematic_path=None,
                 design_rules=None,
+                project_board=None,
             ):
                 captured["manufacturer"] = manufacturer
                 captured["net_class_map_path"] = net_class_map_path
