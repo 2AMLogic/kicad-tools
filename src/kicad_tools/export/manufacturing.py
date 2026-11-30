@@ -166,6 +166,9 @@ class ManufacturingConfig(AssemblyConfig):
     # Append configuration fields to preserve positional callers.
     readme_text: str | None = None
 
+    # Readiness supplies its check gate's selected file during normalization.
+    archive_current_paths: bool = True
+
 
 @dataclass
 class ManufacturingResult:
@@ -850,14 +853,16 @@ def _project_footprint_files(project_dir: Path) -> list[Path]:
     return sorted(files)
 
 
-def _power_sidecars(board: Path, project_root: Path | None) -> dict[str, bytes]:
+def _power_sidecars(
+    board: Path, project_root: Path | None, *, include_current_paths: bool = True
+) -> dict[str, bytes]:
     """Capture the power inputs discovered for the live board before writing the ZIP."""
     from ..pcb.reinforcement_sidecar import SIDECAR_SUFFIX, sidecar_path
     from ..router.current_paths import discover_current_paths_sidecar
 
     board_dir = board.parent.resolve()
     board = board_dir / board.name
-    current = discover_current_paths_sidecar(board)
+    current = discover_current_paths_sidecar(board) if include_current_paths else None
     wire = sidecar_path(board)
     members = {}
     for suffix, source in ((".current_paths.json", current), (".kicad_pcb" + SIDECAR_SUFFIX, wire)):
@@ -885,6 +890,7 @@ def _create_project_zip(
     *,
     project_root: Path | None = None,
     net_class_map: bytes | None = None,
+    current_paths: bytes | None = None,
     power_sidecars: dict[str, bytes] | None = None,
 ) -> Path:
     """Create a ZIP containing the KiCad project files.
@@ -1011,7 +1017,11 @@ def _create_project_zip(
         aliases,
     )
     if power_sidecars is None:
-        power_sidecars = _power_sidecars(pcb_path, project_root)
+        power_sidecars = _power_sidecars(
+            pcb_path, project_root, include_current_paths=current_paths is None
+        )
+    if current_paths is not None:
+        power_sidecars = {**power_sidecars, ".current_paths.json": current_paths}
     delivered_board = Path(layout.names[identity.pcb])
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for source in project_files:
@@ -1721,6 +1731,8 @@ class ManufacturingPackage:
         self._prior_simulation_files: dict[Path, str] = {}
         self._staged_simulation_evidence: Any | None = None
         self._simulation_evidence_prepared: bool = False
+        # Issue #10539: bundle-relative evidence paths the current export wrote.
+        self._packaged_simulation_files: set[str] = set()
 
     @property
     def _lookup_pcb_path(self) -> Path:
@@ -3302,14 +3314,11 @@ class ManufacturingPackage:
             logger.warning(msg)
             result.warnings.append(msg)
         try:
-            from ..router.current_paths import (
-                discover_current_paths_sidecar,
-                load_current_path_specs,
-            )
+            from ..router.current_paths import parse_current_path_specs
 
-            cpath = discover_current_paths_sidecar(pcb_path)
-            if cpath is not None:
-                exempt |= {spec.net_name for spec in load_current_path_specs(cpath)}
+            if self._current_paths_input is not None:
+                _, raw = self._current_paths_input
+                exempt |= {spec.net_name for spec in parse_current_path_specs(json.loads(raw))}
         except Exception as e:  # noqa: BLE001
             msg = f"ignoring unreadable current-paths sidecar for ampacity rules: {e}"
             logger.warning(msg)
@@ -3383,17 +3392,32 @@ class ManufacturingPackage:
         pcb = self._lookup_pcb_path
         board_dir = pcb.parent.resolve()
         path = config.net_class_map_path or _discover_net_class_map_sidecar(board_dir / pcb.name)
+        return self._read_sidecar_input(path, "Net-class map", config.net_class_map_path is None)
+
+    @cached_property
+    def _current_paths_input(self) -> tuple[Path, bytes] | None:
+        from ..router.current_paths import discover_current_paths_sidecar
+
+        pcb = self._lookup_pcb_path
+        path = discover_current_paths_sidecar(pcb.parent.resolve() / pcb.name)
+        return self._read_sidecar_input(path, "Current paths", True)
+
+    def _read_sidecar_input(
+        self, path: Path | None, label: str, discovered: bool
+    ) -> tuple[Path, bytes] | None:
         if path is None:
             return None
+        config = self._reviewed.live_config if self._reviewed is not None else self.config
+        board_dir = self._lookup_pcb_path.parent.resolve()
         boundary = (config.project_root or board_dir).resolve()
-        if config.project_root is None and config.net_class_map_path is None:
+        if config.project_root is None and discovered:
             # Discovery also supports a sibling output directory. Keep the
             # literal directory as the boundary so a symlink cannot move it.
             if path.parent == board_dir.parent / "output":
                 boundary = board_dir.parent / "output"
         resolved = path.resolve()
         if not resolved.is_relative_to(boundary):
-            raise PermissionError(f"Net-class map {path} resolves outside {boundary}")
+            raise PermissionError(f"{label} {path} resolves outside {boundary}")
         return resolved, resolved.read_bytes()
 
     def _load_net_classes(self, result: ManufacturingResult) -> list | None:
@@ -4451,6 +4475,7 @@ class ManufacturingPackage:
                     result.simulation_evidence,
                     native_drc,
                     non_native_drc=non_native_drc,
+                    packaged=self._packaged_simulation_files,
                 )
             )
 
@@ -4489,6 +4514,7 @@ class ManufacturingPackage:
         """Create ZIP of KiCad project files."""
         try:
             selected = self._net_class_map_input
+            paths = self._current_paths_input if self.config.archive_current_paths else None
             config = self._reviewed.live_config if self._reviewed is not None else self.config
             result.project_zip_path = _create_project_zip(
                 self.pcb_path,
@@ -4497,7 +4523,12 @@ class ManufacturingPackage:
                 schematic_path=self.schematic_path,
                 project_root=self.config.project_root,
                 net_class_map=selected[1] if selected is not None else None,
-                power_sidecars=_power_sidecars(self._lookup_pcb_path, config.project_root),
+                current_paths=paths[1] if paths is not None else None,
+                # The check and ZIP share the captured declaration above. During
+                # readiness the selected declaration is supplied by normalization.
+                power_sidecars=_power_sidecars(
+                    self._lookup_pcb_path, config.project_root, include_current_paths=False
+                ),
             )
         except Exception as e:
             result.errors.append(f"Project ZIP creation failed: {e}")
@@ -4567,17 +4598,34 @@ class ManufacturingPackage:
             # after preflight. Publication protects later edits against the seed.
             _check_simulation_destinations(out_dir, prior.keys() | new_rel_paths, prior)
             _remove_simulation_files(out_dir, prior.keys() - new_rel_paths)
-            if evidence is None:
-                return
-            for rel, data in new_files.items():
-                path = out_dir / rel
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
-                result.simulation_paths.append(path)
         except OSError as e:
             result.errors.append(f"Simulation evidence packaging failed: {e}")
             return
-        result.simulation = evidence.to_dict()
+        self._packaged_simulation_files = set()
+        if evidence is None:
+            return
+        # Issue #10539: a file that cannot be written (a path too long, a full
+        # disk) is a warning, so packaging never changes the export outcome.
+        # The loop records a path only after its write, and the manifest and
+        # README list only what reached the bundle.
+        for rel, data in new_files.items():
+            path = out_dir / rel
+            opened = False
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("wb") as stream:
+                    opened = True
+                    stream.write(data)
+            except OSError as e:
+                # Drop partial bytes and any seeded copy from the private
+                # candidate so its contents agree with the pruned manifest.
+                if opened or Path(rel) in prior:
+                    path.unlink(missing_ok=True)
+                result.warnings.append(f"Simulation evidence not packaged: {rel}: {e}")
+                continue
+            self._packaged_simulation_files.add(rel)
+            result.simulation_paths.append(path)
+        result.simulation = evidence.to_dict(self._packaged_simulation_files)
         result.simulation_evidence = evidence
         result.warnings.extend(evidence.warning_lines())
 
