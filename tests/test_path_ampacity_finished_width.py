@@ -623,6 +623,7 @@ class TestMatchedBarsAtOneOunce:
         assert record["thermal_current_a"] == pytest.approx(RMS_A)
         (element,) = record["elements"]
         assert element["kind"] == "group"
+        assert "segment_uuid" not in element
         assert element["layer"].split("+") == [m["layer"] for m in element["members"]]
         assert {m["layer"] for m in element["members"]} == {"F.Cu", "B.Cu"}
         assert element["copper_weight_oz"] == 1.0
@@ -658,6 +659,20 @@ class TestMatchedBarsAtTwoOunces:
 
 
 class TestSingleSidedNeck:
+    @pytest.mark.parametrize("width", [5.5, 15.0])
+    @pytest.mark.parametrize("item_uuid", ["", "54f48fd8-3682-4739-9287-10de9fbb4105"])
+    def test_track_row_identifies_its_source_when_available(self, width, item_uuid) -> None:
+        pcb = _straight_pcb(width)
+        (track,) = pcb.segments
+        track.uuid = item_uuid
+        rule = PathAmpacityRule([_bank_spec()], manufacturer_id="jlcpcb")
+        rule.check(pcb, _jlcpcb(1.0))
+        (row,) = _screening(rule)["elements"]
+        if item_uuid:
+            assert row["segment_uuid"] == item_uuid
+        else:
+            assert "segment_uuid" not in row
+
     def test_neck_passing_nominally_fails_at_finished_width(self) -> None:
         rule = PathAmpacityRule([_bank_spec()], manufacturer_id="jlcpcb")
         results = rule.check(_straight_pcb(11.5), _jlcpcb(1.0))
@@ -1317,6 +1332,7 @@ class TestCapJoint:
         assert {v.margin_status for v in at_pinch} == {MARGIN_FINISHED_WIDTH_SHORTFALL}
         joints = [e for e in _screening(rule, "force")["elements"] if e["kind"] == "joint"]
         assert joints
+        assert all("segment_uuid" not in e for e in joints)
         chord = (0.4**2 - gap**2) ** 0.5
         assert all(e["artwork_width_mm"] == pytest.approx(chord) for e in joints)
         assert all(e["derated_width_mm"] == pytest.approx(0.8 * chord) for e in joints)
@@ -1375,6 +1391,7 @@ class TestOperatingCaseElement:
             assert record["status"] == MARGIN_FINISHED_WIDTH_SHORTFALL
             (element,) = record["elements"]
             assert element["location"] == [40.0, 50.0]
+            assert element["segment_uuid"] == next(s.uuid for s in pcb.segments if s.width == 2.5)
             assert element["required_width_mm"] == pytest.approx(2.033, abs=1e-3)
 
     def test_a_class_confirmed_minimum_clears_the_shared_feed(self) -> None:
@@ -1439,6 +1456,9 @@ class TestButtressWireCredit:
         # The bare hole-to-pad stubs fail nominally; the wired span does not.
         wired = [e for e in _screening(rule, "FORCE")["elements"] if e["wire_credit_mm"]]
         assert len(wired) == 1
+        (track,) = pcb.segments
+        assert track.uuid
+        assert {e["segment_uuid"] for e in _screening(rule, "FORCE")["elements"]} == {track.uuid}
         (span,) = wired
         assert span["wire_credit_mm"] == pytest.approx(credit, abs=0.1)
         assert span["artwork_width_mm"] == 13.0

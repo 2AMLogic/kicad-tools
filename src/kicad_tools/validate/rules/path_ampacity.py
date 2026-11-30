@@ -267,6 +267,7 @@ class _WidthRow(NamedTuple):
     tolerance: TraceWidthTolerance | None = None
     tolerance_source: str | None = None
     member_tolerances: tuple[TraceWidthTolerance | None, ...] = ()
+    segment_uuid: str | None = None
 
     @property
     def effective_width_mm(self) -> float:
@@ -310,6 +311,8 @@ class _WidthRow(NamedTuple):
             "required_width_mm": self.required_width_mm,
             "status": self.status,
         }
+        if self.segment_uuid:
+            data["segment_uuid"] = self.segment_uuid
         if self.capacity is not None:
             data["capacity"] = self.capacity
         if self.derated_capacity is not None:
@@ -727,6 +730,7 @@ class PathAmpacityRule(DRCRule):
                     derated_width_mm = derated_copper_mm + credit_mm
                     row = _WidthRow(
                         kind="joint" if pinch is not None else "track",
+                        segment_uuid=getattr(segment, "uuid", None) if pinch is None else None,
                         layer=layer,
                         artwork_width_mm=actual_width_mm,
                         derated_width_mm=derated_width_mm,
@@ -1429,6 +1433,7 @@ class PathAmpacityRule(DRCRule):
             derated_copper, tolerance, source = self._screen_width(width, bindings)
             row = _WidthRow(
                 kind=kind,
+                segment_uuid=getattr(segment, "uuid", None) if kind == "track" else None,
                 layer=layer,
                 artwork_width_mm=width,
                 derated_width_mm=derated_copper + span.credit_mm,
