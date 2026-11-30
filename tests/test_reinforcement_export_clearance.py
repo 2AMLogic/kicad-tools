@@ -1020,3 +1020,33 @@ def test_package_without_sidecar_is_unchanged(tmp_path: Path):
     result = pkg.export(tmp_path / "out", dry_run=True)
     assert result.preflight_results == []
     assert result.reinforcement_clearance is None
+
+
+@pytest.mark.parametrize("refill", ["empty", "same_net", "unattributed"])
+def test_span_reports_backing_from_the_final_copper_image(tmp_path, refill):
+    copper = copper_back()
+    copper.clear()
+    copper.flash(14, 10, "R,2.0X3.0")
+    if refill != "empty":
+        copper.dark()
+        if refill == "same_net":
+            copper.attribute(net="PGND")
+        copper.flash(14, 10, "R,2.0X3.0")
+    archive = write_archive(tmp_path / "board.zip", members({"B.Cu": copper}))
+    report = measure_reinforcement_clearance(archive, [wire()]).to_dict()
+    span = opening(report, "PGND_WIRE", "span", "B")
+    backing = span["copper_backing"]
+    assert backing["opening_area_mm2"] > 4.8
+    assert backing["outside_own_net_mm2"] == pytest.approx(0 if refill == "same_net" else 4.8)
+    assert backing["unattributed_within_outside_mm2"] == pytest.approx(
+        4.8 if refill == "unattributed" else 0
+    )
+    assert opening(report, "PGND_WIRE", "anchor", "B", 1)["copper_backing"] is None
+
+
+def test_missing_span_has_no_backing_measurement(tmp_path):
+    archive = write_archive(tmp_path / "board.zip", members({"B.Mask": mask_back(strip=())}))
+    report = measure_reinforcement_clearance(archive, [wire()]).to_dict()
+    span = opening(report, "PGND_WIRE", "span", "B")
+    assert span["status"] == "incomplete"
+    assert span["copper_backing"] is None

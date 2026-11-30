@@ -21,6 +21,10 @@ says whether that is a positive area: a shifted strip that crosses foreign
 copper reads ``0.0`` with ``exposed`` true, an edge contact ``0.0`` with
 ``exposed`` false.
 
+**Span backing.** For a registered strip, the area outside the run's own X2
+copper identifies mask overhang or a gap in the backing. The portion over
+unattributed copper is recorded separately. Areas exclude the anchor openings.
+
 **No verdict.** The numbers are nominal geometry for engineering review. No
 voltage or creepage threshold is applied, the board-specific electrical spacing
 decision stays where it was, and the existing fabrication checks do not read
@@ -165,6 +169,7 @@ class OpeningMeasurement:
     detail: str | None
     all_copper: ClearanceMinimum
     exposed: ClearanceMinimum
+    copper_backing: dict[str, float] | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -177,6 +182,7 @@ class OpeningMeasurement:
             "detail": self.detail,
             "all_copper": self.all_copper.to_dict(),
             "exposed": self.exposed.to_dict(),
+            "copper_backing": self.copper_backing,
         }
 
 
@@ -394,14 +400,32 @@ class _Face:
         own = self.by_net.get(net)
         if not own:
             return False
-        if net not in self._own_trees:
-            self._own_trees[net] = STRtree([feature.geometry for feature in own])
         minx, miny, maxx, maxy = point.bounds
         window = box(minx - tolerance, miny - tolerance, maxx + tolerance, maxy + tolerance)
         return any(
-            own[int(i)].geometry.distance(point) <= tolerance
-            for i in self._own_trees[net].query(window)
+            geometry.distance(point) <= tolerance for geometry in self._own_in_window(net, window)
         )
+
+    def _own_in_window(self, net: str, window: Any) -> list[Any]:
+        own = self.by_net[net]
+        if net not in self._own_trees:
+            self._own_trees[net] = STRtree([feature.geometry for feature in own])
+        return [own[int(i)].geometry for i in self._own_trees[net].query(window)]
+
+    def span_backing(self, opening: Any, net: str) -> dict[str, float]:
+        """Nominal opening area outside attributed backing, including unknown attribution."""
+        outside = opening.difference(unary_union(self._own_in_window(net, opening)))
+        unknown_area = 0.0
+        if not outside.is_empty:
+            _, unknown, _ = self.candidates(None, exposed_only=False)
+            pieces = [g for g in unknown if g.intersects(outside)]
+            if pieces:
+                unknown_area = outside.intersection(unary_union(pieces)).area
+        return {
+            "opening_area_mm2": round(opening.area, 6),
+            "outside_own_net_mm2": round(outside.area, 6),
+            "unattributed_within_outside_mm2": round(unknown_area, 6),
+        }
 
     def anchor_opening(self, point: Any, tolerance: float) -> list[GerberFeature]:
         """Mask flashes and regions standing on ``point``; strip strokes are not anchor openings."""
@@ -825,7 +849,9 @@ def _span(plan: _RunPlan, face: _Face, origin: list[float], tolerance: float) ->
         return fail(
             "opening_not_plotted", "the plotted strip lies wholly within the anchor openings"
         )
-    return _measured(opening, "span", face, plan.run.net, None, None, origin, plan.run.label)
+    measurement = _measured(opening, "span", face, plan.run.net, None, None, origin, plan.run.label)
+    measurement.copper_backing = face.span_backing(opening, plan.run.net)
+    return measurement
 
 
 def _anchor(
