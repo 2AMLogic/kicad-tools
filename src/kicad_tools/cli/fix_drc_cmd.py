@@ -3303,7 +3303,11 @@ def _get_drc_report(
 
 
 def _board_gap_policy(pcb, manufacturer, layers):
-    from kicad_tools.cli.check_cmd import _resolve_fab_gap_policy, stackup_copper_oz
+    from kicad_tools.cli.check_cmd import (
+        _named_construction,
+        _resolve_fab_gap_policy,
+        stackup_copper_oz,
+    )
 
     outer, inner = stackup_copper_oz(pcb)
     return outer, _resolve_fab_gap_policy(
@@ -3313,6 +3317,7 @@ def _board_gap_policy(pcb, manufacturer, layers):
         inner,
         outer if outer is not None else 1.0,
         len(pcb.copper_layers),
+        construction=_named_construction(pcb, manufacturer),
     )
 
 

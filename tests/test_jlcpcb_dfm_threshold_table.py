@@ -11,7 +11,11 @@ import pytest
 
 from kicad_tools.cli.check_cmd import _apply_dfm_table
 from kicad_tools.manufacturers import get_profile
-from kicad_tools.manufacturers.base import DFM_OPTIONAL_THRESHOLD_NAMES, DFM_THRESHOLD_NAMES
+from kicad_tools.manufacturers.base import (
+    DFM_OPTIONAL_THRESHOLD_NAMES,
+    DFM_OZ_SNAP_TOLERANCE,
+    DFM_THRESHOLD_NAMES,
+)
 
 
 @pytest.fixture(scope="module")
@@ -28,12 +32,18 @@ def test_table_has_version(table):
 def test_every_threshold_has_provenance(table):
     for entry in table.entries:
         names = set(entry.thresholds)
-        assert set(DFM_THRESHOLD_NAMES) <= names
         assert names - set(DFM_THRESHOLD_NAMES) <= set(DFM_OPTIONAL_THRESHOLD_NAMES)
         for name, th in entry.thresholds.items():
             assert th.source_url.startswith("http"), (entry.key, name)
             assert len(th.retrieved) == 10 and th.retrieved[4] == "-", (entry.key, name)
             assert th.basis in {"capability_page", "observed_jlcdfm"}
+        if entry.construction is None:
+            # A weight-keyed entry carries every required number (#8839).
+            assert set(DFM_THRESHOLD_NAMES) <= names, entry.key
+        else:
+            # A construction entry may leave an unsourced number out (#10925),
+            # but only explicitly: what it omits is exactly ``unsourced``.
+            assert set(DFM_THRESHOLD_NAMES) - names == set(entry.unsourced_thresholds)
 
 
 def test_every_design_rule_stackup_is_covered(table):
@@ -174,9 +184,9 @@ def test_observed_warning_basis_recorded():
 
 
 # Bump ``version`` in jlcpcb.yaml AND this digest together when any number,
-# ``source_url`` or ``retrieved`` date changes (the digest covers provenance,
-# not just the millimetre values).
-_PINNED = (4, "5688079a56c40cec")
+# ``source_url``, ``retrieved`` date or ``construction`` binding changes (the
+# digest covers provenance, not just the millimetre values).
+_PINNED = (5, "435336164909de55")
 
 
 def _digest(table) -> str:
@@ -186,6 +196,7 @@ def _digest(table) -> str:
             e.layers,
             e.outer_oz,
             e.inner_oz,
+            e.construction,
             n,
             t.danger_mm,
             t.warning_mm,
@@ -237,9 +248,14 @@ _FLOOR_FIELDS = {
 }
 
 
-def _table_stackups():
+def _weight_keyed_entries():
+    """Entries the oz snap resolves; construction entries are exact-id only (#10925)."""
     t = get_profile("jlcpcb").dfm_thresholds
-    return [(e.layers, e.outer_oz, e.inner_oz) for e in t.entries]
+    return [e for e in t.entries if e.construction is None]
+
+
+def _table_stackups():
+    return [(e.layers, e.outer_oz, e.inner_oz) for e in _weight_keyed_entries()]
 
 
 @pytest.mark.parametrize("stackup", _table_stackups())
@@ -408,3 +424,376 @@ def test_trace_width_warning_is_applied_without_moving_the_error_floor():
     assert rules.min_trace_width_mm == pytest.approx(0.1016)  # error floor unchanged
     assert p.get_design_rules(2, 1.0).trace_width_warning_mm is None
     assert p.get_design_rules(6, 1.0).trace_width_warning_mm is None
+
+
+# --- Issue #10925: a named factory construction binds to its own process table
+
+_EVIDENCE = _REPO / "tests/fixtures/fab_dfm_parity"
+_CAPABILITIES = json.loads((_EVIDENCE / "jlcpcb_capabilities_2026-11-30.json").read_text())
+_GUIDE = json.loads((_EVIDENCE / "jlcpcb_copper_weight_guide_2026-11-30.json").read_text())
+_CAPABILITY_URL = "https://jlcpcb.com/capabilities/pcb-capabilities"
+_FINISHED_2_2_INNER_OZ = 0.061 / 0.035  # 1.742857 oz: the finished copper, not the order weight
+
+
+def _construction_entry(factory_id: str):
+    entry = get_profile("jlcpcb").get_dfm_entry(
+        4, 2.0, _FINISHED_2_2_INNER_OZ, construction=factory_id
+    )
+    assert entry is not None and entry.construction == factory_id
+    return entry
+
+
+def test_finished_inner_copper_is_not_the_order_weight():
+    """0.061 mm is 1.74 oz: 0.26 oz from the 2 oz order, well outside the snap."""
+    assert abs(_FINISHED_2_2_INNER_OZ - 2.0) > DFM_OZ_SNAP_TOLERANCE
+
+
+@pytest.mark.parametrize(
+    "factory_id,key",
+    [("JLC041621-3313", "4layer_2oz_inner1oz"), ("JLC041622-3313", "4layer_2oz_inner2oz")],
+)
+def test_heavy_inner_constructions_bind_to_their_own_entry(factory_id, key):
+    assert _construction_entry(factory_id).key == key
+
+
+@pytest.mark.parametrize(
+    "stackup",
+    [(4, 2.0, 1.0), (4, 2.0, 2.0), (4, 2.0, _FINISHED_2_2_INNER_OZ), (4, 2.0, 0.030 / 0.035)],
+)
+def test_construction_entries_never_resolve_by_weight(stackup):
+    """Neither the nominal order weights nor the finished copper snap to them."""
+    p = get_profile("jlcpcb")
+    assert p.get_dfm_entry(*stackup) is None
+    assert p.dfm_thresholds.lookup(*stackup) is None
+
+
+def test_construction_lookup_is_exact_not_nearest():
+    p = get_profile("jlcpcb")
+    # An id with no entry falls through to the weight snap (unchanged) ...
+    e = p.get_dfm_entry(4, 1.0, 0.5, construction="JLC04161H-3313")
+    assert e is not None and e.key == "4layer_1oz" and e.construction is None
+    # ... and so does a typo, a wrong layer count, or any other thickness-less id.
+    assert p.get_dfm_entry(4, 2.0, _FINISHED_2_2_INNER_OZ, construction="JLC041622-9999") is None
+    assert p.get_dfm_entry(6, 2.0, _FINISHED_2_2_INNER_OZ, construction="JLC041622-3313") is None
+    assert p.get_dfm_entry(4, 2.0, _FINISHED_2_2_INNER_OZ, construction="") is None
+
+
+def test_2_2_construction_inner_floor_is_sourced_and_applied():
+    p = get_profile("jlcpcb")
+    entry = _construction_entry("JLC041622-3313")
+    assert entry.thresholds["inner_trace_spacing"].danger_mm == pytest.approx(0.15)
+    assert entry.thresholds["inner_trace_spacing"].basis == "capability_page"
+    eff = p.get_design_rules(4, 2.0, construction="JLC041622-3313")
+    assert eff.min_clearance_mm == pytest.approx(0.15)  # outer
+    assert eff.min_inner_clearance_mm == pytest.approx(0.15)  # tightened from the 0.1016 preset
+    # Without the construction the same 2 oz preset keeps its 0.1016 mm inner floor.
+    assert p.get_design_rules(4, 2.0).min_inner_clearance_mm == pytest.approx(0.1016)
+
+
+def test_2_1_construction_inner_floor_only_tightens():
+    p = get_profile("jlcpcb")
+    entry = _construction_entry("JLC041621-3313")
+    assert entry.thresholds["inner_trace_spacing"].danger_mm == pytest.approx(0.09)
+    eff = p.get_design_rules(4, 2.0, construction="JLC041621-3313")
+    assert eff.min_inner_clearance_mm == pytest.approx(0.1016)  # max(0.1016, 0.09)
+    assert eff.min_clearance_mm == pytest.approx(0.15)
+
+
+def test_inner_and_outer_floors_are_not_applied_to_each_other():
+    from dataclasses import replace
+
+    p = get_profile("jlcpcb")
+    entry = _construction_entry("JLC041621-3313")  # outer 0.15, inner 0.09
+    loose = replace(
+        p._base_design_rules(4, 2.0), min_clearance_mm=0.05, min_inner_clearance_mm=0.05
+    )
+    eff = p.apply_dfm_floors(loose, entry)
+    assert eff.min_clearance_mm == pytest.approx(0.15)  # from trace_spacing only
+    assert eff.min_inner_clearance_mm == pytest.approx(0.09)  # from inner_trace_spacing only
+    # Inner layers sharing the outer floor stay that way when the inner figure is looser.
+    shared = replace(p._base_design_rules(4, 2.0), min_inner_clearance_mm=None)
+    assert p.apply_dfm_floors(shared, entry).min_inner_clearance_mm is None
+
+
+def test_unsourced_annular_ring_via_leaves_the_profile_floor():
+    entry = _construction_entry("JLC041622-3313")
+    assert entry.unsourced_thresholds == ("annular_ring_via",)
+    p = get_profile("jlcpcb")
+    eff = p.get_design_rules(4, 2.0, construction="JLC041622-3313")
+    assert eff.min_annular_ring_mm == pytest.approx(
+        p._base_design_rules(4, 2.0).min_annular_ring_mm
+    )
+    assert eff.min_annular_ring_mm == pytest.approx(0.10)
+
+
+@pytest.mark.parametrize("factory_id", ["JLC041621-3313", "JLC041622-3313"])
+def test_construction_entries_match_the_committed_evidence(factory_id):
+    """Every number is read off the captured pages (or the #9421 JLCDFM read)."""
+    rows = _CAPABILITIES["rows"]
+    t = _construction_entry(factory_id).thresholds
+
+    def capability_page(th) -> bool:
+        return (
+            th.basis == "capability_page"
+            and th.source_url == _CAPABILITY_URL
+            and th.retrieved == _CAPABILITIES["retrieved"]
+        )
+
+    # "Min. track width and spacing (2 oz) ... Multilayer: 0.15 / 0.15 mm (6 / 6 mil)"
+    assert "Multilayer: 0.15 / 0.15 mm" in rows["min_track_width_and_spacing_2oz"]["description"]
+    assert t["trace_spacing"].danger_mm == pytest.approx(0.15) and capability_page(
+        t["trace_spacing"]
+    )
+    # The inner floor follows the inner copper's weight: 2 oz for the 2/2 build, 1 oz for 2/1.
+    inner_oz = _construction_entry(factory_id).inner_oz
+    inner_mm = {2.0: 0.15, 1.0: 0.09}[inner_oz]
+    row = rows[f"min_track_width_and_spacing_{inner_oz:g}oz"]
+    assert f"Multilayer: {inner_mm:.2f} / {inner_mm:.2f} mm" in row["description"]
+    assert t["inner_trace_spacing"].danger_mm == pytest.approx(inner_mm)
+    assert capability_page(t["inner_trace_spacing"])
+    guide = {r["copper_weight"]: r for r in _GUIDE["design_rules_min_trace_width_space"]}
+    assert guide["0.5oz or 1oz"]["min_trace_width_space"].startswith("0.09 mm")
+    assert guide["0.5oz or 1oz"]["applicable_pcb_type"] == "≥ 4 layers FR4"
+    # The guide's 2 oz row is its any-layer figure; the page's Multilayer row governs (#8865).
+    assert guide["2oz"]["min_trace_width_space"].startswith("0.16 mm")
+    assert rows["finished_inner_layer_copper"]["capability"] == "0.5 oz / 1 oz / 2 oz"
+    assert [r for r in _GUIDE["available_copper_weights"] if r["layer"] == "Inner layer"][0][
+        "available_copper_weight"
+    ] == "0.5oz (default), 1oz, 2oz"
+    # Same-net spacing is a separate, labelled figure.
+    assert rows["same_net_track_spacing"]["capability"] == "0.25mm"
+    assert t["same_net_spacing"].danger_mm == pytest.approx(0.25) and capability_page(
+        t["same_net_spacing"]
+    )
+    assert rows["smd_pad_to_pad_clearance_different_nets"]["capability"] == "0.15mm"
+    assert t["pad_spacing"].danger_mm == pytest.approx(0.15) and capability_page(t["pad_spacing"])
+    assert "2 oz: 0.254 mm or above" in rows["pth_annular_ring"]["description"]
+    assert t["annular_ring_pth"].danger_mm == pytest.approx(0.254) and capability_page(
+        t["annular_ring_pth"]
+    )
+    assert "2oz: Min. pad spacing: 0.20 mm" in rows["soldermask_bridge"]["description"]
+    assert t["mask_bridge"].danger_mm == pytest.approx(0.2) and capability_page(t["mask_bridge"])
+    th = t["tht_smd_spacing"]
+    assert (th.danger_mm, th.warning_mm, th.basis) == (2.032, 3.05, "observed_jlcdfm")
+    assert th.source_url == "https://github.com/2AMLogic/kicad-tools/issues/9421"
+    # The page states the via as a hole/diameter pair, not a ring: nothing was invented.
+    assert (
+        "0.15 mm hole size / 0.25 mm via diameter"
+        in rows["min_via_hole_size_diameter"]["description"]
+    )
+    assert "annular_ring_via" not in t
+
+
+def test_spacing_scopes_label_layers_and_nets():
+    from kicad_tools.manufacturers.base import DFM_SPACING_SCOPES
+
+    assert DFM_SPACING_SCOPES == {
+        "trace_spacing": ("outer", "unlike_net"),
+        "inner_trace_spacing": ("inner", "unlike_net"),
+        "pad_spacing": ("outer", "unlike_net"),
+        "same_net_spacing": (None, "same_net"),
+    }
+
+
+def test_check_receipt_names_the_construction_and_resolved_entry():
+    cw: dict = {}
+    c = _checker(copper_oz=2.0)
+    assert (
+        _apply_dfm_table(
+            c, "jlcpcb", 4, 2.0, _FINISHED_2_2_INNER_OZ, 2.0, cw, construction="JLC041622-3313"
+        )
+        is False
+    )
+    dfm = cw["dfm_table"]
+    assert dfm["version"] == 5
+    assert dfm["construction"] == "JLC041622-3313"
+    assert dfm["resolved_by"] == "construction"
+    assert dfm["entry"] == "4layer_2oz_inner2oz"
+    assert dfm["stackup"] == "4-layer, 2oz outer / 1.74286oz inner, construction JLC041622-3313"
+    assert dfm["unsourced"] == ["annular_ring_via"]
+    assert c.design_rules.min_inner_clearance_mm == pytest.approx(0.15)
+
+
+def test_receipt_labels_same_net_and_unlike_net_spacings_apart():
+    cw: dict = {}
+    c = _checker(copper_oz=2.0)
+    _apply_dfm_table(
+        c, "jlcpcb", 4, 2.0, _FINISHED_2_2_INNER_OZ, 2.0, cw, construction="JLC041622-3313"
+    )
+    th = cw["dfm_table"]["thresholds"]
+    assert th["trace_spacing"]["scope"] == {"layers": "outer", "nets": "unlike_net"}
+    assert th["inner_trace_spacing"]["scope"] == {"layers": "inner", "nets": "unlike_net"}
+    assert th["same_net_spacing"]["scope"] == {"layers": None, "nets": "same_net"}
+    assert th["pad_spacing"]["scope"] == {"layers": "outer", "nets": "unlike_net"}
+    assert "scope" not in th["mask_bridge"]
+    assert cw["dfm_table"]["same_net_distinction"].startswith(
+        "sourced: same_net_spacing 0.25 mm (capability_page)"
+    )
+
+
+def test_receipt_says_the_same_net_distinction_is_unsourced_where_it_is():
+    cw: dict = {}
+    c = _checker(copper_oz=1.0)
+    _apply_dfm_table(c, "jlcpcb", 4, 1.0, 0.5, 1.0, cw)
+    dfm = cw["dfm_table"]
+    assert (dfm["entry"], dfm["construction"], dfm["resolved_by"]) == ("4layer_1oz", None, "weight")
+    assert dfm["unsourced"] == []
+    assert dfm["same_net_distinction"].startswith("unsourced:")
+
+
+def test_70_61_board_without_a_construction_stays_incomplete(capsys):
+    cw: dict = {}
+    c = _checker(copper_oz=2.0)
+    assert _apply_dfm_table(c, "jlcpcb", 4, 2.0, _FINISHED_2_2_INNER_OZ, 2.0, cw) is True
+    assert cw["dfm_table"]["entry"] is None and cw["dfm_table"]["construction"] is None
+    assert "INCOMPLETE" in capsys.readouterr().err
+
+
+def test_construction_without_a_table_entry_stays_incomplete(monkeypatch, capsys):
+    """The fallback the issue allows: binding shipped, entries not yet sourced."""
+    from kicad_tools.manufacturers.base import DfmThresholdTable
+
+    profile = get_profile("jlcpcb")
+    base = profile.dfm_thresholds
+    monkeypatch.setattr(
+        profile,
+        "dfm_thresholds",
+        DfmThresholdTable(
+            version=base.version, entries=tuple(e for e in base.entries if not e.construction)
+        ),
+    )
+    cw: dict = {}
+    c = _checker(copper_oz=2.0)
+    assert (
+        _apply_dfm_table(
+            c, "jlcpcb", 4, 2.0, _FINISHED_2_2_INNER_OZ, 2.0, cw, construction="JLC041622-3313"
+        )
+        is True
+    )
+    dfm = cw["dfm_table"]
+    assert dfm["entry"] is None and dfm["construction"] == "JLC041622-3313"
+    assert dfm["resolved_by"] == "weight"
+    assert "no DFM threshold entry for construction JLC041622-3313" in dfm["reason"]
+    assert "INCOMPLETE" in capsys.readouterr().err
+
+
+def test_unsourced_number_is_named_on_stderr(capsys):
+    cw: dict = {}
+    c = _checker(copper_oz=2.0)
+    _apply_dfm_table(
+        c, "jlcpcb", 4, 2.0, _FINISHED_2_2_INNER_OZ, 2.0, cw, construction="JLC041622-3313"
+    )
+    err = capsys.readouterr().err
+    assert "INCOMPLETE" not in err
+    assert "no sourced number for annular_ring_via" in err
+
+
+def test_dru_for_the_2_2_construction_carries_one_0_15_clearance():
+    from kicad_tools.manufacturers.dru_generator import generate_dru
+
+    p = get_profile("jlcpcb")
+    dru = generate_dru(p.get_design_rules(4, 2.0, construction="JLC041622-3313"), "JLCPCB")
+    assert '(rule "Clearance - JLCPCB"' in dru  # one rule: inner == outer for the 2/2 build
+    assert "(constraint clearance (min 0.15mm))" in dru
+    assert "Clearance (inner)" not in dru and "Clearance (outer)" not in dru
+    # The weight-keyed 2 oz preset still splits: 0.15 outer / 0.1016 inner.
+    weight_keyed = generate_dru(p.get_design_rules(4, 2.0), "JLCPCB")
+    assert '(rule "Clearance (inner) - JLCPCB"' in weight_keyed and "0.1016mm" in weight_keyed
+
+
+# Two different-net In1.Cu tracks whose edges are 0.1275 mm apart -- the J5
+# pad-to-plane gap of Issue #10925.
+_INNER_PAIR_0_1275 = """
+  (net 1 "A") (net 2 "B")
+  (segment (start 5 5) (end 15 5) (width 0.2) (layer "In1.Cu") (net 1))
+  (segment (start 5 5.3275) (end 15 5.3275) (width 0.2) (layer "In1.Cu") (net 2))
+"""
+
+
+@pytest.mark.timeout(300)
+def test_0_1275_mm_inner_pair_fails_on_the_2_2_construction(tmp_path, capsys):
+    from kicad_tools.cli.check_cmd import main
+    from tests.test_preflight_stackup_copper import named_board
+
+    path = named_board(tmp_path, "JLC041622-3313", extra=_INNER_PAIR_0_1275)
+    assert (
+        main(
+            [str(path), "--mfr", "jlcpcb", "--only", "clearance", "--drc-only", "--format", "json"]
+        )
+        != 0
+    )
+    out = capsys.readouterr().out
+    report = json.loads(out[out.index("{") :])
+    dfm = report["copper_weights"]["dfm_table"]
+    assert (dfm["construction"], dfm["entry"]) == ("JLC041622-3313", "4layer_2oz_inner2oz")
+    assert report["verdict"] != "incomplete"
+    # Ampacity still reads the finished copper, not the nominal order weight.
+    assert report["copper_weights"]["inner"]["oz"] == pytest.approx(_FINISHED_2_2_INNER_OZ)
+    pair = [v for v in report["violations"] if v["rule_id"].startswith("clearance")]
+    assert pair, "0.1275 mm between different nets on In1.Cu must fail the 0.15 mm inner floor"
+    assert all(v["layer"] == "In1.Cu" for v in pair)
+    assert all(v["actual_value"] == pytest.approx(0.1275) for v in pair)
+    assert all(v["required_value"] == pytest.approx(0.15) for v in pair)
+
+
+@pytest.mark.timeout(300)
+def test_same_inner_pair_passes_on_a_1_0_5_board(tmp_path, capsys):
+    from kicad_tools.cli.check_cmd import main
+    from tests.test_preflight_stackup_copper import named_board
+
+    path = named_board(tmp_path, "JLC04161H-3313", extra=_INNER_PAIR_0_1275)
+    main([str(path), "--mfr", "jlcpcb", "--only", "clearance", "--drc-only", "--format", "json"])
+    out = capsys.readouterr().out
+    report = json.loads(out[out.index("{") :])
+    dfm = report["copper_weights"]["dfm_table"]
+    assert (dfm["construction"], dfm["entry"], dfm["resolved_by"]) == (
+        "JLC04161H-3313",
+        "4layer_1oz",
+        "weight",
+    )
+    assert not [v for v in report["violations"] if v["rule_id"].startswith("clearance")]
+    assert report["verdict"] == "pass"
+
+
+@pytest.mark.timeout(300)
+def test_70_61_copper_that_is_not_the_construction_stays_incomplete(tmp_path, capsys):
+    from kicad_tools.cli.check_cmd import main
+    from kicad_tools.schema.pcb import PCB
+    from tests.test_preflight_stackup_copper import named_board
+
+    path = named_board(tmp_path, "JLC041622-3313")
+    pcb = PCB.load(path)
+    for node in pcb._sexp.get("setup").get("stackup").find_children("layer"):
+        if node.get_atoms()[0] == "dielectric 1":
+            node.get("thickness").set_value(0, 0.2)  # same copper, another prepreg
+    pcb.save(path)
+    assert (
+        main(
+            [str(path), "--mfr", "jlcpcb", "--only", "clearance", "--drc-only", "--format", "json"]
+        )
+        != 0
+    )
+    out = capsys.readouterr().out
+    report = json.loads(out[out.index("{") :])
+    assert report["verdict"] == "incomplete"
+    assert report["copper_weights"]["dfm_table"]["entry"] is None
+    assert report["copper_weights"]["dfm_table"]["construction"] is None
+
+
+@pytest.mark.timeout(300)
+def test_recognised_copper_at_another_thickness_stays_incomplete(tmp_path, capsys):
+    from kicad_tools.cli.check_cmd import main
+    from tests.test_preflight_stackup_copper import named_board
+
+    path = named_board(tmp_path, "JLC041622-3313", thickness=1.2)
+    assert (
+        main(
+            [str(path), "--mfr", "jlcpcb", "--only", "clearance", "--drc-only", "--format", "json"]
+        )
+        != 0
+    )
+    out = capsys.readouterr().out
+    report = json.loads(out[out.index("{") :])
+    assert report["verdict"] == "incomplete"
+    assert report["copper_weights"]["dfm_table"]["entry"] is None
+    assert report["copper_weights"]["dfm_table"]["construction"] is None

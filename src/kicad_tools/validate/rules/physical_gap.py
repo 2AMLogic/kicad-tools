@@ -182,15 +182,20 @@ class FabGapPolicy:
         return max(self.trace.detection_edge_mm, self.pad.detection_edge_mm)
 
 
-def fab_gap_policy_from_entry(entry) -> FabGapPolicy:
+def fab_gap_policy_from_entry(entry) -> FabGapPolicy | None:
     """Map a ``DfmEntry`` (manufacturers) to a :class:`FabGapPolicy`.
 
     ``warning_mm`` is carried as recorded -- ``None`` when the stackup does
     not record one (:class:`GapBand` documents what that means); the entries'
     inverted-ordering case is handled by :attr:`GapBand.error_edge_mm`.
+    ``None`` when the entry carries neither band's threshold (a construction
+    entry may leave an unsourced number out, Issue #10925): the caller then
+    fails closed exactly as for a missing entry.
     """
-    trace = entry.thresholds["trace_spacing"]
-    pad = entry.thresholds["pad_spacing"]
+    trace = entry.thresholds.get("trace_spacing")
+    pad = entry.thresholds.get("pad_spacing")
+    if trace is None or pad is None:
+        return None
     return FabGapPolicy(
         trace=GapBand(trace.danger_mm, trace.warning_mm),
         pad=GapBand(pad.danger_mm, pad.warning_mm),

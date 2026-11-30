@@ -4,8 +4,13 @@ from pathlib import Path
 
 import pytest
 
-from kicad_tools.export.preflight import PreflightChecker, PreflightConfig
+from kicad_tools.export.preflight import (
+    PreflightChecker,
+    PreflightConfig,
+    resolve_ordered_copper,
+)
 from kicad_tools.manufacturers import get_profile
+from kicad_tools.schema.pcb import PCB
 
 _OUTLINE = """
   (gr_line (start 0 0) (end 50 0) (layer "Edge.Cuts") (width 0.1))
@@ -155,3 +160,152 @@ def test_heavy_inner_wrong_thickness_message_names_offered_thickness(tmp_path):
     assert "1.2 mm board thickness" in result.message
     assert "only at 1.6 mm" in result.details
     assert "copper_orders_by_size" in result.details
+
+
+# --- Issue #10925: a recognised factory construction and its DFM entry in the receipt
+
+
+def named_board(
+    tmp_path: Path, identifier: str, extra: str = "", thickness: float | None = None
+) -> Path:
+    """A four-layer board whose explicit stackup IS ``identifier``, plus ``extra``.
+
+    Layer dimensions and permittivities come from ``Stackup.jlcpcb_named``; the
+    nominal thickness is the construction's 1.6 mm unless ``thickness`` says
+    otherwise.  Shared with the DFM table tests (``tests/test_jlcpcb_dfm_threshold_table.py``).
+    """
+    from kicad_tools.physics import Stackup
+    from kicad_tools.schema.pcb import PCB
+
+    pcb = PCB.create(width=20, height=20, layers=4)
+    stack = Stackup.jlcpcb_named(identifier)
+    nodes = [
+        n
+        for n in pcb._sexp.get("setup").get("stackup").find_children("layer")
+        if n.get("type") and n.get("type").get_atoms()[0] in {"copper", "core", "prepreg"}
+    ]
+    assert len(nodes) == 7
+    for node, layer in zip(nodes, stack.layers, strict=True):
+        node.get("thickness").set_value(0, layer.thickness_mm)
+        if layer.is_dielectric:
+            node.get("epsilon_r").set_value(0, layer.epsilon_r)
+    if thickness is not None:
+        pcb._sexp.get("general").get("thickness").set_value(0, thickness)
+    path = tmp_path / "named.kicad_pcb"
+    pcb.save(path)
+    if extra:
+        text = path.read_text().rstrip()
+        path.write_text(text[:-1] + extra + ")\n")
+    return path
+
+
+@pytest.mark.parametrize(
+    "identifier,entry,inner_mm",
+    [
+        ("JLC041621-3313", "4layer_2oz_inner1oz", 0.030),
+        ("JLC041622-3313", "4layer_2oz_inner2oz", 0.061),
+    ],
+)
+def test_export_receipt_records_the_construction_and_dfm_entry(
+    tmp_path, identifier, entry, inner_mm
+):
+    from kicad_tools.export.stackup import recognize_named_construction
+
+    pcb = PCB.load(named_board(tmp_path, identifier))
+    assert recognize_named_construction(pcb) == identifier
+    info = resolve_ordered_copper(pcb, "jlcpcb")
+    assert info["status"] == "match"
+    assert info["construction"] == identifier
+    dfm = info["dfm_table"]
+    assert (dfm["version"], dfm["construction"], dfm["entry"], dfm["resolved_by"]) == (
+        5,
+        identifier,
+        entry,
+        "construction",
+    )
+    assert dfm["unsourced"] == ["annular_ring_via"]
+    # The ampacity copper stays the finished dimension (0.030 / 0.061 mm), not the order weight.
+    assert info["stackup_inner_oz"] == pytest.approx(inner_mm / 0.035)
+
+
+def test_recognition_needs_the_whole_construction(tmp_path):
+    from kicad_tools.export.stackup import recognize_named_construction
+
+    # Copper alone (the plain ``_pcb`` board: no dielectric layers) is not a construction.
+    assert recognize_named_construction(PCB.load(_pcb(tmp_path, 0.070, 0.061))) is None
+    # The construction's copper at another nominal thickness is not the construction.
+    assert (
+        recognize_named_construction(
+            PCB.load(named_board(tmp_path, "JLC041622-3313", thickness=1.2))
+        )
+        is None
+    )
+    # Neither is an implicit stackup.
+    implicit = tmp_path / "implicit.kicad_pcb"
+    pcb = PCB.create(layers=4)
+    pcb._sexp.get("setup").children.remove(pcb._sexp.get("setup").get("stackup"))
+    pcb.save(implicit)
+    assert recognize_named_construction(PCB.load(implicit)) is None
+
+
+def test_unrecognised_70_61_board_orders_but_has_no_dfm_entry(tmp_path):
+    """The order matches (2/2 at 1.6 mm) while the DFM table stays incomplete."""
+    info = resolve_ordered_copper(PCB.load(_pcb(tmp_path, 0.070, 0.061)), "jlcpcb")
+    assert info["status"] == "match"
+    assert (info["ordered_outer_oz"], info["ordered_inner_oz"]) == (2.0, 2.0)
+    assert info["construction"] is None
+    assert info["dfm_table"]["entry"] is None and info["dfm_table"]["construction"] is None
+
+
+def test_other_manufacturers_recognise_no_jlcpcb_construction(tmp_path):
+    info = resolve_ordered_copper(PCB.load(named_board(tmp_path, "JLC041622-3313")), "pcbway")
+    assert info["construction"] is None
+    assert info["dfm_table"]["entry"] is None
+    assert info["dfm_table"]["version"] is None  # pcbway has no table
+
+
+def test_preflight_message_names_the_construction_and_dfm_entry(tmp_path):
+    checker = PreflightChecker.__new__(PreflightChecker)
+    checker._pcb = PCB.load(named_board(tmp_path, "JLC041622-3313"))
+    checker.manufacturer = "jlcpcb"
+    result = checker._check_stackup_copper()
+    assert result.status == "OK"
+    assert "construction JLC041622-3313" in result.message
+    assert "DFM entry 4layer_2oz_inner2oz" in result.message
+
+
+def test_manifest_binds_the_construction_to_its_dfm_entry(tmp_path):
+    import json
+
+    from kicad_tools.export.manufacturing import ManufacturingConfig, ManufacturingPackage
+    from kicad_tools.export.preflight import PreflightConfig
+
+    path = named_board(tmp_path, "JLC041622-3313")
+    result = ManufacturingPackage(
+        path,
+        manufacturer="jlcpcb",
+        config=ManufacturingConfig(
+            stackup_id="JLC041622-3313",
+            bom_source="pcb",
+            include_bom=False,
+            include_pnp=False,
+            include_gerbers=False,
+            include_report=False,
+            include_project_zip=False,
+            silk_fix=False,
+            preflight=PreflightConfig(skip_all=True),
+        ),
+    ).export(tmp_path / "out")
+    assert result.success, result.errors
+    manifest = json.loads(result.manifest_path.read_text())
+    ordered = manifest["ordered_copper"]
+    assert ordered["construction"] == "JLC041622-3313"
+    assert ordered["dfm_table"]["entry"] == "4layer_2oz_inner2oz"
+    assert ordered["dfm_table"]["resolved_by"] == "construction"
+    record = json.loads(result.stackup_path.read_text())
+    assert record["construction"]["factory_id"] == "JLC041622-3313"
+    # The generated rules agree with ``kct check``: one 0.15 mm clearance, no
+    # 0.1016 mm inner rule for this construction.
+    dru = path.with_suffix(".kicad_dru").read_text()
+    assert "(constraint clearance (min 0.15mm))" in dru
+    assert "0.1016mm" not in dru

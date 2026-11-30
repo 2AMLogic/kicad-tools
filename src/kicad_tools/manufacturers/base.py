@@ -80,7 +80,32 @@ DFM_THRESHOLD_NAMES: tuple[str, ...] = (
 #: missing entry means "no recorded evidence" and produces no finding, never an
 #: ``incomplete`` verdict.  Parsed with the same mandatory provenance as the
 #: required names when present.
-DFM_OPTIONAL_THRESHOLD_NAMES: tuple[str, ...] = ("trace_width",)
+#:
+#: ``inner_trace_spacing`` (Issue #10925) is the INNER-layer unlike-net spacing
+#: floor; ``apply_dfm_floors`` tightens ``min_inner_clearance_mm`` from it and
+#: never applies the outer ``trace_spacing`` floor to inner layers or this one
+#: to outer layers.  ``same_net_spacing`` is the fab's same-net track spacing
+#: ("notch"), recorded with its own label so it is never conflated with the
+#: unlike-net gaps the clearance rules measure; no rule enforces it yet.
+DFM_OPTIONAL_THRESHOLD_NAMES: tuple[str, ...] = (
+    "trace_width",
+    "inner_trace_spacing",
+    "same_net_spacing",
+)
+
+#: Which copper each spacing threshold measures, ``(layer scope, net scope)``.
+#: ``trace_spacing`` is the outer-layer floor (Issue #8836 keeps outer and
+#: inner spacing separate) and ``inner_trace_spacing`` the inner one; the
+#: clearance rules enforce both, and ``pad_spacing``, between different nets,
+#: which is why they are labelled ``unlike_net``.  ``same_net_spacing`` is the
+#: fab's separate same-net row.  Used to label the check receipt (Issue #10925)
+#: so a same-net figure and an unlike-net gap are never read as one number.
+DFM_SPACING_SCOPES: dict[str, tuple[str | None, str]] = {
+    "trace_spacing": ("outer", "unlike_net"),
+    "inner_trace_spacing": ("inner", "unlike_net"),
+    "pad_spacing": ("outer", "unlike_net"),
+    "same_net_spacing": (None, "same_net"),
+}
 
 
 #: Max |declared - offered| oz still treated as the offered weight (0.434 -> 0.5).
@@ -124,13 +149,30 @@ class DfmThreshold:
 
 @dataclass(frozen=True)
 class DfmEntry:
-    """Thresholds for one (layers, outer oz, inner oz) stackup."""
+    """Thresholds for one (layers, outer oz, inner oz) stackup.
+
+    ``construction`` (Issue #10925) names the factory construction this entry
+    describes (e.g. ``JLC041622-3313``).  Such an entry is resolved ONLY by its
+    exact construction id through :meth:`DfmThresholdTable.lookup_construction`
+    and never takes part in the weight snap: its ``outer_oz`` / ``inner_oz``
+    are the nominal ORDER weights, while the finished inner copper of a heavy
+    inner build (0.061 mm = 1.74 oz) is not that weight, and rounding it to the
+    nearest offered weight would apply one process's floors to another.  A
+    construction entry may omit a threshold whose number has no sourced
+    evidence (``unsourced_thresholds``); the profile floor then stands alone.
+    """
 
     key: str
     layers: int
     outer_oz: float
     inner_oz: float
     thresholds: dict[str, DfmThreshold]
+    construction: str | None = None
+
+    @property
+    def unsourced_thresholds(self) -> tuple[str, ...]:
+        """Required threshold names this entry carries no number for."""
+        return tuple(n for n in DFM_THRESHOLD_NAMES if n not in self.thresholds)
 
 
 @dataclass(frozen=True)
@@ -146,14 +188,29 @@ class DfmThresholdTable:
         A declared weight within ``DFM_OZ_SNAP_TOLERANCE`` of an offered weight
         matches it (KiCad's stock 0.0152 mm inner copper is 0.434 oz, i.e. the
         fab's 0.5 oz).  A weight the fab does not offer (3 oz, 2.5 oz) never
-        falls back to another weight.
+        falls back to another weight.  Construction entries are skipped here
+        (Issue #10925): they resolve only through :meth:`lookup_construction`.
         """
         for e in self.entries:
+            if e.construction is not None:
+                continue
             if (
                 e.layers == layers
                 and abs(e.outer_oz - outer_oz) <= DFM_OZ_SNAP_TOLERANCE
                 and abs(e.inner_oz - inner_oz) <= DFM_OZ_SNAP_TOLERANCE
             ):
+                return e
+        return None
+
+    def lookup_construction(self, construction: str, layers: int) -> DfmEntry | None:
+        """The entry bound to exactly ``construction`` at ``layers``, else ``None``.
+
+        An exact match on the factory id, never a nearest-weight fallback
+        (Issue #10925): the construction's own 1.6 mm nominal thickness and
+        every layer dimension were verified before its id reaches here.
+        """
+        for e in self.entries:
+            if e.construction == construction and e.layers == layers:
                 return e
         return None
 
@@ -420,7 +477,10 @@ def load_dfm_thresholds(manufacturer_id: str) -> DfmThresholdTable | None:
     """Load the ``dfm_thresholds:`` section of a fab's YAML (None if absent).
 
     Raises ``ValueError`` if an entry lacks a threshold name, a ``source_url``
-    or a ``retrieved`` date: provenance is mandatory per number.
+    or a ``retrieved`` date: provenance is mandatory per number.  The one
+    exception is a ``construction:`` entry (Issue #10925), which may omit a
+    required name whose number has no sourced evidence; it is then reported as
+    unsourced rather than filled from a neighbouring stackup.
     """
     yaml_path = _DATA_DIR / f"{manufacturer_id}.yaml"
     if not yaml_path.exists():
@@ -430,11 +490,12 @@ def load_dfm_thresholds(manufacturer_id: str) -> DfmThresholdTable | None:
         return None
     entries = []
     for key, raw in section.get("entries", {}).items():
+        construction = raw.get("construction")
         ths: dict[str, DfmThreshold] = {}
         for name in DFM_THRESHOLD_NAMES + DFM_OPTIONAL_THRESHOLD_NAMES:
             t = (raw.get("thresholds") or {}).get(name)
             if t is None:
-                if name in DFM_OPTIONAL_THRESHOLD_NAMES:
+                if name in DFM_OPTIONAL_THRESHOLD_NAMES or construction is not None:
                     continue
                 raise ValueError(f"{manufacturer_id} dfm_thresholds[{key}] missing '{name}'")
             for req in ("source_url", "retrieved", "danger_mm", "basis"):
@@ -457,8 +518,21 @@ def load_dfm_thresholds(manufacturer_id: str) -> DfmThresholdTable | None:
                 outer_oz=float(raw["outer_oz"]),
                 inner_oz=float(raw["inner_oz"]),
                 thresholds=ths,
+                construction=None if construction is None else str(construction),
             )
         )
+    seen: set[tuple[str, int]] = set()
+    for e in entries:
+        if e.construction is None:
+            continue
+        if not e.construction:
+            raise ValueError(f"{manufacturer_id} dfm_thresholds[{e.key}] has an empty construction")
+        if (e.construction, e.layers) in seen:
+            raise ValueError(
+                f"{manufacturer_id} dfm_thresholds: construction {e.construction} "
+                f"is bound to more than one {e.layers}-layer entry"
+            )
+        seen.add((e.construction, e.layers))
     return DfmThresholdTable(version=int(section["version"]), entries=tuple(entries))
 
 
@@ -1006,10 +1080,28 @@ class ManufacturerProfile:
         default_factory=dict
     )
 
-    def get_dfm_entry(self, layers: int, outer_oz: float, inner_oz: float) -> DfmEntry | None:
-        """Strict DFM-table lookup; ``None`` for an uncovered stackup (fail closed)."""
+    def get_dfm_entry(
+        self,
+        layers: int,
+        outer_oz: float,
+        inner_oz: float,
+        *,
+        construction: str | None = None,
+    ) -> DfmEntry | None:
+        """Strict DFM-table lookup; ``None`` for an uncovered stackup (fail closed).
+
+        ``construction`` (Issue #10925) is a recognised factory construction id
+        (``Stackup.jlcpcb_named``, 1.6 mm).  It is tried first and exactly; a
+        construction with no entry falls through to the weight snap unchanged,
+        so the finished 1.74 oz inner copper of a heavy inner build never snaps
+        to 2 oz and an unrecognised stackup stays ``None``.
+        """
         if self.dfm_thresholds is None:
             return None
+        if construction is not None:
+            entry = self.dfm_thresholds.lookup_construction(construction, layers)
+            if entry is not None:
+                return entry
         return self.dfm_thresholds.lookup(layers, outer_oz, inner_oz)
 
     def _base_design_rules(
@@ -1056,37 +1148,60 @@ class ManufacturerProfile:
         The single merge path: ``kct check``, ``kct mfr apply-rules``,
         ``kct export`` and the generated ``.kicad_dru`` all go through it, so
         they enforce the same floors.  Floors only tighten (``max``).  Outer
-        and inner spacing stay separate: only ``min_clearance_mm`` (outer) is
-        touched, never ``min_inner_clearance_mm``. The separate trace-width
-        advisory follows the exact entry and clears when its threshold is absent.
+        and inner spacing stay separate: ``trace_spacing`` touches only
+        ``min_clearance_mm`` (outer) and ``inner_trace_spacing`` only
+        ``min_inner_clearance_mm`` (Issue #10925); neither is applied to the
+        other's layers.  A threshold the entry does not carry (a construction
+        entry's unsourced number) applies nothing, so the profile floor stands.
+        The separate trace-width advisory follows the exact entry and clears
+        when its threshold is absent.
         """
         rules = rules.with_trace_width_advisory(entry)
         if entry is None:
             return rules
 
         t = entry.thresholds
-        tht_smd = t["tht_smd_spacing"]
-        tht_smd_danger_mm = max(rules.tht_smd_danger_mm or 0.0, tht_smd.danger_mm)
-        tht_smd_warning_mm = rules.tht_smd_warning_mm
-        if tht_smd.warning_mm is not None:
-            tht_smd_warning_mm = max(tht_smd_warning_mm or 0.0, tht_smd.warning_mm)
-        return replace(
-            rules,
-            min_clearance_mm=max(rules.min_clearance_mm, t["trace_spacing"].danger_mm),
-            min_smd_pad_clearance_mm=max(
-                rules.min_smd_pad_clearance_mm or 0.0, t["pad_spacing"].danger_mm
-            ),
-            min_annular_ring_mm=max(rules.min_annular_ring_mm, t["annular_ring_via"].danger_mm),
-            min_pth_annular_ring_mm=max(
-                rules.min_pth_annular_ring_mm or 0.0, t["annular_ring_pth"].danger_mm
-            ),
-            min_solder_mask_dam_mm=max(rules.min_solder_mask_dam_mm, t["mask_bridge"].danger_mm),
-            tht_smd_danger_mm=tht_smd_danger_mm,
-            tht_smd_warning_mm=tht_smd_warning_mm,
-        )
+        trace = t.get("trace_spacing")
+        updates: dict[str, Any] = {
+            "min_clearance_mm": max(
+                rules.min_clearance_mm, trace.danger_mm if trace is not None else 0.0
+            )
+        }
+        for name, field_name in (
+            ("pad_spacing", "min_smd_pad_clearance_mm"),
+            ("annular_ring_via", "min_annular_ring_mm"),
+            ("annular_ring_pth", "min_pth_annular_ring_mm"),
+            ("mask_bridge", "min_solder_mask_dam_mm"),
+        ):
+            th = t.get(name)
+            if th is not None:
+                updates[field_name] = max(getattr(rules, field_name) or 0.0, th.danger_mm)
+        tht_smd = t.get("tht_smd_spacing")
+        if tht_smd is not None:
+            updates["tht_smd_danger_mm"] = max(rules.tht_smd_danger_mm or 0.0, tht_smd.danger_mm)
+            if tht_smd.warning_mm is not None:
+                updates["tht_smd_warning_mm"] = max(
+                    rules.tht_smd_warning_mm or 0.0, tht_smd.warning_mm
+                )
+        inner = t.get("inner_trace_spacing")
+        if inner is not None:
+            # ``None`` means the inner layers share the outer floor (#8836).
+            base_inner = (
+                rules.min_inner_clearance_mm
+                if rules.min_inner_clearance_mm is not None
+                else updates["min_clearance_mm"]
+            )
+            if inner.danger_mm > base_inner:
+                updates["min_inner_clearance_mm"] = inner.danger_mm
+        return replace(rules, **updates)
 
     def get_design_rules(
-        self, layers: int = 4, copper_oz: float = 1.0, *, strict: bool = False
+        self,
+        layers: int = 4,
+        copper_oz: float = 1.0,
+        *,
+        strict: bool = False,
+        construction: str | None = None,
     ) -> DesignRules:
         """Effective design rules: profile rules tightened by the DFM table.
 
@@ -1095,18 +1210,23 @@ class ManufacturerProfile:
         :class:`UnsupportedCopperWeightError` (Issue #8836).  When the fab has
         a ``dfm_thresholds`` entry for the resolved stackup its floors are
         applied here (Issue #8857), so every consumer sees the same numbers.
+        ``construction`` (Issue #10925) is a recognised factory construction
+        id; its entry is looked up first and exactly, see
+        :meth:`get_dfm_entry`.
         """
         rules = self._base_design_rules(layers, copper_oz, strict=strict)
         if self.dfm_thresholds is None:
             return rules
         inner = float(rules.inner_copper_oz) if layers > 2 else 0.0
-        entry = self.get_dfm_entry(layers, float(rules.outer_copper_oz), inner)
+        entry = self.get_dfm_entry(
+            layers, float(rules.outer_copper_oz), inner, construction=construction
+        )
         effective = self.apply_dfm_floors(rules, entry)
         if copper_oz != rules.outer_copper_oz:
             # A fallback preset keeps its established capability floors. Its
             # measured advisory only applies if the requested weight has evidence.
             effective = effective.with_trace_width_advisory(
-                self.get_dfm_entry(layers, copper_oz, inner)
+                self.get_dfm_entry(layers, copper_oz, inner, construction=construction)
             )
         return effective
 
