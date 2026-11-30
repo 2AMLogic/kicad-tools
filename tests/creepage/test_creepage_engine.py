@@ -1746,6 +1746,31 @@ def test_contracted_perimeter_keeps_board_nested_in_panel_window():
     assert slotted is not None and slotted.contains(Point(15, 15))
 
 
+def test_concentric_contour_ids_survive_outline_reordering():
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    from kicad_tools.creepage.engine import _classified_rings
+
+    # Two nested board bodies, each with a hole. All four centres are (30, 30).
+    rings = [box(lo, lo, 60 - lo, 60 - lo).exterior for lo in (0, 5, 15, 25)]
+
+    def identities(outline):
+        return {
+            ring.bounds[0]: (role, cid)
+            for role, cid, ring in _classified_rings(unary_union(outline))
+        }
+
+    expected = {
+        0: ("external_perimeter", "exterior@(30.0,30.0)#1"),
+        5: ("interior_contour", "cutout@(30.0,30.0)#1"),
+        15: ("external_perimeter", "exterior@(30.0,30.0)#2"),
+        25: ("interior_contour", "cutout@(30.0,30.0)#2"),
+    }
+    assert identities(rings) == expected
+    assert identities([ring.reverse() for ring in reversed(rings)]) == expected
+
+
 @pytest.mark.parametrize("second", [(20, 15, 28, 20)])
 def test_edge_witness_two_cutouts_sharing_a_vertex_is_unclassified(tmp_path, second):
     """Two interior rings touching at the witness point must not pick one ID."""
