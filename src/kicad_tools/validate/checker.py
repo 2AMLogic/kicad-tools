@@ -49,6 +49,7 @@ if TYPE_CHECKING:
         OperatingCase,
         TraceWidthToleranceOverrides,
     )
+    from kicad_tools.router.diffpair_detection import DetectedPair
     from kicad_tools.router.rules import NetClassRouting
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.validate.filters import ViolationFilter
@@ -1054,7 +1055,9 @@ class DRCChecker:
         Returns:
             DRCResults containing clearance violations
         """
-        rule = ClearanceRule()
+        rule = ClearanceRule(
+            detected_pairs=self._diff_pair_detections() if self.net_class_map else None
+        )
         return self._absolutize(rule.check(self.pcb, self.design_rules))
 
     def check_segment_zone_clearances(self) -> DRCResults:
@@ -1276,10 +1279,9 @@ class DRCChecker:
         inter-pair manufacturer minimum (that's the whole point of diff-pair
         coupling), but they must still respect the intra threshold.
 
-        Diff-pair detection uses the suffix-inference matcher in
-        ``router/diffpair`` (USB_D+/USB_D-, HDMI_D0_P/HDMI_D0_N, etc.).
-        Single-ended refusal patterns (``USB_CC1``/``USB_CC2``,
-        ``SBU1``/``SBU2``) are correctly excluded per #2558.
+        With a routing class map, pair detection honors explicit partners,
+        KiCad groups and per-net suffix inference. Without a map the legacy
+        suffix matcher recognizes names such as USB_D+/USB_D-.
 
         The threshold per pair is the gap the router lays (Issue #6575):
         ``DesignRules.pair_gap(nc).gap_mm`` =
@@ -1295,7 +1297,6 @@ class DRCChecker:
             DRCResults containing intra-pair clearance violations.
         """
 
-        probe = DiffPairClearanceIntraRule()
         authored = self.authored_min_clearance_mm
         fallback = max(self.design_rules.min_clearance_mm, authored or 0.0)
         router_rules = None
@@ -1313,7 +1314,15 @@ class DRCChecker:
             )
         names = {net.number: net.name for net in self.pcb.nets.values()}
         threshold_map: dict[tuple[int, int], float] = {}
-        for key in probe._build_diff_pair_set(self.pcb):
+        if class_map:
+            pair_ids: set[tuple[int, int]] = set()
+            for detection in self._diff_pair_detections():
+                p_id, n_id = detection.pair.get_net_ids()
+                if p_id and n_id:
+                    pair_ids.add((min(p_id, n_id), max(p_id, n_id)))
+        else:
+            pair_ids = DiffPairClearanceIntraRule()._build_diff_pair_set(self.pcb)
+        for key in pair_ids:
             nc = None
             if router_rules is not None and class_map:
                 for nid in key:
@@ -1325,7 +1334,9 @@ class DRCChecker:
             else:
                 threshold_map[key] = fallback
 
-        rule = DiffPairClearanceIntraRule(intra_pair_clearance_map=threshold_map)
+        rule = DiffPairClearanceIntraRule(
+            intra_pair_clearance_map=threshold_map, detected_pairs=pair_ids
+        )
         return self._absolutize(rule.check(self.pcb, self.design_rules))
 
     def _warn_inactive_skew_rule(self, rule_name: str) -> None:
@@ -1764,7 +1775,7 @@ class DRCChecker:
             traces match any spec (the standalone-CLI common case for
             boards without declared controlled-impedance nets).
         """
-        detected_pairs = self._impedance_detected_pairs()
+        detected_pairs = [detection.pair for detection in self._diff_pair_detections()]
         if self.net_class_map is None:
             # No router context -> no declared single-ended impedance.
             # The rule's SE name-pattern heuristics stay suppressed
@@ -1795,8 +1806,8 @@ class DRCChecker:
         self.impedance_unmeasured_pairs = list(rule.unmeasured_pairs)
         return results
 
-    def _impedance_detected_pairs(self) -> list:
-        """Differential pairs for the impedance rule (Issue #7293).
+    def _diff_pair_detections(self) -> list[DetectedPair]:
+        """Differential pairs and their source for impedance and both clearance rules.
 
         Declared ``diffpair_partner`` entries win; otherwise the layered
         detector falls back to net-name suffix inference.
@@ -1810,13 +1821,12 @@ class DRCChecker:
         if not net_names:
             return []
         synth_routing, net_to_class = build_synth_routing(self.net_class_map or {})
-        detected = detect_diff_pairs(
+        return detect_diff_pairs(
             net_names,
             net_class_routing=synth_routing,
             net_to_class=net_to_class,
             kicad_groups=getattr(self.pcb, "kicad_diff_pair_groups", None),
         )
-        return [d.pair for d in detected]
 
     def check_match_group_length_skew(self) -> DRCResults:
         """Check routed-length skew for declared N-trace match groups.

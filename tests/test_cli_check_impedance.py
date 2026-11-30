@@ -113,3 +113,32 @@ class TestImpedanceCLI:
         assert hasattr(DRCChecker, "check_impedance")
         # The method is callable (not just a class attribute).
         assert callable(DRCChecker.check_impedance)
+
+
+def test_single_ended_channels_keep_unrouted_declared_pairs_blocking(minimal_impedance_pcb):
+    import json
+
+    from kicad_tools.cli.check_cmd import main
+
+    board = minimal_impedance_pcb
+    text = board.read_text().replace("USB_D+", "IBANK_P").replace("USB_D-", "IBANK_N")
+    text = text.replace(
+        '(0 "F.Cu" signal)', '(0 "F.Cu" signal) (1 "In1.Cu" power) (2 "In2.Cu" power)'
+    )
+    text = text.replace('(net 2 "IBANK_N")', '(net 2 "IBANK_N") (net 3 "OUT_A") (net 4 "OUT_B")')
+    board.write_text(text.replace("140 121", "140 131").replace("110 121", "110 131"))
+    # The two bank outputs run far apart. A different, explicitly declared
+    # pair has no routed coupling witness and must still block coverage.
+    config = {"OUT_A": {"name": "HS", "diffpair_partner": "OUT_B", "target_diff_impedance": 90.0}}
+    sidecar = board.with_suffix(".net_class_map.json")
+    report = board.with_suffix(".json")
+
+    def coverage_reason():
+        sidecar.write_text(json.dumps(config))
+        main([str(board), "--only", "impedance", "--format", "json", "--output", str(report)])
+        return json.loads(report.read_text())["coverage"]["impedance"]["reason"]
+
+    assert "IBANK_P/IBANK_N" in coverage_reason()
+    config["IBANK_N"] = {"name": "Control", "infer_diffpair": False}
+    reason = coverage_reason()
+    assert "IBANK" not in reason and "OUT_A/OUT_B" in reason

@@ -2755,28 +2755,20 @@ def _run_diffpair_skew_tuning(
             )
         return None
 
-    from kicad_tools.router.diffpair_detection import detect_diff_pairs
+    from kicad_tools.router.diffpair_detection import build_synth_routing, detect_diff_pairs
 
-    if mode == "length_critical":
-        if not quiet:
+    if not quiet:
+        if mode == "length_critical":
             print("\n--- Length-Match Diff-Pairs (Epic #2556 Phase 3I) ---")
-        detected_pairs = detect_diff_pairs(net_names=router.net_names)
-    else:
-        if not quiet:
+        else:
             print("\n--- Diff-Pair Skew Tuning (lattice, kct check skew limit; Issue #6664) ---")
-        # Issue #6664 (#6447 item 4): detect with the class map, so
-        # class-declared pairs (diffpair_partner) are found, not only
-        # _P/_N-suffixed ones -- the same synthesis ``kct check`` uses.
-        from kicad_tools.router.diffpair_detection import build_synth_routing
-
-        class_routing, net_to_class = build_synth_routing(
-            getattr(router, "net_class_map", None) or {}
-        )
-        detected_pairs = detect_diff_pairs(
-            net_names=router.net_names,
-            net_class_routing=class_routing or None,
-            net_to_class=net_to_class or None,
-        )
+    class_routing, net_to_class = build_synth_routing(getattr(router, "net_class_map", None) or {})
+    detected_pairs = detect_diff_pairs(
+        net_names=router.net_names,
+        net_class_routing=class_routing,
+        net_to_class=net_to_class,
+        kicad_groups=getattr(router, "kicad_diff_pair_groups", None),
+    )
     if not detected_pairs:
         if not quiet:
             print("  No differential pairs detected; nothing to tune.")

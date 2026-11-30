@@ -3726,7 +3726,7 @@ def _endpoint_via_array(
         return None
     edges.update(trunk_edges)
     exits = [(n, other, e) for n in nodes for other, e in graph.adjacency[n] if other not in nodes]
-    if not _proved_load_exits(graph, nodes, exits):
+    if not _proved_load_exits(graph, nodes, exits, allow_remote_pad_tracks=True):
         return None
     members.append(trunk)
     if not _array_contacts_modeled(pcb, net_name, fp, pad, members, far_nodes, exits):

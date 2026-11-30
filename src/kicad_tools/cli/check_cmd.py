@@ -5178,11 +5178,13 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
     One line per screened element of every declared current path, passing
     ones included: artwork width, the tolerance assumed and where it came
     from, copper weight, derated width and the required width together --
-    the same six values a finished-width finding states. A multi-barrel
-    layer change adds its per-barrel sharing line (Issue #10958): the
-    hottest barrel against its own limit and the entry/exit stations
-    assumed, or why no estimate was made. Purely descriptive; the findings
-    above are what the verdict is built from.
+    the same six values a finished-width finding states. An element whose
+    figure came from another bound than the record's own is marked with it
+    (Issue #10839), and every bound named gets its provenance line. A
+    multi-barrel layer change adds its per-barrel sharing line (Issue
+    #10958): the hottest barrel against its own limit and the entry/exit
+    stations assumed, or why no estimate was made. Purely descriptive; the
+    findings above are what the verdict is built from.
     """
     if not screenings:
         return
@@ -5201,6 +5203,7 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
             f"  {record['path']!r} on {record['net']} ({scope}{current:.4g}A): "
             f"{record['status']}, tolerance {tolerance_label}"
         )
+        named = [tolerance] if tolerance else []
         for element in record.get("elements", ()):
             weight = element.get("copper_weight_oz")
             weight_clause = (
@@ -5215,15 +5218,49 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
                 if required is not None
                 else "requires per layer (see JSON)"
             )
-            print(
+            line = (
                 f"    {element['kind']} {element['layer']} ({weight_clause}): {artwork}, "
-                f"derated {element['derated_width_mm']:.3f}mm, {required_clause} -> {element['status']}"
+                f"derated {element['derated_width_mm']:.3f}mm, {required_clause} -> "
+                f"{element['status']}"
             )
+            members = element.get("members") or ()
+            element_tolerance = element.get("tolerance")
+            if members:
+                # Mixed parallel group: name each layer's own governing bound
+                # (Issue #10839), not only the group's worst one.
+                parts = []
+                for member in members:
+                    member_tolerance = member.get("tolerance")
+                    if member_tolerance:
+                        where = (member.get("tolerance_source") or "").replace("_", " ")
+                        label = f"{_screening_tolerance_label(member_tolerance)} ({where})"
+                        if member_tolerance not in named:
+                            named.append(member_tolerance)
+                    else:
+                        label = "nominal only, no tolerance applied"
+                    parts.append(
+                        f"{member['layer']} {member['artwork_width_mm']:.3f}mm -> "
+                        f"{member['derated_width_mm']:.3f}mm after {label}"
+                    )
+                if len({str(m.get("tolerance")) for m in members}) > 1 or any(
+                    m.get("tolerance") != tolerance for m in members
+                ):
+                    line += "; per layer: " + "; ".join(parts)
+            elif element_tolerance and element_tolerance != tolerance:
+                where = (element.get("tolerance_source") or "").replace("_", " ")
+                line += f" after {_screening_tolerance_label(element_tolerance)} ({where})"
+                if element_tolerance not in named:
+                    named.append(element_tolerance)
+            elif not element_tolerance and tolerance:
+                line += " (nominal only: no tolerance applied to this row)"
+            print(line)
         for row in record.get("via_rows", ()):
             print(f"    {_via_row_text(row)}")
-        if tolerance:
+        for item in named:
+            bound = f"{_screening_tolerance_label(item)}: " if len(named) > 1 else ""
             print(
-                f"    provenance: {tolerance['basis']} {tolerance['source']} (retrieved {tolerance['retrieved']})"
+                f"    provenance: {bound}{item['basis']} {item['source']} "
+                f"(retrieved {item['retrieved']})"
             )
 
 
