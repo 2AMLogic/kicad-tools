@@ -18,6 +18,14 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-30
 
+- **PR #11090**: chore(boards): refresh Board 00 ordered-copper manifest
+- **PR #11088**: chore(boards): refresh Board 02 ordered-copper manifest
+- **PR #11015**: Use the native copper stack for finished-width path proofs
+- **PR #11106**: docs: document creepage outer-face keys, fix default-output claim
+- **Issue #11080** (closed): Regenerate Board 00 ordered-copper manifest via its package producer
+- **Issue #11082** (closed): Regenerate Board 02 ordered-copper manifest via its package producer
+- **Issue #11014** (closed): Use declared copper weights for current-path proofs in finished-width
+- **Issue #11099** (closed): machine-output.md does not document the creepage outer-face copper gap keys, and its 'table output is unchanged by default' claim is now false
 - **PR #11077**: fix: serialise PlacementSession and SpatialIndex against concurrent callers
 - **PR #11067**: fix(spec): reject a pattern-level paste with unequal axes inherited by a circular pad
 - **PR #11075**: chore(deps): bump the uv-minor-patch group across 1 directory with 3 updates
