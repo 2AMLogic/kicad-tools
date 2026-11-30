@@ -167,11 +167,45 @@ def test_native_checks_create_nested_scratch_directory(monkeypatch, tmp_path, at
     scratch = tmp_path / "review" / "native"
     inspect = inspect_attributed_mask_geometry if attributed else inspect_exported_mask_geometry
 
+    seen_at_first_native_call: list[bool] = []
+    real_run = subprocess.run
+
+    def recording_run(cmd, **kw):
+        # A Docker bind mount of a missing path is created root-owned by the
+        # daemon, so the directory must already exist at the first native call.
+        if not seen_at_first_native_call:
+            seen_at_first_native_call.append(scratch.is_dir())
+        return real_run(cmd, **kw)
+
+    monkeypatch.setattr(subprocess, "run", recording_run)
+
     inspect(board, scratch_dir=scratch)
 
+    assert seen_at_first_native_call == [True]
     assert scratch.is_dir()
     assert list(scratch.iterdir()) == []
     assert any("gerbers" in call for call in calls)
+
+
+@pytest.mark.parametrize("attributed", [False, True])
+def test_native_checks_reject_file_scratch_path_before_native_command(
+    monkeypatch, tmp_path, attributed
+):
+    from kicad_tools.validate.mask_copper_geometry import inspect_attributed_mask_geometry
+    from kicad_tools.validate.mask_export_geometry import inspect_exported_mask_geometry
+
+    _docker_env(monkeypatch, tmp_path)
+    calls = _fake_native(monkeypatch)
+    board = _board(tmp_path / "board.kicad_pcb", _PAD_BODY)
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x")
+    inspect = inspect_attributed_mask_geometry if attributed else inspect_exported_mask_geometry
+
+    with pytest.raises(OSError) as excinfo:
+        inspect(board, scratch_dir=blocker / "native")
+
+    assert isinstance(excinfo.value, (NotADirectoryError, FileExistsError))
+    assert calls == []
 
 
 def test_explicit_native_command_still_wins_in_docker_mode(monkeypatch, tmp_path):
