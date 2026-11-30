@@ -360,26 +360,38 @@ class Stackup:
 
     @classmethod
     def jlcpcb_named(cls, identifier: str) -> Stackup:
-        """Factory 1.6mm, 1oz outer / 0.5oz inner constructions.
+        """Factory four-layer, 1.6 mm constructions.
 
-        Source: https://jlcpcb.com/impedance, verified 2026-09-10.
+        Source: https://jlcpcb.com/impedance. Verification dates are per construction.
         Nominal board thickness is distinct from the summed layer thickness.
         Loss tangent retains a model assumption, not a sourced factory limit.
         """
-        values = {
+        # Prepreg totals combine the plies between each outer layer and the core.
+        dielectrics = {
             "JLC04161H-3313": (0.0994, 4.1, 1.265, "FR4 3313"),
             "JLC04161H-7628": (0.2104, 4.4, 1.065, "FR4 7628"),
+            "JLC041621-3313": (0.092, 4.1, 1.23, "FR4 3313"),
+            "JLC041622-3313": (0.1835, 4.1, 0.96, "FR4 3313"),
         }
-        if identifier not in values:
+        if identifier not in dielectrics:
             raise ValueError(f"Unsupported factory stackup: {identifier}")
-        height, epsilon, core, material = values[identifier]
+        height, epsilon, core, material = dielectrics[identifier]
+        # Order weights (oz) and the published, finished inner dimension (mm).
+        outer_oz, inner_oz, inner_mm, verified = {
+            "JLC041621-3313": (2.0, 1.0, 0.030, "2026-11-29"),
+            "JLC041622-3313": (2.0, 2.0, 0.061, "2026-11-29"),
+        }.get(identifier, (1.0, 0.5, 0.0152, "2026-09-10"))
         stack = cls.jlcpcb_4layer_legacy()
         for index in (1, 5):
             stack.layers[index].thickness_mm = height
             stack.layers[index].epsilon_r = epsilon
             stack.layers[index].material = material
+        for index in (0, 6):
+            stack.layers[index].thickness_mm = copper_thickness_from_oz(outer_oz)
+            stack.layers[index].copper_weight_oz = outer_oz
         for index in (2, 4):
-            stack.layers[index].thickness_mm = 0.0152
+            stack.layers[index].thickness_mm = inner_mm
+            stack.layers[index].copper_weight_oz = inner_oz
         stack.layers[3].thickness_mm = core
         # The table defines construction, not a mandatory surface finish.
         stack.copper_finish = ""
@@ -388,10 +400,10 @@ class Stackup:
             "factory_id": identifier,
             "manufacturer": "jlcpcb",
             "source_url": "https://jlcpcb.com/impedance",
-            "verified_on": "2026-09-10",
+            "verified_on": verified,
             "nominal_board_thickness_mm": 1.6,
-            "outer_copper_oz": 1.0,
-            "inner_copper_oz": 0.5,
+            "outer_copper_oz": outer_oz,
+            "inner_copper_oz": inner_oz,
             "assumptions": [
                 "Loss tangent 0.02 is a model assumption, not a sourced factory limit."
             ],

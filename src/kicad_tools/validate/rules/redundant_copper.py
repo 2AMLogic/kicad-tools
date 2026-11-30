@@ -97,6 +97,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 from kicad_tools.core.layers import via_spans_layer
 from kicad_tools.pcb_prune import COVERED_TOL_MM  # shared with prune (#8734)
+from kicad_tools.router.board_clearance_rules import BoardClearanceRules, ItemProps
 
 from ..clearance_shapes import KSegment, KShape, KVia, copper_gap, segment_shape
 from ..copper_refs import board_origin, segment_witness, via_ref
@@ -290,6 +291,18 @@ class RedundantCopperRule(DRCRule):
         self._clearance = (
             getattr(design_rules, "min_clearance_mm", None) or STAIRCASE_DEFAULT_CLEARANCE_MM
         )
+        path = getattr(pcb, "path", None)
+        self._board_rules = BoardClearanceRules.from_board(path) if path else BoardClearanceRules()
+        self._custom_gap = max(
+            (
+                value
+                for rule in self._board_rules.dru_rules
+                for kind, value in rule.constraints
+                if kind in ("clearance", "physical_clearance") and not rule.ignored
+            ),
+            default=0.0,
+        )
+        self._net_names = {n.number: n.name for n in pcb.nets.values()} if self._custom_gap else {}
         self._requirement = self._pair_requirement(pcb)
         self._req_cache: dict[tuple[int, int], float] = {}
         self._foreign_cache: dict[str, list[tuple[Any, float, float, float, float]]] = {}
@@ -986,19 +999,63 @@ class RedundantCopperRule(DRCRule):
                 if other.net_number == net:
                     continue
                 required = self._required_clearance(net, other.net_number)
+                reach = max(required, self._custom_gap)
                 if (
-                    c_maxx + required < o_minx
-                    or o_maxx + required < c_minx
-                    or c_maxy + required < o_miny
-                    or o_maxy + required < c_miny
+                    c_maxx + reach < o_minx
+                    or o_maxx + reach < c_minx
+                    or c_maxy + reach < o_miny
+                    or o_maxy + reach < c_miny
                 ):
                     continue
                 gap = _calculate_clearance(cand, other)[0]
+                if gap < self._custom_gap:
+                    required = max(required, self._custom_clearance(net, layer, width, other))
                 # Same pair rule as ``netclass_clearance_copper`` (Issue
                 # #9848): an exact tie is legal copper, not float noise.
                 if not drc_clear(gap, required, band_mm=pair_clearance_tolerance_mm(cand, other)):
                     return False
         return True
+
+    def _custom_clearance(self, net: int, layer: str, width: float, other: Any) -> float:
+        """Resolve conditional copper rules only for neighbours within their maximum reach."""
+        track = ItemProps(
+            "Track",
+            self._net_names.get(net),
+            layer=layer,
+            width_mm=width,
+            footprint_ref="",
+            footprint_lib_id="",
+        )
+        name = self._net_names.get(other.net_number)
+        if other.element_type == "segment":
+            neighbour = ItemProps(
+                "Track",
+                name,
+                layer=layer,
+                width_mm=other.geometry[4],
+                footprint_ref="",
+                footprint_lib_id="",
+            )
+        elif other.element_type == "via":
+            neighbour = ItemProps("Via", name, plated=True, footprint_ref="", footprint_lib_id="")
+        else:
+            from kicad_tools.router.board_clearance_rules import item_props_for_type
+
+            fp = other.source_footprint
+            neighbour = item_props_for_type(
+                "pad",
+                name,
+                plated=other.pad_type == "thru_hole",
+                pad_type=other.pad_type,
+                layer=getattr(fp, "layer", None),
+                footprint_ref=getattr(fp, "reference", None),
+                footprint_lib_id=getattr(fp, "name", None),
+            )
+        rules = self._board_rules
+        return max(
+            rules.clearance(track, neighbour, layer),
+            rules.physical_clearance(track, neighbour, layer),
+        )
 
     def _pair_requirement(self, pcb: Any) -> Any:
         """``netclass_clearance_copper``'s pair requirement for this board.
@@ -1485,7 +1542,7 @@ class RedundantCopperRule(DRCRule):
                             f"({bends} bends) from ({start[0] + ox:.2f}, {start[1] + oy:.2f}) to "
                             f"({end[0] + ox:.2f}, {end[1] + oy:.2f}); a clear path with {new_bends} "
                             f"bend(s) saves {bends - new_bends}: {via_pts} "
-                            f"(`kct optimize-traces` rewrites this)"
+                            f"(`kct fix-drc --only redundant-copper`)"
                         ),
                         location=start,
                         layer=layer,
