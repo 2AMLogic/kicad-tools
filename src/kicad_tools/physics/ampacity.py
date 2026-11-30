@@ -296,7 +296,7 @@ def via_barrel_temperature_rise(
         return math.inf
     area_mm2 = math.pi * plating_mm * (drill_mm + plating_mm)
     area_mils2 = area_mm2 / (_MM_PER_MIL**2)
-    rated = _K_EXTERNAL * area_mils2**_AREA_EXPONENT
+    rated = _K_EXTERNAL * area_mils2**IPC2221_AREA_EXPONENT
     return float((current_a / rated) ** (1.0 / _DELTA_T_EXPONENT))
 
 
