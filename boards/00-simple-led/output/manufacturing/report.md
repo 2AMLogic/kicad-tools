@@ -2,7 +2,7 @@
 title: "simple_led_routed"
 subtitle: "Design Report"
 author: "kicad-tools 0.29.0"
-date: "Rev A | 2026-11-27 | jlcpcb"
+date: "Rev A | 2026-11-30 | jlcpcb"
 geometry: "margin=1in"
 fontsize: 11pt
 colorlinks: true
