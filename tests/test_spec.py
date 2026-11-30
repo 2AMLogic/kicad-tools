@@ -1377,6 +1377,243 @@ class TestSmdLandPattern:
         assert entry.land_pattern == spec.bom_entries[0].land_pattern
 
 
+class TestSmdLandPatternDrawingLimits:
+    """Sourced per-dimension drawing limits and a conditional etch allowance (Issue #11122)."""
+
+    SOURCE = "UNI-ROYAL 2010 land pattern, section 8"
+
+    @staticmethod
+    def _limits(**overrides) -> dict:
+        """The 2010 drawing's windows (each nominal +/-0.10 mm) for gap 3.60, depth 1.30, width 2.60, span 6.20."""
+        limits = {
+            "pad_depth": {"min_mm": 1.20, "max_mm": 1.40},
+            "pad_width": {"min_mm": 2.50, "max_mm": 2.70},
+            "inner_gap": {"min_mm": 3.50, "max_mm": 3.70},
+            "outer_span": {"min_mm": 6.10, "max_mm": 6.30},
+        }
+        limits.update(overrides)
+        return limits
+
+    @classmethod
+    def _pattern(cls, **overrides):
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        fields = {
+            "pad_shape": "rect",
+            "pad_depth_mm": 1.30,
+            "pad_width_mm": 2.60,
+            "pitch_mm": 4.90,
+            "source": cls.SOURCE,
+        }
+        fields.update(overrides)
+        return SmdLandPattern(**fields)
+
+    def test_drawing_limits_parse_from_dict_and_round_trip(self, tmp_path):
+        from kicad_tools.spec.parser import load_spec, save_spec
+        from kicad_tools.spec.schema import (
+            BOMEntry,
+            DimensionLimits,
+            ProjectMetadata,
+            ProjectSpec,
+        )
+
+        pattern = self._pattern(drawing_limits=self._limits())
+        assert pattern.drawing_limits is not None
+        assert pattern.drawing_limits.pad_width == DimensionLimits(min_mm=2.50, max_mm=2.70)
+        assert pattern.drawing_limits.inner_gap == DimensionLimits(min_mm=3.50, max_mm=3.70)
+        assert pattern.fab_edge_allowance_mm is None
+
+        spec = ProjectSpec(
+            project=ProjectMetadata(name="T"),
+            bom_entries=[BOMEntry(ref="R23", part="201007F6802T4E", land_pattern=pattern)],
+        )
+        path = tmp_path / "project.kct"
+        save_spec(spec, path)
+        text = path.read_text()
+        assert "drawing_limits:" in text
+        assert "fab_edge_allowance" not in text
+        loaded = load_spec(path)
+        assert loaded.bom_entries is not None
+        assert loaded.bom_entries[0].land_pattern == pattern
+
+    def test_allowance_with_source_parses_and_round_trips(self, tmp_path):
+        from kicad_tools.spec.parser import load_spec, save_spec
+        from kicad_tools.spec.schema import BOMEntry, ProjectMetadata, ProjectSpec
+
+        pattern = self._pattern(
+            drawing_limits=self._limits(),
+            fab_edge_allowance_mm=0.0254,
+            fab_edge_allowance_source="Engineer assumption pending the board quotation",
+        )
+        assert pattern.fab_edge_allowance_mm == 0.0254
+        assert (
+            pattern.fab_edge_allowance_source == "Engineer assumption pending the board quotation"
+        )
+
+        spec = ProjectSpec(
+            project=ProjectMetadata(name="T"),
+            bom_entries=[BOMEntry(ref="R23", part="201007F6802T4E", land_pattern=pattern)],
+        )
+        path = tmp_path / "project.kct"
+        save_spec(spec, path)
+        assert "fab_edge_allowance_mm: 0.0254" in path.read_text()
+        loaded = load_spec(path)
+        assert loaded.bom_entries is not None
+        assert loaded.bom_entries[0].land_pattern == pattern
+
+    @pytest.mark.parametrize(
+        ("fields", "limit"),
+        [
+            ({"pad_depth_mm": 1.10}, ("pad_depth", 1.20, 1.40)),
+            ({"pad_width_mm": 2.80}, ("pad_width", 2.50, 2.70)),
+            ({"pitch_mm": 5.10}, ("inner_gap", 3.50, 3.70)),
+            ({"pitch_mm": None, "outer_span_mm": 6.00}, ("outer_span", 6.10, 6.30)),
+        ],
+    )
+    def test_nominal_outside_its_limit_rejected(self, fields, limit):
+        import pydantic
+
+        name, low, high = limit
+        with pytest.raises(
+            pydantic.ValidationError,
+            match=rf"drawing_limits\.{name} \({low}-{high} mm\) must contain the declared nominal",
+        ):
+            self._pattern(drawing_limits={name: {"min_mm": low, "max_mm": high}}, **fields)
+
+    def test_nominal_on_a_limit_boundary_is_inside(self):
+        pattern = self._pattern(
+            pad_width_mm=2.50,
+            drawing_limits=self._limits(pad_width={"min_mm": 2.50, "max_mm": 2.60}),
+        )
+        assert pattern.drawing_limits is not None
+        assert pattern.drawing_limits.pad_width is not None
+        assert pattern.drawing_limits.pad_width.min_mm == 2.50
+
+    def test_inner_gap_limit_checked_against_outer_span_form(self):
+        """A gap limit is validated against ``outer_span_mm - 2 * pad_depth_mm``."""
+        pattern = self._pattern(
+            pitch_mm=None,
+            outer_span_mm=6.20,
+            drawing_limits=self._limits(),
+        )
+        assert pattern.drawing_limits is not None
+        assert pattern.drawing_limits.inner_gap is not None
+
+    def test_inner_gap_limit_uses_outer_span_form_for_rejection(self):
+        import pydantic
+
+        with pytest.raises(pydantic.ValidationError, match=r"drawing_limits\.inner_gap"):
+            self._pattern(
+                pitch_mm=None,
+                outer_span_mm=6.60,
+                drawing_limits=self._limits(inner_gap={"min_mm": 3.50, "max_mm": 3.70}),
+            )
+
+    def test_empty_drawing_limits_rejected(self):
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError, match="drawing_limits must declare at least one of"
+        ):
+            self._pattern(drawing_limits={})
+
+    def test_inverted_limit_rejected(self):
+        import pydantic
+
+        with pytest.raises(pydantic.ValidationError, match="limits require min_mm <= max_mm"):
+            self._pattern(drawing_limits=self._limits(pad_width={"min_mm": 2.70, "max_mm": 2.50}))
+
+    def test_non_positive_limit_rejected(self):
+        import pydantic
+
+        with pytest.raises(pydantic.ValidationError, match="pad_width"):
+            self._pattern(drawing_limits={"pad_width": {"min_mm": 0.0, "max_mm": 2.70}})
+
+    def test_drawing_limits_rejected_on_numbered_pads(self):
+        import pydantic
+
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        with pytest.raises(
+            pydantic.ValidationError, match="two-terminal fields must be omitted: drawing_limits"
+        ):
+            SmdLandPattern(
+                source=self.SOURCE, pads=_type_a_header_pads(), drawing_limits=self._limits()
+            )
+
+    def test_allowance_requires_a_source(self):
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match="fab_edge_allowance_mm requires a non-empty fab_edge_allowance_source",
+        ):
+            self._pattern(fab_edge_allowance_mm=0.0254)
+        with pytest.raises(
+            pydantic.ValidationError,
+            match="fab_edge_allowance_mm requires a non-empty fab_edge_allowance_source",
+        ):
+            self._pattern(fab_edge_allowance_mm=0.0254, fab_edge_allowance_source="   ")
+
+    @pytest.mark.parametrize("allowance", [0.0, -0.0254])
+    def test_non_positive_allowance_rejected(self, allowance):
+        import pydantic
+
+        with pytest.raises(pydantic.ValidationError, match="fab_edge_allowance_mm"):
+            self._pattern(
+                fab_edge_allowance_mm=allowance,
+                fab_edge_allowance_source="Engineer assumption pending the board quotation",
+            )
+
+    def test_string_allowance_rejected(self):
+        import pydantic
+
+        with pytest.raises(pydantic.ValidationError, match="fab_edge_allowance_mm"):
+            self._pattern(
+                fab_edge_allowance_mm="0.0254",
+                fab_edge_allowance_source="Engineer assumption pending the board quotation",
+            )
+
+    def test_allowance_rejected_on_numbered_pads(self):
+        import pydantic
+
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match="two-terminal fields must be omitted: fab_edge_allowance_mm",
+        ):
+            SmdLandPattern(
+                source=self.SOURCE,
+                pads=_type_a_header_pads(),
+                fab_edge_allowance_mm=0.0254,
+                fab_edge_allowance_source="Engineer assumption pending the board quotation",
+            )
+
+    def test_allowance_without_drawing_limits_rejected(self):
+        """Finished copper has no window to be tested against when no dimension declares a limit."""
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match=r"fab_edge_allowance_mm requires drawing_limits",
+        ):
+            self._pattern(
+                fab_edge_allowance_mm=0.0254,
+                fab_edge_allowance_source="Engineer assumption pending the board quotation",
+            )
+
+    def test_allowance_with_one_limited_dimension_is_accepted(self):
+        pattern = self._pattern(
+            drawing_limits={"pad_width": {"min_mm": 2.50, "max_mm": 2.70}},
+            fab_edge_allowance_mm=0.0254,
+            fab_edge_allowance_source="Engineer assumption pending the board quotation",
+        )
+        assert pattern.fab_edge_allowance_mm == 0.0254
+        assert pattern.drawing_limits is not None
+        assert pattern.drawing_limits.pad_width is not None
+
+
 def _type_a_header_pads() -> dict:
     """Synthetic six-position header lands: 1.02 x 3.20 mm on 2.54 mm pitch, odd pins at +1.60 mm."""
     return {
