@@ -18,6 +18,18 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-30
 
+- **PR #11077**: fix: serialise PlacementSession and SpatialIndex against concurrent callers
+- **PR #11067**: fix(spec): reject a pattern-level paste with unequal axes inherited by a circular pad
+- **PR #11075**: chore(deps): bump the uv-minor-patch group across 1 directory with 3 updates
+- **PR #10986**: Show outer-face copper gaps when a buried spacing witness binds
+- **PR #11076**: chore(deps-dev): bump cmake from 4.4.4 to 4.4.5
+- **PR #10919**: feat: add kct footprint promote for repeated edited footprint instances
+- **PR #10670**: fix(boards): group Board 06 connector headers in the JLCPCB BOM
+- **Issue #11072** (closed): Intermittent segfault in rtree Index.__del__ during test_concurrent_access_with_queries (concurrent query_move reads one shared index)
+- **Issue #11066** (closed): Validate pattern-level paste aperture axes when inherited by circular numbered pads
+- **Issue #10984** (closed): Show outer-face copper witnesses when an internal layer binds a creepage pair
+- **Issue #10903** (closed): Promote identical edited footprint instances into a project-local library
+- **Issue #9381** (closed): Committed demo-board BOMs still carry the pre-#9323 duplicate-LCSC lines
 - **PR #11068**: fix(validate): make own-pad entry heading-aware for a track end on its pad edge
 - **PR #11074**: chore(deps): bump astro from 7.4.7 to 7.4.12 in /site
 - **PR #10967**: feat: identify the limiting contour in creepage edge witnesses

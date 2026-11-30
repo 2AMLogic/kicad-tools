@@ -1249,7 +1249,12 @@ class ManufacturerProfile:
         )
 
     def get_design_rules(
-        self, layers: int = 4, copper_oz: float = 1.0, *, strict: bool = False
+        self,
+        layers: int = 4,
+        copper_oz: float = 1.0,
+        *,
+        strict: bool = False,
+        inner_copper_oz: float | None = None,
     ) -> DesignRules:
         """Effective design rules: profile rules tightened by the DFM table.
 
@@ -1258,8 +1263,12 @@ class ManufacturerProfile:
         :class:`UnsupportedCopperWeightError` (Issue #8836).  When the fab has
         a ``dfm_thresholds`` entry for the resolved stackup its floors are
         applied here (Issue #8857), so every consumer sees the same numbers.
+        For an explicit multilayer stack, pass its inner copper weight to look
+        up the measured floors for that construction.
         """
         rules = self._base_design_rules(layers, copper_oz, strict=strict)
+        if layers > 2 and inner_copper_oz is not None:
+            rules = replace(rules, inner_copper_oz=inner_copper_oz)
         if self.dfm_thresholds is None:
             return rules
         inner = float(rules.inner_copper_oz) if layers > 2 else 0.0
