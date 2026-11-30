@@ -68,6 +68,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `clean` | Clean up old/orphaned files from KiCad projects |
 | **Libraries** | `lib` | Symbol and footprint library tools |
 | | `footprint` | Footprint generation and tools |
+| | `footprint promote` | Promote repeated edited footprint instances into a project-local library and rebind schematic + PCB (#10903) |
 | | `parts` | LCSC parts lookup and search |
 | | `datasheet` | Datasheet search and PDF parsing |
 | **PCB Operations** | `route` | Autoroute a PCB |
@@ -1758,9 +1759,36 @@ kct footprint <subcommand> [options]
 | Subcommand | Description |
 |------------|-------------|
 | `generate` | Generate parametric footprints |
+| `promote` | Promote repeated, edited footprint instances into a project-local library (#10903) |
 
 Pad-spacing validation and repair live in the top-level
 `kct validate-footprints` and `kct fix-footprints` commands.
+
+**`footprint promote`** -- when a finisher has edited every instance of a
+footprint on the board, `kicad-cli pcb drc` reports one `lib_footprint_mismatch`
+per instance. The report groups the board's footprints by normalized geometry
+(pads, graphics, models; back-side instances de-flipped, every instance
+un-rotated, pose / net / field data ignored) and lists each group with its
+members, any instance that diverges from its group, and whether the group still
+matches its library footprint. It is read-only until `--apply`:
+
+```bash
+kct footprint promote board.kicad_pcb                      # report
+kct footprint promote board.kicad_pcb --format json
+kct footprint promote board.kicad_pcb --apply --group <id> --name Project:CP_Radial_silk
+```
+
+`--apply` writes one `.kicad_mod` into `<project>/<Lib>.pretty`, registers the
+library in the project `fp-lib-table`, and rebinds the PCB footprints and the
+schematic `Footprint` properties together (`--schematic` overrides the
+`<board>.kicad_sch` default). It is fail-closed: the library footprint is placed
+back at every member's pose and compared layer by layer (copper, mask, paste,
+silk, fab) against the board instance, and nothing is written if any layer
+differs, a group has a single member, a name collides (without `--overwrite`) or
+a schematic symbol is missing. Placement, reference and value text and symbol
+links are left untouched; the promoted footprint keeps the lands, the 3D model
+and the upstream `descr` / `tags`, and records the source library id in a
+hidden field. `--dry-run` runs every check and writes nothing.
 
 ```bash
 kct footprint generate <type> [options]
