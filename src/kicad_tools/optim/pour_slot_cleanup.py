@@ -1106,6 +1106,8 @@ def _reroute_pad_run(
         held[0]
         if len(held) == 1
         and not any(v.net_number == net_number and _near(v.position, far) for v in trial.vias)
+        # A far end on a same-net pad is held by that pad, not by the approach.
+        and not (own_land is not None and own_land.covers(Point(far)))
         else None
     )
 
