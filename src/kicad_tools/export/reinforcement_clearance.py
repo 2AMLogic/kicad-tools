@@ -414,7 +414,9 @@ class _Face:
         self.mask = layers[f"{side}.Mask"]
         self.by_net: dict[str, list[GerberFeature]] = defaultdict(list)
         self._own_trees: dict[str, Any] = {}
-        self._candidates: dict[tuple[str | None, bool], tuple[list[Any], list[Any], Any]] = {}
+        self._candidates: dict[
+            tuple[str | tuple[str, ...] | None, bool], tuple[list[Any], list[Any], Any]
+        ] = {}
         self._exposed: dict[int, Any] = {}
         self._mask_tree: Any = None
         self._hulls: Any = None
@@ -562,10 +564,12 @@ class _Face:
             )
         return self._exposed[feature.index]
 
-    def candidates(self, net: str | None, exposed_only: bool):
+    def candidates(self, net: str | tuple[str, ...] | None, exposed_only: bool):
         """``(features, geometries, bounds)`` of the copper a minimum is measured against.
 
-        ``net`` names the run: the copper of every other net is returned. ``None``
+        ``net`` names the run: the copper of every other net is returned; a
+        tuple names several nets the measured opening belongs to (a flat
+        link's eyes, ``flat_link_clearance``) and excludes them all. ``None``
         returns the copper plotted without an X2 net attribute, whose net is
         unknown. With ``exposed_only`` each geometry is clipped to the plotted
         mask openings, and copper with nothing exposed drops out.
@@ -575,7 +579,13 @@ class _Face:
             if net is None:
                 features = [f for f in self.copper.features if f.net is None]
             else:
-                features = [f for name, own in self.by_net.items() if name != net for f in own]
+                own_nets = {net} if isinstance(net, str) else set(net)
+                features = [
+                    f
+                    for name, features_of_net in self.by_net.items()
+                    if name not in own_nets
+                    for f in features_of_net
+                ]
             geometries = [self.exposed(f) if exposed_only else f.geometry for f in features]
             kept = [pair for pair in zip(features, geometries, strict=True) if pair[1] is not None]
 
@@ -587,7 +597,7 @@ class _Face:
             )
         return self._candidates[key]
 
-    def nearest(self, opening: Any, net: str | None, exposed_only: bool):
+    def nearest(self, opening: Any, net: str | tuple[str, ...] | None, exposed_only: bool):
         """``(feature, geometry, distance)`` of the nearest candidate copper.
 
         At zero exposed distance, positive exposure takes priority over contact.
@@ -634,9 +644,14 @@ def _positive_exposure(opening: Any, geometry: Any) -> bool:
 
 
 def _measure(
-    opening: Any, face: _Face, net: str, kind: str, origin: list[float]
+    opening: Any, face: _Face, net: str | tuple[str, ...], kind: str, origin: list[float]
 ) -> ClearanceMinimum:
-    """One edge-to-edge minimum from ``opening`` to copper of another net."""
+    """One edge-to-edge minimum from ``opening`` to copper of another net.
+
+    ``net`` is the run's net, or the nets of a flat link's eyes
+    (``flat_link_clearance``): copper of any of them is the minimum's own and
+    is not a candidate.
+    """
     exposed_only = kind == EXPOSED
     minimum = ClearanceMinimum(kind, "complete", members=face.members())
     unknown = face.nearest(opening, None, exposed_only)

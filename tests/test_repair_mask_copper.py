@@ -3283,6 +3283,67 @@ def test_chamfer_between_perpendicular_runs_slides_each_end_along_its_run(tmp_pa
     assert {k: _end(board, k) for k in original} == original
 
 
+@pytest.mark.parametrize("locked", [False, True])
+def test_rounded_chamfer_cap_overlapping_its_own_opening(tmp_path, locked):
+    from uuid import UUID
+
+    from kicad_tools.drc.compat import drc_results_to_report
+    from kicad_tools.validate.mask_copper import (
+        assessment_results,
+        check_mask_to_copper,
+        default_request_for_manufacturer,
+    )
+    from tests.test_mask_export_geometry import _board as write_pcb
+
+    # The opening ends at y=99.2625. Both ends of the 0.20 mm chamfer are
+    # outside it, but its round cap overlaps the opening by 0.05 mm.
+    lead, chamfer, run = (str(UUID(int=i)) for i in (11, 12, 13))
+    along = _seg(run, (101.2, 98.0125), (104.0, 98.0125))
+    if locked:
+        along = along.replace("(segment ", "(segment locked ")
+    body = """
+      (net 0 "") (net 1 "N1")
+      (gr_rect (start 95 95) (end 105 105) (stroke (width 0.05) (type solid))
+        (fill none) (layer "Edge.Cuts"))
+      (footprint "fixture:terminal" (layer "F.Cu") (at 100 100)
+        (property "Reference" "R1" (at 0 -2) (layer "F.SilkS"))
+        (pad "1" smd roundrect (at 0 0) (size 0.3 1.475) (roundrect_rratio 0.25) (layers "F.Cu" "F.Mask") (net 1 "N1")))
+    """
+    board = write_pcb(
+        tmp_path / "chamfer.kicad_pcb",
+        body
+        + _seg(lead, (100, 100), (100.0, 99.2125))
+        + _seg(chamfer, (100.0, 99.2125), (101.2, 98.0125))
+        + along,
+    )
+    policy = default_request_for_manufacturer("jlcpcb-tier1").policy
+
+    def errors():
+        assessment = check_mask_to_copper(board, policy=policy)
+        assert assessment.coverage == "complete"
+        return drc_results_to_report(assessment_results(assessment)).errors
+
+    (finding,) = errors()
+    assert "same-net pass-through" in finding.message and chamfer in finding.items
+    repairer = MaskCopperRepairer(board)
+    original = repairer.doc.to_string()
+    result = repairer.repair(
+        [finding], max_displacement=0.5, clearance_mm=0.127, warning_clearance_mm=0.15
+    )
+    if locked:
+        assert result.repaired == 0 and repairer.doc.to_string() == original
+    else:
+        assert result.repaired == 1 and "chamfer" in result.actions[0].detail
+        repairer.save(board)
+        assert not errors()
+        lead_start, lead_end = _end(board, lead)
+        chamfer_start, chamfer_end = _end(board, chamfer)
+        run_start, run_end = _end(board, run)
+        assert lead_start == (100, 100) and run_end == (104.0, 98.0125)
+        assert lead_end == chamfer_start and chamfer_end == run_start
+        assert not repairer.off_angle_tracks()
+
+
 def test_chamfer_slide_declines_and_leaves_the_board_alone_when_vetoed(tmp_path, monkeypatch):
     # Every case also crowds the plain recentre, so only the slide's own veto is tested.
     # The edge-end extension (issue #9939) is a separate repair that would carry this

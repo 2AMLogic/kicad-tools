@@ -61,6 +61,7 @@ __all__ = [
     "TerminalAssignment",
     "LeadProfile",
     "WireTermination",
+    "NoLeadPad",
     "SmdLandPattern",
     "SmdPadTarget",
     "SmdPasteAperture",
@@ -1279,6 +1280,62 @@ class WireTermination(SpecModel):
         return source
 
 
+class NoLeadPad(SpecModel):
+    """A plated through-hole pad declared to have no inserted lead or wire (Issue #10812).
+
+    A bare probe-only plated test point has no component lead and no soldered
+    wire entering the hole, so there is no lead-fit dimension to verify.  The
+    designer names the pad by its exact KiCad reference (or an explicit
+    dash-separated reference range such as ``TP0-TP40``) and pad number, plus a
+    non-empty ``source`` recording where it is documented that no hardware is
+    installed there.  A reference prefix, BOM exclusion, or absent part number
+    never excuses a pad automatically.
+    """
+
+    ref: str = Field(
+        ...,
+        description=(
+            "Exact KiCad reference designator or explicit dash-separated range "
+            "(e.g. 'TP0' or 'TP0-TP40'); never a prefix or wildcard."
+        ),
+    )
+    pad: str = Field(..., description="Exact KiCad pad number (e.g. '1' or 'A1')")
+    source: str = Field(
+        ...,
+        description=(
+            "Where it is recorded that no hardware is installed in this pad "
+            "(e.g. assembly drawing note, test-point plan, or design record)."
+        ),
+    )
+
+    @field_validator("ref")
+    @classmethod
+    def validate_reference(cls, ref: str) -> str:
+        if not ref.strip():
+            raise ValueError("a no-lead pad declaration requires a reference designator")
+        return ref.strip()
+
+    @field_validator("pad", mode="before")
+    @classmethod
+    def normalize_pad(cls, value: Any) -> Any:
+        """Accept the pad number as a string or integer, like ``WireTermination.pad``."""
+        if type(value) is int:
+            value = str(value)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("a no-lead pad declaration requires a pad number (string or integer)")
+        return value.strip()
+
+    @field_validator("source")
+    @classmethod
+    def validate_source(cls, source: str) -> str:
+        if not source.strip():
+            raise ValueError(
+                "a no-lead pad declaration requires a non-empty source "
+                "(assembly drawing note or design record)"
+            )
+        return source
+
+
 class SmdPasteAperture(SpecModel):
     """A stencil (solder-paste) aperture declared apart from its copper land (Issue #11021).
 
@@ -2149,6 +2206,14 @@ class ProjectSpec(SpecModel):
         description=(
             "Issue #10473: wire or ferrule landings that assembly preflight "
             "assesses without a bom_entries part assignment, one per pad."
+        ),
+    )
+    no_lead_pads: list[NoLeadPad] | None = Field(
+        default=None,
+        description=(
+            "Issue #10812: plated through-hole pads declared to have no inserted "
+            "component lead or wire (e.g. bare probe-only test points), with an "
+            "auditable source."
         ),
     )
     progress: Progress | None = Field(default=None, description="Progress tracking")

@@ -129,6 +129,133 @@ def test_manufacturing_metadata_is_manifest_bound_and_mismatch_writes_nothing(tm
     assert path.read_bytes() == before
 
 
+def _named_stackup_package(path, identifier, manufacturer="jlcpcb"):
+    from kicad_tools.export.manufacturing import ManufacturingConfig, ManufacturingPackage
+    from kicad_tools.export.preflight import PreflightConfig
+
+    return ManufacturingPackage(
+        path,
+        manufacturer=manufacturer,
+        config=ManufacturingConfig(
+            stackup_id=identifier,
+            bom_source="pcb",
+            include_bom=False,
+            include_pnp=False,
+            include_gerbers=False,
+            include_report=False,
+            include_project_zip=False,
+            preflight=PreflightConfig(skip_all=True),
+        ),
+    )
+
+
+# Every registered spelling of the two JLCPCB profiles that own a published
+# construction (``manufacturers._ALIASES``), each paired with its canonical id.
+_JLCPCB_SPELLINGS = [
+    ("jlcpcb", "jlcpcb"),
+    ("jlcpcb", "jlc"),
+    ("jlcpcb", "lcsc"),
+    ("jlcpcb", "JLC"),
+    ("jlcpcb", " JLC "),
+    ("jlcpcb-tier1", "jlcpcb-tier1"),
+    ("jlcpcb-tier1", "jlcpcb_tier1"),
+    ("jlcpcb-tier1", "jlcpcb-capabilityplus"),
+    ("jlcpcb-tier1", "jlcpcb_capabilityplus"),
+    ("jlcpcb-tier1", "jlcpcb-capability-plus"),
+]
+
+
+@pytest.mark.parametrize("canonical,spelling", _JLCPCB_SPELLINGS)
+def test_registered_aliases_export_named_stackup_like_canonical(tmp_path, canonical, spelling):
+    """A registered alias passes the JLCPCB-construction gate (Issue #11103)."""
+    from kicad_tools.export.manufacturing import verify_manifest
+
+    path = authored_pcb(tmp_path, "JLC04161H-3313")
+
+    def export(manufacturer, out):
+        result = _named_stackup_package(path, "JLC04161H-3313", manufacturer).export(out)
+        assert result.success, result.errors
+        assert verify_manifest(result.manifest_path) == []
+        ordering = json.loads(result.stackup_path.read_text())
+        manifest = json.loads(result.manifest_path.read_text())
+        return ordering, manifest["ordered_copper"]
+
+    expected = export(canonical, tmp_path / "canonical")
+    assert export(spelling, tmp_path / "alias") == expected
+
+
+def test_named_stackup_still_refuses_a_non_jlcpcb_manufacturer(tmp_path):
+    path = authored_pcb(tmp_path, "JLC04161H-3313")
+    out = tmp_path / "must-not-exist"
+    result = _named_stackup_package(path, "JLC04161H-3313", "pcbway").export(out)
+    assert not result.success
+    assert "JLCPCB construction requires a JLCPCB manufacturer" in result.errors[0]
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("spelling", ["jlc", "lcsc"])
+def test_registered_alias_keeps_the_wrong_thickness_refusal(tmp_path, spelling):
+    path = authored_pcb(tmp_path, "JLC04161H-3313")
+    out = tmp_path / "must-not-exist"
+    result = _named_stackup_package(path, "JLC04161H-7628", spelling).export(out)
+    assert not result.success
+    assert "mismatch" in result.errors[0]
+    assert not out.exists()
+
+
+@pytest.mark.parametrize("spelling", ["jlc", "lcsc"])
+def test_export_cli_accepts_registered_alias_for_named_stackup(tmp_path, spelling):
+    from kicad_tools.cli.export_cmd import main
+
+    path = authored_pcb(tmp_path, "JLC04161H-3313")
+    output = tmp_path / "manufacturing"
+    assert (
+        main(
+            [
+                str(path),
+                "--mfr",
+                spelling,
+                "--stackup-id",
+                "JLC04161H-3313",
+                "--no-bom",
+                "--no-cpl",
+                "--no-gerbers",
+                "--no-report",
+                "--no-project-zip",
+                "--skip-preflight",
+                "-o",
+                str(output),
+            ]
+        )
+        == 0
+    )
+    assert (output / "stackup-ordering.json").is_file()
+
+
+def test_export_cli_still_refuses_named_stackup_for_other_manufacturer(tmp_path, capsys):
+    from kicad_tools.cli.export_cmd import main
+
+    path = authored_pcb(tmp_path, "JLC04161H-3313")
+    output = tmp_path / "must-not-exist"
+    assert (
+        main(
+            [
+                str(path),
+                "--mfr",
+                "pcbway",
+                "--stackup-id",
+                "JLC04161H-3313",
+                "--skip-preflight",
+                "-o",
+                str(output),
+            ]
+        )
+        == 1
+    )
+    assert not output.exists()
+    assert "JLCPCB construction requires a JLCPCB manufacturer" in capsys.readouterr().err
+
+
 def test_no_explicit_stack_cannot_get_factory_order_identity(tmp_path):
     from kicad_tools.export.stackup import stackup_ordering_record
     from kicad_tools.schema.pcb import PCB
