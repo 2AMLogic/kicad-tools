@@ -18,6 +18,20 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-30
 
+- **PR #11131**: fix: strip surrounding whitespace from the ManufacturingPackage manufacturer id
+- **PR #11129**: feat: measure mask clearance to trace copper outside its land
+- **PR #11155**: Count only executed project specification comparisons
+- **PR #11143**: fix(mcp): hold the session lock across the undo, commit, rollback and status tools
+- **PR #11152**: Expose schematic pin functions and electrical types in pcb padmap
+- **PR #11119**: fix: preserve KiCad native netlist component properties
+- **PR #11144**: Use supplier minimums when checking BOM stock
+- **Issue #11125** (closed): Export manifest records the raw --mfr spelling, including whitespace padding
+- **Issue #11127** (closed): Report mask-opening clearance to trace copper outside its owning land
+- **Issue #11154** (closed): Spec conformance counts six checks even when the board is skipped
+- **Issue #11130** (closed): MCP undo_move / commit_session / rollback_session / session_status read PlacementSession state outside the session lock
+- **Issue #11150** (closed): Expose native pad pin functions and electrical types in kct pcb padmap
+- **Issue #11118** (closed): Native netlist JSON export loses component properties from KiCad 10
+- **Issue #11141** (closed): Availability reports sufficient stock when catalog inventory is below the minimum order
 - **PR #11140**: fix: resolve add_symbol auto-footprint MPN through purchasing_field aliases
 - **PR #11128**: feat: add SMD land drawing limits and conditional etch allowance
 - **PR #11126**: fix: refuse colliding flat-link film keys; an empty declaration is OK
