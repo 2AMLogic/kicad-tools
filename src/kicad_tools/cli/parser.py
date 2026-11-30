@@ -4527,6 +4527,16 @@ def _add_footprint_parser(subparsers) -> None:
 
     add_promote_parser(footprint_subparsers)
 
+    fit = footprint_subparsers.add_parser(
+        "check-fit", help="Check assembly fit against a selected fabrication order"
+    )
+    fit.add_argument("pcb", help="Path to the board")
+    fit.add_argument("--mfr", required=True, help="Fabricator identifier on the order or quotation")
+    fit.add_argument(
+        "--spec", help="Project .kct file (default: discover from the board directory)"
+    )
+    fit.add_argument("--format", choices=("text", "json"), default="text")
+
 
 def _add_mfr_parser(subparsers) -> None:
     """Add manufacturer subcommand parser with its subcommands."""
