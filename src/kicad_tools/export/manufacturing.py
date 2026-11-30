@@ -53,7 +53,7 @@ if TYPE_CHECKING:
     from pydantic_core import ErrorDetails
 
     from ..spec.schema import PurchasingEntry
-    from .exposed_space_screen import SpaceReduction
+    from .exposed_space_screen import Tolerance
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +80,9 @@ class ManufacturingConfig(AssemblyConfig):
 
     ``exposed_space`` opts the export into the ``exposed_space_screen``
     preflight measurement of the shipped archive (``kct export
-    --exposed-space-reduction ...``, Issue #10995); it is ``None`` by default.
+    --exposed-space-reduction ...``, Issue #10995; ``--exposed-space-edge-allowance
+    ...``, Issue #11008); it is ``None`` by default. Each net pair is judged
+    against its nets' classes in the ``.kicad_pro`` beside the board.
     """
 
     # Report settings
@@ -174,10 +176,10 @@ class ManufacturingConfig(AssemblyConfig):
     # Readiness supplies its check gate's selected file during normalization.
     archive_current_paths: bool = True
 
-    # Issue #10995: a sourced conductor-space reduction and finished target
-    # (:class:`~kicad_tools.export.exposed_space_screen.SpaceReduction`), or
+    # Issues #10995 / #11008: a sourced conductor tolerance and optional explicit
+    # floor (:class:`~kicad_tools.export.exposed_space_screen.Tolerance`), or
     # ``None`` when the exposed space screen was not asked for.
-    exposed_space: SpaceReduction | None = None
+    exposed_space: Tolerance | None = None
 
 
 @dataclass
@@ -2879,14 +2881,16 @@ class ManufacturingPackage:
         result.preflight_results.append(measurement)
 
     def _measure_exposed_space_screen(self, result: ManufacturingResult) -> None:
-        """Screen the shipped archive's exposed copper at a conductor-space reduction.
+        """Screen the shipped archive's exposed copper at a conductor tolerance.
 
-        Opt-in through ``ManufacturingConfig.exposed_space`` (Issue #10995).
-        Runs once the archive exists and before the report and the manifest
-        read ``preflight_results``. A missing or unreadable archive, or a
-        failure of the measurement itself, is recorded as incomplete coverage
-        and never blocks the export: the bound is a layout target, not an
-        export error.
+        Opt-in through ``ManufacturingConfig.exposed_space`` (Issues #10995,
+        #11008). Each net pair takes the larger of its two nets' net-class
+        clearances from the ``.kicad_pro`` beside the board, floored by the
+        explicit target. Runs once the archive exists and before the report
+        and the manifest read ``preflight_results``. A missing or unreadable
+        archive, or a failure of the measurement itself, is recorded as
+        incomplete coverage and never blocks the export: the bound is a
+        routing target, not an export error.
         """
         from .exposed_space_screen import (
             measure_exposed_space_screen,
@@ -2915,6 +2919,7 @@ class ManufacturingPackage:
                 spec,
                 plot_origin_mm=origin,
                 archive_name=name,
+                project=self.pcb_path.with_suffix(".kicad_pro"),
             )
         except (zipfile.BadZipFile, OSError) as exc:
             logger.warning("Exposed space screen: archive %s is unreadable: %s", archive, exc)
