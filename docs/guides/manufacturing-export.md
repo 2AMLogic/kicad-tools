@@ -40,6 +40,8 @@ independently of that choice.
 
 ## Finished pitch of snap-in mounting holes
 
+For relays and connectors whose drawing specifies the same finished diameter on several terminals, list every applicable pad in `bom_entries[].mounting_holes.pads` and omit `pitch`. For example, a TE SR2M uses `[A1, A2, "13", "14", "21", "22"]` with `hole_diameter: {min_mm: 1.30, max_mm: 1.40}`. Cite the drawing in `source`. Preflight reports one diameter result per terminal. A pitch declaration requires exactly two pad numbers. [TE PCB layout, page 2](https://docs.rs-online.com/b4c1/0900766b80eaef72.pdf#page=2)
+
 For a part with a `bom_entries[].mounting_holes.pitch` drawing limit, preflight reports the nominal distance and the range the fabrication process can deliver. Specify the relative tolerance between two holes drilled in the same pass. Use the value published or quoted for the order's fabricator. An individual hole's position tolerance does not establish that value.
 
 ```yaml
