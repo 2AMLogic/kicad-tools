@@ -4,13 +4,16 @@
 10.0.6 itself (see ``generate_golden.py`` there):
 
 * ``mirror_front.kicad_pcb``  -- one asymmetric footprint ``U1`` on ``F.Cu``
-  at rotation 30 (mixed SMD/through-hole pads, non-axis pad angles);
+  at rotation 30 (mixed SMD/through-hole pads, non-axis pad angles; and the
+  text cases of Issue #10918: pre-mirrored ``F.SilkS``, side-neutral
+  ``Cmts.User`` and ``fp_text_box`` texts);
 * ``mirror_back_lr.kicad_pcb`` -- the SAME board after KiCad's
   ``FOOTPRINT.Flip(anchor, FLIP_DIRECTION_LEFT_RIGHT)``.
 
 These tests assert that ``StrategyApplicator``'s ``MIRROR_COMPONENT`` turns
 the front board into the back board -- absolute pad geometry (positions,
-layer lists, angles), footprint layer/position/rotation -- and that the
+layer lists, angles), footprint layer/position/rotation, and every text's
+``(layer ...)``/``(justify ...)`` tokens -- and that the
 mutation *serializes* (flip -> save -> reparse shows the flip; the
 ``Pad.__setattr__`` write-through hazard from the issue).  KiCad is NOT
 required at test time; the ``kicad-cli pcb drc`` cross-gate below skips when
@@ -92,6 +95,49 @@ def _flip_front() -> PCB:
     return pcb
 
 
+def _text_key(node) -> str:
+    """``tag:name`` for a text node (KiCad's Flip re-orders footprint texts)."""
+    if node.tag == "property":
+        return f"property:{node.get_string(0)}"
+    if node.tag == "fp_text":
+        return f"fp_text:{node.get_string(1)}"
+    return f"fp_text_box:{node.get_string(0)}"
+
+
+def _text_tokens(footprint_node) -> dict[str, tuple[str, tuple[str, ...]]]:
+    """``{text: (layer, sorted justify tokens)}`` of every text node, as written.
+
+    Covers ``fp_text_box`` too, which ``Footprint.from_sexp`` does not parse
+    into ``fp.texts``.
+    """
+    out: dict[str, tuple[str, tuple[str, ...]]] = {}
+    for child in footprint_node.iter_children():
+        if child.tag not in ("property", "fp_text", "fp_text_box"):
+            continue
+        effects = child.find_child("effects")
+        justify = effects.find_child("justify") if effects is not None else None
+        tokens = tuple(sorted(str(v) for v in justify.get_atoms())) if justify is not None else ()
+        out[_text_key(child)] = (child.find_child("layer").get_string(0), tokens)
+    return out
+
+
+def _in_memory_texts(fp) -> dict[str, tuple[str, tuple[str, ...]]]:
+    """``{key: (layer, sorted justify)}`` of the parsed ``fp.texts``.
+
+    Keys match :func:`_text_tokens`, so a parsed text can be looked up beside
+    the node ``PCB.save`` writes.
+    """
+    out: dict[str, tuple[str, tuple[str, ...]]] = {}
+    for text in fp.texts:
+        key = {"reference": "property:Reference", "value": "property:Value"}.get(text.text_type)
+        out[key or f"fp_text:{text.text}"] = (text.layer, tuple(sorted(text.justify)))
+    return out
+
+
+def _mirror_flags(tokens: dict[str, tuple[str, tuple[str, ...]]]) -> dict[str, bool]:
+    return {key: "mirror" in justify for key, (_layer, justify) in tokens.items()}
+
+
 class TestMirrorMatchesKiCadFlip:
     def test_footprint_layer_position_rotation(self):
         flipped = _u1(_flip_front())
@@ -134,7 +180,15 @@ class TestMirrorMatchesKiCadFlip:
         flipped = _u1(_flip_front())
         golden = _u1(PCB.load(str(_BACK)))
         assert {t.layer for t in flipped.texts} == {t.layer for t in golden.texts}
-        assert all(t.layer.startswith("B.") for t in flipped.texts)
+        # Side-specific texts follow the footprint to the back with ``mirror``
+        # toggled; the side-neutral ``Cmts.User`` ones stay exactly as
+        # authored (Issue #10918).
+        mine, theirs = _in_memory_texts(flipped), _in_memory_texts(golden)
+        assert {key: layer for key, (layer, _) in mine.items()} == {
+            key: layer for key, (layer, _) in theirs.items()
+        }
+        assert _mirror_flags(mine) == _mirror_flags(theirs)
+        assert not any(t.layer.startswith("F.") for t in flipped.texts)
         silk_mine = [g for g in flipped.graphics if g.layer == "B.SilkS"]
         silk_gold = [g for g in golden.graphics if g.layer == "B.SilkS"]
         assert len(silk_mine) == len(silk_gold) == 1
@@ -242,9 +296,13 @@ class TestJustifyResidue:
         pcb.save(str(out))
         text = out.read_text()
         assert "(justify)" not in text
-        # The front fixture carries no (justify ...) nodes at all, so a
-        # flip-flip must not invent any.
-        assert "(justify" not in text
+        # Flip-flip restores exactly the (justify ...) nodes the front
+        # fixture authors -- the pre-mirrored ones included (Issue #10918) --
+        # and invents none.
+        assert _text_tokens(_u1(pcb)._sexp_node) == _text_tokens(
+            _u1(PCB.load(str(_FRONT)))._sexp_node
+        )
+        assert text.count("(justify") == _FRONT.read_text().count("(justify")
 
     def test_unmirror_preserves_other_justify_tokens(self):
         """Pre-existing ``(justify left mirror)`` un-mirrors to
@@ -262,6 +320,110 @@ class TestJustifyResidue:
         justify = effects.find_child("justify")
         assert justify is not None, "non-empty justify node must survive un-mirroring"
         assert justify.values == ["left"]
+
+
+class TestTextMirrorMatchesKiCadFlip:
+    """Issue #10918: KiCad's flip toggles ``(justify mirror)`` on a text whose
+    layer is side-specific (``F.*``/``B.*``/``In<N>.Cu``) and leaves a text on
+    a side-neutral layer exactly as authored.
+
+    The golden's ``U1`` carries a pre-mirrored ``F.SilkS`` text (the toggle
+    *removes* ``mirror``), a centred pre-mirrored one (the emptied
+    ``(justify)`` node goes), a mirrored and an unmirrored ``Cmts.User`` text
+    (both untouched), and an ``fp_text_box`` on each of ``F.SilkS`` and
+    ``Cmts.User``.  Both footprint-flip entry points -- the mirror strategy
+    and the library-footprint back placement -- are held to it.
+    """
+
+    def test_fixture_pins_every_branch_of_the_rule(self):
+        front = _text_tokens(_u1(PCB.load(str(_FRONT)))._sexp_node)
+        golden = _text_tokens(_u1(PCB.load(str(_BACK)))._sexp_node)
+        assert front["fp_text:SILK_LEFT_MIRROR"] == ("F.SilkS", ("left", "mirror"))
+        assert front["fp_text:SILK_CENTER_MIRROR"] == ("F.SilkS", ("mirror",))
+        assert front["fp_text:CMTS_PLAIN"] == ("Cmts.User", ())
+        assert front["fp_text:CMTS_MIRROR"] == ("Cmts.User", ("mirror",))
+        assert golden["fp_text:SILK_LEFT_MIRROR"] == ("B.SilkS", ("right",))
+        assert golden["fp_text:SILK_CENTER_MIRROR"] == ("B.SilkS", ())
+        assert golden["fp_text:CMTS_PLAIN"] == ("Cmts.User", ())
+        assert golden["fp_text:CMTS_MIRROR"] == ("Cmts.User", ("mirror",))
+        assert golden["fp_text_box:SILK_BOX"] == ("B.SilkS", ("left", "mirror", "top"))
+        assert golden["fp_text_box:CMTS_BOX"] == ("Cmts.User", ("bottom", "right"))
+
+    def test_applicator_text_tokens_equal_golden(self):
+        assert _text_tokens(_u1(_flip_front())._sexp_node) == _text_tokens(
+            _u1(PCB.load(str(_BACK)))._sexp_node
+        )
+
+    def test_applicator_text_tokens_survive_save(self, tmp_path: Path):
+        pcb = _flip_front()
+        out = tmp_path / "flipped.kicad_pcb"
+        pcb.save(str(out))
+        assert _text_tokens(_u1(PCB.load(str(out)))._sexp_node) == _text_tokens(
+            _u1(PCB.load(str(_BACK)))._sexp_node
+        )
+
+    def test_applicator_syncs_in_memory_text_mirror(self):
+        """``fp.texts`` -- what the silkscreen/pin-1 validators read -- carries
+        the same layer-gated toggle as the S-expression ``PCB.save`` writes."""
+        flipped = _u1(_flip_front())
+        mine, theirs = _in_memory_texts(flipped), _in_memory_texts(_u1(PCB.load(str(_BACK))))
+        assert {key: layer for key, (layer, _) in mine.items()} == {
+            key: layer for key, (layer, _) in theirs.items()
+        }
+        assert _mirror_flags(mine) == _mirror_flags(theirs)
+        written = _text_tokens(flipped._sexp_node)
+        assert _mirror_flags(mine) == {
+            key: flag for key, flag in _mirror_flags(written).items() if key in mine
+        }
+        # Spelled out: the user-layer text keeps its authored ``mirror``, and
+        # the pre-mirrored silk text loses it, in memory as in the file.
+        assert mine["fp_text:CMTS_MIRROR"][1] == ("mirror",)
+        assert mine["fp_text:CMTS_PLAIN"][1] == ()
+        assert "mirror" not in mine["fp_text:SILK_CENTER_MIRROR"][1]
+        assert "mirror" not in mine["fp_text:SILK_LEFT_MIRROR"][1]
+
+    def test_applicator_double_flip_restores_text_tokens(self):
+        pcb = PCB.load(str(_FRONT))
+        applicator = StrategyApplicator()
+        applicator.apply_strategy(pcb, _mirror_strategy())
+        applicator.apply_strategy(pcb, _mirror_strategy())
+        original = _u1(PCB.load(str(_FRONT)))
+        assert _text_tokens(_u1(pcb)._sexp_node) == _text_tokens(original._sexp_node)
+        assert _in_memory_texts(_u1(pcb)) == _in_memory_texts(original)
+
+    def test_back_placement_text_layers_and_mirror_flags_equal_golden(self):
+        """``flip_footprint_children_to_back`` (library back placement,
+        #8581) applies the same layer-gated toggle.  Its text *angle* rule is
+        the placement one (``180 + rotation - local``), not the in-place
+        flip's, so KiCad's keep-upright left/right swap on the rotated golden
+        is out of scope here -- but layer and ``mirror`` must agree."""
+        from kicad_tools.schema.pcb import flip_footprint_children_to_back
+
+        pcb = PCB.load(str(_FRONT))
+        fp = _u1(pcb)
+        front = _text_tokens(fp._sexp_node)
+        flip_footprint_children_to_back(fp._sexp_node, fp.rotation)
+        mine = _text_tokens(fp._sexp_node)
+        golden = _text_tokens(_u1(PCB.load(str(_BACK)))._sexp_node)
+        assert {key: layer for key, (layer, _) in mine.items()} == {
+            key: layer for key, (layer, _) in golden.items()
+        }
+        assert _mirror_flags(mine) == _mirror_flags(golden)
+        # The toggle touches ``mirror`` only: every other token is the
+        # authored one.
+        for key, (_layer, tokens) in mine.items():
+            assert tuple(t for t in tokens if t != "mirror") == tuple(
+                t for t in front[key][1] if t != "mirror"
+            ), key
+
+    def test_back_placement_double_flip_restores_text_tokens(self):
+        from kicad_tools.schema.pcb import flip_footprint_children_to_back
+
+        pcb = PCB.load(str(_FRONT))
+        fp = _u1(pcb)
+        flip_footprint_children_to_back(fp._sexp_node, fp.rotation)
+        flip_footprint_children_to_back(fp._sexp_node, fp.rotation)
+        assert _text_tokens(fp._sexp_node) == _text_tokens(_u1(PCB.load(str(_FRONT)))._sexp_node)
 
 
 def _custom_pad(fp, number: str = "5"):

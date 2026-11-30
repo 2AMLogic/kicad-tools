@@ -43,7 +43,9 @@ class TestNetClassRoutingRoundTrip:
     def test_minimal_roundtrip(self):
         """Default-valued instance (only ``name`` set) round-trips exactly."""
         nc = NetClassRouting(name="Default")
-        assert NetClassRouting.from_dict(nc.to_dict()) == nc
+        stored = nc.to_dict()
+        assert "infer_diffpair" not in stored
+        assert NetClassRouting.from_dict(stored) == nc
 
     def test_diffpair_fields_roundtrip(self):
         """All diff-pair-relevant fields survive a round trip."""
@@ -257,7 +259,8 @@ class TestDriftPrevention:
     def test_to_dict_covers_all_netclassrouting_fields(self):
         """Every declared field on :class:`NetClassRouting` is in ``to_dict`` output."""
         all_field_names = {f.name for f in fields(NetClassRouting)} - DERIVED_FIELDS
-        to_dict_keys = set(NetClassRouting(name="x").to_dict().keys())
+        # The opt-out appears in a sidecar only when inference is disabled.
+        to_dict_keys = set(NetClassRouting(name="x", infer_diffpair=False).to_dict())
         missing = all_field_names - to_dict_keys
         extra = to_dict_keys - all_field_names
         assert not missing, (
@@ -326,6 +329,7 @@ class TestDriftPrevention:
             "escape_clearance": 0.14,
             "intra_pair_clearance": 0.0625,
             "diffpair_partner": "DRIFT_N",
+            "infer_diffpair": False,
             "coupled_routing": True,
             "target_diff_impedance": 87.5,
             "target_single_impedance": 47.5,

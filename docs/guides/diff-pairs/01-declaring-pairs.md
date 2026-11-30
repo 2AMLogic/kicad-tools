@@ -42,6 +42,12 @@ automatically by `parse_differential_signal` in
 - `PCIE_TX_P` / `PCIE_TX_N`
 - `MIPI_CLK_P` / `MIPI_CLK_N`
 
+For independent channels whose names end in `_P` and `_N`, set
+`"infer_diffpair": false` on either net in the routing sidecar, or on
+the routing class assigned to those channels. Those nets receive ordinary
+copper clearance checks. The router skips suffix-based pair tuning for them.
+Explicit `diffpair_partner` and KiCad group declarations still take precedence.
+
 ## Single-ended refusal (USB_CC1/CC2 lesson)
 
 USB-C `CC1`/`CC2` and `SBU1`/`SBU2` *look* like a diff pair but are
