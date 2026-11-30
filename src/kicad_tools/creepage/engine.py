@@ -1034,6 +1034,12 @@ class CreepagePair:
                 "item_a": self.witness["item_a"],
                 "item_b": self.witness["item_b"],
             }
+            if "edge_boundary" in self.witness:
+                base["witness"]["edge_boundary"] = self.witness["edge_boundary"]
+            if "external_perimeter_clearance_mm" in self.witness:
+                base["witness"]["external_perimeter_clearance_mm"] = round(
+                    self.witness["external_perimeter_clearance_mm"], 4
+                )
         if self.relationship == "attach_zone":
             base["residual_pass"] = self.residual_passed
             if self.residual_creepage_mm is not None:
@@ -2079,6 +2085,28 @@ def board_edge_geometry(pcb: PCB) -> Any | None:
     if not lines:
         return None
     return unary_union(lines)
+
+
+def _external_perimeter(edge_geometry: Any) -> Any | None:
+    """Exterior of the closed profile(s), for attribution of an all-Edge.Cuts witness.
+
+    A dangling stroke or branched contour leaves the physical profile uncertain.
+    The distance gate still uses its original full linework in every case.
+    """
+    from shapely.geometry import Polygon
+    from shapely.ops import linemerge, unary_union
+
+    if edge_geometry is None or edge_geometry.is_empty:
+        return None
+    merged = (
+        linemerge(edge_geometry) if edge_geometry.geom_type == "MultiLineString" else edge_geometry
+    )
+    rings = merged.geoms if merged.geom_type == "MultiLineString" else [merged]
+    if not all(ring.is_ring for ring in rings):
+        return None
+    # Unioning filled loops removes contained slot rims while retaining every
+    # disjoint board exterior, independently of contour winding or area.
+    return unary_union([Polygon(ring) for ring in rings]).boundary
 
 
 # ---------------------------------------------------------------------------
@@ -3556,6 +3584,7 @@ def compute_creepage_census(
         from shapely.ops import unary_union
 
         edge_geom = board_edge_geometry(pcb)
+        perimeter = _external_perimeter(edge_geom)
         for hv_num in edge_nets:
             parts = [unions[hv_num] for unions in layer_unions.values() if hv_num in unions]
             if not parts or edge_geom is None or edge_geom.is_empty:
@@ -3574,6 +3603,19 @@ def compute_creepage_census(
             clearance, creepage = surface_path_length(hv_all, edge_geom, obstacles, _bridged=True)
             hv_items = [it for li in layer_items.values() for it in li.get(hv_num, [])]
             edge_witness = _witness(hv_all, edge_geom, hv_items, "Edge.Cuts")
+            if edge_witness is not None:
+                if perimeter is None:
+                    edge_witness["edge_boundary"] = "unclassified"
+                else:
+                    from shapely.geometry import Point
+
+                    edge_point = Point(edge_witness["point_b_mm"])
+                    edge_witness["edge_boundary"] = (
+                        "external_perimeter"
+                        if edge_point.distance(perimeter) <= _EPS
+                        else "interior_contour"
+                    )
+                    edge_witness["external_perimeter_clearance_mm"] = hv_all.distance(perimeter)
             if map_mode:
                 req_creep, req_clear, prov = _pair_requirement(hv_nets[hv_num], None, edge=True)
                 report.pairs.append(

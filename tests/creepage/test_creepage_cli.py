@@ -767,7 +767,10 @@ def test_json_rows_all_carry_witness(tmp_path, capsys):
     payload = json.loads(capsys.readouterr().out)
     assert payload["pairs"]
     for row in payload["pairs"]:
-        assert set(row["witness"]) == {"point_a_mm", "point_b_mm", "item_a", "item_b"}
+        keys = {"point_a_mm", "point_b_mm", "item_a", "item_b"}
+        if row["kind"] == "edge":
+            keys.update(("edge_boundary", "external_perimeter_clearance_mm"))
+        assert set(row["witness"]) == keys
 
 
 def test_witness_column_only_with_flag(tmp_path, capsys):

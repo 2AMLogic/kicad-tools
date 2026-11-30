@@ -1379,6 +1379,49 @@ def test_edge_row_witness_names_edge_cuts(tmp_path):
     assert "witness" in edge.to_dict()
 
 
+@pytest.mark.parametrize(
+    ("slot", "open_line", "boundary", "gap"),
+    [
+        (False, False, "external_perimeter", 9.0),
+        (True, False, "interior_contour", 8.0),
+        (False, True, "unclassified", 4.0),
+    ],
+)
+def test_edge_witness_distinguishes_profile_and_slot(tmp_path, slot, open_line, boundary, gap):
+    from kicad_tools.cli.commands.creepage import _witness_cell
+
+    source = board_source(with_slot=slot)
+    if open_line:
+        source = (
+            source.rstrip()[:-1]
+            + '(gr_line (start 115 109) (end 115 111) (layer "Edge.Cuts") (width 0.1)))'
+        )
+    pcb = _load(tmp_path, source)
+    report = compute_creepage_census(pcb, resolve_hv_nets(pcb, "HV", _hv_map()), min_mm=8.5)
+    row = next(p for p in report.pairs if p.kind == "edge")
+    witness = row.to_dict()["witness"]
+    assert row.clearance_mm == pytest.approx(gap)
+    assert row.to_dict()["pass"] == (gap >= 8.5)
+    assert witness["item_b"] == "Edge.Cuts"
+    assert witness["edge_boundary"] == boundary
+    assert boundary.replace("_", " ") in _witness_cell(row)
+    if open_line:
+        assert "external_perimeter_clearance_mm" not in witness
+    else:
+        assert witness["external_perimeter_clearance_mm"] == pytest.approx(9.0)
+
+
+def test_external_perimeter_keeps_disjoint_profiles_and_omits_their_cutouts():
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    from kicad_tools.creepage.engine import _external_perimeter
+
+    a, b = box(0, 0, 10, 10).boundary, box(14, 0, 18, 5).boundary
+    slot = box(3, 3, 4, 6).boundary
+    assert _external_perimeter(unary_union([a, b, slot])).equals(unary_union([a, b]))
+
+
 def test_same_footprint_and_extra_board_row_have_distinct_witnesses(tmp_path):
     pcb = _load(tmp_path, board_same_footprint_hides_board_source(board_gap_mm=0.8))
     report = _census_samefp(pcb)

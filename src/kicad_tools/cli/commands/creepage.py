@@ -548,7 +548,12 @@ def _witness_cell(p: CreepagePair) -> str:
     if not w:
         return "-"
     x, y = w["point_a_mm"]
-    return f"{x:.3f},{y:.3f} {w['item_a']} -> {w['item_b']}"
+    cell = f"{x:.3f},{y:.3f} {w['item_a']} -> {w['item_b']}"
+    if "edge_boundary" in w:
+        cell += f" ({w['edge_boundary'].replace('_', ' ')})"
+    if "external_perimeter_clearance_mm" in w:
+        cell += f", external perimeter {w['external_perimeter_clearance_mm']:.3f} mm"
+    return cell
 
 
 def _render_table_selected(report: CreepageReport, *, show_witness: bool = False) -> None:
