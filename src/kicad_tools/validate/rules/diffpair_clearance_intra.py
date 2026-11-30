@@ -106,6 +106,8 @@ class DiffPairClearanceIntraRule(DRCRule):
         self,
         intra_pair_clearance_map: dict[tuple[int, int], float] | None = None,
         diff_pair_overrides: list[tuple[str, str]] | None = None,
+        *,
+        detected_pairs: set[tuple[int, int]] | None = None,
     ) -> None:
         """Initialize the rule.
 
@@ -119,6 +121,8 @@ class DiffPairClearanceIntraRule(DRCRule):
                 augment suffix inference (see #2558).  Useful when a board
                 explicitly declares pairs via ``diffpair_partner`` or KiCad's
                 ``diff_pair_template``.
+            detected_pairs: Fully resolved (lower net ID, higher net ID) pairs.
+                An empty set means no pairs. When omitted, infer from the board.
         """
         # Normalize keys to (min, max) ordering so callers don't have to.
         self._intra_map: dict[tuple[int, int], float] = {}
@@ -127,6 +131,7 @@ class DiffPairClearanceIntraRule(DRCRule):
                 key = (a, b) if a <= b else (b, a)
                 self._intra_map[key] = thr
 
+        self._detected_pairs = detected_pairs
         self._overrides: list[tuple[str, str]] = list(diff_pair_overrides or [])
 
     def check(
@@ -184,6 +189,9 @@ class DiffPairClearanceIntraRule(DRCRule):
 
         Net IDs of zero (unconnected) are filtered out.
         """
+        if self._detected_pairs is not None:
+            return self._detected_pairs
+
         from kicad_tools.router.diffpair import detect_differential_pairs
 
         pairs: set[tuple[int, int]] = set()
