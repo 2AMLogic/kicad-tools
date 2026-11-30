@@ -24,6 +24,7 @@ import importlib.util
 import math
 import re
 import sys
+import warnings
 from pathlib import Path
 
 import pytest
@@ -40,6 +41,10 @@ ROUTED = BOARD / "output" / "usb_joystick_routed.kicad_pcb"
 # Measured launch-via positions (board-relative y, mm), seed 42, lattice.
 TIER1_LAUNCH_Y = (11.737, 17.419)
 JLCPCB_LAUNCH_Y = (12.638, 16.890)
+
+# Issue #7487: days before USB_VIA_IN_PAD_EXCEPTION_EXPIRES during which the
+# expiry gate below warns rather than staying silent until it fails.
+USB_VIA_IN_PAD_EXCEPTION_WARN_DAYS = 30
 
 # The tier-1 route's USB_D launch vias at y >= 11 mm (same route).
 TIER1_LAUNCH_VIAS = {
@@ -285,13 +290,53 @@ def test_lands_are_the_boards_pads(recipe):
         assert tables[kind][net] == pytest.approx((minx, maxx, miny, maxy), abs=1e-3)
 
 
-def test_exception_is_tied_to_7487_and_not_expired(recipe):
+def _check_exception_expiry(recipe, today):
+    """The #7487 gate on ``today``: fail once expired, warn before that."""
     assert recipe.USB_VIA_IN_PAD_EXCEPTION_ISSUE == 7487
     expires = datetime.date.fromisoformat(recipe.USB_VIA_IN_PAD_EXCEPTION_EXPIRES)
-    assert datetime.date.today() <= expires, (
+    days_left = (expires - today).days
+    assert days_left >= 0, (
         "board 03's #7487 via-in-pad usb_geometry() window exception expired on "
         f"{expires}; re-rule it or remove it (see routing_plan.py)"
     )
+    if days_left <= USB_VIA_IN_PAD_EXCEPTION_WARN_DAYS:
+        days = f"{days_left} day{'s' if days_left != 1 else ''} left"
+        warnings.warn(
+            "board 03's #7487 via-in-pad usb_geometry() window exception expires on "
+            f"{expires} ({days}); re-rule it or remove it before then (see routing_plan.py)",
+            stacklevel=2,
+        )
+
+
+def test_exception_is_tied_to_7487_and_not_expired(recipe):
+    _check_exception_expiry(recipe, datetime.date.today())
+
+
+@pytest.mark.parametrize(
+    "days_left, warns",
+    [
+        (USB_VIA_IN_PAD_EXCEPTION_WARN_DAYS + 1, False),
+        (USB_VIA_IN_PAD_EXCEPTION_WARN_DAYS, True),
+        (0, True),
+    ],
+    ids=["before-window", "window-opens", "last-day"],
+)
+def test_exception_gate_warns_only_inside_the_window(recipe, days_left, warns):
+    expires = datetime.date.fromisoformat(recipe.USB_VIA_IN_PAD_EXCEPTION_EXPIRES)
+    today = expires - datetime.timedelta(days=days_left)
+    if warns:
+        with pytest.warns(UserWarning, match=f"#7487 .* expires on {expires}"):
+            _check_exception_expiry(recipe, today)
+    else:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            _check_exception_expiry(recipe, today)
+
+
+def test_exception_gate_fails_after_expiry(recipe):
+    expires = datetime.date.fromisoformat(recipe.USB_VIA_IN_PAD_EXCEPTION_EXPIRES)
+    with pytest.raises(AssertionError, match=f"expired on {expires}"):
+        _check_exception_expiry(recipe, expires + datetime.timedelta(days=1))
 
 
 def test_base_window_and_bounds_unchanged(recipe):
