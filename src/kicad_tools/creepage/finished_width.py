@@ -515,8 +515,9 @@ def _declared_paths(pcb_path: Path, source: str, manufacturer: str) -> dict | No
             design_rules = profile.get_design_rules(layers, outer_oz, inner_copper_oz=inner_oz)
             profile_tolerance = design_rules.trace_width_tolerance
         else:
-            # No profile entry for this stack: screen against the nearest preset, but never
-            # let another stack's order-specific tolerance stand in for this one's.
+            # No profile entry for this stack: screen against the profile's fallback
+            # preset, but never let another stack's order-specific tolerance stand in
+            # for this one's.
             stack_resolution = "unmatched"
             design_rules = profile.get_design_rules(
                 layers, outer_oz, strict=False, inner_copper_oz=inner_oz
@@ -528,9 +529,10 @@ def _declared_paths(pcb_path: Path, source: str, manufacturer: str) -> dict | No
                     "message": (
                         f"The board's declared stack ({layers} layers, {outer_oz:g} oz outer "
                         f"copper) has no matching {manufacturer!r} profile entry; its clearance "
-                        "floors come from the nearest preset and it inherits no profile "
-                        "'trace_width_tolerance'. Only a current-paths sidecar "
-                        "'trace_width_tolerance' applies"
+                        f"floors come from the fallback {design_rules.outer_copper_oz:g} oz "
+                        f"preset ({design_rules.min_clearance_mm:.4f} mm min clearance) and it "
+                        "inherits no profile 'trace_width_tolerance'. Only a current-paths "
+                        "sidecar 'trace_width_tolerance' applies"
                     ),
                 }
             )
