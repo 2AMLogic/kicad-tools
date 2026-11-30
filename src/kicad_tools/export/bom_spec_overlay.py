@@ -221,7 +221,7 @@ def expand_ref_range(ref_spec: str) -> list[str]:
     single-element list.
     """
     if "," in ref_spec:
-        refs = {}
+        refs: dict[str, None] = {}
         for member in ref_spec.split(","):
             if not member.strip():
                 return [ref_spec.strip()]
