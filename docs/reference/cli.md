@@ -1291,6 +1291,9 @@ foreign copper, a hole or the board edge; the split pour must lose a piece and
 no other pour may gain one. Every transfer the geometry allows is then scored
 on a saved, refilled copy -- native DRC (violations and opens) and `kct
 check`'s own rule set with `--mfr` -- and put back when any count rises.
+If a transfer exposes a track staircase at one of its endpoints, the command
+can repair that staircase and recheck both edits together. The action's
+`staircase_cleanup` field lists the tracks removed, trimmed and added.
 
 ```bash
 kct repair-plane-split board.kicad_pcb --dry-run

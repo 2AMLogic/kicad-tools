@@ -30,10 +30,12 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import shutil
 import sys
 import tempfile
 from collections import Counter
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -47,7 +49,7 @@ from kicad_tools.drc.repair_plane_split import (
 if TYPE_CHECKING:
     from collections.abc import Callable, Mapping
 
-    from kicad_tools.drc.repair_plane_split import Referee
+    from kicad_tools.drc.repair_plane_split import Referee, TransferSpan
     from kicad_tools.schema.pcb import PCB
 
 #: The one violation type that describes the environment, not the board (issue #6962).
@@ -236,6 +238,79 @@ def make_referee(
     return referee
 
 
+def _clean_transfer_staircases(
+    before: PCB,
+    candidate: PCB,
+    span: TransferSpan,
+    *,
+    source: Path,
+    manufacturer: str | None,
+    layers: int,
+) -> list[dict[str, Any]]:
+    """Repair newly exposed staircases touching a transfer end on its original layer."""
+    from kicad_tools.cli.check_cmd import build_check_rule_set
+    from kicad_tools.cli.runner import run_refill_zones
+    from kicad_tools.core.sexp_file import save_pcb
+    from kicad_tools.drc.repair_redundant_copper import RedundantCopperRepairer
+
+    checker = build_check_rule_set(
+        source, manufacturer=manufacturer, layers=layers, pcb=before
+    ).checker
+    rule = checker.redundant_copper_rule()
+    previous = {
+        tuple(f.witnesses)
+        for f in rule.check(before, checker.design_rules).violations
+        if f.rule_id == "redundant_copper_staircase"
+    }
+    with tempfile.TemporaryDirectory(prefix="kct_planecleanup_") as td:
+        staged = _with_sidecars(Path(td) / source.name, source)
+        save_pcb(candidate._sexp, staged)
+        if not run_refill_zones(staged, require_save=True).success:
+            return []
+        repairer = RedundantCopperRepairer(
+            staged,
+            rule=rule,
+            design_rules=checker.design_rules,
+            allow_junction_paths=True,
+            only_reported=True,
+        )
+        incident = {
+            seg.uuid
+            for seg in repairer.pcb.segments
+            if seg.layer == span.layer
+            and any(
+                math.dist(point, via) <= 1e-6
+                for point in (seg.start, seg.end)
+                for via in (span.via_a, span.via_b)
+            )
+        }
+        findings = [
+            f
+            for f in rule.check(repairer.pcb, checker.design_rules).violations
+            if f.rule_id == "redundant_copper_staircase"
+            and span.net_name in f.nets
+            and f.layer == span.layer
+            and incident.intersection(f.witnesses)
+            and tuple(f.witnesses) not in previous
+        ]
+        if not findings:
+            return []
+        edits = repairer.plan(findings).edits
+        if not edits:
+            return []
+        # Copy only the stock repair's touched tracks. Keeping the staged nodes
+        # preserves their properties, and replacing a trim leaves the planner's
+        # pre-transfer nodes intact if the full referee rejects the edit.
+        touched = set().union(*(edit.uuids for edit in edits))
+        candidate.remove_segments([seg for seg in candidate.segments if seg.uuid in touched])
+        for node, seg in zip(repairer._seg_nodes, repairer.pcb.segments, strict=True):
+            if seg.uuid in touched:
+                candidate._sexp.children.append(node)
+                candidate._segments.append(seg)
+        candidate._invalidate_dedup_keys()
+        return [edit.to_dict() for edit in edits]
+
+
 # ---------------------------------------------------------------------------
 # Plotted contacts
 # ---------------------------------------------------------------------------
@@ -251,11 +326,10 @@ def plotted_contacts(pcb: PCB) -> dict[tuple[str, str], list[int]]:
     is counted for the pads and vias of the zone's net it touches.  Counts are
     sorted, largest first; an unfilled zone reports ``[]``.
     """
-    from shapely.geometry import LineString, Point, Polygon  # type: ignore[import-untyped]
+    from shapely.geometry import Polygon  # type: ignore[import-untyped]
     from shapely.ops import unary_union  # type: ignore[import-untyped]
 
-    from kicad_tools.validate.rules.clearance import _pad_polygon
-    from kicad_tools.validate.rules.plane_split import _layers_of
+    from kicad_tools.validate.rules.plane_split import _layers_of, collect_copper_items
 
     out: dict[tuple[str, str], list[int]] = {}
     name_to_number = {n.name: n.number for n in pcb.nets.values() if n.name}
@@ -263,54 +337,32 @@ def plotted_contacts(pcb: PCB) -> dict[tuple[str, str], list[int]]:
     def resolve(number: int, name: str) -> int:
         return name_to_number.get(name, 0) if number == 0 and name else number
 
+    fills_by_net_layer: dict[tuple[int, str], list[Polygon]] = {}
     for zone in pcb.zones:
         if getattr(zone, "keepout", None) is not None or not zone.polygon:
             continue
         net = resolve(zone.net_number, zone.net_name)
         if net == 0:
             continue
-        contacts: list[tuple[Any, tuple[str, ...]]] = []
-        for fp in pcb.footprints:
-            for pad in fp.pads:
-                poly = _pad_polygon(pad, fp)
-                if poly is not None and resolve(pad.net_number, pad.net_name) == net:
-                    contacts.append((poly, tuple(pad.layers)))
-        for via in pcb.vias:
-            if via.size > 0 and resolve(via.net_number, via.net_name) == net:
-                contacts.append((Point(via.position).buffer(via.size / 2.0), tuple(via.layers)))
         for layer in _layers_of(zone):
-            fills = [
+            fills_by_net_layer.setdefault((net, layer), []).extend(
                 Polygon(region)
                 for index, region in enumerate(zone.filled_polygons)
                 if len(region) >= 3 and zone.filled_polygon_layer(index) == layer
-            ]
-            key = (zone.net_name or f"net {net}", layer)
-            if not fills:
-                out[key] = []
-                continue
-            # Plotted copper bridges the fill: a thermal-relieved same-net pad,
-            # via or track joins fill polygons the zone alone leaves apart, so
-            # union that copper in before splitting into regions.
-            copper = [geom for geom, layers in contacts if layer in layers or "*.Cu" in layers]
-            for seg in pcb.segments:
-                if seg.layer == layer and resolve(seg.net_number, seg.net_name) == net:
-                    copper.append(
-                        LineString([seg.start, seg.end]).buffer(max(seg.width, 0.0) / 2.0)
-                    )
-            merged = unary_union([*fills, *copper])
-            regions = [g for g in getattr(merged, "geoms", [merged]) if g.geom_type == "Polygon"]
-            counts = sorted(
-                (
-                    sum(
-                        1
-                        for geom, layers in contacts
-                        if (layer in layers or "*.Cu" in layers) and g.intersects(geom)
-                    )
-                    for g in regions
-                ),
-                reverse=True,
             )
-            out[key] = [c for c in counts if c]
+    layers = sorted({layer for _, layer in fills_by_net_layer})
+    copper = collect_copper_items(pcb, layers, resolve)
+    for (net, layer), fills in fills_by_net_layer.items():
+        key = (pcb.nets[net].name if net in pcb.nets else f"net {net}", layer)
+        if not fills:
+            out[key] = []
+            continue
+        items = [item for item in copper.get(layer, []) if item.net_number == net]
+        contacts = [item.geom for item in items if item.kind in {"pad", "via"}]
+        merged = unary_union([*fills, *(item.geom for item in items)])
+        regions = [g for g in getattr(merged, "geoms", [merged]) if g.geom_type == "Polygon"]
+        counts = [sum(1 for contact in contacts if g.intersects(contact)) for g in regions]
+        out[key] = sorted((count for count in counts if count), reverse=True)
     return out
 
 
@@ -375,6 +427,9 @@ def run_repair_plane_split_command(args: argparse.Namespace) -> int:
         max_transfers=args.max_transfers,
         transferable=_transferable(args),
         dry_run=args.dry_run,
+        clean_staircases=partial(
+            _clean_transfer_staircases, source=board, manufacturer=args.mfr, layers=layers
+        ),
     )
 
     before_contacts: dict[tuple[str, str], list[int]] = {}
@@ -396,16 +451,15 @@ def run_repair_plane_split_command(args: argparse.Namespace) -> int:
             pcb.save(staged)
             refill = run_refill_zones(staged, require_save=True)
             if refill.success:
+                after_contacts = plotted_contacts(PCB.load(staged))
                 output.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(staged, output)
             else:
-                output.parent.mkdir(parents=True, exist_ok=True)
-                pcb.save(output)
-                print(
-                    f"Warning: could not refill the saved board's zones: {refill.stderr}",
-                    file=sys.stderr,
+                result.refuse(
+                    "final_refill_failed",
+                    f"could not refill the output board's zones: {refill.stderr}",
                 )
-        after_contacts = plotted_contacts(PCB.load(output))
+                after_contacts = before_contacts
 
     document = _document(result, output, args, before_contacts, after_contacts)
     if args.format == "json":

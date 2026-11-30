@@ -261,6 +261,45 @@ def test_a_transfer_that_breaks_native_connectivity_is_put_back(tmp_path: Path):
     assert _geometry(pcb) == before and _vias(pcb) == []
 
 
+@pytest.mark.parametrize("residual", [{}, {"kct:pour_slot": 1}, None])
+def test_staircase_cleanup_and_transfer_share_one_referee_decision(tmp_path: Path, residual):
+    pcb = _load(tmp_path, SPLIT)
+    original = _geometry(pcb)
+
+    def cleanup(before, staged, span):
+        assert _geometry(before) == original and not before.vias
+        (leg,) = [
+            s
+            for s in staged.segments
+            if s.layer == span.target_layer and s.net_name == span.net_name
+        ]
+        mid = ((leg.start[0] + leg.end[0]) / 2, (leg.start[1] + leg.end[1]) / 2)
+        staged.remove_segments([leg])
+        for start, end in ((leg.start, mid), (mid, leg.end)):
+            staged.add_trace(start, end, width=leg.width, layer=leg.layer, net=leg.net_number)
+        return [{"net": span.net_name}]
+
+    checked_lengths = []
+
+    def referee(staged):
+        legs = _net(staged, "SIG", "B.Cu")
+        checked_lengths.append(len(legs))
+        if len(legs) == 0:
+            return {}
+        if len(legs) == 1:
+            return {"kct:redundant_copper_staircase": 1}
+        return residual
+
+    result = repair_plane_splits(pcb, referee=referee, clean_staircases=cleanup)
+    assert checked_lengths[:3] == [0, 1, 2]
+    if residual == {}:
+        assert result.actions[0].staircase_cleanup == [{"net": "SIG"}]
+        assert len(_net(pcb, "SIG", "B.Cu")) == 2
+    else:
+        assert not result.changed
+        assert _geometry(pcb) == original and not pcb.vias
+
+
 def test_a_referee_rejection_leaves_the_board_editable_and_the_reason_complete(tmp_path: Path):
     """The board goes back exactly as it was, so the next split still sees it."""
     referee = _scores({"clearance": 0, "unconnected": 0}, {"clearance": 1})
@@ -508,6 +547,36 @@ def test_cli_exit_is_2_when_the_referee_cannot_run(tmp_path: Path, capsys, monke
     assert board.read_text() == SPLIT
 
 
+@pytest.mark.parametrize("in_place", [True, False])
+def test_final_refill_failure_preserves_the_board_and_receipt(
+    tmp_path: Path, capsys, no_native, monkeypatch, in_place: bool
+):
+    from types import SimpleNamespace
+
+    from kicad_tools.cli import runner
+
+    def refill(probe, **kwargs):
+        if probe.parent.name.startswith("kct_planesave_"):
+            return SimpleNamespace(success=False, stderr="final refill failed")
+        return _Refilled()
+
+    monkeypatch.setattr(runner, "run_refill_zones", refill)
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(SPLIT)
+    out = board if in_place else tmp_path / "prior.kicad_pcb"
+    if not in_place:
+        out.write_text(CONTINUOUS)
+    prior = out.read_bytes()
+    rc = _main(["repair-plane-split", str(board), "-o", str(out), "--format", "json"])
+    report = json.loads(capsys.readouterr().out)
+    assert rc == report["exit_status"] == 2
+    assert not report["saved"] and not report["changed"] and report["actions"] == []
+    assert report["referee_after"] == report["referee_before"]
+    assert report["pieces"][0]["after"] == report["pieces"][0]["before"]
+    assert report["unrepaired"][0]["reason"] == "final_refill_failed"
+    assert out.read_bytes() == prior and board.read_text() == SPLIT
+
+
 def test_cli_json_is_one_document(tmp_path: Path, capsys, no_native):
     board = tmp_path / "board.kicad_pcb"
     board.write_text(SPLIT)
@@ -736,6 +805,70 @@ def test_controls_2_and_3_end_with_zero_native_violations_and_opens(tmp_path: Pa
 BOARD03 = Path(__file__).resolve().parent.parent / "boards" / "03-usb-joystick" / "output"
 
 
+@needs_kicad
+@pytest.mark.timeout(300)
+def test_public_repair_rejoins_the_reported_board03_ground_region(tmp_path: Path, capsys):
+    """Exercise the saved Board 03 replay of routing plan 57959a38…adcc from #11100."""
+    import hashlib
+    import tarfile
+
+    for filename in (
+        "fabrication_overrides.json",
+        "fp-lib-table",
+        "manufacturing-requirements.json",
+        "usb_joystick.kicad_pro",
+        "usb_joystick.kicad_sch",
+    ):
+        shutil.copy2(BOARD03 / filename, tmp_path / filename)
+    for library in ("footprints", "3dshapes"):
+        shutil.copytree(BOARD03 / library, tmp_path / library)
+    fixture = Path(__file__).parent / "fixtures" / "board03_plane_split_11100.tar.xz"
+    with tarfile.open(fixture) as archive:
+        for member in (
+            "usb_joystick_routed.kicad_pcb",
+            "usb_joystick_routed.kicad_pro",
+            "usb_joystick_routed.kicad_dru",
+            "net_class_map.json",
+        ):
+            data = archive.extractfile(member)
+            assert data is not None
+            (tmp_path / member).write_bytes(data.read())
+
+    board = tmp_path / "usb_joystick_routed.kicad_pcb"
+    assert hashlib.sha256(board.read_bytes()).hexdigest() == (
+        "47f2abcd84e1f067c6d2cfcd17e03b7406ea2449fdd290e838bc05df2ceac66e"
+    )
+    rc = _main(
+        [
+            "repair-plane-split",
+            str(board),
+            "--mfr",
+            "jlcpcb",
+            "--layers",
+            "4",
+            "--max-transfers",
+            "1",
+            "--format",
+            "json",
+        ]
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert rc == 2 and report["saved"] and report["unrepaired"]
+    (action,) = report["actions"]
+    assert action["net"] == "BTN2" and action["staircase_cleanup"][0]["net"] == "BTN2"
+    assert report["plotted_contacts_before"]["GND/F.Cu"] == [41, 2, 2, 2, 2]
+    assert report["plotted_contacts_after"]["GND/F.Cu"] == [43, 2, 2, 2]
+    for layer in ("GND/B.Cu", "GND/In1.Cu"):
+        assert (
+            report["plotted_contacts_before"][layer]
+            == report["plotted_contacts_after"][layer]
+            == [13]
+        )
+    assert all(n <= report["referee_before"].get(k, 0) for k, n in report["referee_after"].items())
+    _assert_native_clean(_native(board, tmp_path, refill=False))
+    _assert_native_clean(_native(board, tmp_path, refill=True))
+
+
 @pytest.mark.skipif(not (BOARD03 / "usb_joystick_routed.kicad_pcb").exists(), reason="no Board 03")
 def test_board03_plan_transfers_the_shortest_spans_and_joins_the_u1_23_pocket(tmp_path: Path):
     """The committed Board 03 plan, planned geometrically (no referee): the U1.23
@@ -804,3 +937,24 @@ def test_plotted_contacts_unions_same_net_pads_into_the_fill(tmp_path: Path):
         if fp.reference == "J1":
             fp.pads[0].net_number, fp.pads[0].net_name = 0, ""
     assert repair_plane_split_cmd.plotted_contacts(pcb) == {("GND", "F.Cu"): [1]}
+
+
+def test_inner_film_combines_same_net_pours_and_counts_vias_that_span_it(tmp_path: Path):
+    from dataclasses import replace
+
+    pcb = _load(
+        tmp_path,
+        SPLIT.replace(
+            '(31 "B.Cu" signal)', '(1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal)'
+        ),
+    )
+    left = pcb.zones[0]
+    left.layer = "In1.Cu"
+    left.filled_polygon_layers = ["In1.Cu"]
+    left.filled_polygons = [[(4, 4), (12, 4), (12, 16), (4, 16)]]
+    right = replace(left, filled_polygons=[[(18, 4), (26, 4), (26, 16), (18, 16)]])
+    pcb.zones.append(right)
+    for x, ends in ((9, ("F.Cu", "B.Cu")), (23, ("F.Cu", "In1.Cu")), (24, ("In2.Cu", "B.Cu"))):
+        pcb.add_via(x, 10, size=0.6, drill=0.3, layers=ends, net=1)
+    # On In1 each pour connects its one through-hole pad to one via.
+    assert repair_plane_split_cmd.plotted_contacts(pcb) == {("GND", "In1.Cu"): [2, 2]}

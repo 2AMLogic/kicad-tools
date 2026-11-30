@@ -74,6 +74,7 @@ from kicad_tools.validate.rules.plane_split import (
     zone_pieces,
 )
 
+from ..sexp import SExp
 from .repair_redundant_copper import _pair_partners
 
 if TYPE_CHECKING:
@@ -166,6 +167,7 @@ class PlaneSplitAction:
     pieces_after: int = 0
     removed_mm: float = 0.0
     added_mm: float = 0.0
+    staircase_cleanup: list[dict[str, Any]] = field(default_factory=list)
 
     def __str__(self) -> str:
         return self.detail
@@ -185,6 +187,7 @@ class PlaneSplitAction:
             "pieces_after": self.pieces_after,
             "removed_mm": round(self.removed_mm, 4),
             "added_mm": round(self.added_mm, 4),
+            "staircase_cleanup": self.staircase_cleanup,
         }
 
 
@@ -261,6 +264,20 @@ class PlaneSplitResult:
     def splits_remaining(self) -> int:
         """Split zone/layers that still have more pieces than their tracks allow."""
         return len(self.unrepaired)
+
+    def refuse(self, reason: str, detail: str) -> None:
+        """Report the input state when no verified edit can be published."""
+        self.refused_reason = detail
+        self.actions.clear()
+        self.repaired = 0
+        self.referee_after = self.referee_before
+        self.unrepaired = []
+        for piece in self.pieces:
+            piece.after = piece.before
+            piece.anchors_after = piece.anchors_before
+            self.unrepaired.append(
+                PlaneSplitUnrepaired(piece.zone_net, piece.layer, reason, detail, piece.before)
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1212,6 +1229,7 @@ def _repair_split(
     referee: Referee | None,
     baseline: dict[str, int] | None,
     rejected: dict[tuple[frozenset[EdgeKey], tuple[Point2, ...]], str] | None = None,
+    clean_staircases: Callable[[PCB, PCB, TransferSpan], list[dict[str, Any]]] | None = None,
 ) -> tuple[PlaneSplitAction | None, tuple[int, str, str]]:
     """``(action, refusal)`` for one split: the first transfer that passes every gate.
 
@@ -1269,6 +1287,28 @@ def _repair_split(
         snapshot = planner.snapshot()
         action = planner.apply(span, zone, len(cut), after)
         score = referee(planner.pcb)
+        if (
+            score is not None
+            and clean_staircases is not None
+            and _regressed(score, baseline or {}).keys() == {"kct:redundant_copper_staircase"}
+        ):
+            from kicad_tools.schema.pcb import PCB
+
+            # The snapshot still holds the input to this particular transfer,
+            # including any edits accepted in earlier rounds.
+            before = PCB(
+                SExp(name=planner.pcb._sexp.name, children=snapshot[0]), planner.pcb.source_path
+            )
+            edits = clean_staircases(before, planner.pcb, span)
+            if edits:
+                planner.reload()
+                counts = planner.piece_counts()
+                if counts[zone_index, layer] < len(cut) and all(
+                    count <= counts_before[key] for key, count in counts.items()
+                ):
+                    action.pieces_after = counts[zone_index, layer]
+                    action.staircase_cleanup = edits
+                    score = referee(planner.pcb)
         if score is None:
             planner.restore(snapshot)
             return None, (
@@ -1310,6 +1350,7 @@ def repair_plane_splits(
     max_transfers: int = DEFAULT_MAX_TRANSFERS,
     transferable: Callable[[str], bool] | None = None,
     dry_run: bool = False,
+    clean_staircases: Callable[[PCB, PCB, TransferSpan], list[dict[str, Any]]] | None = None,
 ) -> PlaneSplitResult:
     """Join the separated pad-bearing pieces of every split pour on ``pcb``.
 
@@ -1331,6 +1372,8 @@ def repair_plane_splits(
             move; every net when ``None``.
         dry_run: Plan and report the transfers without a referee, leaving
             ``pcb`` as it was.
+        clean_staircases: Stage repairs for a staircase exposed at a transfer
+            endpoint. The full referee must approve the combined edit.
 
     Returns:
         The :class:`PlaneSplitResult` of the run.
@@ -1371,12 +1414,7 @@ def repair_plane_splits(
                 baseline = dict(score)
                 result.referee_before = dict(score)
     if baseline is None and not dry_run:
-        result.unrepaired = [
-            PlaneSplitUnrepaired(
-                p.zone_net, p.layer, "referee_unavailable", result.refused_reason or "", p.before
-            )
-            for p in result.pieces
-        ]
+        result.refuse("referee_unavailable", result.refused_reason or "")
         return result
 
     refusals: dict[tuple[int, str], tuple[int, str, str]] = {}
@@ -1412,6 +1450,7 @@ def repair_plane_splits(
                 referee,
                 baseline,
                 rejected,
+                clean_staircases,
             )
             if action is not None:
                 result.actions.append(action)
@@ -1431,9 +1470,14 @@ def repair_plane_splits(
         record.anchors_after = _anchor_lists(now)
     result.unrepaired = []
     for record, (index, _zone, layer, cut, _base) in zip(result.pieces, initial, strict=True):
-        left = refusals.get((index, layer))
-        if left is None or (index, layer) not in final:
-            continue  # repaired, joined by another transfer, or never attempted
+        if (index, layer) not in final:
+            continue
+        # A partial improvement on the last allowed transfer has no refusal
+        # entry because the next round never ran. The split is still present.
+        left = refusals.get(
+            (index, layer),
+            (_TIER_GATE, "max_transfers", f"kept {max_transfers} transfer(s) already"),
+        )
         result.unrepaired.append(
             PlaneSplitUnrepaired(record.zone_net, layer, left[1], left[2], record.after)
         )
