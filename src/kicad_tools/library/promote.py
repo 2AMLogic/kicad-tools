@@ -26,19 +26,20 @@ board-absolute (pads ``theta + l`` front and ``theta - l`` back; texts
 
 from __future__ import annotations
 
-import contextlib
 import copy
 import hashlib
-import io
 import json
 import math
 import re
+import shutil
+import tempfile
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from kicad_tools.core.atomic_write import atomic_write_text
+from kicad_tools.core.kicad_lock import check_kicad_lock
 from kicad_tools.core.layers import is_declared_copper_layer
+from kicad_tools.core.package_publication import PublicationRegion, publish_regions, sha256_file
 from kicad_tools.core.schematic_uuids import stable_uuid
 from kicad_tools.core.version import KICAD_BOARD_FORMAT_VERSION
 from kicad_tools.footprints.fp_lib_table import parse_fp_lib_table
@@ -53,7 +54,7 @@ from kicad_tools.schema.pcb import (
     transform_footprint_text_nodes,
     transform_footprint_zone_nodes,
 )
-from kicad_tools.sexp import SExp, parse_string
+from kicad_tools.sexp import SExp, parse_string, read_text_exact, write_text_exact
 
 GROUP_ID_LENGTH = 12
 
@@ -1030,6 +1031,7 @@ class PromoteReport:
     copper_layers: int
     pcb: PCB
     groups: list[Group]
+    pcb_sha256: str | None = None
 
     @property
     def schematic(self) -> Path:
@@ -1137,6 +1139,7 @@ def build_report(pcb_path: str | Path, *, pcb: PCB | None = None) -> PromoteRepo
     footprint when one can be resolved.
     """
     pcb_path = Path(pcb_path)
+    pcb_sha256 = sha256_file(pcb_path) if pcb is None else None
     if pcb is None:
         pcb = PCB.load(pcb_path)
     copper_layers = sum(
@@ -1205,6 +1208,7 @@ def build_report(pcb_path: str | Path, *, pcb: PCB | None = None) -> PromoteRepo
         copper_layers=copper_layers,
         pcb=pcb,
         groups=groups,
+        pcb_sha256=pcb_sha256,
     )
 
 
@@ -1325,37 +1329,81 @@ def build_library_footprint(
     return node
 
 
-def _missing_symbols(schematic_path: Path, references: list[str]) -> list[str]:
-    from kicad_tools.cli.modify_schematic import find_symbol_text_range
+def _schematic_edits(
+    schematic_path: Path, references: list[str], new_lib_id: str
+) -> tuple[dict[Path, tuple[str, str]], list[str]]:
+    """Prepare and parse-check each affected sheet, retaining its exact source text."""
+    from kicad_tools.cli.modify_schematic import (
+        find_symbol_text_range,
+        parse_check,
+        set_footprint_text,
+    )
     from kicad_tools.cli.sch_wire_common import _collect_schematic_files
-    from kicad_tools.sexp import read_text_exact
 
     remaining = set(references)
-    for sch_file in _collect_schematic_files(schematic_path):
+    if len(remaining) != len(references):
+        raise ValueError("multiple footprints claim the same schematic reference")
+    edits = {}
+    messages = []
+    for sheet in _collect_schematic_files(schematic_path):
         if not remaining:
             break
-        text = read_text_exact(sch_file)
-        for reference in sorted(remaining):
-            if find_symbol_text_range(text, reference) is not None:
-                remaining.discard(reference)
-    return sorted(remaining, key=_natural_key)
-
-
-def _rebind_schematic(
-    schematic_path: Path, mapping: dict[str, str], *, backup: bool
-) -> tuple[int, str]:
-    from kicad_tools.cli.sch_set_footprint import run_set_footprint
-
-    buffer = io.StringIO()
-    with contextlib.redirect_stdout(buffer):
-        code = run_set_footprint(
-            schematic_path,
-            mapping=mapping,
-            dry_run=False,
-            validate=False,
-            backup=backup,
+        original = edited = read_text_exact(sheet)
+        expected = []
+        for ref in sorted(remaining, key=_natural_key):
+            if find_symbol_text_range(edited, ref) is None:
+                continue
+            edited, success, message = set_footprint_text(edited, ref, new_lib_id)
+            if not success:
+                raise ValueError(f"{sheet}: {message}")
+            expected.append((ref, "Footprint", new_lib_id))
+            messages.append(f"  {message} (in {sheet.name})")
+            remaining.remove(ref)
+        if expected:
+            problem = parse_check(edited, expected)
+            if problem is not None:
+                raise ValueError(f"{sheet}: {problem}")
+            edits[sheet] = original, edited
+    if remaining:
+        missing = ", ".join(sorted(remaining, key=_natural_key))
+        raise ValueError(
+            f"{len(remaining)} reference(s) have no symbol in the schematic hierarchy: {missing}"
         )
-    return code, buffer.getvalue()
+    return edits, messages
+
+
+@dataclass
+class _PromotionFiles:
+    """Map staged files to their live names, including sheets outside the project."""
+
+    directory: Path
+    paths: dict[str, Path] = field(default_factory=dict)
+    before: dict[str, str] = field(default_factory=dict)
+
+    def stage(self, path: Path, *, writable: bool = True) -> Path:
+        dest = path.resolve()
+        if dest in self.paths.values():
+            raise ValueError(f"two promotion files share the same destination: {path}")
+        key = f"{len(self.paths)}/{path.name}"
+        self.paths[key] = dest
+        staged = self.directory / key
+        staged.parent.mkdir()
+        if dest.exists():
+            # Replacing a directory entry alone would bypass a read-only file.
+            if writable:
+                with dest.open("r+b"):
+                    pass
+            shutil.copy2(dest, staged)
+            self.before[key] = sha256_file(staged)
+        return staged
+
+    def publish(self, lock_target: Path, last: Path) -> None:
+        def inventory(root: Path, _held: set[Path] | None) -> dict[str, str]:
+            paths = self.paths if root != self.directory else {k: root / k for k in self.paths}
+            return {key: sha256_file(path) for key, path in paths.items() if path.is_file()}
+
+        region = PublicationRegion(self.directory, lock_target, self.before, self.paths.__getitem__)
+        publish_regions([region], inventory, publish_last=last.resolve())
 
 
 def apply_promotion(
@@ -1373,14 +1421,17 @@ def apply_promotion(
     Fail-closed: every check -- group, name, target library, the library
     footprint's own round trip, the per-instance manufacturing-layer
     comparison and the schematic symbol lookup -- runs before anything is
-    written, and a failed check writes nothing. With ``write=False`` the same
-    checks run and the result describes what would be written.
+    written. The library, table, PCB, edited sheets and requested backups are
+    staged and published together. With ``write=False`` the same content checks
+    run and the result describes what would be written.
     """
     result = ApplyResult(ok=False, new_lib_id=name)
 
     def fail(error: str) -> ApplyResult:
         result.ok = False
         result.error = error
+        result.library_footprint_created = False
+        result.fp_lib_table_registered = False
         return result
 
     group = report.find_group(group_id)
@@ -1472,81 +1523,105 @@ def apply_promotion(
         [member.reference for member in group.members if not member.board_only] if rebind else []
     )
     schematic_path = Path(schematic) if schematic is not None else report.schematic
-    if references:
-        if not schematic_path.is_file():
-            return fail(
-                f"schematic '{schematic_path}' not found: the {len(references)} symbol(s) need their Footprint "
-                "property rebound together with the board; pass --schematic"
-            )
-        missing = _missing_symbols(schematic_path, references)
-        if missing:
-            return fail(
-                f"{len(missing)} reference(s) have no symbol in the schematic hierarchy: {', '.join(missing)}"
-            )
+    if references and not schematic_path.is_file():
+        return fail(
+            f"schematic '{schematic_path}' not found: the {len(references)} symbol(s) need their Footprint "
+            "property rebound together with the board; pass --schematic"
+        )
     result.schematic = schematic_path if references else None
-    if not write:
-        result.ok = True
-        return result
+    try:
+        sheets, messages = (
+            _schematic_edits(schematic_path, references, new_lib_id) if references else ({}, [])
+        )
+        if not write:
+            result.ok = True
+            return result
 
-    lib_dir.mkdir(parents=True, exist_ok=True)
-    atomic_write_text(target, lib_text, encoding="utf-8")
+        from kicad_tools.cli.modify_schematic import schematic_backup_path
+
+        with tempfile.TemporaryDirectory(prefix="kct-footprint-promote-") as directory:
+            files = _PromotionFiles(Path(directory))
+            footprint = files.stage(target)
+            if footprint.exists() and not overwrite:
+                return fail(f"'{target}' already exists; choose another name or pass --overwrite")
+            footprint.write_text(lib_text, encoding="utf-8")
+            table = files.stage(report.fp_lib_table, writable=register)
+            if register:
+                if not register_footprint_library(
+                    table,
+                    lib,
+                    f"${{KIPRJMOD}}/{lib}.pretty",
+                    "Footprints promoted from the board by kct footprint promote",
+                ):
+                    return fail(
+                        f"library '{lib}' was registered during promotion; refresh the report"
+                    )
+            elif not any(
+                entry.name == lib and entry.resolved_path == lib_dir
+                for entry in parse_fp_lib_table(report.fp_lib_table)
+            ):
+                return fail(f"library '{lib}' moved during promotion; refresh the report")
+            for sheet, (original, edited) in sheets.items():
+                staged_sheet = files.stage(sheet)
+                if read_text_exact(staged_sheet) != original:
+                    return fail(f"schematic changed during promotion: {sheet}")
+                if backup:
+                    backup_path = schematic_backup_path(sheet)
+                    shutil.copy2(staged_sheet, files.stage(backup_path))
+                    messages.append(f"  Backup: {backup_path.name}")
+                write_text_exact(staged_sheet, edited)
+
+            # Keep the caller's PCB object usable even if a late publish or verification fails.
+            originals = (
+                [
+                    (member, member.node.children[0], member.footprint.name)
+                    for member in group.members
+                ]
+                if rebind
+                else []
+            )
+            board = files.stage(report.pcb_path, writable=rebind)
+            if report.pcb_sha256 is not None and sha256_file(board) != report.pcb_sha256:
+                return fail(f"board changed since the promotion report: {report.pcb_path}")
+            try:
+                if rebind:
+                    check_kicad_lock(report.pcb_path)
+                    for member, _, _ in originals:
+                        member.node.children[0] = SExp.quoted_atom(new_lib_id)
+                        member.footprint.name = new_lib_id
+                    # Saving the shallow copy keeps the caller's current board path intact.
+                    copy.copy(report.pcb).save(board)
+                    if report.pcb_path.exists():
+                        shutil.copymode(report.pcb_path, board)
+                    new_digest = sha256_file(board)
+                last = report.pcb_path if rebind else target
+                files.publish(report.fp_lib_table if register else last.resolve(), last)
+            except BaseException:
+                for member, atom, old_name in originals:
+                    member.node.children[0] = atom
+                    member.footprint.name = old_name
+                raise
+            if rebind:
+                report.pcb_sha256 = new_digest
+    except (OSError, RuntimeError, ValueError) as error:
+        return fail(str(error))
+
     result.log.append(f"wrote {target}")
     if register:
-        register_footprint_library(
-            report.fp_lib_table,
-            lib,
-            f"${{KIPRJMOD}}/{lib}.pretty",
-            "Footprints promoted from the board by kct footprint promote",
-        )
         result.log.append(f"registered '{lib}' in {report.fp_lib_table}")
-    if not rebind:
+    if rebind:
+        result.pcb_written = True
+        result.schematic_changed = len(references)
+        result.log.append(f"rebound {group.count} footprint(s) in {report.pcb_path}")
+        if references:
+            result.log.extend(messages)
+            result.log.append(f"Changed {len(references)} footprint(s)")
+    else:
         result.log.append(
             f"instances already bound to '{new_lib_id}': board and schematic left as they are"
         )
-        result.ok = True
-        return result
-    for member in group.members:
-        member.node.children[0] = SExp.quoted_atom(new_lib_id)
-        member.footprint.name = new_lib_id
-    report.pcb.save(report.pcb_path)
-    result.pcb_written = True
-    result.log.append(f"rebound {group.count} footprint(s) in {report.pcb_path}")
-    if references:
-        code, output = _rebind_schematic(
-            schematic_path, dict.fromkeys(references, new_lib_id), backup=backup
-        )
-        result.log.append(output.strip())
-        verified = _footprint_bindings(schematic_path, references)
-        result.schematic_changed = sum(1 for value in verified.values() if value == new_lib_id)
-        if code != 0 or result.schematic_changed != len(references):
-            result.ok = False
-            result.error = (
-                f"schematic rebind incomplete: {result.schematic_changed} of {len(references)} symbol(s) "
-                f"now name '{new_lib_id}' (set-footprint exit {code}); the board and library were written"
-            )
-            return result
     result.ok = True
     return result
-
-
-def _footprint_bindings(schematic_path: Path, references: list[str]) -> dict[str, str]:
-    """``{reference: Footprint property}`` as currently stored in the hierarchy."""
-    from kicad_tools.cli.modify_schematic import find_symbol_text_range
-    from kicad_tools.cli.sch_wire_common import _collect_schematic_files
-    from kicad_tools.sexp import read_text_exact
-
-    bindings: dict[str, str] = {}
-    remaining = set(references)
-    for sch_file in _collect_schematic_files(schematic_path):
-        if not remaining:
-            break
-        text = read_text_exact(sch_file)
-        for reference in sorted(remaining):
-            found = find_symbol_text_range(text, reference)
-            if found is not None:
-                bindings[reference] = str(found[2].get("footprint", ""))
-                remaining.discard(reference)
-    return bindings
 
 
 def report_to_dict(report: PromoteReport) -> dict:

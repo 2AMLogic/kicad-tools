@@ -10,6 +10,7 @@ rebind) and the before/after manufacturing-layer comparison.
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import uuid as uuidlib
@@ -1021,6 +1022,103 @@ class TestApply:
         assert result.ok
         backups = list(tmp_path.joinpath("proj").glob("board_backup_*.kicad_sch"))
         assert len(backups) == 1 and "Acme:Widget" in backups[0].read_text(encoding="utf-8")
+
+    @pytest.mark.parametrize("backup", [True, False])
+    def test_read_only_schematic_leaves_promotion_retryable(self, tmp_path, backup):
+        pcb, sch = _write_project(tmp_path, _edited_group(), [ref for ref, *_ in POSES])
+        sheets = tmp_path / "schematics"
+        sheets.mkdir()
+        sch = sch.rename(sheets / sch.name)
+        originals = pcb.read_bytes(), sch.read_bytes()
+        report = build_report(pcb)
+        group = report.groups[0]
+        options = {"schematic": sch, "backup": backup}
+        sch.chmod(0o444)
+        sheets.chmod(0o555)
+        try:
+            if os.access(sch, os.W_OK):
+                pytest.skip("the process can write a read-only schematic")
+            failed = apply_promotion(report, group.id, "Proj:Reviewed", **options)
+        finally:
+            sheets.chmod(0o755)
+            sch.chmod(0o644)
+        assert not failed.ok and failed.error
+        assert not failed.pcb_written and failed.schematic_changed == 0
+        assert (pcb.read_bytes(), sch.read_bytes()) == originals
+        assert not (pcb.parent / "Proj.pretty").exists()
+        assert not (pcb.parent / "fp-lib-table").exists()
+        assert list(sheets.iterdir()) == [sch]
+        assert {member.footprint.name for member in group.members} == {"Acme:Widget"}
+
+        fresh = build_report(pcb)
+        assert fresh.groups[0].id == group.id
+        retried = apply_promotion(fresh, group.id, "Proj:Reviewed", **options)
+        assert retried.ok, retried.error
+        assert retried.schematic_changed == len(POSES)
+        assert {fp.name for fp in PCB.load(pcb).footprints} == {"Proj:Reviewed"}
+        assert sch.read_text().count('(property "Footprint" "Proj:Reviewed"') == len(POSES)
+
+    @pytest.mark.parametrize("overwrite", [True, False])
+    def test_late_board_failure_restores_library_and_hierarchy(
+        self, tmp_path, monkeypatch, overwrite
+    ):
+        from kicad_tools.core import package_publication
+
+        refs = [ref for ref, *_ in POSES]
+        pcb, root = _write_project(tmp_path, _edited_group(), refs[:4])
+        child = _write_schematic(root.with_name("child.kicad_sch"), refs[4:])
+        root.write_text(
+            root.read_text().rstrip()[:-1] + '(sheet (property "Sheetfile" "child.kicad_sch")))\n'
+        )
+        table = pcb.parent / "fp-lib-table"
+        target = pcb.parent / "Proj.pretty" / "Reviewed.kicad_mod"
+        if overwrite:
+            register_footprint_library(table, "Other", "${KIPRJMOD}/Other.pretty")
+            target.parent.mkdir()
+            target.write_bytes(b"an existing footprint owned by the project\n")
+        before = {path: path.read_bytes() for path in pcb.parent.rglob("*") if path.is_file()}
+        report = build_report(pcb)
+        group = report.groups[0]
+        claim = package_publication._claim_target
+
+        def fail_last(path, *args, **kwargs):
+            if path == pcb and kwargs.get("reserve"):
+                assert target.read_bytes() != before.get(target)
+                assert root.read_bytes() != before[root] and child.read_bytes() != before[child]
+                raise OSError("interrupted board publication")
+            return claim(path, *args, **kwargs)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(package_publication, "_claim_target", fail_last)
+            failed = apply_promotion(
+                report, group.id, "Proj:Reviewed", schematic=root, overwrite=overwrite
+            )
+        assert not failed.ok and "interrupted board publication" in failed.error
+        assert {
+            path: path.read_bytes() for path in pcb.parent.rglob("*") if path.is_file()
+        } == before
+        assert target.parent.exists() == overwrite
+        retried = apply_promotion(
+            report, group.id, "Proj:Reviewed", schematic=root, overwrite=overwrite
+        )
+        assert retried.ok, retried.error
+        assert retried.schematic_changed == len(refs)
+        assert all(
+            sheet.read_text().count('(property "Footprint" "Proj:Reviewed"') == 4
+            for sheet in (root, child)
+        )
+
+    def test_board_saved_after_report_keeps_the_new_save(self, tmp_path):
+        pcb, sch = _write_project(tmp_path, _edited_group(), [ref for ref, *_ in POSES])
+        report = build_report(pcb)
+        new_bytes = pcb.read_bytes() + b"\n"
+        pcb.write_bytes(new_bytes)
+        old_sheet = sch.read_bytes()
+        result = apply_promotion(report, report.groups[0].id, "Proj:Reviewed", schematic=sch)
+        assert not result.ok and "board changed" in result.error
+        assert pcb.read_bytes() == new_bytes and sch.read_bytes() == old_sheet
+        assert not (pcb.parent / "Proj.pretty").exists()
+        assert not (pcb.parent / "fp-lib-table").exists()
 
     def test_apply_retains_pcbnew_knockout_rotated_boxes_and_inner_copper(self, tmp_path):
         proj = tmp_path / "proj"
