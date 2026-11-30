@@ -798,6 +798,28 @@ def test_witness_column_only_with_flag(tmp_path, capsys):
     assert "(external perimeter perimeter)" in with_w
 
 
+@pytest.mark.parametrize("selection", [[], ["--pair", "L_MAINS", "<board edge>"]])
+def test_slot_witness_prints_governing_wall_and_projected_exterior(tmp_path, capsys, selection):
+    pcb = _write(tmp_path, board_source(with_slot=True))
+    base = ["creepage", str(pcb), "--net-class-map", str(_hv_map_file(tmp_path)), "--min", "8.5"]
+    assert _run([*base, *selection, "--format", "json"]) == 1
+    row = next(p for p in json.loads(capsys.readouterr().out)["pairs"] if p["kind"] == "edge")
+    witness = row["witness"]
+    assert witness["edge_boundary"] == "interior_contour"
+    assert row["clearance_mm"] == 8.0
+    assert witness["external_perimeter_clearance_mm"] == 9.0
+    ax, ay = witness["point_a_mm"]
+    bx, by = witness["point_b_mm"]
+    px, py = witness["external_perimeter_point_b_mm"]
+    assert (bx, by) != (px, py)
+
+    assert _run([*base, *selection, "--witness"]) == 1
+    table = capsys.readouterr().out
+    assert f"{ax:.3f},{ay:.3f} {witness['item_a']}" in table
+    assert f"[edge point {bx:.3f},{by:.3f}]" in table
+    assert f" -> {px:.3f},{py:.3f}]" in table
+
+
 def test_unclassified_edge_witness_reports_note_in_json_and_table(tmp_path, capsys):
     source = (
         board_source(with_slot=False).rstrip()[:-1]

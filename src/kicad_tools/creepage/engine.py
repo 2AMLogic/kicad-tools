@@ -2108,6 +2108,7 @@ def _classified_rings(edge_geometry: Any) -> list[tuple[str, str, Any]] | None:
     independent of contour winding or area. A lone exterior ring is identified
     as ``perimeter``; with several exterior bodies each is ``exterior@(x,y)``.
     Interior rings are ``cutout@(x,y)`` (bounds centre, as ``_cross_face_rims``).
+    Contours sharing a rounded centre and role get a geometry-ordered suffix.
     """
     from shapely.geometry import Polygon
     from shapely.ops import linemerge
@@ -2127,7 +2128,8 @@ def _classified_rings(edge_geometry: Any) -> list[tuple[str, str, Any]] | None:
         roles.append("external_perimeter" if depth % 2 == 0 else "interior_contour")
     n_exterior = roles.count("external_perimeter")
     out: list[tuple[str, str, Any]] = []
-    for role, ring in zip(roles, rings, strict=True):
+    indices_by_id: dict[str, list[int]] = {}
+    for index, (role, ring) in enumerate(zip(roles, rings, strict=True)):
         minx, miny, maxx, maxy = ring.bounds
         centre = f"@({(minx + maxx) / 2:.1f},{(miny + maxy) / 2:.1f})"
         if role == "interior_contour":
@@ -2135,6 +2137,16 @@ def _classified_rings(edge_geometry: Any) -> list[tuple[str, str, Any]] | None:
         else:
             cid = "perimeter" if n_exterior == 1 else f"exterior{centre}"
         out.append((role, cid, ring))
+        indices_by_id.setdefault(cid, []).append(index)
+
+    for cid, indices in indices_by_id.items():
+        if len(indices) == 1:
+            continue
+        # Bounds distinguish concentric contours. The canonical polygon breaks
+        # ties independently of the first vertex or direction of the linework.
+        ordered = sorted(indices, key=lambda i: (polys[i].bounds, polys[i].normalize().wkb))
+        for ordinal, index in enumerate(ordered, start=1):
+            out[index] = (roles[index], f"{cid}#{ordinal}", rings[index])
     return out
 
 
