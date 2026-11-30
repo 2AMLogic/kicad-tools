@@ -1741,7 +1741,7 @@ class ManufacturingPackage:
         # Set while a ``verify_reviewed_copper`` export runs (Issue #10492).
         self._reviewed: _ReviewedCopper | None = None
         self.schematic_path = Path(schematic_path) if schematic_path else None
-        self.manufacturer = manufacturer.lower()
+        self.manufacturer = manufacturer.strip().lower()
         self.config = config or ManufacturingConfig()
         # Issue #10431: the project's supplementary purchasing rows, resolved
         # once per export by :meth:`_load_purchasing`.
@@ -3912,6 +3912,7 @@ class ManufacturingPackage:
                 net_class_map_path=net_class_map_path,
                 schematic_path=self.schematic_path or find_schematic(self.pcb_path),
                 design_rules=self.config.report_design_rules,
+                project_board=self._lookup_pcb_path,
             )
             collector.collect_all(data_dir)
 

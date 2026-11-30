@@ -34,6 +34,7 @@ from kicad_tools.cli.export_cmd import (
     STACKUP_ID_HELP,
     USE_PROJECT_RULES_HELP,
     VERIFY_REVIEWED_COPPER_HELP,
+    export_manufacturer_name,
 )
 from kicad_tools.cli.format_options import add_format_flag
 from kicad_tools.cli.placement_options import add_decoupling_radius_argument
@@ -2744,6 +2745,11 @@ def _add_pcb_parser(subparsers) -> None:
     pcb_padmap.add_argument("pcb", help="Path to .kicad_pcb file")
     pcb_padmap.add_argument("--format", choices=["text", "json"], default="text")
     pcb_padmap.add_argument("--ref", help="Scope to a single footprint reference")
+    pcb_padmap.add_argument(
+        "--pin-info",
+        action="store_true",
+        help="Include stored schematic pin functions and electrical types",
+    )
     pcb_padmap.add_argument("--net", help="Invert to net-owning-pads mode for this net")
 
     # pcb traces
@@ -10831,6 +10837,7 @@ def _add_export_parser(subparsers) -> None:
         "-m",
         dest="export_mfr",
         default=None,
+        type=export_manufacturer_name,
         choices=[*get_all_manufacturer_names(), "generic"],
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
     )

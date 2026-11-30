@@ -325,16 +325,25 @@ class TestFootprintSelectorBoundaryValues:
 
 
 @pytest.mark.parametrize(
-    ("mpn", "footprint", "conflict"),
+    ("properties", "footprint", "warned_mpn"),
     [
-        ("RT0805BRD073K92L", "", True),
-        ("RT0603BRD073K92L", "", False),
-        ("UNKNOWN", "", False),
-        ("", "", False),
-        ("RT0805BRD073K92L", "Resistor_SMD:R_0805_2012Metric", False),
+        ({"MPN": "RT0805BRD073K92L"}, "", "RT0805BRD073K92L"),
+        ({"mpn": "RT0805BRD073K92L"}, "", "RT0805BRD073K92L"),
+        ({"Mfr_PN": "RT0805BRD073K92L"}, "", "RT0805BRD073K92L"),
+        ({"Manufacturer_PN": "RT0805BRD073K92L"}, "", "RT0805BRD073K92L"),
+        ({"PN": "RT0805BRD073K92L"}, "", "RT0805BRD073K92L"),
+        ({"MPN": " ", "mpn": "RT0805BRD073K92L"}, "", "RT0805BRD073K92L"),
+        ({"mpn": "RT0603BRD073K92L", "MPN": "RT0805BRD073K92L"}, "", "RT0805BRD073K92L"),
+        ({"MPN": "RT0805BRD073K92L", "mpn": "RT0603BRD073K92L"}, "", ""),
+        ({"MPN": "RT0603BRD073K92L"}, "", ""),
+        ({"MPN": "UNKNOWN"}, "", ""),
+        ({}, "", ""),
+        ({"MPN": " "}, "", ""),
+        ({"Package": "0805"}, "", ""),
+        ({"MPN": "RT0805BRD073K92L"}, "Resistor_SMD:R_0805_2012Metric", ""),
     ],
 )
-def test_add_symbol_reports_auto_footprint_mpn_conflict(mpn, footprint, conflict):
+def test_add_symbol_reports_auto_footprint_mpn_conflict(properties, footprint, warned_mpn):
     from kicad_tools.schematic.models.schematic import Schematic
     from kicad_tools.schematic.models.symbol import SymbolDef
 
@@ -350,10 +359,10 @@ def test_add_symbol_reports_auto_footprint_mpn_conflict(mpn, footprint, conflict
             value="3.92k 0.1%",
             auto_footprint=True,
             footprint=footprint,
-            properties={"MPN": mpn} if mpn else {},
+            properties=properties,
         )
     assert resistor.footprint == (footprint or "Resistor_SMD:R_0603_1608Metric")
-    assert len(caught) == int(conflict)
-    if conflict:
+    assert len(caught) == int(bool(warned_mpn))
+    if warned_mpn:
         message = str(caught[0].message)
-        assert all(term in message for term in ("R55", mpn, resistor.footprint, "0805"))
+        assert all(term in message for term in ("R55", warned_mpn, resistor.footprint, "0805"))
