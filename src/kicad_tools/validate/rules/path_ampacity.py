@@ -164,7 +164,7 @@ from .reinforcement_incomplete import ANCHOR_ON_LEG_SLACK_MM, WiredLeg
 # instead, mirroring ``DRCChecker.check_ampacity``'s
 # ``from .ampacity_specs import derive_ampacity_specs`` lazy import.
 if TYPE_CHECKING:
-    from collections.abc import Callable, Sequence
+    from collections.abc import Callable, Iterable, Sequence
 
     from kicad_tools.manufacturers import DesignRules, TraceWidthTolerance
     from kicad_tools.router.current_paths import (
@@ -1485,6 +1485,9 @@ class PathAmpacityRule(DRCRule):
         kind = failure["kind"]
         if kind == "transfer":
             ref = element.cover.ref
+            wire_clause = self._layer_change_wire_clause(
+                ref, {c.spec.net_name for c in element.covers}
+            )
             layer = ref.from_layer
             severity = (
                 "error" if any(c.spec.reinforcement_eligible for c in element.covers) else "warning"
@@ -1502,6 +1505,7 @@ class PathAmpacityRule(DRCRule):
                     f"own {hottest.capacity_a:.2f}A limit (projected rise {hottest.rise_c:.1f}C "
                     f"against the {sharing.delta_t_c:g}C screen; resistive ladder, see the "
                     "path's own findings for the rail and port geometry assumed)"
+                    f"{wire_clause}"
                 )
                 actual: float | None = hottest.current_a
                 required_value: float | None = hottest.capacity_a
@@ -1509,7 +1513,7 @@ class PathAmpacityRule(DRCRule):
                 message = (
                     f"{head}: layer change {ref.from_layer} -> {ref.to_layer} through "
                     f"{ref.count} via(s) has capacity {failure['capacity_a']:.2f}A, below "
-                    f"{current_clause}"
+                    f"{current_clause}{wire_clause}"
                 )
                 actual = failure["capacity_a"]
                 required_value = hi_a
@@ -1668,6 +1672,35 @@ class PathAmpacityRule(DRCRule):
             row,
         )
 
+    def _layer_change_wire_clause(self, change: LayerChange, net_names: Iterable[str]) -> str:
+        """Describe verified reinforcement-wire endpoints terminating in ``change`` (#10955).
+
+        Both ``LayerChange`` via tuples and ``_Anchor.via`` come from the same
+        ``PCB.vias`` objects, so exact ``(position, drill, size)`` membership
+        identifies the same physical via without admitting a merely nearby hole.
+        """
+        if not self.wired_legs:
+            return ""
+        nets = set(net_names)
+        layers = (change.from_layer, change.to_layer)
+        member_vias = {*change.vias, *change.tie_vias}
+        anchor_gauges = {
+            leg.gauge
+            for leg in self.wired_legs
+            if leg.net in nets and leg.layer in layers
+            for anchor in leg.anchors
+            if (via := anchor.via) is not None
+            and (via.position, via.drill, via.size) in member_vias
+        }
+        if not anchor_gauges:
+            return ""
+        gauges = ", ".join(f"{gauge} AWG" for gauge in sorted(anchor_gauges))
+        return (
+            f". This transfer includes a reinforcement-wire endpoint ({gauges}). "
+            "The reported capacity covers the plated barrels only. "
+            "Qualify through-wire and solder-joint current capacity separately."
+        )
+
     def _layer_change_violation(
         self,
         spec: CurrentPathSpec,
@@ -1695,6 +1728,7 @@ class PathAmpacityRule(DRCRule):
             detail = ", ".join(f"{n} {reason}" for reason, n in change.excluded_tie_vias)
             total = sum(n for _, n in change.excluded_tie_vias)
             excluded_clause = f"; {total} same-net via(s) not counted: {detail}"
+        wire_clause = self._layer_change_wire_clause(change, (spec.net_name,))
         return DRCViolation(
             rule_id=self.rule_id,
             severity="error" if spec.reinforcement_eligible else "warning",
@@ -1705,7 +1739,7 @@ class PathAmpacityRule(DRCRule):
                 f"(drill {change.drill:.3f}mm, pad {change.pad_diameter:.3f}mm) with "
                 f"combined capacity {capacity_a:.2f}A, below {thermal.description} "
                 f"(barrel model: {VIA_PLATING_THICKNESS_MM * 1000:.0f}um plating, "
-                f"IPC-2221 external, 10C rise){excluded_clause}"
+                f"IPC-2221 external, 10C rise){excluded_clause}{wire_clause}"
             ),
             location=change.position,
             layer=change.from_layer,
