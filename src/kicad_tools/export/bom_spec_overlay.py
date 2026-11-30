@@ -34,6 +34,7 @@ class AssemblySpecErrors:
     tolerance_upper: str | None = None
     slot_tolerance: str | None = None
     pitch_tolerance: str | None = None
+    lead_pitch: dict[int, str] = field(default_factory=dict)
     mounting: dict[int, str] = field(default_factory=dict)
     guarantees: dict[str, str] = field(default_factory=dict)
     wires: dict[int, str] = field(default_factory=dict)
@@ -156,6 +157,10 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
             elif loc[2:] == ("pad_leads",):
                 data["bom_entries"][row].pop("pad_leads", None)
                 errors.pad_containers[row] = f"invalid pad_leads: {error['msg']}"
+                continue
+            elif loc[2] == "lead_pitch":
+                data["bom_entries"][row].pop("lead_pitch", None)
+                errors.lead_pitch[row] = f"invalid lead_pitch: {error['msg']}"
                 continue
             elif loc[2] == "mounting_holes":
                 data["bom_entries"][row].pop("mounting_holes", None)

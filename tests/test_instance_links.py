@@ -460,34 +460,18 @@ def test_manufacturing_handoff_surfaces_report(tmp_path: Path) -> None:
     assert result.warnings[0].startswith("footprint-to-symbol instance links:")
 
 
-def test_project_zip_step_runs_the_link_check(tmp_path: Path, monkeypatch) -> None:
+def test_project_zip_step_runs_the_link_check(tmp_path: Path) -> None:
     """_generate_project_zip wires the check into the handoff (Issue #10109)."""
     sch, pcb = _write_project(tmp_path, _board_text(c1_path=None))
     pkg = ManufacturingPackage(pcb_path=pcb, schematic_path=sch)
 
-    def _fake_zip(
-        pcb_path,
-        out_dir,
-        zip_name="kicad_project.zip",
-        schematic_path=None,
-        *,
-        project_root=None,
-        net_class_map=None,
-        current_paths=None,
-        power_sidecars=None,
-    ):
-        out_dir.mkdir(parents=True, exist_ok=True)
-        target = out_dir / zip_name
-        target.write_bytes(b"PK\x05\x06" + b"\x00" * 18)
-        return target
+    out_dir = tmp_path / "out"
+    out_dir.mkdir()
+    result = ManufacturingResult(output_dir=out_dir)
+    pkg._generate_project_zip(out_dir, result)
 
-    import kicad_tools.export.manufacturing as mfg_mod
-
-    monkeypatch.setattr(mfg_mod, "_create_project_zip", _fake_zip)
-    result = ManufacturingResult(output_dir=tmp_path / "out")
-    pkg._generate_project_zip(tmp_path / "out", result)
-
-    assert result.project_zip_path is not None
+    assert result.project_zip_path is not None, result.errors
+    assert result.project_zip_path.is_file()
     assert result.instance_links is not None
     assert result.instance_links["checked"] == 7
     assert any("C1: missing path" in w for w in result.warnings)
