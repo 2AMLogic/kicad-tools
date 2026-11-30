@@ -519,13 +519,24 @@ def _build_collision_checker(pcb_path: Path, project_path: Path | None = None):
     """
     import contextlib
 
-    from kicad_tools.router.board_clearance_rules import BoardClearanceRules
+    from kicad_tools.router.board_clearance_rules import BoardClearanceRules, parse_dru
     from kicad_tools.router.io import load_pcb_for_routing
     from kicad_tools.router.optimizer import make_collision_checker
     from kicad_tools.router.optimizer.collision import CollisionChecker
     from kicad_tools.router.optimizer.trace import board_rules_collision_checker
 
     rules_base = project_path if project_path is not None else pcb_path
+    # Issue #11053: a ``.kicad_dru`` ``parse_dru`` rejects makes the
+    # ``BoardRulesCollisionChecker`` refuse every rewrite, so refuse up front,
+    # before the grid is built, and say why.  The reason comes from
+    # ``parse_dru`` rather than ``dru_error``: the latter names only the file's
+    # basename and describes route-auto's netclass fallback, which does not
+    # apply here.
+    board_rules = BoardClearanceRules.from_board(rules_base)
+    if board_rules.dru_error is not None:
+        dru_path = rules_base.with_suffix(".kicad_dru")
+        _, reason = parse_dru(dru_path)
+        raise ValueError(f"cannot apply {dru_path}: {reason or board_rules.dru_error}")
     with contextlib.redirect_stdout(sys.stderr):
         router, _net_map = load_pcb_for_routing(
             str(pcb_path),
@@ -561,7 +572,6 @@ def _build_collision_checker(pcb_path: Path, project_path: Path | None = None):
 
     # Issue #10980: evaluate conditional ``.kicad_dru`` ``clearance`` and
     # ``physical_clearance`` rules per pair, failing closed on ``dru_error``.
-    board_rules = BoardClearanceRules.from_board(rules_base)
     checker = board_rules_collision_checker(checker, router, board_rules)
     return router, checker
 
