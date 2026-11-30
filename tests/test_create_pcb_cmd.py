@@ -138,7 +138,10 @@ def test_all_footprints_present_reports_success(tmp_path, monkeypatch, capsys):
 
 @pytest.mark.parametrize("fallback", [False, True], ids=["native", "python"])
 @pytest.mark.parametrize("library_field", [False, True], ids=["new-field", "replace-field"])
-def test_create_pcb_preserves_component_datasheets(tmp_path, monkeypatch, fallback, library_field):
+@pytest.mark.parametrize("empty_value", ["", "~"], ids=["empty", "tilde"])
+def test_create_pcb_preserves_component_datasheets(
+    tmp_path, monkeypatch, fallback, library_field, empty_value
+):
     from kicad_tools.sexp import parse_file
 
     source = _build_two_resistor_project(
@@ -154,10 +157,15 @@ def test_create_pcb_preserves_component_datasheets(tmp_path, monkeypatch, fallba
             )
         )
     sheet = parse_file(source)
-    expected = {"R1": "https://example.org/parts/r1.pdf", "R2": ""}
+    schematic = {"R1": "https://example.org/parts/r1.pdf", "R2": empty_value}
+    # An empty/placeholder schematic Datasheet keeps the library value (if any).
+    expected = {
+        "R1": schematic["R1"],
+        "R2": "library-default" if library_field else "",
+    }
     for symbol in sheet.find_children("symbol"):
         fields = {p.get_string(0): p for p in symbol.find_children("property")}
-        fields["Datasheet"].set_value(1, expected[fields["Reference"].get_string(1)])
+        fields["Datasheet"].set_value(1, schematic[fields["Reference"].get_string(1)])
     source.write_text(sheet.to_string())
     if fallback:
         monkeypatch.setattr("kicad_tools.operations.netlist.find_kicad_cli", lambda: None)
