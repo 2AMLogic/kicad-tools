@@ -559,7 +559,7 @@ class TestPadExtentEndpointBinding:
             pcb.add_trace((121.55, 50), (130, 50), width=5.5, layer="B.Cu", net="NET1")
         r = resolve_current_path(pcb, _trunk_spec())
         assert not r.ok
-        if geometry == "shape":
+        if geometry in ("shape", "second_track"):
             assert r.status == "unresolved"
             assert "no modeled terminal attachment" in r.reason
 
