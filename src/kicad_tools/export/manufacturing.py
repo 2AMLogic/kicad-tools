@@ -813,14 +813,16 @@ def _project_footprint_files(project_dir: Path) -> list[Path]:
     return sorted(files)
 
 
-def _power_sidecars(board: Path, project_root: Path | None) -> dict[str, bytes]:
+def _power_sidecars(
+    board: Path, project_root: Path | None, *, include_current_paths: bool = True
+) -> dict[str, bytes]:
     """Capture the power inputs discovered for the live board before writing the ZIP."""
     from ..pcb.reinforcement_sidecar import SIDECAR_SUFFIX, sidecar_path
     from ..router.current_paths import discover_current_paths_sidecar
 
     board_dir = board.parent.resolve()
     board = board_dir / board.name
-    current = discover_current_paths_sidecar(board)
+    current = discover_current_paths_sidecar(board) if include_current_paths else None
     wire = sidecar_path(board)
     members = {}
     for suffix, source in ((".current_paths.json", current), (".kicad_pcb" + SIDECAR_SUFFIX, wire)):
@@ -975,7 +977,11 @@ def _create_project_zip(
         aliases,
     )
     if power_sidecars is None:
-        power_sidecars = _power_sidecars(pcb_path, project_root)
+        power_sidecars = _power_sidecars(
+            pcb_path, project_root, include_current_paths=current_paths is None
+        )
+    if current_paths is not None:
+        power_sidecars = {**power_sidecars, ".current_paths.json": current_paths}
     delivered_board = Path(layout.names[identity.pcb])
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for source in project_files:
@@ -991,8 +997,6 @@ def _create_project_zip(
             zf.writestr(delivered_board.with_suffix(suffix).as_posix(), data)
         if net_class_map is not None:
             zf.writestr(layout.net_class_map_member, net_class_map)
-        if current_paths is not None:
-            zf.writestr(layout.current_paths_member, current_paths)
         if layout.record is not None:
             zf.writestr(layout.record_name, layout.record)
 
@@ -4228,7 +4232,11 @@ class ManufacturingPackage:
                 project_root=self.config.project_root,
                 net_class_map=selected[1] if selected is not None else None,
                 current_paths=paths[1] if paths is not None else None,
-                power_sidecars=_power_sidecars(self._lookup_pcb_path, config.project_root),
+                # The check and ZIP share the captured declaration above. During
+                # readiness the selected declaration is supplied by normalization.
+                power_sidecars=_power_sidecars(
+                    self._lookup_pcb_path, config.project_root, include_current_paths=False
+                ),
             )
         except Exception as e:
             result.errors.append(f"Project ZIP creation failed: {e}")
