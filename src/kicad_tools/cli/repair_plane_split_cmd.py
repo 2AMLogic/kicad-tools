@@ -246,11 +246,12 @@ def plotted_contacts(pcb: PCB) -> dict[tuple[str, str], list[int]]:
 
     The committed fills are what KiCad plots, so this is the fill-faithful
     counterpart of the repair's geometric piece count: for every pour
-    zone/layer the filled polygons are merged into regions, and each region
+    zone/layer the filled polygons plus the net's plotted pads, vias and
+    tracks on that layer are merged into regions, and each region
     is counted for the pads and vias of the zone's net it touches.  Counts are
     sorted, largest first; an unfilled zone reports ``[]``.
     """
-    from shapely.geometry import Point, Polygon  # type: ignore[import-untyped]
+    from shapely.geometry import LineString, Point, Polygon  # type: ignore[import-untyped]
     from shapely.ops import unary_union  # type: ignore[import-untyped]
 
     from kicad_tools.validate.rules.clearance import _pad_polygon
@@ -287,7 +288,16 @@ def plotted_contacts(pcb: PCB) -> dict[tuple[str, str], list[int]]:
             if not fills:
                 out[key] = []
                 continue
-            merged = unary_union(fills)
+            # Plotted copper bridges the fill: a thermal-relieved same-net pad,
+            # via or track joins fill polygons the zone alone leaves apart, so
+            # union that copper in before splitting into regions.
+            copper = [geom for geom, layers in contacts if layer in layers or "*.Cu" in layers]
+            for seg in pcb.segments:
+                if seg.layer == layer and resolve(seg.net_number, seg.net_name) == net:
+                    copper.append(
+                        LineString([seg.start, seg.end]).buffer(max(seg.width, 0.0) / 2.0)
+                    )
+            merged = unary_union([*fills, *copper])
             regions = [g for g in getattr(merged, "geoms", [merged]) if g.geom_type == "Polygon"]
             counts = sorted(
                 (

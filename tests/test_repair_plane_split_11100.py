@@ -782,3 +782,25 @@ def test_board03_plan_transfers_the_shortest_spans_and_joins_the_u1_23_pocket(tm
         assert legs[0][0] in centres and legs[-1][1] in centres and legs[0][0] != legs[-1][1]
         ends = [p for leg in legs for p in leg]
         assert all(ends.count(p) == (2 if p not in centres else 1) for p in ends)
+
+
+def test_plotted_contacts_unions_same_net_pads_into_the_fill(tmp_path: Path):
+    """A same-net pad bridging two fill polygons makes one plotted region (Issue #11100).
+
+    A thermal-relieved GND pad joins fill polygons the zone alone leaves apart;
+    counting the fill polygons only reported two regions where the Gerber has one.
+    """
+    pcb = _load(tmp_path, SPLIT)
+    zone = pcb.zones[0]
+    # Two fills 0.2 mm apart at x = 8.4..8.6; the 1.6 mm J1.1 pad (7.2..8.8) spans the gap.
+    zone.filled_polygons = [
+        [(4.0, 4.0), (8.4, 4.0), (8.4, 16.0), (4.0, 16.0)],
+        [(8.6, 4.0), (26.0, 4.0), (26.0, 16.0), (8.6, 16.0)],
+    ]
+    zone.filled_polygon_layers = ["F.Cu", "F.Cu"]
+    assert repair_plane_split_cmd.plotted_contacts(pcb) == {("GND", "F.Cu"): [2]}
+    # Without the bridging pad the two fills really are two regions.
+    for fp in pcb.footprints:
+        if fp.reference == "J1":
+            fp.pads[0].net_number, fp.pads[0].net_name = 0, ""
+    assert repair_plane_split_cmd.plotted_contacts(pcb) == {("GND", "F.Cu"): [1]}
