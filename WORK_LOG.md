@@ -18,6 +18,10 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-30
 
+- **Issue #11053** (closed): optimize-traces is silent when .kicad_dru fails to parse (fail-closed, no diagnostic)
+- **PR #11062**: fix: refuse optimize-traces on an unparseable .kicad_dru
+- **Issue #11060** (closed): Honor omitted corner radii in KiCad padstack layers and zero-radius Gerber flashes
+- **PR #11063**: fix: default omitted padstack roundrect_rratio to 0 and read zero-radius RoundRect flashes
 - **Issue #11025** (closed): Reroute pad-ended pour slots to existing same-net copper
 - **PR #11032**: feat: reroute pad-ended pour-slot runs to same-net copper
 - **Issue #11054** (closed): BoardRulesCollisionChecker fails open on an unresolvable neighbour net name or a missing grid
