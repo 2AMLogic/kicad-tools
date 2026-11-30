@@ -75,6 +75,7 @@ def _section(heading: str) -> str:
 SECTIONS = [
     pytest.param("creepage", ("creepage",), False, id="creepage"),
     pytest.param("finished-width", ("finished-width",), False, id="finished-width"),
+    pytest.param("footprint", ("footprint",), True, id="footprint-subcommands"),
     pytest.param("optimize-traces", ("optimize-traces",), False, id="optimize-traces"),
     pytest.param("parts", ("parts",), True, id="parts-subcommands"),
     pytest.param("parts import", ("parts", "import"), False, id="parts-import"),
@@ -89,7 +90,10 @@ def _documented_and_declared(heading: str, path: tuple[str, ...], subcommands: b
     body = _section(heading)
     parser = _find_parser(path)
     if subcommands:
-        return set(SUBCOMMAND_ROW.findall(body)), _subcommands(parser)
+        # Other tables in the same section can list values such as footprint types.
+        tables = [block for block in body.split("\n\n") if block.startswith("| Subcommand |")]
+        assert len(tables) == 1, f"expected one subcommand table under '{heading}'"
+        return set(SUBCOMMAND_ROW.findall(tables[0])), _subcommands(parser)
     return set(LONG_OPTION.findall(body)), _long_options(parser)
 
 
