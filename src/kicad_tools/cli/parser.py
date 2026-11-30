@@ -22,6 +22,9 @@ from kicad_tools.cli.check_categories import CHECK_CATEGORIES
 from kicad_tools.cli.commands.readiness import add_readiness_voltage_map
 from kicad_tools.cli.copper_weight import add_check_copper_argument
 from kicad_tools.cli.export_cmd import (
+    EXPOSED_SPACE_EDGE_ALLOWANCE_HELP,
+    EXPOSED_SPACE_EDGE_INTERPRETATION_HELP,
+    EXPOSED_SPACE_EDGE_SOURCE_HELP,
     EXPOSED_SPACE_REDUCTION_HELP,
     EXPOSED_SPACE_REDUCTION_SOURCE_HELP,
     EXPOSED_SPACE_SCREEN_HELP,
@@ -11145,6 +11148,28 @@ def _add_export_parser(subparsers) -> None:
         default=None,
         metavar="TEXT",
         help=EXPOSED_SPACE_TARGET_SOURCE_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-edge-allowance",
+        dest="export_exposed_space_edge_allowance_mm",
+        type=float,
+        default=None,
+        metavar="MM",
+        help=EXPOSED_SPACE_EDGE_ALLOWANCE_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-edge-interpretation",
+        dest="export_exposed_space_edge_interpretation",
+        default=None,
+        metavar="per_edge|whole_gap",
+        help=EXPOSED_SPACE_EDGE_INTERPRETATION_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-edge-source",
+        dest="export_exposed_space_edge_source",
+        default=None,
+        metavar="TEXT",
+        help=EXPOSED_SPACE_EDGE_SOURCE_HELP,
     )
     export_parser.add_argument(
         "--format",
