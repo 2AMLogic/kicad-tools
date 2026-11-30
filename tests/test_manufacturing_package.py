@@ -4576,25 +4576,43 @@ class TestSimulationEvidence:
             if p.is_file()
         }
 
-    def test_evidence_write_failure_warns_and_manifest_matches_disk(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize("refresh", [False, True], ids=["fresh", "refresh"])
+    @pytest.mark.parametrize("failure", ["opening", "writing"])
+    def test_evidence_write_failure_warns_and_manifest_matches_disk(
+        self, tmp_path, monkeypatch, refresh, failure
+    ):
         project, pcb = self._project(tmp_path, monkeypatch)
         failed = "simulation/installed/sim/installed.cir"
-        real_write = Path.write_bytes
-        simulation_writes = []
+        deck = project / "sim" / "installed.cir"
+        if refresh:
+            previous = self._export(pcb, tmp_path)
+            assert verify_manifest(previous.manifest_path) == []
+            assert (previous.output_dir / failed).read_bytes() == deck.read_bytes()
+            deck.write_bytes(deck.read_bytes() + b"\n* revised deck\n")
+            self._write_result(project, "installed", 85.6)
+        real_open = Path.open
 
-        def fail_second_simulation_write(self, data):
-            if "simulation" in self.parts:
-                simulation_writes.append(self.name)
-                if len(simulation_writes) == 2:
-                    raise OSError(errno.ENAMETOOLONG, "File name too long")
-            return real_write(self, data)
+        def fail_deck(path, mode="r", *args, **kwargs):
+            if mode != "wb" or not path.match(failed):
+                return real_open(path, mode, *args, **kwargs)
+            if failure == "opening":
+                raise OSError(errno.ENAMETOOLONG, "File name too long")
+            stream = real_open(path, mode, *args, **kwargs)
+            write = stream.write
 
-        monkeypatch.setattr(Path, "write_bytes", fail_second_simulation_write)
+            def write_prefix(data):
+                write(data[:7])
+                raise OSError(errno.EFBIG, "File too large")
+
+            stream.write = write_prefix
+            return stream
+
+        monkeypatch.setattr(Path, "open", fail_deck)
         result = self._export(pcb, tmp_path)
 
         assert result.errors == []
         [warning] = [w for w in result.warnings if failed in w]
-        assert "File name too long" in warning
+        assert ("File name too long" if failure == "opening" else "File too large") in warning
         written = {
             "simulation/declaration.json",
             "simulation/installed/sim/installed.result.json",
@@ -4617,9 +4635,10 @@ class TestSimulationEvidence:
         assert verify_manifest(result.manifest_path) == []
 
         # The partial bundle is owned by its manifest, so a re-export completes it.
-        monkeypatch.setattr(Path, "write_bytes", real_write)
+        monkeypatch.setattr(Path, "open", real_open)
         again = self._export(pcb, tmp_path)
-        assert (again.output_dir / failed).is_file()
+        assert again.errors == []
+        assert (again.output_dir / failed).read_bytes() == deck.read_bytes()
         cases = {c["name"]: c for c in again.simulation["cases"]}
         assert cases["installed"]["evidence"] == [
             failed,
@@ -4629,14 +4648,14 @@ class TestSimulationEvidence:
 
     def test_no_evidence_packaged_reports_verdicts_without_evidence(self, tmp_path, monkeypatch):
         project, pcb = self._project(tmp_path, monkeypatch)
-        real_write = Path.write_bytes
+        real_open = Path.open
 
-        def fail_simulation_writes(self, data):
-            if "simulation" in self.parts:
+        def fail_simulation_writes(path, mode="r", *args, **kwargs):
+            if mode == "wb" and "simulation" in path.parts:
                 raise OSError(errno.ENOSPC, "No space left on device")
-            return real_write(self, data)
+            return real_open(path, mode, *args, **kwargs)
 
-        monkeypatch.setattr(Path, "write_bytes", fail_simulation_writes)
+        monkeypatch.setattr(Path, "open", fail_simulation_writes)
         result = self._export(pcb, tmp_path)
 
         assert result.errors == []

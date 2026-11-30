@@ -4528,10 +4528,17 @@ class ManufacturingPackage:
         # README list only what reached the bundle.
         for rel, data in new_files.items():
             path = out_dir / rel
+            opened = False
             try:
                 path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
+                with path.open("wb") as stream:
+                    opened = True
+                    stream.write(data)
             except OSError as e:
+                # Drop partial bytes and any seeded copy from the private
+                # candidate so its contents agree with the pruned manifest.
+                if opened or Path(rel) in prior:
+                    path.unlink(missing_ok=True)
                 result.warnings.append(f"Simulation evidence not packaged: {rel}: {e}")
                 continue
             self._packaged_simulation_files.add(rel)
