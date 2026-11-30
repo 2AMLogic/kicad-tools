@@ -524,6 +524,24 @@ class TestPadExtentEndpointBinding:
         pcb, _ = self._round_terminal_pcb(end_x)
         assert resolve_current_path(pcb, _trunk_spec()).ok is resolved
 
+    @pytest.mark.parametrize("reverse", [False, True])
+    @pytest.mark.parametrize(("end_x", "bonded"), [(118.0, True), (115.0, False)])
+    def test_unattached_terminal_diagnostic(self, end_x, bonded, reverse):
+        from dataclasses import replace
+
+        pcb, _ = self._round_terminal_pcb(end_x)
+        spec = _trunk_spec()
+        if reverse:
+            spec = replace(spec, source=spec.sink, sink=spec.source)
+        result = resolve_current_path(pcb, spec)
+        label = "source pad J2.1" if reverse else "sink pad J2.1"
+        assert result.status == "unresolved"
+        if bonded:
+            assert f"{label} touches routed copper" in result.reason
+            assert "no modeled terminal attachment" in result.reason
+        else:
+            assert f"{label} has no routed copper touching it" in result.reason
+
     @pytest.mark.parametrize("geometry", ["shape", "slot", "offset", "nonplated", "second_track"])
     def test_end_cap_requires_one_track_at_a_round_plated_drill(self, geometry: str) -> None:
         pcb, pad = self._round_terminal_pcb(118.45)
@@ -543,7 +561,7 @@ class TestPadExtentEndpointBinding:
         assert not r.ok
         if geometry == "shape":
             assert r.status == "unresolved"
-            assert "no routed copper touching it" in r.reason
+            assert "no modeled terminal attachment" in r.reason
 
     @pytest.mark.parametrize(
         ("start", "end", "expected"),
