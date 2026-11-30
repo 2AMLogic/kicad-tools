@@ -302,5 +302,72 @@ def test_cli_resolves_the_advisory_tier_and_needs_a_uniform_margin() -> None:
 def test_native_build_carries_the_guard() -> None:
     from kicad_tools.router import cpp_backend, router_cpp
 
-    assert router_cpp.BUILD_VERSION >= cpp_backend._REQUIRED_CPP_BUILD_VERSION == 80
+    assert router_cpp.BUILD_VERSION >= cpp_backend._REQUIRED_CPP_BUILD_VERSION == 81
     assert hasattr(router_cpp.DesignRules(), "same_net_pad_mask_clearance_mm")
+
+
+# ---------------------------------------------------------------------------
+# A pad turned 45 degrees: measured in its own frame, not its rotated AABB
+# ---------------------------------------------------------------------------
+
+_TURNED_PAD = (
+    '(pad "1" smd rect (at 0 0 45) (size 2.4 0.8) (layers "F.Cu" "F.Paste" "F.Mask") '
+    '(net 1 "/SIG"))'
+)
+_TURNED = _board(_TURNED_PAD, _pad("B.Cu"))
+
+
+def _plotted_gap(wx: float, wy: float, ring: float) -> float:
+    """Copper gap from a via ring to the 2.4 x 0.8 pad turned 45 degrees (plotted)."""
+    from shapely import affinity
+    from shapely.geometry import Point, box
+
+    # The router's local frame is R(+rotation) applied to the offset from the
+    # pad centre, so the pad's long axis lies along (cos, -sin) on the sheet.
+    pad = affinity.rotate(
+        box(PAD_X - 1.2, PAD_Y - 0.4, PAD_X + 1.2, PAD_Y + 0.4), -45, origin=(PAD_X, PAD_Y)
+    )
+    return Point(wx, wy).distance(pad) - ring
+
+
+@pytest.mark.parametrize(
+    ("dx", "dy", "clear"),
+    [
+        (0.6, 0.4, False),  # 0.007 mm from the opening: a mask_to_copper violation
+        (1.0, 0.9, True),  # 0.6435 mm: clear
+        (0.9, 1.0, True),  # 0.6435 mm: clear
+    ],
+)
+def test_turned_pad_is_measured_in_its_own_frame(dx: float, dy: float, clear: bool) -> None:
+    got = same_net_pad_mask_ring_clear(
+        PAD_X + dx, PAD_Y + dy, 0.3, PAD_X, PAD_Y, 1.2, 0.4, 0.0, 0.0, 0.09, rotation_deg=45.0
+    )
+    assert got is clear
+    gap = _plotted_gap(PAD_X + dx, PAD_Y + dy, 0.3)
+    assert (gap >= 0.09) is clear
+
+
+@pytest.mark.requires_router_cpp
+def test_cpp_and_python_agree_on_a_turned_pad(tmp_path: Path) -> None:
+    on = _load(tmp_path, _TURNED, False, _rules(True), "turned-cpp")
+    py = _load(tmp_path, _TURNED, True, _rules(True), "turned-py")
+    off = _load(tmp_path, _TURNED, False, _rules(False), "turned-off")
+    grid = on.grid
+    cells = {
+        grid.world_to_grid(PAD_X + 0.1 * i, PAD_Y + 0.1 * j)
+        for i in range(-20, 21)
+        for j in range(-20, 21)
+    }
+    checked = 0
+    for gx, gy in sorted(cells):
+        if off.router._impl.is_via_blocked(gx, gy, 1, True, 0):
+            continue
+        wx, wy = grid.grid_to_world(gx, gy)
+        pad = py.grid._pads[0]
+        expected = same_net_pad_mask_ring_clear(
+            wx, wy, 0.3, PAD_X, PAD_Y, 1.2, 0.4, 0.0, 0.0, CLEARANCE, rotation_deg=pad.rotation
+        )
+        assert on.router._impl.is_via_blocked(gx, gy, 1, True, 0) is (not expected), (gx, gy)
+        assert py.router._own_pad_mask_clear(gx, gy, 1) is expected, (gx, gy)
+        checked += 1
+    assert checked > 100

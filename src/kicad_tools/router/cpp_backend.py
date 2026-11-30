@@ -200,7 +200,8 @@ REVERSE_PROBE_MAX_S: float = 5.0
 # v79 (Issue #9851): native pad-stub emission uses the serialized coordinate grid.
 # v80 (Issue #9424): the A* via check refuses a ring that crosses its own pad's
 # mask opening; a v79 .so seats it as the slit band's copper union.
-_REQUIRED_CPP_BUILD_VERSION = 80
+_REQUIRED_CPP_BUILD_VERSION = 81
+# v81 (Issue #9424): the mask guard measures in the pad's own rotated frame.
 
 
 # Issue #5599: human-readable names for the ``ValidationResult::violation_type``
@@ -1320,7 +1321,7 @@ class CppGrid:
         # the same carve-out as the Python ``_is_plane_net_pad`` helper.
         from .fine_pitch_escape import resolve_clearance_with_escape_region
         from .grid import _is_plane_net_pad
-        from .via_clearance import cpp_pad_copper_corner_radius
+        from .via_clearance import cpp_pad_copper_corner_radius, cpp_pad_mask_corner_radius
 
         component_pitches = grid.compute_component_pitches()
         grid._component_pitch_cache = component_pitches
@@ -1393,6 +1394,7 @@ class CppGrid:
                 pad.rotation,
                 pad.shape == "circle",
                 cpp_pad_copper_corner_radius(pad),
+                cpp_pad_mask_corner_radius(pad),
             )
 
         cpp_grid._impl.set_component_holes_known(grid._component_hole_index.known)

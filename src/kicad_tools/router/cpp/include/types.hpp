@@ -414,7 +414,9 @@ namespace router {
 // check (``same_net_pad_mask_ring_exposed``).  A v79 .so seats via annuli across
 // their own pads' solder-mask openings, a ``mask_to_copper`` error under
 // ``kct check --mfr``.
-constexpr int ROUTER_CPP_BUILD_VERSION = 80;
+// v81 (Issue #9424): the mask-opening guard measures in the pad's own rotated
+// frame (``PadInfo::mask_corner_radius``), not its rotated AABB.
+constexpr int ROUTER_CPP_BUILD_VERSION = 81;
 
 
 // Issue #4071: fixed-capacity owner-set size for per-cell corridor
@@ -927,6 +929,10 @@ struct PadInfo {
     // the short side for circle/oval, ``rratio * min(w, h)`` for a known
     // roundrect.  Negative = unknown: the inscribed stadium (conservative).
     float copper_corner_radius = -1.0f;
+    // Issue #9424: the copper's corner radius in the pad's OWN frame (rotation
+    // ignored), for the mask-opening guard, from Python
+    // ``via_clearance.pad_mask_corner_radius``.  Negative = unknown.
+    float mask_corner_radius = -1.0f;
 };
 
 // Issue #8994: half extents of the AABB the Python pad model gives a pad --
@@ -1047,17 +1053,28 @@ inline bool same_net_pad_gap_in_band(double wx, double wy, double annulus_half_m
 inline bool same_net_pad_mask_ring_exposed(double wx, double wy, double annulus_half_mm,
                                            const PadInfo& pad, double margin_mm,
                                            double clearance_mm) {
-    float half_w = 0.0f, half_h = 0.0f;
-    same_net_pad_aabb_half_extents(pad, half_w, half_h);
-    const double full = std::max(
-        0.0, std::min(static_cast<double>(half_w), static_cast<double>(half_h)));
-    const double corner = pad.copper_corner_radius < 0.0f
+    // The pad's OWN frame: width/height are its unrotated half extents and
+    // ``rotation`` the residual board-space turn (same convention as the
+    // #7296 blocks).  Never the rotated AABB, which encloses air at 45 deg.
+    double half_w = static_cast<double>(pad.width) / 2.0;
+    double half_h = static_cast<double>(pad.height) / 2.0;
+    double lx = wx - static_cast<double>(pad.x);
+    double ly = wy - static_cast<double>(pad.y);
+    if (pad.is_circular) {
+        half_w = half_h = std::max(half_w, half_h);
+    } else if (pad.rotation != 0.0f) {
+        const double theta = static_cast<double>(pad.rotation) * 3.14159265358979323846 / 180.0;
+        const double c = std::cos(theta), s = std::sin(theta);
+        const double rx = c * lx - s * ly;
+        ly = s * lx + c * ly;
+        lx = rx;
+    }
+    const double full = std::max(0.0, std::min(half_w, half_h));
+    const double corner = pad.mask_corner_radius < 0.0f
         ? full
-        : std::min(static_cast<double>(pad.copper_corner_radius), full);
-    const double qx = std::abs(wx - static_cast<double>(pad.x))
-                      - (static_cast<double>(half_w) - corner);
-    const double qy = std::abs(wy - static_cast<double>(pad.y))
-                      - (static_cast<double>(half_h) - corner);
+        : std::min(static_cast<double>(pad.mask_corner_radius), full);
+    const double qx = std::abs(lx) - (half_w - corner);
+    const double qy = std::abs(ly) - (half_h - corner);
     const double outline = std::hypot(std::max(qx, 0.0), std::max(qy, 0.0))
                            + std::min(std::max(qx, qy), 0.0) - corner;
     const double r = std::max(annulus_half_mm, 0.0);

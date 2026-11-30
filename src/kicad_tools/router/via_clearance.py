@@ -584,6 +584,28 @@ def _router_pad_corner_radius(pad: Any) -> float | None:
     )
 
 
+def pad_mask_corner_radius(pad: Any) -> float | None:
+    """The pad copper's corner radius in its OWN frame, for the mask guard.
+
+    Unlike :func:`_router_pad_corner_radius` this ignores the rotation: the
+    mask guard measures in the pad's turned frame, where a 45 degree ``rect``
+    is still a sharp box.  ``None`` means unknown (inscribed stadium).
+    """
+    return pad_union_corner_radius(
+        getattr(pad, "shape", None),
+        getattr(pad, "width", 0.0),
+        getattr(pad, "height", 0.0),
+        0.0,
+        getattr(pad, "roundrect_rratio", None),
+    )
+
+
+def cpp_pad_mask_corner_radius(pad: Any) -> float:
+    """Encode :func:`pad_mask_corner_radius` for native ``add_pad`` (unknown = -1)."""
+    radius = pad_mask_corner_radius(pad)
+    return -1.0 if radius is None else radius
+
+
 def cpp_pad_copper_corner_radius(pad: Any) -> float:
     """Encode the router pad's unknown radius as ``-1.0`` for native ``add_pad``."""
     radius = _router_pad_corner_radius(pad)
@@ -955,6 +977,7 @@ def same_net_pad_mask_ring_clear(
     corner_radius: float | None,
     margin_mm: float,
     clearance_mm: float,
+    rotation_deg: float = 0.0,
 ) -> bool:
     """Whether a via annulus at ``(x, y)`` keeps clear of its own pad's mask opening.
 
@@ -968,10 +991,13 @@ def same_net_pad_mask_ring_clear(
     * clear -- the ring keeps ``clearance_mm`` from the opening, the pad's
       copper outline grown by the board's solder-mask ``margin_mm``.
 
-    The pad is the AABB centred at ``(pad_x, pad_y)`` with half extents
-    ``(half_w, half_h)`` and copper corner radius ``corner_radius``
-    (:func:`pad_union_corner_radius`; ``None`` or negative is the inscribed
-    stadium). Its signed distance from the via centre is the rounded-box
+    The pad is the box centred at ``(pad_x, pad_y)`` with half extents
+    ``(half_w, half_h)`` in its own frame, turned by ``rotation_deg`` (the
+    residual board-space rotation ``Pad.rotation`` carries), with copper
+    corner radius ``corner_radius`` (:func:`pad_mask_corner_radius`; ``None``
+    or negative is the inscribed stadium).  The distance is measured in the
+    pad's own frame, never against its rotated bounding box: a 45 degree pad's
+    box encloses air the opening does not cover. Its signed distance from the via centre is the rounded-box
     distance, so a ``rect`` (radius 0) and a ``circle`` (radius half the
     side) are exact. ``cpp/include/types.hpp``'s
     ``same_net_pad_mask_ring_exposed`` is the C++ twin (negated); a test
@@ -984,8 +1010,14 @@ def same_net_pad_mask_ring_clear(
     corner = (
         full if corner_radius is None or corner_radius < 0.0 else min(float(corner_radius), full)
     )
-    qx = abs(float(x) - float(pad_x)) - (float(half_w) - corner)
-    qy = abs(float(y) - float(pad_y)) - (float(half_h) - corner)
+    lx = float(x) - float(pad_x)
+    ly = float(y) - float(pad_y)
+    if rotation_deg:
+        theta = math.radians(float(rotation_deg))
+        c, s = math.cos(theta), math.sin(theta)
+        lx, ly = c * lx - s * ly, s * lx + c * ly
+    qx = abs(lx) - (float(half_w) - corner)
+    qy = abs(ly) - (float(half_h) - corner)
     outline = math.hypot(max(qx, 0.0), max(qy, 0.0)) + min(max(qx, qy), 0.0) - corner
     ring = max(float(annulus_half_mm), 0.0)
     return (

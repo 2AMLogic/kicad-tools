@@ -54,9 +54,9 @@ from .rules import DEFAULT_NET_CLASS_MAP, DesignRules, NetClassRouting, layer_pe
 from .search_radius import search_radius_cells
 from .via_clearance import (
     OWN_NET_BAND_STEP_TOL_MM,
-    _router_pad_corner_radius,
     _segment_box_gap_mm,
     drill_hole_to_hole_clear,
+    pad_mask_corner_radius,
     point_clear_of_copper,
     same_net_pad_mask_ring_clear,
     segment_clears_foreign_via,
@@ -678,7 +678,8 @@ class Router:
         # Issue #9424: own-net outer-layer SMD pads per net for the mask guard
         # (``_own_pad_mask_clear``), same invalidation contract.
         self._own_mask_pad_cache: (
-            tuple[int, dict[int, list[tuple[float, float, float, float, float | None]]]] | None
+            tuple[int, dict[int, list[tuple[float, float, float, float, float | None, float]]]]
+            | None
         ) = None
         # Issue #6389: memo of ``_pad_step_clear`` verdicts.  The disc, the
         # centre cell and both diagonal corners of one step all ask the same
@@ -2287,8 +2288,15 @@ class Router:
                     continue
                 if self.grid.layer_to_index(pad.layer.value) not in outer:
                     continue
-                hw, hh = pad_half_extents(pad)
-                own.append((pad.x, pad.y, hw, hh, _router_pad_corner_radius(pad)))
+                # The pad's own frame, not its rotated AABB: a 45 degree pad's
+                # box encloses air the mask opening does not cover.
+                if pad.shape == "circle":
+                    hw = hh = max(pad.width, pad.height) / 2.0
+                    turn = 0.0
+                else:
+                    hw, hh = pad.width / 2.0, pad.height / 2.0
+                    turn = float(pad.rotation or 0.0)
+                own.append((pad.x, pad.y, hw, hh, pad_mask_corner_radius(pad), turn))
             cache[1][net] = own
         if not own:
             return True
@@ -2299,7 +2307,10 @@ class Router:
         wx, wy = self.grid.grid_to_world(gx, gy)
         margin = float(getattr(self.rules, "solder_mask_margin_mm", 0.0) or 0.0)
         return all(
-            same_net_pad_mask_ring_clear(wx, wy, ring, *pad, margin, clearance) for pad in own
+            same_net_pad_mask_ring_clear(
+                wx, wy, ring, *pad[:5], margin, clearance, rotation_deg=pad[5]
+            )
+            for pad in own
         )
 
     def _own_net_band_step_ok(
