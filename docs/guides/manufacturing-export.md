@@ -283,6 +283,31 @@ See also: [CLI Reference → fleet status](../reference/cli.md#fleet-status).
 
 ---
 
+## Plated-slot lead fit
+
+For a rectangular through-hole lead, declare the angle between its width and the plated slot's long axis. Zero degrees means the two axes are parallel. A per-pad declaration allows the other leads on the part to keep their existing round-hole checks. Specify the lower finished-slot size deviation on the manufacturing order. It applies to both overall slot dimensions.
+
+```yaml
+requirements:
+  manufacturing:
+    target_fab: jlcpcb
+    finished_slot_tolerance:
+      lower_mm: -0.13
+      source: "JLCPCB capabilities, plated slot size tolerance"
+bom_entries:
+  - ref: Q1A
+    part: STW70N60DM2
+    pad_leads:
+      "1":
+        shape: rectangular
+        width_mm: 1.40
+        thickness_mm: 0.80
+        slot_angle_deg: 0
+        source: "Package drawing, Table 8 and assembly orientation"
+```
+
+For a 2.50 × 1.65 mm slot, this example gives a minimum finished size of 2.37 × 1.52 mm and 0.275 mm from the centred lead to the nearest wall. Preflight measures the corners of a rectangular lead against the rounded ends of the slot. Round leads and prepared wires use their maximum outside diameter. An unspecified slot tolerance leaves the minimum-finish result unassessed. The calculation assumes the declared orientation and a centred lead. [JLCPCB slot tolerances](https://jlcpcb.com/capabilities/pcb-capabilities/)
+
 ## Routing Completeness Preflight
 
 The default `kct build` sequence runs a routing-completeness preflight
@@ -957,6 +982,61 @@ export again: the copper is then identical and the package publishes.
 The comparison needs Gerber artwork, so `--no-gerbers --verify-reviewed-copper`
 is refused before anything is written. A standard export does not run the
 comparison and keeps its in-place refill.
+
+## Simulation Limits and Fault-Case Evidence (optional)
+
+Copper DRC cannot see circuit operating limits, such as an optotriac driven past its
+datasheet RMS current. A board can attach **externally produced** simulation results to
+the export. `kct export` only reads the declared files: it never runs a simulator or a
+project command, parses no waveforms and converts no units. Boards without a
+declaration export exactly as before.
+
+Declare the cases beside the board, in `<board stem>.simulations.json`. Both the
+declaration itself and every path it names must stay inside the project root (symlinks
+that leave it are rejected). `inputs` lists extra files beyond `deck` and must not
+repeat the deck or duplicate a path. Bounds are inclusive; give `upper`, `lower` or
+both.
+
+```json
+{"cases": [
+  {"name": "fault-installed-ballast", "deck": "sim/installed.cir",
+   "result": "sim/installed.result.json",
+   "quantity": "optotriac_irms", "unit": "mA", "upper": 100,
+   "inputs": ["sim/models/opto.lib"]}
+]}
+```
+
+The producer writes one result record per case. It names the case, quantity and unit
+(compared exactly) and carries a finite `value` plus the SHA-256 of the bytes it tested:
+`deck_sha256`, and an `inputs` map for each extra declared input.
+
+```json
+{"case": "fault-installed-ballast", "quantity": "optotriac_irms", "unit": "mA",
+ "value": 85.6, "deck_sha256": "<sha256 of sim/installed.cir>",
+ "inputs": {"sim/models/opto.lib": "<sha256>"}}
+```
+
+The recorded digests are compared with the current files **before** the limit is
+checked, so an obsolete measurement cannot pass. Each case gets one verdict:
+
+| Verdict | Meaning |
+|---|---|
+| `pass` | measured value within the bound and the tested inputs are current |
+| `out_of_range` | measured value violates the bound |
+| `stale` | a deck or input changed after the result was produced |
+| `missing` | a declared deck, result or input file does not exist |
+| `invalid` | malformed declaration or record, mismatched case/quantity/unit, non-finite value |
+
+Verdicts appear as one row per case in the bundle `README.txt` (next to a separate
+`Native DRC:` line reserved for `kicad-cli` reports) and in `manifest.json` under
+`simulation`, with the tested and current digests. They are reported as export warnings
+and never change the export outcome, and native DRC and preflight results are untouched.
+The declaration, decks, results and inputs are copied under `simulation/<case>/` and
+hashed in `files`, so `verify_manifest` works after the bundle leaves the source tree;
+stale cleanup removes only files owned by the prior export manifest and leaves unrelated
+files under `simulation/` untouched. If a required evidence path already contains
+an authored file or an edited copy of earlier evidence, the export stops and names
+the conflicting path. The existing file is preserved.
 
 ## Other Manufacturers
 
