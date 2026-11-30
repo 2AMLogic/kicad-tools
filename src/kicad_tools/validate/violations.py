@@ -142,6 +142,8 @@ class DRCViolation:
     # Issue #8867: why an *unused* waiver advisory matched nothing, when the
     # cause is a known key migration (e.g. ``path_ampacity_per_layer_key``).
     unused_waiver_cause: str | None = None
+    # Unit for actual_value and required_value when a rule supplies one.
+    value_unit: str | None = None
 
     def __post_init__(self) -> None:
         """Validate severity value."""
@@ -233,6 +235,8 @@ class DRCViolation:
         }
         if self.closest_locations:
             data["closest_locations"] = [list(point) for point in self.closest_locations]
+        if self.value_unit is not None:
+            data["value_unit"] = self.value_unit
         if self.waived:
             data["waiver_reason"] = self.waiver_reason
             data["waiver_issue"] = self.waiver_issue

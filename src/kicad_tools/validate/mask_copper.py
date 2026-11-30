@@ -24,10 +24,9 @@ same-net pour) is also declarable through a ``MaskEscapeIntent``.
 ``<net relation>`` is one of
 
 - ``same-net own-pad entry`` -- the conductor shares the opening owner's net
-  and terminates inside the opening: for ``segment``/``arc`` conductors one of
-  the conductor's endpoints (the farthest-apart pair of boundary points of its
-  copper, i.e. the rounded track caps) lies within the opening; for a ``via``
-  its center stands in for an endpoint. This is a track entering or leaving its
+  and has an endpoint in the opening. Straight segments use their authored
+  endpoints. Without source endpoints, segments and arcs use the farthest
+  pair of points on the conductor boundary. A via uses its center. This is a track entering or leaving its
   own pad, the shape a fab reports when the exposure is the pad's own escape.
 - ``same-net pass-through`` -- same net, but no endpoint inside: the track
   passes or bends across the opening without terminating there.
@@ -1830,7 +1829,7 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
     # The shapely.geometry stubs error is consumed at the first import site
     # (_conductor_endpoints above); a second ignore here would read as unused.
     from shapely import STRtree
-    from shapely.geometry import GeometryCollection, box
+    from shapely.geometry import GeometryCollection, MultiPoint, box
     from shapely.ops import nearest_points, unary_union
 
     binding = source_binding(geometry)
@@ -2193,7 +2192,8 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                     else:
                         endpoint = endpoint_cache.get(identity)
                         if endpoint is None:
-                            endpoint = _conductor_endpoints(copper)
+                            ends = item.get("endpoints_mm")
+                            endpoint = MultiPoint(ends) if ends else _conductor_endpoints(copper)
                             endpoint_cache[identity] = endpoint
                     own_pad_entry = (
                         bool(opening.intersects(endpoint)) if endpoint is not None else False

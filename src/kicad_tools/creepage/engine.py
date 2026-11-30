@@ -1063,6 +1063,7 @@ class CreepagePair:
             base["required_clearance_mm"] = round(self.required_clearance_mm, 4)
             cm = self.clearance_margin_mm
             base["clearance_margin_mm"] = round(cm, 4) if cm is not None else None
+            base["creepage_pass"] = self.creepage_passed
             base["clearance_pass"] = self.clearance_passed
         base["provenance"] = self.provenance
         return base

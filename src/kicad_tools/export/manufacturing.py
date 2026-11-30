@@ -53,6 +53,7 @@ if TYPE_CHECKING:
     from pydantic_core import ErrorDetails
 
     from ..spec.schema import PurchasingEntry
+    from .exposed_space_screen import SpaceReduction
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,10 @@ class ManufacturingConfig(AssemblyConfig):
     default. An export of that kind prepares rules, refill and silk on a
     private working copy, so the checked-out board and its siblings are never
     written. It needs Gerbers and either generated rules or a sibling KiCad project.
+
+    ``exposed_space`` opts the export into the ``exposed_space_screen``
+    preflight measurement of the shipped archive (``kct export
+    --exposed-space-reduction ...``, Issue #10995); it is ``None`` by default.
     """
 
     # Report settings
@@ -168,6 +173,11 @@ class ManufacturingConfig(AssemblyConfig):
 
     # Readiness supplies its check gate's selected file during normalization.
     archive_current_paths: bool = True
+
+    # Issue #10995: a sourced conductor-space reduction and finished target
+    # (:class:`~kicad_tools.export.exposed_space_screen.SpaceReduction`), or
+    # ``None`` when the exposed space screen was not asked for.
+    exposed_space: SpaceReduction | None = None
 
 
 @dataclass
@@ -890,6 +900,7 @@ def _create_project_zip(
     *,
     project_root: Path | None = None,
     net_class_map: bytes | None = None,
+    cpl_sidecar: bytes | None = None,
     current_paths: bytes | None = None,
     power_sidecars: dict[str, bytes] | None = None,
 ) -> Path:
@@ -1033,6 +1044,11 @@ def _create_project_zip(
                 zf.write(source, member)
         for alias in aliases:
             zf.write(alias, layout.names[alias])
+        if cpl_sidecar is not None:
+            from .rotation_overrides import SIDECAR_NAME
+
+            member = Path(layout.names[identity.pcb]).with_name(SIDECAR_NAME).as_posix()
+            zf.writestr(member, cpl_sidecar)
         for suffix, data in power_sidecars.items():
             zf.writestr(delivered_board.with_suffix(suffix).as_posix(), data)
         if net_class_map is not None:
@@ -2105,6 +2121,8 @@ class ManufacturingPackage:
 
         if self.config.via_land_overlap:
             self._measure_via_land_overlap(result)
+        if self.config.exposed_space is not None:
+            self._measure_exposed_space_screen(result)
 
         # Step 2: Report (optional)
         if self.config.include_report:
@@ -2821,6 +2839,52 @@ class ManufacturingPackage:
             measurement = unmeasured("archive_unreadable")
         except Exception as exc:
             logger.exception("Via land overlap measurement failed")
+            measurement = unmeasured(f"measurement_failed:{type(exc).__name__}")
+        result.preflight_results.append(measurement)
+
+    def _measure_exposed_space_screen(self, result: ManufacturingResult) -> None:
+        """Screen the shipped archive's exposed copper at a conductor-space reduction.
+
+        Opt-in through ``ManufacturingConfig.exposed_space`` (Issue #10995).
+        Runs once the archive exists and before the report and the manifest
+        read ``preflight_results``. A missing or unreadable archive, or a
+        failure of the measurement itself, is recorded as incomplete coverage
+        and never blocks the export: the bound is a layout target, not an
+        export error.
+        """
+        from .exposed_space_screen import (
+            measure_exposed_space_screen,
+            unmeasured_exposed_space_screen,
+        )
+
+        spec = self.config.exposed_space
+        if spec is None:
+            return
+        assembly = result.assembly_result
+        archive = Path(assembly.gerber_path) if assembly and assembly.gerber_path else None
+        name = result.bundle_relpath(archive) if archive is not None else None
+        origin = self._gerber_plot_origin()
+
+        def unmeasured(reason: str) -> PreflightResult:
+            return unmeasured_exposed_space_screen(
+                [reason], spec, archive_name=name, plot_origin_mm=origin
+            )
+
+        if archive is None or not archive.is_file():
+            result.preflight_results.append(unmeasured("archive_missing"))
+            return
+        try:
+            measurement = measure_exposed_space_screen(
+                archive,
+                spec,
+                plot_origin_mm=origin,
+                archive_name=name,
+            )
+        except (zipfile.BadZipFile, OSError) as exc:
+            logger.warning("Exposed space screen: archive %s is unreadable: %s", archive, exc)
+            measurement = unmeasured("archive_unreadable")
+        except Exception as exc:
+            logger.exception("Exposed space screen measurement failed")
             measurement = unmeasured(f"measurement_failed:{type(exc).__name__}")
         result.preflight_results.append(measurement)
 
@@ -4515,6 +4579,14 @@ class ManufacturingPackage:
         """Create ZIP of KiCad project files."""
         try:
             selected = self._net_class_map_input
+            review = result.assembly_result.rotation_review if result.assembly_result else None
+            cpl_sidecar = None
+            if review and review.sidecar:
+                cpl_sidecar = Path(review.sidecar).read_bytes()
+                if hashlib.sha256(cpl_sidecar).hexdigest() != review.sidecar_sha256:
+                    raise ValueError(
+                        "CPL sidecar changed after placement export; regenerate the package"
+                    )
             paths = self._current_paths_input if self.config.archive_current_paths else None
             config = self._reviewed.live_config if self._reviewed is not None else self.config
             result.project_zip_path = _create_project_zip(
@@ -4523,6 +4595,7 @@ class ManufacturingPackage:
                 self.config.project_zip_name,
                 schematic_path=self.schematic_path,
                 project_root=self.config.project_root,
+                cpl_sidecar=cpl_sidecar,
                 net_class_map=selected[1] if selected is not None else None,
                 current_paths=paths[1] if paths is not None else None,
                 # The check and ZIP share the captured declaration above. During
