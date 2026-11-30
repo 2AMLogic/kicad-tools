@@ -16,14 +16,21 @@ exit code unchanged.  See ``docs/reference/machine-output.md``.
 
 import argparse
 import contextlib
+import math
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kicad_tools.cli.format_options import FORMAT_JSON, add_format_flag, emit_json
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from shapely.geometry.base import BaseGeometry  # type: ignore[import-untyped]
+
     from kicad_tools.creepage.output_audit import CreepageAudit
+    from kicad_tools.optim.pour_slot_cleanup import PourSlotGap
 
 
 def _fail(as_json: bool, pcb: str, message: str, *, text: str | None = None, **details) -> int:
@@ -393,6 +400,117 @@ def _pour_slot_mask_count(
     return findings, status, list(gaps)
 
 
+#: Pour fill below this (mm^2) is measurement noise, not copper (Issue #11094).
+_FILL_EPS_MM2 = 1e-6
+
+
+@dataclass(frozen=True)
+class _PourFill:
+    """Filled pour copper of a saved board: ``(layer, net, polygon)`` per fill."""
+
+    polys: tuple[tuple[str, str, "BaseGeometry"], ...]
+
+    def area_by_layer(self) -> dict[str, float]:
+        areas: dict[str, float] = {}
+        for layer, _net, poly in self.polys:
+            areas[layer] = areas.get(layer, 0.0) + poly.area
+        return areas
+
+    def area_in(self, layer: str, region: "BaseGeometry", *, nets: tuple[str, ...] = ()) -> float:
+        """Pour area inside ``region`` on ``layer``, from zones of any net but ``nets``."""
+        return float(
+            sum(
+                poly.intersection(region).area
+                for ly, net, poly in self.polys
+                if ly == layer and net not in nets and poly.intersects(region)
+            )
+        )
+
+
+def _read_pour_fill(board: Path) -> _PourFill | None:
+    """``_PourFill`` of a saved board, or ``None`` when its fill cannot be read.
+
+    Issue #11094: a board with pour zones but no filled polygon is one the
+    refill did not reach, so a referee must not pass it as "nothing lost".
+    """
+    from shapely.geometry import Polygon  # type: ignore[import-untyped]
+
+    from kicad_tools.schema.pcb import PCB
+
+    try:
+        pcb = PCB.load(str(board))
+        pours = [zone for zone in pcb.zones if zone.keepout is None]
+        polys = []
+        for zone in pours:
+            grow = zone.fill_inflation()
+            for i, ring in enumerate(zone.filled_polygons):
+                if len(ring) < 3:
+                    continue
+                poly = Polygon(ring)
+                if not poly.is_valid:
+                    poly = poly.buffer(0)
+                if grow:
+                    poly = poly.buffer(grow)
+                polys.append((zone.filled_polygon_layer(i), zone.net_name, poly))
+    except Exception:
+        return None
+    if pours and not polys:
+        return None
+    return _PourFill(tuple(polys))
+
+
+def _pour_fill_counts(
+    reference: _PourFill, after: _PourFill, gaps: "Sequence[PourSlotGap]"
+) -> dict[str, int]:
+    """``pour_fill`` counts of ``after`` against ``reference`` (Issue #11094).
+
+    ``pour_fill`` is the pour area lost in whole mm^2 rounded up -- per layer,
+    so a gain on one layer cannot hide a loss on another.  Each gap the edit
+    meant to fill that is still empty adds ``pour_fill@<where>``: the slot
+    census clearing is no evidence that the pour returned.
+    """
+    before_areas = reference.area_by_layer()
+    after_areas = after.area_by_layer()
+    lost = sum(
+        max(0.0, before_areas.get(layer, 0.0) - after_areas.get(layer, 0.0))
+        for layer in before_areas.keys() | after_areas.keys()
+    )
+    counts = {"pour_fill": math.ceil(lost - _FILL_EPS_MM2) if lost > _FILL_EPS_MM2 else 0}
+    for gap in gaps:
+        window = gap.window()
+        if window.area <= _FILL_EPS_MM2:
+            continue
+        if after.area_in(gap.layer, window, nets=gap.nets) <= _FILL_EPS_MM2:
+            counts[f"pour_fill@{gap.where}"] = 1
+    return counts
+
+
+def _make_pour_fill_referee(rules_from: Path | None):
+    """``(probe, gaps) -> {pour_fill: ...}`` or ``None``: the fill half of the referee.
+
+    Issue #11094.  ``probe`` is a saved candidate.  It is refilled through the
+    path the written board takes afterwards and its pour is measured against
+    the first board measured, which is ``cleanup_pour_slots``'s baseline of the
+    unedited board.  ``None`` when the refill cannot run or its fill cannot be
+    read back, so the caller reports the referee unavailable rather than pass.
+    """
+    reference: _PourFill | None = None
+
+    def counts(probe: Path, gaps: "tuple[PourSlotGap, ...]") -> dict[str, int] | None:
+        nonlocal reference
+        refilled, _error = _refill_written_board(probe, rules_from=rules_from)
+        if not refilled:
+            return None
+        fill = _read_pour_fill(probe)
+        if fill is None:
+            return None
+        if reference is None:
+            reference = fill
+        return _pour_fill_counts(reference, fill, gaps)
+
+    return counts
+
+
 def _run_pour_slot_pass(
     written: Path,
     rules_from: Path | None,
@@ -410,6 +528,11 @@ def _run_pour_slot_pass(
     ``mask_to_copper`` count rises is reverted like any other regression -- the
     acceptance the ordinary per-net pass already applies (#9748).
 
+    Issue #11094: every candidate is also refilled and its pour measured
+    against the unedited board, so an edit that loses pour area, or whose gap
+    the refilled fill does not return to, is reverted like any other
+    regression and the reason names ``pour_fill``.
+
     The board is rewritten only when at least one edit was accepted; zones are
     refilled afterwards through the shared kicad-cli path.
     """
@@ -424,8 +547,9 @@ def _run_pour_slot_pass(
     clearances = BoardClearanceRules.from_board(rules)
     mask_status = "off"
     mask_gaps: list[str] = []
+    fill_counts = _make_pour_fill_referee(rules)
 
-    def referee(candidate):
+    def referee(candidate, *, goal: "tuple[PourSlotGap, ...]" = ()):
         nonlocal mask_status, mask_gaps
         with tempfile.TemporaryDirectory(prefix="kct_slotref_") as td:
             probe = Path(td) / written.name
@@ -450,6 +574,12 @@ def _run_pour_slot_pass(
                     # _no_worse rejects it and the reason names the opening.
                     for key, n in findings.items():
                         score[f"mask_to_copper@{key}"] = n
+            # After the mask screen, which reads the candidate as saved: the
+            # refill rewrites the probe's fill.
+            fill = fill_counts(probe, goal)
+            if fill is None:
+                return None
+            score.update(fill)
             return score
 
     result = cleanup_pour_slots(
@@ -857,8 +987,9 @@ def add_pour_slot_args(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Spread parallel different-net tracks that leave a slot in a copper pour "
         "(the kct check pour_slot advisory). Requires kicad-cli. Each edit is checked "
-        "after zone refill and reverted if any DRC or unconnected count rises. With "
-        "--drc-aware, an edit that would expose copper through a mask opening (the "
+        "after zone refill and reverted if any DRC or unconnected count rises, if the "
+        "refilled pour loses area, or if the gap the edit opened does not fill again. "
+        "With --drc-aware, an edit that would expose copper through a mask opening (the "
         "manufacturer's mask_to_copper rule) is reverted too; the summary reports "
         "whether that screen ran.",
     )

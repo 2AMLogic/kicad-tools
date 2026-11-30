@@ -1038,20 +1038,25 @@ class ManufacturerProfile:
             return None
         return self.dfm_thresholds.lookup(layers, outer_oz, inner_oz)
 
-    def _base_design_rules(
+    def design_rules_key(
         self, layers: int = 4, copper_oz: float = 1.0, *, strict: bool = False
-    ) -> DesignRules:
-        """Profile design rules for a configuration, before DFM-table floors.
+    ) -> str:
+        """The ``design_rules`` entry ``get_design_rules`` selects for a configuration.
+
+        The single selection path for the profile rules: an exact
+        ``<layers>layer_<oz>oz`` entry, else that layer count's 1 oz entry, else
+        ``2layer_1oz``, else the first entry. A caller that reports which preset
+        stood in for a stack reads the key from here, so it can never name a
+        different entry than the one whose floors it applied (Issue #11117).
 
         With ``strict=True`` (used by ``kct check`` / ``kct readiness``), a
         heavier-than-1oz outer weight with no profile entry raises
         :class:`UnsupportedCopperWeightError` instead of silently falling back
         to the 1 oz floors (Issue #8836).
         """
-        # Try exact match first
         key = f"{layers}layer_{copper_oz:.0f}oz"
         if key in self.design_rules:
-            return self.design_rules[key]
+            return key
 
         # Never silently substitute a LIGHTER copper weight's floors for a
         # heavier board (Issue #8836): 2 oz floors are looser-to-tighter than
@@ -1064,17 +1069,18 @@ class ManufacturerProfile:
                 "Add a profile entry with a cited source instead of using 1 oz floors."
             )
 
-        # Try without copper weight
         key = f"{layers}layer_1oz"
         if key in self.design_rules:
-            return self.design_rules[key]
-
-        # Fall back to most conservative (2-layer)
+            return key
         if "2layer_1oz" in self.design_rules:
-            return self.design_rules["2layer_1oz"]
+            return "2layer_1oz"
+        return next(iter(self.design_rules))
 
-        # Return first available
-        return list(self.design_rules.values())[0]
+    def _base_design_rules(
+        self, layers: int = 4, copper_oz: float = 1.0, *, strict: bool = False
+    ) -> DesignRules:
+        """Profile design rules for a configuration, before DFM-table floors."""
+        return self.design_rules[self.design_rules_key(layers, copper_oz, strict=strict)]
 
     def apply_dfm_floors(self, rules: DesignRules, entry: DfmEntry | None) -> DesignRules:
         """Tighten ``rules`` with a DFM-table entry's danger floors (Issue #8857).
