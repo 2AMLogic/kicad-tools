@@ -5178,8 +5178,11 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
     One line per screened element of every declared current path, passing
     ones included: artwork width, the tolerance assumed and where it came
     from, copper weight, derated width and the required width together --
-    the same six values a finished-width finding states. Purely
-    descriptive; the findings above are what the verdict is built from.
+    the same six values a finished-width finding states. A multi-barrel
+    layer change adds its per-barrel sharing line (Issue #10958): the
+    hottest barrel against its own limit and the entry/exit stations
+    assumed, or why no estimate was made. Purely descriptive; the findings
+    above are what the verdict is built from.
     """
     if not screenings:
         return
@@ -5216,10 +5219,33 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
                 f"    {element['kind']} {element['layer']} ({weight_clause}): {artwork}, "
                 f"derated {element['derated_width_mm']:.3f}mm, {required_clause} -> {element['status']}"
             )
+        for row in record.get("via_rows", ()):
+            print(f"    {_via_row_text(row)}")
         if tolerance:
             print(
                 f"    provenance: {tolerance['basis']} {tolerance['source']} (retrieved {tolerance['retrieved']})"
             )
+
+
+def _via_row_text(row: dict) -> str:
+    """One per-barrel current-sharing record of a via row (Issue #10958)."""
+    head = (
+        f"via row {row['from_layer']}->{row['to_layer']} ({row['via_count']} via(s)): "
+        f"aggregate {row['aggregate_capacity_a']:.2f}A for {row['current_a']:.4g}A"
+    )
+    status = row.get("status")
+    if status in ("not_estimated", "not_supported"):
+        return f"{head}; {row.get('reason', status)}"
+    hottest = (
+        f"hottest barrel {row['hottest_barrel_a']:.2f}A of {row['hottest_barrel_limit_a']:.2f}A"
+    )
+    if "hottest_barrel_rise_c" in row:
+        hottest += f" at {row['hottest_barrel_rise_c']:.1f}C"
+    entry, exit_ = row["entry"], row["exit"]
+    return (
+        f"{head}; {hottest} -> {status}; entry {entry['layer']} at station "
+        f"{entry['station_mm']:g}mm, exit {exit_['layer']} at station {exit_['station_mm']:g}mm"
+    )
 
 
 def output_json(
