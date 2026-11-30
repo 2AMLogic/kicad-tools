@@ -151,6 +151,35 @@ def test_reported_figures_are_reproduced():
     assert wider.rise_c == pytest.approx(15.55, abs=0.5)
 
 
+def test_reported_opposite_ends_figures_are_reproduced():
+    """The comparative check's aside (not measurements): its 1.62 mm / 20 um
+    case with the ports at opposite ends of the row, the current entering the
+    collector at the first barrel and leaving through a bare 2.4 mm back
+    trace at the last. A wider collector carries more current to the far end,
+    so the exit-side barrel at the back-trace port rises from 7.27 A to
+    7.63 A while the barrel at the entry end falls from 3.11 A to 2.66 A."""
+    thickness = copper_thickness_from_oz(2.0)
+
+    def opposite_ends(collector: float):
+        return via_row_current_sharing(
+            barrels=[(0, 1.62), (1, 1.62), (2, 1.62)],
+            rail_a=[RailSpan(PITCH, collector, thickness)] * 2,
+            rail_b=[RailSpan(PITCH, 2.4, thickness)] * 2,
+            entry=0,
+            exit=2,
+            current_a=CURRENT,
+            barrel_length_mm=1.6,
+        )
+
+    narrower, wider = opposite_ends(8.0), opposite_ends(12.0)
+    assert narrower.barrels[2].current_a == pytest.approx(7.27, abs=0.05)
+    assert wider.barrels[2].current_a == pytest.approx(7.63, abs=0.05)
+    assert wider.barrels[2].current_a > narrower.barrels[2].current_a
+    assert narrower.barrels[0].current_a == pytest.approx(3.105, abs=0.05)
+    assert wider.barrels[0].current_a == pytest.approx(2.660, abs=0.05)
+    assert wider.barrels[0].current_a < narrower.barrels[0].current_a
+
+
 def test_mirrored_feed_mirrors_the_sharing():
     forward = _row()
     mirrored = _row(entry=0)
