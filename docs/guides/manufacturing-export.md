@@ -1002,16 +1002,20 @@ checked, so an obsolete measurement cannot pass. Each case gets one verdict:
 | `missing` | a declared deck, result or input file does not exist |
 | `invalid` | malformed declaration or record, mismatched case/quantity/unit, non-finite value |
 
+A case may not be named `declaration.json`: that is the packaged declaration's own path,
+so such a case is `invalid`.
+
 Verdicts appear as one row per case in the bundle `README.txt` (next to a separate
 `Native DRC:` line reserved for `kicad-cli` reports) and in `manifest.json` under
 `simulation`, with the tested and current digests. They are reported as export warnings
 and never change the export outcome, and native DRC and preflight results are untouched.
 The declaration, decks, results and inputs are copied under `simulation/<case>/` and
 hashed in `files`, so `verify_manifest` works after the bundle leaves the source tree;
-stale cleanup removes only files owned by the prior export manifest and leaves unrelated
-files under `simulation/` untouched. If a required evidence path already contains
-an authored file or an edited copy of earlier evidence, the export stops and names
-the conflicting path. The existing file is preserved.
+an evidence file that cannot be written (a path too long, a full disk) is named in a
+warning and left out of the manifest. Stale cleanup removes only files owned by the
+prior export manifest and leaves unrelated files under `simulation/` untouched. If a
+required evidence path already contains an authored file or an edited copy of earlier
+evidence, the export stops and names the conflicting path. The existing file is preserved.
 
 ## Other Manufacturers
 
