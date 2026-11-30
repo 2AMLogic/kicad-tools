@@ -87,6 +87,7 @@
       "same_net": true,
       "fab_band": null,
       "corner_class": null,
+      "margin_status": null,
       "status": "info",
       "waived": false,
       "key": "physical_copper_gap|d8d8efe2-a45a-5150-91bd-d377cd5e0752|GND|B.Cu",
@@ -117,6 +118,7 @@
       "same_net": null,
       "fab_band": null,
       "corner_class": null,
+      "margin_status": null,
       "status": "info",
       "waived": false,
       "key": "physical_copper_gap_incomplete|||",
@@ -142,6 +144,7 @@
       "same_net": null,
       "fab_band": null,
       "corner_class": null,
+      "margin_status": null,
       "status": "info",
       "waived": false,
       "key": "connector_edge_distance|J1||F.Cu",
@@ -170,6 +173,7 @@
       "same_net": null,
       "fab_band": null,
       "corner_class": null,
+      "margin_status": null,
       "status": "info",
       "waived": false,
       "key": "mask_to_copper|183805f5-c666-5727-b289-c2245fa1ea13,aa479e34-ce43-51e3-854b-c6853fc7e7c8|VCC|F.Cu",
@@ -198,6 +202,7 @@
       "same_net": null,
       "fab_band": null,
       "corner_class": null,
+      "margin_status": null,
       "status": "info",
       "waived": false,
       "key": "mask_to_copper|059ab049-f201-5c1f-954f-2849bf8ab35f,44d6ac9f-90ee-5bb7-beeb-dc9efbb91ae6|LED_ANODE|F.Cu",
@@ -226,6 +231,7 @@
       "same_net": null,
       "fab_band": null,
       "corner_class": null,
+      "margin_status": null,
       "status": "info",
       "waived": false,
       "key": "mask_to_copper|a0ca3eb3-a60b-5458-9531-e7b0a329e7d2,fc966178-7785-5b64-83d8-60bda08b022f|LED_ANODE|F.Cu",
@@ -254,6 +260,7 @@
       "same_net": null,
       "fab_band": null,
       "corner_class": null,
+      "margin_status": null,
       "status": "info",
       "waived": false,
       "key": "mask_to_copper|183805f5-c666-5727-b289-c2245fa1ea13,32052f3c-489e-539f-968f-5ca4a5852de5|VCC|F.Cu",
@@ -282,6 +289,7 @@
       "same_net": null,
       "fab_band": null,
       "corner_class": null,
+      "margin_status": null,
       "status": "info",
       "waived": false,
       "key": "mask_to_copper|64fc289f-9d09-5741-886f-9dab05a0ae7e,d8d8efe2-a45a-5150-91bd-d377cd5e0752|GND|B.Cu",
@@ -310,6 +318,7 @@
       "same_net": null,
       "fab_band": null,
       "corner_class": null,
+      "margin_status": null,
       "status": "info",
       "waived": false,
       "key": "mask_to_copper|c69021ac-3c65-52e4-a948-48dce109d60d,d8d8efe2-a45a-5150-91bd-d377cd5e0752|GND|B.Cu",
@@ -330,6 +339,7 @@
       "same_net": null,
       "fab_band": null,
       "corner_class": null,
+      "margin_status": null,
       "status": "info",
       "waived": false,
       "key": "mask_to_copper_openings|||",
@@ -882,27 +892,27 @@
           "curve_error_mm_per_construction": 1e-06,
           "layers_wkt": {
             "B.Cu": {
-              "sha256": "78cfd8fac800d6bdb6d362c3d4bd427099e25b95f878ae32f2384b6e5a0ff6e5",
+              "sha256": "6c14a56330ec594af701c0bf1e7caf8e84d871cc1116dd45129238b6a4e73f3b",
               "bytes": 138141
             },
             "B.Mask": {
-              "sha256": "a2064d235edcb5a12c142082e8fa16aa067b0dc11401129968520b8205363ec9",
+              "sha256": "3f0742ee5b9ea2044554aad20eb6d4da45eaad5c983ddaf163728400e834f156",
               "bytes": 156117
             },
             "F.Cu": {
-              "sha256": "1bbbea897eab4691e0b54438fe48217508029f28fccc59882b560e83fd5dadc4",
+              "sha256": "cd83c50b5a236da5171c9be1bf76ede21df3a14bb6227cf301fb10391346d8bc",
               "bytes": 429138
             },
             "F.Mask": {
-              "sha256": "2f44e914bd8f66338c39450cf6910f8f4bcce5b6843ccbe60a43072152ff981c",
+              "sha256": "3124a7011498fa73d26716b9d2c177ea115d4ed50a5402420a9f923b10e80e2f",
               "bytes": 489863
             }
           },
           "gerber_sha256": {
-            "F.Mask": "152d18b673d444610a64710711255098c0f21d638d6bd5561ec5600e50048d62",
-            "B.Mask": "ffc38fd9a48a3c51692b46174a20d4f23daf50c00e3a08ab92ef09ff5ef7244f",
-            "F.Cu": "8bd0a88b48bb997572e46fa1ee7c2d1f3b4500330e3e49d2c39c69f8f42b99c6",
-            "B.Cu": "4edabcdbf83e0913fd8ef01439f138d6251bdb0c5d7b6c6e7d27658aef4bc08d"
+            "F.Mask": "0729295e922f1763707c5b8d806b9280b3cc035158fe540ba2f3aef476013294",
+            "B.Mask": "939b87f500227bcc691470155eec45098c224abbc72c75f832285229f83217e6",
+            "F.Cu": "0b8be26dd4fa6822a7f552e7811a02a7396647a6416018679b11879dd1912afa",
+            "B.Cu": "38b9ddbccc7fad507e55cdc0e1a1dc50e3479137e1e712deb8466048b1c4b199"
           },
           "unsupported": [],
           "source_geometries": {}
@@ -1199,8 +1209,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "F.Mask": "152d18b673d444610a64710711255098c0f21d638d6bd5561ec5600e50048d62",
-              "F.Cu": "8bd0a88b48bb997572e46fa1ee7c2d1f3b4500330e3e49d2c39c69f8f42b99c6"
+              "F.Mask": "0729295e922f1763707c5b8d806b9280b3cc035158fe540ba2f3aef476013294",
+              "F.Cu": "0b8be26dd4fa6822a7f552e7811a02a7396647a6416018679b11879dd1912afa"
             },
             "openings": [
               {
@@ -1213,6 +1223,8 @@
                   140.5,
                   95.0
                 ],
+                "land_covers_opening": null,
+                "minimum_land_border_mm": null,
                 "status": "excluded",
                 "reason": "unnetted_fiducial",
                 "owner_ref": null,
@@ -1230,6 +1242,8 @@
                   158.5,
                   95.0
                 ],
+                "land_covers_opening": null,
+                "minimum_land_border_mm": null,
                 "status": "excluded",
                 "reason": "unnetted_fiducial",
                 "owner_ref": null,
@@ -1247,6 +1261,8 @@
                   141.85,
                   89.61999999999999
                 ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
                 "owner_ref": "J1/2",
@@ -1264,6 +1280,8 @@
                   155.63,
                   88.4
                 ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
                 "owner_ref": "D1/1",
@@ -1281,6 +1299,8 @@
                   158.17000000000002,
                   88.4
                 ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
                 "owner_ref": "D1/2",
@@ -1300,6 +1320,8 @@
                   141.85,
                   87.08
                 ],
+                "land_covers_opening": true,
+                "minimum_land_border_mm": 0.0,
                 "status": "matched",
                 "reason": null,
                 "owner_ref": "J1/1",
@@ -1319,6 +1341,8 @@
                   148.0,
                   86.15
                 ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
                 "owner_ref": "R1/1",
@@ -1338,6 +1362,8 @@
                   150.0,
                   86.15
                 ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
                 "owner_ref": "R1/2",
@@ -1357,6 +1383,8 @@
                   140.5,
                   82.0
                 ],
+                "land_covers_opening": null,
+                "minimum_land_border_mm": null,
                 "status": "excluded",
                 "reason": "unnetted_fiducial",
                 "owner_ref": null,
@@ -1406,8 +1434,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "B.Mask": "ffc38fd9a48a3c51692b46174a20d4f23daf50c00e3a08ab92ef09ff5ef7244f",
-              "B.Cu": "4edabcdbf83e0913fd8ef01439f138d6251bdb0c5d7b6c6e7d27658aef4bc08d"
+              "B.Mask": "939b87f500227bcc691470155eec45098c224abbc72c75f832285229f83217e6",
+              "B.Cu": "38b9ddbccc7fad507e55cdc0e1a1dc50e3479137e1e712deb8466048b1c4b199"
             },
             "openings": [
               {
@@ -1420,6 +1448,8 @@
                   141.85,
                   89.61999999999999
                 ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
                 "owner_ref": "J1/2",
@@ -1439,6 +1469,8 @@
                   155.63,
                   88.4
                 ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
                 "owner_ref": "D1/1",
@@ -1458,6 +1490,8 @@
                   158.17000000000002,
                   88.4
                 ],
+                "land_covers_opening": false,
+                "minimum_land_border_mm": null,
                 "status": "matched",
                 "reason": null,
                 "owner_ref": "D1/2",
@@ -1475,6 +1509,8 @@
                   141.85,
                   87.08
                 ],
+                "land_covers_opening": true,
+                "minimum_land_border_mm": 0.0,
                 "status": "matched",
                 "reason": null,
                 "owner_ref": "J1/1",
@@ -2157,7 +2193,7 @@
     }
   },
   "fab_dfm_parity": {
-    "table_version": "7d99c827",
+    "table_version": "1e283ac8",
     "source": "https://github.com/2AMLogic/kicad-tools/issues/8838",
     "retrieved": "2026-11-12",
     "manufacturer": "jlcpcb",
@@ -2216,7 +2252,7 @@
         ],
         "status": "partial",
         "danger_capable": true,
-        "note": "`silk_hole_overlap` (#8844) flags silk that *overlaps* a via/PTH/NPTH drill circle, tented vias included -- a rule id under the `silkscreen` category. Threshold is 0 mm, so a silk-to-hole gap narrower than JLCDFM's clearance but not touching is still unchecked, and text is tested as its bounding box rather than glyph outlines. Observed 75 danger, not reproduced against the live tool. Fab thresholds read 2026-11-17/18 (jlcdfm.com Alert value panel, 4-layer, 2 oz outer copper): danger 0.13 mm / warning 0.18 mm silk-to-hole, against kct's overlap-only threshold of 0 -- 27 kct warnings vs 50 fab danger on that board. `SILK_HOLE_CLEARANCE_MM` is shared with the silkscreen repair tool, so it is deliberately unchanged (#9421)."
+        "note": "JLCPCB profiles grade silk intersecting PTH, NPTH and mounting drills as an error; via drills of either tenting state are informational (operator ruling on #9112). In the 4-layer/2 oz Gerber replay (#8858, comment 6970004546), all 50 displayed danger items were strokes at 0 mm over 0.3 or 0.4 mm via holes: 50 via, 0 component holes. Board 01 separately position-matched a 0.04 mm danger to the R2.1 via (#8858, comment 6963569039). The historical 50/0 (#8938) and 75/0 (#8838) danger/warning totals have no per-item attribution. The fab's Alert value panel on 2026-11-17/18 showed 0.13 mm danger and 0.18 mm warning; kct grades actual overlap (0 mm) and measures text by bounding box (#9421)."
       },
       {
         "category": "annular_ring",
