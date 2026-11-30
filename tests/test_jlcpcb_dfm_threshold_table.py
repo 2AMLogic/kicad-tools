@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -708,6 +710,78 @@ _INNER_PAIR_0_1275 = """
   (segment (start 5 5) (end 15 5) (width 0.2) (layer "In1.Cu") (net 1))
   (segment (start 5 5.3275) (end 15 5.3275) (width 0.2) (layer "In1.Cu") (net 2))
 """
+
+
+@pytest.mark.skipif(shutil.which("kicad-cli") is None, reason="requires native KiCad DRC")
+@pytest.mark.parametrize(
+    ("construction", "authored", "expected_clearance"),
+    [
+        ("JLC041621-3313", None, None),
+        ("JLC041621-3313", 0.15, 0.15),
+        ("JLC041621-3313", 0.22, 0.22),
+        ("JLC041622-3313", None, 0.15),
+    ],
+)
+def test_inner_pair_with_exported_project(
+    tmp_path, capsys, construction, authored, expected_clearance
+):
+    from kicad_tools.cli.check_cmd import main
+    from kicad_tools.export.manufacturing import ManufacturingConfig, ManufacturingPackage
+    from kicad_tools.export.preflight import PreflightConfig
+    from tests.test_preflight_stackup_copper import named_board
+
+    path = named_board(tmp_path, construction, extra=_INNER_PAIR_0_1275)
+    if authored is not None:
+        netclass = {"name": "Default", "clearance": authored}
+        path.with_suffix(".kicad_pro").write_text(
+            json.dumps({"net_settings": {"classes": [netclass]}})
+        )
+    config = ManufacturingConfig(
+        include_bom=False,
+        include_pnp=False,
+        include_gerbers=False,
+        include_report=False,
+        include_project_zip=False,
+        silk_fix=False,
+        preflight=PreflightConfig(skip_all=True),
+    )
+    for attempt in range(2):
+        result = ManufacturingPackage(path, manufacturer="jlcpcb", config=config).export(
+            tmp_path / f"out-{attempt}"
+        )
+        assert result.success, result.errors
+        report = tmp_path / "native.json"
+        subprocess.run(
+            ["kicad-cli", "pcb", "drc", "--format", "json", "-o", str(report), str(path)],
+            check=True,
+            capture_output=True,
+            timeout=60,
+        )
+        violations = [
+            v for v in json.loads(report.read_text())["violations"] if v["type"] == "clearance"
+        ]
+        if expected_clearance is None:
+            assert not violations
+        else:
+            assert len(violations) == 1
+            assert f"{expected_clearance:.4f} mm" in violations[0]["description"]
+        if authored is None:
+            capsys.readouterr()
+            main(
+                [
+                    str(path),
+                    "--mfr",
+                    "jlcpcb",
+                    "--only",
+                    "clearance",
+                    "--drc-only",
+                    "--format",
+                    "json",
+                ]
+            )
+            output = capsys.readouterr().out
+            checked = json.loads(output[output.index("{") :])
+            assert checked["verdict"] == ("pass" if expected_clearance is None else "fail")
 
 
 @pytest.mark.timeout(300)
