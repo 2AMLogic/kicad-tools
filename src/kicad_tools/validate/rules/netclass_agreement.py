@@ -20,8 +20,9 @@ geometric width-step audit over the board alone; this one needs the PCB *path*
 Resolution is :func:`kicad_tools.core.project_clearance.authored_netclass_widths`
 -- native priority/inheritance semantics, exact assignments and patterns, and
 non-``Default`` classes only.  ``Default``'s width is the board-wide base owned
-by the fab tier / ``--trace-width``, so it is out of this rule's reach: a net
-that resolves to ``Default`` is never reported.
+by the fab tier / ``--trace-width``, so it is excluded from width comparisons.
+An explicit named sidecar class that resolves only to ``Default`` in KiCad is
+a class assignment mismatch (#10894).
 
 Severity is ``warning`` (and the ids are advisory in
 ``DRCChecker.RULE_CATEGORY``): a hand-edited class is legitimate until the
@@ -225,6 +226,7 @@ def check_netclass_agreement(
     from kicad_tools.core.project_clearance import (
         authored_netclass_clearances,
         authored_netclass_widths,
+        resolved_netclass_names,
     )
 
     from .netclass_clearance_copper import load_project
@@ -235,34 +237,40 @@ def check_netclass_agreement(
 
     net_names = {num: net.name for num, net in pcb.nets.items() if net.name}
     try:
-        authored = authored_netclass_widths(project, list(net_names.values()))
+        authored = authored_netclass_widths(project, net_names.values())
+        resolved_names = resolved_netclass_names(project, net_names.values())
         clearances = authored_netclass_clearances(project, net_names.values())
     except Exception:  # noqa: BLE001 - a project the resolver can't model is a silent pass
         return results
-    if not authored:
+    if not authored and not resolved_names:
         return results
 
     findings: list[tuple[tuple[str, str], DRCViolation]] = []
 
     # --- sidecar vs project -------------------------------------------------
-    for net, resolved in authored.items():
+    for net, resolved_class in resolved_names.items():
         entry = net_class_map.get(net)
         if entry is None:
             continue
+        resolved = authored.get(net)
         side_class = getattr(entry, "name", None)
         side_width = _number(getattr(entry, "trace_width", None))
         problems: list[str] = []
-        if isinstance(side_class, str) and side_class and side_class != resolved.source_class:
-            problems.append(
-                f"sidecar class {side_class!r} but project resolves {resolved.source_class!r}"
-            )
-        if side_width is not None and abs(side_width - resolved.width) > DRC_TOLERANCE:
+        if isinstance(side_class, str) and side_class and side_class != resolved_class:
+            problems.append(f"sidecar class {side_class!r} but project resolves {resolved_class!r}")
+        # Width comparison only for a non-Default class that supplies a width.
+        if (
+            resolved is not None
+            and side_width is not None
+            and abs(side_width - resolved.width) > DRC_TOLERANCE
+        ):
             problems.append(
                 f"sidecar trace_width {side_width:.3f}mm but project class "
                 f"{resolved.source_class!r} track_width {resolved.width:.3f}mm"
             )
         if not problems:
             continue
+        width_problem = resolved is not None and side_width is not None
         findings.append(
             (
                 (RULE_SIDECAR_MISMATCH, net),
@@ -270,9 +278,9 @@ def check_netclass_agreement(
                     rule_id=RULE_SIDECAR_MISMATCH,
                     severity="warning",
                     message=f"Net {net!r}: " + "; ".join(problems),
-                    actual_value=side_width,
-                    required_value=resolved.width,
-                    items=(f"net:{net}", f"netclass:{resolved.source_class}"),
+                    actual_value=side_width if width_problem else None,
+                    required_value=resolved.width if width_problem and resolved else None,
+                    items=(f"net:{net}", f"netclass:{resolved_class}"),
                     nets=(net,),
                 ),
             )
