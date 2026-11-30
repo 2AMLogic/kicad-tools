@@ -21,3 +21,7 @@ inside the bundles are not indexed here; each bundle's README describes them.
 - [Native split](issue-5617/phase4-native-split.md) - What is left in phase 4 once the native A* dominates
 - [Python fallback profile](issue-5617/phase4-python-fallback-profile.md) - Phase-4 profile of the diff-pair re-route step
 - [Redundant refill](issue-5617/redundant-remediation-refill.md) - Zone-refill remediation's redundant first `kicad-cli` launch
+
+## Issue #11065 (bulk `Test` stall after an xdist worker crash)
+
+- [Root cause and controls](issue-11065/README.md) - pytest-xdist 3.8.0 replacement-worker deadlock behind the 99% stall of run `46398583950` attempt 1

@@ -41,6 +41,8 @@ class AssemblySpecErrors:
     """Invalid prepared diameter or source, keyed by the wire declaration's row (Issue #10473)."""
     unattached_wires: list[str] = field(default_factory=list)
     """Wire declarations that name no usable pad, as ``wire_terminations[<row>]: <reason>``."""
+    unattached_no_lead: list[str] = field(default_factory=list)
+    """Malformed no-lead pad declarations dropped at load time, as ``no_lead_pads[<row>]: <reason>``."""
 
 
 def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
@@ -66,6 +68,7 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
     except ValidationError as exc:
         dropped_guarantees: set[int] = set()
         dropped: set[int] = set()
+        dropped_no_lead: set[int] = set()
         for error in exc.errors():
             loc = error["loc"]
             if loc[:3] == ("requirements", "manufacturing", "finished_slot_tolerance"):
@@ -132,6 +135,19 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
                             f"wire_terminations[{row}]: {where + ': ' if where else ''}{error['msg']}"
                         )
                 continue
+            if loc and loc[0] == "no_lead_pads":
+                if len(loc) < 2 or not isinstance(loc[1], int):
+                    if "no_lead_pads" in data:
+                        del data["no_lead_pads"]
+                        errors.unattached_no_lead.append(f"no_lead_pads: {error['msg']}")
+                elif loc[1] not in dropped_no_lead:
+                    row = loc[1]
+                    dropped_no_lead.add(row)
+                    where = ".".join(map(str, loc[2:]))
+                    errors.unattached_no_lead.append(
+                        f"no_lead_pads[{row}]: {where + ': ' if where else ''}{error['msg']}"
+                    )
+                continue
             if len(loc) < 3 or loc[0] != "bom_entries" or not isinstance(loc[1], int):
                 raise
             row = loc[1]
@@ -194,6 +210,12 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
                 kept.append(declaration)
             data["wire_terminations"] = kept
             errors.wires = remapped
+        if dropped_no_lead:
+            data["no_lead_pads"] = [
+                declaration
+                for row, declaration in enumerate(data["no_lead_pads"])
+                if row not in dropped_no_lead
+            ]
     return ProjectSpec.model_validate(data), errors
 
 
@@ -204,8 +226,10 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
 _REF_RE = re.compile(r"^([A-Za-z]+)(\d+)([A-Za-z]*)$")
 
 
-def expand_ref_range(ref_spec: str) -> list[str]:
-    """Expand comma-separated designators and ranges, preserving their first occurrence.
+def expand_ref_range(
+    ref_spec: str, *, preserve_spelling: bool = False, allow_groups: bool = True
+) -> list[str]:
+    """Expand reference groups and ranges, preserving their first occurrence.
 
     Examples::
 
@@ -219,16 +243,20 @@ def expand_ref_range(ref_spec: str) -> list[str]:
         expand_ref_range("R30,R32,R36-R38") -> ["R30", "R32", "R36", "R37", "R38"]
         expand_ref_range("R1,,R4,")         -> ["R1", "R4"]
 
-    Empty comma-separated items are skipped; if no non-empty items remain
-    (or if an item cannot be parsed as a range), the stripped string is
-    returned as-is in a single-element list.
+    Empty comma-separated members are skipped unless all members are empty.
+    A range that cannot be parsed selects its literal spelling.
+    Callers that accept only a single selector can disable comma grouping.
+
+    With ``preserve_spelling=True`` unsuffixed ranges keep the starting digit
+    width as well (``TP01-TP02`` -> ``["TP01", "TP02"]``), so the expansion
+    names the literal designators written, never their normalised forms.
     """
-    if "," in ref_spec:
+    if allow_groups and "," in ref_spec:
         refs: dict[str, None] = {}
         for member in ref_spec.split(","):
             if not member.strip():
                 continue
-            for ref in expand_ref_range(member):
+            for ref in expand_ref_range(member, preserve_spelling=preserve_spelling):
                 refs[ref] = None
         return list(refs) if refs else [ref_spec.strip()]
 
@@ -256,7 +284,7 @@ def expand_ref_range(ref_spec: str) -> list[str]:
         return [ref_spec.strip()]
 
     numbers = range(num_start, num_end + 1)
-    if not suffix:
+    if not suffix and not preserve_spelling:
         # Existing unsuffixed intervals identify parts by prefix and integer.
         return [f"{prefix}{n}" for n in numbers]
 

@@ -19,10 +19,11 @@ Example:
 
 from __future__ import annotations
 
+import contextlib
 import math
 import time
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kicad_tools.drc.incremental import Rectangle
 
@@ -112,6 +113,16 @@ class PredictiveAnalyzer:
         self._optimizer = session._optimizer
         self._drc_engine = session._drc_engine
 
+    def _session_lock(self) -> contextlib.AbstractContextManager[Any]:
+        """Serialise reads against the placement session's own mutations.
+
+        Re-enters ``PlacementSession._lock`` so a hypothetical position another
+        caller is evaluating in ``query_move`` is never observed here. A session
+        without the attribute (a test double) analyses unlocked.
+        """
+        lock = getattr(self.session, "_lock", None)
+        return lock if lock is not None else contextlib.nullcontext()
+
     def analyze_move(
         self,
         ref: str,
@@ -120,7 +131,8 @@ class PredictiveAnalyzer:
         """Analyze a proposed move for potential problems.
 
         Performs predictive analysis to warn about potential issues
-        that may arise from moving a component.
+        that may arise from moving a component. Component, pin and DRC-state
+        reads run under the placement session's lock (issue #11108).
 
         Args:
             ref: Component reference designator
@@ -129,35 +141,37 @@ class PredictiveAnalyzer:
         Returns:
             List of predictive warnings, filtered by confidence threshold
         """
-        start_time = time.perf_counter()
         warnings: list[PredictiveWarning] = []
 
-        comp = self._optimizer.get_component(ref)
-        if not comp:
+        with self._session_lock():
+            start_time = time.perf_counter()
+
+            comp = self._optimizer.get_component(ref)
+            if not comp:
+                return warnings
+
+            current_pos = (comp.x, comp.y)
+
+            # Check routing difficulty
+            warnings.extend(self._check_routing_difficulty(ref, current_pos, new_pos))
+
+            # Check congestion
+            warnings.extend(self._check_congestion(ref, new_pos))
+
+            # Check thermal implications
+            warnings.extend(self._check_thermal(ref, new_pos))
+
+            # Check intent risks
+            if self.intents:
+                warnings.extend(self._check_intent_risks(ref, new_pos))
+
+            # Filter by confidence threshold
+            warnings = [w for w in warnings if w.confidence >= self.MIN_CONFIDENCE_THRESHOLD]
+
+            # Store analysis time for debugging
+            self._last_analysis_time_ms = (time.perf_counter() - start_time) * 1000
+
             return warnings
-
-        current_pos = (comp.x, comp.y)
-
-        # Check routing difficulty
-        warnings.extend(self._check_routing_difficulty(ref, current_pos, new_pos))
-
-        # Check congestion
-        warnings.extend(self._check_congestion(ref, new_pos))
-
-        # Check thermal implications
-        warnings.extend(self._check_thermal(ref, new_pos))
-
-        # Check intent risks
-        if self.intents:
-            warnings.extend(self._check_intent_risks(ref, new_pos))
-
-        # Filter by confidence threshold
-        warnings = [w for w in warnings if w.confidence >= self.MIN_CONFIDENCE_THRESHOLD]
-
-        # Store analysis time for debugging
-        self._last_analysis_time_ms = (time.perf_counter() - start_time) * 1000
-
-        return warnings
 
     def _check_routing_difficulty(
         self,
