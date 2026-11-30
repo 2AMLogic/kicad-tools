@@ -595,6 +595,18 @@ Shapes:
 |---|---|
 | `voltage-map-merge` | Success: `{"command": "voltage-map-merge", "inputs": [path, …], "output", "nets", "pair_bounds", "route_understated_pairs": [{nets, census_dv, route_dv}], "success": true}` — `nets` / `pair_bounds` count the written envelope's non-reserved net keys and generated `_pair_bounds` entries; `route_understated_pairs` carries the pairs the stderr warning names (the #4411 signed-collapse route-consumer gap), so machine consumers need not scrape stderr. Failure: `{"command": "voltage-map-merge", "error", "success": false}` with unchanged exit codes — including a scenario that spells one net two ways normalising together (`/VCC` and `VCC`), which is refused naming both spellings instead of silently dropping one potential (issue #9665) |
 
+### `kct creepage-coverage` document
+
+`kct creepage-coverage OLD NEW --peers peers.json [--pair-groups G]
+[--pair A B] [--state NAME=MAP] [--fail-on-missing] [--format text|json]`
+(Issue #10909) is the read-only coverage preflight for a grouped creepage
+review: it lists the nets whose copper changed between the two boards and the
+changed-net/peer pairs the selection leaves without a measurement. Shapes:
+
+| Command | Document |
+|---|---|
+| `creepage-coverage` | Success: `{"command": "creepage-coverage", "old", "new", "fail_on_missing", "states": [name, …], "peer_groups": {group: [net, …]}, "changed_nets": [net, …], "required_pairs": [[changed net, peer], …], "required_pair_count", "requested_pair_count", "missing_pairs": [{nets: [changed net, peer], reason, states: [name, …], detail}], "missing_pair_count", "complete", "success": true}` — `reason` is exactly one of `not_requested`, `missing_voltage`, `absent_conductor`; `states` lists the selected states the reason applies to (every state for the first and last, the states lacking a potential for `missing_voltage`; `[]` when no `--state` was given). `success` reports that the check ran; the verdict is `complete`, and the exit code follows `fail_on_missing` (0 unless a pair is missing **and** the flag was given, then 2). Failure: `{"command": "creepage-coverage", "error", "success": false}` with exit 1 |
+
 
 ## Findings: the shared, versioned locator shape
 

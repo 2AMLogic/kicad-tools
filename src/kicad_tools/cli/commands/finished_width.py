@@ -19,7 +19,13 @@ def add_parser(subparsers) -> None:
     )
     parser.add_argument("--mfr", default="jlcpcb", help="Manufacturer profile (default: jlcpcb)")
     parser.add_argument(
-        "--order", type=Path, help="JSON with the selected order's upper tolerance and source"
+        "--order",
+        type=Path,
+        help=(
+            "JSON with the selected order's upper tolerance and source; optional "
+            "min_artwork_gap_mm (submitted-artwork minimum, gates the nominal case) and "
+            "min_finished_gap_mm (confirmed finished-gap minimum, gates the upper case)"
+        ),
     )
     parser.add_argument("--project", type=Path, help="Use this project's native clearance rules")
     parser.add_argument(
@@ -40,7 +46,7 @@ def add_parser(subparsers) -> None:
         nargs=2,
         default=[],
         metavar=("NET_A", "NET_B"),
-        help="Pair to measure in every state, repeatable",
+        help="Pair to measure in every state, repeatable. Use '<board edge>' for Edge.Cuts.",
     )
     parser.add_argument(
         "--pair-groups",

@@ -635,7 +635,8 @@ class PathAmpacityRule(DRCRule):
                         segment=segment,
                         layer=layer,
                         external=external,
-                        actual_width_mm=effective_width_mm,
+                        nominal_width_mm=effective_width_mm,
+                        finished_width_mm=derated_width_mm,
                         design_rules=design_rules,
                         credit_leg=credit_leg,
                         location=location,
@@ -1902,7 +1903,8 @@ class PathAmpacityRule(DRCRule):
         segment: Segment,
         layer: str,
         external: bool,
-        actual_width_mm: float,
+        nominal_width_mm: float,
+        finished_width_mm: float,
         design_rules: DesignRules,
         credit_leg: WiredLeg | None = None,
         location: tuple[float, float] | None = None,
@@ -1912,31 +1914,37 @@ class PathAmpacityRule(DRCRule):
         Returns ``None`` when the path declares no pulse duration (the
         check cannot be performed -- reported once per path by
         :meth:`_unchecked_fusing_violation` instead), or when the segment
-        survives the declared pulse. ``actual_width_mm`` is the credited
-        effective width when a buttress wire covers the stretch, so the
-        fusing current is that of the combined section (Issue #9648).
+        survives the declared pulse. The finished width includes any buttress
+        wire at its full equivalent section (Issue #9648).
         """
         if spec.pulsed_a is None or spec.pulse_duration_s is None:
             return None
-        if actual_width_mm <= 0:
+        if nominal_width_mm <= 0:
             return None
 
         copper_weight_oz = self._copper_weight_oz(design_rules, external=external)
-        fusing_a = adiabatic_fusing_current(
-            actual_width_mm,
-            copper_weight_oz=copper_weight_oz,
-            duration_s=spec.pulse_duration_s,
-        )
+        fusing_a = 0.0
+        if finished_width_mm > 0:
+            fusing_a = adiabatic_fusing_current(
+                finished_width_mm,
+                copper_weight_oz=copper_weight_oz,
+                duration_s=spec.pulse_duration_s,
+            )
         if spec.pulsed_a < fusing_a:
             return None
 
         if credit_leg is not None:
             section_clause = (
-                f"{actual_width_mm:.3f}mm effective of {copper_weight_oz}oz copper "
+                f"{finished_width_mm:.3f}mm effective of {copper_weight_oz}oz copper "
                 f"+ {credit_leg.gauge} AWG wire"
             )
         else:
-            section_clause = f"{actual_width_mm:.3f}mm of {copper_weight_oz}oz copper"
+            section_clause = f"{finished_width_mm:.3f}mm of {copper_weight_oz}oz copper"
+
+        if finished_width_mm < nominal_width_mm:
+            section_clause += (
+                f" at minimum finished width ({nominal_width_mm:.3f}mm nominal effective)"
+            )
 
         if location is None:
             location = self._segment_midpoint(segment)
