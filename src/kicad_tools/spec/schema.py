@@ -711,9 +711,19 @@ class FinishedHoleGuarantee(SpecModel):
         return self
 
 
+class FinishedSlotTolerance(SpecModel):
+    """Lower deviation of both finished dimensions of a plated routed slot."""
+
+    lower_mm: float = Field(le=0, strict=True, allow_inf_nan=False)
+    source: str = Field(pattern=r"\S", description="Fabricator specification or order guarantee.")
+
+
 class ManufacturingRequirements(SpecModel):
     """Manufacturing requirements and constraints."""
 
+    finished_slot_tolerance: FinishedSlotTolerance | None = Field(
+        default=None, description="Finished plated-slot tolerance on both axes for this order."
+    )
     order_thickness_mm: float | None = Field(
         default=None,
         gt=0,
@@ -1057,6 +1067,14 @@ class LeadProfile(SpecModel):
     """
 
     shape: Literal["round", "rectangular"] = Field(..., description="Lead cross-section shape")
+    slot_angle_deg: float | None = Field(
+        default=None,
+        ge=0,
+        le=180,
+        strict=True,
+        allow_inf_nan=False,
+        description="Angle between the rectangular lead width and the slot long axis, in degrees.",
+    )
     diameter_mm: float | None = Field(
         default=None,
         gt=0,
@@ -1091,6 +1109,8 @@ class LeadProfile(SpecModel):
     def _validate_dimensions(self) -> LeadProfile:
         """Each shape takes exactly its own dimensions; source must be non-blank."""
         if self.shape == "round":
+            if self.slot_angle_deg is not None:
+                raise ValueError("slot_angle_deg describes the width axis of a rectangular lead")
             if self.diameter_mm is None:
                 raise ValueError("lead shape 'round' requires diameter_mm")
             if self.width_mm is not None or self.thickness_mm is not None:
