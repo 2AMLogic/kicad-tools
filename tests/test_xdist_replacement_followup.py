@@ -311,12 +311,16 @@ def _restores_state(test):
 
     @functools.wraps(test)
     def wrapped(*args, **kwargs):
-        saved = {name: getattr(guard._State, name) for name in _STATE_FIELDS}
+        state = vars(guard._State)
+        saved = {name: state[name] for name in _STATE_FIELDS if name in state}
         try:
             return test(*args, **kwargs)
         finally:
-            for name, value in saved.items():
-                setattr(guard._State, name, value)
+            for name in _STATE_FIELDS:
+                if name in saved:
+                    setattr(guard._State, name, saved[name])
+                elif name in state:
+                    delattr(guard._State, name)
 
     return wrapped
 

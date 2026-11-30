@@ -132,11 +132,11 @@ with the controller. For a `LoadScopeScheduling`-family scheduler it:
 - lets `OSError` from a send to a closed channel pass, leaving the unit to
   the `errordown` re-queue;
 - prints `gwN holds K pending test(s) and has not reported for Ns` once a node
-  with pending work has been silent for twice the per-test timeout. The check
-  is evaluated from the controller's report hook, at most once every quarter of
-  that threshold and never more often than every 10 s (Issue #11132), because
-  each evaluation walks every scope a node was ever assigned; it therefore only
-  fires while some worker still reports.
+  with pending work has been silent for twice the per-test timeout. Each check
+  walks every scope ever assigned to a worker. The controller checks on the
+  first report, then on the first report after an interval of one quarter of
+  the silence threshold, capped at 10 s (Issue #11132). With `--timeout=8`
+  the interval is 4 s. A check requires a worker to report.
 
 Test selection, `--timeout=60` and pytest's failure status are untouched: in
 every control the crashed test is still reported as the one failure and every
