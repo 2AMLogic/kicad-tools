@@ -29,7 +29,7 @@ RECIPE = BOARD / "generate_design.py"
 #: The original ten-error revision and the reviewed ground-via reissue (#10752).
 UNREPAIRED_REVISION = "b0a248c9e"
 UNREPAIRED_SHA256 = "ab4c02899b71e0a248d8133692f06c2e630135870b08364d6813fbe83fd592c6"
-REPAIRED_SHA256 = "4cb7d17014abd4c0305df1e5d46e7c864e319df5f8fea37cd7254ec679c8e69f"
+REPAIRED_SHA256 = "b92288d10955caaf238f0d36bcce0b7e373046b25675185a397d3dd35e597a09"
 PAID_DRILL_RULES = frozenset(
     {
         "dimension_via_drill",

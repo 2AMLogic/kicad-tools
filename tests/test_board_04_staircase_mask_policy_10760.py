@@ -51,6 +51,7 @@ _CHAIN_POINTS = ((35.2, 25.4), (35.95, 24.65), (36.05, 24.65), (48.15, 12.55))
 #: The replacement the bare rule accepted for it.
 _OFFENDING = [(35.2, 25.4), (35.3, 25.4), (48.15, 12.55)]
 _WIDTH = 0.2
+_LED_NET = "/USER_LED"
 #: Pad centres of the two same-net openings the long diagonal meets.
 _PAD_CENTRES = {"U2/25": (35.1625, 24.75), "D1/2": (48.05, 12.0)}
 
@@ -74,7 +75,7 @@ def _legs(points):
 
 
 def _user_led(pcb) -> list:
-    return [segment for segment in pcb.segments if segment.net_name == "USER_LED"]
+    return [segment for segment in pcb.segments if segment.net_name == _LED_NET]
 
 
 def _stage_cut_chain(path: Path) -> None:
@@ -84,10 +85,12 @@ def _stage_cut_chain(path: Path) -> None:
     shutil.copy2(ROUTED, path)
     pcb = PCB.load(path)
     committed_head = {tuple(sorted((a, b))) for a, b in _COMMITTED_HEAD}
-    pcb.remove_segments([s for s in _user_led(pcb) if _ends(s) in committed_head])
+    original = [s for s in _user_led(pcb) if _ends(s) in committed_head]
+    assert {_ends(s) for s in original} == committed_head
+    pcb.remove_segments(original)
     for run in (_UPSTREAM_STUB, _CHAIN_POINTS, _DOWNSTREAM_STUB):
         for a, b in zip(run, run[1:], strict=False):
-            pcb.add_trace(a, b, width=_WIDTH, layer="F.Cu", net="USER_LED")
+            pcb.add_trace(a, b, width=_WIDTH, layer="F.Cu", net=_LED_NET)
     pcb.save(path)
 
 
@@ -209,14 +212,14 @@ def test_the_u2_25_crossing_is_rejected_and_the_d1_2_entry_kept(recipe, tmp_path
     assert rule._mask_clear(_OFFENDING, chain, "F.Cu", _WIDTH, net) is False
     terminals = tuple(shape for _centre, shape in rule._terminal_shapes(net, "F.Cu"))
     assert rule.shortcut_reason(chain, _OFFENDING, terminals, _WIDTH) == "new_copper_in_mask_zone"
-    assert rule._report_staircase(chain, "USER_LED", "F.Cu", _results(), terminals) is False
+    assert rule._report_staircase(chain, _LED_NET, "F.Cu", _results(), terminals) is False
 
     # Zero-clearance comparison: the bare rule reports the chain and lays the copper.
     bare = RedundantCopperRule()
     bare.bind(pcb, recipe["_reviewed_design_rules"]())
     assert bare.mask_clearance_mm == 0.0
     assert bare._mask_clear(_OFFENDING, chain, "F.Cu", _WIDTH, net) is True
-    assert bare._report_staircase(chain, "USER_LED", "F.Cu", _results(), terminals) is True
+    assert bare._report_staircase(chain, _LED_NET, "F.Cu", _results(), terminals) is True
 
     # Inspect the actual edits the board recipe would write under each policy.
     rules = recipe["_reviewed_design_rules"]()
@@ -225,7 +228,7 @@ def test_the_u2_25_crossing_is_rejected_and_the_d1_2_entry_kept(recipe, tmp_path
         findings = candidate_rule.check(repairer.pcb, rules).violations
         plan = repairer.plan(findings, rule_ids=frozenset({"redundant_copper_staircase"}))
         assert not plan.unrepaired
-        edits = [edit for edit in plan.edits if edit.net_name == "USER_LED"]
+        edits = [edit for edit in plan.edits if edit.net_name == _LED_NET]
         assert all(edit.layer == "F.Cu" and edit.width == _WIDTH for edit in edits)
         assert [
             sorted(_legs([_q(point) for point in edit.legs])) for edit in edits
@@ -246,7 +249,7 @@ def test_compress_staircases_leaves_the_u2_25_crossing_alone(
 
     out = capsys.readouterr().out
     assert "Mask-to-copper policy clearance: 0.150 mm" in out
-    assert "[USER_LED]" not in out  # not reported, so never proposed
+    assert f"[{_LED_NET}]" not in out  # not reported, so never proposed
     assert sorted(_ends(segment) for segment in _user_led(PCB.load(staged))) == before
 
 
@@ -272,7 +275,7 @@ def test_compress_staircases_lays_the_u2_25_crossing_at_zero_clearance(
 
     out = capsys.readouterr().out
     assert "Mask-to-copper policy clearance: 0.000 mm" in out
-    assert "[USER_LED] on F.Cu: 3 -> 2 segments at 0.2 mm" in out
+    assert f"[{_LED_NET}] on F.Cu: 3 -> 2 segments at 0.2 mm" in out
     after = {_ends(segment) for segment in _user_led(PCB.load(staged))}
     assert sorted(before - after) == sorted(_legs(_CHAIN_POINTS))
     assert sorted(after - before) == sorted(_legs(_OFFENDING))
