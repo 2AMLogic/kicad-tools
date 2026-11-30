@@ -1999,6 +1999,7 @@ class PathAmpacityRule(DRCRule):
                 spans[rail.layer], [bond for bond in bonds if bond.layer == rail.layer]
             )
 
+        wire_clause = self._layer_change_wire_clause(change, (spec.net_name,))
         return (
             DRCViolation(
                 rule_id=self.rule_id,
@@ -2019,7 +2020,7 @@ class PathAmpacityRule(DRCRule):
                     f"{row.barrels[-1][0]:g}mm; {entry.layer} rail {rail_clause(entry)}; "
                     f"{exit.layer} rail {rail_clause(exit)}; {copper}, "
                     f"{row.barrel_length_mm:g}mm barrels, {VIA_PLATING_THICKNESS_MM * 1000:.0f}um "
-                    "plating (barrel model: IPC-2221 external)"
+                    f"plating (barrel model: IPC-2221 external){wire_clause}"
                 ),
                 location=(hx, hy),
                 layer=change.from_layer,
