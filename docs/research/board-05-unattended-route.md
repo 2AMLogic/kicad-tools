@@ -1185,3 +1185,99 @@ standalone `kct optimize-traces --net nFAULT` leaves the staircase: its grid
 resolves a 0.2 mm trace clearance on a 0.1 mm raster and its exact
 routed-copper check refuses that leg. Which gate refuses it inside the route
 was not isolated here; that needs the live route grid.
+
+### The seam staircase compressed, 2026-11-30 UTC
+
+Host `loom-crew-1` (16 vCPU shared with other work, 1-minute load 11 to 30),
+pinned kicad-cli 10.0.6 through `KCT_KICAD_DOCKER=1`, C++ router build 80.
+The revision is `feature/issue-9424` at `fe02da7e0` plus the change below.
+
+Which gate refuses the `nFAULT` one-bend diagonal inside the route: none.
+The live pass was read with a logging wrapper around every staircase
+candidate (`compress_staircase`, `TraceOptimizer.optimize_segments` and the
+collision checker's four sub-gates), run on the harness's exact `kct route`
+command; the wrapper reproduces the `fe02da7e0` board byte for byte
+(SHA-256 `d6aaabe6…`). The chain enters the optimizer as the A* path,
+`diag, step, diag, step, diag, step, diag` from (144.49, 102.34), and
+`compress_staircase` makes one pass over it:
+
+| Run offered | Candidate | Refused by |
+| --- | --- | --- |
+| 7 legs, diagonal first | (144.49, 102.34) to (150.665, 108.52) | `_routed_copper_clear`: 0.0137 mm from the `DRIVER_SLEEP` via at (144.945, 103.385) |
+| 7 legs, step first | step (144.49, 102.34) to (145.14, 102.34) | `_routed_copper_clear`: 0.108 mm into `EN_C`'s diagonal |
+| 3 legs, diagonal first | (144.49, 102.34) to (146.05, 103.905) | the via, as above |
+| 3 legs, step first | step (144.49, 102.34) to (144.685, 102.34), diagonal to (146.245, 103.905) | accepted |
+
+The scan then resumes at the step and never looks at the diagonal it just
+emitted, so `diag, step, diag` is never offered: the strict prefix was
+replaced while the longer monotone run was refused, and the new staircase
+opens on the replacement's own last leg. The tail `diag, step, diag` is
+compressed on its own, and the later passes (`convert_corners_45`,
+`pull_tight`, `remove_jogs`, `shorten_detours`) leave the five-leg chain
+unchanged. The standalone `kct optimize-traces` reading in the previous
+section was the default 0.2 mm clearance, not the route's 0.15 mm.
+
+The change is in `compress_staircase` (`router/optimizer/algorithms.py`).
+When the strict run is what got replaced and a monotone tail remains, the
+emitted leg is read as the first leg of a run with the legs that follow
+(`_compress_seam_staircase`), and the run is replaced through the same gates
+as any other staircase: the monotone run first, then the strict one; no leg
+on kept copper; every leg clear; the fabrication checks with the emitted leg
+counted as copper the rewrite removes. The look continues only while the scan
+still resumes inside a monotone tail, so a turn back after a replaced run is
+left to the ordinary scan. On this board the one-bend diagonal
+(144.685, 102.345) to (150.86, 108.52) is accepted (`VectorCollisionChecker`,
+0.15 mm: 0.1515 mm from the via, 0.2138 mm from `EN_C`) and the chain becomes
+step, diagonal, step: the path `kct check` proposes. Board 02's routed
+summary is unchanged by it (22, 80, 16, 317.94 with and without).
+
+| Revision | Seed | Route exit | Nets | Connections | Native DRC err / warn / open | ERC | Nightly errors / warnings | Vias | Gate exit | Wall (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| guard + squared tap, `fe02da7e0` | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 1 | 120 | 1 | 639.5 |
+| + seam staircase | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 596.9 |
+| + seam staircase | 7 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 547.5 |
+| + seam staircase | 1337 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 597.2 |
+
+The three rows are whole public-gate runs
+(`scripts/ci/board_05_unattended.py --seeds 42,7,1337`): generation, the
+harness's `kct route`, its own preparation (fiducials, board ID, silkscreen
+references) and every gate on the pinned toolchain. The three prepared boards
+are byte-identical (SHA-256 `1906ff52…`), the prepared seed-42 board equals an
+independent route plus `--grade-only` of the same tree, copper and label LVS
+are clean, and no route log carries a wall-clock bound. **The mask-skipped
+nightly gate reads 0 errors / 0 warnings on every seed and exits 0.**
+
+The full JLCPCB check (mask pass on, complete coverage) on the seed-42 board
+reports 5 errors, 1 warning and 257 infos; against the `fe02da7e0` board the
+only difference is the `nFAULT` staircase warning, which is gone. The five
+mask errors (track entries at U2/13, J3/3, U3/7, RV1/2 and R4/2) and the `+5V`
+weld-via warning at U2/16 are unchanged. The skip stays and no allowance was
+added (operator ruling, option a).
+
+Board 02 (`tests/router/test_board02_manufacturable_baseline.py`) moves under
+the via guard, not under the seam: routing its gate command with only
+`_resolve_route_mask_via_clearance` returning `None` measures the old pin
+(22, 90, 20, 318.87) exactly, and the guard on at this tree measures
+(22, 80, 16, 317.94) on seeds 42, 43 and 44. Five of the eight signal nets
+re-route around refused via seats (`NODE_A` 8 to 4 vias, `NODE_B` 2 to 4,
+`NODE_D` 2 to 0, `NODE_C` +2.061 mm, `LINE_A`'s seat moves; `LINE_B`, `LINE_C`
+and `LINE_D` identical). Native DRC on the pinned image is 0 violations and
+0 unconnected on both boards, 10/10 nets and 24/24 connections, and
+`kct check --mfr jlcpcb-tier1` reports `mask_to_copper` errors 9 to 1 and
+warnings 4 to 0 (31 to 26 warnings overall, none added). The pin follows the
+guard; the note under `EXPECTED_LENGTH` carries the measurements.
+
+The other from-scratch regression gates on the same tree, each run as its CI
+job script (`scripts/ci/jobs/*.sh`, `KCT_KICAD_DOCKER=1`, seed 42):
+
+| Gate | Result | Reading |
+| --- | --- | --- |
+| Board 06, `diffpair-routing-regression.sh` | exit 0 | DRC error count 0 (allowed 0), reach 21/21, the three diff-pair rules exercised, 0 identity-allowed, 0 unallowed; re-route 674.6 s |
+| Board 07, `matchgroup-routing-regression.sh` | exit 0 | DRC error count 0 (allowed 0), reach 31/31, the match-group rule exercised, 0 identity-allowed, 0 unallowed |
+| Board 03, `board-03-end-to-end.sh` | exit 1 | the recipe's preflight DRC fails on `mask_to_copper` 71 errors / 79 warnings / 314 infos (`Overall: FAIL`) |
+
+Board 03's failure is main's, not this tree's: the `Board 03 End-to-End
+(LVS-only)` job of main's CI run 46313082171 (head `bffc2e42f`) fails with the
+same line, `mask_to_copper: 71 errors, 79 warnings, 314 infos`. The same run
+also fails `Routed PCB DRC Check` and `Test (extended)`; both diff-pair and
+match-group regression jobs pass there, as they do here.
