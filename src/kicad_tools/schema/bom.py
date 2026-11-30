@@ -193,12 +193,13 @@ class BOM:
     def dnp_count(self) -> int:
         return len([i for i in self.items if i.dnp])
 
-    def grouped(self, by: str = "value+footprint") -> list[BOMGroup]:
+    def grouped(self, by: str = "value+footprint", *, include_dnp: bool = True) -> list[BOMGroup]:
         """
         Group items by specified criteria.
 
         Args:
-            by: Grouping mode - "value+footprint", "value", "footprint", "mpn"
+            by: Grouping mode - "value+footprint", "value", "footprint", "mpn", or "value+footprint+lcsc".
+            include_dnp: Keep unpopulated components in the groups.
 
         Returns:
             List of BOMGroup
@@ -207,12 +208,14 @@ class BOM:
 
         for item in self.items:
             # Skip virtual components
-            if item.is_virtual:
+            if item.is_virtual or (not include_dnp and item.dnp):
                 continue
 
             # Create group key
             if by == "value+footprint":
                 key = f"{item.value}|{item.footprint}"
+            elif by == "value+footprint+lcsc":
+                key = f"{item.value}|{item.footprint}|{item.lcsc.upper()}"
             elif by == "value":
                 key = item.value
             elif by == "footprint":

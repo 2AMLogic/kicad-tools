@@ -273,3 +273,13 @@ def test_own_pour_thermal_still_rejects_a_custom_pad():
     from kicad_tools.validate.mask_copper import _WITHIN_OWN_PAD_OWNER_KINDS
 
     assert "pad:custom" not in _WITHIN_OWN_PAD_OWNER_KINDS
+
+
+@pytest.mark.parametrize("end_y,expected_entry", [(0, True), (-2.1, False)])
+def test_offset_fuse_entry_uses_track_centerline(end_y, expected_entry):
+    pad = Point(0, 0).buffer(1.65, quad_segs=64)
+    copper, source = track((0.30, -7.70), (0.30, end_y), width=4.0)
+    result, measurement = _only(_geometry(copper, pad=pad, owner_kind="pad:circle", extra=source))
+    assert measurement.own_pad_entry is expected_entry
+    assert measurement.relation == "overlap"
+    assert _severity(result) == "error"

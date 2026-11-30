@@ -1935,6 +1935,36 @@ def _export_project(tmp_path, order: str | None = None, c1: list[str] | None = N
 class TestPreflightMountingHoleFit:
     """Snap-in mounting holes vs a sourced drawing and the fab's finished-hole interval."""
 
+    def test_diameter_only_reports_every_relay_terminal(self, tmp_path):
+        pads = ["A1", "A2", "13", "14", "21"]
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {
+                "K1": [
+                    _tht_pad_at(pad, 1.50 if pad == "21" else 1.35, i * 5)
+                    for i, pad in enumerate(pads)
+                ]
+            },
+        )
+        entries = (
+            "  - ref: K1\n    part: 1393258-5\n    mounting_holes:\n"
+            "      pads: [A1, A2, '13', '14', '21', '22']\n"
+            "      hole_diameter: {min_mm: 1.30, max_mm: 1.40}\n"
+            "      source: TE SR2M PCB layout\n"
+        )
+        _write_lead_spec(tmp_path, entries, _snap_in_order_yaml(lower_mm="-0.05", upper_mm="0.05"))
+        result = _run_mounting_fit(pcb)
+        assert result.status == "FAIL"
+        assert {row["pad"]: row["status"] for row in result.data["diameters"]} == {
+            "A1": "pass",
+            "A2": "pass",
+            "13": "pass",
+            "14": "pass",
+            "21": "fail",
+            "22": "unassessed",
+        }
+        assert result.data["pitch"] == []
+
     @pytest.mark.parametrize(
         ("second_y", "side"),
         [(5.08, "upper"), (4.92, "lower"), (5.05, None), (4.95, None)],

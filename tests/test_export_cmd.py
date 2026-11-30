@@ -1341,6 +1341,17 @@ _EXPORT_PASS_THROUGH_CASES = {
     "include_tht": (["--include-tht"], True),
     "via_land_overlap": (["--via-land-overlap"], True),
     "verify_reviewed_copper": (["--verify-reviewed-copper"], True),
+    # Issue #10995: the exposed space screen's four inputs, all or none.
+    "exposed_space_reduction_pct": (["--exposed-space-reduction", "30"], 30.0),
+    "exposed_space_target_mm": (["--exposed-space-target", "2.5"], 2.5),
+    "exposed_space_reduction_source": (
+        ["--exposed-space-reduction-source", "https://fab.example/tolerances"],
+        "https://fab.example/tolerances",
+    ),
+    "exposed_space_target_source": (
+        ["--exposed-space-target-source", "project routing class"],
+        "project routing class",
+    ),
     "output_format": (["--format", "json"], "json"),
 }
 
@@ -1418,3 +1429,120 @@ def test_use_project_rules_needs_project_and_gerbers_for_explicit_verification(t
     assert main([*args, "--no-gerbers", "--verify-reviewed-copper"]) == 1
     assert "cannot be combined" in capsys.readouterr().err
     assert not out.exists()
+
+
+# Issue #10995: the exposed space screen has no defaults, so its four inputs
+# are all-or-nothing and a bad value is refused before any output exists.
+_EXPOSED_SPACE_ALL = [
+    "--exposed-space-reduction",
+    "30",
+    "--exposed-space-target",
+    "2.5",
+    "--exposed-space-reduction-source",
+    "https://fab.example/tolerances",
+    "--exposed-space-target-source",
+    "project routing class",
+]
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        (["--exposed-space-reduction", "30"], "space_target_source"),
+        (["--exposed-space-target", "2.5"], "space_reduction_pct, target_mm"),
+        (
+            ["--exposed-space-reduction", "30", "--exposed-space-target-source", "class"],
+            "missing target_mm, space_reduction_source",
+        ),
+        (
+            ["--exposed-space-reduction", "0", *_EXPOSED_SPACE_ALL[2:]],
+            "space_reduction_pct must be strictly between 0 and 100",
+        ),
+        (
+            ["--exposed-space-reduction", "100", *_EXPOSED_SPACE_ALL[2:]],
+            "space_reduction_pct must be strictly between 0 and 100",
+        ),
+        (
+            ["--exposed-space-reduction", "nan", *_EXPOSED_SPACE_ALL[2:]],
+            "space_reduction_pct must be finite",
+        ),
+        (
+            [*_EXPOSED_SPACE_ALL[:2], "--exposed-space-target", "0", *_EXPOSED_SPACE_ALL[4:]],
+            "target_mm must be positive",
+        ),
+        (
+            [
+                *_EXPOSED_SPACE_ALL[:6],
+                "--exposed-space-reduction-source",
+                "  ",
+                *_EXPOSED_SPACE_ALL[6:],
+            ],
+            "space_reduction_source",
+        ),
+    ],
+)
+def test_exposed_space_screen_fails_closed_before_any_output(tmp_path, capsys, flags, expected):
+    from kicad_tools.cli.export_cmd import main
+
+    pcb = tmp_path / "board.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+    out = tmp_path / "out"
+    assert main([str(pcb), "-o", str(out), *flags]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("Error: --exposed-space-*: ")
+    assert expected in err
+    assert not out.exists()
+
+
+def test_exposed_space_screen_inputs_reach_the_package(tmp_path, monkeypatch):
+    from kicad_tools.export.exposed_space_screen import SpaceReduction
+    from kicad_tools.export.manufacturing import ManufacturingPackage, ManufacturingResult
+
+    pcb = tmp_path / "board.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+    seen = []
+
+    def dry_run(package, output_dir, dry_run):
+        seen.append(package.config.exposed_space)
+        return ManufacturingResult(output_dir=output_dir)
+
+    monkeypatch.setattr(ManufacturingPackage, "export", dry_run)
+    assert export_main([str(pcb), "--dry-run"]) == 0
+    assert export_main([str(pcb), "--dry-run", *_EXPOSED_SPACE_ALL]) == 0
+    assert seen == [
+        None,
+        SpaceReduction(30.0, 2.5, "https://fab.example/tolerances", "project routing class"),
+    ]
+
+
+def test_exposed_space_screen_help_states_the_model():
+    from kicad_tools.cli.export_cmd import build_parser
+    from kicad_tools.cli.parser import create_parser
+
+    export = _unified_export_subparser(create_parser())
+    for parser in (build_parser(), export):
+        text = " ".join(a.help or "" for a in parser._actions if a.option_strings)
+        assert "exposed_space_screen" in text
+        assert "layout target, not an insulation verdict" in text
+        assert "submitted-artwork minimum and track-width tolerances are separate inputs" in text
+        assert "All four --exposed-space-* options are required together" in text
+        assert "does not run it" in text
+
+
+def test_exposed_space_screen_flags_forward_through_the_unified_cli(tmp_path, monkeypatch):
+    """Issue #6895: every ``--exposed-space-*`` value survives ``kct export``."""
+    from kicad_tools.cli import main as cli_main
+    from kicad_tools.cli.export_cmd import build_parser
+
+    pcb = tmp_path / "board.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+    captured = {}
+    monkeypatch.setattr(
+        "kicad_tools.cli.export_cmd.main", lambda argv=None: captured.setdefault("argv", argv) and 0
+    )
+    assert cli_main(["export", str(pcb), *_EXPOSED_SPACE_ALL]) == 0
+    ns = build_parser().parse_args(captured["argv"])
+    assert ns.exposed_space_reduction_pct == 30.0
+    assert ns.exposed_space_target_mm == 2.5
+    assert ns.exposed_space_reduction_source == "https://fab.example/tolerances"
+    assert ns.exposed_space_target_source == "project routing class"
