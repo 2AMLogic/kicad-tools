@@ -14,8 +14,81 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - [2026-02](work_log/WORK_LOG_2026-02.md)
 - [2026-01](work_log/WORK_LOG_2026-01.md)
 
+## Entries
+
 ### 2026-11-30
 
+- **Issue #11025** (closed): Reroute pad-ended pour slots to existing same-net copper
+- **PR #11032**: feat: reroute pad-ended pour-slot runs to same-net copper
+- **Issue #11054** (closed): BoardRulesCollisionChecker fails open on an unresolvable neighbour net name or a missing grid
+- **PR #11061**: fix: fail closed in BoardRulesCollisionChecker on unnamed neighbour nets and a missing grid
+- **Issue #11021** (closed): Verify numbered multi-pad connector lands against the manufacturer drawing
+- **PR #11036**: feat: verify numbered multi-pad SMD lands and paste apertures in preflight
+- **Issue #10969** (closed): Editable ZIP provenance rejects a stray reinforcement record but not a stray current-paths declaration
+- **PR #11058**: fix: reject stray current-path declarations inside kicad_project.zip
+- **Issue #10647** (closed): config-resolver.sh passes config tiers as single jq arguments, so a >128 KiB defaults tier breaks create-issue.sh on Linux
+- **Issue #11052** (closed): Pin the remaining #11023 acceptance cases: direct one-pad and conflicting-declaration land-pattern rows
+- **PR #11057**: test(preflight): pin one-pad and conflicting-declaration SMD land-pattern rows
+- **Issue #11043** (closed): path_ampacity: the static per-barrel sharing failure does not name a reinforcement-wire endpoint
+- **PR #11056**: fix(validate): name a reinforcement-wire endpoint in the per-barrel via-row sharing failure
+- **Issue #11044** (closed): Classify the test-only #11003 repair in the changelog ledger so Board 03 CI can pass
+- **PR #11055**: chore(changelog): classify test-only #11003 as internal in the gap-report ledger
+- **Issue #11029** (closed): Check combined pulse fusing on copper shared by current-path operating cases
+- **PR #11033**: Check combined pulse fusing on shared current paths
+- **Issue #11035** (closed): export: forward empty --exposed-space-*-source strings and catch zlib.error per zip member
+- **PR #11045**: fix: forward empty exposed-space sources and isolate bad zip members
+- **Issue #11038** (closed): Pin the mask entry diagnostic's exact-pad-edge endpoint case (fixture was nudged instead)
+- **PR #11049**: test(mask): pin own_pad_entry's reading of an authored end on the opening edge
+- **Issue #10973** (closed): Check the JLCPCB minimum plated-slot length against its tool width
+- **PR #10974**: Check plated slot length against JLCPCB's 2:1 minimum
+- **Issue #11031** (closed): Committed board manifests still carry the retired ordered-copper provenance pair
+- **PR #11046**: chore(boards): regenerate Board 07's bundle so its manifest drops the retired ordered-copper pair
+- **Issue #11051** (closed): Document the finished-width receipt's physical.finding_groups field in docs/reference/cli.md
+- **PR #11059**: docs: describe finished-width finding_groups receipt field in cli.md
+- **Issue #10987** (closed): Pour-slot check flags a track wholly inside its own copper pad
+- **PR #11009**: fix: clip the pour-slot strip to track runs outside same-net pad copper
+- **Issue #11018** (closed): Document and test the coverage/WARN consequence of incomplete reinforcement backing attribution
+- **PR #11047**: docs: state that incomplete span backing makes the reinforcement report WARN
+- **Issue #11030** (closed): Refresh archived Board 03 native reports with the board that was checked
+- **PR #11037**: fix(boards): publish Board 03 native reports from the shipped board
+- **Issue #10980** (closed): optimize-traces staircase compression may ignore conditional .kicad_dru clearances
+- **PR #10990**: fix: enforce conditional .kicad_dru clearances in optimize-traces
+- **Issue #11010** (closed): Diagnose fixed pad channels that cannot fit their finished-width escape traces
+- **PR #11017**: feat: diagnose fixed pad channels at finished trace width
+- **Issue #11034** (closed): Add combined-demand availability tests for unverified stock, alternatives, and CLI output
+- **PR #11039**: fix(parts): show row quantity beside combined demand in availability low-stock lines
+- **Issue #11023** (closed): Preflight omits a placement missing a pad when its MPN drawing is inherited
+- **PR #11024**: fix(preflight): retain placements with missing pads on inherited drawings
+- **Issue #10927** (closed): Check the hottest member of a mixed-layer parallel current path
+- **PR #10938**: feat: screen individual parallel tracks for temperature rise
+- **Issue #10955** (closed): path_ampacity: identify reinforcement-wire endpoints at failing series layer transfers
+- **PR #10956**: fix(validate): identify wire anchors at failing layer transfers
+- **Issue #10981** (closed): Assert the unmodeled-attachment message in the multi-track terminal case
+- **PR #10982**: test: assert unmodeled-attachment message for the second-track terminal case
+- **Issue #10939** (closed): Editable ZIP's power sidecars are not bound to the inputs the check gate actually used
+- **PR #10948**: fix: bind editable PCB power records to their checked inputs
+- **Issue #10989** (closed): via-current-capacity.md: the ladder aside names the wrong barrel and the wrong cause
+- **PR #10996**: docs: pin case and port orientation in the via row-sharing comparative aside
+- **Issue #11001** (closed): Assembly preflight: check simultaneous fit of two straight round leads across component pitch tolerance
+- **PR #11006**: Check simultaneous fit of two straight round leads in assembly preflight
+- **Issue #11011** (closed): Identify the source tracks when current-path loop branches report the same junctions and layer
+- **PR #11012**: Identify source tracks in current-path loop diagnostics
+- **Issue #10936** (closed): CPL moves a through-hole component when only its land artwork changes
+- **PR #10940**: Keep verified footprint body centers in assembly placement files
+- **Issue #10995** (closed): Screen exposed copper spacing against a sourced conductor-space reduction
+- **PR #11005**: feat: screen exposed copper spacing at a sourced conductor-space reduction
+- **Issue #10977** (closed): Use authored trace endpoints when identifying an entry into its own mask opening
+- **PR #10978**: Use source track endpoints in same-net mask diagnostics
+- **Issue #10975** (closed): Measure same-net copper backing under a plotted reinforcement strip
+- **PR #10976**: Measure copper backing beneath reinforcement strip openings
+- **Issue #11019** (closed): Copper repair voltage-map audit can accept a worsening through-air clearance across a slot
+- **PR #11020**: Reject copper edits that worsen the air gap across a slot
+- **Issue #10998** (closed): Assembly preflight: allow diameter-only mounting-hole checks on multi-pin parts
+- **PR #11000**: Check every specified terminal in diameter-only mounting patterns
+- **Issue #10993** (closed): Check availability against combined fitted demand for each order code
+- **PR #10994**: fix: check stock and pricing against combined order-code demand
+- **Issue #10983** (closed): Ordered-copper receipt stamps one hard-coded verification date for every JLCPCB build
+- **PR #10991**: fix: cite the matched copper entry's provenance on the ordered-copper receipt
 - **PR #11007**: test: assert fallback_source in finished-width lower-bound parity test
 - **Issue #11016** (closed): Identify external outline versus internal cutout at the nearest creepage edge witness
 - **Issue #11003** (closed): Finished-width parity test compares three values with a four-field tolerance binding

@@ -501,10 +501,15 @@ def list_symbols(sexp: SExp) -> list[dict]:
     return symbols
 
 
+def schematic_backup_path(path: Path) -> Path:
+    """Return the timestamped backup name beside a schematic."""
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    return path.parent / f"{path.stem}_backup_{timestamp}{path.suffix}"
+
+
 def create_backup(path: Path) -> Path:
     """Create a backup of the file."""
-    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
-    backup_path = path.parent / f"{path.stem}_backup_{timestamp}{path.suffix}"
+    backup_path = schematic_backup_path(path)
     shutil.copy2(path, backup_path)
     return backup_path
 

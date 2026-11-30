@@ -369,16 +369,146 @@ def test_undecided_condition_is_conservative(tmp_path: Path):
     assert len(_coords(out, "/SCAP_POS")) == 3
 
 
-def test_malformed_dru_fails_closed(tmp_path: Path):
-    """When .kicad_dru fails to parse (dru_error set), rewrites fail closed."""
+_MALFORMED_DRU = '(version 1)\n(rule "broken" (condition "A.NetName ==\n'
+
+
+def _forbid_zone_refill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fail the test if optimize-traces reaches the post-write kicad-cli refill."""
+    from kicad_tools.cli import optimize_cmd
+
+    def _unexpected(*_args, **_kwargs):
+        raise AssertionError("kicad-cli zone refill must not run when .kicad_dru is refused")
+
+    monkeypatch.setattr(optimize_cmd, "_refill_written_board", _unexpected)
+
+
+def _write_board_with_dru(tmp_path: Path, dru_text: str) -> tuple[Path, Path, str]:
     pcb = tmp_path / "b.kicad_pcb"
-    pcb.write_text(_staircase_pcb())
+    original = _staircase_pcb()
+    pcb.write_text(original)
     (tmp_path / "b.kicad_pro").write_text(_PROJECT_JSON)
-    (tmp_path / "b.kicad_dru").write_text('(version 1)\n(rule "broken" (condition "A.NetName ==\n')
+    dru = tmp_path / "b.kicad_dru"
+    dru.write_text(dru_text)
+    return pcb, dru, original
+
+
+@pytest.mark.parametrize("verbosity", [[], ["--verbose"], ["--quiet"]])
+def test_malformed_dru_fails_closed(tmp_path: Path, capsys, monkeypatch, verbosity: list[str]):
+    """When .kicad_dru fails to parse, optimize-traces refuses with a diagnostic
+    naming the file and the reason, writes nothing, and exits 1 (Issue #11053)."""
+    _forbid_zone_refill(monkeypatch)
+    pcb, dru, original = _write_board_with_dru(tmp_path, _MALFORMED_DRU)
 
     out = tmp_path / "out.kicad_pcb"
-    assert main([str(pcb), "-o", str(out), "--quiet"]) == 0
-    assert len(_coords(out, "/SCAP_POS")) == 3
+    assert main([str(pcb), "-o", str(out), *verbosity]) == 1
+    assert not out.exists()
+    assert not (tmp_path / "out.kicad_dru").exists()
+    assert not (tmp_path / "out.kicad_pro").exists()
+    assert pcb.read_text(encoding="utf-8") == original
+
+    err = capsys.readouterr().err
+    error_lines = [ln for ln in err.splitlines() if ln.startswith("Error: ")]
+    assert len(error_lines) == 1, err
+    assert str(dru) in error_lines[0]
+    assert "does not parse" in error_lines[0]
+    # The route-auto netclass fallback does not apply: optimize-traces refused to run.
+    assert "route-auto" not in err
+    assert "falls back" not in err
+
+
+def test_malformed_dru_json_mode_emits_error_document(tmp_path: Path, capsys, monkeypatch):
+    """--format json prints exactly one error document on stdout and exits 1."""
+    _forbid_zone_refill(monkeypatch)
+    pcb, dru, _original = _write_board_with_dru(tmp_path, _MALFORMED_DRU)
+
+    out = tmp_path / "out.kicad_pcb"
+    assert main([str(pcb), "-o", str(out), "--format", "json"]) == 1
+    assert not out.exists()
+
+    captured = capsys.readouterr()
+    doc = json.loads(captured.out)
+    assert doc["command"] == "optimize-traces"
+    assert doc["pcb"] == str(pcb)
+    assert doc["saved"] is False
+    assert doc["success"] is False
+    assert str(dru) in doc["error"]
+    assert "does not parse" in doc["error"]
+    assert "route-auto" not in doc["error"]
+
+
+def test_malformed_dru_via_project_flag_names_that_dru(tmp_path: Path, capsys, monkeypatch):
+    """--project pointing at another directory reports that directory's .kicad_dru path."""
+    _forbid_zone_refill(monkeypatch)
+    board_dir = tmp_path / "board"
+    board_dir.mkdir()
+    pcb = board_dir / "b.kicad_pcb"
+    pcb.write_text(_staircase_pcb())
+
+    proj_dir = tmp_path / "project"
+    proj_dir.mkdir()
+    pro = proj_dir / "custom.kicad_pro"
+    pro.write_text(_PROJECT_JSON)
+    (proj_dir / "custom.kicad_dru").write_text(_MALFORMED_DRU)
+
+    out = board_dir / "out.kicad_pcb"
+    assert main([str(pcb), "--project", str(pro), "-o", str(out), "--quiet"]) == 1
+    assert not out.exists()
+
+    err = capsys.readouterr().err
+    assert str(proj_dir / "custom.kicad_dru") in err
+    assert "does not parse" in err
+
+
+@pytest.mark.parametrize(
+    ("dru_text", "reason_fragment"),
+    [
+        (
+            '(version 1)\n(rule "odd" (condition "A.NetName == \'X\'")\n'
+            "  (constraint teleport_distance (min 1mm)))\n",
+            "rule 'odd' has an unknown constraint 'teleport_distance'",
+        ),
+        (
+            '(version 1)\n(rule "odd" (condition "A.NetName == \'X\'")\n'
+            "  (constraint clearance (min 1mm)) (severity zappy))\n",
+            "rule 'odd' has an unknown severity 'zappy'",
+        ),
+    ],
+)
+def test_unknown_dru_constraint_or_severity_refuses(
+    tmp_path: Path, capsys, monkeypatch, dru_text: str, reason_fragment: str
+):
+    """A .kicad_dru kicad-cli would discard whole is refused, naming the offending rule."""
+    _forbid_zone_refill(monkeypatch)
+    pcb, dru, _original = _write_board_with_dru(tmp_path, dru_text)
+
+    out = tmp_path / "out.kicad_pcb"
+    assert main([str(pcb), "-o", str(out), "--quiet"]) == 1
+    assert not out.exists()
+
+    err = capsys.readouterr().err
+    assert str(dru) in err
+    assert reason_fragment in err
+
+
+def test_malformed_dru_dry_run_refuses(tmp_path: Path, capsys, monkeypatch):
+    """--dry-run does not bypass the refusal: exit 1 with the same diagnostic."""
+    _forbid_zone_refill(monkeypatch)
+    pcb, dru, _original = _write_board_with_dru(tmp_path, _MALFORMED_DRU)
+
+    assert main([str(pcb), "--dry-run", "--quiet"]) == 1
+    err = capsys.readouterr().err
+    assert str(dru) in err
+    assert "does not parse" in err
+
+
+def test_malformed_dru_in_place_leaves_input_unchanged(tmp_path: Path, capsys, monkeypatch):
+    """An in-place invocation (no -o) leaves the input board byte-for-byte unchanged."""
+    _forbid_zone_refill(monkeypatch)
+    pcb, dru, original = _write_board_with_dru(tmp_path, _MALFORMED_DRU)
+
+    assert main([str(pcb), "--quiet"]) == 1
+    assert pcb.read_text(encoding="utf-8") == original
+    assert str(dru) in capsys.readouterr().err
 
 
 def test_project_flag_honours_non_sibling_dru(tmp_path: Path):
