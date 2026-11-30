@@ -57,10 +57,17 @@ would run beside any track for longer than that threshold is refused whether
 or not one of its segments is parallel to it: an alternating sequence of short
 diagonals clears the parallel-track detector and still excludes the pour.
 Each track so met joins the floors and the junction is searched again.
+
+Issue #11094: clearing the slot census is no evidence that the pour returned.
+A referee that accepts a ``goal`` keyword is told, for a spread, a reroute or
+a bus re-pitch, the gaps the edit means to fill (:class:`PourSlotGap`), so it
+can refuse an edit whose refilled fill does not come back there.  A packing
+removes the strip on purpose and is refereed without a goal.
 """
 
 from __future__ import annotations
 
+import inspect
 import math
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -104,7 +111,88 @@ _REROUTE_FLOOR_TRIES = 2
 _STRAND_MARGIN_MM = 0.01
 
 #: ``referee(pcb)`` -> ``{category: count}`` or ``None`` when it cannot run.
-Referee = Callable[[Any], "Mapping[str, int] | None"]
+#: Issue #11094: a referee that accepts a ``goal`` keyword is passed one for
+#: a spread, a reroute or a bus re-pitch -- the :class:`PourSlotGap` tuple the
+#: edit means to fill -- through :func:`_referee_score`; one that does not is
+#: called with the board alone, as before.
+Referee = Callable[..., "Mapping[str, int] | None"]
+
+#: One run of a slot pair as plain data: ``((x1, y1), (x2, y2), width)``.
+_Run = tuple[tuple[float, float], tuple[float, float], float]
+
+
+@dataclass(frozen=True)
+class PourSlotGap:
+    """The strip between a slot pair's runs that an edit means to fill (Issue #11094).
+
+    Plain coordinates of the two runs as they are *before* the edit, so a
+    referee can measure the refilled pour inside the gap whatever the edit
+    does to the board afterwards.
+    """
+
+    layer: str
+    first: _Run
+    second: _Run
+    nets: tuple[str, str]
+    location: tuple[float, float]
+
+    @classmethod
+    def of(cls, pair: PourSlotPair) -> PourSlotGap:
+        def run(s: Any) -> _Run:
+            return (s.start[0], s.start[1]), (s.end[0], s.end[1]), s.width
+
+        return cls(
+            pair.layer,
+            run(pair.first),
+            run(pair.second),
+            (pair.first.net_name, pair.second.net_name),
+            pair.location,
+        )
+
+    @property
+    def where(self) -> str:
+        """``<layer> (x, y)`` at the middle of the gap, as a reason names it."""
+        return f"{self.layer} ({self.location[0]:.2f}, {self.location[1]:.2f})"
+
+    def window(self) -> Any:
+        """The gap between the two runs over their overlap, less the runs' copper."""
+        from shapely.geometry import LineString, Polygon  # type: ignore[import-untyped]
+
+        (a0, a1, aw), (b0, b1, bw) = self.first, self.second
+        la = math.dist(a0, a1)
+        if la <= 0 or math.dist(b0, b1) <= 0:
+            return Polygon()
+        ux, uy = (a1[0] - a0[0]) / la, (a1[1] - a0[1]) / la
+
+        # b's ends in a's frame: t along a, d to its left.
+        def frame(p: tuple[float, float]) -> tuple[float, float]:
+            rx, ry = p[0] - a0[0], p[1] - a0[1]
+            return rx * ux + ry * uy, -rx * uy + ry * ux
+
+        tb0, db0 = frame(b0)
+        tb1, db1 = frame(b1)
+        t0, t1 = max(0.0, min(tb0, tb1)), min(la, max(tb0, tb1))
+        if t1 <= t0:
+            return Polygon()
+        side = 1.0 if db0 + db1 >= 0 else -1.0  # the side of a that b lies on
+        slope = (db1 - db0) / (tb1 - tb0) if tb1 != tb0 else 0.0
+
+        def at(t: float, d: float) -> tuple[float, float]:
+            return a0[0] + ux * t - uy * d, a0[1] + uy * t + ux * d
+
+        def separation(t: float) -> float:
+            return db0 + slope * (t - tb0)
+
+        strip = Polygon(
+            [
+                at(t0, side * aw / 2),
+                at(t1, side * aw / 2),
+                at(t1, separation(t1) - side * bw / 2),
+                at(t0, separation(t0) - side * bw / 2),
+            ]
+        )
+        copper = LineString([a0, a1]).buffer(aw / 2) | LineString([b0, b1]).buffer(bw / 2)
+        return (strip if strip.is_valid else strip.buffer(0)).difference(copper)
 
 
 @dataclass
@@ -400,6 +488,24 @@ def _no_worse(after: Mapping[str, int], baseline: Mapping[str, int]) -> bool:
     return all(after.get(k, 0) <= baseline.get(k, 0) for k in set(after) | set(baseline))
 
 
+def _takes_goal(referee: Referee) -> bool:
+    """Whether ``referee`` accepts the ``goal`` keyword of :func:`_referee_score`."""
+    try:
+        params = inspect.signature(referee).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(p.kind is p.VAR_KEYWORD or p.name == "goal" for p in params)
+
+
+def _referee_score(
+    referee: Referee, pcb: Any, gaps: tuple[PourSlotGap, ...] = ()
+) -> Mapping[str, int] | None:
+    """``referee(pcb)``, telling a referee that takes ``goal`` what the edit means to fill."""
+    if gaps and _takes_goal(referee):
+        return referee(pcb, goal=gaps)
+    return referee(pcb)
+
+
 def _regressed_reason(score: Mapping[str, int], baseline: Mapping[str, int]) -> str:
     """``referee rejected (<category> +<n>, ...)`` naming each count that rose.
 
@@ -629,7 +735,7 @@ def _pad_end(pcb: Any, mover: Any) -> tuple[str, str] | None:
     ``_pad_positions`` refuses a shift on a bounding-circle test; the reroute
     needs the pad the run actually bonds to, so the copper land is tested.
     """
-    from shapely.geometry import Point  # type: ignore[import-untyped]
+    from shapely.geometry import Point
 
     from kicad_tools.router.link_router import terminal_for_pad
 
@@ -895,6 +1001,7 @@ def _reroute_pad_run(
     ref, number = fixed
     layer, net_number, net_name = mover.layer, mover.net_number, mover.net_name
     rules = _reroute_rules(pcb, mover, pair, clearances)
+    gap = PourSlotGap.of(pair)  # the corridor the approach is meant to open
     origin = pcb.board_origin
 
     # Cutting and re-adding a refused track mints a new KiCad UUID. Search
@@ -1097,7 +1204,7 @@ def _reroute_pad_run(
             if not _reduces_slots(current, _slots(trial, clearances)):
                 trial.remove_segments(added)
                 continue
-            score = referee(trial)
+            score = _referee_score(referee, trial, (gap,))
             if score is not None and _no_worse(score, baseline):
                 length = sum(math.hypot(x2 - x1, y2 - y1) for x1, y1, x2, y2, _ in route.segments)
                 added = _add_approach(pcb, route.segments, mover)
@@ -1190,10 +1297,13 @@ def cleanup_pour_slots(
             if bkey in dead_buses:
                 continue
             bus_step = True
+            gaps = tuple(PourSlotGap.of(p) for p in bus_pairs)
             done, why = _repitch_bus(pcb, runs, bus_pairs, pads, movable_nets)
             if done is not None:
                 after = _slots(pcb, netclass_clearances)
-                score = referee(pcb) if _reduces_slots(current, after) else None
+                score = (
+                    _referee_score(referee, pcb, gaps) if _reduces_slots(current, after) else None
+                )
                 if score is not None and _no_worse(score, baseline):
                     baseline = dict(score)
                     result.buses_repitched += 1
@@ -1224,6 +1334,7 @@ def cleanup_pour_slots(
         if not mover_nets:
             last_why = "neither net selected for editing"
         reroute_reasons = []
+        shift_rejection = None
         for mover_net in mover_nets:
             for kind in ("spread", "pack") if pack else ("spread",):
                 # An undone attempt re-adds fresh segment objects, so look the
@@ -1240,6 +1351,7 @@ def cleanup_pour_slots(
                 )
                 if cur is None:
                     break
+                gap = PourSlotGap.of(cur)
                 mover, anchor = cur.first, cur.second
                 if mover.net_name != mover_net:
                     mover, anchor = anchor, mover
@@ -1280,7 +1392,12 @@ def cleanup_pour_slots(
                     continue
                 done = _apply(pcb, plan)
                 after = _slots(pcb, netclass_clearances)
-                score = referee(pcb) if _reduces_slots(current, after) else None
+                # A packing removes the strip on purpose, so no gap is meant to fill.
+                score = (
+                    _referee_score(referee, pcb, () if kind == "pack" else (gap,))
+                    if _reduces_slots(current, after)
+                    else None
+                )
                 if score is not None and _no_worse(score, baseline):
                     baseline = dict(score)
                     if kind == "spread":
@@ -1292,6 +1409,7 @@ def cleanup_pour_slots(
                 _undo(pcb, done)
                 if score is not None:
                     last_why = _regressed_reason(score, baseline)
+                    shift_rejection = last_why
             if resolved:
                 break
         if not resolved:
@@ -1299,6 +1417,10 @@ def cleanup_pour_slots(
             result.left_alone += 1
             if reroute_reasons:
                 last_why = "endpoint on a pad; reroute " + " / ".join(reroute_reasons)
+                if shift_rejection:
+                    # Issue #11094: the other run's shift was viable but refused
+                    # on its counts; say so rather than drop it for the reroute.
+                    last_why += f"; shift {shift_rejection}"
             result.left_alone_reasons.append(last_why)
 
     result.pairs_after = len(current)

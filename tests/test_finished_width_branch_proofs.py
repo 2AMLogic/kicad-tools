@@ -654,12 +654,12 @@ def _stacked_board(inner_layers: int, outer_mm: float) -> str:
 
 
 @pytest.mark.parametrize(
-    ("inner_layers", "outer_mm", "expected_copper_oz", "expected_clearance_mm"),
+    ("inner_layers", "outer_mm", "expected_preset", "expected_copper_oz", "expected_clearance_mm"),
     [
-        (2, 0.105, 1.0, 0.1016),
-        (2, 0.0175, 1.0, 0.1016),
-        (2, 0.0525, 1.0, 0.1016),
-        (6, 0.035, 1.0, 0.127),
+        (2, 0.105, "4layer_1oz", 1.0, 0.1016),
+        (2, 0.0175, "4layer_1oz", 1.0, 0.1016),
+        (2, 0.0525, "4layer_1oz", 1.0, 0.1016),
+        (6, 0.035, "2layer_1oz", 1.0, 0.127),
     ],
     ids=["3oz", "half_oz", "one_and_half_oz", "8layer"],
 )
@@ -669,6 +669,7 @@ def test_unmatched_stack_inherits_no_profile_tolerance(
     native_screen,
     inner_layers,
     outer_mm,
+    expected_preset,
     expected_copper_oz,
     expected_clearance_mm,
     sidecar_tolerance,
@@ -693,8 +694,9 @@ def test_unmatched_stack_inherits_no_profile_tolerance(
     assert len(unmatched_warnings) == 1
     warning = unmatched_warnings[0]
     assert "nearest" not in warning.lower()
-    assert f"fallback {rules['copper_oz']:g} oz preset" in warning
+    assert f"fallback {expected_preset!r} preset" in warning
     assert f"({rules['min_clearance_mm']:.4f} mm min clearance)" in warning
+    assert f"({rules['layers']} layers, " in warning
     sources = {path["tolerance_source"] for path in current["paths"]}
     if sidecar_tolerance:
         assert sources == {"order_default"}
@@ -730,7 +732,11 @@ def test_cli_unmatched_stack_receipt_names_selected_preset_and_clearance(
     three_oz_warning = three_oz_current["notes"][0]
     assert three_oz_warning["severity"] == "warning"
     assert "nearest" not in three_oz_warning["message"].lower()
-    assert "fallback 1 oz preset (0.1016 mm min clearance)" in three_oz_warning["message"]
+    assert "fallback '4layer_1oz' preset (0.1016 mm min clearance)" in three_oz_warning["message"]
+    assert (
+        f"({three_oz_rules['layers']} layers, "
+        f"{three_oz_rules['stackup_outer_oz']:g} oz outer copper)" in three_oz_warning["message"]
+    )
     assert {p["tolerance_source"] for p in three_oz_current["paths"]} == {None}
 
     # 4-layer 1.5 oz with a sidecar override: keeps the order override and names the 1 oz fallback.
@@ -754,7 +760,8 @@ def test_cli_unmatched_stack_receipt_names_selected_preset_and_clearance(
     assert len(override_current["notes"]) == 1
     assert "nearest" not in override_current["notes"][0]["message"].lower()
     assert (
-        "fallback 1 oz preset (0.1016 mm min clearance)" in override_current["notes"][0]["message"]
+        "fallback '4layer_1oz' preset (0.1016 mm min clearance)"
+        in override_current["notes"][0]["message"]
     )
     assert {p["tolerance_source"] for p in override_current["paths"]} == {"order_default"}
 
@@ -799,8 +806,10 @@ def test_cli_unmatched_stack_receipt_names_selected_preset_and_clearance(
     assert eight_current["design_rules"]["stack_resolution"] == "unmatched"
     assert eight_current["design_rules"]["copper_oz"] == pytest.approx(1.0)
     assert eight_current["design_rules"]["min_clearance_mm"] == pytest.approx(0.127)
-    assert "nearest" not in eight_current["notes"][0]["message"].lower()
-    assert "fallback 1 oz preset (0.1270 mm min clearance)" in eight_current["notes"][0]["message"]
+    eight_warning = eight_current["notes"][0]["message"]
+    assert "nearest" not in eight_warning.lower()
+    assert "fallback '2layer_1oz' preset (0.1270 mm min clearance)" in eight_warning
+    assert "(8 layers, 1 oz outer copper)" in eight_warning
 
 
 def test_declared_and_fallback_stacks_keep_the_profile_tolerance(tmp_path, native_screen):

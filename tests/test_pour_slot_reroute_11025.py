@@ -284,6 +284,8 @@ def test_unavailable_referee_refuses_before_any_reroute(tmp_path: Path):
 def no_native(monkeypatch):
     monkeypatch.setattr(optimize_cmd, "_kicad_cli_drc_counts", lambda *a, **kw: {})
     monkeypatch.setattr(optimize_cmd, "_refill_written_board", lambda *a, **kw: (True, None))
+    # The fill half of the referee (Issue #11094): nothing lost, every gap filled.
+    monkeypatch.setattr(optimize_cmd, "_make_pour_fill_referee", lambda *a, **kw: lambda p, g: {})
 
 
 def test_cli_pass_reports_and_saves_the_reroute(tmp_path: Path, no_native):

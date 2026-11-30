@@ -557,6 +557,8 @@ def _witness_cell(p: CreepagePair) -> str:
             cell += f" ({label}: {w['edge_boundary_note']})"
         else:
             cell += f" ({label})"
+        bx, by = w["point_b_mm"]
+        cell += f" [edge point {bx:.3f},{by:.3f}]"
     if "external_perimeter_clearance_mm" in w:
         cell += f", external perimeter {w['external_perimeter_clearance_mm']:.3f} mm"
         if "external_perimeter_point_a_mm" in w and "external_perimeter_point_b_mm" in w:
