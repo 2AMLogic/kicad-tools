@@ -1,11 +1,13 @@
 """Saved mixed-layer rails and controls for the DC sharing screen (Issue #10927)."""
 
+import json
 from dataclasses import replace
 
 import pytest
 
 from kicad_tools.cli.check_cmd import _print_violation, print_path_ampacity_screenings_stanza
 from kicad_tools.drc.compat import drc_results_to_report
+from kicad_tools.drc.report import parse_json_report
 from kicad_tools.manufacturers import TraceWidthTolerance, get_profile
 from kicad_tools.mcp.tools.analysis import _convert_violation
 from kicad_tools.physics.stackup import stackup_copper_oz
@@ -114,6 +116,11 @@ def test_pooled_pass_can_hide_a_hot_buried_member(tmp_path, capsys):
     assert results.errors[0].to_dict()["value_unit"] == "°C"
     assert drc_results_to_report(results).violations[0].actual_value_mm is None
     assert _convert_violation(results.errors[0], 0).required_value_mm is None
+    # Third mm-named sink: the kct-check JSON loader must not read °C as mm.
+    payload = {"summary": {}, "manufacturer": "jlcpcb", "violations": [results.errors[0].to_dict()]}
+    reloaded = parse_json_report(json.dumps(payload)).violations[0]
+    assert reloaded.actual_value_mm is None
+    assert reloaded.required_value_mm is None
     _print_violation(results.errors[0], verbose=True)
     print_path_ampacity_screenings_stanza([record])
     out = capsys.readouterr().out
