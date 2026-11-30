@@ -129,6 +129,60 @@ def clamp_board(pitch: float = FAIL_PITCH_MM, *, open_pad: bool = False) -> str:
     )
 
 
+#: The issue's four-layer controller: 70 um outer faces over 61 um inner copper
+#: (JLC041622-3313).  70 um is exactly 2 oz at the 35 um = 1 oz conversion.
+CONTROLLER_COPPER = {"F.Cu": 70, "In1.Cu": 61, "In2.Cu": 61, "B.Cu": 70}
+_PREPREG = (
+    '(layer "prepreg {}" (type "prepreg") (thickness 0.2) (material "FR4") '
+    "(epsilon_r 4.5) (loss_tangent 0.02))"
+)
+_CORE = (
+    '(layer "core 1" (type "core") (thickness 1.0) (material "FR4") '
+    "(epsilon_r 4.5) (loss_tangent 0.02))"
+)
+
+
+def _four_layer(board: str, copper: dict[str, float] | None = None) -> str:
+    """The clamp board on four copper layers.
+
+    ``copper`` maps each copper layer to its declared thickness in um and is
+    written as the board's ``(setup (stackup ...))``; a copper layer the dict
+    leaves out carries no thickness.  ``None`` (the default) writes no stackup
+    at all, so the board declares no copper weight.
+    """
+    board = board.replace(
+        '(layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))',
+        '(layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) '
+        '(31 "B.Cu" signal) (44 "Edge.Cuts" user))',
+    )
+    if copper is None:
+        return board
+
+    def layer(name: str) -> str:
+        thickness = copper.get(name)
+        declared = f" (thickness {thickness / 1000:.3f})" if thickness is not None else ""
+        return f'(layer "{name}" (type "copper"){declared})'
+
+    stackup = (
+        "  (setup (stackup\n    "
+        + "\n    ".join(
+            [
+                layer("F.Cu"),
+                _PREPREG.format(1),
+                layer("In1.Cu"),
+                _CORE,
+                layer("In2.Cu"),
+                _PREPREG.format(2),
+                layer("B.Cu"),
+                '(copper_finish "ENIG")',
+                "(dielectric_constraints no)",
+            ]
+        )
+        + "\n  ) (pad_to_mask_clearance 0))\n"
+    )
+    return board.replace("(setup (pad_to_mask_clearance 0))", stackup)
+
+
 def write_sidecar(
     directory: Path,
     *,
@@ -411,6 +465,165 @@ def test_fab_without_a_recorded_tolerance_screens_no_lower_geometry(tmp_path, na
     assert (
         "unavailable for manufacturer 'oshpark'" in receipt["current_paths"]["notes"][0]["message"]
     )
+
+
+@pytest.mark.parametrize(
+    "copper",
+    [
+        pytest.param(CONTROLLER_COPPER, id="both-faces"),
+        pytest.param({"F.Cu": 70, "In1.Cu": 61, "In2.Cu": 61}, id="top-face-only"),
+    ],
+)
+@pytest.mark.parametrize("manufacturer", ["jlcpcb-tier1", "jlcpcb"])
+def test_declared_copper_stack_proves_paths_on_its_own_profile_entry(
+    tmp_path, native_screen, manufacturer, copper
+):
+    board = tmp_path / "clamp.kicad_pcb"
+    board.write_text(_four_layer(clamp_board(WIDE_PITCH_MM), copper))
+    write_sidecar(tmp_path)
+
+    receipt = _screen(board, manufacturer)
+
+    entry = get_profile(manufacturer).get_design_rules(4, 2.0)
+    assert entry.outer_copper_oz == 2.0
+    assert receipt["current_paths"]["design_rules"] == {
+        "layers": 4,
+        "copper_oz": 2.0,
+        "min_clearance_mm": entry.min_clearance_mm,
+        "min_hole_to_hole_mm": entry.min_hole_to_hole_mm,
+        "copper_source": "declared",
+        "declared_outer_copper_oz": 2.0,
+        "declared_inner_copper_oz": pytest.approx(0.061 / 0.035),
+    }
+    assert list(receipt["cases"]) == ["lower", "nominal", "upper"]
+    for path in receipt["current_paths"]["paths"]:
+        assert path["lower_case"] == "lower"
+        assert path["tolerance_source"] == "manufacturer_profile"
+        assert path["tolerance"] == entry.trace_width_tolerance.to_dict()
+    assert receipt["current_paths"]["notes"] == []
+    assert receipt["passed"] is True
+
+
+def test_board_without_a_stackup_keeps_the_documented_fallback(tmp_path, native_screen):
+    board = tmp_path / "clamp.kicad_pcb"
+    board.write_text(_four_layer(clamp_board(WIDE_PITCH_MM)))
+    write_sidecar(tmp_path)
+
+    receipt = _screen(board, "jlcpcb-tier1")
+
+    fallback = get_profile("jlcpcb-tier1").get_design_rules(4, 1.0)
+    assert fallback.outer_copper_oz == 1.0
+    assert receipt["current_paths"]["design_rules"] == {
+        "layers": 4,
+        "copper_oz": 1.0,
+        "min_clearance_mm": fallback.min_clearance_mm,
+        "min_hole_to_hole_mm": fallback.min_hole_to_hole_mm,
+        "copper_source": "fallback",
+        "declared_outer_copper_oz": None,
+        "declared_inner_copper_oz": None,
+    }
+    assert list(receipt["cases"]) == ["lower", "nominal", "upper"]
+    assert receipt["cases"]["lower"]["lower_bound"]["tolerance"] == (
+        fallback.trace_width_tolerance.to_dict()
+    )
+    assert [path["tolerance_source"] for path in receipt["current_paths"]["paths"]] == [
+        "manufacturer_profile"
+    ] * 3
+    assert receipt["current_paths"]["notes"] == []
+    assert receipt["passed"] is True
+
+
+def test_declared_stack_with_no_profile_entry_inherits_no_tolerance(tmp_path, native_screen):
+    board = tmp_path / "clamp.kicad_pcb"
+    board.write_text(
+        _four_layer(clamp_board(WIDE_PITCH_MM), {**CONTROLLER_COPPER, "F.Cu": 105, "B.Cu": 105})
+    )
+    write_sidecar(tmp_path)
+
+    receipt = _screen(board, "jlcpcb-tier1")
+
+    one_oz = get_profile("jlcpcb-tier1").get_design_rules(4, 1.0)
+    assert one_oz.trace_width_tolerance is not None
+    assert receipt["current_paths"]["design_rules"] == {
+        "layers": 4,
+        "copper_oz": 1.0,
+        "min_clearance_mm": one_oz.min_clearance_mm,
+        "min_hole_to_hole_mm": one_oz.min_hole_to_hole_mm,
+        "copper_source": "unmatched",
+        "declared_outer_copper_oz": pytest.approx(3.0),
+        "declared_inner_copper_oz": pytest.approx(0.061 / 0.035),
+    }
+    assert list(receipt["cases"]) == ["nominal", "upper"]
+    assert all("lower_mm" not in row for row in receipt["tracks"])
+    for path in receipt["current_paths"]["paths"]:
+        assert (path["lower_case"], path["tolerance"], path["tolerance_source"]) == (
+            None,
+            None,
+            None,
+        )
+        assert path["geometries"]["lower"] is None
+    notes = receipt["current_paths"]["notes"]
+    assert [note["severity"] for note in notes] == ["warning"] * 4
+    assert (notes[0]["path"], notes[0]["net"]) == (None, None)
+    assert "3 oz outer copper" in notes[0]["message"]
+    assert "no 4-layer entry" in notes[0]["message"]
+    assert "'trace_width_tolerance'" in notes[0]["message"]
+    assert [note["path"] for note in notes[1:]] == ["CLAMP_A", "CLAMP_B", "SERIES"]
+    assert all("declared copper stack" in note["message"] for note in notes[1:])
+    assert receipt["differing_proofs"] == []
+    assert receipt["passed"] is True
+
+
+def test_sidecar_tolerance_still_screens_an_unmatched_stack(tmp_path, native_screen):
+    board = tmp_path / "clamp.kicad_pcb"
+    board.write_text(
+        _four_layer(clamp_board(WIDE_PITCH_MM), {**CONTROLLER_COPPER, "F.Cu": 105, "B.Cu": 105})
+    )
+    write_sidecar(
+        tmp_path,
+        tolerances={"default": _order_confirmed(minus_pct=10.0).to_dict()},
+    )
+
+    receipt = _screen(board, "jlcpcb-tier1")
+
+    assert receipt["current_paths"]["design_rules"]["copper_source"] == "unmatched"
+    assert list(receipt["cases"]) == ["lower", "nominal", "upper"]
+    assert receipt["cases"]["lower"]["lower_bound"] == {
+        "tolerance": _order_confirmed(minus_pct=10.0).to_dict(),
+        "fallback": None,
+    }
+    paths = {path["name"]: path for path in receipt["current_paths"]["paths"]}
+    assert all(path["tolerance_source"] == "order_default" for path in paths.values())
+    assert all(path["lower_case"] == "lower" for path in paths.values())
+    assert [(note["path"], note["severity"]) for note in receipt["current_paths"]["notes"]] == [
+        (None, "warning")
+    ]
+    assert receipt["passed"] is True
+
+
+def test_unmatched_stack_on_a_fab_without_a_tolerance_records_both_reasons(tmp_path, native_screen):
+    board = tmp_path / "clamp.kicad_pcb"
+    board.write_text(_four_layer(clamp_board(WIDE_PITCH_MM), CONTROLLER_COPPER))
+    write_sidecar(tmp_path)
+    order = {
+        "manufacturer": "oshpark",
+        "plus_pct": 7,
+        "source": "order 123",
+        "basis": "order_confirmed",
+        "retrieved": "2026-11-28",
+    }
+
+    receipt = _screen(board, "oshpark", order)
+
+    assert receipt["current_paths"]["design_rules"]["copper_source"] == "unmatched"
+    assert list(receipt["cases"]) == ["nominal", "upper"]
+    for path in receipt["current_paths"]["paths"]:
+        assert (path["lower_case"], path["tolerance_source"]) == (None, None)
+    notes = receipt["current_paths"]["notes"]
+    assert "declares 2 oz outer copper" in notes[0]["message"]
+    assert "profile 'oshpark' has no 4-layer entry" in notes[0]["message"]
+    assert all("unavailable for manufacturer 'oshpark'" in note["message"] for note in notes[1:])
+    assert receipt["passed"] is True
 
 
 def test_each_distinct_lower_tolerance_gets_its_own_staged_geometry(tmp_path, native_screen):

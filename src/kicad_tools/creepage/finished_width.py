@@ -9,6 +9,7 @@ import re
 import tempfile
 from collections import Counter
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import date
 from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, InvalidOperation
 from pathlib import Path
@@ -25,11 +26,13 @@ from kicad_tools.creepage.standards import CreepageStandard, get_standard
 from kicad_tools.geometry.copper import segment_centerline_distance
 from kicad_tools.manufacturers import get_profile
 from kicad_tools.manufacturers.base import TraceWidthTolerance, load_trace_width_tolerance
+from kicad_tools.physics.stackup import stackup_copper_oz
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.sexp import parse_string, source_span
 from kicad_tools.sidecars import resolve_project_rules
 
 if TYPE_CHECKING:
+    from kicad_tools.manufacturers.base import DesignRules, ManufacturerProfile
     from kicad_tools.router.current_paths import (
         BranchProof,
         CurrentPathSpec,
@@ -421,6 +424,8 @@ def _lower_binding(
     overrides: TraceWidthToleranceOverrides | None,
     process: TraceWidthTolerance | None,
     manufacturer: str,
+    *,
+    stack_unmatched: bool = False,
 ) -> tuple[TraceWidthTolerance | None, TraceWidthTolerance | None, str | None, dict | None]:
     """The tolerance judging ``spec``, its floor fallback, their origin and any declaration problem.
 
@@ -429,6 +434,8 @@ def _lower_binding(
     else the sidecar's order-level ``default``, else the manufacturer profile's
     own figure. A finished-width review always applies the tolerance, so
     ``path_ampacity``'s ``apply_trace_width_tolerance`` switch has no counterpart.
+    ``stack_unmatched`` only words the "unavailable" note: the profile's figure
+    was withheld because the board declares a stack it has no entry for.
     """
     from kicad_tools.validate.rules.path_ampacity import (
         TOLERANCE_SOURCE_MANUFACTURER,
@@ -456,6 +463,12 @@ def _lower_binding(
     if overrides is not None and overrides.default is not None:
         return overrides.default, process, TOLERANCE_SOURCE_ORDER_DEFAULT, problem
     if process is None:
+        reason = (
+            "no profile 'trace_width_tolerance' applies to the board's declared copper stack "
+            "and no sidecar 'trace_width_tolerance' was given"
+            if stack_unmatched
+            else "no profile 'trace_width_tolerance' and no sidecar 'trace_width_tolerance'"
+        )
         return (
             None,
             None,
@@ -467,13 +480,34 @@ def _lower_binding(
                 "severity": "warning",
                 "message": (
                     f"Current path {spec.name!r} on net {spec.net_name!r}: finished-width "
-                    f"tolerance data is unavailable for manufacturer {manufacturer!r} (no profile "
-                    "'trace_width_tolerance' and no sidecar 'trace_width_tolerance'); no lower "
-                    "geometry was screened for it"
+                    f"tolerance data is unavailable for manufacturer {manufacturer!r} ({reason}); "
+                    "no lower geometry was screened for it"
                 ),
             },
         )
     return process, None, TOLERANCE_SOURCE_MANUFACTURER, problem
+
+
+def _path_design_rules(
+    profile: ManufacturerProfile, layers: int, outer_oz: float | None
+) -> tuple[DesignRules, str]:
+    """The profile rules proving the declared current paths, and which stack they describe.
+
+    ``declared``: the board's outer weight has a ``{layers}layer_{oz}oz`` entry,
+    the exact-match key ``get_design_rules`` resolves, so the receipt's floors
+    and the default width tolerance describe the board's own stack (Issue
+    #11014). ``fallback``: the board declares no outer weight, so the documented
+    1 oz default stands unchanged. ``unmatched``: the board declares a weight
+    the profile has no entry for; ``get_design_rules`` hands back the fallback
+    entry's floors to resolve the paths, but that entry's
+    ``trace_width_tolerance`` describes a different stack and is withheld.
+    """
+    if outer_oz is None:
+        return profile.get_design_rules(layers, 1.0), "fallback"
+    rules = profile.get_design_rules(layers, outer_oz)
+    if f"{layers}layer_{outer_oz:.0f}oz" in profile.design_rules:
+        return rules, "declared"
+    return replace(rules, trace_width_tolerance=None), "unmatched"
 
 
 def _declared_paths(pcb_path: Path, source: str, manufacturer: str) -> dict | None:
@@ -497,14 +531,37 @@ def _declared_paths(pcb_path: Path, source: str, manufacturer: str) -> dict | No
         loaded = load_current_path_sidecar(sidecar)
     except ValueError as exc:
         raise ValueError(f"current-paths sidecar {sidecar}: {exc}") from exc
-    layers = len(PCB.load(pcb_path).copper_layers)
-    design_rules = get_profile(manufacturer).get_design_rules(layers, 1.0)
+    pcb = PCB.load(pcb_path)
+    layers = len(pcb.copper_layers)
+    declared_outer, declared_inner = stackup_copper_oz(pcb)
+    profile = get_profile(manufacturer)
+    design_rules, copper_source = _path_design_rules(profile, layers, declared_outer)
+    unmatched = copper_source == "unmatched"
     cases: dict[tuple[TraceWidthTolerance, TraceWidthTolerance | None], str] = {}
     specs = []
-    notes = []
+    notes: list[dict] = []
+    if unmatched:
+        notes.append(
+            {
+                "path": None,
+                "net": None,
+                "severity": "warning",
+                "message": (
+                    f"The board declares {declared_outer:g} oz outer copper and the profile "
+                    f"{manufacturer!r} has no {layers}-layer entry for it; the "
+                    f"{design_rules.outer_copper_oz:g} oz entry's floors resolve the current "
+                    "paths, but its 'trace_width_tolerance' describes a different stack and was "
+                    "withheld (only a sidecar 'trace_width_tolerance' can stage a lower geometry)"
+                ),
+            }
+        )
     for spec in loaded.specs:
         tolerance, fallback, origin, problem = _lower_binding(
-            spec, loaded.trace_width_tolerances, design_rules.trace_width_tolerance, manufacturer
+            spec,
+            loaded.trace_width_tolerances,
+            design_rules.trace_width_tolerance,
+            manufacturer,
+            stack_unmatched=unmatched,
         )
         if problem is not None:
             notes.append(problem)
@@ -523,6 +580,9 @@ def _declared_paths(pcb_path: Path, source: str, manufacturer: str) -> dict | No
         "sidecar": sidecar,
         "layers": layers,
         "design_rules": design_rules,
+        "copper_source": copper_source,
+        "declared_outer_oz": declared_outer,
+        "declared_inner_oz": declared_inner,
         "specs": specs,
         "notes": notes,
         "lower": lower,
@@ -897,6 +957,9 @@ def screen(
                 "copper_oz": rules_used.outer_copper_oz,
                 "min_clearance_mm": rules_used.min_clearance_mm,
                 "min_hole_to_hole_mm": rules_used.min_hole_to_hole_mm,
+                "copper_source": declared["copper_source"],
+                "declared_outer_copper_oz": declared["declared_outer_oz"],
+                "declared_inner_copper_oz": declared["declared_inner_oz"],
             },
             "scope": (
                 "Each declared current path is re-resolved on the lower, nominal and upper "
@@ -925,8 +988,9 @@ def screen(
         )
         model["current_paths_scope"] = (
             "Declared current paths re-resolved on each geometry against the manufacturer "
-            "profile's default design rules; native DRC and the voltage census run on nominal "
-            "and upper only."
+            "profile's design rules for the board's declared copper stack, or its 1 oz default "
+            "when the board declares none; native DRC and the voltage census run on nominal and "
+            "upper only."
         )
         model["outside_scope"] = [
             "pad etch",
