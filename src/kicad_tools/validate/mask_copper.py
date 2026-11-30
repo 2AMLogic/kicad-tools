@@ -95,7 +95,12 @@ the opening), a positive expansion ring wider than ``u``, solder-mask-defined,
 padstack and chamfered pads, pads with no net, and any different-net copper
 all keep their measured verdict.
 ``exposed_beyond_owner_mm2`` and ``beside_owner_excess_mm2`` record the two
-measured quantities, and ``within_own_pad_failed_condition`` names the
+measured quantities. For a same-net segment with a resolved land,
+``outside_land_trace_clearance_mm`` is the nominal edge distance from the
+plotted opening to the trace copper outside that land. A value of zero is
+contact or overlap. A trace contained by the land sets ``trace_entirely_on_land``
+and has no distance. These diagnostics use the attributed polygons.
+``within_own_pad_failed_condition`` names the
 ``_within_own_pad`` docstring condition (1-5) that kept a same-net,
 single-pad-owner measurement from downgrading to ``within_own_pad`` -- None
 when the class qualified or was not attempted (issue #9305). The field names
@@ -351,6 +356,10 @@ class MaskCopperMeasurement:
     # conductor qualified or the downgrade path was not attempted. Optional,
     # like the other triage fields, so a v1 payload without it loads unchanged.
     within_own_pad_failed_condition: int | None = None
+    # Distance to the closest part of a same-net trace outside the owning
+    # land. A fully contained trace has no outside point to measure.
+    trace_entirely_on_land: bool | None = None
+    outside_land_trace_clearance_mm: float | None = None
 
     def __post_init__(self):
         if self.disposition not in (
@@ -389,7 +398,7 @@ class MaskCopperMeasurement:
             not isinstance(n, str) for n in self.owner_nets
         ):
             raise ValueError("Invalid mask measurement triage metadata")
-        for flag in (self.same_net, self.own_pad_entry):
+        for flag in (self.same_net, self.own_pad_entry, self.trace_entirely_on_land):
             if flag is not None and not isinstance(flag, bool):
                 raise ValueError("Invalid mask measurement triage metadata")
         if self.within_own_pad_failed_condition is not None and (
@@ -398,7 +407,15 @@ class MaskCopperMeasurement:
             or not 1 <= self.within_own_pad_failed_condition <= 5
         ):
             raise ValueError("Invalid mask measurement triage metadata")
-        for extra in (self.exposed_beyond_owner_mm2, self.beside_owner_excess_mm2):
+        if (self.trace_entirely_on_land is False) != (
+            self.outside_land_trace_clearance_mm is not None
+        ):
+            raise ValueError("Inconsistent outside-land trace clearance")
+        for extra in (
+            self.exposed_beyond_owner_mm2,
+            self.beside_owner_excess_mm2,
+            self.outside_land_trace_clearance_mm,
+        ):
             if extra is not None and (
                 isinstance(extra, bool)
                 or not isinstance(extra, (int, float))
@@ -2175,6 +2192,18 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                 if area > 0 and owner_copper is not None and not owner_copper.is_empty:
                     attributed_lands[owners[0]] = owner_items[0]
                     beyond_owner = intersection.difference(owner_copper).area
+                trace_on_land = None
+                outside_clearance = None
+                if (
+                    same_net
+                    and item["kind"] == "segment"
+                    and owner_copper is not None
+                    and not owner_copper.is_empty
+                ):
+                    outside = copper.difference(owner_copper)
+                    trace_on_land = outside.is_empty
+                    if not trace_on_land:
+                        outside_clearance = opening.distance(outside)
                 beside_excess = None
                 within_own_pad_failed_condition = None
                 if (
@@ -2200,7 +2229,12 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                             conductors,
                             index,
                             uncertainty,
-                            lambda merged, chain, _o=opening, _own=owner_copper, _it=eligibility_owner, _m=margin: (
+                            lambda merged,
+                            chain,
+                            _o=opening,
+                            _own=owner_copper,
+                            _it=eligibility_owner,
+                            _m=margin: (
                                 _within_own_pad(
                                     _o,
                                     chain,
@@ -2367,6 +2401,8 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                         owner_ref=owner_ref,
                         exposed_beyond_owner_mm2=beyond_owner,
                         beside_owner_excess_mm2=beside_excess,
+                        trace_entirely_on_land=trace_on_land,
+                        outside_land_trace_clearance_mm=outside_clearance,
                         within_own_pad_failed_condition=within_own_pad_failed_condition,
                         owner_run=owner_run,
                         pour_spokes=pour_spokes,
@@ -2546,6 +2582,12 @@ def assessment_results(assessment: MaskCopperAssessment) -> DRCResults:
         # see why a non-zero "beyond owner pad copper" is excused.
         if measurement.beside_owner_excess_mm2 is not None:
             parts.append(f"beside owner excess {measurement.beside_owner_excess_mm2:.9g} mm²")
+        if measurement.outside_land_trace_clearance_mm is not None:
+            parts.append(
+                f"outside-land trace clearance {measurement.outside_land_trace_clearance_mm:.9g} mm"
+            )
+        elif measurement.trace_entirely_on_land:
+            parts.append("trace entirely on owner land")
         parts.append(f"assessment measurement {index}")
         parts.append(f"opening {_opening_owner_label(measurement)}")
         copper_desc = measurement.conductor_kind or "unknown copper"
