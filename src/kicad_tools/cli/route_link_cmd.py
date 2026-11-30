@@ -1440,12 +1440,13 @@ def _commit_links_gated(
         # staircases merged); if the gate refuses it, retry the raw route so a
         # collapse can never cost a link that would otherwise commit.
         collapsed = collapse_link_route(route)
-        # Issue #8573: the collapse has no clearance oracle and KiCad DRC does
-        # not know --net-clearance, so re-check it against the per-net floors.
+        # The collapse only sees geometry. Recheck the copper and drill rules
+        # before native DRC, including --net-clearance which only kct knows.
         link_rules = _rules_for_link(args, pcb, rules, spec)
         if (
             link_rules.clearance_by_net
             or link_rules.board_rules is not None
+            or link_rules.hole_rules is not None
             or spec.branch is not None
         ) and not route_clears_floors(collapsed, model, link_rules):
             collapsed = route

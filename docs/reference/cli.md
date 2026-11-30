@@ -829,6 +829,37 @@ kct mfr compare  # Show all manufacturer rules side by side
 
 ---
 
+### `creepage`
+
+Measure surface creepage and through-air clearance on the saved board. Use a manual minimum or select a standard and voltage inputs to derive the requirements. The default census starts from high-voltage nets. Use a pair selection to measure specific conductors.
+
+```bash
+kct creepage board.kicad_pcb --standard iec60664 --pollution-degree 2 \
+  --voltage-map operating.json --pair-groups isolation.json --format json
+```
+
+In `isolation.json`, each group names board nets. Each comparison expands to all distinct pairs between its two groups. This example selects LINE–GND and NEUTRAL–GND.
+
+```json
+{"groups":{"supply":["LINE","NEUTRAL"],"control":["GND"]},"comparisons":[["supply","control"]]}
+```
+
+| Option | Effect |
+| --- | --- |
+| `--pair`, `--pair-groups` | Repeat either option. Explicit pairs come first, followed by group files in command-line order. Each unordered pair is measured once. The receipt names unresolved pairs and the command exits nonzero. |
+| `--net-class`, `--net-class-map` | Set the high-voltage class for the census (default `HV`) and optionally supply net-to-class assignments. |
+| `--min` | Set a creepage minimum in mm. When combined with a standard, the higher creepage requirement governs each pair. |
+| `--standard`, `--pollution-degree` | Select `iec60664` or `iec62368` and pollution degree 1, 2 or 3 for table-derived requirements. |
+| `--working-voltage`, `--voltage-map` | Supply RMS working voltage in volts or a JSON map of net potentials for per-pair requirements. |
+| `--census-threshold` | Add nets to the voltage-map census when their potential differs from the board-edge reference by at least this many volts (default 30). |
+| `--material-group`, `--insulation`, `--overvoltage-category` | Set the material group, insulation type and overvoltage category for the selected standard. |
+| `--order-thickness-mm` | Use the purchased board thickness in mm for paths between board faces. |
+| `--waive-same-footprint`, `--waive-attach-zone` | Apply the selected waiver to eligible same-footprint pad pairs or rated-footprint attach zones. A separate board approach or a failing gap outside the zone still counts. |
+| `--exceptions` | Read reviewed, metric-specific exceptions for named footprint and pad pairs from JSON. |
+| `--format`, `--witness` | Select table or JSON output. Add the closest-point witness to the table. JSON includes the witness for measured pairs. |
+
+---
+
 ### `finished-width`
 
 Compare the submitted copper with an upper finished trace-width model. KiCad checks shorts and clearance independently of voltage. Each named voltage map also runs the selected-pair creepage and air-clearance census. The JSON receipt goes to standard output.
@@ -838,7 +869,18 @@ kct finished-width board.kicad_pcb --mfr jlcpcb \
   --pair RAIL RETURN --state operating=operating.json --state idle=idle.json
 ```
 
-Each voltage map uses the `kct creepage --voltage-map` format. Repeat `--pair` for additional net pairs. Omit both `--state` and `--pair` for a physical-only screen. Use `--project` to select a different KiCad project and its sibling rules, or `--allow-default-rules` to explicitly screen a board without rule sidecars. Standard, pollution degree, material group, insulation, overvoltage category and order thickness are configurable.
+Each voltage map uses the `kct creepage --voltage-map` format. To use one checked-in selection across states, repeat `--state` and pass `--pair-groups isolation.json` using the `groups` and `comparisons` format above. You can repeat and combine `--pair` and `--pair-groups`. Explicit pairs come first, followed by the group files in command-line order. Omit the states and both pair selectors for a physical-only screen.
+
+| Option | Effect |
+| --- | --- |
+| `--mfr`, `--order` | Choose the manufacturer profile (default `jlcpcb`) or supply its order-confirmed upper tolerance and source in JSON. |
+| `--project`, `--allow-default-rules` | Select a KiCad project and its sibling rules, or explicitly use KiCad defaults on a board without rule sidecars. |
+| `--state` | Supply one `NAME=VOLTAGE_MAP.json` per electrical state. |
+| `--pair`, `--pair-groups` | Select two named nets or expand a group file. The same selection applies to every state at both widths. |
+| `--standard`, `--pollution-degree`, `--material-group` | Select the electrical spacing standard, pollution degree and material group. The defaults are `iec60664`, 2 and `IIIa`. |
+| `--insulation`, `--overvoltage-category` | Select insulation type and overvoltage category. The defaults are basic and II. |
+| `--order-thickness-mm` | Set the purchased board thickness in mm for cross-face electrical measurements. |
+| `--format` | Write the JSON receipt to standard output. |
 
 JLCPCB's published +20% upper width applies to the standard and Capability Plus profiles. An order-confirmed upper tolerance can be supplied with `--order order.json`. For example, an order that guarantees a 5% upper bound can record this contract as follows. [JLCPCB capabilities](https://jlcpcb.com/capabilities/pcb-capabilities/)
 
@@ -2095,10 +2137,14 @@ The tolerance in force for a path is resolved in this order:
 - **A tolerance sets exactly one bound.** `minus_pct` (percent of the
   artwork width, in `[0, 100)`), `minus_mm` (an absolute reduction, never
   negative) or `min_finished_width_mm` (a confirmed finished-width floor,
-  positive). A floor never inflates copper: a segment at or above the floor
-  is held to the floor, and a narrower one -- a single-sided neck -- falls
-  back to the order default, else the profile's tolerance, else its own
-  artwork width.
+  positive). A floor never inflates copper and never makes the screen
+  stricter than the tolerance it falls back to (issue #10835): a segment at
+  or above the floor is held to the looser of the floor and that fallback's
+  bound -- the order default, else the profile's tolerance -- so a 20 mm
+  trunk in a class confirmed at 5.45 mm is screened at 16 mm under JLCPCB's
+  −20 %, not over-derated to 5.45 mm; a narrower one, a single-sided neck,
+  takes the fallback bound outright, or its own artwork width when there is
+  none. With no fallback at all the floor alone is the bound.
 - **Provenance is mandatory.** Every entry carries `source`, `retrieved`
   (an ISO date) and `basis`, one of `capability_page` (the fab's published
   figure) or `order_confirmed` (a minimum the fab confirmed for this
@@ -2960,7 +3006,7 @@ kct optimize-traces <pcb_file> [options]
 | `--chamfer-size` | 45-degree chamfer size in mm (default: 0.5) |
 | `--verbose`, `-v` | Print a per-net table (segments and length before/after, `(rolled back)` marker) after the summary |
 | `--dry-run` | Show results without writing |
-| `--pour-slots` | Spread parallel tracks on different nets to clear `pour_slot` advisories. Requires `kicad-cli` and is skipped during a dry run. After each proposed edit, KiCad refills the zones and runs DRC. The optimizer rolls back the edit if any violation count or the number of unconnected items increases. |
+| `--pour-slots` | Spread parallel tracks on different nets to clear `pour_slot` advisories. Requires `kicad-cli` and is skipped during a dry run. After each proposed edit, KiCad refills the zones and runs DRC. The optimizer rolls back the edit if any violation count or the number of unconnected items increases. With `--drc-aware`, it also rolls back an edit that would expose copper through a mask opening (the manufacturer's `mask_to_copper` rule), and the `pour_slots` summary reports whether that screen ran (`mask_to_copper`: `screened`, `partial` with `mask_to_copper_gaps`, or `not_evaluated`). |
 | `--pour-slots-pack` | With `--pour-slots`, try moving a pair closer together when spreading it fails. Packing closes the gap to the clearance limit and removes the intervening strip of ground copper, so no fillable strip (and no pour slot) remains. |
 | `--quiet`, `-q` | Suppress progress output |
 | `--drc-aware` | Roll back per-net optimizations that increase DRC violations (requires `--mfr`) |

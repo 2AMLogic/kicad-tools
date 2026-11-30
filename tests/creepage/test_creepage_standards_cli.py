@@ -796,6 +796,56 @@ def test_pair_matches_full_row_and_is_marked_limited(tmp_path, capsys):
     assert row["witness"]["item_a"] == "pad" and row["witness"]["item_b"] == "pad"
 
 
+def test_selected_edge_matches_census_and_uses_edge_voltage(tmp_path, capsys):
+    pcb = _write(tmp_path, board_source(with_slot=True))
+    state = _state(tmp_path, {"L_MAINS": 307, "GND": 0, "_edge_voltage": 120})
+    base = ["creepage", str(pcb), *_STD, "--voltage-map", state, "--format", "json"]
+    _, full = _json_run(base, capsys)
+    edge = "<board edge>"
+    rc, selected = _json_run(
+        [*base, "--pair", edge, "L_MAINS", "--pair", "L_MAINS", edge, "--pair", "L_MAINS", "GND"],
+        capsys,
+    )
+    assert rc == 0 and selected["pair_count"] == 2 and not selected["unresolved_pairs"]
+    row = dict(_row(selected, "L_MAINS", edge))
+    assert row.pop("governing_voltage_v") == 187
+    assert row == _row(full, "L_MAINS", edge)
+
+
+def test_selected_edge_in_pair_groups_matches_explicit_pair(tmp_path, capsys):
+    pcb = _write(tmp_path, board_source(with_slot=True))
+    state = _state(tmp_path, {"L_MAINS": 307, "GND": 0, "_edge_voltage": 120})
+    base = ["creepage", str(pcb), *_STD, "--voltage-map", state, "--format", "json"]
+    edge = "<board edge>"
+    selection = tmp_path / "groups.json"
+    selection.write_text(
+        json.dumps(
+            {
+                "groups": {"line": ["L_MAINS"], "outline": [edge]},
+                "comparisons": [["line", "outline"]],
+            }
+        )
+    )
+    rc, explicit = _json_run([*base, "--pair", "L_MAINS", edge], capsys)
+    grouped_rc, grouped = _json_run([*base, "--pair-groups", str(selection)], capsys)
+    assert rc == grouped_rc == 0 and not grouped["unresolved_pairs"]
+    assert grouped["pairs"] == explicit["pairs"] and grouped["pair_count"] == 1
+    assert grouped["pairs"][0]["governing_voltage_v"] == 187
+
+
+def test_selected_edge_requires_outline(tmp_path, capsys):
+    source = board_selected_pairs_source()
+    pcb = _write(
+        tmp_path, "\n".join(line for line in source.splitlines() if "(gr_line " not in line)
+    )
+    rc, report = _json_run(
+        ["creepage", str(pcb), "--min", "1", "--pair", "SIG", "<board edge>", "--format", "json"],
+        capsys,
+    )
+    assert rc == 1 and not report["pairs"]
+    assert report["unresolved_pairs"][0]["reason"] == "no_board_edge"
+
+
 def test_pair_table_marks_scope_and_witness(tmp_path, capsys):
     pcb = _write(tmp_path, board_source(with_slot=True))
     state = _state(tmp_path, {"L_MAINS": 307, "GND": 0})
@@ -865,6 +915,9 @@ def test_pair_low_voltage_without_hv_and_explicit_zero(tmp_path, capsys):
     "pair, potentials, reason",
     [
         (("SIG", "GND"), {"SIG": 3.3}, "no_potential"),  # omitted, never an implicit 0 V
+        (("SIG", "<board edge>"), {"AUX": 5}, "no_potential"),
+        (("<board edge>", "NOCU"), {"NOCU": 120}, "no_copper"),
+        (("<board edge>", "<board edge>"), {"SIG": 3.3}, "identical_nets"),
         (("SIG", "GDN"), {"SIG": 3.3, "GND": 0}, "unknown_net"),
         (("SIG", "NOCU"), {"SIG": 3.3, "NOCU": 0}, "no_copper"),
     ],
