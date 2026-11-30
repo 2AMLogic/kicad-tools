@@ -2317,6 +2317,8 @@ With `VOUT_LOAD` declaring `"pulsed_a": 6.0` and `VOUT_HOLDUP`
 `"pulsed_a": 4.0`, both at `"duty_cycle": 0.1`, the `burst` case puts 1.0 A
 on the shared feed between pulses and 10 A at the coincident peak, and
 sizes the feed for their 3.30 A RMS (`sqrt(0.1*10² + 0.9*1²)`).
+The example omits pulse durations, so the shared-feed fusing check also
+reports the missing durations for both contributors.
 
 `pulse_overlap` is read only where two or more pulsed members share copper.
 A lone pulsed member needs none: that copper is judged at its RMS when the
