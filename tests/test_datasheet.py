@@ -1,6 +1,8 @@
 """Tests for the datasheet module."""
 
 import importlib.util
+import sqlite3
+import threading
 from datetime import datetime, timedelta
 from unittest.mock import MagicMock, PropertyMock, patch
 
@@ -12,6 +14,7 @@ from kicad_tools.datasheet.exceptions import (
     DatasheetSearchError,
 )
 from kicad_tools.datasheet.images import ExtractedImage, classify_image
+from kicad_tools.datasheet.manager import DatasheetManager
 from kicad_tools.datasheet.models import (
     Datasheet,
     DatasheetResult,
@@ -453,6 +456,111 @@ class TestDatasheetCache:
         path = temp_cache.get_datasheet_path("STM32F103C8T6")
         assert "STM32F103C8T6" in str(path)
         assert path.name == "datasheet.pdf"
+
+    @staticmethod
+    def _schema_version_rows(db_path):
+        conn = sqlite3.connect(str(db_path))
+        try:
+            return conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchall()
+        finally:
+            conn.close()
+
+    @pytest.mark.parametrize(
+        "opener",
+        [
+            pytest.param(lambda: DatasheetCache(None), id="cache"),
+            pytest.param(lambda: DatasheetManager(None, sources=[]), id="manager"),
+        ],
+    )
+    def test_concurrent_first_use_of_an_empty_cache(self, monkeypatch, tmp_path, opener):
+        monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "xdg_cache"))
+        cache_dir = tmp_path / "xdg_cache" / "kicad-tools" / "datasheets"
+        db_path = cache_dir / "index.db"
+
+        before_first_meta_insert = threading.Barrier(2, timeout=10)
+        barrier_arrivals = []
+        real_connect = sqlite3.connect
+
+        def connect_paused_before_first_meta_insert(*args, **kwargs):
+            conn = real_connect(*args, **kwargs)
+            armed = True
+
+            def trace(statement):
+                nonlocal armed
+                sql = statement.upper()
+                is_meta_insert = sql.lstrip().startswith("INSERT") and "INTO META" in sql
+                if armed and is_meta_insert:
+                    armed = False
+                    barrier_arrivals.append(before_first_meta_insert.wait())
+
+            conn.set_trace_callback(trace)
+            return conn
+
+        monkeypatch.setattr(sqlite3, "connect", connect_paused_before_first_meta_insert)
+
+        uncaught = []
+
+        def open_cache():
+            try:
+                opener()
+            except Exception as exc:
+                uncaught.append(exc)
+
+        threads = [threading.Thread(target=open_cache) for _ in range(2)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join(timeout=30)
+
+        assert not any(thread.is_alive() for thread in threads)
+        assert not uncaught, uncaught
+        assert sorted(barrier_arrivals) == [0, 1]
+        assert self._schema_version_rows(db_path) == [("1",)]
+
+        pdf_path = cache_dir / "STM32F103C8T6" / "datasheet.pdf"
+        pdf_path.parent.mkdir()
+        pdf_path.write_bytes(b"%PDF-1.4 test content")
+        DatasheetCache(cache_dir=cache_dir).put(
+            Datasheet(
+                part_number="STM32F103C8T6",
+                manufacturer="STMicroelectronics",
+                local_path=pdf_path,
+                source_url="https://example.com/datasheet.pdf",
+                source="lcsc",
+                downloaded_at=datetime.now(),
+                file_size=pdf_path.stat().st_size,
+            )
+        )
+
+        reopened = DatasheetCache(cache_dir=cache_dir)
+        assert reopened.get("STM32F103C8T6") is not None
+        assert self._schema_version_rows(db_path) == [("1",)]
+
+    @pytest.mark.parametrize(
+        ("seeded_version", "expected_version"),
+        [("0", "1"), ("1", "1")],
+    )
+    def test_schema_version_is_migrated_or_kept_on_open(
+        self, tmp_path, seeded_version, expected_version
+    ):
+        cache_dir = tmp_path / "cache"
+        cache_dir.mkdir()
+        DatasheetCache(cache_dir=cache_dir)
+
+        conn = sqlite3.connect(str(cache_dir / "index.db"))
+        conn.execute("UPDATE meta SET value = ? WHERE key = 'schema_version'", (seeded_version,))
+        conn.execute("INSERT INTO meta (key, value) VALUES ('unrelated', 'kept')")
+        conn.commit()
+        conn.close()
+
+        DatasheetCache(cache_dir=cache_dir)
+
+        conn = sqlite3.connect(str(cache_dir / "index.db"))
+        version = conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()
+        other = conn.execute("SELECT value FROM meta WHERE key = 'unrelated'").fetchone()
+        conn.close()
+        assert version == (expected_version,)
+        assert other == ("kept",)
 
 
 class TestGetDefaultCachePath:
