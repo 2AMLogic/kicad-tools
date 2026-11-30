@@ -858,3 +858,33 @@ def test_native_board03_negative_control_cut_reopens_u1_2(tmp_path: Path):
         "Pad 2 [VCC] of U1" in item["description"]
         for item in report["unconnected_items"][0]["items"]
     )
+
+
+@pytest.mark.parametrize(
+    "start,end",
+    [
+        ((22.95, 16.03), (30.51, 23.59)),  # exact 45 degrees, 2-decimal grid
+        ((12.90, 31.44), (18.46, 37.00)),
+        ((10.0, 10.0), (17.0, 13.0)),  # off-angle 7:3
+        ((10.0, 10.0), (10.0, 18.0)),  # axis-aligned control
+    ],
+)
+def test_alongside_runs_measures_neighbours_off_the_axes(start, end):
+    """A neighbour's centreline is not collinear with its own projection in float."""
+    from types import SimpleNamespace
+
+    from shapely.geometry import LineString
+
+    line = LineString([start, end])
+    copper = line.buffer(0.15)
+    seg = SimpleNamespace(start=start, end=end)
+    dx, dy = end[0] - start[0], end[1] - start[1]
+    norm = math.hypot(dx, dy)
+    ox, oy = -dy / norm * 0.45, dx / norm * 0.45  # 0.45 mm beside the centreline
+    approach = [(start[0] + ox, start[1] + oy, end[0] + ox, end[1] + oy, "F.Cu")]
+    found = _alongside_runs(approach, 0.3, "F.Cu", None, [(seg, copper, line, None)], 0.8)
+    assert len(found) == 1 and found[0][1] == pytest.approx(norm, abs=0.1)
+
+
+def test_alongside_runs_single_exposed_sample_is_not_an_error():
+    assert _alongside_runs([(1.0, 1.0, 1.0, 1.0, "F.Cu")], 0.3, "F.Cu", None, [], 0.8) == []

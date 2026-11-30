@@ -94,6 +94,7 @@ _REROUTE_REFEREE_TRIES = 3
 #: Issue #11071: samples per mm along a candidate approach when measuring how
 #: far of a foreign track it runs beside.
 _ALONGSIDE_STEP_MM = 0.05
+_ALONGSIDE_ON_LINE_TOL_MM = 1e-9  # a projected point is off its line by float noise
 #: Issue #11071: times a junction is searched again with a further track
 #: floored, after an approach cleared the slot tracks and ran beside another.
 _REROUTE_FLOOR_TRIES = 2
@@ -763,7 +764,7 @@ def _alongside_runs(
             if own is not None and own.covers(Point(point).buffer(half)):
                 continue
             samples.append((ordinal, point))
-    if not samples:
+    if len(samples) < 2:
         return []
     centre = LineString([point for _o, point in samples])
     runs: list[tuple[Any, float]] = []
@@ -785,7 +786,10 @@ def _alongside_runs(
                 last = -2
                 continue
             near = nearest_points(line, probe)[0]
-            if not exposed.covers(near):
+            # ``near`` is a projection onto ``line``, off it by float noise, so
+            # ``covers`` would drop it for any track not exactly collinear in
+            # float and measure 0 mm; test within a tolerance (#11071).
+            if not exposed.dwithin(near, _ALONGSIDE_ON_LINE_TOL_MM):
                 last = -2
                 continue
             t = (near.x - seg.start[0]) * ux + (near.y - seg.start[1]) * uy
