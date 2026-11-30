@@ -637,3 +637,65 @@ def test_lower_bound_resolution_is_path_ampacity_s(
     assert binding.fallback_source == fallback_source
     assert origin == source
     assert (note is not None) == bool(results.violations)
+
+
+def _stacked_board(inner_layers: int, outer_mm: float) -> str:
+    """The clamp board with ``inner_layers`` inner coppers and an explicit stackup."""
+    names = [f"In{n}.Cu" for n in range(1, inner_layers + 1)]
+    layer_defs = "".join(f'({2 * n} "{name}" power) ' for n, name in enumerate(names, 1))
+    stack = f'(layer "F.Cu" (type "copper") (thickness {outer_mm})) '
+    stack += "".join(f'(layer "{name}" (type "copper") (thickness 0.035)) ' for name in names)
+    stack += f'(layer "B.Cu" (type "copper") (thickness {outer_mm}))'
+    return (
+        clamp_board(WIDE_PITCH_MM)
+        .replace('(31 "B.Cu" signal)', f'{layer_defs}(31 "B.Cu" signal)')
+        .replace("(setup ", f"(setup (stackup {stack}) ")
+    )
+
+
+@pytest.mark.parametrize(
+    ("inner_layers", "outer_mm"),
+    [(2, 0.105), (2, 0.0175), (2, 0.0525), (6, 0.035)],
+    ids=["3oz", "half_oz", "one_and_half_oz", "8layer"],
+)
+@pytest.mark.parametrize("sidecar_tolerance", [False, True])
+def test_unmatched_stack_inherits_no_profile_tolerance(
+    tmp_path, native_screen, inner_layers, outer_mm, sidecar_tolerance
+):
+    board = tmp_path / "clamp.kicad_pcb"
+    board.write_text(_stacked_board(inner_layers, outer_mm))
+    override = {"default": {"plus_pct": 3, "minus_pct": 4, **_sidecar_meta()}}
+    write_sidecar(tmp_path, tolerances=override if sidecar_tolerance else None)
+
+    current = _screen(board, manufacturer="jlcpcb")["current_paths"]
+
+    assert current["design_rules"]["stack_resolution"] == "unmatched"
+    messages = [note["message"] for note in current["notes"]]
+    assert any("no matching 'jlcpcb' profile entry" in m for m in messages)
+    sources = {path["tolerance_source"] for path in current["paths"]}
+    if sidecar_tolerance:
+        assert sources == {"order_default"}
+    else:
+        assert sources == {None}
+        assert any("tolerance data is unavailable" in m for m in messages)
+
+
+def test_declared_and_fallback_stacks_keep_the_profile_tolerance(tmp_path, native_screen):
+    declared = tmp_path / "declared"
+    declared.mkdir()
+    (declared / "clamp.kicad_pcb").write_text(_stacked_board(2, 0.035))
+    write_sidecar(declared)
+    fallback = tmp_path / "fallback"
+    fallback.mkdir()
+    (fallback / "clamp.kicad_pcb").write_text(clamp_board(WIDE_PITCH_MM))
+    write_sidecar(fallback)
+
+    for directory, label in ((declared, "declared"), (fallback, "fallback")):
+        current = _screen(directory / "clamp.kicad_pcb", manufacturer="jlcpcb")["current_paths"]
+        assert current["design_rules"]["stack_resolution"] == label
+        assert {p["tolerance_source"] for p in current["paths"]} == {"manufacturer_profile"}
+        assert current["notes"] == []
+
+
+def _sidecar_meta() -> dict:
+    return {"source": "order 12345", "basis": "order_confirmed", "retrieved": RETRIEVED}

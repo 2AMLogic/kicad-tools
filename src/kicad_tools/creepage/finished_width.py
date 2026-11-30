@@ -501,15 +501,44 @@ def _declared_paths(pcb_path: Path, source: str, manufacturer: str) -> dict | No
     pcb = PCB.load(pcb_path)
     layers = len(pcb.copper_layers)
     outer_oz, inner_oz = stackup_copper_oz(pcb)
-    design_rules = get_profile(manufacturer).get_design_rules(
-        layers, outer_oz if outer_oz is not None else 1.0, strict=True, inner_copper_oz=inner_oz
-    )
+    profile = get_profile(manufacturer)
+    notes = []
+    if outer_oz is None:
+        # No declared stack: the 1 oz preset stands in, as it always has.
+        stack_resolution = "fallback"
+        design_rules = profile.get_design_rules(layers, 1.0, inner_copper_oz=inner_oz)
+        profile_tolerance = design_rules.trace_width_tolerance
+    else:
+        exact = profile.design_rules.get(f"{layers}layer_{outer_oz:.0f}oz")
+        if exact is not None and abs(float(exact.outer_copper_oz) - outer_oz) < 1e-6:
+            stack_resolution = "declared"
+            design_rules = profile.get_design_rules(layers, outer_oz, inner_copper_oz=inner_oz)
+            profile_tolerance = design_rules.trace_width_tolerance
+        else:
+            # No profile entry for this stack: screen against the nearest preset, but never
+            # let another stack's order-specific tolerance stand in for this one's.
+            stack_resolution = "unmatched"
+            design_rules = profile.get_design_rules(
+                layers, outer_oz, strict=False, inner_copper_oz=inner_oz
+            )
+            profile_tolerance = None
+            notes.append(
+                {
+                    "severity": "warning",
+                    "message": (
+                        f"The board's declared stack ({layers} layers, {outer_oz:g} oz outer "
+                        f"copper) has no matching {manufacturer!r} profile entry; its clearance "
+                        "floors come from the nearest preset and it inherits no profile "
+                        "'trace_width_tolerance'. Only a current-paths sidecar "
+                        "'trace_width_tolerance' applies"
+                    ),
+                }
+            )
     cases: dict[tuple[TraceWidthTolerance, TraceWidthTolerance | None], str] = {}
     specs = []
-    notes = []
     for spec in loaded.specs:
         tolerance, fallback, origin, problem = _lower_binding(
-            spec, loaded.trace_width_tolerances, design_rules.trace_width_tolerance, manufacturer
+            spec, loaded.trace_width_tolerances, profile_tolerance, manufacturer
         )
         if problem is not None:
             notes.append(problem)
@@ -528,6 +557,7 @@ def _declared_paths(pcb_path: Path, source: str, manufacturer: str) -> dict | No
         "sidecar": sidecar,
         "layers": layers,
         "design_rules": design_rules,
+        "stack_resolution": stack_resolution,
         "stackup_outer_oz": outer_oz,
         "stackup_inner_oz": inner_oz,
         "specs": specs,
@@ -901,6 +931,7 @@ def screen(
             "sidecar_sha256": hashlib.sha256(declared["sidecar"].read_bytes()).hexdigest(),
             "design_rules": {
                 "layers": declared["layers"],
+                "stack_resolution": declared["stack_resolution"],
                 "copper_oz": rules_used.outer_copper_oz,
                 "stackup_outer_oz": declared["stackup_outer_oz"],
                 "stackup_inner_oz": declared["stackup_inner_oz"],
