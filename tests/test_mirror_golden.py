@@ -279,6 +279,45 @@ class TestMirrorSerializes:
         assert payload.get("violations", []) == []
 
 
+@pytest.mark.parametrize(
+    ("copper_layers", "flipped_first", "flipped_second"),
+    [(2, "In1.Cu", "In2.Cu"), (4, "In2.Cu", "In1.Cu"), (6, "In4.Cu", "In3.Cu")],
+)
+def test_mirror_explicit_inner_copper_layers(
+    copper_layers, flipped_first, flipped_second, tmp_path
+):
+    """Layer destinations measured with pcbnew 10.0.6 on the same three stack sizes."""
+    from kicad_tools.sexp import parse_string
+
+    inner_layers = " ".join(f'({i} "In{i}.Cu" signal)' for i in range(1, copper_layers - 1))
+    pcb = PCB(
+        parse_string(f"""(kicad_pcb
+        (layers (0 "F.Cu" signal) {inner_layers} (31 "B.Cu" signal))
+        (footprint "Test:Inner" (layer "F.Cu") (at 55 40)
+            (property "Reference" "U1" (at 0 0) (layer "F.Fab"))
+            (fp_text user "inner" (at 0 1) (layer "In1.Cu"))
+            (fp_line (start 0 0) (end 1 0) (stroke (width 0.1)) (layer "In2.Cu"))
+            (pad "1" smd rect (at 0 1) (size 1 1) (layers "In1.Cu"))
+            (pad "2" smd rect (at 1 1) (size 1 1) (layers "In2.Cu"))
+            (pad "3" thru_hole circle (at 2 1) (size 2 2) (drill 1) (layers "*.Cu" "*.Mask"))))""")
+    )
+    output = tmp_path / "mirrored.kicad_pcb"
+    for first, second, mirrored in [
+        (flipped_first, flipped_second, True),
+        ("In1.Cu", "In2.Cu", False),
+    ]:
+        assert StrategyApplicator().apply_strategy(pcb, _mirror_strategy()).success
+        pcb.save(output)
+        saved = PCB.load(output)
+        for fp in (_u1(pcb), _u1(saved)):
+            layer, justify = _in_memory_texts(fp)["fp_text:inner"]
+            assert layer == first
+            assert ("mirror" in justify) == mirrored
+            assert fp.graphics[0].layer == second
+            assert [pad.layers for pad in fp.pads] == [[first], [second], ["*.Cu", "*.Mask"]]
+        pcb = saved
+
+
 class TestJustifyResidue:
     """The ``(justify mirror)`` toggle must not litter the file (#4736).
 
