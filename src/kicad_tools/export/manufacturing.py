@@ -3912,6 +3912,7 @@ class ManufacturingPackage:
                 net_class_map_path=net_class_map_path,
                 schematic_path=self.schematic_path or find_schematic(self.pcb_path),
                 design_rules=self.config.report_design_rules,
+                project_board=self._lookup_pcb_path,
             )
             collector.collect_all(data_dir)
 
