@@ -2472,6 +2472,7 @@ def test_check_fit_cli_for_quoted_process(tmp_path, capsys, mfr, upper, status, 
     assert main(["footprint", "check-fit", str(pcb), "--mfr", mfr, "--format", "json"]) == exit_code
     report = json.loads(capsys.readouterr().out)
     assert report["manufacturer"] == mfr
+    assert report["spec"] == str(tmp_path / "project.kct")
     checks = {r["name"]: r for r in report["checks"]}
     mounting = checks["assembly_mounting_hole_fit"]
     assert mounting["status"] == status
@@ -2496,6 +2497,36 @@ def test_check_fit_cli_missing_inputs(tmp_path, capsys):
     report = json.loads(capsys.readouterr().out)
     assert report["checks"][-1]["name"] == "project_spec"
     assert report["spec"] == str(tmp_path / "missing.kct")
+
+
+def test_assembly_fit_discovers_the_project_quote_above_the_board(tmp_path):
+    board_dir = tmp_path / "kicad"
+    board_dir.mkdir()
+    pcb = _create_mounting_pcb(board_dir)
+    order = _snap_in_order_yaml(upper_mm="0.0762", lower_mm="-0.0762", pitch_mm="0.0508")
+    _write_snap_in_spec(
+        tmp_path, order=order.replace("target_fab: jlcpcb", "target_fab: custom-shop")
+    )
+
+    found = PreflightChecker(pcb, manufacturer="custom-shop").run_assembly_fit()
+    explicit = PreflightChecker(
+        pcb, manufacturer="custom-shop", spec_path=tmp_path / "project.kct"
+    ).run_assembly_fit()
+    assert [result.to_dict() for result in found] == [result.to_dict() for result in explicit]
+    mounting = _find_result(found, "assembly_mounting_hole_fit")
+    assert mounting is not None and mounting.status == "OK"
+    assert mounting.data["summary"]["holes"] == 4
+    assert mounting.data["summary"]["pitch_pairs"] == 2
+
+
+def test_assembly_fit_identifies_an_unreadable_discovered_quote(tmp_path):
+    pcb = _create_mounting_pcb(tmp_path)
+    spec = tmp_path / "project.kct"
+    spec.write_text("version: deliberately-invalid\n")
+
+    result = PreflightChecker(pcb, manufacturer="custom-shop").run_assembly_fit()[-1]
+    assert result.name == "project_spec" and result.status == "FAIL"
+    assert str(spec) in result.message
 
 
 def test_check_fit_cli_absent_spec_is_an_error(tmp_path, capsys):

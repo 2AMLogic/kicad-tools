@@ -724,13 +724,14 @@ def print_apply_result(result, *, dry_run: bool) -> None:
 
 def run_check_fit(args: argparse.Namespace) -> int:
     """Report the assembly preflight measurements for a single fabrication order."""
-    from kicad_tools.export.bom_spec_overlay import find_spec_file
     from kicad_tools.export.preflight import PreflightChecker
 
     pcb = Path(args.pcb)
-    spec = Path(args.spec) if args.spec else find_spec_file(pcb.parent)
-    checker = PreflightChecker(pcb, manufacturer=args.mfr, spec_path=spec)
+    checker = PreflightChecker(
+        pcb, manufacturer=args.mfr, spec_path=Path(args.spec) if args.spec else None
+    )
     results = checker.run_assembly_fit()
+    spec = checker.resolved_spec_path
     if args.format == "json":
         print(
             json.dumps(
@@ -749,8 +750,6 @@ def run_check_fit(args: argparse.Namespace) -> int:
             print(f"[{r.status}] {r.name}: {r.message}")
             if r.details:
                 print(r.details)
-    # Exit 2: the quotation could not be read (absent/unreadable spec), so the
-    # comparison never ran; exit 1: a measurement failed.
     if any(r.name == "project_spec" and r.status == "FAIL" for r in results):
         return 2
     return int(checker.has_failures(results))

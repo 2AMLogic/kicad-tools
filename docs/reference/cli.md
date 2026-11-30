@@ -1811,7 +1811,7 @@ kct footprint <subcommand> [options]
 Pad-spacing validation and repair live in the top-level
 `kct validate-footprints` and `kct fix-footprints` commands.
 
-**`footprint check-fit`** compares the board dimensions with the component drawings and the proposed order in the project spec. Supply the fabricator identifier on the quotation. A custom fabricator can supply order tolerances through the spec. Unassessed dimensions appear in the report. A failed measurement or unreadable input returns exit status 1. The command reads the board and spec without generating an export.
+**`footprint check-fit`** compares the board dimensions with the component drawings and the proposed order in the project spec. Supply the fabricator identifier on the quotation. A custom fabricator can supply order tolerances through the spec. Unassessed dimensions appear in the report. The command returns exit status 0 when the checks complete without a failure, 1 for a failed measurement or an unreadable board, and 2 for a missing or unreadable project spec. The command reads the board and spec without generating an export.
 
 ```sh
 kct footprint check-fit board.kicad_pcb --mfr custom-shop --spec project.kct --format json

@@ -2562,21 +2562,14 @@ class PreflightChecker:
         pcb = self._check_pcb_parseable()
         if pcb.status == "FAIL":
             return [pcb]
-        if not self.spec_path:
-            return [
-                pcb,
-                PreflightResult(
-                    "project_spec",
-                    "FAIL",
-                    "No project spec (.kct) found; pass --spec. The assembly fit cannot be "
-                    "compared against a quotation that was never read",
-                ),
-            ]
         if self._load_project_spec()[0] is None:
-            return [
-                pcb,
-                PreflightResult("project_spec", "FAIL", f"Could not read {self.spec_path}"),
-            ]
+            path = self.resolved_spec_path
+            message = (
+                f"Could not read {path}"
+                if path is not None
+                else "Assembly fit requires a project spec (.kct) with the fabrication quotation."
+            )
+            return [pcb, PreflightResult("project_spec", "FAIL", message)]
         return [pcb, *self._assembly_fit_checks()]
 
     def _assembly_fit_checks(self) -> list[PreflightResult]:
@@ -3072,14 +3065,21 @@ class PreflightChecker:
     # Through-hole lead fit (Issue #10299)
     # ------------------------------------------------------------------
 
-    def _load_project_spec(self) -> tuple[ProjectSpec | None, AssemblySpecErrors]:
-        """Use the BOM export's spec selection and retain per-profile errors."""
-        from .bom_spec_overlay import find_spec_file, load_assembly_spec
+    @property
+    def resolved_spec_path(self) -> Path | None:
+        """The explicit or discovered project spec used for assembly checks."""
+        from .bom_spec_overlay import find_spec_file
 
         if self.no_spec:
-            return None, AssemblySpecErrors()
+            return None
+        return self.spec_path or find_spec_file(self.pcb_path.parent)
+
+    def _load_project_spec(self) -> tuple[ProjectSpec | None, AssemblySpecErrors]:
+        """Use the BOM export's spec selection and retain per-profile errors."""
+        from .bom_spec_overlay import load_assembly_spec
+
         try:
-            path = self.spec_path or find_spec_file(self.pcb_path.parent)
+            path = self.resolved_spec_path
             if path is not None:
                 return load_assembly_spec(path)
         except (ImportError, OSError, ValueError) as exc:
