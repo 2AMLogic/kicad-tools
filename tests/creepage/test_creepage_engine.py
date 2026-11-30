@@ -1764,3 +1764,59 @@ def test_edge_witness_two_cutouts_sharing_a_vertex_is_unclassified(tmp_path, sec
     assert "external_perimeter_point_a_mm" not in witness
     assert "several contours" in witness["edge_boundary_note"]
     assert witness["edge_boundary_note"] in _witness_cell(row)
+
+
+@pytest.mark.parametrize("faces", [("F.Cu", "B.Cu"), ("B.Cu",), ()])
+def test_buried_pair_reports_direct_outer_face_gaps(tmp_path, faces):
+    from kicad_tools.cli.commands.creepage import _outer_face_lines
+
+    source = board_source(with_slot=False).split("  (footprint")[0]
+    source = source.replace('(31 "B.Cu" signal)', '(1 "In1.Cu" signal)\n    (31 "B.Cu" signal)')
+    for layer, gap in [("In1.Cu", 0.2), ("F.Cu", 1.0), ("B.Cu", 2.5)]:
+        if layer != "In1.Cu" and layer not in faces:
+            continue
+        for net, y in [(1, 107), (2, 108 + gap)]:
+            source += (
+                f'(segment (start 110 {y}) (end 130 {y}) (width 1) (layer "{layer}") (net {net}))\n'
+            )
+    pcb = _load(tmp_path, source + ")")
+    report = compute_creepage_census(pcb, resolve_hv_nets(pcb, "HV", _hv_map()), min_mm=1.5)
+    pair = _conductor_pair(report, "GND")
+    assert pair.layer == "In1.Cu" and pair.clearance_mm == pytest.approx(0.2, abs=1e-4)
+    assert not report.gate_passed
+    payload = pair.to_dict()
+    assert payload["witness_layer_location"] == "internal_copper_layer"
+    face_gaps = payload["net_pair_outer_face_copper_gaps"]
+    assert set(face_gaps) == {"F.Cu", "B.Cu"}
+    assert "solid-insulation" in payload["net_pair_outer_face_copper_gaps_basis"]
+    text = "\n".join(_outer_face_lines(pair))
+    assert "not a solid-insulation qualification" in text
+    for layer in ("F.Cu", "B.Cu"):
+        gap = face_gaps[layer]
+        if layer not in faces:
+            assert gap == {"status": "no common pair"}
+            assert f"{layer}: no common pair" in text
+            continue
+        assert gap["direct_gap_mm"] == (1.0 if layer == "F.Cu" else 2.5)
+        assert math.dist(gap["point_a_mm"], gap["point_b_mm"]) == pytest.approx(
+            gap["direct_gap_mm"]
+        )
+        assert gap["item_a"].startswith("segment") and gap["item_b"].startswith("segment")
+        assert f"{layer}: {gap['direct_gap_mm']:.4f} mm" in text
+    for edge in (row for row in report.pairs if row.kind == "edge"):
+        assert "witness_layer_location" not in edge.to_dict()
+
+
+def test_buried_pair_with_undeclared_net_does_not_raise(tmp_path):
+    """An inner-layer binding pair on a net number the net table omits must
+    degrade (no outer-face field), not raise ``KeyError`` (#10984)."""
+    source = board_source(with_slot=False).split("  (footprint")[0]
+    source = source.replace('(31 "B.Cu" signal)', '(1 "In1.Cu" signal)\n    (31 "B.Cu" signal)')
+    for net, y in [(1, 107), (7, 108.2)]:
+        source += (
+            f'(segment (start 110 {y}) (end 130 {y}) (width 1) (layer "In1.Cu") (net {net}))\n'
+        )
+    pcb = _load(tmp_path, source + ")")
+    report = compute_creepage_census(pcb, resolve_hv_nets(pcb, "HV", _hv_map()), min_mm=1.5)
+    for pair in report.pairs:
+        assert "net_pair_outer_face_copper_gaps" not in pair.to_dict() or pair.net_b != "net7"

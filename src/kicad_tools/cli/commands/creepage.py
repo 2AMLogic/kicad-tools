@@ -565,7 +565,29 @@ def _witness_cell(p: CreepagePair) -> str:
             ax, ay = w["external_perimeter_point_a_mm"]
             bx, by = w["external_perimeter_point_b_mm"]
             cell += f" [{ax:.3f},{ay:.3f} -> {bx:.3f},{by:.3f}]"
+    if p.outer_face_copper_gaps is not None:
+        cell += " (internal witness)"
     return cell
+
+
+def _outer_face_lines(p: CreepagePair) -> list[str]:
+    """Indented lines printed under an inner-layer binding row (#10984 AC2/AC3/AC6)."""
+    gaps = p.outer_face_copper_gaps
+    if gaps is None:
+        return []
+    lines = ["    outer-face direct copper gaps (net-wide, same-face):"]
+    for face, gap in gaps.items():
+        if "direct_gap_mm" in gap:
+            lines.append(
+                f"      {face}: {gap['direct_gap_mm']:.4f} mm {gap['item_a']} -> {gap['item_b']}"
+            )
+        else:
+            lines.append(f"      {face}: {gap.get('status', 'no common pair')}")
+    lines.append(
+        "      (geometric direct distances; not a surface path around a slot, not a "
+        "through-air path around a sidewall, not a solid-insulation qualification)"
+    )
+    return lines
 
 
 def _render_table_selected(report: CreepageReport, *, show_witness: bool = False) -> None:
@@ -614,6 +636,8 @@ def _render_table_selected(report: CreepageReport, *, show_witness: bool = False
                 f"{p.governing_bound:>8} {_rel_token(p):>10} {_result_token(p):>7}"
                 + (f"  {_witness_cell(p)}" if show_witness else "")
             )
+            for _line in _outer_face_lines(p):
+                print(_line)
             rules = [
                 f"{k}: {v.get('table_id', '?')}"
                 for k, v in (p.provenance or {}).items()
@@ -687,6 +711,8 @@ def _render_table(
             f"{p.margin_mm:>9.3f}  {_rel_token(p):>10}  {result:>7}"
             + (f"  {_witness_cell(p)}" if show_witness else "")
         )
+        for _line in _outer_face_lines(p):
+            print(_line)
 
     print()
     _print_gate_summary(report, f"{report.min_mm:.3f} mm creepage")
@@ -814,6 +840,8 @@ def _render_table_standard(
             f"{p.margin_mm:>8.3f} {p.governing_bound:>8} {_rel_token(p):>10} {result:>7}"
             + (f"  {_witness_cell(p)}" if show_witness else "")
         )
+        for _line in _outer_face_lines(p):
+            print(_line)
 
     print()
     _print_gate_summary(report, "the derived creepage/clearance requirement")
