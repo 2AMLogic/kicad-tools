@@ -16,6 +16,28 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-30
 
+- **PR #10964**: fix: check conditional project clearance before suggesting trace shortcuts
+- **PR #10959**: test: pin plated-slot corner-overhang case that a bounding-box check would pass
+- **PR #10946**: fix: keep kct export succeeding when simulation evidence cannot be packaged
+- **PR #10944**: Explain physical terminal contacts outside the current-path model
+- **PR #10901**: Carry current-path declarations in the editable manufacturing project
+- **PR #10845**: fix: cite the bound that gave a finished width in path_ampacity findings and records
+- **PR #10712**: chore: resync installed Loom surfaces
+- **Issue #10963** (closed): Staircase advice routes a sense trace through a conditional project clearance
+- **Issue #10957** (closed): Pin the plated-slot corner-overhang case: a lead that fits the bounding box but not the capsule
+- **Issue #10942** (closed): Distinguish an unmodeled physical terminal bond from an open in current-path diagnostics
+- **Issue #10900** (closed): Preserve current-path declarations in the exported editable KiCad project
+- **Issue #10539** (closed): Simulation-evidence packaging OSError fails the whole kct export (case name 'declaration.json' collides with the declaration path)
+- **PR #10962**: fix: identify contact-only branches in current-path diagnostics
+- **PR #10921**: feat: re-resolve declared current paths on each finished-width geometry
+- **PR #10954**: test(board03): warn 30 days before the USB window exception expires
+- **PR #10952**: test: cover gerber_job_clearance through ManufacturingPackage.export
+- **PR #10947**: fix: reject a moved mask_to_copper exposure in the per-net DRC-aware gate
+- **Issue #10961** (closed): Current-path witness describes a same-layer copper contact as via barrels with zero vias
+- **Issue #10951** (closed): Cover the gerber_job_clearance export diagnostic through ManufacturingPackage.export (including --skip-preflight)
+- **Issue #10935** (closed): Per-net DRC-aware pass compares mask_to_copper as a total, so a moved exposure passes
+- **Issue #10913** (closed): Re-resolve same-net current-path branches across finished trace widths
+- **Issue #10839** (closed): path_ampacity: a finding cites the floor entry when the fallback bound actually governed
 - **PR #10518**: Reject simulation results with undeclared measured inputs
 - **PR #10945**: fix: recognize remote plated rail pairs in the via-array endpoint proof
 - **PR #10899**: Let single-ended channels opt out of differential-pair suffix inference

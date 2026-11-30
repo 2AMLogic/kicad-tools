@@ -1660,24 +1660,48 @@ class DRCChecker:
         The rule builds element locations in the same board-relative frame
         as :class:`DRCViolation.location`; :meth:`_absolutize` shifts the
         findings, so the records that describe the same copper must shift
-        with them or a JSON consumer cannot line the two up.
+        with them or a JSON consumer cannot line the two up. The per-barrel
+        sharing records of via rows (Issue #10958) carry their own
+        locations -- the row, its barrels and its ports -- shifted the same
+        way.
         """
         ox, oy = getattr(self.pcb, "board_origin", (0.0, 0.0))
         if ox == 0.0 and oy == 0.0:
             return list(screenings)
-        shifted: list[dict] = []
+
+        def shifted(point: object) -> object:
+            if isinstance(point, (list, tuple)) and len(point) == 2:
+                return [round(float(point[0]) + ox, 3), round(float(point[1]) + oy, 3)]
+            return point
+
+        def shifted_row(row: dict) -> dict:
+            data = dict(row)
+            data["location"] = shifted(data.get("location"))
+            if "hottest_barrel_location" in data:
+                data["hottest_barrel_location"] = shifted(data["hottest_barrel_location"])
+            data["barrels"] = [
+                {**barrel, "location": shifted(barrel.get("location"))}
+                for barrel in data.get("barrels", ())
+            ]
+            for port in ("entry", "exit"):
+                if isinstance(data.get(port), dict):
+                    data[port] = {**data[port], "location": shifted(data[port].get("location"))}
+            return data
+
+        shifted_records: list[dict] = []
         for record in screenings:
             elements = []
             for element in record.get("elements", ()):
                 data = dict(element)
                 location = data.get("location")
                 if location is not None:
-                    data["location"] = [round(location[0] + ox, 3), round(location[1] + oy, 3)]
+                    data["location"] = shifted(location)
                 elements.append(data)
             copy = dict(record)
             copy["elements"] = elements
-            shifted.append(copy)
-        return shifted
+            copy["via_rows"] = [shifted_row(row) for row in record.get("via_rows", ())]
+            shifted_records.append(copy)
+        return shifted_records
 
     def check_reinforcement_incomplete(self) -> DRCResults:
         """Verify reinforced runs are buildable (Issue #8746, #8741 slice 4b).
