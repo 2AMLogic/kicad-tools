@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import threading
+import types
+
 import pytest
 
 from kicad_tools.drc.predictive import PredictiveAnalyzer, PredictiveWarning
@@ -545,3 +548,70 @@ class TestThermalPrediction:
         assert "WARNING: Heat sources clustering" in query_result.recommendation
 
         reset_session_manager()
+
+
+class TestPredictiveAnalyzerSerialisation:
+    """Regression tests for issue #11108: analyze_move reads under the session lock."""
+
+    @pytest.fixture
+    def session(self, tmp_path) -> PlacementSession:
+        pcb_file = tmp_path / "thermal.kicad_pcb"
+        pcb_file.write_text(PCB_THERMAL)
+        return PlacementSession(PCB.load(str(pcb_file)))
+
+    def test_analyze_move_waits_for_an_in_flight_query(
+        self, session: PlacementSession, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        analyzer = PredictiveAnalyzer(session)
+        expected = analyzer.analyze_move("U2", (75.0, 90.0))
+        assert [w.type for w in expected] == ["thermal"]
+
+        in_flight = threading.Event()
+        release = threading.Event()
+        parked_at: list[tuple[float, float]] = []
+        real_estimate = session._estimate_routing_impact
+
+        def gated_estimate(*args, **kwargs):
+            if threading.current_thread().name == "held":
+                comp = session._optimizer.get_component("U3")
+                parked_at.append((comp.x, comp.y))
+                in_flight.set()
+                release.wait(timeout=10)
+            return real_estimate(*args, **kwargs)
+
+        monkeypatch.setattr(session, "_estimate_routing_impact", gated_estimate)
+
+        held = threading.Thread(target=session.query_move, args=("U3", 10.0, 50.0), name="held")
+        results: list[list[PredictiveWarning]] = []
+        errors: list[BaseException] = []
+
+        def analyze() -> None:
+            try:
+                results.append(analyzer.analyze_move("U2", (75.0, 90.0)))
+            except BaseException as e:  # noqa: BLE001
+                errors.append(e)
+
+        other = threading.Thread(target=analyze, name="other")
+        held.start()
+        try:
+            assert in_flight.wait(timeout=10)
+            assert parked_at == [(10.0, 50.0)]
+            other.start()
+            other.join(timeout=0.25)
+            assert other.is_alive()
+        finally:
+            release.set()
+            held.join(timeout=10)
+            other.join(timeout=10)
+
+        assert errors == []
+        assert results == [expected]
+        u3 = session._optimizer.get_component("U3")
+        assert (u3.x, u3.y) == (80.0, 90.0)
+
+    def test_analyze_move_without_a_session_lock(self, session: PlacementSession) -> None:
+        double = types.SimpleNamespace(
+            _optimizer=session._optimizer, _drc_engine=session._drc_engine, pcb=session.pcb
+        )
+        expected = PredictiveAnalyzer(session).analyze_move("U2", (75.0, 90.0))
+        assert PredictiveAnalyzer(double).analyze_move("U2", (75.0, 90.0)) == expected  # type: ignore[arg-type]
