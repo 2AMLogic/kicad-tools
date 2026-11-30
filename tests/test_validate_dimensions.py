@@ -1133,3 +1133,33 @@ class TestViolationLocation:
         assert len(clearance_violations) == 1
         # Midpoint of (0,0) and (0.4, 0) is (0.2, 0)
         assert clearance_violations[0].location == pytest.approx((0.2, 0.0))
+
+
+@pytest.mark.parametrize("profile", ["jlcpcb", "jlcpcb_tier1", "seeed"])
+def test_plated_slot_length_uses_drill_dimensions(tmp_path, profile):
+    from kicad_tools.manufacturers.base import load_design_rules_from_yaml
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "slots.kicad_pcb"
+    board.write_text(
+        "(kicad_pcb (version 20240108) (generator pcbnew) "
+        '(footprint "Slots" (layer "F.Cu") (at 10 20 90) (property "Reference" "Q1") '
+        '(pad "1" thru_hole oval (at 2 0) (size 4 3) (drill oval 1.65 2.50 (offset 0.2 0)) (layers "*.Cu")) '
+        '(pad "2" thru_hole oval (at 8 0) (size 4 3) (drill oval 2.50 1.65) (layers "*.Cu")) '
+        '(pad "3" thru_hole oval (at 14 0) (size 4 3) (drill oval 2.50 1.25) (layers "*.Cu")) '
+        '(pad "4" np_thru_hole oval (at 20 0) (size 4 3) (drill oval 2.50 1.65) (layers "*.Cu")) '
+        '(pad "5" thru_hole oval (at 26 0) (size 4 3) (drill 1.65) (layers "*.Cu")) '
+        '(pad "6" thru_hole oval (at 32 0) (size 4 3) (drill oval 1.65 1.65) (layers "*.Cu"))))'
+    )
+    pcb = PCB.load(board)
+    for rules in load_design_rules_from_yaml(profile).values():
+        results = DimensionRules().check(pcb, rules)
+        errors = [v for v in results.violations if v.rule_id == "dimension_plated_slot_length"]
+        if profile == "seeed":
+            assert errors == []
+            continue
+        assert [v.items for v in errors] == [("Q1.1",), ("Q1.2",)]
+        assert errors[0].location == pytest.approx((10, 18))
+        assert errors[0].actual_value == 2.50
+        assert errors[0].required_value == 3.30
+        assert errors[0].severity == "error"
