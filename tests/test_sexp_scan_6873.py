@@ -9,9 +9,11 @@ from __future__ import annotations
 import pytest
 
 from kicad_tools.sexp import (
+    Document,
     find_unquoted,
     has_unquoted,
     iter_unquoted,
+    parse_file,
     parse_string,
     source_span,
 )
@@ -62,6 +64,7 @@ def test_tracked_nested_spans_slice_the_original_schematic():
     empty = symbol.children[-1]
 
     for node, original in (
+        (root, source),
         (library, f"(lib_symbols {definition})"),
         (symbol, definition),
         (prop, '(property "p" "text (with parentheses)")'),
@@ -69,5 +72,26 @@ def test_tracked_nested_spans_slice_the_original_schematic():
     ):
         start, end = source_span(node)
         assert source[start:end] == original
-    assert source_span(root) is None
     assert source_span(symbol.children[0]) is None
+
+
+def test_tracked_file_spans_use_original_crlf_offsets(tmp_path):
+    expression = '(kicad_sch\r\n  (symbol "µ(Ω)" (() name))\r\n)'
+    text = f" \r\n{expression}\r\n "
+    path = tmp_path / "spans.kicad_sch"
+    path.write_bytes(text.encode("utf-8"))
+
+    for root in (
+        parse_file(path, track_positions=True),
+        Document.load(path, track_positions=True).root,
+    ):
+        assert source_span(root) == (3, 3 + len(expression))
+        symbol = root.find("symbol")
+        nested = symbol.children[-1]
+        for node, fragment in (
+            (symbol, '(symbol "µ(Ω)" (() name))'),
+            (nested, "(() name)"),
+            (nested.children[0], "()"),
+        ):
+            start = text.index(fragment)
+            assert source_span(node) == (start, start + len(fragment))
