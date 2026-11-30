@@ -1472,6 +1472,23 @@ class PathAmpacityRule(DRCRule):
             detail = ", ".join(f"{n} {reason}" for reason, n in change.excluded_tie_vias)
             total = sum(n for _, n in change.excluded_tie_vias)
             excluded_clause = f"; {total} same-net via(s) not counted: {detail}"
+        member_vias = {*change.vias, *change.tie_vias}
+        anchor_gauges = {
+            leg.gauge
+            for leg in self.wired_legs
+            if leg.net == spec.net_name and leg.layer in (change.from_layer, change.to_layer)
+            for anchor in leg.anchors
+            if (via := anchor.via) is not None
+            and (via.position, via.drill, via.size) in member_vias
+        }
+        wire_clause = ""
+        if anchor_gauges:
+            gauges = ", ".join(f"{gauge} AWG" for gauge in sorted(anchor_gauges))
+            wire_clause = (
+                f". This transfer includes a reinforcement-wire endpoint ({gauges}). "
+                "The reported capacity covers the plated barrels only. "
+                "Qualify through-wire and solder-joint current capacity separately."
+            )
         return DRCViolation(
             rule_id=self.rule_id,
             severity="error" if spec.reinforcement_eligible else "warning",
@@ -1482,7 +1499,7 @@ class PathAmpacityRule(DRCRule):
                 f"(drill {change.drill:.3f}mm, pad {change.pad_diameter:.3f}mm) with "
                 f"combined capacity {capacity_a:.2f}A, below {thermal.description} "
                 f"(barrel model: {VIA_PLATING_THICKNESS_MM * 1000:.0f}um plating, "
-                f"IPC-2221 external, 10C rise){excluded_clause}"
+                f"IPC-2221 external, 10C rise){excluded_clause}{wire_clause}"
             ),
             location=change.position,
             layer=change.from_layer,

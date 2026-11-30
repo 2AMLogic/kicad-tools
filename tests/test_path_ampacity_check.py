@@ -383,6 +383,39 @@ class TestLayerChangeVia:
         assert "changes layer" in res.errors[0].message
         assert res.errors[0].required_value == 15.0
 
+    @pytest.mark.parametrize("case", ["matched", "other_net", "other_layer", "nearby", "pad"])
+    def test_wire_endpoint_names_the_unqualified_joint_without_changing_capacity(self, case):
+        from kicad_tools.validate.rules.reinforcement_incomplete import WiredLeg, _Anchor
+
+        pcb = _layer_change_pcb(drill=1.416)
+        via = pcb.vias[0]
+        if case == "nearby":
+            # Physically nearby but not one of the vias carrying the layer change.
+            from dataclasses import replace
+
+            via = replace(via, position=(60.1, 50))
+        leg = WiredLeg(
+            net="OTHER" if case == "other_net" else "NET1",
+            layer="In1.Cu" if case == "other_layer" else "B.Cu",
+            points=((60, 50), (70, 50)),
+            width=6.3,
+            gauge=16,
+            anchors=(_Anchor(via.position, 0, None if case == "pad" else via, via.size / 2),),
+        )
+        specs = [_trunk_spec(), _sense_spec()]
+        baseline = PathAmpacityRule(specs=specs).check(pcb, _design_rules_2oz()).errors
+        actual = (
+            PathAmpacityRule(specs=specs, wired_legs=[leg]).check(pcb, _design_rules_2oz()).errors
+        )
+        assert len(actual) == len(baseline) == 1
+        assert actual[0].actual_value == baseline[0].actual_value
+        assert actual[0].required_value == baseline[0].required_value
+        if case == "matched":
+            assert "reinforcement-wire endpoint (16 AWG)" in actual[0].message
+            assert "plated barrels only" in actual[0].message
+        else:
+            assert actual[0].message == baseline[0].message
+
     def test_warning_when_not_reinforcement_eligible(self):
         import dataclasses
 
