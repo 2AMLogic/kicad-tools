@@ -322,3 +322,55 @@ def test_only_unwaived_board_measurement_is_reported(tmp_path):
     (row,) = audit.report()["findings"]
     assert row["creepage_mm_before"] == pytest.approx(1.7)
     assert row["creepage_mm_after"] == pytest.approx(1.5)
+
+
+def test_slotted_board_rejects_worsening_air_clearance(tmp_path, capsys):
+    from argparse import Namespace
+
+    from kicad_tools.creepage.output_audit import audit_summary, worse_pairs
+    from tests.creepage.fixtures import board_source
+
+    voltage_map = tmp_path / "peak.json"
+    voltage_map.write_text(json.dumps({"L_MAINS": 400, "GND": 0}))
+    audit = fix_drc_cmd.MaskCreepageAudit(
+        Namespace(
+            pcb=str(tmp_path / "board.kicad_pcb"),
+            only="mask-copper",
+            voltage_map=[str(voltage_map)],
+            creepage_standard="iec60664",
+            pollution_degree=2,
+            material_group="IIIa",
+            hv_threshold=30,
+        )
+    )
+    original = board_source(with_slot=True).replace("(at 130 110)", "(at 122.25 110)")
+    before = original.replace("(at 110 110)", "(at 117.80 110)")
+    after = original.replace("(at 110 110)", "(at 117.94 110)")
+    assert {"L_MAINS", "GND"} <= audit.compare(before, after, "final")
+    (finding,) = [r for r in audit.findings if {r["net_a"], r["net_b"]} == {"L_MAINS", "GND"}]
+    assert finding["worsened_metrics"] == ["clearance"]
+    assert finding["margin_mm_after"] > 9
+    assert finding["clearance_margin_mm_before"] == pytest.approx(-0.55)
+    assert finding["clearance_margin_mm_after"] == pytest.approx(-0.69)
+    audit.print_findings()
+    assert "clearance 2.45 -> 2.31 mm" in capsys.readouterr().out
+    shared = audit.audits["peak"]
+    assert worse_pairs(shared, before, after)["L_MAINS|GND|F.Cu|clearance"] == 6900
+    assert not worse_pairs(shared, after, before)
+    summary = audit_summary(shared, before, after)
+    assert (
+        summary["creepage_unwaived_failures_before"] == summary["creepage_unwaived_failures_after"]
+    )
+
+
+def test_both_shortfalls_are_independent_and_waivers_are_scoped():
+    from kicad_tools.creepage.output_audit import metric_shortfalls
+
+    row = {"pass": False, "margin_mm": -0.8, "clearance_pass": False, "clearance_margin_mm": -0.1}
+    assert metric_shortfalls(row) == {"creepage": 8000, "clearance": 1000}
+    assert metric_shortfalls({**row, "margin_mm": -0.7, "clearance_margin_mm": -0.2}) == {
+        "creepage": 7000,
+        "clearance": 2000,
+    }
+    assert metric_shortfalls({**row, "exception": {"creepage": "reviewed"}}) == {"clearance": 1000}
+    assert metric_shortfalls({**row, "waived": True}) == {}

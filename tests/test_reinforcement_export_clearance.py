@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import zipfile
 from pathlib import Path
 
@@ -1020,3 +1021,78 @@ def test_package_without_sidecar_is_unchanged(tmp_path: Path):
     result = pkg.export(tmp_path / "out", dry_run=True)
     assert result.preflight_results == []
     assert result.reinforcement_clearance is None
+
+
+@pytest.mark.parametrize(
+    ("refill", "outside", "unknown"),
+    [
+        pytest.param(None, 4.8, 0.0, id="gap"),
+        pytest.param((14, 2, "PGND"), 0.0, 0.0, id="same-net"),
+        pytest.param((14, 2, None), 4.8, 4.8, id="unattributed"),
+        pytest.param((13.5, 1, None), 4.8, 2.4, id="half-unattributed"),
+        pytest.param((12.5, 1, None), 4.8, 0.0, id="unattributed-tangent-to-gap"),
+    ],
+)
+def test_span_reports_backing_from_the_final_copper_image(tmp_path, refill, outside, unknown):
+    copper = copper_back()
+    copper.clear()
+    copper.flash(14, 10, "R,2.0X3.0")
+    if refill:
+        x, width, net = refill
+        copper.dark()
+        if net:
+            copper.attribute(net=net)
+        copper.flash(x, 10, f"R,{width}X3.0")
+    result = _package(tmp_path, members({"B.Cu": copper}), [wire()])
+    entry = _preflight_entry(result)
+    span = opening(entry.data, "PGND_WIRE", "span", "B")
+    backing = span["copper_backing"]
+    assert backing["opening_area_mm2"] > 4.8
+    assert backing["outside_own_net_mm2"] == pytest.approx(outside)
+    assert backing["unattributed_within_outside_mm2"] == pytest.approx(unknown)
+    assert opening(entry.data, "PGND_WIRE", "anchor", "B", 1)["copper_backing"] is None
+    if unknown:
+        assert backing["status"] == "incomplete"
+        assert backing["reason"] == "unattributed_copper"
+        assert backing["uncovered_area_mm2"] is None
+        observation = f"{unknown:.3f} mm² over unattributed copper"
+        assert observation in entry.details
+        assert observation in (tmp_path / "out" / "README.txt").read_text()
+    else:
+        assert backing["status"] == "complete"
+        assert backing["reason"] is None
+        assert backing["uncovered_area_mm2"] == pytest.approx(outside)
+
+
+def test_package_distinguishes_intact_and_split_backing_at_the_same_clearances(tmp_path):
+    split = (((10, 10), (12, 10)), *STRIP[1:])
+    for name, strip in (("intact", STRIP), ("split", split)):
+        root = tmp_path / name
+        result = _package(root, members({"B.Cu": copper_back(strip)}), [wire()])
+        entry = _preflight_entry(result)
+        manifest = json.loads((root / "out" / "manifest.json").read_text())
+        shipped = next(row for row in manifest["preflight"] if row["name"] == entry.name)
+        span = opening(shipped["data"], "PGND_WIRE", "span", "B")
+        assert entry.status == "OK"
+        assert span["all_copper"]["distance_mm"] == pytest.approx(0.5)
+        assert span["exposed"]["distance_mm"] == pytest.approx(3.0)
+        backing = span["copper_backing"]
+        area = backing["uncovered_area_mm2"]
+        if name == "intact":
+            assert area == 0
+        else:
+            # Four millimetres between centrelines, less the two round end caps.
+            assert area == pytest.approx(4.0 * 2.4 - math.pi * 1.2**2, abs=1e-4)
+        readme = (root / "out" / "README.txt").read_text()
+        for text in (entry.details, readme):
+            assert f"{backing['opening_area_mm2']:.3f} mm² opening" in text
+            assert f"{area:.3f} mm² outside copper attributed to the run" in text
+
+
+def test_missing_span_has_no_backing_measurement(tmp_path):
+    archive = write_archive(tmp_path / "board.zip", members({"B.Mask": mask_back(strip=())}))
+    report = measure_reinforcement_clearance(archive, [wire()]).to_dict()
+    span = opening(report, "PGND_WIRE", "span", "B")
+    assert span["status"] == "incomplete"
+    assert span["reason"] == "opening_not_plotted"
+    assert span["copper_backing"] is None
