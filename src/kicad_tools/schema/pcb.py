@@ -1241,6 +1241,13 @@ class Pad:
     net_name: str = ""
     drill: float = 0.0
     solder_mask_margin: float | None = None
+    # Solder-paste clearance overrides (Issue #11021).  Along each local pad
+    # axis ``d`` the plotted paste aperture is ``d + 2 * (margin + ratio * d)``.
+    # ``None`` when the token is absent; on board formats before 20240202 an
+    # explicit ``0`` inherits the footprint's, then the board's, value.
+    # Read-only.
+    solder_paste_margin: float | None = None
+    solder_paste_margin_ratio: float | None = None
     # Per-pad zone connection override from ``(zone_connect N)``: 0 = none,
     # 1 = thermal reliefs, 2 = solid, 3 = thermal reliefs for THT only.
     # ``None`` when absent (the pad inherits its zone's ``connect_pads``).
@@ -1457,6 +1464,12 @@ class Pad:
         # Solder mask margin (per-pad override)
         if mask_margin := sexp.find("solder_mask_margin"):
             pad.solder_mask_margin = mask_margin.get_float(0)
+
+        # Solder paste clearance overrides (Issue #11021), read-only
+        if paste_margin := sexp.find("solder_paste_margin"):
+            pad.solder_paste_margin = paste_margin.get_float(0)
+        if paste_ratio := sexp.find("solder_paste_margin_ratio"):
+            pad.solder_paste_margin_ratio = paste_ratio.get_float(0)
 
         # Per-pad zone connection override (issue #7220)
         if zone_connect := sexp.find_child("zone_connect"):
@@ -2000,6 +2013,12 @@ class Footprint:
     # absent.  Read-only; ``thermal_asymmetry`` resolves the effective mode
     # (#9796).
     zone_connect: int | None = None
+    # Footprint-level solder-paste clearance defaults (Issue #11021) from the
+    # footprint's own ``(solder_paste_margin ...)`` and ``(solder_paste_ratio
+    # ...)`` tokens; pads without their own override inherit them.  ``None``
+    # when absent.  Read-only.
+    solder_paste_margin: float | None = None
+    solder_paste_ratio: float | None = None
     properties: dict[str, str] = field(default_factory=dict)
     # Schematic symbol-instance link ``(path "/<sheet-uuid>/<symbol-uuid>")``
     # (KiCad 8+ quoted form; KiCad 7 wrote the legacy bare hex form).  What
@@ -2374,6 +2393,14 @@ class Footprint:
         # children only: pads carry their own ``(zone_connect ...)`` tokens.
         if zone_connect := sexp.find_child("zone_connect"):
             fp.zone_connect = zone_connect.get_int(0)
+
+        # Footprint-level solder-paste defaults (Issue #11021).  Direct
+        # children only: pads carry ``(solder_paste_margin ...)`` and
+        # ``(solder_paste_margin_ratio ...)`` of their own.
+        if paste_margin := sexp.find_child("solder_paste_margin"):
+            fp.solder_paste_margin = paste_margin.get_float(0)
+        if paste_ratio := sexp.find_child("solder_paste_ratio"):
+            fp.solder_paste_ratio = paste_ratio.get_float(0)
 
         # Modern lock form: a top-level ``(locked yes)`` child (KiCad 9/10).
         # KiCad 10's kicad-cli REJECTS the legacy ``locked`` token inside
@@ -3448,6 +3475,12 @@ class Setup:
 
     stackup: list[StackupLayer] = field(default_factory=list)
     pad_to_mask_clearance: float = 0.0
+    # Board-default solder-paste clearance (Issue #11021) from the setup
+    # tokens ``(pad_to_paste_clearance ...)`` and
+    # ``(pad_to_paste_clearance_ratio ...)``.  ``None`` when absent, like
+    # ``BoardNetClass`` dimensions.  Read-only.
+    pad_to_paste_clearance: float | None = None
+    pad_to_paste_clearance_ratio: float | None = None
     copper_finish: str = ""
     aux_axis_origin: tuple[float, float] = (0.0, 0.0)
     # Issue #4624: board-default via tenting from the setup-level
@@ -4358,6 +4391,12 @@ class PCB:
 
         if clearance := sexp.find("pad_to_mask_clearance"):
             setup.pad_to_mask_clearance = clearance.get_float(0) or 0.0
+
+        # Board-default solder-paste clearance (Issue #11021)
+        if paste_clearance := sexp.find("pad_to_paste_clearance"):
+            setup.pad_to_paste_clearance = paste_clearance.get_float(0)
+        if paste_ratio := sexp.find("pad_to_paste_clearance_ratio"):
+            setup.pad_to_paste_clearance_ratio = paste_ratio.get_float(0)
 
         if aux_origin := sexp.find("aux_axis_origin"):
             x = aux_origin.get_float(0) or 0.0
