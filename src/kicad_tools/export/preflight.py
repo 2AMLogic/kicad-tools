@@ -46,6 +46,7 @@ if TYPE_CHECKING:
         DimensionLimits,
         FinishedHoleGuarantee,
         FinishedSlotTolerance,
+        LeadPitchDeclaration,
         LeadProfile,
         MountingHoleDeclaration,
         ProjectSpec,
@@ -605,7 +606,9 @@ def _declared_pads(footprint: Footprint, number: str) -> tuple[list[Pad], str | 
     return [], f"declared pad {number} not found on {footprint.reference}"
 
 
-def _drawing_record(declaration: MountingHoleDeclaration, limits: DimensionLimits) -> dict:
+def _drawing_record(
+    declaration: MountingHoleDeclaration | LeadPitchDeclaration, limits: DimensionLimits
+) -> dict:
     """Serialized form of a drawing's inclusive limits and their source."""
     return {"source": declaration.source, "min_mm": limits.min_mm, "max_mm": limits.max_mm}
 
@@ -904,6 +907,292 @@ def _mounting_summary(
         "finished_hole_tolerance_upper_mm": order.upper_mm,
         "finished_hole_tolerance_source": order.source,
     }
+
+
+# ---------------------------------------------------------------------------
+# Simultaneous fit of two straight leads (Issue #11001)
+# ---------------------------------------------------------------------------
+
+_NO_PITCH_TOLERANCE_REASON = "no finished hole-to-hole pitch tolerance declared"
+
+
+def _pair_allowance(
+    distance_sq: Decimal,
+    freedom: tuple[Decimal, Decimal],
+    low: Decimal,
+    high: Decimal,
+) -> dict:
+    """Judge one hole-centre distance against the component's pitch interval.
+
+    Each lead's centre may sit up to ``a_i`` from its hole's centre, so with
+    the holes ``h`` apart the two leads can span any separation in
+    ``[max(0, h - a1 - a2, |a1 - a2| - h), h + a1 + a2]``.  The pair fits
+    when the component's whole interval ``[low, high]`` lies inside that
+    window; ``allowance_mm`` is the margin left once it does -- negative is
+    interference, by that much.  A lead that does not clear its own hole
+    (``a_i < 0``) fails the pair regardless of pitch.  The verdict compares
+    squared distances so no rounding of the measured distance can hide an
+    overrun; the window and allowance are reported from its root.
+    """
+    first, second = freedom
+    result: dict = {"lead_freedom_mm": [float(first), float(second)]}
+    if first < 0 or second < 0:
+        result.update(status="fail", side="interference", allowance_mm=float(min(first, second)))
+        return result
+    span = first + second
+    measured = distance_sq.sqrt()
+    lower = max(Decimal(0), measured - span, abs(first - second) - measured)
+    upper = measured + span
+    below, above = low - lower, upper - high
+    containment = abs(first - second) - low
+    fits_lower = distance_sq <= (low + span) ** 2 and (
+        containment <= 0 or distance_sq >= containment**2
+    )
+    fits_upper = high <= span or distance_sq >= (high - span) ** 2
+    result["allowed_pitch_mm"] = [float(lower), float(upper)]
+    if fits_lower and fits_upper:
+        result.update(status="pass", allowance_mm=float(min(below, above)))
+    else:
+        side = "lower" if not fits_lower and below <= above else "upper"
+        result.update(status="fail", side=side, allowance_mm=float(min(below, above)))
+    return result
+
+
+def _pair_lead(
+    reference: str,
+    pad_number: str,
+    mpn: str | None,
+    profile: LeadProfile | None,
+    profile_error: str | None,
+    wire: WireTermination | None,
+) -> tuple[LeadProfile | None, str | None]:
+    """The round component lead entering a declared pair pad, or why it cannot serve."""
+    if wire is not None:
+        return (
+            None,
+            f"pad {pad_number} of {reference} is a wire termination land, not a component lead",
+        )
+    if profile_error is not None:
+        return None, profile_error
+    if profile is None:
+        if mpn is None:
+            return None, (
+                f"no verified lead dimensions: reference {reference} has no "
+                "bom_entries assignment in the project spec"
+            )
+        return None, f"no verified lead dimensions declared for pad {pad_number} of {mpn}"
+    if profile.shape != "round":
+        return (
+            None,
+            f"pad {pad_number} of {mpn} has a rectangular lead; "
+            "only round straight leads are paired",
+        )
+    return profile, None
+
+
+def _lead_pitch_finding(
+    footprint: Footprint,
+    mpn: str,
+    declaration: LeadPitchDeclaration,
+    located: dict[str, tuple[list[Pad], str | None]],
+    leads: dict[str, tuple[LeadProfile | None, str | None]],
+    order: _FinishedHoleOrder,
+    hole_tolerance: tuple[float | None, str | None, str],
+    invalid_pitch_tolerance: str | None,
+) -> dict:
+    """Whether one part's two straight leads enter their holes at once (Issue #11001).
+
+    The *nominal* verdict uses the artwork hole centres and the nominal
+    drill, and fails the pair on its own.  The *finished* verdict shrinks
+    each lead's freedom to its hole's minimum finished diameter and, when
+    the order declares an applicable hole-to-hole tolerance, judges both
+    extremes of the finished hole pitch.  Without that tolerance the finished
+    result is unassessed unless the finished holes already fail at the
+    artwork centres.  Both pads belong to one footprint, so rotation and
+    mirroring leave their distance unchanged: the footprint-local
+    coordinates give it exactly.  A missing pad, an unsupported hole or
+    lead, or a wire landing on a declared pad leaves the pair unassessed,
+    never a fit.
+    """
+    finding: dict = {
+        "reference": footprint.reference,
+        "pads": list(declaration.pads),
+        "mpn": mpn,
+        "component_pitch": _drawing_record(declaration, declaration.pitch),
+    }
+    positions: list[tuple[Decimal, Decimal]] = []
+    holes: list[Decimal] = []
+    leads_mm: list[Decimal] = []
+    for number in declaration.pads:
+        found, missing_reason = located[number]
+        issue = _pitch_member_issue(number, found, missing_reason)
+        if issue is not None:
+            profile = None
+        else:
+            profile, issue = leads.get(number, (None, None))
+        if issue is not None:
+            finding.update(
+                status="unassessed",
+                reason=issue,
+                finished={"status": "unassessed", "reason": issue},
+            )
+            return finding
+        pad = found[0]
+        hole_mm = _round_hole_mm(pad)
+        assert profile is not None and profile.diameter_mm is not None and hole_mm is not None
+        positions.append((_decimal_mm(pad.position[0]), _decimal_mm(pad.position[1])))
+        holes.append(_decimal_mm(hole_mm))
+        leads_mm.append(_decimal_mm(profile.diameter_mm))
+    (x1, y1), (x2, y2) = positions
+    distance_sq = (x1 - x2) ** 2 + (y1 - y2) ** 2
+    low, high = _decimal_mm(declaration.pitch.min_mm), _decimal_mm(declaration.pitch.max_mm)
+    lead_first, lead_second = leads_mm
+    nominal = _pair_allowance(
+        distance_sq,
+        ((holes[0] - lead_first) / 2, (holes[1] - lead_second) / 2),
+        low,
+        high,
+    )
+    finding.update(
+        hole_centres_mm=float(distance_sq.sqrt()),
+        nominal={**nominal, "holes_mm": [float(hole) for hole in holes]},
+    )
+    tolerance_mm, tolerance_source, tolerance_reason = hole_tolerance
+    finished: dict = {}
+    if tolerance_mm is None:
+        finished.update(status="unassessed", reason=tolerance_reason)
+    else:
+        finished_holes = [hole + _decimal_mm(tolerance_mm) for hole in holes]
+        freedom = (
+            (finished_holes[0] - lead_first) / 2,
+            (finished_holes[1] - lead_second) / 2,
+        )
+        finished.update(
+            holes_mm=[float(hole) for hole in finished_holes],
+            hole_tolerance_mm=tolerance_mm,
+            hole_tolerance_source=tolerance_source,
+        )
+        reason = invalid_pitch_tolerance or order.pitch_scope_error
+        if order.pitch_tolerance is None or reason:
+            # Only the artwork centres are known: a failure there holds for
+            # every finished pitch, a pass does not.
+            finished["artwork"] = _pair_allowance(distance_sq, freedom, low, high)
+            if finished["artwork"]["status"] == "fail":
+                finished.update(status="fail", allowance_mm=finished["artwork"]["allowance_mm"])
+            else:
+                finished.update(status="unassessed", reason=reason or _NO_PITCH_TOLERANCE_REASON)
+        else:
+            pitch_delta = _decimal_mm(order.pitch_tolerance)
+            measured = distance_sq.sqrt()
+            ends = {"min": measured - pitch_delta, "max": measured + pitch_delta}
+            for end, centre in ends.items():
+                finished[end] = _pair_allowance(centre**2, freedom, low, high)
+            finished.update(
+                status=_combined_status(finished[end] for end in ("min", "max")),
+                basis="artwork_only",
+                source=order.pitch_source,
+                plus_minus_mm=order.pitch_tolerance,
+                hole_pitch_mm=[float(ends["min"]), float(ends["max"])],
+                allowance_mm=min(finished["min"]["allowance_mm"], finished["max"]["allowance_mm"]),
+            )
+    finding.update(finished=finished, status=_combined_status((nominal, finished)))
+    return finding
+
+
+def _unplaced_lead_pitch(reference: str, entry: BOMEntry) -> dict:
+    """A declared pair whose reference has no footprint on the board."""
+    declaration = entry.lead_pitch
+    assert declaration is not None
+    reason = f"reference {reference} is not placed on the PCB"
+    return {
+        "reference": reference,
+        "pads": list(declaration.pads),
+        "mpn": entry.part,
+        "component_pitch": _drawing_record(declaration, declaration.pitch),
+        "status": "unassessed",
+        "reason": reason,
+        "finished": {"status": "unassessed", "reason": reason},
+    }
+
+
+def _format_signed_mm(value: float) -> str:
+    """A signed millimetre allowance, keeping sub-resolution overruns visible."""
+    if 0 < abs(value) < 10**-_LEAD_MARGIN_DECIMALS:
+        return f"{value:+.3g}"
+    return f"{value:+.{_LEAD_MARGIN_DECIMALS}f}"
+
+
+def _format_pair_mm(pair: list[float]) -> str:
+    fmt = f".{_LEAD_MARGIN_DECIMALS}f"
+    return f"{pair[0]:{fmt}}/{pair[1]:{fmt}}"
+
+
+def _format_pair_allowance(a: dict, *, with_freedom: bool = True) -> str:
+    """One pair verdict: lead freedom, the pitch window it allows and the allowance."""
+    fmt = f".{_LEAD_MARGIN_DECIMALS}f"
+    if a.get("side") == "interference":
+        first, second = a["lead_freedom_mm"]
+        text = f"a lead exceeds its hole by {-min(first, second):{fmt}} mm (fail)"
+        if with_freedom:
+            return f"lead freedom {_format_pair_mm(a['lead_freedom_mm'])} mm, {text}"
+        return text
+    lower, upper = a["allowed_pitch_mm"]
+    bits = []
+    if with_freedom:
+        bits.append(f"lead freedom {_format_pair_mm(a['lead_freedom_mm'])} mm")
+    bits.append(f"allowed pitch {lower:{fmt}}-{upper:{fmt}} mm")
+    if a["status"] == "pass":
+        bits.append(f"allowance {_format_signed_mm(a['allowance_mm'])} mm (pass)")
+    else:
+        what = (
+            "component min pitch undercuts it"
+            if a["side"] == "lower"
+            else "component max pitch exceeds it"
+        )
+        bits.append(f"allowance {_format_signed_mm(a['allowance_mm'])} mm (fail: {what})")
+    return ", ".join(bits)
+
+
+def _format_lead_pitch_finding(f: dict) -> str:
+    """One ``details`` line per pair, carrying its nominal and finished evidence."""
+    tag = _mounting_tag(f)
+    if "reason" in f:
+        return f"{tag}: unassessed: {f['reason']}"
+    fmt = f".{_LEAD_MARGIN_DECIMALS}f"
+    component = f["component_pitch"]
+    finished = f["finished"]
+    text = (
+        f"{tag}: holes {f['hole_centres_mm']:{fmt}} mm apart; lead pitch "
+        f"{component['min_mm']:{fmt}}-{component['max_mm']:{fmt}} mm per "
+        f"'{component['source']}'; nominal holes {_format_pair_mm(f['nominal']['holes_mm'])} mm, "
+        f"{_format_pair_allowance(f['nominal'])}"
+    )
+    if finished["status"] == "unassessed":
+        text += f"; finished unassessed: {finished['reason']}"
+        if "artwork" in finished:
+            text += (
+                f" (finished holes {_format_pair_mm(finished['holes_mm'])} mm per "
+                f"'{finished['hole_tolerance_source']}' at artwork centres: "
+                f"{_format_pair_allowance(finished['artwork'])})"
+            )
+        return text
+    finished_holes = (
+        f"finished holes {_format_pair_mm(finished['holes_mm'])} mm per "
+        f"'{finished['hole_tolerance_source']}'"
+    )
+    if "min" not in finished:
+        return (
+            f"{text}; {finished_holes} at artwork centres: "
+            f"{_format_pair_allowance(finished['artwork'])}"
+        )
+    pitch_min, pitch_max = finished["hole_pitch_mm"]
+    text += (
+        f"; {finished_holes}, finished hole pitch {pitch_min:{fmt}}-{pitch_max:{fmt}} mm "
+        f"({finished['basis']}) per '{finished['source']}': "
+        f"{_format_pair_allowance(finished['min'])}, "
+        f"max {_format_pair_allowance(finished['max'], with_freedom=False)}"
+    )
+    return text
 
 
 # ---------------------------------------------------------------------------
@@ -2276,8 +2565,15 @@ class PreflightChecker:
         component lead lookup.
 
         Vias (not pads), SMD pads and non-plated holes are excluded.  The
-        result describes a centred geometric fit only -- one input to
-        reviewing placement and lead-pitch tolerances.
+        per-pad result describes a centred geometric fit only.
+
+        Issue #11001: a ``bom_entries`` ``lead_pitch`` declaration names two
+        pads whose straight round leads the component drawing spaces over an
+        inclusive pitch interval.  For every matching placed reference the
+        pair is judged on both holes at once -- nominally, and at the
+        fabricator's minimum finished hole diameters over the finished
+        hole-pitch interval -- and its result joins this check's verdict
+        like a per-pad one.
         """
         name = "assembly_lead_fit"
         if self._pcb is None:
@@ -2303,10 +2599,16 @@ class PreflightChecker:
                 wires.setdefault((termination.ref, termination.pad), []).append((row, termination))
 
         findings: list[dict] = []
+        pairs: list[dict] = []
+        invalid: list[dict] = []
         matched_wires: set[tuple[str, str]] = set()
+        placed: set[str] = set()
         for fp in self._pcb.footprints:
+            placed.add(fp.reference)
             if fp.dnp:
                 continue
+            declaration = entries[fp.reference][1].lead_pitch if fp.reference in entries else None
+            pair_leads: dict[str, tuple[LeadProfile | None, str | None]] = {}
             for pad in fp.pads:
                 # Excludes vias (not pads), SMD pads and np_thru_hole
                 # (non-plated) pads by type.
@@ -2360,6 +2662,37 @@ class PreflightChecker:
                         or "no finished plated-slot tolerance declared",
                     )
                 )
+                if declaration is not None and pad.number in declaration.pads:
+                    pair_leads[pad.number] = _pair_lead(
+                        fp.reference,
+                        pad.number,
+                        entry.part if entry is not None else None,
+                        profile,
+                        profile_error,
+                        wire,
+                    )
+            if declaration is not None:
+                pairs.append(
+                    _lead_pitch_finding(
+                        fp,
+                        entries[fp.reference][1].part if fp.reference in entries else "",
+                        declaration,
+                        {number: _declared_pads(fp, number) for number in declaration.pads},
+                        pair_leads,
+                        order,
+                        (tolerance_mm, tolerance_source, tolerance_reason),
+                        spec_errors.pitch_tolerance,
+                    )
+                )
+        for ref, (_, entry) in entries.items():
+            if entry.lead_pitch is not None and ref not in placed:
+                pairs.append(_unplaced_lead_pitch(ref, entry))
+        assignments = list(spec.bom_entries or []) if spec is not None else []
+        for row, reason in sorted(spec_errors.lead_pitch.items()):
+            refs = expand_ref_range(assignments[row].ref) if row < len(assignments) else []
+            invalid.append(
+                {"field": f"bom_entries[{row}].lead_pitch", "refs": refs, "reason": reason}
+            )
 
         failed = [f for f in findings if f["status"] == "fail"]
         unassessed = [f for f in findings if f["status"] == "unassessed"]
@@ -2368,6 +2701,8 @@ class PreflightChecker:
             for f in findings
             if f["status"] != "unassessed" and f["tolerance"]["status"] == "unassessed"
         ]
+        failed_pairs = [f for f in pairs if f["status"] == "fail"]
+        unassessed_pairs = [f for f in pairs if f["status"] == "unassessed"]
         unmatched_wires = [
             f"{ref} pad {pad}: no matching plated through-hole pad on PCB"
             for (ref, pad) in wires
@@ -2376,7 +2711,9 @@ class PreflightChecker:
         not_applied = [*spec_errors.unattached_wires, *unmatched_wires]
         data: dict = {
             "pads": findings,
+            "lead_pitch_pairs": pairs,
             "wire_terminations_not_applied": list(not_applied),
+            "invalid_declarations": invalid,
             "summary": {
                 "pads": len(findings),
                 "failed": len(failed),
@@ -2384,10 +2721,19 @@ class PreflightChecker:
                 "tolerance_unassessed": len(tolerance_unassessed),
                 "finished_hole_tolerance_mm": tolerance_mm,
                 "finished_hole_tolerance_source": tolerance_source,
+                "lead_pitch_pairs": len(pairs),
+                "lead_pitch_failed": len(failed_pairs),
+                "lead_pitch_unassessed": len(unassessed_pairs),
+                "lead_pitch_finished_unassessed": sum(
+                    p["finished"]["status"] == "unassessed" for p in pairs
+                ),
+                "hole_to_hole_pitch_tolerance_mm": order.pitch_tolerance,
+                "hole_to_hole_pitch_tolerance_source": order.pitch_source,
+                "invalid_declarations": len(invalid),
             },
         }
 
-        if not findings and not not_applied:
+        if not findings and not pairs and not not_applied and not invalid:
             return PreflightResult(
                 name=name,
                 status="OK",
@@ -2396,27 +2742,42 @@ class PreflightChecker:
             )
 
         def _refs(fs: list[dict], limit: int = 5) -> str:
-            shown = ", ".join(f"{f['reference']} pad {f['pad']}" for f in fs[:limit])
+            shown = ", ".join(_mounting_where(f) for f in fs[:limit])
             if len(fs) > limit:
                 shown += f" (and {len(fs) - limit} more)"
             return shown
 
-        if failed:
-            message = f"Through-hole lead fit fails on {len(failed)} pad(s): {_refs(failed)}"
+        if failed or failed_pairs:
+            what = []
+            if failed:
+                what.append(f"{len(failed)} pad(s)")
+            if failed_pairs:
+                what.append(f"{len(failed_pairs)} lead-pitch pair(s)")
+            message = (
+                f"Through-hole lead fit fails on {' and '.join(what)}: "
+                f"{_refs([*failed, *failed_pairs])}"
+            )
             status: Literal["OK", "WARN", "FAIL"] = "FAIL"
-        elif unassessed or tolerance_unassessed or not_applied:
+        elif unassessed or tolerance_unassessed or unassessed_pairs or not_applied or invalid:
             bits = []
             if unassessed:
                 bits.append(
                     f"{len(unassessed)} pad(s) unassessed "
                     "(no verified lead or prepared wire dimensions, or unsupported geometry)"
                 )
+            if unassessed_pairs:
+                bits.append(f"{len(unassessed_pairs)} lead-pitch pair(s) unassessed")
             if tolerance_unassessed:
                 bits.append(
                     f"{len(tolerance_unassessed)} pad(s) assessed without a finished-hole tolerance"
                 )
             if not_applied:
                 bits.append(f"{len(not_applied)} wire termination declaration(s) not applied")
+            if invalid:
+                bits.append(
+                    f"{len(invalid)} invalid declaration(s): "
+                    + ", ".join(item["field"] for item in invalid)
+                )
             message = "Through-hole lead fit unverified: " + "; ".join(bits) + "; no failures"
             status = "WARN"
         else:
@@ -2424,15 +2785,32 @@ class PreflightChecker:
                 f"Through-hole lead fit verified: all {len(findings)} plated "
                 "through-hole pad(s) fit"
             )
+            if pairs:
+                message += f" and {len(pairs)} straight lead-pitch pair(s) fit"
             status = "OK"
 
         lines = [_format_lead_finding(f) for f in sorted(findings, key=_lead_finding_sort_key)]
+        lines.extend(
+            _format_lead_pitch_finding(f) for f in sorted(pairs, key=_mounting_finding_sort_key)
+        )
         if len(lines) > 40:  # pragma: no cover - large boards
             lines = lines[:40] + [f"(and {len(lines) - 40} more pads in data.pads)"]
+        for item in invalid:
+            where = item["field"]
+            if item["refs"]:
+                where += f" ({', '.join(item['refs'])})"
+            lines.append(f"invalid declaration {where}: {item['reason']}")
         lines.extend(f"Wire termination declaration not applied: {note}" for note in not_applied)
-        lines.append(
-            "Assessment covers centred geometric fit only (not lead pitch or placement tolerances)."
-        )
+        if pairs:
+            lines.append(
+                "Per-pad results cover centred geometric fit only.  Lead-pitch pairs cover "
+                "straight round leads in round holes over the declared pitch interval; formed "
+                "leads, plated slots and placement tolerances are not assessed."
+            )
+        else:
+            lines.append(
+                "Assessment covers centred geometric fit only (not lead pitch or placement tolerances)."
+            )
         return PreflightResult(
             name=name,
             status=status,

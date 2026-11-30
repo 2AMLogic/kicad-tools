@@ -35,6 +35,8 @@ class AssemblySpecErrors:
     slot_tolerance: str | None = None
     pitch_tolerance: str | None = None
     mounting: dict[int, str] = field(default_factory=dict)
+    lead_pitch: dict[int, str] = field(default_factory=dict)
+    """Invalid straight-lead pitch declarations, keyed by the BOM row (Issue #11001)."""
     guarantees: dict[str, str] = field(default_factory=dict)
     wires: dict[int, str] = field(default_factory=dict)
     """Invalid prepared diameter or source, keyed by the wire declaration's row (Issue #10473)."""
@@ -48,9 +50,10 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
     Profile errors identify the BOM row and pad (None for the part-level lead).
     Land-pattern errors identify the BOM row. Wire errors identify the termination row.
     A malformed mounting declaration, upper finished-hole tolerance,
-    finished-hole guarantee (Issue #10476) or hole-to-hole pitch tolerance
-    and source pair (Issue #10825) is dropped alone, so the valid
-    declarations beside it keep their effect.  Other schema errors retain
+    finished-hole guarantee (Issue #10476), hole-to-hole pitch tolerance
+    and source pair (Issue #10825) or straight-lead pitch declaration
+    (Issue #11001) is dropped alone, so the valid declarations beside it
+    keep their effect.  Other schema errors retain
     the regular spec loader's strict behavior.
     """
     from pydantic import ValidationError
@@ -160,6 +163,10 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
             elif loc[2] == "mounting_holes":
                 data["bom_entries"][row].pop("mounting_holes", None)
                 errors.mounting[row] = f"invalid mounting_holes: {error['msg']}"
+                continue
+            elif loc[2] == "lead_pitch":
+                data["bom_entries"][row].pop("lead_pitch", None)
+                errors.lead_pitch[row] = f"invalid lead_pitch: {error['msg']}"
                 continue
             else:
                 raise

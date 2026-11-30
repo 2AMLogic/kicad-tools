@@ -308,6 +308,30 @@ bom_entries:
 
 For a 2.50 × 1.65 mm slot, this example gives a minimum finished size of 2.37 × 1.52 mm and 0.275 mm from the centred lead to the nearest wall. Preflight measures the corners of a rectangular lead against the rounded ends of the slot. Round leads and prepared wires use their maximum outside diameter. An unspecified slot tolerance leaves the minimum-finish result unassessed. The calculation assumes the declared orientation and a centred lead. [JLCPCB slot tolerances](https://jlcpcb.com/capabilities/pcb-capabilities/)
 
+## Straight lead-pitch pairs
+
+A radial part's drawing gives the centre distance of its two straight round leads as an interval. Each lead can clear its own hole while the pair cannot enter both at once, so `assembly_lead_fit` also judges the pair. Declare the verified round `lead` (or a `pad_leads` override) for both pads and the drawing's inclusive pitch interval on the same `bom_entries` entry:
+
+```yaml
+requirements:
+  manufacturing:
+    target_fab: jlcpcb
+    finished_hole_tolerance_mm: -0.08
+    finished_hole_tolerance_source: "JLCPCB capabilities, through-hole tolerances"
+    hole_to_hole_pitch_tolerance_mm: 0.05
+    hole_to_hole_pitch_tolerance_source: "<fabricator document, version, page and table row for PTH-to-PTH distance in one pass>"
+bom_entries:
+  - ref: BT1-BT40
+    part: ADCR-S03R0SA256MB
+    lead: {shape: round, diameter_mm: 0.85, source: "Abracon ADCR-S03R0S cell drawing, lead diameter"}
+    lead_pitch:
+      pads: ['1', '2']
+      pitch: {min_mm: 7.0, max_mm: 8.0}
+      source: "Abracon ADCR-S03R0S cell drawing, p. 2"
+```
+
+Each lead's centre may sit anywhere its hole allows, so the part fits when the two holes admit every pitch in the drawing interval at once. Preflight reports a nominal verdict from the artwork centres and drill, then a finished verdict from the holes at the fabricator's lower finished-hole tolerance over the finished hole-to-hole pitch interval, which needs the same `target_fab` and sourced tolerance as the mounting-hole pitch above. For 1.20 mm holes on 7.50 mm centres, each 0.85 mm lead clears its hole by +0.27 mm at minimum finish, but the pair may mismatch only that 0.27 mm where the drawing allows 0.50 mm: the nominal allowance is −0.150 mm and the finished allowance −0.280 mm, so the pair fails and `--strict-preflight` blocks the export. Holes of 1.65 mm leave +0.170 mm and pass. The manifest records the pair under `assembly_lead_fit.data.lead_pitch_pairs[]` with both intervals, the allowed pitch window and the signed allowance; negative is interference. An absent or inapplicable pitch tolerance leaves the finished verdict unassessed unless the finished holes already fail at the artwork centres, and a nominal failure fails the pair on its own. A missing pad, a slot, a rectangular lead, a wire landing or an unplaced reference leaves the pair unassessed with the reason. The model covers two straight round leads in round holes; formed leads and parts with more leads need a separate review.
+
 ## Routing Completeness Preflight
 
 The default `kct build` sequence runs a routing-completeness preflight

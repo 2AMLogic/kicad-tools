@@ -2853,6 +2853,825 @@ class TestPreflightMountingHoleFit:
 
 
 # ---------------------------------------------------------------------------
+# PreflightChecker -- straight lead-pitch pairs (Issue #11001)
+# ---------------------------------------------------------------------------
+
+# The Abracon ADCR-S03R0SA256MB report: 7.5 +-0.5 mm lead pitch and 0.80 +-0.05 mm
+# leads on 1.20 mm holes at 7.50 mm centres.  Each lead clears its own hole by
+# +0.27 mm at minimum finish, but the 0.27 mm the pair may mismatch is below the
+# 0.50 mm the drawing allows; 1.65 mm holes give 0.72 mm.
+_CELL_LEAD_SOURCE = "Abracon ADCR-S03R0S cell drawing, lead diameter"
+_CELL_PITCH_SOURCE = "Abracon ADCR-S03R0S cell drawing, p. 2"
+_CELL_ORDER_SOURCE = "JLCPCB capabilities, through-hole tolerances"
+_CELL_PITCH_TOLERANCE_SOURCE = "JLCPCB capabilities, PTH-to-PTH pitch in one pass"
+
+
+def _cell_pads(hole: float = 1.20, half_pitch: float = 3.75, second_hole: float | None = None):
+    """Two round holes on a horizontal line, ``2 * half_pitch`` mm apart."""
+    return [
+        _tht_pad_at("1", hole, -half_pitch, 0.0),
+        _tht_pad_at("2", hole if second_hole is None else second_hole, half_pitch, 0.0),
+    ]
+
+
+def _cell_entry_yaml(
+    ref: str = "C1-C2",
+    *,
+    lead: str | None = "0.85",
+    min_pitch: str = "7.0",
+    max_pitch: str = "8.0",
+    pads: str = "['1', '2']",
+    extra: str = "",
+) -> str:
+    """A radial cell with round leads and a declared straight-lead pitch interval."""
+    text = f"  - ref: {ref}\n    part: ADCR-S03R0SA256MB\n"
+    if lead is not None:
+        text += f"    lead: {{shape: round, diameter_mm: {lead}, source: {_CELL_LEAD_SOURCE}}}\n"
+    text += (
+        "    lead_pitch:\n"
+        f"      pads: {pads}\n"
+        f"      pitch: {{min_mm: {min_pitch}, max_mm: {max_pitch}}}\n"
+        f"      source: {_CELL_PITCH_SOURCE}\n"
+    )
+    return text + extra
+
+
+def _cell_order_yaml(
+    pitch_mm: str | None = "0.05",
+    *,
+    lower_mm: str | None = "-0.08",
+    target: str | None = "jlcpcb",
+) -> str:
+    """The fab order: an optional finished-hole tolerance and hole-pitch tolerance."""
+    text = f"    target_fab: {target}\n" if target else ""
+    if lower_mm is not None:
+        text += (
+            f"    finished_hole_tolerance_mm: {lower_mm}\n"
+            f"    finished_hole_tolerance_source: {_CELL_ORDER_SOURCE}\n"
+        )
+    if pitch_mm is not None:
+        text += (
+            f"    hole_to_hole_pitch_tolerance_mm: {pitch_mm}\n"
+            f"    hole_to_hole_pitch_tolerance_source: {_CELL_PITCH_TOLERANCE_SOURCE}\n"
+        )
+    return text
+
+
+def _create_cell_pcb(
+    directory: Path, c1: list[str] | None = None, c2: list[str] | None = None
+) -> Path:
+    """Two radial cells C1 and C2 whose pads 1 and 2 are 7.50 mm apart."""
+    return _create_pcb_with_lead_pads(
+        directory,
+        {
+            "C1": _cell_pads() if c1 is None else c1,
+            "C2": _cell_pads() if c2 is None else c2,
+        },
+        lib_ids={"C1": "Battery:BatteryHolder_EVE_17x50", "C2": "Battery:BatteryHolder_EVE_17x50"},
+    )
+
+
+def _run_pair_fit(pcb_path: Path, manufacturer: str = "jlcpcb") -> PreflightResult:
+    checker = PreflightChecker(
+        pcb_path=pcb_path,
+        manufacturer=manufacturer,
+        config=PreflightConfig(skip_drc=True, skip_erc=True),
+    )
+    results = checker.run_all()
+    result = _find_result(results, "assembly_lead_fit")
+    assert result is not None, "assembly_lead_fit result missing from run_all()"
+    return result
+
+
+def _pairs(result: PreflightResult) -> dict[str, dict]:
+    """Index a lead-fit result's pair findings by reference."""
+    return {p["reference"]: p for p in result.data["lead_pitch_pairs"]}
+
+
+def _pair_line(result: PreflightResult, reference: str) -> str:
+    (line,) = [
+        line for line in result.details.splitlines() if line.startswith(f"{reference} pads ")
+    ]
+    return line
+
+
+class TestPreflightLeadPitchPair:
+    """Both straight leads of one part must enter their holes at once."""
+
+    def test_abracon_cell_fails_as_a_pair_while_each_pad_passes(self, tmp_path):
+        pcb = _create_cell_pcb(tmp_path)
+        _write_lead_spec(tmp_path, _cell_entry_yaml(), _cell_order_yaml())
+
+        result = _run_pair_fit(pcb)
+
+        assert result.status == "FAIL"
+        assert result.message == (
+            "Through-hole lead fit fails on 2 lead-pitch pair(s): C1 pads 1-2, C2 pads 1-2"
+        )
+        assert [f["status"] for f in result.data["pads"]] == ["pass"] * 4
+        pair = _pairs(result)["C1"]
+        assert pair["pads"] == ["1", "2"]
+        assert pair["mpn"] == "ADCR-S03R0SA256MB"
+        assert pair["component_pitch"] == {
+            "source": _CELL_PITCH_SOURCE,
+            "min_mm": 7.0,
+            "max_mm": 8.0,
+        }
+        assert pair["hole_centres_mm"] == 7.5
+        assert pair["nominal"] == {
+            "holes_mm": [1.2, 1.2],
+            "lead_freedom_mm": [0.175, 0.175],
+            "allowed_pitch_mm": [7.15, 7.85],
+            "status": "fail",
+            "side": "lower",
+            "allowance_mm": pytest.approx(-0.15),
+        }
+        finished = pair["finished"]
+        assert finished["status"] == "fail"
+        assert finished["allowance_mm"] == pytest.approx(-0.28)
+        assert finished["holes_mm"] == [1.12, 1.12]
+        assert finished["hole_tolerance_mm"] == -0.08
+        assert finished["hole_tolerance_source"] == _CELL_ORDER_SOURCE
+        assert finished["basis"] == "artwork_only"
+        assert finished["source"] == _CELL_PITCH_TOLERANCE_SOURCE
+        assert finished["plus_minus_mm"] == 0.05
+        assert finished["hole_pitch_mm"] == [7.45, 7.55]
+        assert finished["min"] == {
+            "lead_freedom_mm": [pytest.approx(0.135), pytest.approx(0.135)],
+            "allowed_pitch_mm": [pytest.approx(7.18), pytest.approx(7.72)],
+            "status": "fail",
+            "side": "upper",
+            "allowance_mm": pytest.approx(-0.28),
+        }
+        assert finished["max"] == {
+            "lead_freedom_mm": [pytest.approx(0.135), pytest.approx(0.135)],
+            "allowed_pitch_mm": [pytest.approx(7.28), pytest.approx(7.82)],
+            "status": "fail",
+            "side": "lower",
+            "allowance_mm": pytest.approx(-0.28),
+        }
+        assert pair["status"] == "fail"
+        line = _pair_line(result, "C1")
+        assert line.startswith("C1 pads 1-2 [ADCR-S03R0SA256MB]: holes 7.500 mm apart; lead pitch ")
+        assert "7.000-8.000 mm per 'Abracon ADCR-S03R0S cell drawing, p. 2'; nominal holes " in line
+        assert (
+            "1.200/1.200 mm, lead freedom 0.175/0.175 mm, allowed pitch 7.150-7.850 mm, "
+            "allowance -0.150 mm (fail: component min pitch undercuts it); finished holes "
+            "1.120/1.120 mm per 'JLCPCB capabilities, through-hole tolerances', finished hole "
+            "pitch 7.450-7.550 mm (artwork_only) per 'JLCPCB capabilities, PTH-to-PTH pitch in "
+            "one pass': lead freedom 0.135/0.135 mm, allowed pitch 7.180-7.720 mm, allowance "
+            "-0.280 mm (fail: component max pitch exceeds it), max allowed pitch "
+            "7.280-7.820 mm, allowance -0.280 mm (fail: component min pitch undercuts it)"
+        ) in line
+        summary = result.data["summary"]
+        assert summary["pads"] == 4
+        assert summary["failed"] == 0
+        assert summary["lead_pitch_pairs"] == 2
+        assert summary["lead_pitch_failed"] == 2
+        assert summary["lead_pitch_unassessed"] == 0
+        assert summary["lead_pitch_finished_unassessed"] == 0
+        assert summary["hole_to_hole_pitch_tolerance_mm"] == 0.05
+        assert summary["hole_to_hole_pitch_tolerance_source"] == _CELL_PITCH_TOLERANCE_SOURCE
+        assert summary["invalid_declarations"] == 0
+        assert result.data["invalid_declarations"] == []
+        assert result.details.endswith(
+            "Per-pad results cover centred geometric fit only.  Lead-pitch pairs cover straight "
+            "round leads in round holes over the declared pitch interval; formed leads, plated "
+            "slots and placement tolerances are not assessed."
+        )
+
+    def test_wider_holes_pass_the_pair_at_minimum_finish(self, tmp_path):
+        """1.65 mm holes leave 0.72 mm of mismatch allowance; the drawing needs 1.00 mm."""
+        pads = _cell_pads(hole=1.65)
+        pcb = _create_cell_pcb(tmp_path, c1=pads, c2=pads)
+        _write_lead_spec(tmp_path, _cell_entry_yaml(), _cell_order_yaml())
+
+        result = _run_pair_fit(pcb)
+
+        assert result.status == "OK"
+        assert result.message == (
+            "Through-hole lead fit verified: all 4 plated through-hole pad(s) fit "
+            "and 2 straight lead-pitch pair(s) fit"
+        )
+        for pair in _pairs(result).values():
+            assert pair["status"] == "pass"
+            assert pair["nominal"]["holes_mm"] == [1.65, 1.65]
+            assert pair["nominal"]["lead_freedom_mm"] == [0.4, 0.4]
+            assert pair["nominal"]["allowed_pitch_mm"] == [pytest.approx(6.7), pytest.approx(8.3)]
+            assert pair["nominal"]["allowance_mm"] == pytest.approx(0.3)
+            finished = pair["finished"]
+            assert finished["status"] == "pass"
+            assert finished["holes_mm"] == [pytest.approx(1.57), pytest.approx(1.57)]
+            assert finished["min"]["lead_freedom_mm"] == [pytest.approx(0.36)] * 2
+            assert finished["min"]["allowed_pitch_mm"] == [pytest.approx(6.73), pytest.approx(8.17)]
+            assert finished["max"]["allowed_pitch_mm"] == [pytest.approx(6.83), pytest.approx(8.27)]
+            assert finished["allowance_mm"] == pytest.approx(0.17)
+            assert finished["min"]["allowance_mm"] == pytest.approx(0.17)
+            assert finished["max"]["allowance_mm"] == pytest.approx(0.17)
+        line = _pair_line(result, "C2")
+        assert "allowance +0.170 mm (pass), max allowed pitch 6.830-8.270 mm, " in line
+        assert line.endswith("allowance +0.170 mm (pass)")
+
+    @pytest.mark.parametrize(
+        ("half_pitch", "expected", "side"),
+        [(3.75, "pass", None), (3.7500002, "fail", "lower"), (3.7499998, "fail", "upper")],
+    )
+    def test_inclusive_window_boundaries(self, tmp_path, half_pitch, expected, side):
+        """1.50 mm holes give 6.85-8.15 mm; the drawing's 6.85-8.15 fits exactly."""
+        pcb = _create_cell_pcb(
+            tmp_path, c1=_cell_pads(hole=1.50, half_pitch=half_pitch), c2=_cell_pads(hole=1.50)
+        )
+        _write_lead_spec(
+            tmp_path,
+            _cell_entry_yaml(min_pitch="6.85", max_pitch="8.15"),
+            _cell_order_yaml(pitch_mm=None, lower_mm=None),
+        )
+
+        result = _run_pair_fit(pcb)
+
+        pair = _pairs(result)["C1"]
+        assert pair["nominal"]["allowed_pitch_mm"] == [
+            pytest.approx(2 * half_pitch - 0.65),
+            pytest.approx(2 * half_pitch + 0.65),
+        ]
+        assert pair["nominal"]["status"] == expected
+        assert result.data["pads"][0]["status"] == "pass"
+        assert result.data["pads"][0]["tolerance"]["status"] == "unassessed"
+        if expected == "pass":
+            assert pair["nominal"]["allowance_mm"] == 0
+            assert "side" not in pair["nominal"]
+            assert pair["status"] == "unassessed"
+            assert result.status == "WARN"
+        else:
+            assert pair["nominal"]["allowance_mm"] == pytest.approx(-4e-7)
+            assert pair["nominal"]["side"] == side
+            assert pair["status"] == "fail"
+            assert result.status == "FAIL"
+            assert "allowance -4e-07 mm (fail" in _pair_line(result, "C1")
+
+    def test_degenerate_interval_min_equals_max(self, tmp_path):
+        """A drawing giving a single pitch value is the interval [p, p]."""
+        pcb = _create_cell_pcb(tmp_path)
+        _write_lead_spec(
+            tmp_path,
+            _cell_entry_yaml(min_pitch="7.5", max_pitch="7.5"),
+            _cell_order_yaml(pitch_mm=None, lower_mm=None),
+        )
+
+        result = _run_pair_fit(pcb)
+
+        pair = _pairs(result)["C1"]
+        assert pair["nominal"]["status"] == "pass"
+        assert pair["nominal"]["allowance_mm"] == pytest.approx(0.35)
+        assert pair["status"] == "unassessed"
+
+    def test_nominal_fail_with_unknown_order_tolerance(self, tmp_path):
+        """No order evidence at all: the artwork alone fails the pair."""
+        pcb = _create_cell_pcb(tmp_path)
+        _write_lead_spec(tmp_path, _cell_entry_yaml(ref="C1"))
+
+        result = _run_pair_fit(pcb)
+
+        assert result.status == "FAIL"
+        assert result.message == "Through-hole lead fit fails on 1 lead-pitch pair(s): C1 pads 1-2"
+        pair = _pairs(result)["C1"]
+        assert pair["nominal"]["status"] == "fail"
+        assert pair["nominal"]["allowance_mm"] == pytest.approx(-0.15)
+        assert pair["finished"] == {
+            "status": "unassessed",
+            "reason": "no finished-hole tolerance declared in requirements.manufacturing",
+        }
+        assert pair["status"] == "fail"
+        assert _pairs(result) == {"C1": pair}
+        assert result.data["summary"]["lead_pitch_finished_unassessed"] == 1
+        line = _pair_line(result, "C1")
+        assert "; finished unassessed: no finished-hole tolerance declared" in line
+
+    def test_finished_fails_at_artwork_centres_without_pitch_tolerance(self, tmp_path):
+        """Finished holes already fail at the artwork centres; the order pitch cannot rescue them."""
+        pcb = _create_cell_pcb(tmp_path)
+        _write_lead_spec(tmp_path, _cell_entry_yaml(ref="C1"), _cell_order_yaml(pitch_mm=None))
+
+        result = _run_pair_fit(pcb)
+
+        pair = _pairs(result)["C1"]
+        assert pair["finished"] == {
+            "status": "fail",
+            "holes_mm": [pytest.approx(1.12), pytest.approx(1.12)],
+            "hole_tolerance_mm": -0.08,
+            "hole_tolerance_source": _CELL_ORDER_SOURCE,
+            "artwork": {
+                "lead_freedom_mm": [pytest.approx(0.135)] * 2,
+                "allowed_pitch_mm": [pytest.approx(7.23), pytest.approx(7.77)],
+                "status": "fail",
+                "side": "lower",
+                "allowance_mm": pytest.approx(-0.23),
+            },
+            "allowance_mm": pytest.approx(-0.23),
+        }
+        line = _pair_line(result, "C1")
+        assert (
+            "; finished holes 1.120/1.120 mm per 'JLCPCB capabilities, through-hole tolerances' "
+            "at artwork centres: lead freedom 0.135/0.135 mm, allowed pitch 7.230-7.770 mm, "
+            "allowance -0.230 mm (fail: component min pitch undercuts it)"
+        ) in line
+
+    def test_finished_unassessed_when_pitch_tolerance_missing(self, tmp_path):
+        """Nominally fine holes, but no order pitch: the finished verdict stays open."""
+        pads = _cell_pads(hole=1.65)
+        pcb = _create_cell_pcb(tmp_path, c1=pads, c2=pads)
+        _write_lead_spec(tmp_path, _cell_entry_yaml(), _cell_order_yaml(pitch_mm=None))
+
+        result = _run_pair_fit(pcb)
+
+        assert result.status == "WARN"
+        assert result.message == (
+            "Through-hole lead fit unverified: 2 lead-pitch pair(s) unassessed; no failures"
+        )
+        for pair in _pairs(result).values():
+            assert pair["nominal"]["status"] == "pass"
+            assert pair["status"] == "unassessed"
+            assert pair["finished"]["status"] == "unassessed"
+            assert pair["finished"]["reason"] == "no finished hole-to-hole pitch tolerance declared"
+            assert pair["finished"]["artwork"]["status"] == "pass"
+            assert pair["finished"]["artwork"]["allowed_pitch_mm"] == [
+                pytest.approx(6.78),
+                pytest.approx(8.22),
+            ]
+            assert "allowance_mm" not in pair["finished"]
+            assert "min" not in pair["finished"]
+        assert result.data["summary"]["lead_pitch_unassessed"] == 2
+        assert result.data["summary"]["lead_pitch_finished_unassessed"] == 2
+        line = _pair_line(result, "C1")
+        assert (
+            "; finished unassessed: no finished hole-to-hole pitch tolerance declared "
+            "(finished holes 1.570/1.570 mm per 'JLCPCB capabilities, through-hole tolerances' "
+            "at artwork centres: lead freedom 0.360/0.360 mm, allowed pitch 6.780-8.220 mm, "
+            "allowance +0.220 mm (pass))"
+        ) in line
+
+    @pytest.mark.parametrize(
+        ("field", "target", "manufacturer"),
+        [
+            ("-0.1\n    hole_to_hole_pitch_tolerance_source: spec", "jlcpcb", "jlcpcb"),
+            ("0.1\n    hole_to_hole_pitch_tolerance_source: spec", "", "jlcpcb"),
+        ],
+    )
+    def test_artwork_failure_holds_without_applicable_pitch_evidence(
+        self, tmp_path, field, target, manufacturer
+    ):
+        """Invalid, unscoped or other-fab pitch evidence leaves the artwork failure confirmed."""
+        pcb = _create_cell_pcb(tmp_path)
+        order = _cell_order_yaml(pitch_mm=None, target=target) + (
+            f"    hole_to_hole_pitch_tolerance_mm: {field}\n"
+        )
+        _write_lead_spec(tmp_path, _cell_entry_yaml(ref="C1"), order)
+
+        result = _run_pair_fit(pcb, manufacturer)
+
+        assert result.status == "FAIL"
+        assert result.data["summary"]["hole_to_hole_pitch_tolerance_mm"] is None
+        pair = _pairs(result)["C1"]
+        assert pair["status"] == "fail"
+        finished = pair["finished"]
+        assert finished["status"] == "fail"
+        assert finished["artwork"]["allowance_mm"] == pytest.approx(-0.23)
+        assert finished["allowance_mm"] == pytest.approx(-0.23)
+        assert "min" not in finished
+        assert "hole_pitch_mm" not in finished
+
+    @pytest.mark.parametrize(
+        ("field", "target", "reason"),
+        [
+            (
+                "-0.1\n    hole_to_hole_pitch_tolerance_source: spec\n",
+                "jlcpcb",
+                "invalid hole_to_hole_pitch_tolerance_mm",
+            ),
+            (
+                "0.1\n    hole_to_hole_pitch_tolerance_source: '  '\n",
+                "jlcpcb",
+                "invalid hole_to_hole_pitch_tolerance_source",
+            ),
+            (
+                "0.1\n    hole_to_hole_pitch_tolerance_source: spec\n",
+                "",
+                "hole-to-hole tolerance requires a target_fab",
+            ),
+        ],
+    )
+    def test_finished_unassessed_on_inapplicable_pitch_tolerance(
+        self, tmp_path, field, target, reason
+    ):
+        """Nominally fine holes stay open when the declared pitch tolerance cannot apply."""
+        pads = _cell_pads(hole=1.65)
+        pcb = _create_cell_pcb(tmp_path, c1=pads, c2=pads)
+        _write_lead_spec(
+            tmp_path,
+            _cell_entry_yaml(),
+            _cell_order_yaml(pitch_mm=None, target=target)
+            + f"    hole_to_hole_pitch_tolerance_mm: {field}",
+        )
+
+        result = _run_pair_fit(pcb)
+
+        assert result.status == "WARN"
+        assert result.data["summary"]["hole_to_hole_pitch_tolerance_mm"] is None
+        assert result.data["summary"]["lead_pitch_finished_unassessed"] == 2
+        for pair in _pairs(result).values():
+            assert pair["nominal"]["status"] == "pass"
+            assert pair["status"] == "unassessed"
+            finished = pair["finished"]
+            assert finished["status"] == "unassessed"
+            assert reason in finished["reason"]
+            assert finished["artwork"]["status"] == "pass"
+            assert "allowance_mm" not in finished
+        assert f"; finished unassessed: {reason}" in _pair_line(result, "C1")
+
+    @pytest.mark.parametrize(
+        ("hole", "pair_status", "status"), [(1.65, "unassessed", "WARN"), (1.20, "fail", "FAIL")]
+    )
+    def test_fab_mismatch_leaves_finished_unassessed(self, tmp_path, hole, pair_status, status):
+        """A spec ordered at JLCPCB says nothing about a PCBWay export's holes."""
+        pads = _cell_pads(hole=hole)
+        pcb = _create_cell_pcb(tmp_path, c1=pads, c2=pads)
+        _write_lead_spec(tmp_path, _cell_entry_yaml(), _cell_order_yaml())
+
+        result = _run_pair_fit(pcb, manufacturer="pcbway")
+
+        assert result.status == status
+        for pair in _pairs(result).values():
+            assert pair["nominal"]["status"] == ("pass" if hole == 1.65 else "fail")
+            assert pair["finished"] == {
+                "status": "unassessed",
+                "reason": "no applicable tolerance for pcbway (spec targets jlcpcb)",
+            }
+            assert pair["status"] == pair_status
+
+    def test_unequal_holes_use_each_lead_freedom(self, tmp_path):
+        """1.20 and 1.65 mm holes: nominally fine, 0.055 mm short once finished."""
+        pcb = _create_cell_pcb(tmp_path, c1=_cell_pads(hole=1.20, second_hole=1.65))
+        _write_lead_spec(tmp_path, _cell_entry_yaml(ref="C1"), _cell_order_yaml())
+
+        result = _run_pair_fit(pcb)
+
+        pair = _pairs(result)["C1"]
+        assert pair["nominal"]["lead_freedom_mm"] == [pytest.approx(0.175), pytest.approx(0.4)]
+        assert pair["nominal"]["allowed_pitch_mm"] == [pytest.approx(6.925), pytest.approx(8.075)]
+        assert pair["nominal"] == {
+            "holes_mm": [1.2, 1.65],
+            "lead_freedom_mm": [pytest.approx(0.175), pytest.approx(0.4)],
+            "allowed_pitch_mm": [pytest.approx(6.925), pytest.approx(8.075)],
+            "status": "pass",
+            "allowance_mm": pytest.approx(0.075),
+        }
+        finished = pair["finished"]
+        assert finished["status"] == "fail"
+        assert finished["allowance_mm"] == pytest.approx(-0.055)
+        assert finished["min"]["lead_freedom_mm"] == [pytest.approx(0.135), pytest.approx(0.36)]
+        assert finished["min"]["allowed_pitch_mm"] == [pytest.approx(6.955), pytest.approx(7.945)]
+        assert finished["min"]["side"] == "upper"
+        assert finished["max"]["allowed_pitch_mm"] == [pytest.approx(7.055), pytest.approx(8.045)]
+        assert finished["max"]["side"] == "lower"
+        assert pair["status"] == "fail"
+        assert result.status == "FAIL"
+
+    @pytest.mark.parametrize(
+        ("second_x", "low", "high", "expected", "allowance"),
+        [
+            (0.0, "0.5", "1.0", "fail", -0.4),
+            (0.0, "1.0", "1.2", "pass", 0.1),
+            (0.5, "0.3", "1.0", "fail", -0.1),
+            (0.5, "0.45", "1.5", "pass", 0.05),
+        ],
+    )
+    def test_overlapping_holes_apply_the_containment_bound(
+        self, tmp_path, second_x, low, high, expected, allowance
+    ):
+        """A 3.0 mm and a 1.2 mm hole nearly on one centre: the leads cannot come closer
+        than the difference of their freedoms, 1.1 - 0.2 = 0.9 mm."""
+        pcb = _create_cell_pcb(
+            tmp_path,
+            c1=[_tht_pad_at("1", 3.0, 0.0, 0.0), _tht_pad_at("2", 1.2, second_x, 0.0)],
+        )
+        _write_lead_spec(
+            tmp_path,
+            _cell_entry_yaml(ref="C1", lead="0.8", min_pitch=low, max_pitch=high),
+            _cell_order_yaml(pitch_mm=None, lower_mm=None),
+        )
+
+        result = _run_pair_fit(pcb)
+
+        pair = _pairs(result)["C1"]
+        assert pair["hole_centres_mm"] == second_x
+        assert pair["nominal"]["lead_freedom_mm"] == [1.1, 0.2]
+        assert pair["nominal"]["status"] == expected
+        assert pair["nominal"]["allowance_mm"] == pytest.approx(allowance)
+        if expected == "fail":
+            assert pair["nominal"]["side"] == "lower"
+            assert pair["status"] == "fail"
+        else:
+            assert pair["status"] == "unassessed"
+        assert pair["nominal"]["allowed_pitch_mm"] == [
+            pytest.approx(max(0.0, 0.9 - second_x)),
+            pytest.approx(1.3 + second_x),
+        ]
+
+    def test_negative_individual_fit_fails_the_pair(self, tmp_path):
+        """A 0.80 mm hole cannot take the 0.85 mm lead whatever the pitch."""
+        pcb = _create_cell_pcb(tmp_path, c1=_cell_pads(hole=0.80, second_hole=1.20))
+        _write_lead_spec(tmp_path, _cell_entry_yaml(ref="C1"), _cell_order_yaml())
+
+        result = _run_pair_fit(pcb)
+
+        assert result.status == "FAIL"
+        assert result.message == (
+            "Through-hole lead fit fails on 1 pad(s) and 1 lead-pitch pair(s): C1 pad 1, C1 pads 1-2"
+        )
+        pair = _pairs(result)["C1"]
+        assert pair["nominal"] == {
+            "holes_mm": [0.8, 1.2],
+            "lead_freedom_mm": [-0.025, 0.175],
+            "status": "fail",
+            "side": "interference",
+            "allowance_mm": -0.025,
+        }
+        finished = pair["finished"]
+        assert finished["status"] == "fail"
+        assert finished["allowance_mm"] == pytest.approx(-0.065)
+        for end in ("min", "max"):
+            assert finished[end]["side"] == "interference"
+            assert "allowed_pitch_mm" not in finished[end]
+        assert "allowed pitch" not in _pair_line(result, "C1")
+        assert "lead freedom -0.025/0.175 mm, a lead exceeds its hole by 0.025 mm (fail)" in (
+            _pair_line(result, "C1")
+        )
+
+    @pytest.mark.parametrize(
+        ("pads", "entry", "wires", "reason"),
+        [
+            ([_tht_pad_at("1", 1.2, -3.75), _slot_pad("2", 1.2, 2.0)], None, "", "is a slot hole"),
+            (
+                [_tht_pad_at("1", 1.2, -3.75), _smd_pad("2")],
+                None,
+                "",
+                "not a plated through-hole pad",
+            ),
+            (
+                [_tht_pad_at("1", 1.2, -3.75), _np_pad("2", 1.2)],
+                None,
+                "",
+                "not a plated through-hole",
+            ),
+            ([_tht_pad_at("1", 1.2, -3.75)], None, "", "declared pad 2 not found on C1"),
+            (
+                [
+                    _tht_pad_at("1", 1.2, -3.75),
+                    _tht_pad_at("2", 1.2, 3.75),
+                    _tht_pad_at("2", 1.2, 0),
+                ],
+                None,
+                "",
+                "matches 2 pads; the pair is ambiguous",
+            ),
+            (
+                [
+                    _tht_pad_at("1", 1.2, -3.75),
+                    '(pad "2" thru_hole circle (at 3.75 0) (size 2.7 2.7) (drill 1.2 (offset 0.1 0.1)) '
+                    '(layers "*.Cu" "*.Mask") (net 0 ""))',
+                ],
+                None,
+                "",
+                "has an offset drill",
+            ),
+            (None, "pad_leads", "", "rectangular lead; only round straight leads are paired"),
+            (None, "no_lead", "", "no verified lead dimensions declared for pad 1 of"),
+            (None, None, "pad_2", "is a wire termination land, not a component lead"),
+        ],
+    )
+    def test_unsupported_geometry_is_unassessed_never_a_pass(
+        self, tmp_path, pads, entry, wires, reason
+    ):
+        c1 = _cell_pads() if pads is None else pads
+        pcb = _create_cell_pcb(tmp_path, c1=c1)
+        entry_yaml = _cell_entry_yaml(ref="C1")
+        if entry == "pad_leads":
+            entry_yaml += (
+                "    pad_leads:\n"
+                '      "2": {shape: rectangular, width_mm: 0.5, thickness_mm: 0.3, source: drawing}\n'
+            )
+        elif entry == "no_lead":
+            entry_yaml = _cell_entry_yaml(ref="C1", lead=None)
+        wire_yaml = ""
+        if wires == "pad_2":
+            wire_yaml = _wire_yaml(2, "0.80", ref="C1")
+        _write_lead_spec(tmp_path, entry_yaml, _cell_order_yaml(pitch_mm=None), wires=wire_yaml)
+
+        result = _run_pair_fit(pcb)
+
+        assert result.status == "WARN"
+        (pair,) = result.data["lead_pitch_pairs"]
+        assert pair["reference"] == "C1"
+        assert pair["pads"] == ["1", "2"]
+        assert pair["mpn"] == "ADCR-S03R0SA256MB"
+        assert pair["component_pitch"]["source"] == _CELL_PITCH_SOURCE
+        assert pair["status"] == "unassessed"
+        assert reason in pair["reason"]
+        assert pair["finished"] == {"status": "unassessed", "reason": pair["reason"]}
+        assert "nominal" not in pair
+        assert "hole_centres_mm" not in pair
+        assert _pair_line(result, "C1") == (
+            f"C1 pads 1-2 [ADCR-S03R0SA256MB]: unassessed: {pair['reason']}"
+        )
+        summary = result.data["summary"]
+        assert summary["lead_pitch_pairs"] == 1
+        assert summary["lead_pitch_unassessed"] == 1
+        assert summary["lead_pitch_finished_unassessed"] == 1
+        assert "1 lead-pitch pair(s) unassessed" in result.message
+
+    def test_part_not_placed_is_unassessed(self, tmp_path):
+        pcb = _create_cell_pcb(tmp_path)
+        _write_lead_spec(
+            tmp_path, _cell_entry_yaml(ref="C1") + _cell_entry_yaml(ref="C9"), _cell_order_yaml()
+        )
+
+        result = _run_pair_fit(pcb)
+
+        assert result.status == "FAIL"
+        pair = _pairs(result)["C9"]
+        assert pair == {
+            "reference": "C9",
+            "pads": ["1", "2"],
+            "mpn": "ADCR-S03R0SA256MB",
+            "component_pitch": {"source": _CELL_PITCH_SOURCE, "min_mm": 7.0, "max_mm": 8.0},
+            "status": "unassessed",
+            "reason": "reference C9 is not placed on the PCB",
+            "finished": {
+                "status": "unassessed",
+                "reason": "reference C9 is not placed on the PCB",
+            },
+        }
+        assert _pair_line(result, "C9") == (
+            "C9 pads 1-2 [ADCR-S03R0SA256MB]: unassessed: reference C9 is not placed on the PCB"
+        )
+
+    def test_dnp_part_is_not_assessed(self, tmp_path):
+        """Like the per-pad check, a do-not-populate footprint yields no pair finding."""
+        pcb = _create_cell_pcb(tmp_path)
+        pcb.write_text(pcb.read_text().replace("(attr through_hole)", "(attr through_hole dnp)", 1))
+        _write_lead_spec(tmp_path, _cell_entry_yaml(), _cell_order_yaml())
+
+        result = _run_pair_fit(pcb)
+
+        assert set(_pairs(result)) == {"C2"}
+        assert all(f["reference"] == "C2" for f in result.data["pads"])
+
+    def test_invalid_declaration_is_dropped_alone(self, tmp_path):
+        """The same pad named twice is rejected; the leads beside it keep their per-pad check."""
+        pcb = _create_cell_pcb(tmp_path)
+        _write_lead_spec(
+            tmp_path, _cell_entry_yaml(pads="['1', '1']"), _cell_order_yaml(pitch_mm=None)
+        )
+
+        result = _run_pair_fit(pcb)
+
+        assert result.status == "WARN"
+        assert result.data["lead_pitch_pairs"] == []
+        (invalid,) = result.data["invalid_declarations"]
+        assert invalid["field"] == "bom_entries[0].lead_pitch"
+        assert invalid["refs"] == ["C1", "C2"]
+        assert (
+            invalid["reason"]
+            == "invalid lead_pitch: Value error, lead_pitch requires two distinct pad numbers"
+        )
+        assert result.message == (
+            "Through-hole lead fit unverified: 1 invalid declaration(s): "
+            "bom_entries[0].lead_pitch; no failures"
+        )
+        assert (
+            "invalid declaration bom_entries[0].lead_pitch (C1, C2): invalid lead_pitch: Value "
+            "error, lead_pitch requires two distinct pad numbers"
+        ) in result.details
+        assert result.data["summary"]["invalid_declarations"] == 1
+        assert [f["status"] for f in result.data["pads"]] == ["pass"] * 4
+
+    def test_rotated_and_mirrored_footprints_keep_the_footprint_local_distance(self, tmp_path):
+        """A -179 degree placement would compute 5.079999999999999 mm in the board frame."""
+        pads = [_tht_pad_at("1", 1.65, 0.635, 0.0), _tht_pad_at("2", 1.65, 5.715, 0.0)]
+        pcb = _create_cell_pcb(tmp_path, c1=pads, c2=pads)
+        text = (
+            pcb.read_text()
+            .replace("(at 10 25)", "(at 10 25 -179)")
+            .replace("(at 20 25)", "(at 20 25 90)")
+        )
+        c2 = text.index('(fp_text reference "C2"')
+        layer_at = text.rindex('(layer "F.Cu")', 0, c2)
+        text = text[:layer_at] + '(layer "B.Cu")' + text[layer_at + len('(layer "F.Cu")') :]
+        pcb.write_text(text)
+        _write_lead_spec(
+            tmp_path, _cell_entry_yaml(min_pitch="4.80", max_pitch="5.36"), _cell_order_yaml()
+        )
+
+        result = _run_pair_fit(pcb)
+
+        assert result.status == "OK"
+        c1, c2 = _pairs(result).values()
+        for pair in (c1, c2):
+            assert pair["hole_centres_mm"] == 5.08
+            assert pair["nominal"]["allowed_pitch_mm"] == [4.28, 5.88]
+            assert pair["nominal"]["allowance_mm"] == 0.52
+            assert pair["finished"]["allowance_mm"] == pytest.approx(0.39)
+            assert pair["status"] == "pass"
+
+    def test_one_failing_reference_of_two(self, tmp_path):
+        pads = _cell_pads(hole=1.65)
+        pcb = _create_cell_pcb(tmp_path, c1=pads)
+        _write_lead_spec(tmp_path, _cell_entry_yaml(), _cell_order_yaml())
+
+        result = _run_pair_fit(pcb)
+
+        assert result.status == "FAIL"
+        assert result.message == "Through-hole lead fit fails on 1 lead-pitch pair(s): C2 pads 1-2"
+        assert _pairs(result)["C1"]["status"] == "pass"
+        assert _pairs(result)["C2"]["status"] == "fail"
+        assert result.data["summary"]["lead_pitch_failed"] == 1
+
+    def test_to_dict_serializes_the_record(self, tmp_path):
+        pcb = _create_cell_pcb(tmp_path)
+        _write_lead_spec(tmp_path, _cell_entry_yaml(ref="C1"), _cell_order_yaml())
+
+        result = _run_pair_fit(pcb)
+
+        serialized = json.loads(json.dumps(result.to_dict()))
+        assert serialized["status"] == "FAIL"
+        assert len(serialized["data"]["pads"]) == 4
+        (pair,) = serialized["data"]["lead_pitch_pairs"]
+        assert pair["reference"] == "C1"
+        assert pair["nominal"]["allowance_mm"] == pytest.approx(-0.15)
+        assert pair["finished"]["max"]["allowance_mm"] == pytest.approx(-0.28)
+        assert serialized["data"]["summary"]["lead_pitch_pairs"] == 1
+        assert serialized["data"]["summary"]["lead_pitch_failed"] == 1
+
+    def _export_lead_record(self, pcb, output_dir, monkeypatch, *, strict):
+        from kicad_tools.export import assembly
+        from kicad_tools.export.manufacturing import ManufacturingConfig, ManufacturingPackage
+
+        monkeypatch.setattr(assembly.AssemblyPackage, "export", _fake_assembly_export)
+        config = ManufacturingConfig(
+            include_report=False,
+            strict_preflight=strict,
+            preflight=PreflightConfig(skip_drc=True, skip_erc=True),
+        )
+        return ManufacturingPackage(pcb_path=pcb, manufacturer="jlcpcb", config=config).export(
+            output_dir
+        )
+
+    def test_strict_export_blocked_by_pair_fail(self, tmp_path, monkeypatch):
+        """A pair failure gates the export like a per-pad lead-fit failure."""
+        project_dir = tmp_path / "project"
+        project_dir.mkdir()
+        pcb = _create_cell_pcb(project_dir)
+        _write_lead_spec(project_dir, _cell_entry_yaml(), _cell_order_yaml())
+        (project_dir / "board.kicad_sch").write_text(
+            '(kicad_sch (version 20231120) (generator "eeschema"))'
+        )
+        (project_dir / "board.kicad_pro").write_text("{}")
+
+        result = self._export_lead_record(pcb, tmp_path / "output", monkeypatch, strict=True)
+
+        assert not result.success
+        assert any("assembly_lead_fit" in e for e in result.errors)
+        lead = [pr for pr in result.preflight_results if pr.name == "assembly_lead_fit"]
+        assert lead and lead[0].status == "FAIL"
+        assert all(f["status"] == "pass" for f in lead[0].data["pads"])
+        assert result.manifest_path is None
+
+    def test_pair_record_survives_manifest_serialization(self, tmp_path, monkeypatch):
+        project_dir = tmp_path / "project"
+        project_dir.mkdir()
+        pcb = _create_cell_pcb(project_dir)
+        _write_lead_spec(project_dir, _cell_entry_yaml(ref="C1"), _cell_order_yaml())
+        (project_dir / "board.kicad_sch").write_text(
+            '(kicad_sch (version 20231120) (generator "eeschema"))'
+        )
+        (project_dir / "board.kicad_pro").write_text("{}")
+
+        result = self._export_lead_record(pcb, tmp_path / "output", monkeypatch, strict=False)
+
+        assert result.success, result.errors
+        assert any("assembly_lead_fit" in warning for warning in result.warnings)
+        manifest = json.loads(result.manifest_path.read_text())
+        (recorded,) = [
+            entry for entry in manifest["preflight"] if entry["name"] == "assembly_lead_fit"
+        ]
+        assert recorded["status"] == "FAIL"
+        (pair,) = recorded["data"]["lead_pitch_pairs"]
+        assert pair["finished"]["min"]["allowance_mm"] == pytest.approx(-0.28)
+        assert pair["finished"]["hole_pitch_mm"] == [7.45, 7.55]
+        assert "allowance -0.280 mm (fail: component max pitch exceeds it)" in recorded["details"]
+
+
+# ---------------------------------------------------------------------------
 # PreflightChecker -- SMD land-pattern check (Issue #10505)
 # ---------------------------------------------------------------------------
 

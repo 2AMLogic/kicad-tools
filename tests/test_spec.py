@@ -1011,6 +1011,156 @@ class TestMountingHoleDeclaration:
         assert loaded.bom_entries[0].mounting_holes == spec.bom_entries[0].mounting_holes
 
 
+class TestLeadPitchDeclaration:
+    """A sourced straight-lead pitch interval for two pads of a BOM entry (Issue #11001)."""
+
+    def test_pads_limits_and_source_parse(self):
+        from kicad_tools.spec.schema import LeadPitchDeclaration
+
+        declaration = LeadPitchDeclaration(
+            pads=["1", "2"],
+            pitch={"min_mm": 7.0, "max_mm": 8.0},
+            source="Abracon ADCR-S03R0S drawing, p. 2",
+        )
+        assert declaration.pads == ["1", "2"]
+        assert declaration.pitch.min_mm == pytest.approx(7.0)
+        assert declaration.pitch.max_mm == pytest.approx(8.0)
+        assert declaration.source == "Abracon ADCR-S03R0S drawing, p. 2"
+
+    def test_integer_pad_numbers_normalize(self):
+        from kicad_tools.spec.schema import LeadPitchDeclaration
+
+        declaration = LeadPitchDeclaration(
+            pads=[1, 2], pitch={"min_mm": 7.0, "max_mm": 8.0}, source="drawing"
+        )
+        assert declaration.pads == ["1", "2"]
+
+    def test_requires_exactly_two_distinct_pads(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import LeadPitchDeclaration
+
+        limits = {"min_mm": 7.0, "max_mm": 8.0}
+        with pytest.raises(ValidationError):
+            LeadPitchDeclaration(pads=["1"], pitch=limits, source="drawing")
+        with pytest.raises(ValidationError):
+            LeadPitchDeclaration(pads=["1", "2", "3"], pitch=limits, source="drawing")
+        with pytest.raises(ValidationError, match="two distinct pad numbers"):
+            LeadPitchDeclaration(pads=["1", "1"], pitch=limits, source="drawing")
+        with pytest.raises(ValidationError, match="non-empty pad numbers"):
+            LeadPitchDeclaration(pads=["1", " "], pitch=limits, source="drawing")
+
+    def test_requires_pitch_limits_and_source(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import LeadPitchDeclaration
+
+        with pytest.raises(ValidationError):
+            LeadPitchDeclaration(pads=["1", "2"], source="drawing")
+        with pytest.raises(ValidationError, match="source"):
+            LeadPitchDeclaration(pads=["1", "2"], pitch={"min_mm": 7.0, "max_mm": 8.0})
+        with pytest.raises(ValidationError, match="source"):
+            LeadPitchDeclaration(pads=["1", "2"], pitch={"min_mm": 7.0, "max_mm": 8.0}, source="  ")
+
+    def test_pitch_limits_are_finite_positive_and_ordered(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import LeadPitchDeclaration
+
+        with pytest.raises(ValidationError, match="min_mm <= max_mm"):
+            LeadPitchDeclaration(
+                pads=["1", "2"], pitch={"min_mm": 8.0, "max_mm": 7.0}, source="drawing"
+            )
+        with pytest.raises(ValidationError):
+            LeadPitchDeclaration(
+                pads=["1", "2"], pitch={"min_mm": 0, "max_mm": 8.0}, source="drawing"
+            )
+        with pytest.raises(ValidationError):
+            LeadPitchDeclaration(
+                pads=["1", "2"], pitch={"min_mm": 7.0, "max_mm": -8.0}, source="drawing"
+            )
+        with pytest.raises(ValidationError):
+            LeadPitchDeclaration(
+                pads=["1", "2"], pitch={"min_mm": 7.0, "max_mm": float("inf")}, source="drawing"
+            )
+        with pytest.raises(ValidationError):
+            LeadPitchDeclaration(
+                pads=["1", "2"], pitch={"min_mm": 7.0, "max_mm": float("nan")}, source="drawing"
+            )
+
+    def test_degenerate_interval_is_allowed(self):
+        """A drawing giving one pitch value declares the interval [p, p]."""
+        from kicad_tools.spec.schema import LeadPitchDeclaration
+
+        declaration = LeadPitchDeclaration(
+            pads=["1", "2"], pitch={"min_mm": 7.5, "max_mm": 7.5}, source="drawing"
+        )
+        assert declaration.pitch.min_mm == declaration.pitch.max_mm == pytest.approx(7.5)
+
+    def test_parses_from_spec(self, tmp_path):
+        from kicad_tools.spec.parser import load_spec
+
+        spec_file = tmp_path / "project.kct"
+        spec_file.write_text(
+            "kct_version: '1.0'\n"
+            "project:\n"
+            "  name: T\n"
+            "bom_entries:\n"
+            "  - ref: BT1-BT40\n"
+            "    part: ADCR-S03R0SA256MB\n"
+            "    lead: {shape: round, diameter_mm: 0.85, source: 'cell drawing, lead diameter'}\n"
+            "    lead_pitch:\n"
+            "      pads: ['1', '2']\n"
+            "      pitch: {min_mm: 7.0, max_mm: 8.0}\n"
+            "      source: Abracon ADCR-S03R0S drawing, p. 2\n"
+        )
+        spec = load_spec(spec_file)
+        assert spec.bom_entries is not None
+        declaration = spec.bom_entries[0].lead_pitch
+        assert declaration is not None
+        assert declaration.pads == ["1", "2"]
+        assert declaration.pitch.min_mm == pytest.approx(7.0)
+        assert declaration.pitch.max_mm == pytest.approx(8.0)
+        assert declaration.source == "Abracon ADCR-S03R0S drawing, p. 2"
+        # The pair needs the leads beside it; it does not replace them.
+        assert spec.bom_entries[0].lead is not None
+
+    def test_round_trip(self, tmp_path):
+        """save_spec -> load_spec preserves the declaration verbatim."""
+        from kicad_tools.spec.parser import load_spec, save_spec
+        from kicad_tools.spec.schema import (
+            BOMEntry,
+            LeadPitchDeclaration,
+            ProjectMetadata,
+            ProjectSpec,
+        )
+
+        spec = ProjectSpec(
+            project=ProjectMetadata(name="T"),
+            bom_entries=[
+                BOMEntry(
+                    ref="BT1",
+                    part="ADCR-S03R0SA256MB",
+                    lead_pitch=LeadPitchDeclaration(
+                        pads=["1", "2"],
+                        pitch={"min_mm": 7.0, "max_mm": 8.0},
+                        source="Abracon ADCR-S03R0S drawing, p. 2",
+                    ),
+                )
+            ],
+        )
+        path = tmp_path / "project.kct"
+        save_spec(spec, path)
+        loaded = load_spec(path)
+        assert loaded.bom_entries is not None
+        assert loaded.bom_entries[0].lead_pitch == spec.bom_entries[0].lead_pitch
+
+    def test_unset_by_default(self):
+        from kicad_tools.spec.schema import BOMEntry
+
+        assert BOMEntry(ref="BT1", part="ADCR-S03R0SA256MB").lead_pitch is None
+
+
 class TestFinishedHoleGuarantee:
     """Order-specific finished-hole interval guaranteed for selected holes (Issue #10476)."""
 

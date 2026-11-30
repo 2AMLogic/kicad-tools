@@ -1401,6 +1401,65 @@ class MountingHoleDeclaration(SpecModel):
         return source
 
 
+class LeadPitchDeclaration(SpecModel):
+    """A component's straight-lead pitch interval for two identified pads (Issue #11001).
+
+    A radial part's drawing gives the centre-to-centre distance of its two
+    straight round leads as an inclusive interval.  Each lead may clear its
+    own hole while the pair cannot enter both at once, so assembly preflight
+    judges, for every matching placed reference, whether the component's
+    whole pitch interval lies inside the range of lead separations the two
+    finished holes allow.  It needs verified round :attr:`BOMEntry.lead`
+    data (or a ``pad_leads`` override) for both :attr:`pads`, and
+    :attr:`source` must cite the drawing.
+    """
+
+    pads: list[str] = Field(
+        ...,
+        min_length=2,
+        max_length=2,
+        description=(
+            "The two KiCad pad numbers (e.g. ['1', '2']) whose straight leads the drawing spaces."
+        ),
+    )
+    pitch: DimensionLimits = Field(
+        ...,
+        description=(
+            "Inclusive minimum and maximum centre-to-centre distance of the two leads, "
+            "in millimetres."
+        ),
+    )
+    source: str = Field(
+        ...,
+        description=(
+            "Where the lead pitch was verified: the component drawing's document and page."
+        ),
+    )
+
+    @field_validator("pads", mode="before")
+    @classmethod
+    def _normalize_pad_numbers(cls, value: Any) -> Any:
+        if not isinstance(value, list):
+            return value
+        return [str(item) if type(item) is int else item for item in value]
+
+    @field_validator("pads")
+    @classmethod
+    def _validate_pads(cls, pads: list[str]) -> list[str]:
+        if any(not isinstance(pad, str) or not pad.strip() for pad in pads):
+            raise ValueError("lead_pitch pads must be two non-empty pad numbers")
+        if pads[0] == pads[1]:
+            raise ValueError("lead_pitch requires two distinct pad numbers")
+        return pads
+
+    @field_validator("source")
+    @classmethod
+    def _validate_source(cls, source: str) -> str:
+        if not source.strip():
+            raise ValueError("lead_pitch requires a source (drawing document and page)")
+        return source
+
+
 class BOMEntry(SpecModel):
     """Per-reference BOM mapping for explicit part assignment.
 
@@ -1457,6 +1516,16 @@ class BOMEntry(SpecModel):
             "this part assignment.  Assembly preflight checks each matching "
             "reference's declared plated holes against it, independently of "
             "``lead``."
+        ),
+    )
+    lead_pitch: LeadPitchDeclaration | None = Field(
+        default=None,
+        description=(
+            "Issue #11001: the component drawing's straight-lead pitch interval "
+            "for two named pads of this part assignment.  Assembly preflight "
+            "checks that both leads, each within its own finished hole, span "
+            "every pitch the drawing allows at once; it requires round ``lead`` "
+            "or ``pad_leads`` data for both pads."
         ),
     )
 
