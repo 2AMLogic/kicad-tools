@@ -10,7 +10,7 @@ import csv
 import io
 import re
 from abc import ABC, abstractmethod
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -70,6 +70,7 @@ class PnPExportConfig:
 
     # Rotation adjustment (some assemblers have different 0° reference)
     rotation_offset: float = 0.0
+    centers_by_footprint_mm: dict[str, tuple[float, float]] = field(default_factory=dict)
 
 
 class PnPFormatter(ABC):
@@ -85,6 +86,14 @@ class PnPFormatter(ABC):
         rotation_overrides: RotationOverrides | None = None,
     ):
         self.config = config or PnPExportConfig()
+        if rotation_overrides and rotation_overrides.centers_by_footprint_mm:
+            self.config = replace(
+                self.config,
+                centers_by_footprint_mm={
+                    **self.config.centers_by_footprint_mm,
+                    **rotation_overrides.centers_by_footprint_mm,
+                },
+            )
         self.rotation_corrections: dict[str, float] = rotation_corrections or {}
         self.catalog_corrections: dict[str, dict[str, float]] = {}
         # Per-project sidecar corrections (issue #9322); take precedence over
@@ -467,7 +476,16 @@ def _pos_frame_xy(
     # and is the correct fallback.
     sheet_pos = getattr(fp, "sheet_position", None)
     xa, ya = sheet_pos if sheet_pos is not None else fp.position
-    dx, dy = _tht_centroid_offset(fp)
+    center = config.centers_by_footprint_mm.get(fp.name)
+    if center is None:
+        dx, dy = _tht_centroid_offset(fp)
+    else:
+        from ..core.geometry import rotate_pad_offset
+
+        local_x, local_y = center
+        dx, dy = rotate_pad_offset(
+            local_x, -local_y if fp.layer == "B.Cu" else local_y, fp.rotation
+        )
     xa, ya = xa + dx, ya + dy
     if config.use_aux_origin:
         aux_x, aux_y = aux_origin or (0.0, 0.0)

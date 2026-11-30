@@ -1346,9 +1346,9 @@ class MountingHoleDeclaration(SpecModel):
 
     A snap-in or similar termination is specified by the finished holes its
     package drawing requires, not by a lead a hole must clear.  The
-    declaration names the two numbered plated through-hole pads, the
-    inclusive finished-hole diameter limits and -- when the drawing gives
-    them -- the inclusive limits of the two holes' centre-to-centre pitch.
+    declaration names the numbered plated through-hole pads, the
+    inclusive finished-hole diameter limits and, for a pair of pads, optional
+    inclusive limits on their centre-to-centre pitch.
     :attr:`source` must cite the drawing.  Assembly preflight compares the
     nominal drill and each evidenced end of the fabricator's finished-hole
     interval with the diameter limits, and the nominal pitch between the
@@ -1357,9 +1357,8 @@ class MountingHoleDeclaration(SpecModel):
 
     pads: list[str] = Field(
         ...,
-        min_length=2,
-        max_length=2,
-        description="The two KiCad pad numbers (e.g. ['1', '2']) whose holes the drawing specifies.",
+        min_length=1,
+        description="KiCad pad numbers covered by the same finished-hole diameter limits.",
     )
     hole_diameter: DimensionLimits = Field(
         ..., description="Allowed finished-hole diameter of each pad, in millimetres (inclusive)."
@@ -1369,7 +1368,7 @@ class MountingHoleDeclaration(SpecModel):
         description=(
             "Allowed centre-to-centre distance of the two holes, in millimetres "
             "(inclusive).  Omit it when the drawing gives no pitch tolerance; "
-            "the pitch is then not assessed."
+            "the pitch is then not assessed. A pitch declaration requires exactly two pads."
         ),
     )
     source: str = Field(
@@ -1388,10 +1387,16 @@ class MountingHoleDeclaration(SpecModel):
     @classmethod
     def _validate_pads(cls, pads: list[str]) -> list[str]:
         if any(not isinstance(pad, str) or not pad.strip() for pad in pads):
-            raise ValueError("mounting_holes pads must be two non-empty pad numbers")
-        if pads[0] == pads[1]:
-            raise ValueError("mounting_holes requires two distinct pad numbers")
+            raise ValueError("mounting_holes pads must be non-empty pad numbers")
+        if len(set(pads)) != len(pads):
+            raise ValueError("mounting_holes requires distinct pad numbers")
         return pads
+
+    @model_validator(mode="after")
+    def _validate_pitch_pair(self) -> MountingHoleDeclaration:
+        if self.pitch is not None and len(self.pads) != 2:
+            raise ValueError("mounting_holes pitch requires exactly two pad numbers")
+        return self
 
     @field_validator("source")
     @classmethod
@@ -1399,6 +1404,29 @@ class MountingHoleDeclaration(SpecModel):
         if not source.strip():
             raise ValueError("mounting_holes requires a source (drawing document and page)")
         return source
+
+
+class StraightLeadPitch(SpecModel):
+    """Free pitch of two straight round component leads, measured before insertion."""
+
+    pads: tuple[str, str]
+    pitch: DimensionLimits
+    source: str
+
+    @field_validator("pads", mode="before")
+    @classmethod
+    def _normalize_pair(cls, pads: Any) -> Any:
+        if isinstance(pads, (list, tuple)):
+            return tuple(str(p).strip() if type(p) in (int, str) else p for p in pads)
+        return pads
+
+    @model_validator(mode="after")
+    def _validate_pair(self) -> StraightLeadPitch:
+        if not all(self.pads) or self.pads[0] == self.pads[1]:
+            raise ValueError("lead_pitch requires two distinct non-empty pad numbers")
+        if not self.source.strip():
+            raise ValueError("lead_pitch requires a source for the component pitch interval")
+        return self
 
 
 class BOMEntry(SpecModel):
@@ -1426,6 +1454,7 @@ class BOMEntry(SpecModel):
     exempt_reason: str | None = Field(
         default=None, description="Why the ref is exempt (required when 'exempt' is set)"
     )
+    lead_pitch: StraightLeadPitch | None = None
     lead: LeadProfile | None = Field(
         default=None,
         description=(
