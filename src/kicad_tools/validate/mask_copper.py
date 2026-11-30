@@ -2229,12 +2229,7 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                             conductors,
                             index,
                             uncertainty,
-                            lambda merged,
-                            chain,
-                            _o=opening,
-                            _own=owner_copper,
-                            _it=eligibility_owner,
-                            _m=margin: (
+                            lambda merged, chain, _o=opening, _own=owner_copper, _it=eligibility_owner, _m=margin: (
                                 _within_own_pad(
                                     _o,
                                     chain,
