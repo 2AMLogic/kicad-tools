@@ -1559,7 +1559,9 @@ def test_buried_pair_with_undeclared_net_does_not_raise(tmp_path):
     source = board_source(with_slot=False).split("  (footprint")[0]
     source = source.replace('(31 "B.Cu" signal)', '(1 "In1.Cu" signal)\n    (31 "B.Cu" signal)')
     for net, y in [(1, 107), (7, 108.2)]:
-        source += f'(segment (start 110 {y}) (end 130 {y}) (width 1) (layer "In1.Cu") (net {net}))\n'
+        source += (
+            f'(segment (start 110 {y}) (end 130 {y}) (width 1) (layer "In1.Cu") (net {net}))\n'
+        )
     pcb = _load(tmp_path, source + ")")
     report = compute_creepage_census(pcb, resolve_hv_nets(pcb, "HV", _hv_map()), min_mm=1.5)
     for pair in report.pairs:
