@@ -169,12 +169,12 @@ def native_counts(board: Path, *, refill: bool = True) -> dict[str, int] | None:
     return dict(counts)
 
 
-def rule_set_counts(board: Path, *, manufacturer: str | None, layers: int | None) -> dict[str, int]:
-    """``kct:<rule>`` -> findings of ``kct check``'s own rule set on ``board``."""
+def rule_set_counts(
+    board: Path, *, manufacturer: str | None, layers: int | None, pcb: PCB | None = None
+) -> dict[str, int]:
+    """Count findings on the supplied copper using ``board``'s project rules."""
     from kicad_tools.cli.check_cmd import build_check_rule_set, run_check_rule_set
-    from kicad_tools.schema.pcb import PCB
 
-    pcb = PCB.load(board)
     rule_set = build_check_rule_set(board, manufacturer=manufacturer, layers=layers, pcb=pcb)
     results = run_check_rule_set(rule_set)
     counts: Counter[str] = Counter(
@@ -206,7 +206,7 @@ def make_referee(
     from kicad_tools.cli.runner import run_refill_zones
     from kicad_tools.schema.pcb import PCB
 
-    source = rules_from or board
+    source = (rules_from or board).absolute()
     refill = refiller or (lambda probe: run_refill_zones(probe, require_save=True).success)
 
     def referee(candidate: PCB) -> dict[str, int] | None:
@@ -226,11 +226,16 @@ def make_referee(
                 # fragment around thermal reliefs where the geometric pieces
                 # do not, so a transfer must not raise the number of plotted
                 # regions either.
+                refilled = PCB.load(probe)
                 score["plotted_regions"] = sum(
-                    len(regions) for regions in plotted_contacts(PCB.load(probe)).values()
+                    len(regions) for regions in plotted_contacts(refilled).values()
                 )
                 if rule_set:
-                    score.update(rule_set_counts(probe, manufacturer=manufacturer, layers=layers))
+                    score.update(
+                        rule_set_counts(
+                            source, manufacturer=manufacturer, layers=layers, pcb=refilled
+                        )
+                    )
                 return score
         finally:
             candidate._path, candidate._source_path = path, source_path

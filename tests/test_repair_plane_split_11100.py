@@ -616,22 +616,22 @@ def test_cli_dry_run_plans_without_a_referee(tmp_path: Path, capsys, monkeypatch
 def test_cli_referee_scores_the_saved_refilled_board(tmp_path: Path, monkeypatch):
     """Native counts and kct check's rules, both on a probe that was refilled first."""
     seen: list[Path] = []
-    rule_calls: list[Path] = []
+    rule_calls: list[tuple[Path, Path | None]] = []
 
     def refill(probe: Path) -> bool:
         seen.append(probe)
         return True
+
+    def record_rules(project: Path, *, pcb: PCB, **_kwargs) -> dict[str, int]:
+        rule_calls.append((project, pcb._path))
+        return {"kct:pour_slot": 1}
 
     monkeypatch.setattr(
         repair_plane_split_cmd,
         "native_counts",
         lambda probe, *, refill=True: {"unconnected": 0} if not refill and probe in seen else None,
     )
-    monkeypatch.setattr(
-        repair_plane_split_cmd,
-        "rule_set_counts",
-        lambda probe, **kw: rule_calls.append(probe) or {"kct:pour_slot": 1},
-    )
+    monkeypatch.setattr(repair_plane_split_cmd, "rule_set_counts", record_rules)
     board = tmp_path / "board.kicad_pcb"
     board.write_text(SPLIT)
     pcb = PCB.load(board)
@@ -639,7 +639,7 @@ def test_cli_referee_scores_the_saved_refilled_board(tmp_path: Path, monkeypatch
         board, manufacturer="jlcpcb", layers=2, refiller=refill
     )
     assert referee(pcb) == {"unconnected": 0, "plotted_regions": 0, "kct:pour_slot": 1}
-    assert rule_calls == seen  # the rule set judged the refilled probe, nothing else
+    assert rule_calls == [(board, seen[0])]  # source rules, refilled candidate geometry
     assert (pcb._path, pcb._source_path) == (
         board,
         board.absolute(),
@@ -745,6 +745,40 @@ def _assert_native_clean(report: dict) -> None:
     assert _native_types(report) == []
     assert report["unconnected_items"] == []
     assert all(v["type"] == "lib_footprint_issues" for v in report["violations"])
+
+
+@needs_kicad
+@pytest.mark.parametrize(("minimum", "allowed"), [("0.80mm", False), ("0.10mm", True)])
+def test_public_repair_checks_new_vias_against_the_source_spec(
+    tmp_path: Path, capsys, minimum: str, allowed: bool
+):
+    board = tmp_path / "output" / "split.kicad_pcb"
+    board.parent.mkdir()
+    board.write_text(SPLIT)
+    (tmp_path / "project.kct").write_text(
+        "kct_version: '1.0'\n"
+        "project:\n"
+        "  name: Plane split control\n"
+        "  artifacts:\n"
+        "    pcb_routed: output/split.kicad_pcb\n"
+        "requirements:\n"
+        "  manufacturing:\n"
+        f"    min_via: {minimum}\n"
+        f"    min_drill: {minimum}\n"
+    )
+
+    rc = _main(["repair-plane-split", str(board), "--format", "json"])
+    report = json.loads(capsys.readouterr().out)
+    assert report["saved"] is allowed
+    if allowed:
+        assert rc == 0
+        assert [(v.size, v.drill) for v in PCB.load(board).vias] == [(0.6, 0.3)] * 2
+    else:
+        assert rc == 2
+        assert board.read_text() == SPLIT
+        (refusal,) = report["unrepaired"]
+        assert "kct:spec_conformance_min_via +1" in refusal["reason"]
+        assert "kct:spec_conformance_min_drill +1" in refusal["reason"]
 
 
 @needs_kicad
