@@ -1,5 +1,7 @@
 """Tests for the footprint selector module."""
 
+import warnings
+
 import pytest
 
 from kicad_tools.schematic.footprint_selector import (
@@ -320,3 +322,38 @@ class TestFootprintSelectorBoundaryValues:
 
         # Exactly 10k should be ≤10k
         assert selector.select_resistor_footprint("10k") == "Resistor_SMD:R_0805_2012Metric"
+
+
+@pytest.mark.parametrize(
+    ("mpn", "footprint", "conflict"),
+    [
+        ("RT0805BRD073K92L", "", True),
+        ("RT0603BRD073K92L", "", False),
+        ("UNKNOWN", "", False),
+        ("", "", False),
+        ("RT0805BRD073K92L", "Resistor_SMD:R_0805_2012Metric", False),
+    ],
+)
+def test_add_symbol_reports_auto_footprint_mpn_conflict(mpn, footprint, conflict):
+    from kicad_tools.schematic.models.schematic import Schematic
+    from kicad_tools.schematic.models.symbol import SymbolDef
+
+    sch = Schematic(title="Sourced resistor")
+    sch._symbol_defs["Device:R"] = SymbolDef(lib_id="Device:R", name="R", raw_sexp="")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        resistor = sch.add_symbol(
+            "Device:R",
+            x=50.8,
+            y=50.8,
+            ref="R55",
+            value="3.92k 0.1%",
+            auto_footprint=True,
+            footprint=footprint,
+            properties={"MPN": mpn} if mpn else {},
+        )
+    assert resistor.footprint == (footprint or "Resistor_SMD:R_0603_1608Metric")
+    assert len(caught) == int(conflict)
+    if conflict:
+        message = str(caught[0].message)
+        assert all(term in message for term in ("R55", mpn, resistor.footprint, "0805"))
