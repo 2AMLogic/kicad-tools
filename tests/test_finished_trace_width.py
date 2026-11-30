@@ -306,6 +306,88 @@ def test_missing_project_and_duplicate_state_fail_before_native_drc(tmp_path, ca
     assert "unique" in capsys.readouterr().err
 
 
+@pytest.mark.parametrize(
+    ("voltage_map", "message"),
+    [
+        ({"RAIL": "invalid"}, "must be a number"),
+        (
+            {
+                "RAIL": 250,
+                "_pair_bounds": [{"nets": ["RAIL", "MISS"], "max_dv": 10, "why": "device limit"}],
+            },
+            "unmapped nets",
+        ),
+    ],
+)
+def test_invalid_second_voltage_state_fails_before_native_drc(
+    tmp_path, monkeypatch, capsys, voltage_map, message
+):
+    from kicad_tools.cli import kicad_toolchain, main
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    valid = tmp_path / "on.json"
+    valid.write_text('{"RAIL": 250, "RETURN": 0}')
+    invalid = tmp_path / "bad.json"
+    invalid.write_text(json.dumps(voltage_map))
+    monkeypatch.setattr(kicad_toolchain, "evidence_toolchain", lambda *_: pytest.fail("native DRC"))
+    assert (
+        main(
+            [
+                "finished-width",
+                str(board),
+                "--allow-default-rules",
+                "--pair",
+                "RAIL",
+                "RETURN",
+                "--state",
+                f"on={valid}",
+                "--state",
+                f"bad={invalid}",
+            ]
+        )
+        == 2
+    )
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("states", "pairs", "standard", "message"),
+    [
+        ({}, [("RAIL", "RETURN")], "iec60664", "--pair-groups"),
+        ({"on": {"RAIL": 250}}, [], "iec60664", "--pair-groups"),
+        ({"on": {"RAIL": 250}}, [("RAIL", "RETURN")], "unknown-standard", "unknown-standard"),
+    ],
+)
+def test_invalid_electrical_arguments_fail_before_native_drc(
+    tmp_path, monkeypatch, states, pairs, standard, message
+):
+    from kicad_tools.cli import kicad_toolchain
+    from kicad_tools.creepage.finished_width import screen
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    monkeypatch.setattr(kicad_toolchain, "evidence_toolchain", lambda *_: pytest.fail("native DRC"))
+    with pytest.raises(ValueError, match=message):
+        screen(board, "jlcpcb", None, states, pairs, allow_default_rules=True, standard=standard)
+
+
+def test_selected_pair_errors_remain_in_the_state_receipt(tmp_path):
+    from kicad_tools.creepage.finished_width import voltage_states
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    pairs = [("RAIL", "MISS"), ("RAIL", "RAIL"), ("RAIL", "RETURN")]
+    state = voltage_states(PCB.load(board), board, {"on": {"RAIL": 250}}, pairs)["on"]
+    assert not state["gate_passed"]
+    assert {row["reason"] for row in state["unresolved_pairs"]} == {
+        "unknown_net",
+        "identical_nets",
+        "no_potential",
+    }
+
+
 def test_pair_groups_feed_the_same_electrical_screen(tmp_path, monkeypatch, capsys):
     from kicad_tools.cli import main
     from kicad_tools.creepage import finished_width
@@ -505,6 +587,25 @@ def test_unmodelled_native_type_fails_closed_and_creepage_is_measured(tmp_path):
         "ignored_checks": [],
     }
     assert _physical(clean, PCB.load(board))["passed"]
+
+
+def test_finished_width_pair_accepts_board_edge_endpoint(tmp_path):
+    from kicad_tools.creepage.finished_width import voltage_states
+    from kicad_tools.schema.pcb import PCB
+
+    from .creepage.fixtures import board_source
+
+    path = tmp_path / "edge.kicad_pcb"
+    path.write_text(board_source(with_slot=True))
+    edge = "<board edge>"
+    state = {"L_MAINS": 307, "GND": 0, "_edge_voltage": 120}
+    # `--pair` arrives from argparse as a list of two-item lists.
+    data = voltage_states(PCB.load(path), path, {"run": state}, [["L_MAINS", edge]])
+    report = data["run"]
+    assert not report["unresolved_pairs"] and report["pair_count"] == 1
+    row = report["pairs"][0]
+    assert {row["net_a"], row["net_b"]} == {"L_MAINS", edge}
+    assert row["governing_voltage_v"] == 187  # the configured edge voltage, not 307
 
 
 def test_native_type_dispositions_partition_the_pinned_kicad_cli_keys():

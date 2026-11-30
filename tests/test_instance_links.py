@@ -473,6 +473,7 @@ def test_project_zip_step_runs_the_link_check(tmp_path: Path, monkeypatch) -> No
         *,
         project_root=None,
         net_class_map=None,
+        power_sidecars=None,
     ):
         out_dir.mkdir(parents=True, exist_ok=True)
         target = out_dir / zip_name

@@ -40,7 +40,7 @@ def add_parser(subparsers) -> None:
         nargs=2,
         default=[],
         metavar=("NET_A", "NET_B"),
-        help="Pair to measure in every state, repeatable",
+        help="Pair to measure in every state, repeatable. Use '<board edge>' for Edge.Cuts.",
     )
     parser.add_argument(
         "--pair-groups",
