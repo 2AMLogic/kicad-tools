@@ -292,32 +292,42 @@ class TraceWidthTolerance:
         bounds, so the looser one governs and a confirmation can only ever
         relax the screen, never hold a wide trunk to the floor (Issue
         #10835); with no ``fallback``, or one whose own floor does not apply
-        to this artwork, the floor alone is the bound. The
-        other two forms reduce the artwork width and never return a
-        negative figure.
+        to this artwork, the floor alone is the bound. The other two forms
+        reduce the artwork width and never return a negative figure.
+        :meth:`derated_width_bound` returns the same figure together with the
+        tolerance that gave it.
+        """
+        return self.derated_width_bound(artwork_width_mm, fallback=fallback)[0]
+
+    def derated_width_bound(
+        self, artwork_width_mm: float, *, fallback: TraceWidthTolerance | None = None
+    ) -> tuple[float, TraceWidthTolerance | None]:
+        """:meth:`derated_width_mm`'s figure, and the tolerance whose bound gave it.
+
+        A finding cites the second element, so it names the data a reader has
+        to check (Issue #10839). Below a ``min_finished_width_mm`` floor the
+        figure is ``fallback``'s, and the fallback governs in turn: through its
+        own form or, if it is a floor this segment is below as well, not at
+        all. With no fallback the segment keeps its artwork width, which no
+        tolerance gave (``None``). At or above the floor the looser of the
+        floor and an *applicable* fallback bound governs (Issue #10835); a
+        fallback whose governing tolerance is ``None`` is inapplicable here
+        and cannot displace the floor. ``minus_pct`` and ``minus_mm`` always
+        govern their own figure.
         """
         if self.min_finished_width_mm is not None:
-            fallback_width = (
-                fallback.derated_width_mm(artwork_width_mm) if fallback is not None else None
-            )
             if artwork_width_mm < self.min_finished_width_mm:
-                return fallback_width if fallback_width is not None else artwork_width_mm
-            # A floor-form fallback guarantees nothing for artwork narrower
-            # than its own floor (it would return the raw artwork width), so
-            # only a bound that applies to this artwork may relax the screen.
-            if (
-                fallback_width is None
-                or fallback is None
-                or (
-                    fallback.min_finished_width_mm is not None
-                    and artwork_width_mm < fallback.min_finished_width_mm
-                )
-            ):
-                return self.min_finished_width_mm
-            return max(self.min_finished_width_mm, fallback_width)
+                if fallback is not None:
+                    return fallback.derated_width_bound(artwork_width_mm)
+                return artwork_width_mm, None
+            if fallback is not None:
+                fallback_width, fallback_governing = fallback.derated_width_bound(artwork_width_mm)
+                if fallback_governing is not None and fallback_width > self.min_finished_width_mm:
+                    return fallback_width, fallback_governing
+            return self.min_finished_width_mm, self
         if self.minus_pct is not None:
-            return max(0.0, artwork_width_mm * (1.0 - self.minus_pct / 100.0))
-        return max(0.0, artwork_width_mm - float(self.minus_mm or 0.0))
+            return max(0.0, artwork_width_mm * (1.0 - self.minus_pct / 100.0)), self
+        return max(0.0, artwork_width_mm - float(self.minus_mm or 0.0)), self
 
     def describe(self) -> str:
         """The bound and its provenance, concisely, for findings and reports."""

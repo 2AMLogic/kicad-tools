@@ -2106,11 +2106,11 @@ apart:
 Both are errors, so `kct check` fails either way; `margin_status` rides on
 the finding in `--format json` and is never part of its waiver key, so an
 existing waiver for the copper keeps matching whichever class it is. The
-message of either finding states the artwork width, the tolerance assumed
-and its provenance, the copper weight and layer class, the derated width and
-the required width together. Only the PCB copper is derated: a buttress
-wire's cross-section credit (`reinforcement_eligible` with a placed wire) is
-added whole.
+message of either finding states the artwork width, the tolerance that gave
+the finished width and its provenance, the copper weight and layer class,
+the derated width and the required width together. Only the PCB copper is
+derated: a buttress wire's cross-section credit (`reinforcement_eligible`
+with a placed wire) is added whole.
 
 The tolerance in force for a path is resolved in this order:
 
@@ -2154,6 +2154,13 @@ The tolerance in force for a path is resolved in this order:
   −20 %, not over-derated to 5.45 mm; a narrower one, a single-sided neck,
   takes the fallback bound outright, or its own artwork width when there is
   none. With no fallback at all the floor alone is the bound.
+- **A finding cites the bound that gave the figure it reports** (issue
+  #10839). A class floor governs only copper at or above it; a neck below it
+  is derated by the fallback, so the finding and the record attribute that
+  width to the fallback and its own provenance -- `order_default` or
+  `manufacturer_profile` -- never to the `trace_class` entry it superseded.
+  On a path whose pieces of copper are governed by different bounds, each
+  reported width carries its own.
 - **Provenance is mandatory.** Every entry carries `source`, `retrieved`
   (an ISO date) and `basis`, one of `capability_page` (the fab's published
   figure) or `order_confirmed` (a minimum the fab confirmed for this
@@ -2182,7 +2189,13 @@ The tolerance in force for a path is resolved in this order:
   `manufacturer_profile`), the worst `status`, and one `elements` entry per
   piece of copper judged holding `artwork_width_mm`, `wire_credit_mm`,
   `derated_width_mm`, `required_width_mm`, `copper_weight_oz`,
-  `layer_class` and `location` (a group's layers under `members`).
+  `layer_class` and `location` (a group's layers under `members`). The
+  record's `tolerance` and `tolerance_source` are those of the element that
+  decides its `status`, and every `elements` entry (and a group's `members`
+  entries) also carries the `tolerance` and `tolerance_source` of the bound
+  behind its own `derated_width_mm` (issue #10839), so a path with a
+  floor-governed bar and a fallback-governed neck reports each width with
+  the data that produced it.
   `kct check --verbose` prints the same figures as a table.
 
 ##### Operating cases: paths active at the same time (`cases`)

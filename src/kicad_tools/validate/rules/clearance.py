@@ -61,6 +61,7 @@ from .base import DRC_TOLERANCE, KICAD_CLEARANCE_BAND_MM, DRCRule, drc_clear
 
 if TYPE_CHECKING:
     from kicad_tools.manufacturers import DesignRules
+    from kicad_tools.router.diffpair_detection import DetectedPair
     from kicad_tools.schema.pcb import PCB, Arc, Footprint, Pad, Segment, Via
 
 
@@ -831,6 +832,8 @@ def _pair_is_geometrically_coupled(pcb: PCB, net_a: int, net_b: int) -> bool:
 def _build_diff_pair_set(
     pcb: PCB,
     declared_pairs: set[tuple[int, int]] | None = None,
+    *,
+    detected_pairs: list[DetectedPair] | None = None,
 ) -> set[tuple[int, int]]:
     """Return ``{(min_net_id, max_net_id)}`` for pairs safe to exempt.
 
@@ -861,19 +864,28 @@ def _build_diff_pair_set(
     false positives are introduced for real differential pairs.
     """
     from kicad_tools.router.diffpair import detect_differential_pairs
+    from kicad_tools.router.diffpair_detection import DetectedPair, DetectionSource
 
     declared = declared_pairs or set()
     pairs: set[tuple[int, int]] = set()
-    net_names = {net.number: net.name for net in pcb.nets.values()}
-    for diff_pair in detect_differential_pairs(net_names):
-        p_id = diff_pair.positive.net_id
-        n_id = diff_pair.negative.net_id
+    if detected_pairs is None:
+        net_names = {net.number: net.name for net in pcb.nets.values()}
+        detected_pairs = [
+            DetectedPair(pair, DetectionSource.SUFFIX)
+            for pair in detect_differential_pairs(net_names)
+        ]
+    for detection in detected_pairs:
+        p_id, n_id = detection.pair.get_net_ids()
         if p_id == 0 or n_id == 0:
             continue
         key = (p_id, n_id) if p_id <= n_id else (n_id, p_id)
         # Require corroborating evidence beyond the name suffix before
         # exempting the pair from the generic clearance check (#4178).
-        if key in declared or _pair_is_geometrically_coupled(pcb, p_id, n_id):
+        if (
+            detection.source in (DetectionSource.EXPLICIT, DetectionSource.KICAD_GROUP)
+            or key in declared
+            or _pair_is_geometrically_coupled(pcb, p_id, n_id)
+        ):
             pairs.add(key)
     return pairs
 
@@ -2372,6 +2384,9 @@ class ClearanceRule(DRCRule):
     name = "Copper Clearance"
     description = "Validates minimum spacing between copper elements"
 
+    def __init__(self, *, detected_pairs: list[DetectedPair] | None = None) -> None:
+        self.detected_pairs = detected_pairs
+
     def check(
         self,
         pcb: PCB,
@@ -2394,12 +2409,9 @@ class ClearanceRule(DRCRule):
         for v in self._custom_pad_coverage_findings(pcb):
             results.add(v)
 
-        # Build the diff-pair set once for the whole board (suffix
-        # inference is cheap; we scan the net table once).  Used to
-        # skip same-pair segment-segment edges that the new
-        # DiffPairClearanceIntraRule validates against a tighter
-        # per-class threshold.  See Issue #2560.
-        diff_pair_set = _build_diff_pair_set(pcb)
+        # The within-pair rule owns declared pairs and geometrically corroborated
+        # suffix pairs. Opted-out channels retain ordinary clearance checks.
+        diff_pair_set = _build_diff_pair_set(pcb, detected_pairs=self.detected_pairs)
 
         # Process each copper layer
         for layer in pcb.copper_layers:

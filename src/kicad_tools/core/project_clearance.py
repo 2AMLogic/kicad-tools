@@ -274,6 +274,26 @@ class NetclassWidth:
     source_class: str
 
 
+def resolved_netclass_names(project: dict[str, Any], net_names: Iterable[str]) -> dict[str, str]:
+    """Class name KiCad assigns each net, independent of any class field.
+
+    Highest-priority member class (``Default`` when the net has none).  Needs
+    no ``track_width`` / ``clearance`` anywhere, so a project whose classes
+    declare no widths still resolves names (#10894).
+    """
+    if not isinstance(project, dict) or project.get("net_settings") is None:
+        return {}
+    prepared = _prepare_netclass_resolution(project, net_names)
+    if prepared is None:
+        return {}
+    _names, definitions, memberships = prepared
+    result: dict[str, str] = {}
+    for net, members in memberships.items():
+        ordered = sorted(members, key=lambda cls: (definitions[cls].get("priority", -1), cls))
+        result[net] = ordered[0] if ordered else "Default"
+    return result
+
+
 def authored_netclass_widths(
     project: dict[str, Any], net_names: Iterable[str]
 ) -> dict[str, NetclassWidth]:
