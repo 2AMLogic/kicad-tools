@@ -66,6 +66,7 @@ from kicad_tools.pcb.reinforcement_sidecar import load_wires_if_present
 from kicad_tools.physics.stackup import stackup_copper_oz
 from kicad_tools.router.current_paths import (
     CurrentPathSpec,
+    MeasurementSpec,
     OperatingCase,
     TraceWidthToleranceOverrides,
     current_paths_sidecar_candidates,
@@ -2523,6 +2524,9 @@ def main(argv: list[str] | None = None) -> int:
     # malformed-file contract as --net-class-map above.
     current_path_specs: list[CurrentPathSpec] = []
     current_path_cases: list[OperatingCase] = []
+    # Issue #11165: the sidecar's declared shunt measurements (empty when
+    # the section is absent).
+    current_path_measurements: list[MeasurementSpec] = []
     # Issue #10803: the sidecar's order-level / per-trace-class finished-width
     # tolerances (empty when the section is absent).
     trace_width_tolerances: TraceWidthToleranceOverrides | None = None
@@ -2546,6 +2550,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             sidecar = load_current_path_sidecar(cp_path)
             current_path_specs, current_path_cases = sidecar.specs, sidecar.cases
+            current_path_measurements = sidecar.measurements
             trace_width_tolerances = sidecar.trace_width_tolerances
         except (OSError, ValueError) as e:
             if cp_explicit:
@@ -2557,6 +2562,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             current_path_specs = []
             current_path_cases = []
+            current_path_measurements = []
             trace_width_tolerances = None
         else:
             if not cp_explicit:
@@ -2822,6 +2828,8 @@ def main(argv: list[str] | None = None) -> int:
             current_path_cases=current_path_cases,
             # Issue #10803: the sidecar's finished-width tolerance overrides.
             trace_width_tolerances=trace_width_tolerances,
+            # Issue #11165: the sidecar's declared shunt measurements.
+            current_path_measurements=current_path_measurements,
             # Issue #8746: gauge source + reinforcement-citing ampacity waivers
             # for reinforcement_incomplete.
             reinforcement_wires=load_wires_if_present(pcb_path),
@@ -3845,12 +3853,14 @@ def build_check_rule_set(
 
     current_path_specs: list[CurrentPathSpec] = []
     current_path_cases: list[OperatingCase] = []
+    current_path_measurements: list[MeasurementSpec] = []
     trace_width_tolerances: TraceWidthToleranceOverrides | None = None
     cp_path = discover_current_paths_sidecar(project_pcb_path)
     if cp_path is not None:
         try:
             sidecar = load_current_path_sidecar(cp_path)
             current_path_specs, current_path_cases = sidecar.specs, sidecar.cases
+            current_path_measurements = sidecar.measurements
             trace_width_tolerances = sidecar.trace_width_tolerances
         except (OSError, ValueError) as exc:
             notes.append(f"ignoring malformed current-paths sidecar {cp_path}: {exc}")
@@ -3894,6 +3904,7 @@ def build_check_rule_set(
         current_path_specs=current_path_specs,
         current_path_cases=current_path_cases,
         trace_width_tolerances=trace_width_tolerances,
+        current_path_measurements=current_path_measurements,
         reinforcement_wires=load_wires_if_present(project_pcb_path),
         declared_spec_currents=resolve_declared_currents_for_pcb(project_pcb_path),
     )
