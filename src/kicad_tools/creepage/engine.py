@@ -887,7 +887,8 @@ class CreepagePair:
     # ``None`` on every full-census row, so the census schema is unchanged.
     governing_voltage_v: float | None = None
     # Net-wide direct copper gaps on each outer face when the witness lies on
-    # an inner layer. An empty mapping means neither face carries both nets.
+    # an inner layer. A face without a common pair reports
+    # ``{"status": "no common pair"}``; the mapping is never empty.
     outer_face_copper_gaps: dict[str, dict[str, Any]] | None = None
 
     @property
@@ -3658,7 +3659,12 @@ def _add_outer_face_witnesses(
     for pair in pairs:
         if pair.kind != "conductor" or pair.layer not in inner_layers:
             continue
-        key = (by_name[pair.net_a], by_name[pair.net_b])
+        num_a, num_b = by_name.get(pair.net_a), by_name.get(pair.net_b)
+        if num_a is None or num_b is None:
+            # Undeclared net number: no net-wide union to measure (same
+            # degradation as the census's other net-name lookups).
+            continue
+        key = (num_a, num_b)
         if key not in cache:
             gaps: dict[str, dict[str, Any]] = {}
             for face in faces:

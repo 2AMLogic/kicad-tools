@@ -1551,3 +1551,16 @@ def test_buried_pair_reports_direct_outer_face_gaps(tmp_path, faces):
         assert f"{layer}: {gap['direct_gap_mm']:.4f} mm" in text
     for edge in (row for row in report.pairs if row.kind == "edge"):
         assert "witness_layer_location" not in edge.to_dict()
+
+
+def test_buried_pair_with_undeclared_net_does_not_raise(tmp_path):
+    """An inner-layer binding pair on a net number the net table omits must
+    degrade (no outer-face field), not raise ``KeyError`` (#10984)."""
+    source = board_source(with_slot=False).split("  (footprint")[0]
+    source = source.replace('(31 "B.Cu" signal)', '(1 "In1.Cu" signal)\n    (31 "B.Cu" signal)')
+    for net, y in [(1, 107), (7, 108.2)]:
+        source += f'(segment (start 110 {y}) (end 130 {y}) (width 1) (layer "In1.Cu") (net {net}))\n'
+    pcb = _load(tmp_path, source + ")")
+    report = compute_creepage_census(pcb, resolve_hv_nets(pcb, "HV", _hv_map()), min_mm=1.5)
+    for pair in report.pairs:
+        assert "net_pair_outer_face_copper_gaps" not in pair.to_dict() or pair.net_b != "net7"
