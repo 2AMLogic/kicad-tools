@@ -1096,7 +1096,10 @@ def test_routing_output_deterministic_across_seeds(unrouted_pcb_path: Path) -> N
     # On this board that refuses via seats on the NODE nets and LINE_A,
     # and the negotiated loop re-routes five of the eight signal nets.
     # Measured 2026-11-30 on Linux-x86_64 (native ext 1.0.0 build 80,
-    # Python 3.12, pinned kicad-cli 10.0.6 image): seeds 42/43/44 all
+    # Python 3.12, pinned kicad-cli 10.0.6 image; the shipped build is now
+    # 81, whose rotated-pad fix does not change cardinal pads).  This test
+    # is in ci_extended, so the PR ``Test`` job deselects it and the pin
+    # rests on local runs until the next scheduled main run: seeds 42/43/44 all
     # yield (22, 80, 16, 317.94).  Per-net diff vs the 318.87 reference
     # (seed 42): NODE_A 89.394 -> 87.674 mm (-1.720, 27 -> 18 segments,
     # 8 -> 4 vias), NODE_B 58.973 -> 57.431 (-1.542, 19 -> 21, 2 -> 4

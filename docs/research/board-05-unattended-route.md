@@ -1244,11 +1244,13 @@ harness's `kct route`, its own preparation (fiducials, board ID, silkscreen
 references) and every gate on the pinned toolchain. The three prepared boards
 are byte-identical (SHA-256 `1906ff52…`), the prepared seed-42 board equals an
 independent route plus `--grade-only` of the same tree, copper and label LVS
-are clean, and no route log carries a wall-clock bound. **The mask-skipped
-nightly gate reads 0 errors / 0 warnings on every seed and exits 0.**
+are clean, and no route log carries a wall-clock bound. **On that revision (`fe02da7e0` + the seam change, build 80, Linux
+`loom-crew-1`) the mask-skipped nightly gate read 0 errors / 0 warnings on
+every seed and exited 0. That result was not reproduced at the head of this
+branch; see "Re-run at the branch head" below.**
 
-The full JLCPCB check (mask pass on, complete coverage) on the seed-42 board
-reports 5 errors, 1 warning and 257 infos; against the `fe02da7e0` board the
+On that same Linux revision, the full JLCPCB check (mask pass on, complete
+coverage) on the seed-42 board reported 5 errors, 1 warning and 257 infos; against the `fe02da7e0` board the
 only difference is the `nFAULT` staircase warning, which is gone. The five
 mask errors (track entries at U2/13, J3/3, U3/7, RV1/2 and R4/2) and the `+5V`
 weld-via warning at U2/16 are unchanged. The skip stays and no allowance was
@@ -1281,3 +1283,24 @@ Board 03's failure is main's, not this tree's: the `Board 03 End-to-End
 same line, `mask_to_copper: 71 errors, 79 warnings, 314 infos`. The same run
 also fails `Routed PCB DRC Check` and `Test (extended)`; both diff-pair and
 match-group regression jobs pass there, as they do here.
+
+#### Re-run at the branch head, 2026-11-30 UTC (maintainer measurement)
+
+The maintainer re-ran `scripts/ci/board_05_unattended.py --seeds 42,7,1337`
+on exactly `5a5c5a25c516d04d669bec6aa039f282902edc33` (the rotated-pad
+correction merged with main), native router build 81, pinned KiCad 10.0.6, on
+Apple silicon ([PR comment](https://github.com/2AMLogic/kicad-tools/pull/10997#issuecomment-7284725765),
+[issue note](https://github.com/2AMLogic/kicad-tools/issues/9424#issuecomment-7284843475)).
+Every seed produced the same 341 tracks and 106 vias, completed 46/46 nets and
+143/143 connections, and passed native DRC, ERC and copper/label LVS, but
+**the gate failed on every seed**: two 0.0899 mm physical copper gaps against
+the 0.1016 mm minimum plus three sharp-corner warnings. The separate full-mask
+check found seven errors and two warnings on all three outputs. A seed-42
+control on the same host with only the rotated-pad change reversed (build 80)
+produced identical geometry and identical findings, so the rotated-pad
+correction is not the cause. The Linux 120-via, 0 / 0 result above did not
+reproduce there; the source of the difference (host or platform, or the 100+
+main commits between the two revisions) is not isolated. Issue #9424's
+zero-error, zero-warning criterion remains open and needs a reproducing run
+at the revision under review. The two 0.0899 mm `physical_copper_gap` errors
+are a finding class this branch does not address.
