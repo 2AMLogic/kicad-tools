@@ -36,6 +36,13 @@ def component_properties(component: SExp) -> dict[str, str]:
             continue
         if name:
             result[name] = value or ""
+    # KiCad serializes custom symbol fields as (field (name "LCSC") "C123");
+    # applied after properties so a field overrides a same-named property.
+    if (fields := component.find("fields")) is not None:
+        for item in fields.find_all("field"):
+            field_name_node = item.find("name")
+            if field_name_node is not None and (field_name := field_name_node.get_string(0)):
+                result[field_name] = item.get_string(1) or ""
     return result
 
 
