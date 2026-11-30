@@ -592,7 +592,9 @@ class AcuteBranchRepairer(RedundantCopperRepairer):
     # Planning
     # ------------------------------------------------------------------
 
-    def plan(self, violations: Sequence[Any]) -> AcuteBranchResult:
+    def plan(
+        self, violations: Sequence[Any], *, rule_ids: frozenset[str] | None = None
+    ) -> AcuteBranchResult:
         """Gate and apply one edit per tap until none is left that can clear.
 
         Like the redundant-copper plan, the findings are re-read from the board
@@ -602,12 +604,16 @@ class AcuteBranchRepairer(RedundantCopperRepairer):
         planning, and whatever the rule still reports then is
         :attr:`AcuteBranchResult.unrepaired`.
         """
+        if rule_ids is not None:
+            violations = [v for v in violations if _rule_id(v) in rule_ids]
         result = AcuteBranchResult(total=len(violations))
         for violation in violations:
             rule_id = _rule_id(violation)
             if rule_id != REPAIRED_RULE:
                 nets = list(getattr(violation, "nets", ()) or ())
                 result.skip(rule_id, "", nets[0] if nets else "", "unsupported_rule")
+        if rule_ids is not None and REPAIRED_RULE not in rule_ids:
+            return result
         pairs = _pair_partners(self.pcb)
         declined: dict[tuple[str, tuple[str, ...]], str] = {}
         for _round in range(_MAX_PLAN_ROUNDS):

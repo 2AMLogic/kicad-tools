@@ -1,12 +1,12 @@
 {
   "file": "output/stm32_devboard_routed.kicad_pcb",
   "manufacturer": "jlcpcb-tier1",
-  "pcb_sha256": "bd9d473e0fc34ef7ece57a6456aa22d3d92d5a3866c8f320b3c8b28f0aba7281",
+  "pcb_sha256": "b92288d10955caaf238f0d36bcce0b7e373046b25675185a397d3dd35e597a09",
   "layers": 0,
   "summary": {
     "errors": 0,
     "warnings": 4,
-    "infos": 6,
+    "infos": 37,
     "waived": 0,
     "rules_checked": 83,
     "rules_checked_by_rule": {
@@ -57,7 +57,7 @@
       "rule_id": "pour_slot",
       "type": "unknown",
       "severity": "warning",
-      "message": "Possible pour slot between [OSC_IN] and [OSC_OUT] on F.Cu at a 0.386 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock).",
+      "message": "Possible pour slot between [/OSC_IN] and [/OSC_OUT] on F.Cu at a 0.386 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock).",
       "location": [
         144.864,
         88.993
@@ -67,8 +67,8 @@
       "required_value": null,
       "items": [],
       "nets": [
-        "OSC_IN",
-        "OSC_OUT"
+        "/OSC_IN",
+        "/OSC_OUT"
       ],
       "witnesses": [
         "df76680f-60b2-5609-bbe0-d9b9f0232fa7",
@@ -79,14 +79,14 @@
       "corner_class": null,
       "status": "warning",
       "waived": false,
-      "key": "pour_slot||OSC_IN,OSC_OUT|F.Cu",
+      "key": "pour_slot||/OSC_IN,/OSC_OUT|F.Cu",
       "evidence_hash": null
     },
     {
       "rule_id": "pour_slot",
       "type": "unknown",
       "severity": "warning",
-      "message": "Possible pour slot between [OSC_OUT] and [NRST] on F.Cu at a 0.386 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock, kct attach zone - J1, kct net class clearance - Debug).",
+      "message": "Possible pour slot between [/OSC_OUT] and [/NRST] on F.Cu at a 0.386 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock, kct attach zone - J1, kct net class clearance - Debug).",
       "location": [
         144.545,
         89.507
@@ -96,8 +96,8 @@
       "required_value": null,
       "items": [],
       "nets": [
-        "OSC_OUT",
-        "NRST"
+        "/OSC_OUT",
+        "/NRST"
       ],
       "witnesses": [
         "c37bef08-4cd5-5e36-a13b-fa8428fd7924",
@@ -108,14 +108,14 @@
       "corner_class": null,
       "status": "warning",
       "waived": false,
-      "key": "pour_slot||NRST,OSC_OUT|F.Cu",
+      "key": "pour_slot||/NRST,/OSC_OUT|F.Cu",
       "evidence_hash": null
     },
     {
       "rule_id": "pour_slot",
       "type": "unknown",
       "severity": "warning",
-      "message": "Possible pour slot between [OSC_OUT] and [NRST] on F.Cu at a 0.337 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock, kct attach zone - J1, kct net class clearance - Debug).",
+      "message": "Possible pour slot between [/OSC_OUT] and [/NRST] on F.Cu at a 0.337 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock, kct attach zone - J1, kct net class clearance - Debug).",
       "location": [
         144.988,
         89.482
@@ -125,8 +125,8 @@
       "required_value": null,
       "items": [],
       "nets": [
-        "OSC_OUT",
-        "NRST"
+        "/OSC_OUT",
+        "/NRST"
       ],
       "witnesses": [
         "c37bef08-4cd5-5e36-a13b-fa8428fd7924",
@@ -137,14 +137,14 @@
       "corner_class": null,
       "status": "warning",
       "waived": false,
-      "key": "pour_slot||NRST,OSC_OUT|F.Cu",
+      "key": "pour_slot||/NRST,/OSC_OUT|F.Cu",
       "evidence_hash": null
     },
     {
       "rule_id": "pour_slot",
       "type": "unknown",
       "severity": "warning",
-      "message": "Possible pour slot between [SWDIO] and [SWCLK] on F.Cu at a 0.373 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct attach zone - J1, kct net class clearance - Power, kct net class clearance - Debug).",
+      "message": "Possible pour slot between [/SWDIO] and [/SWCLK] on F.Cu at a 0.373 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct attach zone - J1, kct net class clearance - Power, kct net class clearance - Debug).",
       "location": [
         172.309,
         87.286
@@ -154,19 +154,19 @@
       "required_value": null,
       "items": [],
       "nets": [
-        "SWDIO",
-        "SWCLK"
+        "/SWDIO",
+        "/SWCLK"
       ],
       "witnesses": [
         "97b18d0a-4ab0-5682-a1a1-7a2a55de8d82",
-        "35bc11aa-c3ad-4044-be6a-bbd78f580e58"
+        "2a8ca9fb-7335-4a2d-8e37-450a351d6c10"
       ],
       "same_net": null,
       "fab_band": null,
       "corner_class": null,
       "status": "warning",
       "waived": false,
-      "key": "pour_slot||SWCLK,SWDIO|F.Cu",
+      "key": "pour_slot||/SWCLK,/SWDIO|F.Cu",
       "evidence_hash": null
     },
     {
@@ -330,6 +330,843 @@
       "waived": false,
       "key": "bypass_distance_unassociated|C3|+3.3V|",
       "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PC13-Pad2)' has only 1 pad on U2-2 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        145.338,
+        87.25
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-2"
+      ],
+      "nets": [
+        "unconnected-(U2-PC13-Pad2)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-2|unconnected-(U2-PC13-Pad2)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PC14-Pad3)' has only 1 pad on U2-3 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        145.338,
+        87.75
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-3"
+      ],
+      "nets": [
+        "unconnected-(U2-PC14-Pad3)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-3|unconnected-(U2-PC14-Pad3)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PC15-Pad4)' has only 1 pad on U2-4 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        145.338,
+        88.25
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-4"
+      ],
+      "nets": [
+        "unconnected-(U2-PC15-Pad4)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-4|unconnected-(U2-PC15-Pad4)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA0-Pad10)' has only 1 pad on U2-10 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        145.338,
+        91.25
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-10"
+      ],
+      "nets": [
+        "unconnected-(U2-PA0-Pad10)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-10|unconnected-(U2-PA0-Pad10)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA1-Pad11)' has only 1 pad on U2-11 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        145.338,
+        91.75
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-11"
+      ],
+      "nets": [
+        "unconnected-(U2-PA1-Pad11)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-11|unconnected-(U2-PA1-Pad11)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA2-Pad12)' has only 1 pad on U2-12 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        145.338,
+        92.25
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-12"
+      ],
+      "nets": [
+        "unconnected-(U2-PA2-Pad12)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-12|unconnected-(U2-PA2-Pad12)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA3-Pad13)' has only 1 pad on U2-13 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        146.75,
+        93.662
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-13"
+      ],
+      "nets": [
+        "unconnected-(U2-PA3-Pad13)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-13|unconnected-(U2-PA3-Pad13)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA4-Pad14)' has only 1 pad on U2-14 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        147.25,
+        93.662
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-14"
+      ],
+      "nets": [
+        "unconnected-(U2-PA4-Pad14)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-14|unconnected-(U2-PA4-Pad14)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA5-Pad15)' has only 1 pad on U2-15 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        147.75,
+        93.662
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-15"
+      ],
+      "nets": [
+        "unconnected-(U2-PA5-Pad15)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-15|unconnected-(U2-PA5-Pad15)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA6-Pad16)' has only 1 pad on U2-16 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        148.25,
+        93.662
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-16"
+      ],
+      "nets": [
+        "unconnected-(U2-PA6-Pad16)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-16|unconnected-(U2-PA6-Pad16)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA7-Pad17)' has only 1 pad on U2-17 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        148.75,
+        93.662
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-17"
+      ],
+      "nets": [
+        "unconnected-(U2-PA7-Pad17)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-17|unconnected-(U2-PA7-Pad17)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB0-Pad18)' has only 1 pad on U2-18 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        149.25,
+        93.662
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-18"
+      ],
+      "nets": [
+        "unconnected-(U2-PB0-Pad18)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-18|unconnected-(U2-PB0-Pad18)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB1-Pad19)' has only 1 pad on U2-19 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        149.75,
+        93.662
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-19"
+      ],
+      "nets": [
+        "unconnected-(U2-PB1-Pad19)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-19|unconnected-(U2-PB1-Pad19)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB2-Pad20)' has only 1 pad on U2-20 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        150.25,
+        93.662
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-20"
+      ],
+      "nets": [
+        "unconnected-(U2-PB2-Pad20)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-20|unconnected-(U2-PB2-Pad20)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB10-Pad21)' has only 1 pad on U2-21 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        150.75,
+        93.662
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-21"
+      ],
+      "nets": [
+        "unconnected-(U2-PB10-Pad21)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-21|unconnected-(U2-PB10-Pad21)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB11-Pad22)' has only 1 pad on U2-22 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        151.25,
+        93.662
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-22"
+      ],
+      "nets": [
+        "unconnected-(U2-PB11-Pad22)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-22|unconnected-(U2-PB11-Pad22)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB13-Pad26)' has only 1 pad on U2-26 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        153.662,
+        91.75
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-26"
+      ],
+      "nets": [
+        "unconnected-(U2-PB13-Pad26)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-26|unconnected-(U2-PB13-Pad26)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB14-Pad27)' has only 1 pad on U2-27 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        153.662,
+        91.25
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-27"
+      ],
+      "nets": [
+        "unconnected-(U2-PB14-Pad27)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-27|unconnected-(U2-PB14-Pad27)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB15-Pad28)' has only 1 pad on U2-28 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        153.662,
+        90.75
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-28"
+      ],
+      "nets": [
+        "unconnected-(U2-PB15-Pad28)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-28|unconnected-(U2-PB15-Pad28)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA8-Pad29)' has only 1 pad on U2-29 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        153.662,
+        90.25
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-29"
+      ],
+      "nets": [
+        "unconnected-(U2-PA8-Pad29)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-29|unconnected-(U2-PA8-Pad29)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA9-Pad30)' has only 1 pad on U2-30 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        153.662,
+        89.75
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-30"
+      ],
+      "nets": [
+        "unconnected-(U2-PA9-Pad30)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-30|unconnected-(U2-PA9-Pad30)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA10-Pad31)' has only 1 pad on U2-31 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        153.662,
+        89.25
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-31"
+      ],
+      "nets": [
+        "unconnected-(U2-PA10-Pad31)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-31|unconnected-(U2-PA10-Pad31)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA11-Pad32)' has only 1 pad on U2-32 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        153.662,
+        88.75
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-32"
+      ],
+      "nets": [
+        "unconnected-(U2-PA11-Pad32)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-32|unconnected-(U2-PA11-Pad32)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA12-Pad33)' has only 1 pad on U2-33 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        153.662,
+        88.25
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-33"
+      ],
+      "nets": [
+        "unconnected-(U2-PA12-Pad33)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-33|unconnected-(U2-PA12-Pad33)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA15-Pad38)' has only 1 pad on U2-38 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        151.75,
+        85.338
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-38"
+      ],
+      "nets": [
+        "unconnected-(U2-PA15-Pad38)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-38|unconnected-(U2-PA15-Pad38)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB4-Pad40)' has only 1 pad on U2-40 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        150.75,
+        85.338
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-40"
+      ],
+      "nets": [
+        "unconnected-(U2-PB4-Pad40)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-40|unconnected-(U2-PB4-Pad40)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB5-Pad41)' has only 1 pad on U2-41 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        150.25,
+        85.338
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-41"
+      ],
+      "nets": [
+        "unconnected-(U2-PB5-Pad41)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-41|unconnected-(U2-PB5-Pad41)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB6-Pad42)' has only 1 pad on U2-42 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        149.75,
+        85.338
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-42"
+      ],
+      "nets": [
+        "unconnected-(U2-PB6-Pad42)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-42|unconnected-(U2-PB6-Pad42)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB7-Pad43)' has only 1 pad on U2-43 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        149.25,
+        85.338
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-43"
+      ],
+      "nets": [
+        "unconnected-(U2-PB7-Pad43)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-43|unconnected-(U2-PB7-Pad43)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB8-Pad45)' has only 1 pad on U2-45 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        148.25,
+        85.338
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-45"
+      ],
+      "nets": [
+        "unconnected-(U2-PB8-Pad45)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-45|unconnected-(U2-PB8-Pad45)|",
+      "evidence_hash": null
+    },
+    {
+      "rule_id": "single_pad_net",
+      "type": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB9-Pad46)' has only 1 pad on U2-46 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "location": [
+        147.75,
+        85.338
+      ],
+      "layer": null,
+      "actual_value": null,
+      "required_value": null,
+      "items": [
+        "U2-46"
+      ],
+      "nets": [
+        "unconnected-(U2-PB9-Pad46)"
+      ],
+      "witnesses": [],
+      "same_net": null,
+      "fab_band": null,
+      "corner_class": null,
+      "status": "info",
+      "waived": false,
+      "key": "single_pad_net|U2-46|unconnected-(U2-PB9-Pad46)|",
+      "evidence_hash": null
     }
   ],
   "mask_copper_assessments": [],
@@ -339,12 +1176,12 @@
       "schema_version": 1,
       "rule_id": "pour_slot",
       "severity": "warning",
-      "message": "Possible pour slot between [OSC_IN] and [OSC_OUT] on F.Cu at a 0.386 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock).",
+      "message": "Possible pour slot between [/OSC_IN] and [/OSC_OUT] on F.Cu at a 0.386 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock).",
       "refs": [],
       "pads": [],
       "nets": [
-        "OSC_IN",
-        "OSC_OUT"
+        "/OSC_IN",
+        "/OSC_OUT"
       ],
       "point": [
         144.864,
@@ -358,12 +1195,12 @@
       "schema_version": 1,
       "rule_id": "pour_slot",
       "severity": "warning",
-      "message": "Possible pour slot between [OSC_OUT] and [NRST] on F.Cu at a 0.386 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock, kct attach zone - J1, kct net class clearance - Debug).",
+      "message": "Possible pour slot between [/OSC_OUT] and [/NRST] on F.Cu at a 0.386 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock, kct attach zone - J1, kct net class clearance - Debug).",
       "refs": [],
       "pads": [],
       "nets": [
-        "OSC_OUT",
-        "NRST"
+        "/OSC_OUT",
+        "/NRST"
       ],
       "point": [
         144.545,
@@ -377,12 +1214,12 @@
       "schema_version": 1,
       "rule_id": "pour_slot",
       "severity": "warning",
-      "message": "Possible pour slot between [OSC_OUT] and [NRST] on F.Cu at a 0.337 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock, kct attach zone - J1, kct net class clearance - Debug).",
+      "message": "Possible pour slot between [/OSC_OUT] and [/NRST] on F.Cu at a 0.337 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct net class clearance - Power, kct net class clearance - Clock, kct attach zone - J1, kct net class clearance - Debug).",
       "refs": [],
       "pads": [],
       "nets": [
-        "OSC_OUT",
-        "NRST"
+        "/OSC_OUT",
+        "/NRST"
       ],
       "point": [
         144.988,
@@ -396,12 +1233,12 @@
       "schema_version": 1,
       "rule_id": "pour_slot",
       "severity": "warning",
-      "message": "Possible pour slot between [SWDIO] and [SWCLK] on F.Cu at a 0.373 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct attach zone - J1, kct net class clearance - Power, kct net class clearance - Debug).",
+      "message": "Possible pour slot between [/SWDIO] and [/SWCLK] on F.Cu at a 0.373 mm gap. The track-to-zone clearance depends on unresolved rules (kct attach zone - U2, kct attach zone - J1, kct net class clearance - Power, kct net class clearance - Debug).",
       "refs": [],
       "pads": [],
       "nets": [
-        "SWDIO",
-        "SWCLK"
+        "/SWDIO",
+        "/SWCLK"
       ],
       "point": [
         172.309,
@@ -526,6 +1363,688 @@
       "point": [
         132.5,
         83.5
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PC13-Pad2)' has only 1 pad on U2-2 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.2"
+      ],
+      "nets": [
+        "unconnected-(U2-PC13-Pad2)"
+      ],
+      "point": [
+        145.338,
+        87.25
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PC14-Pad3)' has only 1 pad on U2-3 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.3"
+      ],
+      "nets": [
+        "unconnected-(U2-PC14-Pad3)"
+      ],
+      "point": [
+        145.338,
+        87.75
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PC15-Pad4)' has only 1 pad on U2-4 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.4"
+      ],
+      "nets": [
+        "unconnected-(U2-PC15-Pad4)"
+      ],
+      "point": [
+        145.338,
+        88.25
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA0-Pad10)' has only 1 pad on U2-10 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.10"
+      ],
+      "nets": [
+        "unconnected-(U2-PA0-Pad10)"
+      ],
+      "point": [
+        145.338,
+        91.25
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA1-Pad11)' has only 1 pad on U2-11 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.11"
+      ],
+      "nets": [
+        "unconnected-(U2-PA1-Pad11)"
+      ],
+      "point": [
+        145.338,
+        91.75
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA2-Pad12)' has only 1 pad on U2-12 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.12"
+      ],
+      "nets": [
+        "unconnected-(U2-PA2-Pad12)"
+      ],
+      "point": [
+        145.338,
+        92.25
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA3-Pad13)' has only 1 pad on U2-13 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.13"
+      ],
+      "nets": [
+        "unconnected-(U2-PA3-Pad13)"
+      ],
+      "point": [
+        146.75,
+        93.662
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA4-Pad14)' has only 1 pad on U2-14 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.14"
+      ],
+      "nets": [
+        "unconnected-(U2-PA4-Pad14)"
+      ],
+      "point": [
+        147.25,
+        93.662
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA5-Pad15)' has only 1 pad on U2-15 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.15"
+      ],
+      "nets": [
+        "unconnected-(U2-PA5-Pad15)"
+      ],
+      "point": [
+        147.75,
+        93.662
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA6-Pad16)' has only 1 pad on U2-16 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.16"
+      ],
+      "nets": [
+        "unconnected-(U2-PA6-Pad16)"
+      ],
+      "point": [
+        148.25,
+        93.662
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA7-Pad17)' has only 1 pad on U2-17 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.17"
+      ],
+      "nets": [
+        "unconnected-(U2-PA7-Pad17)"
+      ],
+      "point": [
+        148.75,
+        93.662
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB0-Pad18)' has only 1 pad on U2-18 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.18"
+      ],
+      "nets": [
+        "unconnected-(U2-PB0-Pad18)"
+      ],
+      "point": [
+        149.25,
+        93.662
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB1-Pad19)' has only 1 pad on U2-19 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.19"
+      ],
+      "nets": [
+        "unconnected-(U2-PB1-Pad19)"
+      ],
+      "point": [
+        149.75,
+        93.662
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB2-Pad20)' has only 1 pad on U2-20 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.20"
+      ],
+      "nets": [
+        "unconnected-(U2-PB2-Pad20)"
+      ],
+      "point": [
+        150.25,
+        93.662
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB10-Pad21)' has only 1 pad on U2-21 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.21"
+      ],
+      "nets": [
+        "unconnected-(U2-PB10-Pad21)"
+      ],
+      "point": [
+        150.75,
+        93.662
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB11-Pad22)' has only 1 pad on U2-22 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.22"
+      ],
+      "nets": [
+        "unconnected-(U2-PB11-Pad22)"
+      ],
+      "point": [
+        151.25,
+        93.662
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB13-Pad26)' has only 1 pad on U2-26 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.26"
+      ],
+      "nets": [
+        "unconnected-(U2-PB13-Pad26)"
+      ],
+      "point": [
+        153.662,
+        91.75
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB14-Pad27)' has only 1 pad on U2-27 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.27"
+      ],
+      "nets": [
+        "unconnected-(U2-PB14-Pad27)"
+      ],
+      "point": [
+        153.662,
+        91.25
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB15-Pad28)' has only 1 pad on U2-28 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.28"
+      ],
+      "nets": [
+        "unconnected-(U2-PB15-Pad28)"
+      ],
+      "point": [
+        153.662,
+        90.75
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA8-Pad29)' has only 1 pad on U2-29 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.29"
+      ],
+      "nets": [
+        "unconnected-(U2-PA8-Pad29)"
+      ],
+      "point": [
+        153.662,
+        90.25
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA9-Pad30)' has only 1 pad on U2-30 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.30"
+      ],
+      "nets": [
+        "unconnected-(U2-PA9-Pad30)"
+      ],
+      "point": [
+        153.662,
+        89.75
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA10-Pad31)' has only 1 pad on U2-31 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.31"
+      ],
+      "nets": [
+        "unconnected-(U2-PA10-Pad31)"
+      ],
+      "point": [
+        153.662,
+        89.25
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA11-Pad32)' has only 1 pad on U2-32 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.32"
+      ],
+      "nets": [
+        "unconnected-(U2-PA11-Pad32)"
+      ],
+      "point": [
+        153.662,
+        88.75
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA12-Pad33)' has only 1 pad on U2-33 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.33"
+      ],
+      "nets": [
+        "unconnected-(U2-PA12-Pad33)"
+      ],
+      "point": [
+        153.662,
+        88.25
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PA15-Pad38)' has only 1 pad on U2-38 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.38"
+      ],
+      "nets": [
+        "unconnected-(U2-PA15-Pad38)"
+      ],
+      "point": [
+        151.75,
+        85.338
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB4-Pad40)' has only 1 pad on U2-40 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.40"
+      ],
+      "nets": [
+        "unconnected-(U2-PB4-Pad40)"
+      ],
+      "point": [
+        150.75,
+        85.338
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB5-Pad41)' has only 1 pad on U2-41 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.41"
+      ],
+      "nets": [
+        "unconnected-(U2-PB5-Pad41)"
+      ],
+      "point": [
+        150.25,
+        85.338
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB6-Pad42)' has only 1 pad on U2-42 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.42"
+      ],
+      "nets": [
+        "unconnected-(U2-PB6-Pad42)"
+      ],
+      "point": [
+        149.75,
+        85.338
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB7-Pad43)' has only 1 pad on U2-43 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.43"
+      ],
+      "nets": [
+        "unconnected-(U2-PB7-Pad43)"
+      ],
+      "point": [
+        149.25,
+        85.338
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB8-Pad45)' has only 1 pad on U2-45 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.45"
+      ],
+      "nets": [
+        "unconnected-(U2-PB8-Pad45)"
+      ],
+      "point": [
+        148.25,
+        85.338
+      ],
+      "bbox": null,
+      "layer": null,
+      "waived": false
+    },
+    {
+      "schema_version": 1,
+      "rule_id": "single_pad_net",
+      "severity": "info",
+      "message": "Net 'unconnected-(U2-PB9-Pad46)' has only 1 pad on U2-46 -- KiCad-emitted explicit no-connect (symbol pin marked NC); no action required",
+      "refs": [
+        "U2"
+      ],
+      "pads": [
+        "U2.46"
+      ],
+      "nets": [
+        "unconnected-(U2-PB9-Pad46)"
+      ],
+      "point": [
+        147.75,
+        85.338
       ],
       "bbox": null,
       "layer": null,

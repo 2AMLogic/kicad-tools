@@ -10,9 +10,8 @@ pass then measured that copper at 0.0000 mm against 0.090 mm.  #10753 keeps the
 chain whole, so the recipe no longer selects it; the compressor still ran
 unconfigured.
 
-The compressor now takes the rule's configuration from the factory the gate
-uses (``DRCChecker.redundant_copper_rule``), and its acceptance step
-(``_staircase_clear_path``) re-validates with the rule's own mask gate.  These
+The compressor uses the rule returned by the gate's factory
+(``DRCChecker.redundant_copper_rule``) in the shared repair planner.  These
 tests replay the exact chain and candidate on a copy of the committed board:
 the configured rule rejects the replacement at U2/25, the legitimate D1/2 entry
 of the same segment still passes, and a policy with no distance lays the copper
@@ -103,10 +102,8 @@ def _chain(pcb) -> list:
 
 def _configured_rule(recipe: dict, pcb):
     """The rule exactly as ``compress_staircases`` builds it, bound to ``pcb``."""
-    from kicad_tools.validate.rules.redundant_copper import RedundantCopperRule
-
     rules = recipe["_reviewed_design_rules"]()
-    rule = RedundantCopperRule(**recipe["_staircase_rule_config"](pcb, rules))
+    rule = recipe["_staircase_rule"](pcb, rules)
     rule.bind(pcb, rules)
     return rule
 
@@ -137,11 +134,10 @@ def test_the_gate_mask_policy_configures_the_compressor_rule(recipe) -> None:
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.validate.checker import DRCChecker
     from kicad_tools.validate.mask_copper import default_request_for_manufacturer
-    from kicad_tools.validate.rules.redundant_copper import RedundantCopperRule
 
     pcb = PCB.load(ROUTED)
     rules = recipe["_reviewed_design_rules"]()
-    config = recipe["_staircase_rule_config"](pcb, rules)
+    rule = recipe["_staircase_rule"](pcb, rules)
 
     gate = DRCChecker(pcb, "jlcpcb-tier1", layers=2, warn_on_inactive_skew_rules=False)
     gate.design_rules = rules
@@ -149,10 +145,7 @@ def test_the_gate_mask_policy_configures_the_compressor_rule(recipe) -> None:
     policy = default_request_for_manufacturer("jlcpcb-tier1").policy
     assert (policy.clearance_mm, policy.warning_clearance_mm) == (0.09, 0.15)
     # The gate's rule takes the strictest of the two distances; so does the compressor's.
-    assert config["mask_clearance_mm"] == gate_rule.mask_clearance_mm == 0.15
-
-    rule = RedundantCopperRule(**config)
-    assert rule.mask_clearance_mm == gate_rule.mask_clearance_mm
+    assert rule.mask_clearance_mm == gate_rule.mask_clearance_mm == 0.15
     assert rule._gap_mm == gate_rule._gap_mm is None
     assert rule._gap_policy == gate_rule._gap_policy is None
     assert rule._prove_pour_stubs == gate_rule._prove_pour_stubs is False
@@ -190,12 +183,13 @@ def test_a_changed_mask_policy_reaches_the_compressor_rule(
         ),
     )
     rules = recipe["_reviewed_design_rules"]()
-    config = recipe["_staircase_rule_config"](PCB.load(ROUTED), rules)
-    assert config["mask_clearance_mm"] == pytest.approx(expected_mm)
+    rule = recipe["_staircase_rule"](PCB.load(ROUTED), rules)
+    assert rule.mask_clearance_mm == pytest.approx(expected_mm)
 
 
 def test_the_u2_25_crossing_is_rejected_and_the_d1_2_entry_kept(recipe, tmp_path: Path) -> None:
     """The replayed candidate: refused at U2/25, still an entry at D1/2, laid at 0 mm."""
+    from kicad_tools.drc.repair_redundant_copper import RedundantCopperRepairer
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.validate.rules.redundant_copper import RedundantCopperRule
 
@@ -217,16 +211,25 @@ def test_the_u2_25_crossing_is_rejected_and_the_d1_2_entry_kept(recipe, tmp_path
     assert rule.shortcut_reason(chain, _OFFENDING, terminals, _WIDTH) == "new_copper_in_mask_zone"
     assert rule._report_staircase(chain, "USER_LED", "F.Cu", _results(), terminals) is False
 
-    # Acceptance: the repair path has no replacement to lay for this chain.
-    assert recipe["_staircase_clear_path"](rule, chain, "F.Cu") == (None, _WIDTH, net)
-
     # Zero-clearance comparison: the bare rule reports the chain and lays the copper.
     bare = RedundantCopperRule()
     bare.bind(pcb, recipe["_reviewed_design_rules"]())
     assert bare.mask_clearance_mm == 0.0
     assert bare._mask_clear(_OFFENDING, chain, "F.Cu", _WIDTH, net) is True
     assert bare._report_staircase(chain, "USER_LED", "F.Cu", _results(), terminals) is True
-    assert recipe["_staircase_clear_path"](bare, chain, "F.Cu") == (_OFFENDING, _WIDTH, net)
+
+    # Inspect the actual edits the board recipe would write under each policy.
+    rules = recipe["_reviewed_design_rules"]()
+    for candidate_rule, expected_legs in ((rule, []), (bare, [sorted(_legs(_OFFENDING))])):
+        repairer = RedundantCopperRepairer(staged, rule=candidate_rule, design_rules=rules)
+        findings = candidate_rule.check(repairer.pcb, rules).violations
+        plan = repairer.plan(findings, rule_ids=frozenset({"redundant_copper_staircase"}))
+        assert not plan.unrepaired
+        edits = [edit for edit in plan.edits if edit.net_name == "USER_LED"]
+        assert all(edit.layer == "F.Cu" and edit.width == _WIDTH for edit in edits)
+        assert [
+            sorted(_legs([_q(point) for point in edit.legs])) for edit in edits
+        ] == expected_legs
 
 
 def test_compress_staircases_leaves_the_u2_25_crossing_alone(

@@ -1,7 +1,7 @@
 {
   "version": "1.0",
   "kicad_tools_version": "0.29.0",
-  "generated_at": "2026-11-28T05:58:54+00:00",
+  "generated_at": "2026-11-29T03:50:35+00:00",
   "manufacturer": "jlcpcb-tier1",
   "files": {
     "DESIGN_REVIEW.md": {
@@ -13,20 +13,20 @@
       "size": 1057
     },
     "assembly-back.pdf": {
-      "sha256": "e1baaca8a06f7e0bc40e3f71ca1f322679c4dceaa681762c69de5de20870a948",
-      "size": 22631
+      "sha256": "c4ca0943daa9fa6cac1e113661fc0fa1483df30e707ef38c65150b76efd17607",
+      "size": 22732
     },
     "assembly-front.pdf": {
-      "sha256": "9d2aec3d1f31b6ced1b8cd89b9a2226d61b2a551ee5e9c3aee94f48043356854",
-      "size": 67573
+      "sha256": "128c52830b1e797c2e702deecf4be33d558435e4edc5b8858d9fb22515419e53",
+      "size": 65709
     },
     "bom_jlcpcb.csv": {
       "sha256": "22f4f6e0ae921146268a6a0c94e0267283a7a8d64f24d90be807bb449873b27f",
       "size": 640
     },
     "check-report.json": {
-      "sha256": "33956dbe237f6f8a74cef25bcc17f87e248d30cc7730d2af5df30c55b6252cd6",
-      "size": 17157
+      "sha256": "f9b156f76086cbe2b4961ef333c0fe725cac6811ca93bb7c79a04bc505ec2d57",
+      "size": 56412
     },
     "cpl_jlcpcb.csv": {
       "sha256": "5eaab518a18c6cfa01acf43562ca01b76b1649f2d60ec3db735d6aecebd529b2",
@@ -45,12 +45,12 @@
       "size": 3393
     },
     "design-source/generate_design.py": {
-      "sha256": "a500c10a0a3902d53d831d2caa7828122f310d85c371ffd683430947b143fd0d",
-      "size": 180028
+      "sha256": "a5afea800eb6b01d21d6c59aa4fe4c28a45300e8a0927870f6197b41f308f980",
+      "size": 173788
     },
     "design-source/manufacturing_process.py": {
-      "sha256": "ef4f0c259a93cd234afab7ec0e8d7ff3d530bc5f52a9989f1612adbbbbded2ef",
-      "size": 34287
+      "sha256": "fc5f12710cc5fbd1ac3e2b883d29d5f5779ea770bd00f5bea2fc565218d48913",
+      "size": 34903
     },
     "design-source/project.kct": {
       "sha256": "50012fb1eaf5ee3be5ece7c15c6a8833a3c42871a96c05aafcfdb483a96f9603",
@@ -61,40 +61,40 @@
       "size": 33
     },
     "gerbers/gerbers.zip": {
-      "sha256": "797a26298bcebf8772fd7a416bb81a38ef630cd55486d67d5707a204c8a99e27",
-      "size": 56846
+      "sha256": "3bff6d8d9677a248f60ebb71e8f1fb8149088ecb6d4fcae00c013384e5872a3c",
+      "size": 53737
     },
     "images/assembly.png": {
-      "sha256": "138bc10754d2d18396381e4c39a18be05705c4db798293d8a92d5000dd055aff",
-      "size": 213909
+      "sha256": "3083d1f85f65ffbd3a3f99418bbf13ce7835b69fcbd5519522e4058d3b62feaa",
+      "size": 204977
     },
     "images/layer_B_Cu.png": {
-      "sha256": "cb73e8ff79e91984377a0eead409aacc03dc405e781eb53c4028e465e3189d91",
-      "size": 101833
+      "sha256": "901e763a88d3f4b904e1454efa01b3b22063871ba33d25c2efffc1d3633037bd",
+      "size": 101952
     },
     "images/layer_F_Cu.png": {
-      "sha256": "1d0e269dca00cb5286e514f939408863aeb8ed4ff6015b8d74593fe61e97880e",
-      "size": 177415
+      "sha256": "4312d4b86154c3781c2478952b6e5169ba562b1a70a3e4ada9eb240e35747c1f",
+      "size": 179030
     },
     "images/pcb_back.png": {
-      "sha256": "562b85ac5b483b2d36934531ca2e402b63960c194daeb6b28c96b22f9d107f85",
-      "size": 103940
+      "sha256": "a826903d7f7d662c12503648654165b3108cd110740aa09dc7f5c35533802f2a",
+      "size": 104070
     },
     "images/pcb_copper.png": {
-      "sha256": "c865840dc07dfcf5a9e9688f9a0508fcb212fe9e9cc55e9b7272866b0f93fcd6",
-      "size": 122615
+      "sha256": "ccd969f62285640d349a2e28862c392e8e4add41627745002996c31cab3d43d5",
+      "size": 122384
     },
     "images/pcb_front.png": {
-      "sha256": "a8f99d06e1b882411050717a678825484e80b39cfea9a545dcb0282b4a9882d8",
-      "size": 282606
+      "sha256": "db09c33610e1188a978e109c0a20f99603e6bb94322232327f000518e1f73b33",
+      "size": 275836
     },
     "images/schematic_stm32_devboard.png": {
-      "sha256": "e0d58863c7071f9ef5fb2ba4940807a5fbb2a8df6f5321a377cd2f1f2c2f87ba",
-      "size": 279454
+      "sha256": "4f216d5bc7746731f20242e856b427db660b8ea8c35623abeaab1770f49a1b2b",
+      "size": 279460
     },
     "kicad_project.zip": {
-      "sha256": "f9e837cf4cf4e46a19d29dec1e99c1914a7bdbf8267a876d15435e173a5e3573",
-      "size": 74616
+      "sha256": "71c7db9a96cb712009da7de7208830be2287672a32a74228dc3065a75ac97401",
+      "size": 74145
     },
     "manufacturing-requirements.json": {
       "sha256": "52ef1e5957c569c120a43b82a63c9dff8d3bf5dee2392e473e2e73f20b8fb199",
@@ -117,12 +117,12 @@
       "size": 3329
     },
     "report.md": {
-      "sha256": "0063e266bb9df05d4fa65166c25aeaf67a390816ac82e633ab513769144a3e3e",
-      "size": 3490
+      "sha256": "e8a95eee3b4f33c2de012aa6c31f4b6723fbc4716706e4b59ab68aa64b21458e",
+      "size": 3648
     },
     "report.pdf": {
-      "sha256": "0b95047ba92918c901a23e741ff79f8446cc3181e8a3c83791a73d20e293af97",
-      "size": 1385551
+      "sha256": "1209034bca24b01121a2b167192f079eab58b1da02b92085e5bc6c6ce9d179d4",
+      "size": 1346971
     }
   },
   "board": {
@@ -774,7 +774,7 @@
               "C2"
             ],
             "per_board": 2,
-            "stock": 9304678,
+            "stock": 9199328,
             "verified": true,
             "source": "live",
             "age_days": 0
@@ -785,7 +785,7 @@
               "R2"
             ],
             "per_board": 1,
-            "stock": 43190475,
+            "stock": 43010799,
             "verified": true,
             "source": "live",
             "age_days": 0
@@ -807,7 +807,7 @@
               "C16"
             ],
             "per_board": 1,
-            "stock": 2516920,
+            "stock": 2497513,
             "verified": true,
             "source": "live",
             "age_days": 0
@@ -819,7 +819,7 @@
               "C11"
             ],
             "per_board": 2,
-            "stock": 76346,
+            "stock": 72704,
             "verified": true,
             "source": "live",
             "age_days": 0
@@ -845,7 +845,7 @@
               "C3"
             ],
             "per_board": 5,
-            "stock": 19556774,
+            "stock": 19400708,
             "verified": true,
             "source": "live",
             "age_days": 0
@@ -856,7 +856,7 @@
               "U2"
             ],
             "per_board": 1,
-            "stock": 201033,
+            "stock": 196095,
             "verified": true,
             "source": "live",
             "age_days": 0
