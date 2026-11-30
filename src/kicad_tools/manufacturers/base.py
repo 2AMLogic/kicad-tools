@@ -181,7 +181,9 @@ class TraceWidthTolerance:
         minus_mm: Absolute reduction in mm. Never negative.
         min_finished_width_mm: A confirmed finished-width floor in mm. It
             never inflates copper: a segment narrower than the floor falls
-            back to ``fallback`` (the process/order tolerance) instead.
+            back to ``fallback`` (the process/order tolerance) instead. Nor
+            does it make the screen stricter than that fallback: a segment
+            at or above the floor is held to the looser of the two.
         source: Where the figure comes from (a capability-page URL or an
             order-confirmation reference). Mandatory.
         basis: One of :data:`TRACE_WIDTH_TOLERANCE_BASES`.
@@ -286,15 +288,33 @@ class TraceWidthTolerance:
         A ``min_finished_width_mm`` floor never inflates copper: a segment
         narrower than the floor is derated by ``fallback`` (the active
         process/order tolerance) instead, or left at its artwork width when
-        there is none. The other two forms reduce the artwork width and never
-        return a negative figure.
+        there is none. At or above the floor both figures are valid lower
+        bounds, so the looser one governs and a confirmation can only ever
+        relax the screen, never hold a wide trunk to the floor (Issue
+        #10835); with no ``fallback``, or one whose own floor does not apply
+        to this artwork, the floor alone is the bound. The
+        other two forms reduce the artwork width and never return a
+        negative figure.
         """
         if self.min_finished_width_mm is not None:
-            if artwork_width_mm >= self.min_finished_width_mm:
+            fallback_width = (
+                fallback.derated_width_mm(artwork_width_mm) if fallback is not None else None
+            )
+            if artwork_width_mm < self.min_finished_width_mm:
+                return fallback_width if fallback_width is not None else artwork_width_mm
+            # A floor-form fallback guarantees nothing for artwork narrower
+            # than its own floor (it would return the raw artwork width), so
+            # only a bound that applies to this artwork may relax the screen.
+            if (
+                fallback_width is None
+                or fallback is None
+                or (
+                    fallback.min_finished_width_mm is not None
+                    and artwork_width_mm < fallback.min_finished_width_mm
+                )
+            ):
                 return self.min_finished_width_mm
-            if fallback is not None:
-                return fallback.derated_width_mm(artwork_width_mm)
-            return artwork_width_mm
+            return max(self.min_finished_width_mm, fallback_width)
         if self.minus_pct is not None:
             return max(0.0, artwork_width_mm * (1.0 - self.minus_pct / 100.0))
         return max(0.0, artwork_width_mm - float(self.minus_mm or 0.0))

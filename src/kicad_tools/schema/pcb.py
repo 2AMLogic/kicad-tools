@@ -187,6 +187,19 @@ def _via_dedup_key(
     )
 
 
+# KiCad stores board coordinates as integer nanometres, so a ``.kicad_pcb`` file
+# carries at most six decimal places.  ``strip_traces`` evaluates region
+# membership on that grid: a sheet-centred board's origin subtraction turns
+# ``151.68 - 108.5`` into ``43.18000000000001``, which a raw ``<=`` comparison
+# pushes outside a box whose edge is ``43.18`` (issue #10871).
+_NM_PER_MM = 1_000_000
+
+
+def _to_nm(value: float) -> int:
+    """Snap a millimetre coordinate to KiCad's 1 nm grid as an integer."""
+    return round(value * _NM_PER_MM)
+
+
 def _segment_span_intersects_region(
     start: tuple[float, float],
     end: tuple[float, float],
@@ -195,14 +208,17 @@ def _segment_span_intersects_region(
     """Return True if the segment ``start``->``end`` crosses the axis-aligned box.
 
     All coordinates are board-relative.  ``region`` is a normalized
-    ``(x1, y1, x2, y2)`` box with ``x1 <= x2`` and ``y1 <= y2``.  Uses the
-    Liang-Barsky parametric clip test.  This is only used to decide whether a
-    both-endpoints-outside segment should be *reported* as boundary-skipped
-    (it is never itself modified), so a conservative True on tangency is fine.
+    ``(x1, y1, x2, y2)`` box with ``x1 <= x2`` and ``y1 <= y2``.  Inputs are
+    snapped to KiCad's 1 nm grid first, so the answer does not depend on the
+    floating-point noise a sheet-centred board's origin subtraction leaves
+    behind.  Uses the Liang-Barsky parametric clip test.  This is only used to
+    decide whether a both-endpoints-outside segment should be *reported* as
+    boundary-skipped (it is never itself modified), so a conservative True on
+    tangency is fine.
     """
-    x1, y1, x2, y2 = region
-    sx, sy = start
-    ex, ey = end
+    x1, y1, x2, y2 = (_to_nm(v) for v in region)
+    sx, sy = (_to_nm(v) for v in start)
+    ex, ey = (_to_nm(v) for v in end)
     dx = ex - sx
     dy = ey - sy
     # Degenerate (zero-length) segment: treat as a point-in-box test.
@@ -8958,6 +8974,9 @@ class PCB:
                     The box is normalized internally, so inverted/degenerate
                     coordinates are tolerated by this method; the CLI validates
                     and rejects ``x1 >= x2`` / ``y1 >= y2`` before calling.
+                    Membership is inclusive on KiCad's 1 nm coordinate grid: an
+                    endpoint exactly on an edge counts as inside on a
+                    sheet-centred board exactly as it does at the sheet origin.
 
         Returns:
             Dictionary with counts of removed elements:
@@ -9017,19 +9036,24 @@ class PCB:
         # SExp start/end/at nodes store sheet-absolute coords (board-relative +
         # board_origin), so we convert them to board-relative before comparing.
         region_box: tuple[float, float, float, float] | None = None
+        region_box_nm: tuple[int, int, int, int] | None = None
         if region is not None:
             rx1, ry1, rx2, ry2 = region
             region_box = (min(rx1, rx2), min(ry1, ry2), max(rx1, rx2), max(ry1, ry2))
+            bx1, by1, bx2, by2 = region_box
+            region_box_nm = (_to_nm(bx1), _to_nm(by1), _to_nm(bx2), _to_nm(by2))
         ox_region, oy_region = self._board_origin
+
+        def _region_contains(rel_x: float, rel_y: float) -> bool:
+            """True if a board-relative point is inside the box on the 1 nm grid."""
+            if region_box_nm is None:
+                return True
+            x1, y1, x2, y2 = region_box_nm
+            return x1 <= _to_nm(rel_x) <= x2 and y1 <= _to_nm(rel_y) <= y2
 
         def _point_in_region(abs_x: float, abs_y: float) -> bool:
             """True if a sheet-absolute point falls inside the region box."""
-            if region_box is None:
-                return True
-            rel_x = abs_x - ox_region
-            rel_y = abs_y - oy_region
-            x1, y1, x2, y2 = region_box
-            return x1 <= rel_x <= x2 and y1 <= rel_y <= y2
+            return _region_contains(abs_x - ox_region, abs_y - oy_region)
 
         def _clip_point_to_region(
             inside: tuple[float, float], outside: tuple[float, float]
@@ -9037,13 +9061,16 @@ class PCB:
             """Intersect the inside->outside segment with the region boundary.
 
             Both points are sheet-absolute.  Returns the sheet-absolute point
-            on the box boundary (the closest crossing to *inside*).  The
-            returned point becomes the new terminal of the kept outside piece.
+            on the box boundary (the closest crossing to *inside*), snapped to
+            KiCad's 1 nm grid.  The returned point becomes the new terminal of
+            the kept outside piece: *outside* sits at least 1 nm beyond the
+            edge on the same grid, so the two never collide into a zero-length
+            segment.
             """
-            assert region_box is not None
-            x1, y1, x2, y2 = region_box
-            ix, iy = inside[0] - ox_region, inside[1] - oy_region
-            oxp, oyp = outside[0] - ox_region, outside[1] - oy_region
+            assert region_box_nm is not None
+            x1, y1, x2, y2 = region_box_nm
+            ix, iy = _to_nm(inside[0] - ox_region), _to_nm(inside[1] - oy_region)
+            oxp, oyp = _to_nm(outside[0] - ox_region), _to_nm(outside[1] - oy_region)
             dx = oxp - ix
             dy = oyp - iy
             # Find the smallest t in (0, 1] where the segment exits the box.
@@ -9057,10 +9084,10 @@ class PCB:
             elif dy < 0:
                 t_best = min(t_best, (y1 - iy) / dy)
             t_best = max(0.0, min(1.0, t_best))
-            cx = ix + dx * t_best
-            cy = iy + dy * t_best
+            cx_nm = round(ix + dx * t_best)
+            cy_nm = round(iy + dy * t_best)
             # Convert back to sheet-absolute coordinates.
-            return (cx + ox_region, cy + oy_region)
+            return (cx_nm / _NM_PER_MM + ox_region, cy_nm / _NM_PER_MM + oy_region)
 
         # Build set of power-net numbers for exclusion
         power_net_numbers: set[int] = set()
@@ -9342,11 +9369,8 @@ class PCB:
             if layer_set is not None and not all(vl in layer_set for vl in via.layers):
                 return True
             # Region: keep the via if its point is outside the box.
-            if region_box is not None:
-                x1, y1, x2, y2 = region_box
-                vx, vy = via.position
-                if not (x1 <= vx <= x2 and y1 <= vy <= y2):
-                    return True
+            if region_box_nm is not None and not _region_contains(*via.position):
+                return True
             return False
 
         def _zone_matches(zone: Zone) -> bool:
@@ -9358,10 +9382,9 @@ class PCB:
             if layer_set is not None and zone.layer not in layer_set:
                 return True
             # Region: keep the zone unless its whole polygon is inside the box.
-            if region_box is not None:
-                x1, y1, x2, y2 = region_box
+            if region_box_nm is not None:
                 poly = zone.polygon or []
-                if not poly or not all(x1 <= px <= x2 and y1 <= py <= y2 for px, py in poly):
+                if not poly or not all(_region_contains(px, py) for px, py in poly):
                     return True
             return False
 
@@ -9374,9 +9397,8 @@ class PCB:
             """
             if region_box is None:
                 return False
-            x1, y1, x2, y2 = region_box
-            start_in = x1 <= seg.start[0] <= x2 and y1 <= seg.start[1] <= y2
-            end_in = x1 <= seg.end[0] <= x2 and y1 <= seg.end[1] <= y2
+            start_in = _region_contains(*seg.start)
+            end_in = _region_contains(*seg.end)
             return not (start_in and end_in)
 
         def _seg_matches_with_region(seg: Segment) -> bool:

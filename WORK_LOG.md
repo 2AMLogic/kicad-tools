@@ -16,6 +16,55 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-29
 
+- **PR #10908**: perf(route-link): precheck drill clearance before writing a simplified route
+- **PR #10902**: fix: make the datasheet cache schema-version insert idempotent
+- **PR #10892**: fix: screen pour-slot cleanup edits against the mask_to_copper rule
+- **PR #10890**: Recognize direct plated rail pairs in remote load branches
+- **PR #10888**: Allow explicit edge measurements in selected creepage and finished-width checks
+- **PR #10880**: fix: retain power inputs in editable manufacturing packages
+- **PR #10875**: fix: evaluate strip region membership on KiCad's 1 nm grid
+- **Issue #10898** (closed): Concurrent first use of the datasheet cache can fail to insert the SQLite schema version
+- **Issue #10889** (closed): Current-path audit attributes a remote plated parallel rail to the via-fed sense pad
+- **Issue #10887** (closed): Measure the board edge in selected creepage pairs and finished-width reviews
+- **Issue #10883** (closed): Pour-slot cleanup can save a new mask-to-copper error during DRC-aware optimization
+- **Issue #10878** (closed): Retain current-path and reinforcement inputs in the editable manufacturing project ZIP
+- **Issue #10871** (closed): Regional PCB strip writes a zero-length track at an inclusive boundary
+- **Issue #10540** (closed): route-link: the collapsed-route pre-check ignores hole_rules, so a drill-floor cut is caught only by the DRC round trip
+- **PR #10893**: docs: correct Board 03 sharp-corner measurements
+- **PR #10884**: feat: support net-pair groups in finished-width screens
+- **PR #10879**: fix: match mask apertures to the copper land on each face
+- **PR #10873**: feat(mfr): share finished trace-width tolerances across manufacturing checks
+- **PR #10872**: fix: finished-width treats drill-to-drill DRC rows as non-gating
+- **PR #10870**: test(board03): refresh the original 19-corner repair record
+- **PR #10868**: test: make test_each_alone_passes run the check on each single-member sidecar
+- **PR #10864**: docs(board07): correct TMDS_D2 skew margin wording in changelog and pad-exit comment
+- **PR #10861**: test: make Board 03 acute-branch note fixture tolerate a zero-residual record
+- **PR #10858**: fix(board03): stage map-backed power and clock widths for the reissue
+- **PR #10855**: fix(board07): hold TMDS_D2 to its native mm skew rule in the final retune
+- **PR #10842**: fix: key the optimizer mask gate's separate aperture by its resolved land
+- **PR #10841**: fix: stop a min_finished_width floor over-derating wide trunks
+- **PR #10836**: fix(prune): report via-bound redundant branches and cut them with their vias on --nets nets
+- **PR #10817**: feat: prove a low-current tap on a doubled rail arm by arm (`branch_check`)
+- **PR #10815**: feat: screen upper finished track widths against native copper and voltage rules
+- **PR #10757**: fix(router): pour links land inside the land a pad's mask opens
+- **PR #10520**: fix(route-link): resolve the non-plated hole clearance through the board's rules
+- **Issue #10907** (closed): config-resolver.sh: jq --argjson hits MAX_ARG_STRLEN, create-issue.sh exits 126 on loom workers
+- **Issue #10885** (closed): Sync changelog.d/10732.added.md with the regenerated Board 03 acute-branch record (18 of 19 -> 19 of 19)
+- **Issue #10881** (closed): finished-width: accept the same checked-in net-pair groups as creepage
+- **Issue #10869** (closed): Clean up stale split-aperture note in board-05 research doc and minor link_router mask-land follow-ups
+- **Issue #10867** (closed): test_each_alone_passes asserts nothing, leaving the shared-rail control unpinned
+- **Issue #10866** (closed): Unify the JLCPCB published track-width tolerance: trace_width_tolerance and capabilities.trace_width_upper declare the same fact twice
+- **Issue #10865** (closed): kct finished-width: derive the native DRC type classification from the pinned kicad-cli key set
+- **Issue #10862** (closed): Correct the Board 07 changelog’s TMDS_D2 skew margin
+- **Issue #10860** (closed): Regenerate Board 03 acute-branch-10732 record on original input (operator inputs)
+- **Issue #10859** (closed): Regenerate Board 03's acute-branch-10732 record and re-measure its tests after #10847
+- **Issue #10849** (closed): TMDS_D2 leaves the lattice tuner 4.5 µm under its mm-form skew rule; both tuners judge the warning-severity .kicad_dru rule in ps only
+- **Issue #10835** (closed): path_ampacity: a min_finished_width_mm trace class over-derates artwork wider than the floor
+- **Issue #10819** (closed): PCB prune misses a redundant back-layer route and three vias on an explicitly selected signal net
+- **Issue #10809** (closed): Check upper finished trace widths for shorts, clearance and creepage
+- **Issue #10802** (closed): pad_slits mask_opening_check does not model a separate mask-only aperture, so the optimizer never declines copper across one
+- **Issue #10799** (closed): Current-path audit needs an explicit low-current tap on a verified doubled power rail
+- **Issue #10504** (closed): route-link: non-plated-hole clearance ignores the board's hole_clearance rule
 - **PR #10851**: fix(drc): keep an acute tap with the staircase rewrite its entry uncovers
 - **PR #10850**: fix(board07): mirror the TMDS_D2_N in-via stub onto TMDS_D2_P
 - **PR #10848**: fix: recognize package-bound assembly spacing reviews during verification
