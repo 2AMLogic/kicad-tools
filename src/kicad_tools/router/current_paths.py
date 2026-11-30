@@ -285,6 +285,8 @@ __all__ = [
     "UnmodeledCopper",
     "LayerChange",
     "MinimumWidth",
+    "ViaRowGeometry",
+    "ViaRowRail",
     "audit_current_paths",
     "current_paths_sidecar_candidates",
     "describe_witness",
@@ -1335,6 +1337,293 @@ class MinimumWidth:
     shape: str | None = None
 
 
+#: Tolerance (mm) for the barrels of one layer change to count as a straight
+#: row, and for their rail copper and ports to count as on the row axis, in
+#: the per-barrel current-sharing estimate of Issue #10958. Ten times the
+#: 0.01 mm write grid the placer rounds via centres to, so a hand-placed row
+#: still qualifies, and far below any annular ring, so a barrel genuinely off
+#: the line never joins the ladder.
+_ROW_AXIS_TOLERANCE_MM = 0.1
+
+
+@dataclass(frozen=True)
+class ViaRowRail:
+    """The rail copper of one joined layer along a straight via row.
+
+    Attributes:
+        layer: The copper layer this rail is on.
+        port_mm: Station (mm from the first barrel, along the row) where the
+            path's current enters or leaves this rail: a feeder joining it,
+            or a pad of the net the rail runs into.
+        spans: ``(from_mm, to_mm, width_mm)`` per stretch of path copper on
+            the row axis, contiguous stretches of one width listed apart so
+            a consumer can split the rail where its section changes.
+    """
+
+    layer: str
+    port_mm: float
+    spans: tuple[tuple[float, float, float], ...]
+
+
+@dataclass(frozen=True)
+class ViaRowGeometry:
+    """What a resistive current-sharing estimate of a straight row needs.
+
+    Issue #10958: ``current_capacity_a`` presumes the barrels of a change
+    share equally; with resistive copper between them they do not. When the
+    barrels are collinear and each joined layer has exactly one place where
+    the path's current enters or leaves its rail, the row is a 1-D ladder
+    and this records its stations. :class:`LayerChange.row` carries it;
+    ``None`` there means the row is outside that model.
+
+    Attributes:
+        origin: Board position of station ``0.0``, the first barrel.
+        direction: Unit vector along the row, from the first to the last
+            barrel.
+        barrels: ``(station_mm, drill_mm)`` per barrel, in station order.
+        rails: One :class:`ViaRowRail` per joined layer, in
+            ``(from_layer, to_layer)`` order.
+        barrel_length_mm: Plated length of one barrel, from the stackup.
+    """
+
+    origin: tuple[float, float]
+    direction: tuple[float, float]
+    barrels: tuple[tuple[float, float], ...]
+    rails: tuple[ViaRowRail, ViaRowRail]
+    barrel_length_mm: float
+
+    def station(self, point: tuple[float, float]) -> float:
+        """Position of ``point`` along the row axis (mm from the first barrel)."""
+        return _row_station(self.origin, self.direction, point)
+
+    def offset(self, point: tuple[float, float]) -> float:
+        """Distance of ``point`` from the row axis (mm)."""
+        return _row_offset(self.origin, self.direction, point)
+
+    def on_axis(self, *points: tuple[float, float]) -> bool:
+        """True when every ``point`` lies on the row axis."""
+        return all(self.offset(point) <= _ROW_AXIS_TOLERANCE_MM for point in points)
+
+    def at(self, station_mm: float) -> tuple[float, float]:
+        """Board position of a station."""
+        return (
+            self.origin[0] + self.direction[0] * station_mm,
+            self.origin[1] + self.direction[1] * station_mm,
+        )
+
+
+def _barrel_length_mm(pcb: PCB, layers: tuple[str, str]) -> float:
+    """Plated length (mm) of a barrel joining ``layers``, from the stackup."""
+    from kicad_tools.physics.stackup import Stackup
+
+    try:
+        stackup = Stackup.from_pcb(pcb)
+        names = [stack.name for stack in stackup.layers]
+        if any(layer not in names for layer in layers):
+            return 0.0
+        first, last = sorted(names.index(layer) for layer in layers)
+        thickness = sum(stack.thickness_mm for stack in stackup.layers[first : last + 1])
+    except (ValueError, AttributeError, TypeError):
+        return 0.0
+    return max(thickness, 0.0)
+
+
+def _row_station(
+    origin: tuple[float, float], direction: tuple[float, float], point: tuple[float, float]
+) -> float:
+    """Position of ``point`` along the row axis through ``origin`` (mm)."""
+    return round(
+        (point[0] - origin[0]) * direction[0] + (point[1] - origin[1]) * direction[1],
+        _COORD_DECIMALS,
+    )
+
+
+def _row_offset(
+    origin: tuple[float, float], direction: tuple[float, float], point: tuple[float, float]
+) -> float:
+    """Distance of ``point`` from the row axis through ``origin`` (mm)."""
+    return abs((point[0] - origin[0]) * direction[1] - (point[1] - origin[1]) * direction[0])
+
+
+def _pad_centre(fp: Footprint, pad: Pad) -> tuple[float, float]:
+    """A pad's anchor in board coordinates (the frame of routed segments)."""
+    from kicad_tools.core.geometry import rotate_pad_offset
+
+    offset = rotate_pad_offset(pad.position[0], pad.position[1], fp.rotation)
+    return (fp.position[0] + offset[0], fp.position[1] + offset[1])
+
+
+def _via_row_geometry(
+    pcb: PCB,
+    net: Net | None,
+    net_name: str,
+    segments: Sequence[Segment],
+    vias: Sequence[Via],
+    layers: tuple[str, str],
+) -> tuple[ViaRowGeometry | None, str]:
+    """Straight-row geometry for the per-barrel sharing estimate (Issue #10958).
+
+    ``vias`` are the proved-parallel barrels of one change and ``segments``
+    the resolved path's copper. Returns the :class:`ViaRowGeometry`, or
+    ``None`` and the reason the row is outside the ladder model: fewer than
+    two barrels (nothing to share), barrels not in a straight line, a rail
+    that runs under a pad or through another via, or a joined layer where
+    the current can enter or leave its rail at more than one place or
+    nowhere -- so the transfer through the barrels is not a feed at one
+    station and a drain at another.
+
+    A layer's rail is its path copper on the row axis touching a barrel,
+    plus every collinear piece that copper runs into. Its port is where the
+    rest of the path meets that rail: a pad of the net a rail piece ends
+    in, or the on-axis endpoint of a feeder -- a feeder landing on a
+    barrel's land rather than its centre counts at that barrel's station.
+    """
+    if len(vias) < 2:
+        return None, ""
+    tol = _ROW_AXIS_TOLERANCE_MM
+    (ax, ay), (bx, by) = max(
+        ((a.position, b.position) for a in vias for b in vias),
+        key=lambda pair: math.dist(pair[0], pair[1]),
+    )
+    length = math.dist((ax, ay), (bx, by))
+    if length <= _PAD_EPS:
+        return None, "the barrels share one position"
+    ux, uy = (bx - ax) / length, (by - ay) / length
+    head = (ax, ay)
+    direction = (ux, uy)
+
+    def along(point: tuple[float, float]) -> float:
+        return _row_station(head, direction, point)
+
+    def across(point: tuple[float, float]) -> float:
+        return _row_offset(head, direction, point)
+
+    if any(across(via.position) > tol for via in vias):
+        return None, "the barrels are not in a straight line"
+    base = min(along(via.position) for via in vias)
+    origin: tuple[float, float] = (ax + ux * base, ay + uy * base)
+
+    def station(point: tuple[float, float]) -> float:
+        return _row_station(origin, direction, point)
+
+    def offset(point: tuple[float, float]) -> float:
+        return _row_offset(origin, direction, point)
+
+    def point_at(station_mm: float) -> tuple[float, float]:
+        return (origin[0] + ux * station_mm, origin[1] + uy * station_mm)
+
+    barrels = tuple(sorted((station(via.position), via.drill) for via in vias))
+    row_lo, row_hi = barrels[0][0], barrels[-1][0]
+
+    def copper_on(item: Pad | Via, layer: str) -> bool:
+        return "*.Cu" in item.layers or layer in item.layers
+
+    pads = [
+        (fp, pad)
+        for fp in pcb.footprints
+        for pad in fp.pads
+        if _matches_net(pad, net, net_name) and any(copper_on(pad, l) for l in layers)
+    ]
+    others = [
+        via
+        for via in pcb.vias
+        if _matches_net(via, net, net_name) and all(via is not v for v in vias)
+    ]
+
+    rails: list[ViaRowRail] = []
+    for layer in layers:
+        pieces: list[tuple[float, float, float]] = []
+        for seg in segments:
+            if seg.layer != layer or seg.width <= 0:
+                continue
+            if offset(seg.start) > tol or offset(seg.end) > tol:
+                continue
+            lo, hi = sorted((station(seg.start), station(seg.end)))
+            if hi - lo > _PAD_EPS:
+                pieces.append((lo, hi, seg.width))
+        connected = [p for p in pieces if p[1] > row_lo - tol and p[0] < row_hi + tol]
+        rest = [p for p in pieces if p not in connected]
+        grown = True
+        while grown:
+            grown = False
+            for piece in list(rest):
+                if any(
+                    piece[0] <= other[1] + tol and other[0] <= piece[1] + tol for other in connected
+                ):
+                    connected.append(piece)
+                    rest.remove(piece)
+                    grown = True
+
+        layer_pads = [(fp, pad) for fp, pad in pads if copper_on(pad, layer)]
+        for fp, pad in layer_pads:
+            if any(_physical_pad_covers(fp, pad, point_at(s)) for s, _ in barrels):
+                return None, f"the row runs under a pad on {layer}"
+            # The pad's inscribed disc: where it covers a rail piece's
+            # interior, without reaching either of its ends, the rail runs
+            # through the pad and the current leaves it over that stretch.
+            offset_pad = offset(_pad_centre(fp, pad))
+            radius = min(float(pad.size[0]), float(pad.size[1])) / 2.0
+            if offset_pad > radius:
+                continue
+            centre = station(_pad_centre(fp, pad))
+            half = math.sqrt(radius * radius - offset_pad * offset_pad)
+            for lo, hi, _ in connected:
+                covered = (max(centre - half, lo), min(centre + half, hi))
+                if covered[0] < covered[1] and covered[0] > lo + tol and covered[1] < hi - tol:
+                    return None, f"the {layer} rail passes through a pad"
+        for via in others:
+            if offset(via.position) <= tol and any(
+                lo - tol <= station(via.position) <= hi + tol for lo, hi, _ in connected
+            ):
+                return None, f"the {layer} rail runs through another via"
+
+        ports: set[float] = set()
+        for lo, hi, _ in connected:
+            for end in (lo, hi):
+                if any(_physical_pad_covers(fp, pad, point_at(end)) for fp, pad in layer_pads):
+                    ports.add(end)
+        for seg in segments:
+            if seg.layer != layer:
+                continue
+            on_axis = [offset(end) <= tol for end in (seg.start, seg.end)]
+            if all(on_axis):
+                continue
+            if any(on_axis):
+                at = station(seg.start if on_axis[0] else seg.end)
+                if any(lo - tol <= at <= hi + tol for lo, hi, _ in connected) or any(
+                    abs(at - barrel) <= tol for barrel, _ in barrels
+                ):
+                    ports.add(at)
+            else:
+                # A feeder landing on a barrel's land rather than its centre.
+                for point in (seg.start, seg.end):
+                    for via in vias:
+                        if math.dist(point, via.position) < via.size / 2.0:
+                            ports.add(station(via.position))
+        distinct: list[float] = []
+        for at in sorted(ports):
+            if not distinct or at - distinct[-1] > tol:
+                distinct.append(at)
+        if len(distinct) != 1:
+            return None, (
+                f"the current can enter or leave the {layer} rail at {len(distinct)} places, "
+                "not exactly one"
+            )
+        port = distinct[0]
+        window_lo, window_hi = min(port, row_lo), max(port, row_hi)
+        spans = tuple(
+            (max(lo, window_lo), min(hi, window_hi), width)
+            for lo, hi, width in sorted(connected)
+            if min(hi, window_hi) - max(lo, window_lo) > _PAD_EPS
+        )
+        rails.append(ViaRowRail(layer, port, spans))
+
+    barrel_length = _barrel_length_mm(pcb, layers)
+    if barrel_length <= 0:
+        return None, "the stackup gives no barrel length"
+    return ViaRowGeometry(origin, direction, barrels, (rails[0], rails[1]), barrel_length), ""
+
+
 @dataclass(frozen=True)
 class LayerChange:
     """One layer change on a resolved path, with the vias that carry it.
@@ -1355,6 +1644,13 @@ class LayerChange:
             spanning both layers, beyond the tie bound), so a finding can
             say why stitching did not clear it. Empty when nothing nearby
             was rejected.
+        row: The straight-row geometry a per-barrel current-sharing estimate
+            needs (Issue #10958), when the barrels are collinear and each
+            joined layer has one place where the path's current enters or
+            leaves its rail. ``None`` for a single barrel and for a row
+            outside that model -- see :attr:`row_unavailable_reason`.
+        row_unavailable_reason: Why :attr:`row` is ``None`` for a change of
+            two or more barrels; empty otherwise.
     """
 
     position: tuple[float, float]
@@ -1363,6 +1659,8 @@ class LayerChange:
     vias: tuple[tuple[tuple[float, float], float, float], ...]
     tie_vias: tuple[tuple[tuple[float, float], float, float], ...] = ()
     excluded_tie_vias: tuple[tuple[str, int], ...] = ()
+    row: ViaRowGeometry | None = None
+    row_unavailable_reason: str = ""
 
     @property
     def count(self) -> int:
@@ -1691,17 +1989,23 @@ def _layer_changes(
     changes = []
     for gi, c in enumerate(ordered_groups):
         positions = [m[1].position for m in c] + [v.position for v in admitted[gi]]
+        pair = (c[0][2], c[0][3])
+        row, row_reason = _via_row_geometry(
+            pcb, net, net_name, segments, [m[1] for m in c] + admitted[gi], pair
+        )
         changes.append(
             LayerChange(
                 position=(
                     round(sum(p[0] for p in positions) / len(positions), 4),
                     round(sum(p[1] for p in positions) / len(positions), 4),
                 ),
-                from_layer=c[0][2],
-                to_layer=c[0][3],
+                from_layer=pair[0],
+                to_layer=pair[1],
                 vias=tuple((m[1].position, m[1].drill, m[1].size) for m in c),
                 tie_vias=tuple((v.position, v.drill, v.size) for v in admitted[gi]),
                 excluded_tie_vias=tuple(excluded[gi].items()) if excluded[gi] else (),
+                row=row,
+                row_unavailable_reason=row_reason,
             )
         )
     return tuple(changes)
@@ -2949,17 +3253,11 @@ def _parallel_pad_entries(
     hub: _Node,
     groups: Sequence[ParallelGroup],
 ) -> list[ParallelGroup]:
-    """Credit matching terminal entries on both arms of a proved two-layer link.
+    """Group the in-pad entries of a proved link with one arm per copper layer.
 
-    Each proved front/back arm lands inside the plated terminal at the
-    same off-centre point, and the copper from that shared landing to the
-    pad centre -- the current's terminal -- is in series with both arms,
-    so the two layers' entries pair into one parallel group judged at each
-    layer's narrowest chained piece. A straight entry subdivided at
-    collinear vertices keeps its original segments as that layer's branch
-    (#10300); the pair fires only when both layers carry a chained entry
-    to the same landing, so removing or narrowing one layer's entry
-    leaves the other layer's width standing alone.
+    Each participating layer must have a continuous entry from the pad centre
+    to the shared landing. Retain each original segment so the narrowest
+    piece of each layer determines that layer's contribution.
     """
     centres = graph.pad_centres.get(hub, set())
     if len(centres) != 1:
@@ -2971,10 +3269,8 @@ def _parallel_pad_entries(
     pairs = []
     seen = set()
     for group in groups:
-        if len(group.branches) != 2 or {arm[0].layer for arm in group.branches} != {
-            "F.Cu",
-            "B.Cu",
-        }:
+        layers = [arm[0].layer for arm in group.branches]
+        if len(layers) < 2 or len(set(layers)) != len(layers):
             continue
         arm_ends = [
             {_node_key(point) for seg in arm for point in (seg.start, seg.end)}
@@ -2983,17 +3279,12 @@ def _parallel_pad_entries(
         for landing in sorted(set.intersection(*arm_ends)):
             if landing in seen or math.dist(landing, centre) <= _PAD_EPS:
                 continue
-            branches = [
-                branch
-                for branch in (
-                    _pad_entry_branch(internal, centre, landing, layer)
-                    for layer in ("F.Cu", "B.Cu")
-                )
-                if branch
-            ]
-            if len(branches) == 2:
+            branches = tuple(
+                _pad_entry_branch(internal, centre, landing, layer) for layer in layers
+            )
+            if all(branches):
                 seen.add(landing)
-                pairs.append(ParallelGroup(tuple(branches)))
+                pairs.append(ParallelGroup(branches))
     return pairs
 
 
