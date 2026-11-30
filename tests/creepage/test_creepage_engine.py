@@ -2013,6 +2013,7 @@ def test_outline_uncertainty_accepts_a_project_declared_registration():
         "retrieved": None,
     }
 
+
 @pytest.mark.parametrize("faces", [("F.Cu", "B.Cu"), ("B.Cu",), ()])
 def test_buried_pair_reports_direct_outer_face_gaps(tmp_path, faces):
     from kicad_tools.cli.commands.creepage import _outer_face_lines

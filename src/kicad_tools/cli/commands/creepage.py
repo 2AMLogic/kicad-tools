@@ -632,6 +632,7 @@ def _print_contracted_line(p: CreepagePair) -> None:
     if p.contracted_perimeter is not None:
         print(_contracted_line(p))
 
+
 def _outer_face_lines(p: CreepagePair) -> list[str]:
     """Indented lines printed under an inner-layer binding row (#10984 AC2/AC3/AC6)."""
     gaps = p.outer_face_copper_gaps
