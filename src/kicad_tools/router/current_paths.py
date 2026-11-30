@@ -5067,6 +5067,27 @@ def _resolve_endpoint(
     )
 
 
+def _unattached_terminal_reason(
+    pcb: PCB, endpoint: ResolvedEndpoint, role: str, contacts: CopperContactGraph
+) -> str:
+    """Describe a physical terminal bond that the current-path graph could not model."""
+    from kicad_tools.validate.copper_contact import PAD, TRACK, VIA
+
+    label = f"{role} pad {endpoint.ref}.{endpoint.pad}"
+    for i, item in enumerate(contacts.items):
+        if item.kind != PAD:
+            continue
+        fp_index, pad_index = item.key
+        fp = pcb.footprints[fp_index]
+        if fp.reference != endpoint.ref or fp.pads[pad_index].number != endpoint.pad:
+            continue
+        for a, b in contacts.bonds:
+            if i in (a, b) and contacts.items[b if a == i else a].kind in (TRACK, VIA):
+                return f"{label} touches routed copper but has no modeled terminal attachment"
+        break
+    return f"{label} has no routed copper touching it"
+
+
 def resolve_current_path(
     pcb: PCB, spec: CurrentPathSpec, *, design_rules: DesignRules | None = None
 ) -> PathResolution:
@@ -5190,19 +5211,12 @@ def resolve_current_path(
     start = adjacency.pads.get((source.ref, source.pad, 0))
     goal = adjacency.pads.get((sink.ref, sink.pad, 0))
 
-    if start is None:
+    if start is None or goal is None:
+        role, unattached = ("source", source) if start is None else ("sink", sink)
         return PathResolution(
             spec=spec,
             status=STATUS_UNRESOLVED,
-            reason=f"source pad {spec.source.label()} has no routed copper touching it",
-            source=source,
-            sink=sink,
-        )
-    if goal is None:
-        return PathResolution(
-            spec=spec,
-            status=STATUS_UNRESOLVED,
-            reason=f"sink pad {spec.sink.label()} has no routed copper touching it",
+            reason=_unattached_terminal_reason(pcb, unattached, role, physical_contacts()),
             source=source,
             sink=sink,
         )
