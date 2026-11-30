@@ -79,6 +79,7 @@ CONTRACT_ARGV: dict[str, list[str]] = {
     # tests/creepage/test_creepage_coverage.py.
     "creepage-coverage": ["{pcb}", "{pcb}", "--peers", "{dir}/missing_peers.json"],
     "repair-creepage": ["{pcb}", "--min", "1.0", "--dry-run"],
+    "repair-plane-split": ["{pcb}", "--dry-run"],
     "finished-width": ["{pcb}"],
     # Issue #9582: deliberately-absent inputs walk the JSON error path
     # ({"error": ..., "success": false}); no fixture files needed.
