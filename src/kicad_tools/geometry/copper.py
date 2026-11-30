@@ -404,6 +404,10 @@ def padstack_copper_outlines(fp: Any, pad: Any, layers: Collection[str]) -> dict
 
     KiCad keeps the front definition on the pad and the other definitions under
     its padstack. An unmodelled or missing layer cannot establish contact.
+    A padstack layer that omits ``(roundrect_rratio ...)`` has square corners:
+    KiCad 10 plots it that way and writes an explicit zero on save, whatever
+    the front land's own ratio (Issue #11060). Only the pad's own land
+    defaults to 0.25 (:func:`pad_copper_outline`).
     """
     node = getattr(pad, "_sexp_node", None)
     stack = node.find_child("padstack") if node is not None else None
@@ -437,7 +441,7 @@ def padstack_copper_outlines(fp: Any, pad: Any, layers: Collection[str]) -> dict
         offset = entry.find_child("offset")
         dx, dy = (offset.get_float(0), offset.get_float(1)) if offset is not None else (0.0, 0.0)
         rounding = entry.find_child("roundrect_rratio")
-        ratio = rounding.get_float(0) if rounding is not None else 0.25
+        ratio = rounding.get_float(0) if rounding is not None else 0.0
         if any(value is None or not math.isfinite(value) for value in (dx, dy, ratio)):
             continue
         # Detach the view: mutation of a linked Pad writes through to the board.
