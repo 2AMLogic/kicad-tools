@@ -929,6 +929,80 @@ class TestPreflightLeadFit:
         assert finding["tolerance"]["minimum_margin_mm"] == pytest.approx(0.120)
         assert finding["status"] == "pass"
 
+    @pytest.mark.parametrize("slot", [(2.50, 1.65), (1.65, 2.50)])
+    def test_oriented_rectangular_slot_minimum_finish(self, tmp_path, slot):
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", *slot)]})
+        lead = _RECT_LEAD_YAML.replace(
+            "      width_mm:", "      slot_angle_deg: 0\n      width_mm:"
+        )
+        order = _LEAD_FIT_TOLERANCE_YAML + (
+            "    target_fab: jlcpcb\n"
+            "    finished_slot_tolerance: {lower_mm: -0.13, source: plated-slot table}\n"
+        )
+        _write_lead_spec(tmp_path, lead, order)
+        result = _run_lead_fit(pcb)
+        (row,) = result.data["pads"]
+        assert result.status == "OK"
+        assert sorted(row["tolerance"]["minimum_size_mm"]) == [1.52, 2.37]
+        assert row["tolerance"]["wall_clearance_mm"] == pytest.approx(0.275)
+        assert "plated-slot table" in result.details
+
+    @pytest.mark.parametrize(("angle", "status"), [(0, "pass"), (90, "fail"), (45, "fail")])
+    def test_slot_corners_and_lead_orientation(self, tmp_path, angle, status):
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 1.85, 1.15)]})
+        lead = _RECT_LEAD_YAML.replace(
+            "      width_mm:", f"      slot_angle_deg: {angle}\n      width_mm:"
+        )
+        _write_lead_spec(tmp_path, lead, _LEAD_FIT_TOLERANCE_YAML)
+        result = _run_lead_fit(pcb)
+        (row,) = result.data["pads"]
+        assert row["nominal_status"] == status
+        assert row["tolerance"]["status"] == "unassessed"
+        assert result.status == ("WARN" if status == "pass" else "FAIL")
+
+    def test_slot_corner_overhang_fails_despite_bounding_box_fit(self, tmp_path):
+        """Issue #10957: a lead that fits the slot's bounding box but overhangs a rounded end.
+
+        Half-extents 1.20 <= 1.25 and 0.80 <= 0.825 pass a bounding-box check, yet the
+        corner sits 1.114 mm from the capsule centreline against a 0.825 mm radius.
+        """
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 2.50, 1.65)]})
+        lead = (
+            _RECT_LEAD_YAML.replace("      width_mm: 1.40", "      width_mm: 2.40")
+            .replace("      thickness_mm: 0.80", "      thickness_mm: 1.60")
+            .replace("      width_mm:", "      slot_angle_deg: 0\n      width_mm:")
+        )
+        _write_lead_spec(tmp_path, lead, _LEAD_FIT_TOLERANCE_YAML)
+        result = _run_lead_fit(pcb)
+        (row,) = result.data["pads"]
+        assert row["nominal_status"] == "fail"
+        assert row["nominal_wall_clearance_mm"] < 0
+        assert row["nominal_wall_clearance_mm"] == pytest.approx(-0.289)
+        assert result.status == "FAIL"
+
+    def test_finished_slot_failure_binding_and_recovery(self, tmp_path):
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path, {"Q1": [_slot_pad("1", 1.85, 1.15), _tht_pad("2", 2.20)]}
+        )
+        lead = _RECT_LEAD_YAML.replace(
+            "      width_mm:", "      slot_angle_deg: 0\n      width_mm:"
+        )
+        for fab, lower, source, verdict in [
+            ("jlcpcb", -0.30, "order", "fail"),
+            ("pcbway", -0.30, "order", "unassessed"),
+            ("jlcpcb", -0.30, "  ", "unassessed"),
+        ]:
+            order = (
+                _LEAD_FIT_TOLERANCE_YAML
+                + f'    target_fab: {fab}\n    finished_slot_tolerance: {{lower_mm: {lower}, source: "{source}"}}\n'
+            )
+            _write_lead_spec(tmp_path, lead, order)
+            result = _run_lead_fit(pcb)
+            slot, other = result.data["pads"]
+            assert slot["nominal_status"] == other["nominal_status"] == "pass"
+            assert slot["tolerance"]["status"] == verdict
+            assert other["tolerance"]["status"] == ("unassessed" if fab == "pcbway" else "pass")
+
     def test_slot_hole_unassessed_with_both_axes(self, tmp_path):
         """A slot's long axis must not be mistaken for a round hole diameter."""
         pcb = _create_pcb_with_lead_pads(tmp_path, {"Q1": [_slot_pad("1", 1.00, 2.20)]})
@@ -1598,7 +1672,7 @@ class TestPreflightLeadFit:
         assert result.data["summary"]["tolerance_unassessed"] == 6
 
     def test_wire_pad_keeps_slot_and_plating_rules(self, tmp_path):
-        """A declared wire never turns a slot into a fit or a non-plated hole into a pad."""
+        """A round wire fits the nominal slot, whose finish needs its own tolerance."""
         pcb = _create_pcb_with_lead_pads(
             tmp_path,
             {"J1": [_slot_pad("1", 3.00, 4.00), _np_pad("2", 3.00), _tht_pad("3", 3.00)]},
@@ -1615,8 +1689,9 @@ class TestPreflightLeadFit:
         assert result.status == "WARN"
         slot, wired = result.data["pads"]
         assert (slot["pad"], wired["pad"]) == ("1", "3")
-        assert slot["status"] == "unassessed"
-        assert "slot hole 3.000 x 4.000 mm" in slot["reason"]
+        assert slot["nominal_status"] == "pass"
+        assert slot["nominal_wall_clearance_mm"] == 0.3
+        assert slot["tolerance"]["status"] == "unassessed"
         assert slot["wire"]["diameter_mm"] == pytest.approx(2.4)
         assert wired["status"] == "pass"
 

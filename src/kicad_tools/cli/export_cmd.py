@@ -25,7 +25,12 @@ if TYPE_CHECKING:
 # ``Stackup.jlcpcb_named`` (asserted in tests/test_export_cmd.py); kept as
 # literals here because importing ``kicad_tools.physics`` would pull the whole
 # physics package into CLI start-up.
-STACKUP_ID_CHOICES: tuple[str, ...] = ("JLC04161H-3313", "JLC04161H-7628")
+STACKUP_ID_CHOICES: tuple[str, ...] = (
+    "JLC04161H-3313",
+    "JLC04161H-7628",
+    "JLC041621-3313",
+    "JLC041622-3313",
+)
 STACKUP_ID_HELP = (
     "Verify this factory construction against actual PCB layers and bundle ordering metadata"
 )

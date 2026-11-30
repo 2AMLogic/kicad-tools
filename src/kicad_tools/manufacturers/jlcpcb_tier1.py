@@ -26,6 +26,7 @@ from .jlcpcb import (
     _ROTATION_CORRECTIONS,
     JLCPCB_ASSEMBLY,
     JLCPCB_ASSEMBLY_TIERS,
+    JLCPCB_HEAVY_INNER_ORDERS,
     LCSC_LIBRARY,
 )
 
@@ -38,6 +39,7 @@ JLCPCB_TIER1_PROFILE = ManufacturerProfile(
     name="JLCPCB Capability Plus",
     website="https://jlcpcb.com",
     design_rules=_DESIGN_RULES,
+    copper_orders_by_size=JLCPCB_HEAVY_INNER_ORDERS,
     assembly=JLCPCB_ASSEMBLY,
     assembly_tiers=list(JLCPCB_ASSEMBLY_TIERS),
     parts_library=LCSC_LIBRARY,

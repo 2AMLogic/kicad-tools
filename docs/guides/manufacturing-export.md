@@ -283,6 +283,31 @@ See also: [CLI Reference → fleet status](../reference/cli.md#fleet-status).
 
 ---
 
+## Plated-slot lead fit
+
+For a rectangular through-hole lead, declare the angle between its width and the plated slot's long axis. Zero degrees means the two axes are parallel. A per-pad declaration allows the other leads on the part to keep their existing round-hole checks. Specify the lower finished-slot size deviation on the manufacturing order. It applies to both overall slot dimensions.
+
+```yaml
+requirements:
+  manufacturing:
+    target_fab: jlcpcb
+    finished_slot_tolerance:
+      lower_mm: -0.13
+      source: "JLCPCB capabilities, plated slot size tolerance"
+bom_entries:
+  - ref: Q1A
+    part: STW70N60DM2
+    pad_leads:
+      "1":
+        shape: rectangular
+        width_mm: 1.40
+        thickness_mm: 0.80
+        slot_angle_deg: 0
+        source: "Package drawing, Table 8 and assembly orientation"
+```
+
+For a 2.50 × 1.65 mm slot, this example gives a minimum finished size of 2.37 × 1.52 mm and 0.275 mm from the centred lead to the nearest wall. Preflight measures the corners of a rectangular lead against the rounded ends of the slot. Round leads and prepared wires use their maximum outside diameter. An unspecified slot tolerance leaves the minimum-finish result unassessed. The calculation assumes the declared orientation and a centred lead. [JLCPCB slot tolerances](https://jlcpcb.com/capabilities/pcb-capabilities/)
+
 ## Routing Completeness Preflight
 
 The default `kct build` sequence runs a routing-completeness preflight
@@ -1002,16 +1027,20 @@ checked, so an obsolete measurement cannot pass. Each case gets one verdict:
 | `missing` | a declared deck, result or input file does not exist |
 | `invalid` | malformed declaration or record, mismatched case/quantity/unit, non-finite value |
 
+A case may not be named `declaration.json`: that is the packaged declaration's own path,
+so such a case is `invalid`.
+
 Verdicts appear as one row per case in the bundle `README.txt` (next to a separate
 `Native DRC:` line reserved for `kicad-cli` reports) and in `manifest.json` under
 `simulation`, with the tested and current digests. They are reported as export warnings
 and never change the export outcome, and native DRC and preflight results are untouched.
 The declaration, decks, results and inputs are copied under `simulation/<case>/` and
 hashed in `files`, so `verify_manifest` works after the bundle leaves the source tree;
-stale cleanup removes only files owned by the prior export manifest and leaves unrelated
-files under `simulation/` untouched. If a required evidence path already contains
-an authored file or an edited copy of earlier evidence, the export stops and names
-the conflicting path. The existing file is preserved.
+an evidence file that cannot be written (a path too long, a full disk) is named in a
+warning and left out of the manifest. Stale cleanup removes only files owned by the
+prior export manifest and leaves unrelated files under `simulation/` untouched. If a
+required evidence path already contains an authored file or an edited copy of earlier
+evidence, the export stops and names the conflicting path. The existing file is preserved.
 
 ## Other Manufacturers
 

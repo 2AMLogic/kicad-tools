@@ -198,9 +198,13 @@ def detect_diff_pairs(
 
     # 3. Suffix-based fall-back.  Only consider nets that aren't
     #    already part of an explicit / KiCad-group pair.
-    remaining_names: dict[int, str] = {
-        nid: nm for nid, nm in net_names.items() if nid not in paired_net_ids
-    }
+    routing = net_class_routing or {}
+    classes = net_to_class or {}
+    remaining_names = {}
+    for nid, name in net_names.items():
+        net_class = routing.get(name) or routing.get(classes.get(name, ""))
+        if nid not in paired_net_ids and getattr(net_class, "infer_diffpair", True):
+            remaining_names[nid] = name
     signals = detect_differential_signals(remaining_names, include_power_rails=True)
     for pair in group_differential_pairs(signals):
         if pair.positive.net_id in paired_net_ids:

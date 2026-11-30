@@ -423,7 +423,7 @@ def test_off_angle_annular_overlap_is_not_lost_to_polygon_chords():
 
 
 @pytest.mark.parametrize("reverse", [False, True])
-@pytest.mark.parametrize("damage", ["none", "dangling_load", "rail_detour"])
+@pytest.mark.parametrize("damage", ["none", "dangling_load", "rail_detour", "no_transfer"])
 def test_via_fed_load_on_remote_parallel_rail(reverse, damage):
     pcb = PCB.create(layers=2)
     for ref, x, y in [("J1", 10, 20), ("Q1", 40, 20.3), ("R40", 12, 40), ("R41", 18, 40)]:
@@ -435,6 +435,11 @@ def test_via_fed_load_on_remote_parallel_rail(reverse, damage):
     def trace(a, b, layer="F.Cu", width=0.4):
         pcb.add_trace(a, b, width=width, layer=layer, net="NET1")
 
+    def declared(source, sink):
+        if reverse:
+            source, sink = sink, source
+        return replace(spec(), source=PathEndpoint(*source), sink=PathEndpoint(*sink))
+
     trace((10, 20), (40, 20.3), width=3)
     if damage == "rail_detour":
         trace((10, 20), (25, 15), "B.Cu", 3)
@@ -442,16 +447,16 @@ def test_via_fed_load_on_remote_parallel_rail(reverse, damage):
     else:
         trace((40, 20.3), (10, 20), "B.Cu", 3)
     trace((10, 20), (10, 40), "B.Cu")
-    pcb.add_via(10, 40, net="NET1")
+    if damage != "no_transfer":
+        pcb.add_via(10, 40, net="NET1")
     trace((10, 40), (12, 40))
     trace((12, 40), (16 if damage == "dangling_load" else 18, 40))
-    source, sink = PathEndpoint("J1", "1"), PathEndpoint("R40", "1")
-    if reverse:
-        source, sink = sink, source
-    declaration = replace(spec(), source=source, sink=sink)
+    declaration = declared(("J1", "1"), ("R40", "1"))
     result = resolve_current_path(pcb, declaration)
     if damage != "none":
-        assert result.status == "ambiguous"
+        assert result.status == ("unresolved" if damage == "no_transfer" else "ambiguous")
+        assert not result.segments
+        assert not reinforcement_eligible_segment_ids(pcb, [declaration])
         return
     assert result.ok, result.reason
     assert {id(seg) for seg in result.segments} == {id(seg) for seg in pcb.segments[2:4]}
@@ -460,3 +465,130 @@ def test_via_fed_load_on_remote_parallel_rail(reverse, damage):
     assert reinforcement_eligible_segment_ids(pcb, [declaration]) == {
         id(seg) for seg in pcb.segments[2:4]
     }
+    force = declared(("J1", "1"), ("Q1", "1"))
+    result = resolve_current_path(pcb, force)
+    assert result.ok, result.reason
+    assert {id(seg) for seg in result.segments} == {id(seg) for seg in pcb.segments[:2]}
+    assert reinforcement_eligible_segment_ids(pcb, [force]) == {id(seg) for seg in pcb.segments[:2]}
+    far_load = declared(("J1", "1"), ("R41", "1"))
+    result = resolve_current_path(pcb, far_load)
+    assert result.ok, result.reason
+    assert {id(seg) for seg in result.segments} == {id(seg) for seg in pcb.segments[2:]}
+    assert result.length_mm == pytest.approx(28)
+    assert result.min_width.width_mm == pytest.approx(0.4)
+    assert not result.parallel_groups
+    assert reinforcement_eligible_segment_ids(pcb, [far_load]) == {
+        id(seg) for seg in pcb.segments[2:]
+    }
+
+
+def _doubled_rail_beyond_j2():
+    """``fixture()`` plus one plated pad Q9 and a coincident F.Cu/B.Cu J2-to-Q9 rail."""
+    pcb = fixture()
+    _add_pad_footprint(pcb, ref="Q9", x=160, y=50, net="NET1")
+    pcb.add_trace((120, 50), (160, 50), width=3, layer="F.Cu", net="NET1")
+    pcb.add_trace((120, 50), (160, 50), width=3, layer="B.Cu", net="NET1")
+    return pcb
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_array_endpoint_resolves_beside_remote_parallel_rail(reverse):
+    """Issue #10941: the array proof honours the same rail pair as the single-via walk."""
+    pcb = _doubled_rail_beyond_j2()
+    declaration = spec()
+    if reverse:
+        declaration = replace(declaration, source=declaration.sink, sink=declaration.source)
+    result = resolve_current_path(pcb, declaration)
+    assert result.ok, result.reason
+    assert {id(seg) for seg in result.segments} == {id(seg) for seg in pcb.segments[:5]}
+    assert not result.parallel_groups
+    assert reinforcement_eligible_segment_ids(pcb, [declaration]) == {
+        id(seg) for seg in pcb.segments[:5]
+    }
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize(
+    "damage",
+    [
+        "removed_via",
+        "wrong_net_via",
+        "off_pad_leg",
+        "wrong_span",
+        "dangling_leg",
+        "dangling_load",
+        "kelvin_tap",
+        "rail_detour",
+        "remote_return",
+    ],
+)
+def test_array_damage_stays_ambiguous_beside_remote_parallel_rail(reverse, damage):
+    """Each fail-closed control keeps its verdict with the remote J2-to-Q9 rail doubled."""
+    pcb = _doubled_rail_beyond_j2()
+    if damage == "removed_via":
+        pcb._vias.pop(1)
+    elif damage == "wrong_net_via":
+        other = pcb.add_net("OTHER")
+        pcb.vias[1].net_number, pcb.vias[1].net_name = other.number, "OTHER"
+    elif damage == "off_pad_leg":
+        pcb.segments[1].start = (20, 47)
+    elif damage == "wrong_span":
+        pcb.vias[1].layers = ["F.Cu", "In1.Cu"]
+    elif damage == "dangling_leg":
+        pcb.add_trace((20, 52), (20, 55), width=0.2, layer="B.Cu", net="NET1")
+    elif damage == "dangling_load":
+        _add_pad_footprint(pcb, ref="LOAD", x=20, y=60, net="NET1")
+        pcb.add_trace((20, 52), (20, 60), width=0.2, layer="B.Cu", net="NET1")
+        pcb.add_trace((20, 60), (25, 65), width=0.2, layer="B.Cu", net="NET1")
+    elif damage == "kelvin_tap":
+        pcb.add_trace((20, 50), (20, 46), width=0.2, layer="F.Cu", net="NET1")
+        _add_pad_footprint(pcb, ref="SENSE", x=20, y=46, net="NET1")
+        pad = pcb.get_footprint("SENSE").pads[0]
+        pad.type, pad.shape, pad.layers = "smd", "rect", ["F.Cu"]
+    elif damage == "rail_detour":
+        pcb._segments.pop()
+        pcb.add_trace((120, 50), (140, 60), width=3, layer="B.Cu", net="NET1")
+        pcb.add_trace((140, 60), (160, 50), width=3, layer="B.Cu", net="NET1")
+    else:
+        trunk = pcb.segments[4]
+        landing = (
+            trunk.start[0] + 0.8 * (trunk.end[0] - trunk.start[0]),
+            trunk.start[1] + 0.8 * (trunk.end[1] - trunk.start[1]),
+        )
+        pcb.add_trace((160, 50), landing, width=3, layer="B.Cu", net="NET1")
+    declaration = spec()
+    if reverse:
+        declaration = replace(declaration, source=declaration.sink, sink=declaration.source)
+    result = resolve_current_path(pcb, declaration)
+    assert result.status == "ambiguous", result.reason
+    assert "fanout at J1.1" in result.reason
+    assert not result.segments
+    assert not reinforcement_eligible_segment_ids(pcb, [declaration])
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_parallel_spur_does_not_belong_to_through_path(reverse):
+    pcb = PCB.create(layers=4)
+    for ref, x, y in (("J1", 10, 20), ("J2", 70, 20), ("Q1", 40, 50)):
+        _add_pad_footprint(pcb, ref=ref, x=x, y=y, net="NET1")
+    (trunk,) = pcb.add_trace((10, 20), (70, 20), width=4, layer="B.Cu", net="NET1")
+    layers = ("B.Cu", "In1.Cu", "In2.Cu")
+    for layer in layers:
+        pcb.add_trace((40, 20), (40, 50), width=1, layer=layer, net="NET1")
+    for y in (20, 22, 24, 26):
+        pcb.add_via(40, y, net="NET1")
+
+    through = spec()
+    load = replace(through, name="load", source=PathEndpoint("Q1", "1"))
+    if reverse:
+        through = replace(through, source=through.sink, sink=through.source)
+        load = replace(load, source=load.sink, sink=load.source)
+    result = resolve_current_path(pcb, through)
+    assert result.ok, result.reason
+    assert not result.parallel_groups
+    assert result.segments == (trunk,)
+    assert not audit_current_paths(pcb, [through]).fully_covered
+    result = resolve_current_path(pcb, load)
+    assert result.ok, result.reason
+    assert result.parallel_groups
+    assert audit_current_paths(pcb, [through, load]).fully_covered

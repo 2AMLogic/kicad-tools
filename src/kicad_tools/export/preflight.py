@@ -45,6 +45,7 @@ if TYPE_CHECKING:
         BOMEntry,
         DimensionLimits,
         FinishedHoleGuarantee,
+        FinishedSlotTolerance,
         LeadProfile,
         MountingHoleDeclaration,
         ProjectSpec,
@@ -164,7 +165,9 @@ def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
 
     Returns a dict with ``layers``, ``stackup_outer_oz`` / ``stackup_inner_oz``
     (``None`` when the board declares no usable stackup), ``profile_options``
-    (list of ``[outer, inner]`` the fab offers for this layer count),
+    (list of ``[outer, inner]`` the fab offers for this layer count at the
+    board's declared thickness: ``design_rules`` builds plus any thickness-keyed
+    ``copper_orders_by_size`` builds), ``board_thickness_mm``,
     ``ordered_outer_oz`` / ``ordered_inner_oz`` (the matched option, else
     ``None``) and ``status``: ``match`` | ``mismatch`` | ``undeclared`` |
     ``unknown``.  Never raises.
@@ -174,6 +177,7 @@ def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
         "stackup_outer_oz": None,
         "stackup_inner_oz": None,
         "profile_options": [],
+        "board_thickness_mm": None,
         "ordered_outer_oz": None,
         "ordered_inner_oz": None,
         "status": "unknown",
@@ -185,7 +189,8 @@ def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
         layers = len(pcb.copper_layers)
         info["layers"] = layers
         profile = get_profile(manufacturer)
-        options = profile.copper_options(layers)
+        info["board_thickness_mm"] = pcb.general_thickness
+        options = profile.copper_options(layers, pcb.general_thickness)
         info["profile_options"] = [list(o) for o in options]
         derived = Stackup.from_pcb(pcb).outer_inner_copper_oz()
     except Exception as e:  # noqa: BLE001 - preflight must not crash on a stackup quirk
@@ -231,12 +236,81 @@ def _lead_record(profile: LeadProfile) -> dict:
     else:
         rec["width_mm"] = profile.width_mm
         rec["thickness_mm"] = profile.thickness_mm
+        if profile.slot_angle_deg is not None:
+            rec["slot_angle_deg"] = profile.slot_angle_deg
     return rec
 
 
 def _wire_record(wire: WireTermination) -> dict:
     """Serialized form of a declared wire termination (prepared diameter + source)."""
     return {"diameter_mm": wire.diameter_mm, "source": wire.source}
+
+
+def _slot_wall_clearance(size: tuple[Decimal, Decimal], profile: LeadProfile) -> Decimal:
+    """Minimum signed distance from the centred lead to a capsule wall."""
+    minor, major = sorted(size)
+    radius = minor / 2
+    if profile.shape == "round":
+        return radius - profile.required_diameter_decimal_mm() / 2
+    width, thickness = (Decimal(str(n)) / 2 for n in profile.max_dimensions_mm())
+    angle = profile.slot_angle_deg
+    assert angle is not None
+    # Avoid trigonometric roundoff for tangent leads on the coordinate axes.
+    if angle in (0, 180):
+        cosine, sine = Decimal(1), Decimal(0)
+    elif angle == 90:
+        cosine, sine = Decimal(0), Decimal(1)
+    else:
+        radians = math.radians(angle)
+        cosine, sine = Decimal(str(math.cos(radians))), Decimal(str(math.sin(radians)))
+    # Central symmetry leaves two distinct rectangle corners. The farthest
+    # corner from the capsule centreline determines the clearance.
+    half_segment = (major - minor) / 2
+    farthest_squared = Decimal(0)
+    for y in (thickness, -thickness):
+        x_rot = width * cosine - y * sine
+        y_rot = width * sine + y * cosine
+        cap_dx = max(Decimal(0), abs(x_rot) - half_segment)
+        farthest_squared = max(farthest_squared, cap_dx**2 + y_rot**2)
+    return radius - farthest_squared.sqrt()
+
+
+def _slot_lead_fit(
+    record: dict, profile: LeadProfile, tolerance: FinishedSlotTolerance | None, reason: str
+) -> dict:
+    first, second = record["hole"]["size_mm"]
+    axes = Decimal(str(first)), Decimal(str(second))
+    gap = _slot_wall_clearance(axes, profile)
+    nominal = "fail" if gap < 0 else "pass"
+    result = {
+        **record,
+        "nominal_wall_clearance_mm": round(float(gap), 3),
+        "nominal_status": nominal,
+        "status": nominal,
+    }
+    if tolerance is None:
+        result["tolerance"] = {"status": "unassessed", "reason": reason}
+        return result
+    lower = Decimal(str(tolerance.lower_mm))
+    smallest = axes[0] + lower, axes[1] + lower
+    if min(smallest) <= 0:
+        result["tolerance"] = {
+            "status": "unassessed",
+            "reason": "finished slot tolerance leaves a nonpositive axis",
+        }
+        return result
+    wall = _slot_wall_clearance(smallest, profile)
+    status = "fail" if wall < 0 else "pass"
+    result["tolerance"] = {
+        "status": status,
+        "source": tolerance.source,
+        "tolerance_mm": tolerance.lower_mm,
+        "minimum_size_mm": [float(d) for d in smallest],
+        "wall_clearance_mm": round(float(wall), 3),
+    }
+    if status == "fail":
+        result["status"] = "fail"
+    return result
 
 
 def _lead_fit_finding(
@@ -249,6 +323,8 @@ def _lead_fit_finding(
     tolerance_reason: str,
     profile_error: str | None,
     wire: WireTermination | None = None,
+    slot_tolerance: FinishedSlotTolerance | None = None,
+    slot_tolerance_reason: str = "no finished plated-slot tolerance declared",
 ) -> dict:
     """Build one per-pad lead-fit record (Issue #10299).
 
@@ -271,22 +347,28 @@ def _lead_fit_finding(
     lead_record = _lead_record(profile) if profile is not None and wire is None else None
     wire_record = _wire_record(wire) if wire is not None else None
 
-    # A slot hole: identify it with both axes and stop -- a slot's long
-    # axis must not be mistaken for a round hole diameter.
     if pad.drill_size is not None:
-        slot_w, slot_h = pad.drill_size
-        return {
+        x, y = pad.drill_size
+        record = {
             "reference": reference,
             "pad": pad.number,
             "mpn": mpn,
-            "hole": {"shape": "slot", "size_mm": [slot_w, slot_h]},
+            "hole": {"shape": "slot", "size_mm": [x, y]},
             "lead": lead_record,
             "wire": wire_record,
+        }
+        if min(x, y) <= 0:
+            reason = "invalid slot dimensions"
+        elif profile is None:
+            reason = profile_error or "no verified lead or prepared-wire dimensions"
+        elif profile.shape == "rectangular" and profile.slot_angle_deg is None:
+            reason = "rectangular lead orientation to the slot long axis is unknown"
+        else:
+            return _slot_lead_fit(record, profile, slot_tolerance, slot_tolerance_reason)
+        return {
+            **record,
             "status": "unassessed",
-            "reason": (
-                f"slot hole {slot_w:.{_LEAD_MARGIN_DECIMALS}f} x "
-                f"{slot_h:.{_LEAD_MARGIN_DECIMALS}f} mm; only round holes are assessed"
-            ),
+            "reason": f"slot hole {x:.3f} x {y:.3f} mm: {reason}",
         }
 
     hole_mm = float(pad.drill)
@@ -400,6 +482,16 @@ def _format_lead_finding(f: dict) -> str:
         )
         source = lead.get("source")
     src = f" per '{source}'" if source else ""
+    if hole["shape"] == "slot":
+        angle = (
+            f" at {lead['slot_angle_deg']:g} deg to long axis" if "slot_angle_deg" in lead else ""
+        )
+        text = f"{tag}: {hole_desc} vs {lead_desc}{angle}{src}; nominal wall clearance {f['nominal_wall_clearance_mm']:+.3f} mm ({f['nominal_status']})"
+        tol = f["tolerance"]
+        if tol["status"] == "unassessed":
+            return f"{text}; tolerance unassessed: {tol['reason']}"
+        x, y = tol["minimum_size_mm"]
+        return f"{text}; minimum slot {x:.3f} x {y:.3f} mm per '{tol['source']}', wall clearance {tol['wall_clearance_mm']:+.3f} mm ({tol['status']})"
     head = (
         f"{tag}: {hole_desc} vs {lead_desc} "
         f"(needs {f['required_diameter_mm']:.{_LEAD_MARGIN_DECIMALS}f} mm dia){src}"
@@ -451,6 +543,7 @@ class _FinishedHoleOrder:
     pitch_tolerance: float | None = None
     pitch_source: str | None = None
     pitch_scope_error: str | None = None
+    slot_tolerance: FinishedSlotTolerance | None = None
 
     @property
     def applicable(self) -> bool:
@@ -2145,6 +2238,7 @@ class PreflightChecker:
         # tolerance applies.
         return replace(
             not_declared,
+            slot_tolerance=mfg.finished_slot_tolerance,
             lower_mm=mfg.finished_hole_tolerance_mm,
             upper_mm=mfg.finished_hole_tolerance_upper_mm,
             source=mfg.finished_hole_tolerance_source,
@@ -2171,7 +2265,7 @@ class PreflightChecker:
         geometric fit -- nominal margin (finished diameter minus required
         diameter) and, when the tolerance is declared, the margin at
         minimum finish.  A negative margin is a confirmed interference
-        and fails preflight.  Missing lead data, slot holes and an
+        and fails preflight.  Missing lead data, an undeclared rectangular slot orientation and an
         unknown tolerance are reported as unassessed, never as a fit;
         one pad's missing data never hides another pad's failure.
 
@@ -2260,6 +2354,10 @@ class PreflightChecker:
                         tolerance_reason,
                         profile_error,
                         wire=wire,
+                        slot_tolerance=order.slot_tolerance,
+                        slot_tolerance_reason=order.fab_mismatch
+                        or spec_errors.slot_tolerance
+                        or "no finished plated-slot tolerance declared",
                     )
                 )
 
@@ -2711,6 +2809,33 @@ class PreflightChecker:
             data=data,
         )
 
+    def _thickness_only_hint(self, info: dict) -> str:
+        """Name the thicknesses that offer the declared copper, when only thickness misses."""
+        try:
+            from ..manufacturers import get_profile
+
+            profile = get_profile(self.manufacturer)
+            layers = info["layers"]
+            outer, inner = info["stackup_outer_oz"], info["stackup_inner_oz"]
+            found: set[float] = set()
+            for (n_layers, _nominal), extras in profile.copper_orders_by_size.items():
+                if n_layers != layers:
+                    continue
+                for opt_outer, opt_inner in extras:
+                    if (outer is None or _oz_close(outer, opt_outer)) and (
+                        inner is None or opt_inner <= 0 or _oz_close(inner, opt_inner)
+                    ):
+                        found.update(
+                            profile.copper_order_thicknesses(layers, (opt_outer, opt_inner))
+                        )
+        except Exception as e:  # noqa: BLE001 - hint is best-effort
+            logger.debug("Could not derive thickness hint: %s", e)
+            return ""
+        if not found:
+            return ""
+        listed = ", ".join(f"{t:g} mm" for t in sorted(found))
+        return f"This copper is offered only at {listed} board thickness."
+
     def _check_stackup_copper(self) -> PreflightResult:
         """Fail when the stackup's copper weight is not one the fab order provides (#7209)."""
         if self._pcb is None:
@@ -2735,6 +2860,27 @@ class PreflightChecker:
             offered = "; ".join(
                 f"outer {_fmt_oz(o)} / inner {_fmt_oz(i)}" for o, i in info["profile_options"]
             )
+            thickness_hint = (
+                self._thickness_only_hint(info) if info["board_thickness_mm"] is not None else ""
+            )
+            if thickness_hint:
+                return PreflightResult(
+                    name="stackup_copper",
+                    status="FAIL",
+                    message=(
+                        f"Board stackup declares outer {_fmt_oz(info['stackup_outer_oz'])} / "
+                        f"inner {_fmt_oz(info['stackup_inner_oz'])} copper, which "
+                        f"{self.manufacturer} does not provide for {info['layers']} layers "
+                        f"at {info['board_thickness_mm']:g} mm board thickness"
+                    ),
+                    details=(
+                        f"Profile offers at this thickness: {offered}. {thickness_hint} "
+                        "Set the board thickness to an offered value, or correct the "
+                        "stackup to an offered build. To enable another thickness, add it "
+                        "to the profile's thickness-keyed copper_orders_by_size, not "
+                        "design_rules (which would grant the copper at every thickness)."
+                    ),
+                )
             return PreflightResult(
                 name="stackup_copper",
                 status="FAIL",
@@ -2746,8 +2892,8 @@ class PreflightChecker:
                 details=(
                     f"Profile offers: {offered}. The ampacity gate trusts the stackup, so "
                     "the board could pass on copper nobody orders. Correct the stackup to an "
-                    "offered build, or, if the fab does offer this copper, add the "
-                    "option to the manufacturer profile's design_rules."
+                    "offered build, or, if the fab does offer this copper at every board "
+                    "thickness, add the option to the manufacturer profile's design_rules."
                 ),
             )
         return PreflightResult(

@@ -1,6 +1,7 @@
 """Tests for the manufacturing package generator."""
 
 import csv
+import errno
 import io
 import json
 import logging
@@ -4131,6 +4132,53 @@ class TestSimulationEvidence:
         assert cases["installed"]["tested_sha256"] != cases["installed"]["current_sha256"]
         assert cases["proposed"]["status"] == "out_of_range"
 
+    def test_omitted_library_recorded_by_producer_invalidates_case(self, tmp_path, monkeypatch):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        model = project / "sim" / "supply.lib"
+        model.write_text("Rsource in out 10")
+        digest = self._digest(model.read_bytes())
+        self._write_result(
+            project,
+            "installed",
+            85.6,
+            inputs={"sim/supply.lib": digest, "sim/absent_from_disk.lib": digest},
+        )
+        model.write_text("Rsource in out 25")
+        result = self._export(pcb, tmp_path)
+        manifest = json.loads(result.manifest_path.read_text())
+        case = next(c for c in manifest["simulation"]["cases"] if c["name"] == "installed")
+        assert case["status"] == "invalid"
+        assert "sim/supply.lib" in case["diagnostic"]
+        assert "sim/absent_from_disk.lib" in case["diagnostic"]
+        for name in ("supply.lib", "absent_from_disk.lib"):
+            assert not any(rel.endswith(name) for rel in case["evidence"])
+            assert not any(rel.endswith(name) for rel in manifest["files"])
+
+    @pytest.mark.parametrize(
+        "producer_only",
+        [[], ["sim/retired-a.lib", "sim/retired-b.lib"]],
+        ids=["missing", "invalid"],
+    )
+    def test_missing_model_with_readable_result(self, tmp_path, monkeypatch, producer_only):
+        declared = "sim/supply.lib"
+        case = self._case("installed", inputs=[declared])
+        project, pcb = self._project(tmp_path, monkeypatch, [case])
+        recorded = dict.fromkeys([declared, *producer_only], self._digest(b"tested model"))
+        self._write_result(project, "installed", 85.6, inputs=recorded)
+
+        result = self._export(pcb, tmp_path)
+        manifest = json.loads(result.manifest_path.read_text())
+        row = manifest["simulation"]["cases"][0]
+        if producer_only:
+            assert row["status"] == "invalid"
+            assert all(path in row["diagnostic"] for path in producer_only)
+        else:
+            assert row["status"] == "missing"
+            assert declared in row["diagnostic"]
+        assert row["diagnostic"] in result.readme_path.read_text()
+        assert not any(path.endswith(".lib") for path in row["evidence"])
+        assert not any(path.endswith(".lib") for path in manifest["files"])
+
     def test_removed_result_is_missing(self, tmp_path, monkeypatch):
         project, pcb = self._project(tmp_path, monkeypatch)
         (project / "sim" / "installed.result.json").unlink()
@@ -4544,3 +4592,132 @@ class TestSimulationEvidence:
         assert got["installed"]["status"] == "invalid"
         assert "finite" in got["installed"]["diagnostic"]
         assert got["proposed"]["status"] == "out_of_range"
+
+    # Issue #10539: packaging failures never fail the export.
+    def test_case_named_declaration_json_is_invalid_not_fatal(self, tmp_path, monkeypatch):
+        reserved = "declaration.json"
+        cases = [self._case(reserved), self._case("installed")]
+        project, pcb = self._project(tmp_path, monkeypatch, cases)
+        (project / "sim" / f"{reserved}.cir").write_bytes(self.DECK)
+        self._write_result(project, reserved, 85.6)
+
+        result = self._export(pcb, tmp_path)
+        got = self._cases(result)
+        assert got[reserved]["status"] == "invalid"
+        assert "declaration.json" in got[reserved]["diagnostic"]
+        assert "reserved" in got[reserved]["diagnostic"]
+        assert got[reserved]["evidence"] == []
+        assert got["installed"]["status"] == "pass"
+        assert any("[INVALID] declaration.json" in w for w in result.warnings)
+
+        packaged = result.output_dir / "simulation" / "declaration.json"
+        assert packaged.read_bytes() == (project / "board.simulations.json").read_bytes()
+        assert not (result.output_dir / "simulation" / reserved / "sim").exists()
+        assert verify_manifest(result.manifest_path) == []
+
+    @staticmethod
+    def _bundle_files(result):
+        return {
+            p.relative_to(result.output_dir).as_posix()
+            for p in (result.output_dir / "simulation").rglob("*")
+            if p.is_file()
+        }
+
+    @pytest.mark.parametrize("refresh", [False, True], ids=["fresh", "refresh"])
+    @pytest.mark.parametrize("failure", ["opening", "writing"])
+    def test_evidence_write_failure_warns_and_manifest_matches_disk(
+        self, tmp_path, monkeypatch, refresh, failure
+    ):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        failed = "simulation/installed/sim/installed.cir"
+        deck = project / "sim" / "installed.cir"
+        if refresh:
+            previous = self._export(pcb, tmp_path)
+            assert verify_manifest(previous.manifest_path) == []
+            assert (previous.output_dir / failed).read_bytes() == deck.read_bytes()
+            deck.write_bytes(deck.read_bytes() + b"\n* revised deck\n")
+            self._write_result(project, "installed", 85.6)
+        real_open = Path.open
+
+        def fail_deck(path, mode="r", *args, **kwargs):
+            if mode != "wb" or not path.match(failed):
+                return real_open(path, mode, *args, **kwargs)
+            if failure == "opening":
+                raise OSError(errno.ENAMETOOLONG, "File name too long")
+            stream = real_open(path, mode, *args, **kwargs)
+            write = stream.write
+
+            def write_prefix(data):
+                write(data[:7])
+                raise OSError(errno.EFBIG, "File too large")
+
+            stream.write = write_prefix
+            return stream
+
+        monkeypatch.setattr(Path, "open", fail_deck)
+        result = self._export(pcb, tmp_path)
+
+        assert result.errors == []
+        [warning] = [w for w in result.warnings if failed in w]
+        assert ("File name too long" if failure == "opening" else "File too large") in warning
+        written = {
+            "simulation/declaration.json",
+            "simulation/installed/sim/installed.result.json",
+            "simulation/proposed/sim/proposed.cir",
+            "simulation/proposed/sim/proposed.result.json",
+        }
+        assert self._bundle_files(result) == written
+        assert {p.relative_to(result.output_dir).as_posix() for p in result.simulation_paths} == (
+            written
+        )
+        manifest = json.loads(result.manifest_path.read_text())
+        assert {rel for rel in manifest["files"] if rel.startswith("simulation/")} == written
+        cases = {c["name"]: c for c in manifest["simulation"]["cases"]}
+        assert cases["installed"]["status"] == "pass"
+        assert cases["installed"]["evidence"] == ["simulation/installed/sim/installed.result.json"]
+        assert cases["proposed"]["evidence"] == [
+            "simulation/proposed/sim/proposed.cir",
+            "simulation/proposed/sim/proposed.result.json",
+        ]
+        assert verify_manifest(result.manifest_path) == []
+
+        # The partial bundle is owned by its manifest, so a re-export completes it.
+        monkeypatch.setattr(Path, "open", real_open)
+        again = self._export(pcb, tmp_path)
+        assert again.errors == []
+        assert (again.output_dir / failed).read_bytes() == deck.read_bytes()
+        cases = {c["name"]: c for c in again.simulation["cases"]}
+        assert cases["installed"]["evidence"] == [
+            failed,
+            "simulation/installed/sim/installed.result.json",
+        ]
+        assert verify_manifest(again.manifest_path) == []
+
+    def test_no_evidence_packaged_reports_verdicts_without_evidence(self, tmp_path, monkeypatch):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        real_open = Path.open
+
+        def fail_simulation_writes(path, mode="r", *args, **kwargs):
+            if mode == "wb" and "simulation" in path.parts:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real_open(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", fail_simulation_writes)
+        result = self._export(pcb, tmp_path)
+
+        assert result.errors == []
+        assert len([w for w in result.warnings if "not packaged" in w]) == 5
+        assert self._bundle_files(result) == set()
+        assert result.simulation_paths == []
+        manifest = json.loads(result.manifest_path.read_text())
+        assert not any(rel.startswith("simulation/") for rel in manifest["files"])
+        assert manifest["simulation"]["declaration"] is None
+        assert {c["name"]: c["status"] for c in manifest["simulation"]["cases"]} == {
+            "installed": "pass",
+            "proposed": "out_of_range",
+        }
+        assert all(c["evidence"] == [] for c in manifest["simulation"]["cases"])
+        readme = result.readme_path.read_text()
+        assert "[PASS] installed" in readme
+        assert "Evidence files:" not in readme
+        assert verify_manifest(result.manifest_path) == []

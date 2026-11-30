@@ -1802,6 +1802,12 @@ class NetClassRouting:
     routed-net improvement, and otherwise reverted atomically.
     """
 
+    infer_diffpair: bool = True
+    """Allow suffix-based differential-pair inference for this net or class.
+
+    An explicit partner or KiCad pair declaration still takes priority.
+    """
+
     def __post_init__(self) -> None:
         """Reject an unknown :attr:`pair_protocol` where the class is declared.
 
@@ -1813,6 +1819,8 @@ class NetClassRouting:
             ValueError: :attr:`pair_protocol` names no known protocol.
         """
         parse_protocol(self.pair_protocol)
+        if not isinstance(self.infer_diffpair, bool):
+            raise ValueError(f"net class {self.name!r}: infer_diffpair must be a boolean")
         rate = self.data_rate_gbps
         if rate is not None and (
             isinstance(rate, bool)
@@ -2079,6 +2087,7 @@ class NetClassRouting:
             "escape_clearance": self.escape_clearance,
             "intra_pair_clearance": self.intra_pair_clearance,
             "diffpair_partner": self.diffpair_partner,
+            **({} if self.infer_diffpair else {"infer_diffpair": False}),
             "coupled_routing": self.coupled_routing,
             "target_diff_impedance": self.target_diff_impedance,
             "target_single_impedance": self.target_single_impedance,
@@ -2182,6 +2191,7 @@ class NetClassRouting:
             escape_clearance=data.get("escape_clearance"),
             intra_pair_clearance=data.get("intra_pair_clearance"),
             diffpair_partner=data.get("diffpair_partner"),
+            infer_diffpair=data.get("infer_diffpair", True),
             coupled_routing=data.get("coupled_routing", False),
             target_diff_impedance=data.get("target_diff_impedance"),
             target_single_impedance=data.get("target_single_impedance"),
