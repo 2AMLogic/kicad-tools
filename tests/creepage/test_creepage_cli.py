@@ -845,7 +845,10 @@ def test_unclassified_edge_witness_reports_note_in_json_and_table(tmp_path, caps
     )
     _run([*base, "--witness"])
     table = capsys.readouterr().out
-    assert "unclassified: Edge.Cuts linework does not close into simple rings" in table
+    assert (
+        "11.000,9.000 pad -> Edge.Cuts (unclassified: Edge.Cuts linework does not close "
+        "into simple rings) [edge point 15.000,9.000]"
+    ) in table
 
 
 # ---------------------------------------------------------------------------
