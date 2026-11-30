@@ -460,6 +460,49 @@ Board-edge rows (`kind == "edge"`) add boundary attribution keys (Issue #10966):
     `edge_boundary` is `"unclassified"` (for example, non-closing or branched
     `Edge.Cuts` linework, or a witness point shared by an external perimeter
     and an interior contour, or by several contours).
+
+A conductor row whose binding layer is an inner copper layer adds three
+top-level keys (Issue #10984). They are emitted together or not at all:
+
+```json
+"witness_layer_location": "internal_copper_layer",
+"net_pair_outer_face_copper_gaps": {
+  "F.Cu": {
+    "direct_gap_mm": 1.0,
+    "point_a_mm": [x, y],
+    "point_b_mm": [x, y],
+    "item_a": "segment:949b22c8-…",
+    "item_b": "zone:0f3a51d2-…"
+  },
+  "B.Cu": {"status": "no common pair"}
+},
+"net_pair_outer_face_copper_gaps_basis": "net-wide geometric, direct same-face copper distances; not a surface path around a slot, not a through-air path around a sidewall, and not a solid-insulation qualification"
+```
+
+- **Outer-face copper gaps (`kind == "conductor"` with an inner `layer` only,
+  Issue #10984):** present exactly when the row's binding layer is a copper
+  layer other than `F.Cu` / `B.Cu`. Board-edge rows, conductor rows bound on
+  an outer face, and a pair whose net number the board's net table does not
+  declare omit all three keys.
+  - `witness_layer_location` is the constant `"internal_copper_layer"`: the
+    row's `witness` points into the laminate, so the outer faces are
+    reported separately.
+  - `net_pair_outer_face_copper_gaps` has exactly two entries, keyed
+    `"F.Cu"` and `"B.Cu"`; a face is never omitted. Each face is either
+    `{direct_gap_mm, point_a_mm, point_b_mm, item_a, item_b}` — the
+    straight-line closest approach between the two nets' whole copper on
+    that face (net-wide, not only the binding pair's items), with the
+    4-decimal rounding and item-label convention of the bullets above, so
+    `|point_a_mm - point_b_mm|` equals `direct_gap_mm` to within rounding —
+    or `{"status": "no common pair"}` when either net has no copper there.
+  - `net_pair_outer_face_copper_gaps_basis` is the constant string naming
+    what the numbers are: net-wide geometric, direct same-face copper
+    distances — not a surface path around a slot, not a through-air path
+    around a sidewall, and not a solid-insulation qualification.
+  - The block is informational only and never gates (Issue #10984): `pass`,
+    `margin_mm`, `creepage_mm`, `gate_pass` and the exit code stay those of
+    the binding (inner-layer) measurement, whatever a face's
+    `direct_gap_mm` is. Rows that share a net pair carry the same block.
 - **Which pair each row reports:**
   - main rows: the binding layer's pair;
   - the extra `board` row added for a waived minimum (Issue #8232): the
@@ -473,14 +516,34 @@ Board-edge rows (`kind == "edge"`) add boundary attribution keys (Issue #10966):
   #8232 difference geometry), so the label is the right item to inspect, not a
   containment guarantee.
 
-The table output is unchanged by default; `--witness` adds a `Witness` column
-to all table renderers (standard, manual `--min`, and selected-pair). Conductor
-rows render `x,y item_a -> item_b`. Board-edge rows append the boundary label
-and contour ID, then either the external-perimeter distance with its closest
-points `[ax,ay -> bx,by]`, or the unclassified reason, e.g.
+The default table adds one block of its own (Issue #10984): under a conductor
+row that carries the outer-face keys, all three table renderers print
+
+```
+    outer-face direct copper gaps (net-wide, same-face):
+      F.Cu: 1.0000 mm segment -> segment
+      B.Cu: 2.5000 mm segment -> segment
+      (geometric direct distances; not a surface path around a slot, not a through-air path around a sidewall, not a solid-insulation qualification)
+```
+
+with no flag. There is one line per entry of `net_pair_outer_face_copper_gaps` —
+`<face>: <direct_gap_mm> mm <item_a> -> <item_b>` to 4 decimals, or
+`<face>: no common pair` — then the fixed basis note. The block reports; it
+never changes the row's `Result`.
+
+`--witness` adds a `Witness` column to all table renderers (standard, manual
+`--min`, and selected-pair). Conductor rows render `x,y item_a -> item_b`.
+Board-edge rows append the boundary label and contour ID, then either the
+external-perimeter distance with its closest points `[ax,ay -> bx,by]`, or
+the unclassified reason, e.g.
 `118.500,110.000 U1.1 -> Edge.Cuts (interior contour cutout@(118.5,110.0)), external perimeter 9.000 mm [118.500,109.000 -> 118.500,100.000]`
 or `11.000,11.000 U1.1 -> Edge.Cuts (unclassified: Edge.Cuts linework does not close into simple rings)`.
-With `witness` removed, the JSON is identical to the pre-#8301 shape.
+A conductor row with an inner binding layer ends its `Witness` cell with
+`(internal witness)`.
+
+With `witness` removed, the JSON is identical to the pre-#8301 shape, except
+that a conductor row with an inner binding layer keeps the three outer-face
+keys above (Issue #10984).
 
 ### `--lint-gate` verdict (`kct route`, `kct route-auto`)
 
