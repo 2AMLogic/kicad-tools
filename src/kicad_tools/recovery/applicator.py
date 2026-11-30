@@ -320,7 +320,8 @@ class StrategyApplicator:
         * custom-pad ``(primitives ...)``: local ``y`` negation of every point
           (``xy``/``start``/``end``/``mid``/``center``) -- Issue #9530;
         * footprint texts/graphics: local ``y`` negation + side swap +
-          ``(justify mirror)`` toggle (#4560);
+          ``(justify mirror)`` toggle (#4560) -- on side-specific layers
+          only, as KiCad's flip does (#10918);
         * text angles (ABSOLUTE, like pad angles): ``a -> -a``, applied by the
           ``fp.layer``/``fp.rotation`` setters, then KiCad's keep-upright step
           (a "keep upright" text at 180 or more turns by -180 and swaps its
@@ -494,16 +495,23 @@ class StrategyApplicator:
         Both derive from the same pre-flip state and receive the identical
         transform: local ``y`` negation, ``F.* <-> B.*`` side swap, and a
         ``(justify mirror)`` toggle on text effects (what KiCad itself
-        emits).  Text *angles* are board-absolute and were already turned by
-        the footprint's ``layer``/``rotation`` setters (Issue #6126).  No-ops gracefully on test doubles
-        without ``texts``/``graphics``/``_sexp_node``.
+        emits) -- gated on the text's layer, so a side-neutral text keeps its
+        authored justification in the parsed objects and in the file alike
+        (Issue #10918).  Text *angles* are board-absolute and were already
+        turned by the footprint's ``layer``/``rotation`` setters (Issue #6126).
+        No-ops gracefully on test doubles without
+        ``texts``/``graphics``/``_sexp_node``.
         """
+        from kicad_tools.schema.pcb import toggle_text_mirror_tokens
+
         for text in getattr(fp, "texts", []):
             if hasattr(text, "position"):
                 tx, ty = text.position
                 text.position = (tx, -ty)
             if hasattr(text, "layer"):
                 text.layer = _flip_layer_side(text.layer)
+            if hasattr(text, "justify"):
+                text.justify = toggle_text_mirror_tokens(getattr(text, "layer", ""), text.justify)
         for graphic in getattr(fp, "graphics", []):
             if hasattr(graphic, "start"):
                 sx, sy = graphic.start
@@ -541,6 +549,7 @@ class StrategyApplicator:
     @staticmethod
     def _mirror_cosmetic_node(node) -> None:
         """Y-mirror + side-swap one footprint text/graphic S-expression node."""
+        from kicad_tools.schema.pcb import toggle_text_mirror_effects
         from kicad_tools.sexp import SExp
 
         at_node = node.find_child("at")
@@ -581,26 +590,11 @@ class StrategyApplicator:
             if name:
                 layer_node.children[0] = SExp.quoted_atom(_flip_layer_side(name))
 
-        # Text mirror flag: KiCad toggles ``(justify mirror)`` on flipped text.
+        # Text mirror flag: KiCad toggles ``(justify mirror)`` on a flipped
+        # text, but only on a side-specific layer -- the rule the library
+        # back placement follows too (Issue #10918).
         if node.tag in ("property", "fp_text", "fp_text_box"):
-            effects = node.find_child("effects")
-            if effects is not None:
-                justify = effects.find_child("justify")
-                if justify is None:
-                    effects.append(SExp.list("justify", "mirror"))
-                elif "mirror" in justify.values:
-                    justify.children = [
-                        c for c in justify.children if not (c.is_atom and c.value == "mirror")
-                    ]
-                    if not justify.children:
-                        # Un-mirroring emptied the node (the flip-twice
-                        # case, where the first flip created it from
-                        # nothing): drop it entirely so a double flip
-                        # restores the pre-flip byte shape instead of
-                        # leaving an empty "(justify)" behind (#4736).
-                        effects.remove(justify)
-                else:
-                    justify.add("mirror")
+            toggle_text_mirror_effects(node)
 
     def is_safe_to_apply(self, strategy: ResolutionStrategy, pcb: PCB) -> bool:
         """Check if applying a strategy is safe.

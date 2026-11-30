@@ -35,6 +35,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `creepage` | HV creepage/clearance census (surface-path distance) |
 | | `finished-width` | Screen nominal and maximum finished track widths for physical and voltage-dependent spacing |
 | | `creepage-export-rules` | Export voltage-domain netclasses + pairwise HV clearance rules so kicad-cli DRC enforces creepage |
+| | `creepage-coverage` | Coverage preflight for a grouped creepage review of a board revision: changed-copper nets and the changed-net/peer pairs a `--pair-groups` selection never requests |
 | | `validate` | Validation tools (schematic-to-PCB sync) |
 | | `validate-footprints` | Validate footprints for pad spacing issues |
 | | `net-status` | Report net connectivity status for a PCB |
@@ -887,6 +888,14 @@ JLCPCB's published +20% upper width applies to the standard and Capability Plus 
 ```json
 {"manufacturer":"jlcpcb","plus_pct":5,"basis":"order_confirmed","source":"Fabricator confirmation for order 123","retrieved":"2026-11-28"}
 ```
+
+The order file may also carry two optional copper-gap thresholds in millimetres, each bound to the stage it describes: `min_artwork_gap_mm` is the fabricator's submitted-artwork minimum and gates the nominal case; `min_finished_gap_mm` is an independently confirmed minimum finished gap and gates the upper case. Both share the order's `basis`/`source`/`retrieved`.
+
+```json
+{"manufacturer":"jlcpcb","plus_pct":5,"basis":"order_confirmed","source":"Fabricator confirmation for order 123","retrieved":"2026-11-28","min_artwork_gap_mm":0.15,"min_finished_gap_mm":0.14}
+```
+
+Each case then carries a `copper_gap` block: a net-independent census of open slits on the unioned per-layer copper, same-net and unlike-net, zone fills included, with layer, nets, witnesses, closest boundaries and the applied width tolerance per finding. `artwork_gap` measures the nominal artwork against the submitted-artwork minimum. `finished_gap_observed` lists upper-case same-net gaps below that same minimum with a count and distance histogram and never gates: an artwork minimum is not a finished-gap contract. `finished_gap_requirement` measures the upper geometry against the confirmed finished-gap minimum and fails the case below it. Incomplete coverage (an unfilled zone, an unsupported pad shape) fails closed. Without both fields `copper_gap` is `{"status": "not_supplied"}`.
 
 The screen widens straight and curved track copper equally on both sides of each centerline on its own layer. It copies the board and project rules to temporary directories. Pads, vias, copper artwork, saved zone fills and mask apertures retain their submitted sizes. Mask bridges and opens are reported separately. Pad etch, mask registration, plating and lower-width ampacity require separate checks.
 
@@ -3499,6 +3508,37 @@ machine consumers need not scrape stderr; failure paths emit
 > each scenario) and use the merged envelope for the `kct creepage` /
 > `kct audit` gate. Teaching the route consumers to difference intervals is
 > #4411 follow-up work.
+
+### `creepage-coverage`
+
+Coverage preflight for a grouped creepage review of a board revision (Issue #10909). `kct creepage --pair-groups` measures exactly the comparisons its group file lists, so a net whose copper changed but which the file lists only as somebody else's peer is measured against nobody, and the screen keeps passing while that net's own spacing against the other peers and the board outline was never requested. The command measures nothing: it lists the nets whose copper changed between two revisions and the changed-net/peer pairs the selection never asks for.
+
+```bash
+kct creepage-coverage origin/main:board.kicad_pcb board.kicad_pcb \
+  --peers peers.json --pair-groups groups.json \
+  --state charged=charged.json --state discharged=discharged.json \
+  --fail-on-missing
+```
+
+Each side is a `.kicad_pcb` path or a git `REV:path` spec, as for `kct pcb diff`. `--peers` (required, repeatable) declares the required peer groups: a JSON object mapping a group name to a list of net names, with `<board edge>` as an ordinary member naming the outline.
+
+```json
+{"storage": ["/CHG", "/STORAGE_POS", "/SRC_NEG"], "line": ["/FUSED_LINE"], "reference": ["/REF_COND"], "edge": ["<board edge>"]}
+```
+
+Every changed-copper net must be compared with every declared peer (itself excepted). A `--pair-groups` file is accepted as the declaration too: its groups become the peers and its comparisons are ignored. `--pair-groups` and `--pair` describe the selection under review, in the `kct creepage` forms. Changed copper means any added, removed or changed track, via, pad, zone outline or zone fill in the `kct pcb diff` of the two boards; silk, mask and outline edits are not triggers, and a pad reassigned between two nets changes both.
+
+Every required pair the selection leaves without a measurement is reported with one reason, never mixed:
+
+| Reason | Meaning | Fix |
+|---|---|---|
+| `absent_conductor` | An endpoint other than `<board edge>` is not on the NEW board or carries no copper there; it outranks the other two | the board or the declaration |
+| `not_requested` | No `--pair-groups` comparison and no `--pair` asks for the pair | add the comparison to the selection |
+| `missing_voltage` | The pair is requested, but in a listed state an endpoint is absent from that state's voltage map (the census reports it as `no_potential`) | add the potential to that state's map |
+
+Repeat `--state NAME=FILE` to name each operating state (`kct creepage --voltage-map` format); a `missing_voltage` pair lists the states it applies to, the other reasons apply to every selected state. Without `--state` no potential is checked.
+
+Exit 0 means the check ran, also when pairs are missing, so an intentional partial screen keeps working; the text report says `COMPLETE` or `INCOMPLETE` either way. `--fail-on-missing` exits 2 instead when any pair is missing, for CI. Exit 1 means an input could not be read. `--format json` carries `changed_nets`, `required_pairs` and `missing_pairs` (see [Machine output](machine-output.md)).
 
 ---
 
