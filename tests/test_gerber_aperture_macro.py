@@ -289,3 +289,149 @@ def test_macro_primitive_rotation_matches_gerbonara(tmp_path):
     assert ours.difference(reference.buffer(0.000005)).is_empty
     assert reference.difference(ours.buffer(0.000005)).is_empty
     assert ours.symmetric_difference(reference).area <= 0.000005 * reference.length
+
+
+PAD_ADD_SQUARE = (
+    "%ADD10RoundRect,0.000000X-2.000000X-2.000000X2.000000X-2.000000X"
+    "2.000000X2.000000X-2.000000X2.000000X0*%"
+)
+PAD_ADD_ROUNDED = (
+    "%ADD10RoundRect,1.000000X-1.000000X-1.000000X1.000000X-1.000000X"
+    "1.000000X1.000000X-1.000000X1.000000X0*%"
+)
+PAD_ADD_DISK = (
+    "%ADD10RoundRect,2.000000X-0.000010X-0.000010X0.000010X-0.000010X"
+    "0.000010X0.000010X-0.000010X0.000010X0*%"
+)
+
+
+def test_zero_radius_roundrect_flash_is_the_exact_square():
+    """Issue #11060: ``$1 = 0`` leaves the square outline; the circles and lines add nothing.
+
+    ``PAD_ADD_SQUARE`` is how KiCad 10 flashes a 4 x 4 mm roundrect land with no
+    corner radius (an explicit ratio 0, or a padstack layer whose ratio was left
+    out): the outline is already the whole square and every circle and line is
+    zero-sized.
+    """
+    from shapely.geometry import box
+
+    source = HEADER + KICAD_ROUNDRECT + PAD_ADD_SQUARE + "D10*X0Y0D03*M02*"
+    image = parse_gerber_geometry(source).geometry
+    assert image.area == pytest.approx(16.0, abs=1e-9)
+    assert image.bounds == pytest.approx((-2.0, -2.0, 2.0, 2.0), abs=1e-9)
+    assert image.symmetric_difference(box(-2, -2, 2, 2)).area == pytest.approx(0.0, abs=1e-9)
+
+
+def test_zero_radius_roundrect_flash_matches_independent_gerbonara(tmp_path):
+    pytest.importorskip("gerbonara", minversion="1.6.3")
+    from tests._mask_gerbonara_oracle import read_native_gerber
+
+    projection = tmp_path / "square.gbr"
+    projection.write_text(HEADER + KICAD_ROUNDRECT + PAD_ADD_SQUARE + "D10*X0Y0D03*M02*")
+    ours = parse_gerber_geometry(projection.read_text()).geometry
+    reference = read_native_gerber(projection)
+    assert reference.area == pytest.approx(16.0, abs=1e-6)
+    assert ours.difference(reference.buffer(0.000005)).is_empty
+    assert reference.difference(ours.buffer(0.000005)).is_empty
+    assert ours.symmetric_difference(reference).area <= 0.000005 * reference.length
+
+
+@pytest.mark.parametrize(
+    ("add", "radius"),
+    [
+        pytest.param(PAD_ADD_ROUNDED, 1.0, id="ratio-0.25"),
+        pytest.param(PAD_ADD_DISK, 2.0, id="ratio-0.5"),
+    ],
+)
+def test_authored_roundrect_ratio_keeps_its_curved_outline(add, radius):
+    """An explicit ratio still rounds the 4 x 4 mm land: ``(4 - pi) r^2`` is cut from its corners.
+
+    ``PAD_ADD_ROUNDED`` (ratio 0.25) is a 2 x 2 mm outline grown by r = 1 mm;
+    ``PAD_ADD_DISK`` (ratio 0.5) a 20 nm square inside four r = 2 mm circles.
+    """
+    image = parse_gerber_geometry(HEADER + KICAD_ROUNDRECT + add + "D10*X0Y0D03*M02*").geometry
+    assert image.area == pytest.approx(16.0 - (4 - math.pi) * radius**2, abs=1e-3)
+    assert image.bounds == pytest.approx((-2.0, -2.0, 2.0, 2.0), abs=2e-5)
+    assert image.covers(_point(0.0, 0.0)) and image.covers(_point(1.9, 0.0))
+    assert not image.covers(_point(1.9, 1.9))
+
+
+@pytest.mark.parametrize(
+    ("add", "message"),
+    [
+        pytest.param(
+            KICAD_ROUNDRECT + "%ADD10RoundRect,-1X-2X-2X2X-2X2X2X-2X2X0*%",
+            "Nonpositive macro circle in macro RoundRect",
+            id="kicad-negative-radius",
+        ),
+        pytest.param(
+            "%AMBad*1,1,-1,0,0*%%ADD10Bad*%", "Nonpositive macro circle in macro Bad", id="circle"
+        ),
+        pytest.param(
+            "%AMBad*1,1,$1+$1,0,0*%%ADD10Bad,-0.5*%",
+            "Nonpositive macro circle in macro Bad",
+            id="circle-negative-parameter",
+        ),
+        pytest.param(
+            "%AMBad*20,1,-1,0,0,1,0,0*%%ADD10Bad*%",
+            "Nonpositive macro line in macro Bad",
+            id="line",
+        ),
+    ],
+)
+def test_negative_macro_size_still_rejects(add, message):
+    """Only a zero size is a no-op; a negative circle diameter or line width stays invalid."""
+    with pytest.raises(GerberGeometryError, match=message):
+        parse_gerber_geometry(HEADER + add + "D10*X0Y0D03*M02*")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        pytest.param("%AMEmpty*1,1,0,0,0*%%ADD10Empty*%", id="circle"),
+        pytest.param("%AMEmpty*1,1,$1,0,0*%%ADD10Empty,0*%", id="circle-parameter"),
+        pytest.param("%AMEmpty*20,1,0,0,0,1,0,0*%%ADD10Empty*%", id="line"),
+        pytest.param("%AMEmpty*1,0,0,0,0*1,1,0,0,0*%%ADD10Empty*%", id="clear-then-dark-circle"),
+        pytest.param("%AMEmpty*1,1,0,0,0*20,1,0,0,0,1,0,0*%%ADD10Empty*%", id="circle-and-line"),
+    ],
+)
+def test_macro_of_only_zero_size_primitives_produces_no_geometry(source):
+    """Zero-area primitives are skipped, so a macro built from nothing else is still empty."""
+    with pytest.raises(GerberGeometryError, match="Macro Empty produced no geometry"):
+        parse_gerber_geometry(HEADER + source + "D10*X0Y0D03*M02*")
+
+
+@pytest.mark.parametrize(
+    ("body", "message"),
+    [
+        pytest.param(
+            "%AMBad*1,1,0,0,0,$9*%", r"Unbound macro parameter in macro Bad: \$9", id="rotation"
+        ),
+        pytest.param(
+            "%AMBad*20,1,0,0,0,1,0,$9*%",
+            r"Unbound macro parameter in macro Bad: \$9",
+            id="line-rotation",
+        ),
+        pytest.param(
+            "%AMBad*1,1,0,0,0,1+2+3*%",
+            "Unsupported arithmetic in macro Bad",
+            id="rotation-arithmetic",
+        ),
+        pytest.param(
+            "%AMBad*1,1,0x0,0,0*%", "Unsupported arithmetic in macro Bad", id="size-arithmetic"
+        ),
+    ],
+)
+def test_zero_size_primitive_still_validates_its_fields(body, message):
+    """A skipped primitive is not an unchecked one: malformed or unbound fields still reject."""
+    with pytest.raises(GerberGeometryError, match=message):
+        parse_gerber_geometry(HEADER + body + "%ADD10Bad*%D10*X0Y0D03*M02*")
+
+
+@pytest.mark.parametrize("kind", ["C,0", "R,0X0", "O,0X0", "P,0X3X0"])
+@pytest.mark.parametrize("use", ["X0Y0D03*", "X0Y0D02*X1000000Y0D01*"], ids=["flash", "stroke"])
+def test_zero_size_standard_aperture_still_rejects_at_use(kind, use):
+    """The macro allowance does not reach standard templates: a zero-size flash or stroke is invalid."""
+    source = HEADER + f"%ADD10{kind}*%" + f"D10*{use}M02*"
+    with pytest.raises(GerberGeometryError, match="Nonpositive aperture"):
+        parse_gerber_geometry(source)

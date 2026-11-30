@@ -14,6 +14,12 @@ horizontal front tracks from x = 11 to 19 mm at y = 15.00 (NET1) and 15.95 mm
 (NET2), a ground via, and the indicated rectangular NET2 pad centred on the
 NET2 track at (15.00, 15.95).  The 0.550 mm rail-to-rail gap sits inside the
 dropped-island band (0.400 < gap < 0.700 mm), so an exposed pair warns.
+
+Issue #11060 adds the back-side control: the tracks on B.Cu, the NET2 one short
+(13.23 to 14.50 mm), under a plated 4 x 4 mm roundrect NET2 land whose
+back-side padstack layer carries the given ``(roundrect_rratio ...)`` token.
+KiCad plots an omitted ratio as the square it writes on save, so that row must
+match an explicit zero through both the pair iterator and the public check.
 """
 
 from __future__ import annotations
@@ -68,6 +74,7 @@ def _probe(
     net2_run: tuple[float, float] = (11.0, 19.0),
     track_layer: str = "F.Cu",
     padstack: str = "",
+    front_rratio: str | None = None,
 ) -> PCB:
     """The issue's probe board; ``pad_size`` absent places no pad."""
     pcb = PCB.create(width=50, height=40, layers=4 if padstack else 2, center=False)
@@ -83,12 +90,13 @@ def _probe(
         # which is how KiCad serialises a rotated footprint.
         pad_at = f"(at 0 0 {pad_rotation})" if pad_rotation else "(at 0 0)"
         pad_type, drill = ("thru_hole", "(drill 0.3)") if padstack else ("smd", "")
+        rounding = f" (roundrect_rratio {front_rratio})" if front_rratio is not None else ""
         pcb._sexp.append(
             parse_string(
                 f'(footprint "Probe:Pad" (layer "F.Cu") (at {pad_center[0]} {pad_center[1]} '
                 f'{pad_rotation}) (property "Reference" "C6" (at 0 0) (layer "F.Fab")) '
                 f'(pad "1" {pad_type} {pad_shape} {pad_at} (size {pad_size}) {drill} '
-                f'(layers "{pad_layer}") (net {number} "{pad_net}") {padstack}))'
+                f'(layers "{pad_layer}"){rounding} (net {number} "{pad_net}") {padstack}))'
             )
         )
     pcb._sexp.append(parse_string(ZONE.replace('"F.Cu"', f'"{track_layer}"')))
@@ -141,6 +149,77 @@ def test_custom_padstack_resolves_named_inner_layers(tmp_path, capsys, layer, wa
     )
     _probe(tmp_path, "1 0.8", "*.Cu", track_layer=layer, padstack=stack)
     assert _public_pour_slot_count(tmp_path / "probe.kicad_pcb", capsys) == warnings
+
+
+BACK_RATIO_MATRIX = [
+    pytest.param("", True, 0, id="omitted"),
+    pytest.param("(roundrect_rratio 0)", True, 0, id="zero"),
+    pytest.param("(roundrect_rratio 0.25)", True, 1, id="quarter"),
+    pytest.param("(roundrect_rratio 0.5)", True, 1, id="half"),
+    pytest.param("", False, 0, id="omitted-no-track"),
+    pytest.param("(roundrect_rratio 0)", False, 0, id="zero-no-track"),
+    pytest.param("(roundrect_rratio 0.25)", False, 0, id="quarter-no-track"),
+    pytest.param("(roundrect_rratio 0.5)", False, 0, id="half-no-track"),
+]
+
+
+def _roundrect_back_probe(
+    tmp_path: Path, back_ratio: str, front_ratio: str, net2_track: bool
+) -> PCB:
+    """The issue's plated 4 x 4 mm land: rounded front, square inner layer and the back land.
+
+    The NET2 pad sits at (15, 17.72) below a short NET2 track from x = 13.23 to
+    14.50, so a square back land covers the track and a rounded one exposes its
+    left end.  ``front_ratio`` is the front land's own ``(roundrect_rratio)``.
+    """
+    stack = (
+        '(padstack (mode front_inner_back) (layer "Inner" (shape rect) (size 4 4)) '
+        f'(layer "B.Cu" (shape roundrect) (size 4 4){back_ratio}))'
+    )
+    return _probe(
+        tmp_path,
+        "4 4",
+        "*.Cu",
+        net2_track,
+        pad_shape="roundrect",
+        pad_center=(15.0, 17.72),
+        net2_run=(13.23, 14.50),
+        track_layer="B.Cu",
+        padstack=stack,
+        front_rratio=front_ratio,
+    )
+
+
+@pytest.mark.parametrize("front_ratio", ["0.1", "0.5"])
+@pytest.mark.parametrize(("back_ratio", "net2_track", "warnings"), BACK_RATIO_MATRIX)
+def test_back_land_rounds_only_by_its_own_ratio_through_the_pair_iterator(
+    tmp_path, back_ratio, net2_track, warnings, front_ratio
+):
+    """Issue #11060: an omitted back ratio is KiCad's square, whatever the front land's ratio.
+
+    ``BACK_RATIO_MATRIX`` is the back land's ``(roundrect_rratio)`` token (empty
+    omits it), the NET2 track's presence and the expected warnings.  Omitted and
+    ``0`` are the same copper before and after KiCad saves the board (it writes
+    an explicit zero), so neither warns; an authored 0.25 or 0.5 exposes the
+    track's end and keeps its warning.
+    """
+    pairs = _pairs(_roundrect_back_probe(tmp_path, back_ratio, front_ratio, net2_track))
+    assert len(pairs) == warnings, (back_ratio, front_ratio, net2_track)
+    if pairs:
+        assert pairs[0].gap == pytest.approx(0.55)
+
+
+@pytest.mark.parametrize("front_ratio", ["0.1", "0.5"])
+@pytest.mark.parametrize(("back_ratio", "net2_track", "warnings"), BACK_RATIO_MATRIX)
+def test_back_land_rounds_only_by_its_own_ratio_through_the_public_check(
+    tmp_path, capsys, back_ratio, net2_track, warnings, front_ratio
+):
+    _roundrect_back_probe(tmp_path, back_ratio, front_ratio, net2_track)
+    assert _public_pour_slot_count(tmp_path / "probe.kicad_pcb", capsys) == warnings, (
+        back_ratio,
+        front_ratio,
+        net2_track,
+    )
 
 
 @pytest.mark.parametrize(("name", "pad", "layer", "track", "warnings"), CONTROL_MATRIX)

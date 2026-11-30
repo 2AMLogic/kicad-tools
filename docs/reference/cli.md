@@ -2209,10 +2209,14 @@ The tolerance in force for a path is resolved in this order:
   `manufacturer_profile`), the worst `status`, and one `elements` entry per
   piece of copper judged holding `artwork_width_mm`, `wire_credit_mm`,
   `derated_width_mm`, `required_width_mm`, `copper_weight_oz`,
-  `layer_class` and `location` (a group's layers under `members`). The
-  record's `tolerance` and `tolerance_source` are those of the element that
-  decides its `status`, and every `elements` entry (and a group's `members`
-  entries) also carries the `tolerance` and `tolerance_source` of the bound
+  `layer_class` and `location` (a group's layers under `members`). In both
+  path and operating-case reports, `segment_uuid` on a `track` entry identifies
+  the original track in the editable `.kicad_pcb`. Clipped spans of one track
+  share its UUID. Tracks without a UUID, synthetic `joint` entries and aggregate
+  `group` entries omit the field. The record's `tolerance` and `tolerance_source`
+  are those of the element that decides its `status`, and every `elements`
+  entry (and a group's `members` entries) also carries the `tolerance` and
+  `tolerance_source` of the bound
   behind its own `derated_width_mm` (issue #10839), so a path with a
   floor-governed bar and a fallback-governed neck reports each width with
   the data that produced it.
@@ -2333,6 +2337,8 @@ With `VOUT_LOAD` declaring `"pulsed_a": 6.0` and `VOUT_HOLDUP`
 `"pulsed_a": 4.0`, both at `"duty_cycle": 0.1`, the `burst` case puts 1.0 A
 on the shared feed between pulses and 10 A at the coincident peak, and
 sizes the feed for their 3.30 A RMS (`sqrt(0.1*10² + 0.9*1²)`).
+The example omits pulse durations, so the shared-feed fusing check also
+reports the missing durations for both contributors.
 
 `pulse_overlap` is read only where two or more pulsed members share copper.
 A lone pulsed member needs none: that copper is judged at its RMS when the
@@ -2346,9 +2352,16 @@ With two or more pulsed members on shared copper:
 | `"disjoint"` | At most one pulse is up at a time. | A `duty_cycle` on every pulsed path, summing to at most 1. |
 
 When the duty-cycle requirement is not met, only the steady sum is checked
-and a `warning` reports what is missing. Fusing is never combined: the
-Onderdonk check (`pulse_duration_s`) stays a per-path check at each path's
-own `pulsed_a`.
+and a `warning` reports what is missing.
+
+The Onderdonk check also evaluates shared traces at minimum finished
+copper width, including reinforcement only along the bonded length.
+A single pulse includes the other members' steady current. Coincident
+pulses of equal duration add with their traversal signs. For disjoint
+pulses the check uses the individual event with the greatest I²t.
+A warning identifies missing durations, ambiguous traversal, unequal
+coincident pulse edges, or an unknown split between parallel conductors.
+The per-path checks still run on every arm.
 
 ##### Low-current tap on a verified doubled rail (`branch_check`)
 
