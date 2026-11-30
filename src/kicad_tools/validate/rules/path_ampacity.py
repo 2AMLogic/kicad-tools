@@ -149,6 +149,7 @@ from kicad_tools.physics.ampacity import (
 from kicad_tools.physics.constants import copper_thickness_from_oz
 from kicad_tools.physics.wire_gauge import bare_copper_diameter_mm
 
+from ..parallel_thermal import estimate_parallel_members
 from ..violations import DRCResults, DRCViolation
 from .base import DRCRule
 from .reinforcement_incomplete import ANCHOR_ON_LEG_SLACK_MM, WiredLeg
@@ -778,7 +779,13 @@ class PathAmpacityRule(DRCRule):
                     )
                     if fusing is not None:
                         results.add(fusing)
-            self._finish_screening(screening, elements)
+            width_status = self._finish_screening(screening, elements)
+            if resolution.parallel_groups:
+                over_target = self._check_parallel_members(
+                    pcb, resolution, binding, thermal, screening, results
+                )
+                if over_target and width_status == "pass":
+                    screening["status"] = "parallel_member_over_target"
 
         if self.cases:
             self._check_cases(pcb, design_rules, audit, wire_areas, results, tolerance_by_spec)
@@ -796,6 +803,92 @@ class PathAmpacityRule(DRCRule):
     # ------------------------------------------------------------------
     # Finished-width screening (Issue #10803)
     # ------------------------------------------------------------------
+
+    def _check_parallel_members(
+        self,
+        pcb: PCB,
+        resolution: PathResolution,
+        binding: _ToleranceBinding,
+        thermal: ThermalDesignCurrent,
+        screening: dict[str, object],
+        results: DRCResults,
+    ) -> bool:
+        from kicad_tools.manufacturers import canonical_manufacturer_id
+        from kicad_tools.manufacturers.base import load_trace_width_tolerance
+
+        spec = resolution.spec
+        upper = binding.tolerance
+        # DesignRules projects the catalog declaration onto its lower bound.
+        # Recover the upper bound only when this is the same declaration.
+        if (
+            upper
+            and upper.upper_bound is None
+            and binding.source == TOLERANCE_SOURCE_MANUFACTURER
+            and self.manufacturer_id
+        ):
+            catalog_id = canonical_manufacturer_id(self.manufacturer_id).replace("-", "_")
+            catalog = load_trace_width_tolerance(catalog_id)
+            if catalog is not None and catalog.lower_only() == upper:
+                upper = catalog
+        reports = []
+        over_target = False
+        for group in resolution.parallel_groups:
+            estimate = estimate_parallel_members(
+                pcb,
+                resolution,
+                group,
+                thermal.current_a,
+                binding.tolerance,
+                binding.fallback,
+                upper,
+                wired=any(leg.net == spec.net_name for leg in self.wired_legs),
+                nominal_only=not self.apply_trace_width_tolerance,
+            )
+            reports.append(estimate.to_dict())
+            if estimate.status == "over_target":
+                over_target = True
+                member = max(estimate.members, key=lambda m: m.hottest_case()[1].estimated_rise_c)
+                scenario, point = member.hottest_case()
+                section = member.sections[point.limiting_section_index]
+                location = tuple(
+                    (a + b) / 2 for a, b in zip(section.start, section.end, strict=True)
+                )
+                results.add(
+                    DRCViolation(
+                        rule_id=self.rule_id,
+                        severity="error",
+                        layer=member.layer,
+                        items=(spec.name, spec.net_name, "parallel member thermal estimate"),
+                        location=(location[0], location[1]),
+                        actual_value=point.estimated_rise_c,
+                        required_value=estimate.target_rise_c,
+                        value_unit="°C",
+                        nets=(spec.net_name,),
+                        message=(
+                            f"Current path {spec.name!r} on {member.layer} has an estimated "
+                            f"IPC-2221 rise of {point.estimated_rise_c:.2f} °C against "
+                            f"{estimate.target_rise_c:g} °C at {point.current_a:.3f} A "
+                            f"({scenario.replace('_', ' ')}, {point.limiting_width_mm:.3f} mm "
+                            "limiting section, equipotential terminals)."
+                        ),
+                    )
+                )
+            if estimate.limitation:
+                # Mark a segment of the group whose current sharing is uncertain.
+                first = group.branches[0][0]
+                results.add(
+                    DRCViolation(
+                        rule_id=self.rule_id,
+                        severity="info",
+                        layer=first.layer,
+                        location=self._segment_midpoint(first),
+                        nets=(spec.net_name,),
+                        items=(spec.name, spec.net_name, "parallel member thermal estimate"),
+                        message=f"Current path {spec.name!r} parallel member screening. {estimate.limitation}",
+                    )
+                )
+        screening["parallel_thermal"] = reports
+        return over_target
 
     def _resolve_tolerance(
         self, spec: CurrentPathSpec, design_rules: DesignRules, results: DRCResults
@@ -2119,6 +2212,8 @@ class PathAmpacityRule(DRCRule):
         spec = resolution.spec
         status = resolution.status
         reason = resolution.reason + describe_witness(resolution.witness, origin)
+        if status == "ambiguous":
+            reason += ". Per-member current sharing is indeterminate."
         return DRCViolation(
             rule_id=self.rule_id,
             severity="error",
