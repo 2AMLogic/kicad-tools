@@ -890,6 +890,14 @@ JLCPCB's published +20% upper width applies to the standard and Capability Plus 
 {"manufacturer":"jlcpcb","plus_pct":5,"basis":"order_confirmed","source":"Fabricator confirmation for order 123","retrieved":"2026-11-28"}
 ```
 
+The order file may also carry two optional copper-gap thresholds in millimetres, each bound to the stage it describes: `min_artwork_gap_mm` is the fabricator's submitted-artwork minimum and gates the nominal case; `min_finished_gap_mm` is an independently confirmed minimum finished gap and gates the upper case. Both share the order's `basis`/`source`/`retrieved`.
+
+```json
+{"manufacturer":"jlcpcb","plus_pct":5,"basis":"order_confirmed","source":"Fabricator confirmation for order 123","retrieved":"2026-11-28","min_artwork_gap_mm":0.15,"min_finished_gap_mm":0.14}
+```
+
+Each case then carries a `copper_gap` block: a net-independent census of open slits on the unioned per-layer copper, same-net and unlike-net, zone fills included, with layer, nets, witnesses, closest boundaries and the applied width tolerance per finding. `artwork_gap` measures the nominal artwork against the submitted-artwork minimum. `finished_gap_observed` lists upper-case same-net gaps below that same minimum with a count and distance histogram and never gates: an artwork minimum is not a finished-gap contract. `finished_gap_requirement` measures the upper geometry against the confirmed finished-gap minimum and fails the case below it. Incomplete coverage (an unfilled zone, an unsupported pad shape) fails closed. Without both fields `copper_gap` is `{"status": "not_supplied"}`.
+
 The screen widens straight and curved track copper equally on both sides of each centerline on its own layer. It copies the board and project rules to temporary directories. Pads, vias, copper artwork, saved zone fills and mask apertures retain their submitted sizes. Mask bridges and opens are reported separately. Pad etch, mask registration, plating and lower-width ampacity require separate checks.
 
 The receipt includes the process and source, each track's widths and identity, the board and rule hashes, native witnesses, and distances and requirements for each state. A negative signed gap between two straight tracks records overlap in millimetres. Exit 0 means both cases passed the selected screens, exit 1 means a case failed, and exit 2 means the screen could not run. The native receipt uses the pinned KiCad release. On a host with a different release, run with `KCT_KICAD_DOCKER=1`.
@@ -2126,11 +2134,11 @@ apart:
 Both are errors, so `kct check` fails either way; `margin_status` rides on
 the finding in `--format json` and is never part of its waiver key, so an
 existing waiver for the copper keeps matching whichever class it is. The
-message of either finding states the artwork width, the tolerance assumed
-and its provenance, the copper weight and layer class, the derated width and
-the required width together. Only the PCB copper is derated: a buttress
-wire's cross-section credit (`reinforcement_eligible` with a placed wire) is
-added whole.
+message of either finding states the artwork width, the tolerance that gave
+the finished width and its provenance, the copper weight and layer class,
+the derated width and the required width together. Only the PCB copper is
+derated: a buttress wire's cross-section credit (`reinforcement_eligible`
+with a placed wire) is added whole.
 
 The tolerance in force for a path is resolved in this order:
 
@@ -2174,6 +2182,13 @@ The tolerance in force for a path is resolved in this order:
   −20 %, not over-derated to 5.45 mm; a narrower one, a single-sided neck,
   takes the fallback bound outright, or its own artwork width when there is
   none. With no fallback at all the floor alone is the bound.
+- **A finding cites the bound that gave the figure it reports** (issue
+  #10839). A class floor governs only copper at or above it; a neck below it
+  is derated by the fallback, so the finding and the record attribute that
+  width to the fallback and its own provenance -- `order_default` or
+  `manufacturer_profile` -- never to the `trace_class` entry it superseded.
+  On a path whose pieces of copper are governed by different bounds, each
+  reported width carries its own.
 - **Provenance is mandatory.** Every entry carries `source`, `retrieved`
   (an ISO date) and `basis`, one of `capability_page` (the fab's published
   figure) or `order_confirmed` (a minimum the fab confirmed for this
@@ -2202,7 +2217,13 @@ The tolerance in force for a path is resolved in this order:
   `manufacturer_profile`), the worst `status`, and one `elements` entry per
   piece of copper judged holding `artwork_width_mm`, `wire_credit_mm`,
   `derated_width_mm`, `required_width_mm`, `copper_weight_oz`,
-  `layer_class` and `location` (a group's layers under `members`).
+  `layer_class` and `location` (a group's layers under `members`). The
+  record's `tolerance` and `tolerance_source` are those of the element that
+  decides its `status`, and every `elements` entry (and a group's `members`
+  entries) also carries the `tolerance` and `tolerance_source` of the bound
+  behind its own `derated_width_mm` (issue #10839), so a path with a
+  floor-governed bar and a fallback-governed neck reports each width with
+  the data that produced it.
   `kct check --verbose` prints the same figures as a table.
 
 ##### Operating cases: paths active at the same time (`cases`)

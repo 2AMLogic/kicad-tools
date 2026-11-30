@@ -344,6 +344,98 @@ def test_raw_node_helpers_count_texts():
 
 
 # ---------------------------------------------------------------------------
+# The keep-upright turn reaches the parsed justify too (Issue #10930)
+# ---------------------------------------------------------------------------
+
+_KEEP_UPRIGHT_JUSTIFY = """(kicad_pcb (version 20240108) (generator pcbnew)
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal))
+  (footprint "T:T" (layer "F.Cu") (uuid "fp") (at 10 10)
+    (fp_text user "L200" (at 0 -1 200) (layer "F.SilkS") (uuid "a1")
+      (effects (font (size 1 1)) (justify left)))
+    (fp_text user "RT270" (at 0 -1 270) (layer "F.SilkS") (uuid "a2")
+      (effects (font (size 1 1)) (justify right top)))
+    (fp_text user "BM180_MIRROR" (at 0 -1 180) (layer "F.SilkS") (uuid "a3")
+      (effects (font (size 1 1)) (justify bottom mirror)))
+    (fp_text user "MIRROR_LB300" (at 0 -1 300) (layer "F.SilkS") (uuid "a4")
+      (effects (font (size 1 1)) (justify mirror left bottom)))
+    (fp_text user "C200" (at 0 -1 200) (layer "F.SilkS") (uuid "a5")
+      (effects (font (size 1 1))))
+    (fp_text user "L179" (at 0 -1 179) (layer "F.SilkS") (uuid "a6")
+      (effects (font (size 1 1)) (justify left)))
+    (fp_text user "LT300_UNLOCKED" (at 0 -1 300) (layer "F.SilkS") (uuid "a7") (unlocked yes)
+      (effects (font (size 1 1)) (justify left top)))
+  )
+)
+"""
+
+
+def _node_justify(fp: Footprint) -> dict[str, tuple[str, ...]]:
+    """``uuid -> (justify ...)`` tokens of *fp*'s text nodes, in file order."""
+    out: dict[str, tuple[str, ...]] = {}
+    for child in fp._sexp_node.iter_children():
+        if child.tag not in ("property", "fp_text"):
+            continue
+        effects = child.find_child("effects")
+        justify = effects.find_child("justify") if effects is not None else None
+        out[child.find_child("uuid").get_string(0)] = tuple(justify.values) if justify else ()
+    return out
+
+
+def _model_justify(pcb: PCB) -> dict[tuple[str, str], list[str]]:
+    """AE1's parsed ``Footprint.texts`` justifications, keyed like
+    ``_assert_model_texts_match``."""
+    return {(t.text_type, t.text): sorted(t.justify) for t in _ae1(pcb).texts}
+
+
+def _without_mirror(justify: dict) -> dict:
+    return {
+        key: [token for token in tokens if token != "mirror"] for key, tokens in justify.items()
+    }
+
+
+def test_keep_texts_upright_swaps_parsed_justify_with_the_node():
+    """The in-memory loop swaps ``FootprintText.justify`` with the same
+    ``_JUSTIFY_SWAP`` the node walk uses, so ``fp.texts`` and the node agree
+    on every text, turned or not (Issue #10930)."""
+    fp = PCB(parse_string(_KEEP_UPRIGHT_JUSTIFY)).footprints[0]
+    assert fp.keep_texts_upright() == 5
+    assert {t.text: t.justify for t in fp.texts} == {
+        "L200": ("right",),
+        "RT270": ("left", "bottom"),
+        "BM180_MIRROR": ("top", "mirror"),
+        "MIRROR_LB300": ("mirror", "right", "top"),
+        "C200": (),
+        "L179": ("left",),
+        "LT300_UNLOCKED": ("left", "top"),
+    }
+    assert [t.rotation for t in fp.texts] == pytest.approx([20, 90, 0, 120, 20, 179, 300])
+    node = _node_justify(fp)
+    for text in fp.texts:
+        assert text.justify == node[text.uuid], text.text
+
+
+def test_rotate_turned_text_justify_matches_pcbnew():
+    """pcbnew's ``Rotate(200)`` golden swaps the turned ``KU_R0`` (``right ->
+    left``) and ``KU_L45`` (``left top -> right bottom``) and leaves the
+    unlocked ``FREE_*`` alone; the parsed texts must say the same, without a
+    reload (Issue #10930)."""
+    pcb = PCB.load(str(BASE))
+    _rotate_strategy(pcb, 200.0)
+    assert _model_justify(pcb) == _model_justify(_golden("rotate_tool200"))
+
+
+def test_mirror_turned_text_justify_matches_pcbnew():
+    """The mirror strategy's keep-upright step reaches the parsed texts too:
+    the non-``mirror`` tokens of ``flip_lr`` match pcbnew.  (The ``mirror``
+    token itself is the flip's, not the turn's -- Issue #10918.)"""
+    pcb = PCB.load(str(BASE))
+    _op_flip_lr(pcb)
+    assert _without_mirror(_model_justify(pcb)) == _without_mirror(
+        _model_justify(_golden("flip_lr"))
+    )
+
+
+# ---------------------------------------------------------------------------
 # Every rotate/flip path reaches the same result
 # ---------------------------------------------------------------------------
 
