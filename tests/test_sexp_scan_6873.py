@@ -50,3 +50,24 @@ def test_source_span_marks_exactly_the_root_children(prefix):
     ]
     assert source_span(root) is None
     assert source_span(root.children[-2].children[-1]) is None  # nested (at ...)
+
+
+def test_tracked_nested_spans_slice_the_original_schematic():
+    definition = '(symbol "µdriver" (property "p" "text (with parentheses)") ())'
+    source = f"(kicad_sch\n  (lib_symbols {definition}))"
+    root = parse_string(source, track_positions=True)
+    library = root.find("lib_symbols")
+    symbol = library.find("symbol")
+    prop = symbol.find("property")
+    empty = symbol.children[-1]
+
+    for node, original in (
+        (library, f"(lib_symbols {definition})"),
+        (symbol, definition),
+        (prop, '(property "p" "text (with parentheses)")'),
+        (empty, "()"),
+    ):
+        start, end = source_span(node)
+        assert source[start:end] == original
+    assert source_span(root) is None
+    assert source_span(symbol.children[0]) is None

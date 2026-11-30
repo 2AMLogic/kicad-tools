@@ -102,11 +102,8 @@ class SExp:
         "_line",
         "_column",
         # ``(start, end)`` offsets of this node in the parsed source text.
-        # Set only on the direct children of a parsed document's root (a
-        # board's footprints, zones, segments, ...); ``None`` elsewhere.  Read
-        # it with :func:`source_span`.  Lets text-level consumers slice a
-        # top-level item exactly where the parser found it (Issue #6873)
-        # instead of re-finding it with a regex that cannot see strings.
+        # Direct child lists always retain offsets. Position tracking also
+        # retains them on nested lists for exact edits within an item.
         "_source_span",
     )
 
@@ -1423,7 +1420,7 @@ class Parser:
             node = self._parse_atom()
 
         _retain_arc_source(node, text, start_pos, self.pos)
-        if self._depth == 1 and char == "(":
+        if char == "(" and (self._depth == 1 or (self._track_positions and self._depth > 1)):
             node._source_span = (start_pos, self.pos)
 
         # Set position if tracking is enabled
@@ -1667,11 +1664,10 @@ def _looks_like_file_path(text: str) -> bool:
 def source_span(node: SExp) -> tuple[int, int] | None:
     """Return ``(start, end)`` of *node* in the text it was parsed from.
 
-    Available for the direct children of a parsed document's root only
-    (Issue #6873); ``None`` for any other node, including programmatically
-    built ones.  ``text[start:end]`` is the node's exact source, from its
-    ``(`` to its matching ``)``.  The offsets refer to the string handed to
-    the parser, so slice that same string.
+    Direct child lists of the root always have offsets. With
+    ``track_positions=True``, nested lists also have offsets in the original
+    source string. The root, atoms and programmatically built nodes have none.
+    The slice ``text[start:end]`` includes both parentheses of the list.
     """
     return node._source_span
 
