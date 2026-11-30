@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from kicad_tools.cli.runner import find_kicad_cli
+from kicad_tools.operations.netlist import component_properties
 from kicad_tools.sexp import SExp, parse_string
 
 
@@ -55,7 +56,6 @@ class Component:
         footprint = ""
         lib_id = ""
         sheet_path = ""
-        properties = {}
 
         if ref_node := sexp.find("ref"):
             ref = ref_node.get_string(0) or ""
@@ -75,21 +75,13 @@ class Component:
         if (sheet_node := sexp.find("sheetpath")) and (names := sheet_node.find("names")):
             sheet_path = names.get_string(0) or ""
 
-        # Parse properties
-        if sexp.find("property"):
-            for prop in sexp.find_all("property"):
-                prop_name = prop.get_string(0)
-                prop_value = prop.get_string(1)
-                if prop_name and prop_value:
-                    properties[prop_name] = prop_value
-
         return cls(
             reference=ref,
             value=value,
             footprint=footprint,
             lib_id=lib_id,
             sheet_path=sheet_path,
-            properties=properties,
+            properties=component_properties(sexp),
         )
 
 
