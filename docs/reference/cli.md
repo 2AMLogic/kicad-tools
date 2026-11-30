@@ -2446,6 +2446,114 @@ A warning identifies missing durations, ambiguous traversal, unequal
 coincident pulse edges, or an unknown split between parallel conductors.
 The per-path checks still run on every arm.
 
+##### Operating loops: a return through off-board conductors (`loops`)
+
+A load's neutral carries exactly what its line carries, but the return
+often leaves the board: two PCB spans on different nets, joined by a harness
+wire. No net matching can recover that topology, so a return declared at its
+continuous rating passes while the loop's pulsed RMS goes unchecked
+(issue #11176). The sidecar's object form takes an optional top-level
+`loops` list: a named operating load loop states **one** waveform and the
+chain of sections it flows through, and every PCB section is judged at that
+waveform.
+
+```json
+{
+  "paths": [
+    {"name": "OUTLET_LINE", "net": "/OUTLET",
+     "source": {"ref": "J1", "pad": "1"}, "sink": {"ref": "J2", "pad": "1"},
+     "continuous_a": 15.1, "pulsed_a": 45.0, "duty_cycle": 0.2, "pulse_duration_s": 0.0005},
+    {"name": "RET_OUT", "net": "/RETOUT",
+     "source": {"ref": "J2", "pad": "2"}, "sink": {"ref": "J2", "pad": "4"},
+     "continuous_a": 15.0},
+    {"name": "RET_MAIN", "net": "/RETMAIN",
+     "source": {"ref": "J1", "pad": "4"}, "sink": {"ref": "J1", "pad": "2"},
+     "continuous_a": 15.0},
+    {"name": "GEN_NEUTRAL", "net": "/RETMAIN",
+     "source": {"ref": "J1", "pad": "2"}, "sink": {"ref": "J1", "pad": "3"},
+     "continuous_a": 15.1},
+    {"name": "STORE_NEUTRAL", "net": "/RETMAIN",
+     "source": {"ref": "J1", "pad": "5"}, "sink": {"ref": "J1", "pad": "2"},
+     "continuous_a": 0.01, "pulsed_a": 29.9, "duty_cycle": 0.2, "pulse_duration_s": 0.0005}
+  ],
+  "loops": [
+    {
+      "name": "OUTLET",
+      "notes": "generator 15 A plus 30 A of stored-energy support at 20% duty",
+      "continuous_a": 15.1, "pulsed_a": 45.0,
+      "duty_cycle": 0.2, "pulse_duration_s": 0.0005,
+      "forward": [{"path": "OUTLET_LINE", "direction": "forward"}],
+      "return": [
+        {"path": "RET_OUT", "direction": "forward"},
+        {"conductor": "NEUTRAL_HARNESS"},
+        {"path": "RET_MAIN", "direction": "forward"}
+      ],
+      "division": {"at": {"ref": "J1", "pad": "2"},
+                   "branches": ["GEN_NEUTRAL", "STORE_NEUTRAL"]},
+      "conductors": [
+        {"name": "NEUTRAL_HARNESS",
+         "from": {"ref": "J2", "pad": "4"}, "to": {"ref": "J1", "pad": "4"},
+         "rating_a": 60.0,
+         "notes": "insulated 10 AWG wire, off-board"}
+      ]
+    }
+  ]
+}
+```
+
+- **Sections.** `forward` and `return` list the loop's sections in travel
+  order, from the source to the load and back. A `path` section names a
+  declared path and the `direction` the loop current crosses it in:
+  `"forward"` from that path's `source` to its `sink`, `"reverse"` the other
+  way. A `conductor` section names one of the loop's `conductors`. Each
+  section must begin where the previous one ended.
+- **External conductors.** A `conductors` entry is a named conductor off
+  the board -- a harness wire, bus bar or cable -- with the two pads it
+  joins (`from` the pad the loop current enters at, `to` the pad it leaves
+  at) and an optional continuous `rating_a`. The declaration is the only
+  thing that can connect two board nets: the check never infers it.
+- **What is judged.** Every PCB section of the loop is sized, under the
+  same IPC-2221 and Onderdonk checks as a path, at the **loop's** waveform:
+  `RET_OUT` and `RET_MAIN` above are each judged at the 24.24 A RMS of
+  45 A at 20 % duty over 15.1 A, not at their own 15 A. Copper the per-path
+  checks already judged at an equal or higher current is not reported twice.
+  The waveform arithmetic is the same one a path uses, so assigning the
+  waveform to every span by hand and declaring a loop give identical
+  per-section measurements.
+- **Distinct results.** A chain that does not connect is reported by cause:
+  two PCB sections with nothing declared between them is a *missing span*
+  (`nothing connects J2.4 ... to J1.4`); a section or conductor written the
+  wrong way round is a *polarity* error naming the `direction` to change or
+  the `from`/`to` to reverse; a conductor ending on the wrong pad is an
+  *endpoint* error naming both pads. A path declared below the loop's
+  thermal current is reported as *understated* (`carries 24.24A RMS ... but
+  path 'RET_OUT' is declared for 15A continuous`), and a path declaring a
+  different `duty_cycle` for the same pulse as a *conflict*. A path
+  declaring **more** than the loop is left alone: another loop may share the
+  section. The findings on sections that can be evaluated are kept when
+  another part of the chain is broken.
+- **Qualification.** A conductor with no `rating_a` is legal and reported
+  as `unqualified` (a `warning`): it was not checked. One rated below the
+  loop's thermal current is an `error`.
+- **The division.** An optional `division` names the pad the return reaches
+  before it splits (`at`) and the declared paths it splits into
+  (`branches`). The return chain must end at `at`, every branch must attach
+  there, and the branches' declared currents -- `continuous_a` between
+  pulses, `pulsed_a` (else `continuous_a`) at the peak -- must sum to the
+  loop's. A `division` that does not account for the loop is an `error`.
+- **What a sound loop reports.** An `info` finding states the waveform, each
+  section with the pads the current enters and leaves at, where the return
+  divides and into which branches, and a screening record per PCB section
+  carries the same figures (`loop_current_a`, `loop_basis`, `pulse_duration_s`,
+  `entry`, `exit`) for `--format json`. A loop with a pulse but no
+  `pulse_duration_s` adds a `warning` that fusing was not checked.
+- **Strict records.** A loop record carrying a key it does not define, a
+  section with both `path` and `conductor` (or neither), a `path` section
+  without a valid `direction`, a conductor whose `from` and `to` are the same
+  pad, a repeated loop or conductor name, or an incoherent waveform is
+  rejected when the sidecar loads -- never ignored. A sidecar without
+  `loops` is unchanged, and `kct route` re-emits `loops` next to the paths.
+
 ##### Low-current tap on a verified doubled rail (`branch_check`)
 
 A voltage probe on a power rail that is doubled onto two layers is the one

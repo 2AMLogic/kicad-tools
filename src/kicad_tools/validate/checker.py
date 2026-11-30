@@ -47,6 +47,7 @@ if TYPE_CHECKING:
     from kicad_tools.router.current_paths import (
         CurrentPathSpec,
         OperatingCase,
+        OperatingLoop,
         TraceWidthToleranceOverrides,
     )
     from kicad_tools.router.diffpair_detection import DetectedPair
@@ -162,6 +163,7 @@ class DRCChecker:
         declared_reference_height_mm: float | None = None,
         prove_pour_stubs: bool = False,
         current_path_cases: Sequence[OperatingCase] | None = None,
+        current_loops: Sequence[OperatingLoop] | None = None,
         trace_width_tolerances: TraceWidthToleranceOverrides | None = None,
         apply_trace_width_tolerance: bool = True,
     ) -> None:
@@ -290,6 +292,10 @@ class DRCChecker:
                 threaded into :meth:`check_path_ampacity`. ``None`` leaves
                 the manufacturer profile's ``trace_width_tolerance`` as the
                 only process-level figure.
+            current_loops: The sidecar's operating load loops (Issue #11176):
+                forward and return chains through named conductors off the
+                board, each judged at the loop's waveform by
+                :meth:`check_path_ampacity`. ``None``/empty checks no loop.
             apply_trace_width_tolerance: ``False`` keeps
                 :meth:`check_path_ampacity` at nominal artwork width with no
                 tolerance warning -- for callers that size copper nominally
@@ -354,6 +360,9 @@ class DRCChecker:
         self.current_path_cases: list[OperatingCase] = (
             list(current_path_cases) if current_path_cases else []
         )
+        # Issue #11176: operating load loops of the same sidecar, whose
+        # return leaves the board through declared external conductors.
+        self.current_loops: list[OperatingLoop] = list(current_loops) if current_loops else []
         # Issue #10803: the sidecar's order-level / per-trace-class
         # finished-width tolerances, and whether ``check_path_ampacity``
         # screens at the finished-width lower bound at all.
@@ -1635,6 +1644,7 @@ class DRCChecker:
         rule = PathAmpacityRule(
             specs=self.current_path_specs,
             cases=self.current_path_cases,
+            loops=self.current_loops,
             trace_width_tolerances=self.trace_width_tolerances,
             manufacturer_id=self.manufacturer,
             apply_trace_width_tolerance=self.apply_trace_width_tolerance,

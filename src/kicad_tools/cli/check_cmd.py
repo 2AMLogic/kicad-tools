@@ -67,6 +67,7 @@ from kicad_tools.physics.stackup import stackup_copper_oz
 from kicad_tools.router.current_paths import (
     CurrentPathSpec,
     OperatingCase,
+    OperatingLoop,
     TraceWidthToleranceOverrides,
     current_paths_sidecar_candidates,
     discover_current_paths_sidecar,
@@ -2523,6 +2524,8 @@ def main(argv: list[str] | None = None) -> int:
     # malformed-file contract as --net-class-map above.
     current_path_specs: list[CurrentPathSpec] = []
     current_path_cases: list[OperatingCase] = []
+    # Issue #11176: operating load loops whose return leaves the board.
+    current_loops: list[OperatingLoop] = []
     # Issue #10803: the sidecar's order-level / per-trace-class finished-width
     # tolerances (empty when the section is absent).
     trace_width_tolerances: TraceWidthToleranceOverrides | None = None
@@ -2546,6 +2549,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             sidecar = load_current_path_sidecar(cp_path)
             current_path_specs, current_path_cases = sidecar.specs, sidecar.cases
+            current_loops = sidecar.loops
             trace_width_tolerances = sidecar.trace_width_tolerances
         except (OSError, ValueError) as e:
             if cp_explicit:
@@ -2557,6 +2561,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             current_path_specs = []
             current_path_cases = []
+            current_loops = []
             trace_width_tolerances = None
         else:
             if not cp_explicit:
@@ -2820,6 +2825,7 @@ def main(argv: list[str] | None = None) -> int:
             # intent (--current-paths sidecar, auto-discovered).
             current_path_specs=current_path_specs,
             current_path_cases=current_path_cases,
+            current_loops=current_loops,
             # Issue #10803: the sidecar's finished-width tolerance overrides.
             trace_width_tolerances=trace_width_tolerances,
             # Issue #8746: gauge source + reinforcement-citing ampacity waivers
@@ -3845,12 +3851,14 @@ def build_check_rule_set(
 
     current_path_specs: list[CurrentPathSpec] = []
     current_path_cases: list[OperatingCase] = []
+    current_loops: list[OperatingLoop] = []
     trace_width_tolerances: TraceWidthToleranceOverrides | None = None
     cp_path = discover_current_paths_sidecar(project_pcb_path)
     if cp_path is not None:
         try:
             sidecar = load_current_path_sidecar(cp_path)
             current_path_specs, current_path_cases = sidecar.specs, sidecar.cases
+            current_loops = sidecar.loops
             trace_width_tolerances = sidecar.trace_width_tolerances
         except (OSError, ValueError) as exc:
             notes.append(f"ignoring malformed current-paths sidecar {cp_path}: {exc}")
@@ -3893,6 +3901,7 @@ def build_check_rule_set(
         strict_connectivity=True,
         current_path_specs=current_path_specs,
         current_path_cases=current_path_cases,
+        current_loops=current_loops,
         trace_width_tolerances=trace_width_tolerances,
         reinforcement_wires=load_wires_if_present(project_pcb_path),
         declared_spec_currents=resolve_declared_currents_for_pcb(project_pcb_path),

@@ -95,6 +95,7 @@ if TYPE_CHECKING:
     from kicad_tools.router.current_paths import (
         CurrentPathSpec,
         OperatingCase,
+        OperatingLoop,
         TraceWidthToleranceOverrides,
     )
     from kicad_tools.router.io import ClearanceViolation
@@ -6264,6 +6265,7 @@ def _write_current_paths_sidecar(
     input_path: Path | None = None,
     current_path_cases: "Sequence[OperatingCase]" = (),
     trace_width_tolerances: "TraceWidthToleranceOverrides | None" = None,
+    current_loops: "Sequence[OperatingLoop]" = (),
 ) -> None:
     """Persist the declared current-path intent next to the routed PCB (#4980).
 
@@ -6312,7 +6314,12 @@ def _write_current_paths_sidecar(
         dump_current_path_specs,
     )
 
-    if not current_path_specs and not current_path_cases and not trace_width_tolerances:
+    if (
+        not current_path_specs
+        and not current_path_cases
+        and not current_loops
+        and not trace_width_tolerances
+    ):
         return
 
     sidecar_path = output_path.parent / CURRENT_PATHS_SIDECAR_BASENAME
@@ -6324,7 +6331,7 @@ def _write_current_paths_sidecar(
 
     try:
         payload = dump_current_path_specs(
-            current_path_specs or (), current_path_cases, trace_width_tolerances
+            current_path_specs or (), current_path_cases, trace_width_tolerances, current_loops
         )
         sidecar_path.write_text(json.dumps(payload, indent=2))
     except (OSError, TypeError, ValueError) as e:
@@ -6378,6 +6385,8 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
 
     args._loaded_current_paths = []
     args._loaded_current_path_cases = []
+    # Issue #11176: the sidecar's operating loops, re-emitted and judged too.
+    args._loaded_current_loops = []
     # Issue #10803: the sidecar's finished-width tolerance section, so the
     # post-route DRC screens at it and the re-emitted sidecar keeps it.
     args._loaded_trace_width_tolerances = None
@@ -6432,6 +6441,7 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
         sidecar = load_current_path_sidecar(cp_path)
         args._loaded_current_paths = sidecar.specs
         args._loaded_current_path_cases = sidecar.cases
+        args._loaded_current_loops = sidecar.loops
         args._loaded_trace_width_tolerances = sidecar.trace_width_tolerances
     except (OSError, ValueError) as e:
         if explicit is not None:
@@ -6962,6 +6972,7 @@ def run_post_route_drc(
     edge_clearance: float | None = None,
     current_path_cases: "Sequence[OperatingCase]" = (),
     trace_width_tolerances: "TraceWidthToleranceOverrides | None" = None,
+    current_loops: "Sequence[OperatingLoop]" = (),
 ) -> tuple[int, int]:
     """Run DRC validation on the routed PCB.
 
@@ -7095,6 +7106,7 @@ def run_post_route_drc(
         input_path=current_paths_input_path,
         current_path_cases=current_path_cases,
         trace_width_tolerances=trace_width_tolerances,
+        current_loops=current_loops,
     )
 
     # Issue #5519 (Epic #5510, Phase 1): persist the report-only
@@ -7204,6 +7216,7 @@ def run_post_route_drc(
             # flag-off route stays byte-identical to the pre-#4980 verdict.
             current_path_specs=current_path_specs,
             current_path_cases=current_path_cases,
+            current_loops=current_loops,
             # Issue #10803: screen the declared paths at the sidecar's
             # finished-width tolerances too.
             trace_width_tolerances=trace_width_tolerances,
@@ -15552,6 +15565,7 @@ def route_with_layer_escalation(
             # for kct check auto-discovery.
             current_path_specs=getattr(args, "_loaded_current_paths", None),
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
+            current_loops=getattr(args, "_loaded_current_loops", ()),
             trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
@@ -16616,6 +16630,7 @@ def route_with_rule_relaxation(
             # for kct check auto-discovery.
             current_path_specs=getattr(args, "_loaded_current_paths", None),
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
+            current_loops=getattr(args, "_loaded_current_loops", ()),
             trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
@@ -19241,6 +19256,7 @@ def route_with_combined_escalation(
             # for kct check auto-discovery.
             current_path_specs=getattr(args, "_loaded_current_paths", None),
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
+            current_loops=getattr(args, "_loaded_current_loops", ()),
             trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
@@ -28869,6 +28885,7 @@ def _run_main_impl(args, parser, argv) -> int:
             # for kct check auto-discovery.
             current_path_specs=getattr(args, "_loaded_current_paths", None),
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
+            current_loops=getattr(args, "_loaded_current_loops", ()),
             trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
