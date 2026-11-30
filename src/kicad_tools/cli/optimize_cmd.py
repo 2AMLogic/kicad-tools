@@ -398,6 +398,7 @@ def _run_pour_slot_pass(
     rules_from: Path | None,
     pack: bool = False,
     mask_screen: Any | None = None,
+    movable_nets: set[str] | None = None,
 ) -> dict:
     """Run the refereed pour-slot cleanup on the written board (Issue #8440).
 
@@ -451,7 +452,9 @@ def _run_pour_slot_pass(
                         score[f"mask_to_copper@{key}"] = n
             return score
 
-    result = cleanup_pour_slots(pcb, clearances, referee=referee, pack=pack)
+    result = cleanup_pour_slots(
+        pcb, clearances, referee=referee, pack=pack, movable_nets=movable_nets
+    )
     if mask_screen is not None and mask_status == "off":
         # Nothing was attempted (no resolvable pair, or kicad-cli could not
         # run the baseline), so the referee never screened: report what it
@@ -1514,6 +1517,9 @@ def _run_optimization(args: argparse.Namespace, files: contextlib.ExitStack) -> 
                 Path(args.project) if args.project else None,
                 pack=args.pour_slots_pack,
                 mask_screen=mask_screen,
+                movable_nets={row.net for row in stats.per_net}
+                if args.net or args.net_pattern
+                else None,
             )
         except Exception as exc:
             if candidate == destination:
@@ -1816,12 +1822,16 @@ def _run_optimization(args: argparse.Namespace, files: contextlib.ExitStack) -> 
             if pour_slots["refused_reason"]:
                 print(f"Pour slots: not cleaned ({pour_slots['refused_reason']})")
             else:
+                rerouted = pour_slots.get("rerouted", 0)
                 print(
                     f"Pour slots: {pour_slots['spread']} spread, {pour_slots['packed']} packed, "
-                    f"{pour_slots['left_alone']} left alone "
+                    + (f"{rerouted} rerouted, " if rerouted else "")
+                    + f"{pour_slots['left_alone']} left alone "
                     f"({pour_slots['pairs_before']} -> {pour_slots['pairs_after']} slot pairs)"
                     f"{_pour_slot_mask_note(pour_slots)}"
                 )
+                for report in pour_slots.get("reroute_reports", []):
+                    print(f"  rerouted: {report}")
                 for why, count in sorted(pour_slots.get("left_alone_by_reason", {}).items()):
                     print(f"  left alone: {count} x {why}")
         elif args.pour_slots and args.dry_run:
