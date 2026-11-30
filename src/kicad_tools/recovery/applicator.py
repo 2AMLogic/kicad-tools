@@ -12,6 +12,8 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from kicad_tools.schema.pcb import _flip_side_layer
+
 from .types import (
     Rectangle,
     ResolutionStrategy,
@@ -20,20 +22,6 @@ from .types import (
 
 if TYPE_CHECKING:
     from kicad_tools.schema.pcb import PCB
-
-
-def _flip_layer_side(name: str) -> str:
-    """Swap a KiCad layer name to the other board side (``F.* <-> B.*``).
-
-    Side-neutral names (``*.Cu``, ``*.Mask``, ``In1.Cu``, ``Edge.Cuts``, ...)
-    are returned unchanged -- matching what KiCad's own footprint flip does to
-    through-hole pad layer lists.
-    """
-    if name.startswith("F."):
-        return "B." + name[2:]
-    if name.startswith("B."):
-        return "F." + name[2:]
-    return name
 
 
 @dataclass
@@ -359,12 +347,13 @@ class StrategyApplicator:
 
         old_layer = str(getattr(fp, "layer", "F.Cu"))
         if hasattr(fp, "layer"):
-            fp.layer = _flip_layer_side(old_layer)
+            fp.layer = _flip_side_layer(old_layer)
 
         old_rotation = float(getattr(fp, "rotation", 0.0))
         if hasattr(fp, "rotation"):
             fp.rotation = (180.0 - old_rotation) % 360.0
 
+        copper_layers = getattr(fp, "_copper_layer_count", 2)
         for pad in getattr(fp, "pads", []):
             if hasattr(pad, "position"):
                 px, py = pad.position
@@ -372,7 +361,7 @@ class StrategyApplicator:
             if hasattr(pad, "rotation"):
                 pad.rotation = (180.0 - float(pad.rotation)) % 360.0
             if hasattr(pad, "layers"):
-                pad.layers = [_flip_layer_side(layer) for layer in pad.layers]
+                pad.layers = [_flip_side_layer(layer, copper_layers) for layer in pad.layers]
             self._mirror_pad_primitives(pad)
 
         self._mirror_footprint_cosmetics(fp)
@@ -493,7 +482,7 @@ class StrategyApplicator:
           carry no per-object node back-reference), which ``PCB.save`` writes.
 
         Both derive from the same pre-flip state and receive the identical
-        transform: local ``y`` negation, ``F.* <-> B.*`` side swap, and a
+        transform: local ``y`` negation, layer mirroring through the board stack, and a
         ``(justify mirror)`` toggle on text effects (what KiCad itself
         emits) -- gated on the text's layer, so a side-neutral text keeps its
         authored justification in the parsed objects and in the file alike
@@ -504,12 +493,13 @@ class StrategyApplicator:
         """
         from kicad_tools.schema.pcb import toggle_text_mirror_tokens
 
+        copper_layers = getattr(fp, "_copper_layer_count", 2)
         for text in getattr(fp, "texts", []):
             if hasattr(text, "position"):
                 tx, ty = text.position
                 text.position = (tx, -ty)
             if hasattr(text, "layer"):
-                text.layer = _flip_layer_side(text.layer)
+                text.layer = _flip_side_layer(text.layer, copper_layers)
             if hasattr(text, "justify"):
                 text.justify = toggle_text_mirror_tokens(getattr(text, "layer", ""), text.justify)
         for graphic in getattr(fp, "graphics", []):
@@ -530,7 +520,7 @@ class StrategyApplicator:
             if getattr(graphic, "arc_boundary", None) is not None:
                 graphic.arc_boundary = [(px, -py) for px, py in graphic.arc_boundary]
             if hasattr(graphic, "layer"):
-                graphic.layer = _flip_layer_side(graphic.layer)
+                graphic.layer = _flip_side_layer(graphic.layer, copper_layers)
 
         sexp_node = getattr(fp, "_sexp_node", None)
         if sexp_node is None:
@@ -538,7 +528,7 @@ class StrategyApplicator:
         for child in sexp_node.iter_children():
             if child.tag not in self._COSMETIC_SEXP_TAGS:
                 continue
-            self._mirror_cosmetic_node(child)
+            self._mirror_cosmetic_node(child, copper_layers)
 
     @staticmethod
     def _mirror_pad_primitives(pad) -> None:
@@ -547,7 +537,7 @@ class StrategyApplicator:
             pad.mirror_shape_geometry()
 
     @staticmethod
-    def _mirror_cosmetic_node(node) -> None:
+    def _mirror_cosmetic_node(node, copper_layers: int = 2) -> None:
         """Y-mirror + side-swap one footprint text/graphic S-expression node."""
         from kicad_tools.schema.pcb import toggle_text_mirror_effects
         from kicad_tools.sexp import SExp
@@ -582,13 +572,13 @@ class StrategyApplicator:
                 if y is not None:
                     xy.set_value(1, -y)
             for arc in pts.find_children("arc"):
-                StrategyApplicator._mirror_cosmetic_node(arc)
+                StrategyApplicator._mirror_cosmetic_node(arc, copper_layers)
 
         layer_node = node.find_child("layer")
         if layer_node is not None:
             name = layer_node.get_string(0)
             if name:
-                layer_node.children[0] = SExp.quoted_atom(_flip_layer_side(name))
+                layer_node.children[0] = SExp.quoted_atom(_flip_side_layer(name, copper_layers))
 
         # Text mirror flag: KiCad toggles ``(justify mirror)`` on a flipped
         # text, but only on a side-specific layer -- the rule the library

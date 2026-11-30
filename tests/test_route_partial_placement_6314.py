@@ -1526,8 +1526,8 @@ class TestSignalInsideAMirrorApplication:
             # carries a layer flipped (it is now on the back); the rest not.
             real_node = StrategyApplicator._mirror_cosmetic_node
 
-            def flip_node_then_signal(node):
-                real_node(node)
+            def flip_node_then_signal(node, *args, **kwargs):
+                real_node(node, *args, **kwargs)
                 layer = node.find_child("layer")
                 if not state["fired"] and layer is not None and layer.get_string(0)[:2] == "B.":
                     send_sigint()
