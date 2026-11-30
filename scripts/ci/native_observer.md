@@ -70,6 +70,29 @@ cannot replace the child status, and a closed/full stderr cannot cause a
 second failure. In either case artifacts may be incomplete and must not be
 read as proof of zero OOM events. Startup failures may abort before launch.
 
+## Outstanding worker and phase (Issue #11065)
+
+The opt-in artifact is uploaded at the end of the job, so a job killed at its
+`timeout-minutes` may lose it. The sampler therefore also reads the
+`pytest-PID.jsonl` files as they grow and reports a phase that stays open: a
+`phase_start` with no `test_report` for the same test and phase. Once a phase
+has been open for `--outstanding-after` seconds (default 120, twice the bulk
+pool's `--timeout=60`) it is printed to stderr, which reaches the job log at
+once, and again every time that interval elapses or its liveness changes:
+
+```
+native observer: outstanding pytest pid=4120 worker=gw2 phase=teardown age_s=312 live=True nodeid=tests/test_x.py::test_y
+```
+
+`live=False` means the process was absent from the latest `/proc` sample: the
+worker was lost mid-phase, which is not a long test or teardown. Each report
+is also an `outstanding` record in `observer.jsonl`, and the `finish` record
+carries the phases still open. Parameter IDs are digests, as in the event
+files; test paths and names remain. A replacement worker that has collected
+but never started a test writes no phase, so this report does not show it: the
+controller-side guard in `tests/xdist_replacement_followup.py` announces such a
+node and any node that holds pending work without reporting.
+
 ## Opt-in Test job wiring
 
 The Test job enables observation only for a pull request whose body carries
