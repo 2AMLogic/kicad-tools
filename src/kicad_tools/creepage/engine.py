@@ -2564,13 +2564,20 @@ def _contracted_perimeter(edge_geometry: Any, inward_mm: float) -> Any | None:
     classified = _classified_rings(edge_geometry)
     if not classified:
         return None
-    bodies = [
-        part
-        for role, _cid, ring in classified
-        if role == "external_perimeter"
-        for part in (Polygon(ring).buffer(-inward_mm, join_style="mitre"),)
-        if not part.is_empty
-    ]
+    exteriors = [Polygon(ring) for role, _cid, ring in classified if role == "external_perimeter"]
+    interiors = [Polygon(ring) for role, _cid, ring in classified if role == "interior_contour"]
+    bodies = []
+    for exterior in exteriors:
+        body = exterior.buffer(-inward_mm, join_style="mitre")
+        # A window that holds a separate exterior body (a board inside a panel
+        # frame) is not board material: leave it out of the surrounding body so
+        # the union cannot absorb the nested board into the frame and hide its
+        # own contracted edge.  Plain slots and cutouts stay obstacles, as above.
+        for window in interiors:
+            if exterior.contains(window) and any(window.contains(other) for other in exteriors):
+                body = body.difference(window)
+        if not body.is_empty:
+            bodies.append(body)
     contracted = unary_union(bodies)
     return None if contracted.is_empty else contracted
 

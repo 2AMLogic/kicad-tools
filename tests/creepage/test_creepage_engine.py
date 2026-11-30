@@ -1715,6 +1715,37 @@ def test_classified_rings_assign_stable_contour_ids():
     assert roles == ["cutout", "exterior", "exterior"]
 
 
+def test_contracted_perimeter_keeps_board_nested_in_panel_window():
+    """A board inside a panel window keeps its own contracted exterior (#10929)."""
+    from shapely.geometry import Point, box
+    from shapely.ops import unary_union
+
+    from kicad_tools.creepage.engine import _contracted_perimeter
+
+    frame = box(100, 100, 150, 130).exterior
+    window = box(104, 104, 146, 126).exterior
+    board = box(115, 108, 135, 122).exterior
+    contracted = _contracted_perimeter(unary_union([frame, window, board]), 0.2)
+    assert contracted is not None
+
+    # The window is not board material, so the nested board is not absorbed.
+    assert not contracted.contains(Point(110, 115))
+    assert contracted.contains(Point(125, 115))
+    # The nested board's own edge is inset: a pad at 2.05 mm artwork gap is 1.85 mm away.
+    pad = box(116.05, 114, 118.05, 116)
+    gap = pad.distance(box(115.2, 108.2, 134.8, 121.8).exterior)
+    assert pad.distance(contracted.boundary) == pytest.approx(gap, abs=1e-6)
+    # Copper crossing the contracted nested edge is not covered by the body.
+    crossing = box(115.1, 114, 117.1, 116)
+    assert not crossing.covered_by(contracted)
+
+    # A plain slot (no nested body) stays an obstacle, not a hole in the body.
+    slotted = _contracted_perimeter(
+        unary_union([box(0, 0, 40, 30).exterior, box(10, 10, 20, 20).exterior]), 0.2
+    )
+    assert slotted is not None and slotted.contains(Point(15, 15))
+
+
 @pytest.mark.parametrize("second", [(20, 15, 28, 20)])
 def test_edge_witness_two_cutouts_sharing_a_vertex_is_unclassified(tmp_path, second):
     """Two interior rings touching at the witness point must not pick one ID."""
