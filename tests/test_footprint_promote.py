@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import shutil
 import uuid as uuidlib
 from pathlib import Path
 
@@ -35,6 +36,9 @@ from kicad_tools.schema.pcb import PCB
 from kicad_tools.sexp import parse_string
 
 FIXTURES = Path(__file__).resolve().parent / "fixtures"
+PCBNEW_PROMOTE_GOLDEN = (
+    FIXTURES / "footprint_promote" / "pcbnew_text_boxes_and_inner_flip.kicad_pcb"
+)
 
 BOARD_HEADER = """(kicad_pcb
 	(version 20241229)
@@ -424,6 +428,45 @@ class TestNormalize:
         assert rotated.noise > quiet.noise
         assert rotated.digest == quiet.digest
 
+    def test_pcbnew_text_boxes_knockout_angles_and_inner_copper_poses_normalize(self):
+        """pcbnew 10.0.6 poses carrying knockout/rotated boxes and In1.Cu text share one digest."""
+        pcb = PCB.load(PCBNEW_PROMOTE_GOLDEN)
+        by_ref = {fp.reference: fp._sexp_node for fp in pcb.footprints}
+        digests = {
+            ref: normalize_footprint(by_ref[ref], copper_layers=4).digest
+            for ref in ("U1", "U2", "U3", "U4")
+        }
+        assert len(set(digests.values())) == 1
+        # U4's 30-deg rotated box aligned with sheet axes at -150 deg, so pcbnew
+        # serialized it as (start)/(end) + (angle 150) rather than (pts ...).
+        u4_rot30 = next(
+            box for box in by_ref["U4"].find_children("fp_text_box") if box.get_string(0) == "ROT30"
+        )
+        assert u4_rot30.find_child("start") is not None
+        assert u4_rot30.find_child("angle").get_float(0) == 150.0
+        # Back-side U3/U4 moved In1.Cu text to In2.Cu with (justify ... mirror),
+        # while Cmts.User kept its un-mirrored justify.
+        u3_in = next(
+            t for t in by_ref["U3"].find_children("fp_text") if t.get_string(1) == "IN1_TXT"
+        )
+        assert u3_in.find_child("layer").get_string(0) == "In2.Cu"
+        assert "mirror" in u3_in.find_child("effects").find_child("justify").to_string()
+        u3_cmts = next(
+            t for t in by_ref["U3"].find_children("fp_text") if t.get_string(1) == "CMTS_TXT"
+        )
+        assert u3_cmts.find_child("effects").find_child("justify") is None
+        # J1 (front) and J2 (FLIP_DIRECTION_TOP_BOTTOM) with In1.Cu text also match,
+        # and a 2-layer In1.Cu flip (layer stays In1.Cu, mirror still toggles) matches too.
+        assert (
+            normalize_footprint(by_ref["J1"], copper_layers=4).digest
+            == normalize_footprint(by_ref["J2"], copper_layers=4).digest
+        )
+        j2_two_layer = parse_string(by_ref["J2"].to_string().replace('"In2.Cu"', '"In1.Cu"'))
+        assert (
+            normalize_footprint(by_ref["J1"], copper_layers=2).digest
+            == normalize_footprint(j2_two_layer, copper_layers=2).digest
+        )
+
 
 # ---------------------------------------------------------------------------
 # Report
@@ -458,6 +501,61 @@ class TestReport:
         assert not odd.promotable
         assert [d.subject for d in odd.divergence] == ['"1" size', '"2" size']
         assert by_ref.get("U9") is odd
+
+    def test_pcbnew_knockout_and_text_box_angle_differences_diverge(self, tmp_path):
+        """pcbnew-saved knockout and text-box angle differences split groups instead of merging."""
+        report = build_report(PCBNEW_PROMOTE_GOLDEN)
+        main = next(g for g in report.groups if set(g.references) == {"U1", "U2", "U3", "U4"})
+        inner_pair = next(g for g in report.groups if set(g.references) == {"J1", "J2"})
+        assert main.promotable and inner_pair.promotable
+
+        by_single = {g.references[0]: g for g in report.groups if g.count == 1}
+        assert set(by_single) == {"U5", "U6", "U7", "U8"}
+        for ref, odd in by_single.items():
+            assert not odd.promotable and odd.divergent_from == main.id, ref
+
+        assert [(d.kind, d.subject, d.before, d.after) for d in by_single["U5"].divergence] == [
+            ("fp_text_box", "F.SilkS knockout", '(knockout "yes")', None)
+        ]
+        assert [(d.kind, d.subject, d.before, d.after) for d in by_single["U6"].divergence] == [
+            ("fp_text_box", "F.SilkS angle", "(angle 90)", None)
+        ]
+        assert {d.subject for d in by_single["U7"].divergence} == {"F.SilkS angle", "F.SilkS pts"}
+        assert [(d.kind, d.subject, d.before, d.after) for d in by_single["U8"].divergence] == [
+            ("fp_text", "F.SilkS layer", '(layer "F.SilkS" "knockout")', '(layer "F.SilkS")')
+        ]
+
+        # Three-board matrix using pcbnew-saved U1 (knockout) and U5 (ordinary):
+        pcb = PCB.load(PCBNEW_PROMOTE_GOLDEN)
+        fp_nodes = {fp.reference: fp._sexp_node for fp in pcb.footprints}
+        layers_node = pcb._sexp.find_child("layers")
+
+        def group_summary(
+            name: str, first_ref: str, second_ref: str
+        ) -> list[tuple[str, int, bool]]:
+            import copy
+
+            root = parse_string('(kicad_pcb (version 20241229) (generator "test"))')
+            root.append(copy.deepcopy(layers_node))
+            for idx, src_ref in enumerate((first_ref, second_ref), start=1):
+                clone = copy.deepcopy(fp_nodes[src_ref])
+                clone.find_child("uuid").set_value(0, _uid(f"{name}:{idx}"))
+                for prop in clone.find_children("property"):
+                    if prop.get_string(0) == "Reference":
+                        prop.set_value(1, f"Q{idx}")
+                root.append(clone)
+            board_path = tmp_path / f"{name}.kicad_pcb"
+            board_path.write_text(root.to_string() + "\n", encoding="utf-8")
+            rep = build_report(board_path)
+            return [(g.id, g.count, g.promotable) for g in rep.groups]
+
+        ord_ord = group_summary("ord_ord", "U5", "U5")
+        ord_ko = group_summary("ord_ko", "U5", "U1")
+        ko_ko = group_summary("ko_ko", "U1", "U1")
+        assert len(ord_ord) == 1 and ord_ord[0][1:] == (2, True)
+        assert len(ko_ko) == 1 and ko_ko[0][1:] == (2, True)
+        assert ord_ord[0][0] != ko_ko[0][0]
+        assert len(ord_ko) == 2 and all(count == 1 and not prom for _, count, prom in ord_ko)
 
     def test_a_single_instance_is_not_offered(self, tmp_path):
         pcb, _ = _write_project(tmp_path, [_placed("U1", 20, 20, 0)], ["U1"])
@@ -579,6 +677,24 @@ class TestCompare:
         assert not by_layer["F.Mask"].identical
         assert by_layer["F.SilkS"].identical
         assert len(by_layer["F.Cu"].only_before) == 2 and len(by_layer["F.Cu"].only_after) == 2
+
+    def test_knockout_and_text_box_angle_differences_show_on_silkscreen_layer(self):
+        report = build_report(PCBNEW_PROMOTE_GOLDEN)
+        main = next(g for g in report.groups if set(g.references) == {"U1", "U2", "U3", "U4"})
+        lib_node = build_library_footprint(main.normalized, "Proj:Widget_ko", "Acme:Widget")
+        for member in main.members:
+            placed = place_footprint(lib_node, member.frame, copper_layers=report.copper_layers)
+            layers = compare_placed(member.node, placed, copper_layers=report.copper_layers)
+            assert all(layer.identical for layer in layers), member.reference
+        for ref in ("U5", "U6", "U7", "U8"):
+            odd = next(g for g in report.groups if g.references == [ref]).members[0]
+            placed = place_footprint(lib_node, odd.frame, copper_layers=report.copper_layers)
+            by_layer = {
+                layer.layer: layer
+                for layer in compare_placed(odd.node, placed, copper_layers=report.copper_layers)
+            }
+            assert not by_layer["F.SilkS"].identical, ref
+            assert by_layer["F.Cu"].identical, ref
 
 
 # ---------------------------------------------------------------------------
@@ -905,6 +1021,58 @@ class TestApply:
         assert result.ok
         backups = list(tmp_path.joinpath("proj").glob("board_backup_*.kicad_sch"))
         assert len(backups) == 1 and "Acme:Widget" in backups[0].read_text(encoding="utf-8")
+
+    def test_apply_retains_pcbnew_knockout_rotated_boxes_and_inner_copper(self, tmp_path):
+        proj = tmp_path / "proj"
+        proj.mkdir()
+        (proj / "board.kicad_pro").write_text('{"board": {}}\n', encoding="utf-8")
+        pcb = proj / "board.kicad_pcb"
+        shutil.copy(PCBNEW_PROMOTE_GOLDEN, pcb)
+        sch = _write_schematic(
+            proj / "board.kicad_sch",
+            ["U1", "U2", "U3", "U4", "U5", "U6", "U7", "U8", "J1", "J2"],
+        )
+
+        report = build_report(pcb)
+        widget_group = next(
+            g for g in report.promotable if set(g.references) == {"U1", "U2", "U3", "U4"}
+        )
+        result = apply_promotion(
+            report, widget_group.id, "Project:KnockoutProbe", schematic=sch, backup=False
+        )
+        assert result.ok, result.error
+        mod_text = result.library_footprint.read_text(encoding="utf-8")
+        mod_root = parse_string(mod_text)
+        boxes = {b.get_string(0): b for b in mod_root.find_children("fp_text_box")}
+        assert boxes["KO"].find_child("knockout").get_string(0) == "yes"
+        assert boxes["ROT30"].find_child("angle").get_float(0) == 30.0
+        assert boxes["TA90"].find_child("angle").get_float(0) == 90.0
+        # Every exported text-box polygon must be a non-self-intersecting perimeter (area2 > 0).
+        for name, box in boxes.items():
+            xy = [
+                (pt.get_float(0), pt.get_float(1))
+                for pt in box.find_child("pts").find_children("xy")
+            ]
+            area2 = sum(
+                xy[i][0] * xy[(i + 1) % len(xy)][1] - xy[(i + 1) % len(xy)][0] * xy[i][1]
+                for i in range(len(xy))
+            )
+            assert area2 > 0.0, name
+        txt_ko = next(t for t in mod_root.find_children("fp_text") if t.get_string(1) == "TXT_KO")
+        assert [c.value for c in txt_ko.find_child("layer").children] == ["F.SilkS", "knockout"]
+
+        # Promote the 4-layer In1.Cu flipped pair too and confirm both groups match library on rerun.
+        report2 = build_report(pcb)
+        inner_group = next(g for g in report2.promotable if set(g.references) == {"J1", "J2"})
+        inner_res = apply_promotion(
+            report2, inner_group.id, "Project:InnerPair", schematic=sch, backup=False
+        )
+        assert inner_res.ok, inner_res.error
+        assert "(knockout" not in inner_res.library_footprint.read_text(encoding="utf-8")
+
+        after = build_report(pcb)
+        promoted = [g for g in after.groups if g.lib_id.startswith("Project:")]
+        assert len(promoted) == 2 and all(g.library_status == "match" for g in promoted)
 
 
 # ---------------------------------------------------------------------------

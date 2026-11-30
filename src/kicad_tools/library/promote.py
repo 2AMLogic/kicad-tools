@@ -31,6 +31,7 @@ import copy
 import hashlib
 import io
 import json
+import math
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -113,8 +114,6 @@ _NOISE_TOLERANCE = 2e-6
 _PADSTACK_HOIST_TAGS = ("thermal_bridge_angle", "thermal_bridge_width", "thermal_gap")
 # Tokens pcbnew adds with their default value when it loads an older file.
 _DEFAULT_NO_TOKENS = frozenset({"remove_unused_layers", "keep_end_layers", "knockout"})
-# A text box's ``angle`` and ``knockout`` record how the box was last turned.
-_TEXT_BOX_HISTORY_TOKENS = frozenset({"angle", "knockout"})
 _ARC_TAGS = frozenset({"fp_arc", "gr_arc"})
 # Report bucket for 3D models, which sit on no manufacturing layer.
 MODEL_BUCKET = "(3D models)"
@@ -262,21 +261,40 @@ class NormalizedFootprint:
     noise: int = 0
 
 
-def _flip_text_box(box: SExp, rotation: float) -> None:
-    """De-flip (or flip) one ``(fp_text_box ...)`` across the x axis.
+def _text_box_angle(box: SExp) -> float:
+    """The footprint-local angle of an ``(fp_text_box ...)`` in ``[0, 360)``."""
+    angle = box.find_child("angle")
+    return _fold(angle.get_float(0) or 0.0) if angle is not None else 0.0
 
-    The pinned flip treats a text box as a plain graphic and leaves its
-    ``(at ...)`` alone; like a text, its position is footprint-local and its
-    angle board-absolute (``180 + theta - l`` on the back), and both maps are
-    their own inverse.
-    """
-    at = box.find_child("at")
-    if at is None:
+
+def _set_text_box_angle(box: SExp, angle: float) -> None:
+    """Write or omit the footprint-local ``(angle ...)`` of an ``fp_text_box``."""
+    folded = _fold(angle)
+    existing = box.find_child("angle")
+    if folded == 0.0:
+        if existing is not None:
+            box.remove(existing)
         return
-    y = at.get_float(1)
-    if y is not None:
-        at.children[1] = _num_atom(-y)
-    _set_at_angle(at, 180.0 + rotation - (at.get_float(2) or 0.0), always=True)
+    if existing is not None:
+        existing.children = [_num_atom(folded)]
+        return
+    node = SExp.list("angle", _num_atom(folded))
+    layer = box.find_child("layer")
+    if layer is not None:
+        box.children.insert(box.children.index(layer), node)
+    else:
+        box.append(node)
+
+
+def _flip_text_box(box: SExp) -> None:
+    """De-flip (or flip) one ``(fp_text_box ...)``'s local angle across the x axis.
+
+    :func:`flip_footprint_children_to_back` already negated the box's local ``y``
+    coordinates; unlike ``fp_text``, a text box's ``(angle ...)`` is stored
+    footprint-local rather than board-absolute, and a side flip maps ``a`` to
+    ``(180 - a) mod 360`` (its own inverse).
+    """
+    _set_text_box_angle(box, 180.0 - _text_box_angle(box))
 
 
 def _localize_angles(node: SExp, rotation: float, is_back: bool) -> None:
@@ -291,11 +309,6 @@ def _localize_angles(node: SExp, rotation: float, is_back: bool) -> None:
         if at is not None:
             stored = at.get_float(2) or 0.0
             _set_at_angle(at, stored if is_back else stored - rotation, always=True)
-    if not is_back:
-        for box in node.find_children("fp_text_box"):
-            at = box.find_child("at")
-            if at is not None:
-                _set_at_angle(at, (at.get_float(2) or 0.0) - rotation, always=True)
 
 
 def _has_mirror(text: SExp) -> bool:
@@ -320,21 +333,32 @@ def _set_mirror(text: SExp, mirrored: bool) -> None:
         effects.remove(justify)
 
 
+def _toggles_text_mirror(layer: str) -> bool:
+    """Whether pcbnew's footprint flip toggles ``(justify mirror)`` on *layer*."""
+    return layer.startswith(("F.", "B.")) or re.fullmatch(r"In\d+\.Cu", layer) is not None
+
+
 def _flip_side(node: SExp, rotation: float, copper_layers: int) -> None:
     """Flip a footprint's children between the two board sides.
 
     :func:`flip_footprint_children_to_back` does the geometry (the pinned
-    pcbnew behaviour, and its own inverse); this restores pcbnew's rule for
-    text on top of it, because the pinned flip only ever *adds* ``mirror``:
-    a flip toggles ``mirror`` on a text whose layer changes side and leaves a
-    text on a side-neutral layer (``Cmts.User`` ...) exactly as it was.
+    pcbnew behaviour, and its own inverse); this restores pcbnew's rules for
+    text and text boxes on top of it: ``mirror`` toggles on ``F.*``, ``B.*``
+    and ``In*.Cu`` layers while leaving side-neutral layers (``Cmts.User`` ...)
+    unchanged, and each ``fp_text_box`` flips its footprint-local ``angle``.
     """
-    texts = [*node.find_children("fp_text"), *node.find_children("fp_text_box")]
+    texts = [
+        *node.find_children("property"),
+        *node.find_children("fp_text"),
+        *node.find_children("fp_text_box"),
+    ]
     before = {id(t): _has_mirror(t) for t in texts}
     flip_footprint_children_to_back(node, rotation, copper_layers)
     for text in texts:
-        side_specific = _item_layer(text).startswith(("F.", "B."))
-        _set_mirror(text, (not before[id(text)]) if side_specific else before[id(text)])
+        toggles = _toggles_text_mirror(_item_layer(text))
+        _set_mirror(text, (not before[id(text)]) if toggles else before[id(text)])
+    for box in node.find_children("fp_text_box"):
+        _flip_text_box(box)
 
 
 def _remove_children(node: SExp, tags: frozenset[str]) -> None:
@@ -368,6 +392,31 @@ def _point_key(point: SExp) -> tuple[float, float]:
     return (point.get_float(0) or 0.0, point.get_float(1) or 0.0)
 
 
+def _quantized_point_key(point: SExp) -> tuple[float, float]:
+    x, y = _point_key(point)
+    return (_quantize(x), _quantize(y))
+
+
+def _text_box_corners(
+    x0: float, y0: float, x1: float, y1: float, angle: float
+) -> list[tuple[float, float]]:
+    """The four corners of a ``(start x0 y0) (end x1 y1)`` text box in perimeter order."""
+    if angle % 90.0 == 0.0:
+        return [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
+    rad = math.radians(angle)
+    ux, uy = math.cos(rad), -math.sin(rad)
+    vx, vy = math.sin(rad), math.cos(rad)
+    dx, dy = x1 - x0, y1 - y0
+    du = dx * ux + dy * uy
+    dv = dx * vx + dy * vy
+    return [
+        (x0, y0),
+        (x0 + du * ux, y0 + du * uy),
+        (x1, y1),
+        (x0 + dv * vx, y0 + dv * vy),
+    ]
+
+
 def _canonicalize_geometry(node: SExp) -> None:
     """Give arcs, polygons and text boxes their one canonical spelling.
 
@@ -379,27 +428,46 @@ def _canonicalize_geometry(node: SExp) -> None:
     for item in list(node.iter_all()):
         if item.name in _ARC_TAGS:
             start, end = item.find_child("start"), item.find_child("end")
-            if start is not None and end is not None and _point_key(end) < _point_key(start):
+            if (
+                start is not None
+                and end is not None
+                and _quantized_point_key(end) < _quantized_point_key(start)
+            ):
                 start.children, end.children = end.children, start.children
         elif item.name == "pts" and all(c.name == "xy" for c in item.children):
             # (A zone outline may interleave (arc ...) entries between their
             # points; such a list keeps its order.)
             points = item.find_children("xy")
             if len(points) > 1:
-                lowest = min(range(len(points)), key=lambda i: _point_key(points[i]))
+                lowest = min(range(len(points)), key=lambda i: _quantized_point_key(points[i]))
                 item.children = points[lowest:] + points[:lowest]
         elif item.name == "fp_text_box":
+            angle = _text_box_angle(item)
+            _set_text_box_angle(item, angle)
             start, end = item.find_child("start"), item.find_child("end")
-            if start is None or end is None:
-                continue
-            x0, y0 = _point_key(start)
-            x1, y1 = _point_key(end)
-            item.remove(start)
-            item.remove(end)
-            pts = SExp.list("pts")
-            for x, y in sorted(((x0, y0), (x1, y0), (x1, y1), (x0, y1))):
-                pts.add(SExp.list("xy", _num_atom(x), _num_atom(y)))
-            item.insert(1, pts)
+            if start is not None and end is not None:
+                x0, y0 = _point_key(start)
+                x1, y1 = _point_key(end)
+                item.remove(start)
+                item.remove(end)
+                pts = SExp.list("pts")
+                for x, y in _text_box_corners(x0, y0, x1, y1, angle):
+                    pts.add(SExp.list("xy", _num_atom(x), _num_atom(y)))
+                item.insert(1, pts)
+            pts_node = item.find_child("pts")
+            if pts_node is not None and all(c.name == "xy" for c in pts_node.children):
+                points = pts_node.find_children("xy")
+                if len(points) >= 3:
+                    coords = [_point_key(p) for p in points]
+                    area2 = sum(
+                        coords[i][0] * coords[(i + 1) % len(coords)][1]
+                        - coords[(i + 1) % len(coords)][0] * coords[i][1]
+                        for i in range(len(coords))
+                    )
+                    if area2 < 0.0:
+                        points.reverse()
+                    lowest = min(range(len(points)), key=lambda i: _quantized_point_key(points[i]))
+                    pts_node.children = points[lowest:] + points[:lowest]
 
 
 def _is_inherited_default(node: SExp) -> bool:
@@ -449,8 +517,7 @@ def _strip_instance_data(node: SExp, copper_layers: int = 2) -> None:
 
     Also undoes the token-level upgrades pcbnew applies when it loads an
     older file (a default written out as ``no``, ``fill none`` spelled
-    ``no``, a text box's history-dependent ``angle``), so an instance compares
-    with its library file on geometry alone.
+    ``no``), so an instance compares with its library file on geometry alone.
     """
     for child in list(node.children):
         tag = child.name
@@ -471,8 +538,6 @@ def _strip_instance_data(node: SExp, copper_layers: int = 2) -> None:
         elif tag == "pad":
             _remove_children(child, _PAD_INSTANCE_TOKENS)
             _canonicalize_pad(child)
-        elif tag == "fp_text_box":
-            _remove_children(child, _TEXT_BOX_HISTORY_TOKENS)
         elif tag == "zone":
             _remove_children(child, _ZONE_INSTANCE_TOKENS)
             # pcbnew writes the legacy fill flag as ``(fill yes ...)`` or as
@@ -533,8 +598,6 @@ def normalize_footprint(node: SExp, *, copper_layers: int = 2) -> NormalizedFoot
         # The flip is its own inverse on layers, local geometry, pad shapes
         # and padstacks.
         _flip_side(work, rotation, copper_layers)
-        for box in work.find_children("fp_text_box"):
-            _flip_text_box(box, rotation)
     _localize_angles(work, rotation, is_back)
     # Keep-upright texts are stored turned or not depending on how the instance
     # was last rotated; the upright form is the same for every history.
@@ -575,8 +638,6 @@ def place_footprint(
     node.children.insert(node.children.index(layer) + 1, at)
     if is_back:
         _flip_side(node, rotation, copper_layers)
-        for box in node.find_children("fp_text_box"):
-            _flip_text_box(box, rotation)
     transform_footprint_zone_nodes(
         node, (0.0, 0.0, 0.0, is_back), (x, y, rotation, is_back), copper_layers
     )
@@ -587,10 +648,6 @@ def place_footprint(
                 _set_at_angle(pad_at, (pad_at.get_float(2) or 0.0) + rotation, always=False)
     if not is_back:
         transform_footprint_text_nodes(node, (0.0, 0.0, 0.0, False), (x, y, rotation, False))
-        for box in node.find_children("fp_text_box"):
-            box_at = box.find_child("at")
-            if box_at is not None:
-                _set_at_angle(box_at, (box_at.get_float(2) or 0.0) + rotation, always=True)
     return node
 
 
