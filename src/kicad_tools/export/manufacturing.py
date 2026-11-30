@@ -1731,6 +1731,8 @@ class ManufacturingPackage:
         self._prior_simulation_files: dict[Path, str] = {}
         self._staged_simulation_evidence: Any | None = None
         self._simulation_evidence_prepared: bool = False
+        # Issue #10539: bundle-relative evidence paths the current export wrote.
+        self._packaged_simulation_files: set[str] = set()
 
     @property
     def _lookup_pcb_path(self) -> Path:
@@ -4473,6 +4475,7 @@ class ManufacturingPackage:
                     result.simulation_evidence,
                     native_drc,
                     non_native_drc=non_native_drc,
+                    packaged=self._packaged_simulation_files,
                 )
             )
 
@@ -4595,17 +4598,34 @@ class ManufacturingPackage:
             # after preflight. Publication protects later edits against the seed.
             _check_simulation_destinations(out_dir, prior.keys() | new_rel_paths, prior)
             _remove_simulation_files(out_dir, prior.keys() - new_rel_paths)
-            if evidence is None:
-                return
-            for rel, data in new_files.items():
-                path = out_dir / rel
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
-                result.simulation_paths.append(path)
         except OSError as e:
             result.errors.append(f"Simulation evidence packaging failed: {e}")
             return
-        result.simulation = evidence.to_dict()
+        self._packaged_simulation_files = set()
+        if evidence is None:
+            return
+        # Issue #10539: a file that cannot be written (a path too long, a full
+        # disk) is a warning, so packaging never changes the export outcome.
+        # The loop records a path only after its write, and the manifest and
+        # README list only what reached the bundle.
+        for rel, data in new_files.items():
+            path = out_dir / rel
+            opened = False
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("wb") as stream:
+                    opened = True
+                    stream.write(data)
+            except OSError as e:
+                # Drop partial bytes and any seeded copy from the private
+                # candidate so its contents agree with the pruned manifest.
+                if opened or Path(rel) in prior:
+                    path.unlink(missing_ok=True)
+                result.warnings.append(f"Simulation evidence not packaged: {rel}: {e}")
+                continue
+            self._packaged_simulation_files.add(rel)
+            result.simulation_paths.append(path)
+        result.simulation = evidence.to_dict(self._packaged_simulation_files)
         result.simulation_evidence = evidence
         result.warnings.extend(evidence.warning_lines())
 
