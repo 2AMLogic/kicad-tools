@@ -155,6 +155,71 @@ def test_explicit_pad_diagonal_locality_boundary(delta, expected):
     assert resolve_current_path(fixture(depth=math.hypot(2.4, 2.4) + delta), spec()).ok is expected
 
 
+def _custom_land(pad, half_x, half_y):
+    """Make ``pad`` a custom land: a 1 mm anchor inside a filled tab."""
+    from kicad_tools.sexp import parse_string
+
+    pad.shape, pad.size, pad.drill = "custom", (1.0, 1.0), 0.0
+    pad._sexp_node = parse_string(
+        '(pad "1" smd custom (at 0 0 0) (size 1 1) (layers "F.Cu")'
+        " (options (clearance outline) (anchor rect))"
+        f" (primitives (gr_poly (pts (xy {-half_x} {-half_y}) (xy {half_x} {-half_y})"
+        f" (xy {half_x} {half_y}) (xy {-half_x} {half_y})) (width 0) (fill yes))))"
+    )
+
+
+def custom_fixture(*, depth=2):
+    """``fixture()`` with J1 as a 1 mm anchor inside its 2.4 mm square of copper."""
+    pcb = fixture(depth=depth)
+    _custom_land(pcb.get_footprint("J1").pads[0], 1.2, 1.2)
+    return pcb
+
+
+def test_custom_land_array_is_proved_from_its_authored_copper():
+    """Issue #10824: the anchor box is 1 mm, the copper is 2.4 mm."""
+    pcb = custom_fixture()
+    result = resolve_current_path(pcb, spec())
+    assert result.ok, result.reason
+    assert {id(s) for s in result.segments} == {id(s) for s in pcb.segments}
+    assert reinforcement_eligible_segment_ids(pcb, [spec()]) == {id(s) for s in pcb.segments}
+
+
+@pytest.mark.parametrize("delta,expected", [(0, True), (0.001, False)])
+def test_custom_land_locality_boundary_is_its_authored_diagonal(delta, expected):
+    pcb = custom_fixture(depth=math.hypot(2.4, 2.4) + delta)
+    assert resolve_current_path(pcb, spec()).ok is expected
+
+
+def _two_terminal_fanout(*, custom):
+    """J1 fans through two vias to two different pads: never the proved motif."""
+    pcb = PCB.create(layers=4)
+    _add_pad_footprint(pcb, ref="J1", x=21.25, y=50, net="NET1")
+    pad = pcb.get_footprint("J1").pads[0]
+    pad.type, pad.layers = "smd", ["F.Cu"]
+    if custom:
+        _custom_land(pad, 1.75, 0.75)
+    else:
+        pad.shape, pad.size = "rect", (3.5, 1.5)
+    _add_pad_footprint(pcb, ref="J2", x=120, y=50, net="NET1")
+    _add_pad_footprint(pcb, ref="J3", x=120, y=60, net="NET1")
+    for x in (20.5, 22.5):
+        pcb.add_trace((x, 50), (x, 53.5), width=0.6, layer="F.Cu", net="NET1")
+        pcb.add_via(x, 53.5, net="NET1")
+    pcb.add_trace((20.5, 53.5), (120, 50), width=2, layer="B.Cu", net="NET1")
+    pcb.add_trace((22.5, 53.5), (120, 60), width=2, layer="B.Cu", net="NET1")
+    return pcb
+
+
+@pytest.mark.parametrize("custom", [False, True])
+def test_two_terminal_fanout_is_ambiguous_on_a_custom_land_and_a_rect_alike(custom):
+    """Issue #10824: stubs past the 1 mm anchor's diagonal but inside the tab's."""
+    pcb = _two_terminal_fanout(custom=custom)
+    result = resolve_current_path(pcb, spec())
+    assert result.status == "ambiguous"
+    assert "fanout at J1.1" in result.reason
+    assert not reinforcement_eligible_segment_ids(pcb, [spec()])
+
+
 @pytest.mark.parametrize("contact", ["track", "pad", "via", "inner_track"])
 def test_width_only_external_contacts_reject_array(contact):
     pcb = fixture()
@@ -355,3 +420,43 @@ def test_off_angle_annular_overlap_is_not_lost_to_polygon_chords():
     )
     pcb.vias[-1].layers = ["In1.Cu", "In2.Cu"]
     assert not resolve_current_path(pcb, spec()).ok
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("damage", ["none", "dangling_load", "rail_detour"])
+def test_via_fed_load_on_remote_parallel_rail(reverse, damage):
+    pcb = PCB.create(layers=2)
+    for ref, x, y in [("J1", 10, 20), ("Q1", 40, 20.3), ("R40", 12, 40), ("R41", 18, 40)]:
+        _add_pad_footprint(pcb, ref=ref, x=x, y=y, net="NET1")
+        if ref in ("R40", "R41"):
+            pad = pcb.get_footprint(ref).pads[0]
+            pad.type, pad.shape, pad.layers = "smd", "rect", ["F.Cu"]
+
+    def trace(a, b, layer="F.Cu", width=0.4):
+        pcb.add_trace(a, b, width=width, layer=layer, net="NET1")
+
+    trace((10, 20), (40, 20.3), width=3)
+    if damage == "rail_detour":
+        trace((10, 20), (25, 15), "B.Cu", 3)
+        trace((25, 15), (40, 20.3), "B.Cu", 3)
+    else:
+        trace((40, 20.3), (10, 20), "B.Cu", 3)
+    trace((10, 20), (10, 40), "B.Cu")
+    pcb.add_via(10, 40, net="NET1")
+    trace((10, 40), (12, 40))
+    trace((12, 40), (16 if damage == "dangling_load" else 18, 40))
+    source, sink = PathEndpoint("J1", "1"), PathEndpoint("R40", "1")
+    if reverse:
+        source, sink = sink, source
+    declaration = replace(spec(), source=source, sink=sink)
+    result = resolve_current_path(pcb, declaration)
+    if damage != "none":
+        assert result.status == "ambiguous"
+        return
+    assert result.ok, result.reason
+    assert {id(seg) for seg in result.segments} == {id(seg) for seg in pcb.segments[2:4]}
+    assert result.min_width.width_mm == pytest.approx(0.4)
+    assert not result.parallel_groups
+    assert reinforcement_eligible_segment_ids(pcb, [declaration]) == {
+        id(seg) for seg in pcb.segments[2:4]
+    }

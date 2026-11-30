@@ -308,6 +308,45 @@ def test_exporter_alone_delivers_the_same_project(tmp_path, separate_sheets):
     assert json.loads((design / CHECKED[1]).read_text())["meta"]["filename"] == "template.kicad_pro"
 
 
+def test_power_sidecars_follow_delivered_board_identity(tmp_path):
+    from kicad_tools.pcb.reinforcement_sidecar import sidecar_path
+    from kicad_tools.router.current_paths import discover_current_paths_sidecar
+
+    design = tmp_path / "design"
+    shutil.copytree(FIXTURE, design)
+    board = design / CHECKED[0]
+    paths = board.with_suffix(".current_paths.json")
+    paths.write_bytes(b'{"paths": []}\n')
+    (design / "current_paths.json").write_bytes(b"unselected fallback")
+    (design / "other.kicad_pcb.reinforcement.json").write_bytes(b"unrelated wires")
+    wires = sidecar_path(board)
+    wires.write_bytes(b'{"version": 1, "wires": []}\n')
+    output = tmp_path / "archive"
+    output.mkdir()
+    archive = _create_project_zip(board, output, schematic_path=design / ROOT)
+    with zipfile.ZipFile(archive) as zf:
+        zf.extractall(tmp_path / "unpacked")
+        assert "current_paths.json" not in zf.namelist()
+        assert "other.kicad_pcb.reinforcement.json" not in zf.namelist()
+    delivered = tmp_path / "unpacked" / "board.kicad_pcb"
+    assert discover_current_paths_sidecar(delivered).read_bytes() == paths.read_bytes()
+    assert sidecar_path(delivered).read_bytes() == wires.read_bytes()
+
+
+def test_power_sidecar_must_resolve_inside_the_discovery_boundary(tmp_path):
+    design = tmp_path / "design"
+    shutil.copytree(FIXTURE, design)
+    board = design / CHECKED[0]
+    unrelated = tmp_path / "unrelated.json"
+    unrelated.write_text("{}")
+    board.with_suffix(".current_paths.json").symlink_to(unrelated)
+    archive = tmp_path / "archive"
+    archive.mkdir()
+    with pytest.raises(PermissionError, match="Power sidecar .* resolves outside"):
+        _create_project_zip(board, archive, schematic_path=design / ROOT)
+    assert not (archive / "kicad_project.zip").exists()
+
+
 def test_root_sheet_basename_outranks_stale_instance_records(tmp_path):
     """Board 04's real schematic files its instances under ``project``."""
     design = tmp_path / "design"

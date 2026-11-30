@@ -62,6 +62,18 @@ lost), and a mid-span same-layer centreline crossing counts as a body join
 when looking for cycles.  With ``current_paths`` given, any loop the audit
 still sees after pruning is reported with the audit's witness, so prune and
 ``pcb current-paths-audit`` never disagree about a remaining loop.
+
+Issue #10819: the generic pass never removes a via, so it cannot take a cut
+that is redundant only together with the vias it kills -- a back path that
+duplicates a front corridor between two vias (cut alone, each via is left
+joined on one layer: a ``via_dangling``), or a spur that ends in a via (cut
+alone, the via is left with nothing attached).  Such branches are reported in
+``uncut_loops`` with the vias a selected-net run takes.  A net named in
+``--nets`` that the current-paths sidecar does not declare takes them: the cut
+goes with every via it orphans, and with a via it strands on one layer when
+nothing would miss it (no pad, zone or lock attaches, and every surviving
+track attachment stays anchored without it).  A declared net keeps the
+declared-current planner unchanged.
 """
 
 from __future__ import annotations
@@ -891,8 +903,12 @@ class NetPlan:
     net_number: int
     net_name: str = ""
     remove: list[int] = field(default_factory=list)
-    #: vias (index into ``pcb.vias``) a loop cut left with nothing attached
+    #: vias (index into ``pcb.vias``) a loop cut left with nothing attached, or
+    #: (issue #10819) stranded on one layer by a cut on a ``--nets`` net
     remove_vias: list[int] = field(default_factory=list)
+    #: board-relative centre of each ``remove_vias`` entry, for reports that
+    #: run after ``apply_plans`` reindexed ``pcb.vias`` (#10819)
+    via_centres: dict[int, tuple[float, float]] = field(default_factory=dict)
     #: (segment index, "start"|"end", new xy)
     snaps: list[tuple[int, str, tuple[float, float]]] = field(default_factory=list)
     reasons: dict[int, str] = field(default_factory=dict)
@@ -905,7 +921,9 @@ class NetPlan:
     #: run members are listed in ``remove``
     extends: list[tuple[int, str, tuple[float, float]]] = field(default_factory=list)
     #: loops on a declared net left in place because every segment is at/above
-    #: ``--wide`` (issue #8313): ``{"segments": [...], "min_width": mm}``
+    #: ``--wide`` (issue #8313), and via-bound branches the generic pass left
+    #: because the cut is safe only together with their vias (issue #10819;
+    #: those entries also carry ``vias`` and ``terminals``)
     uncut_loops: list[dict[str, Any]] = field(default_factory=list)
     #: covered-track splits (issue #8406): (container segment index, split xy).
     #: The container keeps its start, ends at the first split point and a new
@@ -2002,40 +2020,126 @@ def _attach_layers(model: _NetModel, live: set[int]) -> int:
     return len(layers)
 
 
-def _via_effects(model: _NetModel, full: set[int], removed: set[int]) -> set[int] | None:
+def _via_effects(
+    model: _NetModel, full: set[int], removed: set[int], *, take_stranded: bool = False
+) -> set[int] | None:
     """Vias a cut of ``full`` leaves with nothing attached (to be removed too),
     or ``None`` when the cut would strand a via on a single layer.
 
     A via nothing touches is not a layer transition, so dropping it is safe.  A
     via that keeps exactly one attachment layer after having had two is a
-    ``via_dangling`` finding, so such a cut is unacceptable (issue #8313).
+    ``via_dangling`` finding, so such a cut is unacceptable (issue #8313) --
+    unless ``take_stranded`` (issue #10819) and nothing would miss the via
+    (:func:`_takeable_via`).  Then the via goes with the cut.  In that mode a
+    via is also refused when it is locked or a track still touches it by body
+    alone, and vias that merely *hold* a cut track's end by overlap count too,
+    so a dead branch that ends beside a via takes it.
     """
     gone = removed | full
-    orphans: set[int] = set()
-    for k in {v for g in full for v in model.adj[g]}:
+    near = {v for g in full for v in model.adj[g]}
+    if take_stranded:
+        near |= {v for g in full for v in model.held_nodes(g)}
+    take: set[int] = set()
+    for k in near:
         if model.nodes[k].kind != "via" or k in gone:
             continue
         before = model.adj[k] - removed
         live = model.adj[k] - gone
         if not live:
-            orphans.add(k)
+            if take_stranded and not _takeable_via(model, k, gone):
+                return None
+            take.add(k)
         elif _attach_layers(model, before) >= 2 > _attach_layers(model, live):
-            return None
-    return orphans
+            if not (take_stranded and _takeable_via(model, k, gone)):
+                return None
+            take.add(k)
+    return take
+
+
+def _takeable_via(model: _NetModel, v: int, gone: set[int]) -> bool:
+    """May a cut take via ``v``, which it orphaned or left joined on one layer
+    (issue #10819)?
+
+    Only when nothing would miss it: it is not locked, no track still touches
+    it by body alone (KiCad joins those, the model never relies on it) except
+    one whose only support is an end *held* by the via -- that track goes with
+    the cut or refuses it, see :func:`_expand_cut` -- and every surviving
+    attachment is a same-layer track that keeps both of its ends anchored once
+    the via is gone: a track that merely ended inside the via disc would be
+    left dangling, and a pad or zone makes it a layer transition the net needs.
+    """
+    if getattr(model.nodes[v].ref, "locked", False):
+        return False
+    for k in model.badj[v] - model.adj[v] - gone:
+        if v not in model.held[k][0] | model.held[k][1]:
+            return False
+    live = model.adj[v] - gone
+    return all(model.nodes[k].kind == "seg" and model.end_ok(k, gone | {v}) for k in live)
+
+
+def _held_on(model: _NetModel, vias: set[int]) -> set[int]:
+    """Tracks with an end resting on one of ``vias`` by overlap alone."""
+    return {
+        k
+        for k, n in enumerate(model.nodes)
+        if n.kind == "seg" and ((model.held[k][0] | model.held[k][1]) & vias)
+    }
+
+
+def _loses_support(model: _NetModel, k: int, before: set[int], after: set[int]) -> bool:
+    """Does track ``k`` have an end whose every support is in ``after - before``?"""
+    for e in (0, 1):
+        was = (model.hard_anchors(k, e) | model.held[k][e]) - before
+        if was and not (was - after):
+            return True
+    return False
 
 
 def _expand_cut(
-    model: _NetModel, group: set[int], removed: set[int], baseline, wide: float
+    model: _NetModel,
+    group: set[int],
+    removed: set[int],
+    baseline,
+    wide: float,
+    *,
+    take_stranded: bool = False,
 ) -> set[int] | None:
     """``group`` plus dangling remnants and orphaned vias, fully re-checked
-    (partition, joins, ends, via layers); ``None`` when no variant is safe."""
+    (partition, joins, ends, via layers); ``None`` when no variant is safe.
+
+    With ``take_stranded`` (issue #10819) a via the cut leaves joined on one
+    layer only goes with the cut when nothing would miss it, and a track whose
+    only support was such a via (an end held by overlap) goes too when it is
+    narrow and unprotected -- otherwise the cut is refused.
+    """
     wider = group | _dangling_remnants(model, group, removed | group, wide)
     for cand in (wider, group) if wider != group else (group,):
-        orphans = _via_effects(model, cand, removed)
-        if orphans is None:
-            continue
-        full = cand | orphans
-        if _cut_obstacle(model, full, removed, baseline) is None:
+        full = set(cand)
+        ok = True
+        for _ in range(len(model.nodes) + 1):
+            vias = _via_effects(model, full, removed, take_stranded=take_stranded)
+            if vias is None:
+                ok = False
+                break
+            full |= vias
+            if not take_stranded or not vias:
+                break
+            grow = set()
+            for k in _held_on(model, vias) - full - removed:
+                if not _loses_support(model, k, removed, removed | full):
+                    continue
+                if model.hard_protected[k] or _width(model, k) >= wide:
+                    ok = False
+                    break
+                grow.add(k)
+            if not ok:
+                break
+            if not grow:
+                break
+            full |= grow
+        else:
+            ok = False  # the expansion did not settle
+        if ok and _cut_obstacle(model, full, removed, baseline) is None:
             return full
     return None
 
@@ -2081,12 +2185,22 @@ def _plan_declared_loops(
     baseline,
     wide: float,
     required: Required = 0.0,
+    *,
+    simplify: bool = False,
 ) -> None:
     """Break loops (same-layer or closed through vias) on a declared net.
 
     Each pass cuts, among the segments whose removal is safe, the narrowest one
     below ``wide``; repeats until none is left.  A loop all of whose members
     are at/above ``wide`` is not cut but recorded in ``plan.uncut_loops``.
+
+    With ``simplify`` (issue #10819: a net named in ``--nets`` that the
+    current-paths sidecar does not declare) only cuts that take vias are
+    made -- loops closed through vias and dead branches ending in a via, the
+    copper the generic pass leaves because cutting it alone strands a via --
+    and the preferred cut is the one that removes the most layer transfers,
+    then the longest: a branch that needs vias to duplicate a same-layer path
+    is the extra one.  Vias the cut strands on one layer go with it.
     """
     seg_ids = [i for i, n in enumerate(model.nodes) if n.kind == "seg"]
     for _ in range(len(seg_ids) + 1):
@@ -2099,10 +2213,18 @@ def _plan_declared_loops(
                 continue
             if not _ampacity_ok(model, group, required):
                 continue
-            full = _expand_cut(model, group, removed, baseline, wide)
+            full = _expand_cut(model, group, removed, baseline, wide, take_stranded=simplify)
             if full is None:
                 continue
-            key = (_width(model, s), s)
+            key: tuple[float, ...]
+            if simplify:
+                vias = sum(model.nodes[k].kind == "via" for k in full)
+                if not vias:
+                    continue  # a via-free loop is the generic pass's business
+                length = sum(math.dist(model.nodes[g].a, model.nodes[g].b) for g in full)
+                key = (-float(vias), -length, float(s))
+            else:
+                key = (_width(model, s), float(s))
             if best is None or key < best[0]:
                 best = (key, full)
         if best is None:
@@ -2112,9 +2234,14 @@ def _plan_declared_loops(
         for g in sorted(group):
             if model.nodes[g].kind == "via":
                 plan.remove_vias.append(model.nodes[g].index)
+                plan.via_centres[model.nodes[g].index] = model.nodes[g].a
                 continue
             plan.remove.append(model.nodes[g].index)
-            plan.reasons[model.nodes[g].index] = "declared-net loop (narrowest below --wide)"
+            plan.reasons[model.nodes[g].index] = (
+                "redundant via path (selected net: cut together with its vias)"
+                if simplify
+                else "declared-net loop (narrowest below --wide)"
+            )
 
     # Report the loops that were deliberately left: cuttable but for width.
     stuck = set()
@@ -2174,6 +2301,130 @@ def _plan_declared_loops(
         )
 
 
+_STRANDS_VIA = "removing it would strand a via on one layer"
+
+
+def _generic_obstacle(model: _NetModel, group: set[int], removed: set[int], baseline) -> str | None:
+    """First generic-pass guard that rejects removing ``group`` (issue #8216).
+
+    Named so the via-stranding refusal can be told apart (issue #10819): that
+    one means the copper *is* redundant and only a via keeps it in place.
+    """
+    # Endpoint neighbours *and* body-touching neighbours: an
+    # unmodelled overlap join must not be what holds anything.
+    strict = {k for g in group for k in model.adj[g]} - group
+    touched = {k for g in group for k in model.adj[g] | model.overlap[g] | model.held_nodes(g)}
+    touched -= group
+    if model.partition(removed | group) != baseline:
+        return "removing it would disconnect terminals"
+    # Endpoint joins alone must keep the neighbours joined (a
+    # removal may never leave a joint held only by overlap);
+    # anchor-in-body joins may only add to that (Issue #8298).
+    if not model.still_joined(strict, removed | group):
+        return "removing it would disconnect neighbouring copper"
+    if not model.still_joined(touched, removed | group, body=True):
+        return "removing it would leave a joint held only by overlap"
+    if model.strands_end(group, removed):
+        return "a neighbouring track would lose its endpoint anchor"
+    if model.strands_via_layer(group, removed):
+        return _STRANDS_VIA
+    if model.degrades_ends(touched, removed, removed | group):
+        return "a neighbouring endpoint would be held only by a copper overlap"
+    if model.decentres(touched, removed, removed | group):
+        return "a via or pad would lose its centred connection"
+    return None
+
+
+def _report_via_bound_cuts(
+    model: _NetModel,
+    plan: NetPlan,
+    removed: set[int],
+    baseline,
+    wide: float,
+    *,
+    simplify: bool,
+    net_name: str,
+) -> None:
+    """Record the loops and dead branches the generic pass left because the
+    cut is safe only together with the vias it kills (issue #10819).
+
+    The generic pass never removes a via, so a back path that duplicates a
+    front corridor between two vias, or a spur that ends in a via, stays in
+    place unreported -- cutting the tracks alone would leave a ``via_dangling``.
+    Each such branch is listed with the layer transfers (vias) a selected-net
+    run takes with it, and the terminals the surviving copper still reaches.
+    """
+    if not any(n.kind == "via" for n in model.nodes):
+        return
+    done: set[int] = set()
+    for s in (i for i, n in enumerate(model.nodes) if n.kind == "seg"):
+        if s in removed or s in done or model.hard_protected[s]:
+            continue
+        group = _group_for(model, s, removed)
+        if not group or any(_width(model, g) >= wide for g in group):
+            continue
+        gone = removed | group
+        near = {k for g in group for k in model.adj[g] | model.held_nodes(g)}
+        # Cheap pre-filter: the cut must orphan or strand a via, else no
+        # expansion can make it one the generic pass could not take.
+        if not model.strands_via_layer(group, removed) and not any(
+            model.nodes[v].kind == "via" and v not in gone and not (model.adj[v] - gone)
+            for v in near
+        ):
+            continue
+        full = _expand_cut(model, group, removed, baseline, wide, take_stranded=True)
+        if full is None:
+            # Redundant but no cut with its vias holds: worth naming; anything
+            # else is not redundant at all, or the declared-net report's.
+            if _generic_obstacle(model, group, removed, baseline) != _STRANDS_VIA:
+                continue
+            full = group
+        elif not any(model.nodes[k].kind == "via" for k in full):
+            continue  # via-free after all: the generic pass owns it
+        done |= full
+        ordered = sorted(
+            (k for k in full if model.nodes[k].kind == "seg"),
+            key=lambda i: f"{model.nodes[i].a}->{model.nodes[i].b} {model.nodes[i].layers[0]}",
+        )
+        vias = sorted(list(model.nodes[k].a) for k in full if model.nodes[k].kind == "via")
+        comp = model.components(removed | full)
+        live = {k for g in full for k in model.adj[g]} - full - removed
+        served = {comp[t] for t in model.terminals} & {comp[k] for k in live}
+        taken = {k for k in full if model.nodes[k].kind == "via"}
+        if any(_attach_layers(model, model.adj[v] - removed) >= 2 for v in taken) or not taken:
+            reason = _STRANDS_VIA
+        else:
+            reason = "removing it would leave a via with nothing attached"
+        if vias and not simplify:
+            name = net_name or plan.net_number
+            reason += (
+                f"; the cut is safe with its {len(vias)} via(s) removed too, "
+                f"re-run with --nets {name}"
+            )
+        plan.uncut_loops.append(
+            {
+                "segments": [
+                    f"{model.nodes[i].a}->{model.nodes[i].b} {model.nodes[i].layers[0]}"
+                    for i in ordered
+                ],
+                "segment_ends": [
+                    {
+                        "a": list(model.nodes[i].a),
+                        "b": list(model.nodes[i].b),
+                        "layer": model.nodes[i].layers[0],
+                    }
+                    for i in ordered
+                ],
+                "min_width": round(min(_width(model, i) for i in ordered), 6),
+                "vias": vias,
+                "terminals": sorted(
+                    model.nodes[t].label for t in model.terminals if comp[t] in served
+                ),
+                "reason": reason,
+            }
+        )
+
+
 def _plan_net(
     model: _NetModel,
     net_number: int,
@@ -2182,6 +2433,8 @@ def _plan_net(
     wide: float = DEFAULT_WIDE_MM,
     required: Required = 0.0,
     zones: Sequence[PadMaskZone] = (),
+    simplify: bool = False,
+    net_name: str = "",
 ) -> NetPlan:
     plan = NetPlan(net_number=net_number)
     baseline = model.partition(set())
@@ -2197,6 +2450,11 @@ def _plan_net(
     # terminals the guard is vacuous and every loop would be deleted.
     if declared and len(model.terminals) >= 2 and model.has_cycle():
         _plan_declared_loops(model, plan, removed, baseline, wide, required)
+    elif simplify and len(model.terminals) >= 2 and any(n.kind == "via" for n in model.nodes):
+        # Issue #10819: an explicitly selected net the sidecar does not declare
+        # also loses the branches the generic pass leaves because cutting them
+        # alone strands a via.
+        _plan_declared_loops(model, plan, removed, baseline, wide, 0.0, simplify=True)
 
     # A net with fewer than two terminals has at most one partition group, so
     # the "partition unchanged" guard is vacuous and a loop would be deleted
@@ -2229,25 +2487,7 @@ def _plan_net(
                     continue  # never cut deliberate wide copper on a declared net
                 if declared and not _ampacity_ok(model, group, required):
                     continue
-                # Endpoint neighbours *and* body-touching neighbours: an
-                # unmodelled overlap join must not be what holds anything.
-                strict = {k for g in group for k in model.adj[g]} - group
-                touched = {
-                    k for g in group for k in model.adj[g] | model.overlap[g] | model.held_nodes(g)
-                }
-                touched -= group
-                if (
-                    model.partition(removed | group) != baseline
-                    # Endpoint joins alone must keep the neighbours joined (a
-                    # removal may never leave a joint held only by overlap);
-                    # anchor-in-body joins may only add to that (Issue #8298).
-                    or not model.still_joined(strict, removed | group)
-                    or not model.still_joined(touched, removed | group, body=True)
-                    or model.strands_end(group, removed)
-                    or model.strands_via_layer(group, removed)
-                    or model.degrades_ends(touched, removed, removed | group)
-                    or model.decentres(touched, removed, removed | group)
-                ):
+                if _generic_obstacle(model, group, removed, baseline) is not None:
                     continue
                 off = any(model.offcentre_end(g) for g in group)
                 removed |= group
@@ -2259,6 +2499,11 @@ def _plan_net(
                     )
             if not progressed:
                 break
+
+    if not declared:
+        _report_via_bound_cuts(
+            model, plan, removed, baseline, wide, simplify=simplify, net_name=net_name
+        )
 
     # Snap remaining off-centre ends onto same-net via/pad centres.
     for i in seg_ids:
@@ -2329,7 +2574,13 @@ def plan_prune(
     the net's declared current).  An explicit ``wide`` keeps absolute semantics.
 
     ``nets`` (net names) restricts planning to those nets; other nets' models
-    are never planned.  ``region`` applies a net plan only when *every* edit
+    are never planned.  A net it names that ``declared_nets`` does not declare
+    is also *simplified* (issue #10819): the branches the generic pass leaves
+    because cutting them alone strands a via -- a back path duplicating a
+    front corridor between two vias, a spur ending in a via -- are cut
+    together with those vias.  Without ``nets`` such branches are reported
+    in ``uncut_loops`` with the vias a selected-net run would take.
+    ``region`` applies a net plan only when *every* edit
     lies inside the box (plans are group-atomic, never clipped); plans that
     straddle it are appended to ``region_skipped_out``.
     """
@@ -2359,6 +2610,8 @@ def plan_prune(
             wide=eff_wide,
             required=(required_widths or {}).get(net_name, 0.0) if wide is None else 0.0,
             zones=zones,
+            simplify=nets is not None and not declared,
+            net_name=net_name,
         )
         if uncut_out is not None:
             uncut_out.extend({"net": net_name or net_number, **u} for u in plan.uncut_loops)
@@ -2621,6 +2874,7 @@ def _plan_pour_stubs(
         )
         if via_i is not None:
             plan.remove_vias.append(via_i)
+            plan.via_centres[via_i] = original.vias[via_i].position
     return [by_net[n] for n in sorted(by_net)]
 
 
@@ -2642,6 +2896,7 @@ def _pour_plans_outside_region(
                     other,
                     remove=[*other.remove, *pour.remove],
                     remove_vias=[*other.remove_vias, *pour.remove_vias],
+                    via_centres={**other.via_centres, **pour.via_centres},
                     reasons={**other.reasons, **pour.reasons},
                 )
             )

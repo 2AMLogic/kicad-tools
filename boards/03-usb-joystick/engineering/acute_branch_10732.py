@@ -452,8 +452,9 @@ def render_note(record: dict) -> str:
         "## Acute-branch pass",
         "",
         f"`kct fix-drc --only acute-branch --mfr {MANUFACTURER}` planned {last['findings']} tap "
-        f"findings and kept {last['repaired']} edits, each re-checked on the saved, refilled board "
-        f"with `kct check`'s rule set and native DRC. The command exited {last['exit']}.",
+        f"findings and cleared {last['repaired']} sharp corners. The tool checked each accepted "
+        f"change on the saved, refilled board with `kct check`'s rule set and native DRC. "
+        f"The command exited {last['exit']}.",
         "",
         f"| Residual site ({frame} coordinates in mm) | Tap or junction | Reason |",
         "| --- | --- | --- |",

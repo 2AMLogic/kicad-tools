@@ -75,7 +75,7 @@ class ManufacturingConfig(AssemblyConfig):
     board (``kct export --verify-reviewed-copper``, Issue #10492); it is off by
     default. An export of that kind prepares rules, refill and silk on a
     private working copy, so the checked-out board and its siblings are never
-    written, and it needs ``include_gerbers`` and ``emit_drc_constraints``.
+    written. It needs Gerbers and either generated rules or a sibling KiCad project.
     """
 
     # Report settings
@@ -850,6 +850,33 @@ def _project_footprint_files(project_dir: Path) -> list[Path]:
     return sorted(files)
 
 
+def _power_sidecars(board: Path, project_root: Path | None) -> dict[str, bytes]:
+    """Capture the power inputs discovered for the live board before writing the ZIP."""
+    from ..pcb.reinforcement_sidecar import SIDECAR_SUFFIX, sidecar_path
+    from ..router.current_paths import discover_current_paths_sidecar
+
+    board_dir = board.parent.resolve()
+    board = board_dir / board.name
+    current = discover_current_paths_sidecar(board)
+    wire = sidecar_path(board)
+    members = {}
+    for suffix, source in ((".current_paths.json", current), (".kicad_pcb" + SIDECAR_SUFFIX, wire)):
+        if source is None or not source.is_file():
+            continue
+        boundary = project_root.resolve() if project_root is not None else board_dir
+        if (
+            project_root is None
+            and source == current
+            and source.parent == board_dir.parent / "output"
+        ):
+            boundary = board_dir.parent / "output"
+        resolved = source.resolve()
+        if not resolved.is_relative_to(boundary):
+            raise PermissionError(f"Power sidecar {source} resolves outside {boundary}")
+        members[suffix] = resolved.read_bytes()
+    return members
+
+
 def _create_project_zip(
     pcb_path: Path,
     output_dir: Path,
@@ -858,6 +885,7 @@ def _create_project_zip(
     *,
     project_root: Path | None = None,
     net_class_map: bytes | None = None,
+    power_sidecars: dict[str, bytes] | None = None,
 ) -> Path:
     """Create a ZIP containing the KiCad project files.
 
@@ -982,6 +1010,9 @@ def _create_project_zip(
         lambda source: source.parent.relative_to(archive_base).as_posix(),
         aliases,
     )
+    if power_sidecars is None:
+        power_sidecars = _power_sidecars(pcb_path, project_root)
+    delivered_board = Path(layout.names[identity.pcb])
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for source in project_files:
             real = source.resolve()
@@ -992,6 +1023,8 @@ def _create_project_zip(
                 zf.write(source, member)
         for alias in aliases:
             zf.write(alias, layout.names[alias])
+        for suffix, data in power_sidecars.items():
+            zf.writestr(delivered_board.with_suffix(suffix).as_posix(), data)
         if net_class_map is not None:
             zf.writestr(layout.net_class_map_member, net_class_map)
         if layout.record is not None:
@@ -2052,6 +2085,8 @@ class ManufacturingPackage:
         # Step 1.6: measure the Gerber archive that will ship (Issue #10422),
         # before the report, README and manifest are written from it.
         self._measure_reinforcement_clearance(result)
+        if self.config.preflight is None or not self.config.preflight.skip_all:
+            self._check_gerber_job_clearance(result)
         # Supplementary purchasing list (Issue #10431).  Staged, or
         # an earlier one withdrawn, without touching the fabricator files.
         self._write_purchasing(out_dir, result)
@@ -2256,10 +2291,13 @@ class ManufacturingPackage:
                 "the saved board, so it cannot be combined with --no-gerbers"
             )
             return False
-        if not self.config.emit_drc_constraints:
+        if (
+            not self.config.emit_drc_constraints
+            and not self.pcb_path.with_suffix(".kicad_pro").is_file()
+        ):
             result.errors.append(
-                "Reviewed-copper verification keeps the manufacturer rule generation "
-                "(emit_drc_constraints), so the two cannot be combined"
+                "Reviewed-copper verification needs a sibling .kicad_pro when native "
+                "rule generation (emit_drc_constraints) is disabled"
             )
             return False
         return True
@@ -2645,6 +2683,58 @@ class ManufacturingPackage:
             return (float(values[0]), float(values[1]))
         except (IndexError, TypeError, ValueError):
             return (0.0, 0.0)
+
+    def _check_gerber_job_clearance(self, result: ManufacturingResult) -> None:
+        """Warn when plotted job metadata contradicts an explicit positive project floor."""
+        from ..core.project_file import load_project
+        from ..router.clearance_resolver import project_min_clearance_mm
+
+        assembly = result.assembly_result
+        if assembly is None or assembly.gerber_path is None:
+            return
+        try:
+            project = load_project(self.pcb_path.with_suffix(".kicad_pro"))
+            floor = project_min_clearance_mm(project) if isinstance(project, dict) else None
+            if floor is None:
+                return
+            with zipfile.ZipFile(assembly.gerber_path) as archive:
+                for member in archive.namelist():
+                    if not member.lower().endswith(".gbrjob"):
+                        continue
+                    job = json.loads(archive.read(member))
+                    rules = job.get("DesignRules") if isinstance(job, dict) else None
+                    if not isinstance(rules, list):
+                        continue
+                    for row in rules:
+                        if not isinstance(row, dict):
+                            continue
+                        value = row.get("TrackToTrack")
+                        if not (
+                            isinstance(value, (int, float))
+                            and not isinstance(value, bool)
+                            and value <= 0
+                        ):
+                            continue
+                        layer = row.get("Layers", "unspecified")
+                        result.preflight_results.append(
+                            PreflightResult(
+                                name="gerber_job_clearance",
+                                status="WARN",
+                                message=(
+                                    f"{member} ({layer}) reports TrackToTrack {value} mm. "
+                                    f"The project minimum clearance is {floor:g} mm. "
+                                    "Review the Gerber job metadata before sending it to fabrication."
+                                ),
+                                data={
+                                    "member": member,
+                                    "layers": layer,
+                                    "track_to_track_mm": value,
+                                    "project_min_clearance_mm": floor,
+                                },
+                            )
+                        )
+        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            logger.debug("Could not compare the plotted Gerber job clearance: %s", exc)
 
     def _measure_reinforcement_clearance(self, result: ManufacturingResult) -> None:
         """Step 1.6: measure the finished Gerber archive against the sidecar (Issue #10422).
@@ -4399,6 +4489,7 @@ class ManufacturingPackage:
         """Create ZIP of KiCad project files."""
         try:
             selected = self._net_class_map_input
+            config = self._reviewed.live_config if self._reviewed is not None else self.config
             result.project_zip_path = _create_project_zip(
                 self.pcb_path,
                 out_dir,
@@ -4406,6 +4497,7 @@ class ManufacturingPackage:
                 schematic_path=self.schematic_path,
                 project_root=self.config.project_root,
                 net_class_map=selected[1] if selected is not None else None,
+                power_sidecars=_power_sidecars(self._lookup_pcb_path, config.project_root),
             )
         except Exception as e:
             result.errors.append(f"Project ZIP creation failed: {e}")
@@ -4493,6 +4585,13 @@ class ManufacturingPackage:
         """Write manifest.json with SHA256 checksums."""
         try:
             manifest = _build_manifest(result, self.pcb_path, self.manufacturer)
+            if not self.config.emit_drc_constraints:
+                from ..sidecars import resolve_project_rules
+
+                rules = resolve_project_rules(self.pcb_path, allow_default=True)
+                manifest["native_rule_source"] = (
+                    "existing_project_files" if rules else "kicad_defaults"
+                )
             manifest_path = out_dir / self.config.manifest_name
             manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
             result.manifest_path = manifest_path

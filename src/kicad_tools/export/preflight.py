@@ -448,6 +448,9 @@ class _FinishedHoleOrder:
     source: str | None
     fab_mismatch: str | None
     guarantees: tuple[FinishedHoleGuarantee, ...]
+    pitch_tolerance: float | None = None
+    pitch_source: str | None = None
+    pitch_scope_error: str | None = None
 
     @property
     def applicable(self) -> bool:
@@ -625,6 +628,8 @@ def _mounting_pitch_finding(
     declaration: MountingHoleDeclaration,
     limits: DimensionLimits,
     located: dict[str, tuple[list[Pad], str | None]],
+    order: _FinishedHoleOrder,
+    invalid_tolerance: str | None,
 ) -> dict:
     """Compare the distance between footprint-local hole centres with the drawing limits."""
     finding: dict = {
@@ -638,7 +643,11 @@ def _mounting_pitch_finding(
         found, missing_reason = located[number]
         issue = _pitch_member_issue(number, found, missing_reason)
         if issue is not None:
-            finding.update(status="unassessed", reason=issue)
+            finding.update(
+                status="unassessed",
+                reason=issue,
+                fabricated={"status": "unassessed", "reason": issue},
+            )
             return finding
         # Both pads belong to one footprint, so rotation leaves their distance
         # unchanged: the footprint-local coordinates give it exactly.
@@ -663,11 +672,31 @@ def _mounting_pitch_finding(
         }
     else:
         nominal = {"status": "pass"}
-    finding.update(
-        measured_mm=float(measured),
-        nominal=nominal,
-        status=nominal["status"],
-    )
+    finding.update(measured_mm=float(measured), nominal=nominal, status=nominal["status"])
+    reason = invalid_tolerance or order.pitch_scope_error
+    tolerance = order.pitch_tolerance
+    if tolerance is None or reason:
+        finding["fabricated"] = {
+            "status": "unassessed",
+            "reason": reason or "no finished hole-to-hole pitch tolerance declared",
+        }
+        finding["status"] = _combined_status((nominal, finding["fabricated"]))
+        return finding
+
+    delta = _decimal_mm(tolerance)
+    lower, upper = max(Decimal(0), measured - delta), measured + delta
+    minimum, maximum = _limit_result(lower, low, high), _limit_result(upper, low, high)
+    finding["fabricated"] = {
+        "status": _combined_status((minimum, maximum)),
+        "basis": "artwork_only",
+        "source": order.pitch_source,
+        "plus_minus_mm": tolerance,
+        "min_mm": float(lower),
+        "max_mm": float(upper),
+        "min": minimum,
+        "max": maximum,
+    }
+    finding["status"] = _combined_status((nominal, finding["fabricated"]))
     return finding
 
 
@@ -707,10 +736,19 @@ def _format_mounting_finding(f: dict) -> str:
     per_drawing = f" per '{drawing['source']}'"
     fmt = f".{_LEAD_MARGIN_DECIMALS}f"
     if "pads" in f:
-        return (
+        nominal_text = (
             f"{tag}: pitch {f['measured_mm']:{fmt}} mm; drawing "
             f"{drawing['min_mm']:{fmt}}-{drawing['max_mm']:{fmt}} mm{per_drawing}: "
             f"{_format_limit_result(f['nominal'])}"
+        )
+        pitch_order = f["fabricated"]
+        if "reason" in pitch_order:
+            return f"{nominal_text}; finished pitch unassessed: {pitch_order['reason']}"
+        return (
+            f"{nominal_text}; finished pitch {pitch_order['min_mm']:{fmt}}-"
+            f"{pitch_order['max_mm']:{fmt}} mm (artwork only) per '{pitch_order['source']}': "
+            f"min {_format_limit_result(pitch_order['min'])}, "
+            f"max {_format_limit_result(pitch_order['max'])}"
         )
 
     order = f["order"]
@@ -760,6 +798,11 @@ def _mounting_summary(
     return {
         "holes": len(holes),
         "pitch_pairs": len(pitches),
+        "hole_to_hole_pitch_tolerance_mm": order.pitch_tolerance,
+        "hole_to_hole_pitch_tolerance_source": order.pitch_source,
+        "pitch_order_unassessed": sum(
+            p.get("fabricated", {}).get("status") not in ("pass", "fail") for p in pitches
+        ),
         "failed": sum(f["status"] == "fail" for f in records),
         "unassessed": sum(f["status"] == "unassessed" for f in records),
         "order_unassessed": len(order_unassessed),
@@ -962,22 +1005,39 @@ def _dim_matches(measured_mm: float, expected_mm: Decimal) -> bool:
     return abs(Decimal(f"{measured_mm:.9f}") - expected_mm) <= _SMD_DIM_TOLERANCE_DEC
 
 
+def _smd_mpn_source(mpn: str | None, pcb_mpn: str | None) -> str | None:
+    """Where a finding's part-number evidence comes from; ``None`` when it has none."""
+    if mpn:
+        return "bom_entries"
+    return "pcb_property" if pcb_mpn else None
+
+
 def _smd_land_pattern_finding(
     fp: Footprint,
     mpn: str | None,
     pattern: SmdLandPattern | None,
     pattern_error: str | None,
+    pcb_mpn: str | None = None,
 ) -> dict:
-    """Build one per-component SMD land-pattern finding (Issue #10505)."""
+    """Build one per-component SMD land-pattern finding (Issue #10505).
+
+    ``mpn`` is always the reviewed ``bom_entries`` part and never comes from
+    the board.  ``pcb_mpn`` is the placed footprint's own MPN property, carried
+    for references with no assignment so the part still awaiting a drawing is
+    named (Issue #10830); it never selects a pattern.
+    """
     measured, raw, geom_error = _measure_two_terminal_smd_copper(fp)
     expected = _smd_expected_record(pattern) if pattern is not None else None
     source = pattern.source if pattern is not None else None
+    mpn_source = _smd_mpn_source(mpn, pcb_mpn)
 
     if pattern is None or geom_error is not None or raw is None:
         reasons = [r for r in (pattern_error, geom_error) if r]
         return {
             "reference": fp.reference,
             "mpn": mpn,
+            "pcb_mpn": pcb_mpn,
+            "mpn_source": mpn_source,
             "footprint": fp.name,
             "source": source,
             "expected": expected,
@@ -1009,6 +1069,8 @@ def _smd_land_pattern_finding(
     return {
         "reference": fp.reference,
         "mpn": mpn,
+        "pcb_mpn": pcb_mpn,
+        "mpn_source": mpn_source,
         "footprint": fp.name,
         "source": source,
         "expected": expected,
@@ -1036,7 +1098,13 @@ def _format_measured_smd(measured: dict | None) -> str:
 def _format_smd_land_pattern_finding(f: dict) -> str:
     """One ``details`` line per component carrying full evidence."""
     mpn = f.get("mpn")
-    tag = f"{f['reference']}" + (f" [{mpn}]" if mpn else "")
+    pcb_mpn = f.get("pcb_mpn")
+    if mpn:
+        tag = f"{f['reference']} [{mpn}]"
+    elif pcb_mpn:
+        tag = f"{f['reference']} [pcb MPN {pcb_mpn}]"
+    else:
+        tag = f"{f['reference']}"
     if f["status"] == "unassessed":
         measured_text = (
             f" (measured: {_format_measured_smd(f['measured'])})"
@@ -1494,9 +1562,11 @@ class PreflightChecker:
         self.output_dir = Path(output_dir) if output_dir else None
         self.config = config or PreflightConfig()
         self._bom_source = bom_source
-        # Optional injected PartsCache for LCSC value validation
-        # (default: lazily constructed in _check_bom_lcsc_values).
+        # Shared by the CSV merge and the LCSC value and stock checks.
         self._parts_cache = parts_cache
+        # Lazy memoisation in _get_parts_cache() overwrites _parts_cache, so
+        # "did the caller inject one" must be recorded separately (#10655).
+        self._parts_cache_injected = parts_cache is not None
         # Optional injected JlcpartsCatalog (offline fallback for parts the
         # cache does not know, issue #7166).  Default: the catalog file that
         # sits beside an injected parts cache's ``parts.db``, or, with no cache
@@ -2063,7 +2133,13 @@ class PreflightChecker:
             mismatch = (
                 f"no applicable tolerance for {self.manufacturer} (spec targets {mfg.target_fab})"
             )
-            return replace(not_declared, fab_mismatch=mismatch)
+            return replace(
+                not_declared,
+                fab_mismatch=mismatch,
+                pitch_scope_error=mismatch
+                if mfg.hole_to_hole_pitch_tolerance_mm is not None
+                else None,
+            )
         # An order-specific guarantee is only the issuing fabricator's: with no
         # target_fab there is no fab to bind it to, so only the general
         # tolerance applies.
@@ -2073,6 +2149,13 @@ class PreflightChecker:
             upper_mm=mfg.finished_hole_tolerance_upper_mm,
             source=mfg.finished_hole_tolerance_source,
             guarantees=tuple(mfg.finished_hole_guarantees or ()) if mfg.target_fab else (),
+            pitch_tolerance=mfg.hole_to_hole_pitch_tolerance_mm if mfg.target_fab else None,
+            pitch_source=mfg.hole_to_hole_pitch_tolerance_source if mfg.target_fab else None,
+            pitch_scope_error=(
+                "hole-to-hole tolerance requires a target_fab"
+                if mfg.hole_to_hole_pitch_tolerance_mm is not None and not mfg.target_fab
+                else None
+            ),
         )
 
     def _check_assembly_lead_fit(self) -> PreflightResult:
@@ -2271,7 +2354,8 @@ class PreflightChecker:
         evidenced end of the fabricator's finished-hole interval -- the
         general tolerance, or a documented guarantee covering the reference
         -- against the diameter limits, and the nominal pitch between the
-        two holes against the pitch limits.  Limits are inclusive and the
+        two holes against the pitch limits. A sourced hole-to-hole tolerance
+        also bounds the finished pitch for the specified fab. Limits are inclusive and the
         verdicts precede display rounding.  A nominal mismatch is reported
         apart from a nominally correct hole whose order tolerance crosses a
         limit.  Missing or inapplicable order evidence, a slot or a missing
@@ -2310,6 +2394,14 @@ class PreflightChecker:
                     "field": "finished_hole_tolerance_upper_mm",
                     "refs": [],
                     "reason": spec_errors.tolerance_upper,
+                }
+            )
+        if spec_errors.pitch_tolerance:
+            invalid.append(
+                {
+                    "field": spec_errors.pitch_tolerance.partition(":")[0].removeprefix("invalid "),
+                    "refs": [],
+                    "reason": spec_errors.pitch_tolerance,
                 }
             )
         for row, reason in sorted(spec_errors.mounting.items()):
@@ -2367,7 +2459,15 @@ class PreflightChecker:
                     )
             if declaration.pitch is not None:
                 pitches.append(
-                    _mounting_pitch_finding(fp, entry.part, declaration, declaration.pitch, located)
+                    _mounting_pitch_finding(
+                        fp,
+                        entry.part,
+                        declaration,
+                        declaration.pitch,
+                        located,
+                        order,
+                        spec_errors.pitch_tolerance,
+                    )
                 )
 
         records = [*holes, *pitches]
@@ -2424,7 +2524,8 @@ class PreflightChecker:
                 "within drawing limits"
             )
             if pitches:
-                message += f" and {len(pitches)} pitch pair(s)"
+                scope = "nominal" if order.pitch_tolerance is None else "finished"
+                message += f" and {len(pitches)} {scope} pitch pair(s)"
 
         lines = [
             _format_mounting_finding(f) for f in sorted(records, key=_mounting_finding_sort_key)
@@ -2436,10 +2537,11 @@ class PreflightChecker:
             lines.append(f"invalid declaration {where}: {item['reason']}")
         if len(lines) > 40:  # pragma: no cover - large boards
             lines = lines[:40] + [f"(and {len(lines) - 40} more in data.diameters and data.pitch)"]
-        lines.append(
-            "Pitch is the nominal distance between hole centres on the PCB; "
-            "fabricated hole-position tolerances are not assessed."
-        )
+        if order.pitch_tolerance is None:
+            lines.append(
+                "Pitch is the nominal distance between hole centres on the PCB; "
+                "fabricated hole-position tolerances are not assessed."
+            )
         return PreflightResult(
             name=name,
             status=status,
@@ -2464,6 +2566,12 @@ class PreflightChecker:
         counts.  Missing MPNs, missing or source-less declarations, and
         unusable pad geometry are reported as unassessed with explicit reasons
         without hiding findings on other references.
+
+        A reference with no ``bom_entries`` assignment keeps ``mpn`` unset and
+        stays unassessed, but its finding carries the placed footprint's own
+        MPN property as ``pcb_mpn`` (``mpn_source: "pcb_property"``) so the
+        part still awaiting a drawing is named.  That value is never used to
+        select a pattern (Issue #10830).
         """
         name = "assembly_smd_land_pattern"
         if self._pcb is None:
@@ -2477,6 +2585,8 @@ class PreflightChecker:
                     "summary": {"components": 0, "passed": 0, "failed": 0, "unassessed": 0},
                 },
             )
+
+        from ..schema.bom import footprint_mpn
 
         spec, spec_errors = self._load_project_spec()
         entries: dict[str, tuple[int, BOMEntry]] = {}
@@ -2511,9 +2621,11 @@ class PreflightChecker:
                 continue
 
             mpn: str | None = None
+            pcb_mpn: str | None = None
             pattern: SmdLandPattern | None = None
             pattern_error: str | None = None
             if entry_pair is None:
+                pcb_mpn = footprint_mpn(fp.properties) or None
                 pattern_error = (
                     f"no MPN or SMD land pattern: reference {fp.reference} has no "
                     "bom_entries assignment in the project spec"
@@ -2536,7 +2648,7 @@ class PreflightChecker:
                     else:
                         pattern_error = f"no verified SMD land pattern declared for MPN {mpn}"
 
-            findings.append(_smd_land_pattern_finding(fp, mpn, pattern, pattern_error))
+            findings.append(_smd_land_pattern_finding(fp, mpn, pattern, pattern_error, pcb_mpn))
 
         passed = [f for f in findings if f["status"] == "pass"]
         failed = [f for f in findings if f["status"] == "fail"]
@@ -3043,7 +3155,7 @@ class PreflightChecker:
         try:
             from ..parts.jlcparts_catalog import CATALOG_FILENAME, JlcpartsCatalog
 
-            if self._parts_cache is None:
+            if not self._parts_cache_injected:
                 return JlcpartsCatalog()
             return JlcpartsCatalog(Path(cache.db_path).parent / CATALOG_FILENAME)
         except Exception:
@@ -3088,18 +3200,14 @@ class PreflightChecker:
                 message=f"Could not extract BOM: {e}",
             )
 
-        cache = self._parts_cache
-        if cache is None:
-            try:
-                from ..parts.cache import PartsCache
-
-                cache = PartsCache()
-            except Exception as e:
-                return PreflightResult(
-                    name="bom_lcsc_values",
-                    status="WARN",
-                    message=f"Parts cache unavailable for LCSC value validation: {e}",
-                )
+        try:
+            cache = self._get_parts_cache()
+        except Exception as e:
+            return PreflightResult(
+                name="bom_lcsc_values",
+                status="WARN",
+                message=f"Parts cache unavailable for LCSC value validation: {e}",
+            )
 
         catalog = self._parts_catalog
         if catalog is None:
@@ -3310,18 +3418,14 @@ class PreflightChecker:
         except Exception as e:
             return PreflightResult(name=name, status="WARN", message=f"Could not extract BOM: {e}")
 
-        cache = self._parts_cache
-        if cache is None:
-            try:
-                from ..parts.cache import PartsCache
-
-                cache = PartsCache()
-            except Exception as e:
-                return PreflightResult(
-                    name=name,
-                    status="WARN",
-                    message=f"Parts cache unavailable for LCSC stock check: {e}",
-                )
+        try:
+            cache = self._get_parts_cache()
+        except Exception as e:
+            return PreflightResult(
+                name=name,
+                status="WARN",
+                message=f"Parts cache unavailable for LCSC stock check: {e}",
+            )
         catalog = self._parts_catalog
         if catalog is None:
             catalog = self._default_parts_catalog(cache)
@@ -3990,6 +4094,13 @@ class PreflightChecker:
             f"{ref} [{cat}: {why}]" for ref, (cat, why) in sorted(exempt_seen.items())
         )
 
+    def _get_parts_cache(self):
+        if self._parts_cache is None:
+            from ..parts.cache import PartsCache
+
+            self._parts_cache = PartsCache()
+        return self._parts_cache
+
     def _items_with_spec_overlay(self, bom) -> list:
         """Return copies of ``bom.items`` with the ``.kct`` overlay and CSV merge applied.
 
@@ -4020,9 +4131,7 @@ class PreflightChecker:
         except Exception as e:
             logger.warning("Spec overlay failed in preflight (continuing without): %s", e)
 
-        # Existing-CSV merge (issue #8154).  parts_cache=None keeps this
-        # read-only and avoids value/package filtering dropping a number the
-        # export will in fact write.
+        # Use the same catalogue evidence as assembly export for CSV assignments.
         if self.output_dir is not None:
             try:
                 from .assembly import AssemblyConfig
@@ -4039,6 +4148,13 @@ class PreflightChecker:
                     if csv_path.is_file():
                         existing = read_existing_lcsc_assignments(csv_path)
                         if existing:
+                            try:
+                                cache = self._get_parts_cache()
+                            except Exception as e:
+                                logger.debug(
+                                    "Parts cache unavailable for CSV-merge validation: %s", e
+                                )
+                                cache = None
                             apply_existing_lcsc_assignments(
                                 [
                                     i
@@ -4047,7 +4163,7 @@ class PreflightChecker:
                                     and not (i.reference in spec_refs and i.mpn and not i.lcsc)
                                 ],
                                 existing,
-                                parts_cache=None,
+                                parts_cache=cache,
                             )
             except Exception as e:
                 logger.warning("BOM CSV merge failed in preflight (continuing without): %s", e)

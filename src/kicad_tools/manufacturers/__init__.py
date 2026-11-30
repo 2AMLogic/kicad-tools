@@ -25,13 +25,16 @@ Usage:
 """
 
 from .base import (
+    TRACE_WIDTH_TOLERANCE_BASES,
     AssemblyCapabilities,
     DesignRules,
     FileNamingConvention,
     ManufacturerProfile,
     PartsLibrary,
+    TraceWidthTolerance,
     load_design_rules_from_yaml,
     load_rotation_corrections,
+    load_trace_width_tolerance,
     match_rotation_correction,
 )
 from .dru_generator import generate_dru, merge_dru_floors
@@ -69,6 +72,10 @@ __all__ = [
     "PartsLibrary",
     "ManufacturerProfile",
     "FileNamingConvention",
+    # Finished trace-width tolerance with provenance (Issue #10803)
+    "TraceWidthTolerance",
+    "TRACE_WIDTH_TOLERANCE_BASES",
+    "load_trace_width_tolerance",
     # Fabrication process model (Issue #5009)
     "FabricationProcess",
     "FABRICATION_PROCESSES",

@@ -269,6 +269,18 @@ design_rules:
     outer_copper_oz: 1.0
     inner_copper_oz: 1.0
 
+# Finished trace-width tolerance (Issue #10803).  JLCPCB's capability page,
+# Traces section, publishes a +/-20% track width tolerance; ``path_ampacity``
+# screens each declared current path against the lower bound (80% of the
+# artwork width) so a nominal IPC-2221 pass is told apart from a
+# finished-width shortfall.  Provenance is mandatory, like ``dfm_thresholds``.
+trace_width_tolerance:
+  minus_pct: 20.0
+  plus_pct: 20.0
+  basis: capability_page
+  source: https://jlcpcb.com/capabilities/pcb-capabilities/
+  retrieved: '2026-11-29'
+
 # Versioned DFM threshold table (Issue #8839, epic #8838).
 #
 # One entry per (layers, outer oz, inner oz) stackup.  EVERY threshold carries

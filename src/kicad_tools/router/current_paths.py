@@ -107,6 +107,20 @@ This detects bypasses through width-only contacts anywhere on their feeders.
 Partial reinforcement also checks each piece of a candidate track between
 physical junctions for a return around that piece.
 
+A low-current voltage probe tapping a verified doubled power rail is the one
+loop a declaration may opt into (Issue #10799). With
+``"branch_check": "conservative"`` the resolver finds the takeoff -- the
+trunk junction where the unique spur begins -- and
+proves the tap arm by arm instead of refusing it as ``"ambiguous"``: exactly
+one spur must leave the takeoff to the sink, the trunk must reduce to proved
+parallel groups once that spur is set aside, and every rail arm from the
+source to the takeoff is then listed in :attr:`PathResolution.branch_proof`.
+The consumer judges each arm and the spur **alone** at the declaration's full
+current -- it never divides the current among the arms or sums their widths
+-- and the force path's own declaration keeps its own verdict, pulse rating
+included. An ambiguous takeoff, a spur that is not unique, or a trunk that
+does not reduce stays ``"ambiguous"`` and says which one it was.
+
 Consumers:
 
 * :class:`kicad_tools.validate.rules.path_ampacity.PathAmpacityRule` --
@@ -213,7 +227,8 @@ declaration whose checks are byte-identical to before they existed.
 Declaring ``duty_cycle`` or ``pulse_duration_s`` *without* ``pulsed_a``,
 or a ``pulsed_a`` below ``continuous_a``, is rejected at load time -- a
 half-declared waveform reads like modeled intent while leaving the
-consumer to guess.
+consumer to guess. ``branch_check`` is optional as well: ``"conservative"``
+is its one accepted value, and anything else is rejected the same way.
 
 A bare JSON list of path objects (no ``"paths"`` wrapper) is also
 accepted.
@@ -236,6 +251,7 @@ from kicad_tools.geometry.copper import (
     collinear_overlap_length,
     extends_collinear,
 )
+from kicad_tools.manufacturers.base import TraceWidthTolerance
 from kicad_tools.router.pad_geometry import routing_pad_chamfer
 
 if TYPE_CHECKING:
@@ -250,17 +266,22 @@ if TYPE_CHECKING:
     from kicad_tools.validate.copper_contact import CopperContactGraph
 
 __all__ = [
+    "BRANCH_CHECK_CONSERVATIVE",
     "CURRENT_PATHS_SIDECAR_BASENAME",
     "THERMAL_BASIS_CONTINUOUS",
     "THERMAL_BASIS_PEAK_AS_CONTINUOUS",
     "THERMAL_BASIS_RMS",
+    "BranchProof",
     "CurrentPathAudit",
+    "CurrentPathSidecar",
     "CurrentPathSpec",
+    "OperatingCase",
     "PathEndpoint",
     "PathResolution",
     "ReinforcementPathResolutions",
     "ResolvedEndpoint",
     "ThermalDesignCurrent",
+    "TraceWidthToleranceOverrides",
     "UnmodeledCopper",
     "LayerChange",
     "MinimumWidth",
@@ -331,6 +352,14 @@ def _optional_number(data: dict[str, object], key: str, spec_name: str) -> float
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         raise ValueError(f"current-path spec {spec_name!r} has non-numeric {key!r}")
     return float(value)
+
+
+#: Allowed ``branch_check`` values of a :class:`CurrentPathSpec` (Issue #10799).
+#: ``"conservative"`` proves a low-current tap on a verified doubled trunk
+#: branch by branch: every rail arm and the unique spur carry the whole
+#: declared current on their own.
+BRANCH_CHECK_CONSERVATIVE = "conservative"
+BRANCH_CHECKS = (BRANCH_CHECK_CONSERVATIVE,)
 
 
 @dataclass(frozen=True)
@@ -432,6 +461,21 @@ class CurrentPathSpec:
             branches -- a force path and a Kelvin sense tap sharing a net
             must never be bridged by a shared reinforcement anchor.
         notes: Free-text rationale, surfaced in audit output only.
+        branch_check: ``None`` (the default) requires one unique route
+            between the endpoints, exactly as before. :data:`BRANCH_CHECK
+            _CONSERVATIVE` opts a low-current tap on a verified doubled
+            trunk into the conservative branch proof (Issue #10799): every
+            rail arm from the source to the takeoff and the unique spur
+            beyond it must each carry the *whole* declared current on its
+            own. No current is divided among the arms and no widths are
+            summed; see :func:`_prove_branches`. Any other value is
+            rejected at construction.
+        trace_class: Optional name of a trace class this path belongs to
+            (Issue #10803), keyed into the sidecar's top-level
+            ``trace_width_tolerance.trace_classes`` so the finished-width
+            screen can apply a fabricator-confirmed minimum for that class.
+            Never validated at construction -- a class the sidecar does not
+            declare is a visible finding of the check, not a silent skip.
     """
 
     name: str
@@ -444,6 +488,8 @@ class CurrentPathSpec:
     pulse_duration_s: float | None = None
     reinforcement_eligible: bool = False
     notes: str = ""
+    trace_class: str | None = None
+    branch_check: str | None = None
 
     def __post_init__(self) -> None:
         """Reject incoherent declarations at construction (fail closed).
@@ -454,10 +500,22 @@ class CurrentPathSpec:
         a board condition, so it is raised rather than reported as a DRC
         finding.
         """
+        if self.trace_class is not None and (
+            not isinstance(self.trace_class, str) or not self.trace_class.strip()
+        ):
+            raise ValueError(
+                f"current-path spec {self.name!r}: 'trace_class' must be a non-empty "
+                f"string, got {self.trace_class!r}"
+            )
         if self.continuous_a <= 0:
             raise ValueError(
                 f"current-path spec {self.name!r}: 'continuous_a' must be positive, "
                 f"got {self.continuous_a}"
+            )
+        if self.branch_check is not None and self.branch_check not in BRANCH_CHECKS:
+            raise ValueError(
+                f"current-path spec {self.name!r}: 'branch_check' must be one of "
+                f"{', '.join(BRANCH_CHECKS)}, got {self.branch_check!r}"
             )
         if self.pulsed_a is not None:
             if self.pulsed_a <= 0:
@@ -565,6 +623,8 @@ class CurrentPathSpec:
             "pulse_duration_s": self.pulse_duration_s,
             "reinforcement_eligible": self.reinforcement_eligible,
             "notes": self.notes,
+            "branch_check": self.branch_check,
+            "trace_class": self.trace_class,
         }
 
     @classmethod
@@ -585,6 +645,19 @@ class CurrentPathSpec:
         pulsed_a = _optional_number(data, "pulsed_a", name)
         duty_cycle = _optional_number(data, "duty_cycle", name)
         pulse_duration_s = _optional_number(data, "pulse_duration_s", name)
+        branch_check = data.get("branch_check")
+        if branch_check is not None and not isinstance(branch_check, str):
+            raise ValueError(
+                f"current-path spec {name!r} has non-string 'branch_check': {branch_check!r}"
+            )
+        trace_class = data.get("trace_class")
+        if trace_class is not None and (
+            not isinstance(trace_class, str) or not trace_class.strip()
+        ):
+            raise ValueError(
+                f"current-path spec {name!r}: 'trace_class' must be a non-empty string, "
+                f"got {trace_class!r}"
+            )
         return cls(
             name=name,
             net_name=net_name,
@@ -596,6 +669,8 @@ class CurrentPathSpec:
             pulse_duration_s=pulse_duration_s,
             reinforcement_eligible=bool(data.get("reinforcement_eligible", False)),
             notes=str(data.get("notes", "")),
+            branch_check=branch_check,
+            trace_class=trace_class,
         )
 
 
@@ -702,11 +777,85 @@ class OperatingCase:
 
 
 @dataclass(frozen=True)
+class TraceWidthToleranceOverrides:
+    """Order-level and per-trace-class finished-width tolerances (Issue #10803).
+
+    The sidecar's optional top-level ``trace_width_tolerance`` section. A
+    path's effective tolerance is its ``trace_class`` entry when it names
+    one, else ``default``, else the manufacturer profile's own figure.
+
+    Attributes:
+        default: The order's process-level tolerance, overriding the
+            manufacturer profile's for every path that names no trace class.
+        trace_classes: Tolerances keyed by the ``trace_class`` a
+            :class:`CurrentPathSpec` names. Every entry must be
+            ``order_confirmed`` -- a trace-class figure is a minimum the fab
+            confirmed for that class on this order, never a page lookup.
+    """
+
+    default: TraceWidthTolerance | None = None
+    trace_classes: dict[str, TraceWidthTolerance] = field(default_factory=dict)
+
+    def to_dict(self) -> dict[str, object]:
+        """The sidecar form; the caller omits the section when this is empty."""
+        data: dict[str, object] = {}
+        if self.default is not None:
+            data["default"] = self.default.to_dict()
+        if self.trace_classes:
+            data["trace_classes"] = {
+                name: tolerance.to_dict() for name, tolerance in self.trace_classes.items()
+            }
+        return data
+
+    def __bool__(self) -> bool:
+        return self.default is not None or bool(self.trace_classes)
+
+
+def _parse_trace_width_tolerance_overrides(raw: object) -> TraceWidthToleranceOverrides:
+    """Parse the sidecar's ``trace_width_tolerance`` section strictly.
+
+    Every malformed or unattributed entry is a ``ValueError`` at parse time
+    (exit 1 for an explicit ``--current-paths``): an out-of-range bound,
+    several bounds at once, a missing ``source``/``retrieved``/``basis``, an
+    unsupported ``basis``, an unknown key, or a trace-class entry that is not
+    ``order_confirmed``. A tolerance nobody can trace to a source must never
+    relax the gate.
+    """
+    where = "current-paths sidecar 'trace_width_tolerance'"
+    if not isinstance(raw, dict):
+        raise ValueError(f"{where} must be an object, got {type(raw).__name__}")
+    unknown = sorted(set(raw) - {"default", "trace_classes"})
+    if unknown:
+        raise ValueError(f"{where} has unsupported key(s): {', '.join(unknown)}")
+    default: TraceWidthTolerance | None = None
+    if raw.get("default") is not None:
+        default = TraceWidthTolerance.from_dict(raw["default"], where=f"{where}.default")
+    trace_classes: dict[str, TraceWidthTolerance] = {}
+    raw_classes = raw.get("trace_classes") or {}
+    if not isinstance(raw_classes, dict):
+        raise ValueError(f"{where}.trace_classes must be an object")
+    for name, entry in raw_classes.items():
+        entry_where = f"{where}.trace_classes[{name!r}]"
+        tolerance = TraceWidthTolerance.from_dict(entry, where=entry_where)
+        if tolerance.basis != "order_confirmed":
+            raise ValueError(
+                f"{entry_where}: a trace-class tolerance is a tighter fabricator-confirmed "
+                f"minimum and needs basis 'order_confirmed', got {tolerance.basis!r}"
+            )
+        trace_classes[str(name)] = tolerance
+    return TraceWidthToleranceOverrides(default=default, trace_classes=trace_classes)
+
+
+@dataclass(frozen=True)
 class CurrentPathSidecar:
-    """A parsed current-paths sidecar: declared paths plus operating cases."""
+    """A parsed current-paths sidecar: declared paths plus optional sections."""
 
     specs: list[CurrentPathSpec] = field(default_factory=list)
     cases: list[OperatingCase] = field(default_factory=list)
+    # Issue #10803: order-level / per-trace-class finished-width tolerances.
+    trace_width_tolerances: TraceWidthToleranceOverrides = field(
+        default_factory=TraceWidthToleranceOverrides
+    )
 
 
 def parse_current_path_specs(data: object) -> list[CurrentPathSpec]:
@@ -735,19 +884,26 @@ def parse_current_path_sidecar(data: object) -> CurrentPathSidecar:
 
     Accepts a bare list of path objects (legacy; no cases) or the object
     form ``{"paths": [...], "cases": [...]}`` where ``cases`` is optional
-    (Issue #10361). Duplicate case names are a declaration error.
+    (Issue #10361). Duplicate case names are a declaration error. The
+    optional ``trace_width_tolerance`` section (Issue #10803) holds an
+    order-level ``default`` and per-``trace_classes`` overrides; a malformed
+    or unattributed entry is a declaration error.
     """
     specs = parse_current_path_specs(data)
     cases: list[OperatingCase] = []
-    if isinstance(data, dict) and data.get("cases") is not None:
-        raw = data["cases"]
-        if not isinstance(raw, list):
-            raise ValueError("current-paths sidecar 'cases' key must be a list")
-        cases = [OperatingCase.from_dict(entry) for entry in raw]
-        names = [case.name for case in cases]
-        for name in sorted({n for n in names if names.count(n) > 1}):
-            raise ValueError(f"current-paths sidecar declares case {name!r} more than once")
-    return CurrentPathSidecar(specs=specs, cases=cases)
+    tolerances = TraceWidthToleranceOverrides()
+    if isinstance(data, dict):
+        if data.get("cases") is not None:
+            raw = data["cases"]
+            if not isinstance(raw, list):
+                raise ValueError("current-paths sidecar 'cases' key must be a list")
+            cases = [OperatingCase.from_dict(entry) for entry in raw]
+            names = [case.name for case in cases]
+            for name in sorted({n for n in names if names.count(n) > 1}):
+                raise ValueError(f"current-paths sidecar declares case {name!r} more than once")
+        if data.get("trace_width_tolerance") is not None:
+            tolerances = _parse_trace_width_tolerance_overrides(data["trace_width_tolerance"])
+    return CurrentPathSidecar(specs=specs, cases=cases, trace_width_tolerances=tolerances)
 
 
 def load_current_path_specs(path: str | Path) -> list[CurrentPathSpec]:
@@ -762,12 +918,18 @@ def load_current_path_sidecar(path: str | Path) -> CurrentPathSidecar:
 
 
 def dump_current_path_specs(
-    specs: Sequence[CurrentPathSpec], cases: Sequence[OperatingCase] = ()
+    specs: Sequence[CurrentPathSpec],
+    cases: Sequence[OperatingCase] = (),
+    trace_width_tolerances: TraceWidthToleranceOverrides | None = None,
 ) -> dict[str, object]:
-    """Serialize specs (and any operating cases) back to the sidecar form."""
+    """Serialize specs (and any operating cases / tolerances) back to the sidecar form."""
     payload: dict[str, object] = {"paths": [spec.to_dict() for spec in specs]}
     if cases:
         payload["cases"] = [case.to_dict() for case in cases]
+    if trace_width_tolerances:
+        section = trace_width_tolerances.to_dict()
+        if section:
+            payload["trace_width_tolerance"] = section
     return payload
 
 
@@ -1631,6 +1793,77 @@ class _CapJoint:
 
 
 @dataclass(frozen=True)
+class BranchProof:
+    """A conservative branch proof for a tap on a verified doubled trunk (#10799).
+
+    The declared source sits on a trunk of parallel rails and the sink hangs
+    off it by one spur. Every source -> sink route is one rail arm followed
+    by the same spur, so the split among the arms never has to be known: it
+    is enough that each arm and the spur carry the *whole* declared current
+    on their own (:func:`_prove_branches`).
+
+    Attributes:
+        takeoff: Board ``(x, y)`` of the junction where the spur leaves the
+            trunk -- the one nearest the sink that every route crosses.
+        takeoff_layer: Copper layer of the takeoff.
+        arm_spans: One tuple of :class:`TraversedSpan` per rail arm: each
+            simple route from the declared source to the takeoff, in route
+            order, shortest first. Each span names the authored track and
+            only the interval the route traverses of it. Via barrel hops are
+            not listed.
+        spur_spans: The one route from the takeoff to the declared sink, in
+            route order, as traversed intervals.
+    """
+
+    takeoff: tuple[float, float]
+    takeoff_layer: str
+    arm_spans: tuple[tuple[TraversedSpan, ...], ...]
+    spur_spans: tuple[TraversedSpan, ...]
+
+    @property
+    def arms(self) -> tuple[tuple[Segment, ...], ...]:
+        """Each rail arm as copper clipped to the traversed intervals."""
+        return tuple(tuple(_clipped(span) for span in arm) for arm in self.arm_spans)
+
+    @property
+    def spur(self) -> tuple[Segment, ...]:
+        """The spur as copper clipped to the traversed intervals."""
+        return tuple(_clipped(span) for span in self.spur_spans)
+
+    def spans(self) -> tuple[TraversedSpan, ...]:
+        """Every traversed interval of every arm and the spur, once each."""
+        seen: dict[tuple[int, float, float], TraversedSpan] = {}
+        for span in (*(s for arm in self.arm_spans for s in arm), *self.spur_spans):
+            key = (id(span.segment), round(span.lo, 6), round(span.hi, 6))
+            known = seen.get(key)
+            if known is None:
+                seen[key] = span
+            elif known.sign != span.sign:
+                # Two arms cross the same copper in opposite directions: no
+                # direction is established for it.
+                seen[key] = replace(known, sign=0)
+        return tuple(seen.values())
+
+
+def _clipped(span: TraversedSpan) -> Segment:
+    """The traversed part of ``span.segment``, oriented along the route."""
+    seg = span.segment
+    length = _seg_length(seg)
+    if length <= 0:
+        return seg
+
+    def at(t: float) -> tuple[float, float]:
+        f = t / length
+        return (
+            seg.start[0] + (seg.end[0] - seg.start[0]) * f,
+            seg.start[1] + (seg.end[1] - seg.start[1]) * f,
+        )
+
+    a, b = (span.lo, span.hi) if span.sign >= 0 else (span.hi, span.lo)
+    return replace(seg, start=at(a), end=at(b))
+
+
+@dataclass(frozen=True)
 class PathResolution:
     """Outcome of resolving one :class:`CurrentPathSpec` against a board.
 
@@ -1711,6 +1944,13 @@ class PathResolution:
     # Operating cases sum signed currents on these (Issue #10361).
     traversal: tuple[TraversedSpan, ...] = ()
     layer_change_directions: tuple[int, ...] = ()
+    #: How a ``"conservative"`` :attr:`CurrentPathSpec.branch_check` was
+    #: proved (Issue #10799); ``None`` for every other resolved path. The
+    #: arms are the routes into the takeoff and the spur the one route out
+    #: of it, and each is judged alone at the full declared current -- the
+    #: :attr:`parallel_groups` here are the trunk's, never summed for this
+    #: path's own check.
+    branch_proof: BranchProof | None = None
 
     @property
     def covered_segments(self) -> tuple[Segment, ...]:
@@ -1739,7 +1979,9 @@ class PathResolution:
         width (#9542) -- the same expression that rule's own message prints.
         So a stretch doubled on two layers at 1.0 mm enters as 2.0 mm, not
         twice as 1.0 mm, and two overlapping 1.0 mm F.Cu tracks offset 0.6 mm
-        enter as 1.6 mm of merged copper, not 2.0 mm.
+        enter as 1.6 mm of merged copper, not 2.0 mm. A proved
+        :attr:`branch_proof` is the exception (Issue #10799): its arms are
+        judged one at a time, so every segment enters at its own width.
 
         ``sense_taps`` are excluded by construction: a Kelvin sense tap is
         never part of ``segments``, so thin sense copper off an endpoint pad
@@ -1752,9 +1994,12 @@ class PathResolution:
         if self.status != STATUS_RESOLVED:
             return None
 
-        group_index: dict[int, int] = {
-            id(seg): i for i, group in enumerate(self.parallel_groups) for seg in group.segments
-        }
+        summed = self.branch_proof is None
+        group_index: dict[int, int] = (
+            {id(seg): i for i, group in enumerate(self.parallel_groups) for seg in group.segments}
+            if summed
+            else {}
+        )
 
         def _group_candidate(group: ParallelGroup) -> MinimumWidth:
             # The one width figure every surface reports for this group
@@ -1791,7 +2036,7 @@ class PathResolution:
         candidates += [
             _group_candidate(group)
             for i, group in enumerate(self.parallel_groups)
-            if i not in seen and group.branches
+            if summed and i not in seen and group.branches
         ]
 
         candidates.extend(
@@ -1828,6 +2073,10 @@ class PathResolution:
         as that via, and the change is dropped on its centreline vias'
         verdict alone.
         """
+        # Each conservative arm must carry the full load on its own, including
+        # a layer change at a via that also stitches the doubled trunk.
+        if self.branch_proof is not None:
+            return self.layer_changes
         grouped = {id(seg) for group in self.parallel_groups for seg in group.segments}
         if not grouped:
             return self.layer_changes
@@ -2976,16 +3225,47 @@ def _array_contacts_modeled(
     return True
 
 
+def _paired_pad_tracks(graph: _CopperGraph, terminals: set[_Node]) -> set[_GraphEdge]:
+    """One redundant edge of each direct, coincident two-layer span between pad hubs.
+
+    Equal hubs on different copper layers require a plated transfer in the graph.
+    A split track, a via junction or an additional load along a rail needs its
+    own proof. Only the local endpoint tree walk uses this connectivity view.
+    """
+    redundant = set()
+    for node in terminals:
+        spans: dict[_Node, list[_GraphEdge]] = {}
+        for other, edge in graph.adjacency.get(node, ()):
+            if node < other and other in terminals:
+                spans.setdefault(other, []).append(edge)
+        for edges in spans.values():
+            if len(edges) != 2:
+                continue
+            first, second = edges
+            a, b = first.segment, second.segment
+            if a is None or b is None or a.layer == b.layer or first.overlaid or second.overlaid:
+                continue
+            ends = {_node_key(a.start), _node_key(a.end)}
+            if ends == {_node_key(b.start), _node_key(b.end)} and all(
+                edge.span is not None and set(edge.span) == ends for edge in edges
+            ):
+                redundant.add(second)
+    return redundant
+
+
 def _proved_load_exits(
     graph: _CopperGraph,
     array_nodes: set[_Node],
     exits: list[tuple[_Node, _Node, _GraphEdge]],
+    *,
+    allow_remote_pad_tracks: bool = False,
 ) -> bool:
     """Every outgoing tree must end at pads, with no loops or return to the array."""
     if not exits:
         return False
     pad_nodes = set(graph.pads.values())
     terminals = pad_nodes - array_nodes
+    redundant = _paired_pad_tracks(graph, terminals) if allow_remote_pad_tracks else set()
     visited: set[_Node] = set()
     for _, first, incoming in exits:
         pending = [(first, incoming)]
@@ -2994,11 +3274,32 @@ def _proved_load_exits(
             if node in array_nodes or node in visited:
                 return False
             visited.add(node)
-            onward = [(n, e) for n, e in graph.adjacency[node] if e is not previous]
+            onward = [
+                (n, e) for n, e in graph.adjacency[node] if e is not previous and e not in redundant
+            ]
             if not onward and node not in terminals and not previous.barrel_has_transfer:
                 return False
             pending.extend(onward)
     return True
+
+
+def _pad_locality_bound(fp: Footprint, pad: Pad) -> float:
+    """Pad-diagonal bound on a fanout's stub length and via span.
+
+    A ``custom`` pad's ``size`` is only its anchor rectangle; the authored
+    copper (a SOT-89 tab, for one) extends past it, so bounding by the
+    anchor reads a local fanout as distant arms (Issue #10824). The authored
+    outline's diameter stands in for the diagonal; shapes without primitives
+    keep the nominal box.
+    """
+    if pad.shape == "custom":
+        from kicad_tools.geometry.copper import custom_pad_board_outline, pad_board_center
+
+        outline = custom_pad_board_outline(pad, pad_board_center(pad, fp.position, fp.rotation))
+        if outline is not None and outline.geom_type == "Polygon" and not outline.is_empty:
+            points = list(outline.exterior.coords)
+            return max(math.dist(a, b) for a in points for b in points)
+    return math.hypot(*pad.size)
 
 
 def _endpoint_via_array(
@@ -3024,7 +3325,7 @@ def _endpoint_via_array(
     arms = graph.adjacency.get(hub, [])
     if len(arms) < 2:
         return None
-    bound = math.hypot(*pad.size)
+    bound = _pad_locality_bound(fp, pad)
     nodes = {hub}
     edges: set[_GraphEdge] = set()
     members: list[Segment] = list(graph.internal.get(hub, []))
@@ -3663,13 +3964,15 @@ def _candidate_via_array_leg_count(
     pad: Pad,
     net_name: str,
     arms: list[tuple[_Node, _GraphEdge]] | None = None,
+    *,
+    fp: Footprint,
 ) -> int:
     """Count intact local via arms; fewer than two does not prove safe branching.
 
     Ordinary single-via branches also require terminal proof for every exit.
     Missing, wrong-net or distant vias must not erase damaged-array evidence.
     """
-    bound = math.hypot(*pad.size)
+    bound = _pad_locality_bound(fp, pad)
     net = pcb.get_net_by_name(net_name)
     count = 0
     for top, edge in graph.adjacency.get(hub, []) if arms is None else arms:
@@ -4038,7 +4341,7 @@ def _group_qualifies(branches: list[list[Segment]]) -> bool:
 def _reduce_parallel_groups(
     graph: _CopperGraph,
     start: _Node,
-    goal: _Node,
+    goal: _Node | None,
     arrays: Sequence[_ViaArray] = (),
     blockers: list[list[Segment]] | None = None,
 ) -> list[ParallelGroup] | None:
@@ -4053,7 +4356,10 @@ def _reduce_parallel_groups(
     otherwise (a loop through another load, a mesh, same-layer detours), so the
     caller keeps today's ambiguity and witness.  When ``blockers`` is given, the
     branches of the first same-junction-pair group failing
-    :func:`_group_qualifies` are appended to it (issue #8804).
+    :func:`_group_qualifies` are appended to it (issue #8804).  ``goal=None``
+    declares ``start`` the only endpoint, so every dead-end leaf is pruned --
+    the view the conservative branch proof takes of a trunk with its spur set
+    aside (Issue #10799).
     """
     roots = {node: next(iter(a.nodes)) for a in arrays for node in a.nodes}
     contracted = {edge for a in arrays for edge in a.edges}
@@ -4087,14 +4393,16 @@ def _reduce_parallel_groups(
         if ru == rv:
             return None
         edges.append(_SPEdge(ru, rv, [edge.segment]))
-    keep = {find(roots.get(n, n)) for n in (start, goal, *graph.pads.values())}
+    keep = {find(roots.get(n, n)) for n in (start, goal, *graph.pads.values()) if n is not None}
     # A dead-end stub (e.g. a test point hanging off a power bar, issue #9492)
     # is a tree branch: it carries no path current, but its junction keeps the
     # bar from series-merging, so a two-layer bar never forms a group and the
     # path stays ambiguous. Prune leaves that are not a declared endpoint
     # before grouping. Pruning here -- not in _build_graph -- keeps the stub
     # in the graph, so the audit still reports it as uncovered copper.
-    endpoints = {find(roots.get(start, start)), find(roots.get(goal, goal))}
+    endpoints = {find(roots.get(start, start))}
+    if goal is not None:
+        endpoints.add(find(roots.get(goal, goal)))
     groups: list[ParallelGroup] = []
     changed = True
     while changed:
@@ -4163,6 +4471,302 @@ def _reduce_parallel_groups(
     if edges and len(edges) > len(nodes) - 1:
         return None
     return groups
+
+
+# Rail arms a conservative branch proof enumerates before refusing (Issue
+# #10799). A trunk that reduces to a tree of two-branch groups has
+# 2**(k+1) arms over k groups; beyond this the report would be noise.
+_MAX_BRANCH_ARMS = 64
+
+
+def _contracted_adjacency(
+    graph: _CopperGraph, roots: dict[_Node, _Node], contracted: set[_GraphEdge]
+) -> dict[_Node, list[tuple[_Node, _GraphEdge]]]:
+    """``graph`` with proved via arrays contracted, as :func:`_reduce_parallel_groups` reads it."""
+    adjacency: dict[_Node, list[tuple[_Node, _GraphEdge]]] = {}
+    for node, edges in graph.adjacency.items():
+        for nxt, edge in edges:
+            if edge not in contracted:
+                adjacency.setdefault(roots.get(node, node), []).append((roots.get(nxt, nxt), edge))
+    return adjacency
+
+
+def _spur_takeoff(
+    adjacency: dict[_Node, list[tuple[_Node, _GraphEdge]]], start: _Node, goal: _Node
+) -> tuple[_Node, list[tuple[_Node, _Node, _GraphEdge]]] | None:
+    """Follow bridges back from the sink to the first vertex on a cycle.
+
+    A bend, trace split or via along the unique spur can introduce another
+    bridge. Edge identity distinguishes the DFS parent edge from a parallel
+    edge that closes a cycle.
+
+    Returns the takeoff and the spur as route steps ``(from, to, edge)`` in
+    takeoff -> sink order. Every step is a bridge separating the sink from
+    ``start``, so a simple route from the takeoff to the sink must cross
+    them in order and the spur is unique without searching for it.
+    """
+    disc: dict[_Node, int] = {start: 0}
+    low: dict[_Node, int] = {start: 0}
+    previous: dict[_Node, tuple[_Node, _GraphEdge]] = {}
+    stack: list[tuple[_Node, _GraphEdge | None, Iterator[tuple[_Node, _GraphEdge]]]] = [
+        (start, None, iter(adjacency.get(start, ())))
+    ]
+    while stack:
+        node, by, edges = stack[-1]
+        descended = False
+        for nxt, edge in edges:
+            if edge is by:
+                continue
+            if nxt in disc:
+                low[node] = min(low[node], disc[nxt])
+                continue
+            disc[nxt] = low[nxt] = len(disc)
+            previous[nxt] = (node, edge)
+            stack.append((nxt, edge, iter(adjacency.get(nxt, ()))))
+            descended = True
+            break
+        if descended:
+            continue
+        stack.pop()
+        if stack:
+            above = stack[-1][0]
+            low[above] = min(low[above], low[node])
+    if goal not in disc:
+        return None
+    node = goal
+    steps: list[tuple[_Node, _Node, _GraphEdge]] = []
+    while node != start:
+        above, edge = previous[node]
+        if low[node] <= disc[above]:
+            break
+        steps.append((above, node, edge))
+        node = above
+    steps.reverse()
+    return node, steps
+
+
+def _route_blocks(
+    adjacency: dict[_Node, list[tuple[_Node, _GraphEdge]]], start: _Node, goal: _Node
+) -> set[_Node]:
+    """Nodes of the biconnected blocks on the ``start`` -> ``goal`` block path.
+
+    Only these nodes lie on a simple ``start`` -> ``goal`` route, so the arm
+    search never wanders into a dead-end branch hanging off the trunk.
+    """
+    disc: dict[_Node, int] = {start: 0}
+    low: dict[_Node, int] = {start: 0}
+    parent: dict[_Node, _Node | None] = {start: None}
+    blocks: list[set[_Node]] = []
+    edge_stack: list[tuple[_Node, _Node]] = []
+    stack: list[tuple[_Node, _GraphEdge | None, Iterator[tuple[_Node, _GraphEdge]]]] = [
+        (start, None, iter(adjacency.get(start, ())))
+    ]
+    while stack:
+        node, by, edges = stack[-1]
+        descended = False
+        for nxt, edge in edges:
+            if edge is by:
+                continue
+            if nxt in disc:
+                if disc[nxt] < disc[node]:
+                    edge_stack.append((node, nxt))
+                    low[node] = min(low[node], disc[nxt])
+                continue
+            disc[nxt] = low[nxt] = len(disc)
+            parent[nxt] = node
+            edge_stack.append((node, nxt))
+            stack.append((nxt, edge, iter(adjacency.get(nxt, ()))))
+            descended = True
+            break
+        if descended:
+            continue
+        stack.pop()
+        if stack:
+            above = stack[-1][0]
+            low[above] = min(low[above], low[node])
+            if low[node] >= disc[above]:
+                block: set[_Node] = set()
+                while edge_stack:
+                    u, v = edge_stack.pop()
+                    block.update((u, v))
+                    if (u, v) == (above, node):
+                        break
+                blocks.append(block)
+    if goal not in disc:
+        return set()
+    if start == goal:
+        return {start}
+    # The block-cut structure is a tree: walk it from ``goal`` to ``start``.
+    owners: dict[_Node, list[int]] = {}
+    for index, block in enumerate(blocks):
+        for node in block:
+            owners.setdefault(node, []).append(index)
+    came: dict[int, int | None] = {}
+    seen_nodes = {goal}
+    queue: list[tuple[_Node, int | None]] = [(goal, None)]
+    found: int | None = None
+    for node, via in queue:
+        if node == start:
+            found = via
+            break
+        for index in owners.get(node, ()):
+            if index in came:
+                continue
+            came[index] = via
+            for other in blocks[index]:
+                if other not in seen_nodes:
+                    seen_nodes.add(other)
+                    queue.append((other, index))
+    if found is None:
+        return set()
+    route_nodes: set[_Node] = set()
+    walk: int | None = found
+    while walk is not None:
+        route_nodes.update(blocks[walk])
+        walk = came[walk]
+    return route_nodes
+
+
+# Adjacency lookups the arm search may spend before refusing (Issue #10799).
+_MAX_BRANCH_SEARCH = 20_000
+
+
+def _simple_routes(
+    adjacency: dict[_Node, list[tuple[_Node, _GraphEdge]]],
+    start: _Node,
+    goal: _Node,
+    limit: int,
+    allowed: set[_Node] | None = None,
+) -> list[list[tuple[_Node, _Node, _GraphEdge]]] | None:
+    """Every simple ``start`` -> ``goal`` route, as steps in route order.
+
+    ``None`` once more than ``limit`` routes are found or the search budget
+    is spent, so a mesh can neither be enumerated nor mistaken for a handful
+    of arms. ``allowed`` confines the search to those nodes.
+    """
+    routes: list[list[tuple[_Node, _Node, _GraphEdge]]] = []
+    visited = {start}
+    nodes = [start]
+    route: list[tuple[_Node, _Node, _GraphEdge]] = []
+    stack = [iter(adjacency.get(start, ()))]
+    work = 0
+    while stack:
+        for nxt, edge in stack[-1]:
+            work += 1
+            if work > _MAX_BRANCH_SEARCH:
+                return None
+            if nxt in visited or (allowed is not None and nxt not in allowed):
+                continue
+            if nxt == goal:
+                routes.append([*route, (nodes[-1], nxt, edge)])
+                if len(routes) > limit:
+                    return None
+                continue
+            visited.add(nxt)
+            route.append((nodes[-1], nxt, edge))
+            nodes.append(nxt)
+            stack.append(iter(adjacency.get(nxt, ())))
+            break
+        else:
+            stack.pop()
+            if stack:
+                visited.discard(nodes.pop())
+                route.pop()
+    return routes
+
+
+def _step_spans(steps: Sequence[tuple[_Node, _Node, _GraphEdge]]) -> tuple[TraversedSpan, ...]:
+    """Traversed track intervals of route ``steps``, split edges included.
+
+    An edge without end bookkeeping keeps its whole track: over-reporting a
+    track is the safe direction for a width check.
+    """
+    out: list[TraversedSpan] = []
+    for step in steps:
+        spans, _ = _route_traversal([step])
+        if spans:
+            out.extend(spans)
+        elif step[2].segment is not None and step[2].ends is None:
+            out.append(TraversedSpan(step[2].segment, 0.0, _seg_length(step[2].segment), 1))
+    return tuple(out)
+
+
+@dataclass(frozen=True)
+class _ProvedBranch:
+    proof: BranchProof
+    #: The trunk's groups, exactly as the force path's own reduction finds them.
+    groups: tuple[ParallelGroup, ...]
+
+
+def _prove_branches(
+    graph: _CopperGraph,
+    start: _Node,
+    goal: _Node,
+    arrays: Sequence[_ViaArray],
+    blockers: list[list[Segment]],
+) -> tuple[_ProvedBranch, None] | tuple[None, str]:
+    """Prove a declared tap conservatively, arm by arm (Issue #10799).
+
+    The declared source sits on a doubled trunk and the sink hangs off it by
+    one spur. Every source -> sink route is one rail arm followed by that
+    same spur, so how the current splits among the arms never has to be
+    known: it is enough that each arm and the spur carry the whole declared
+    current on their own. The proof is made only when
+
+    * the takeoff -- the junction where the spur leaves the doubled trunk
+      -- exists, and exactly one simple route leaves it to the sink;
+    * the trunk still reduces to a tree of proved parallel groups once the
+      spur is pruned as the dead end it is, which is the verification the
+      force path's own resolution demands of the same copper; and
+    * the arms from the source to the takeoff are few enough to enumerate.
+
+    Nothing here judges a width; the caller checks every listed segment, and
+    every layer change among them, at the declaration's full current.
+
+    Returns:
+        ``(proof, None)`` with the trunk's groups, or ``(None, why)`` when the
+        proof cannot be made -- an ambiguous takeoff, a spur that is not
+        unique, or an unverified trunk. ``blockers`` receives the branches of
+        a trunk that failed to form a parallel group, for the witness.
+    """
+    roots = {node: next(iter(array.nodes)) for array in arrays for node in array.nodes}
+    contracted = {edge for array in arrays for edge in array.edges}
+    adjacency = _contracted_adjacency(graph, roots, contracted)
+    source, sink = roots.get(start, start), roots.get(goal, goal)
+    found_takeoff = _spur_takeoff(adjacency, source, sink)
+    if found_takeoff is None:
+        return None, "no route reaches the sink from the source"
+    takeoff, spur_steps = found_takeoff
+    if takeoff == sink:
+        return None, "the sink lies on a cycle, so the spur is not unique"
+    if takeoff == source:
+        return None, "no rail arms precede the spur"
+    found = _reduce_parallel_groups(graph, start, None, arrays, blockers)
+    if not found:
+        return None, (
+            "the rail arms do not form a verified parallel group once the spur is set aside"
+        )
+    arms = _simple_routes(
+        adjacency,
+        source,
+        takeoff,
+        _MAX_BRANCH_ARMS,
+        allowed=_route_blocks(adjacency, source, takeoff),
+    )
+    if arms is None:
+        return None, f"more than {_MAX_BRANCH_ARMS} rail arms reach the takeoff"
+
+    ordered = sorted(
+        (_step_spans(route) for route in arms),
+        key=lambda arm: (sum(span.hi - span.lo for span in arm), len(arm)),
+    )
+    proof = BranchProof(
+        takeoff=takeoff[:2],
+        takeoff_layer=takeoff[2],
+        arm_spans=tuple(ordered),
+        spur_spans=_step_spans(spur_steps),
+    )
+    return _ProvedBranch(proof=proof, groups=tuple(found)), None
 
 
 def _witness_point(point: object, origin: tuple[float, float]) -> str:
@@ -4282,6 +4886,53 @@ def _pad_covers(pcb: PCB, ref: str, pad_number: str, point: tuple[float, float])
     return len(pads) == 1 and _physical_pad_covers(fp, pads[0], point)
 
 
+def _custom_land_supports_contacts(
+    fp: Footprint, pad: Pad, key: tuple[int, int], contacts: CopperContactGraph
+) -> bool:
+    """Prove that the pad graph can represent every physical bond to a custom land."""
+    from shapely.geometry import Point
+
+    from kicad_tools.geometry.copper import custom_pad_board_outline, pad_board_center
+    from kicad_tools.validate.copper_contact import PAD, TRACK, VIA
+
+    if pad.type != "smd" or pad.drill or pad.drill_offset != (0.0, 0.0):
+        return False
+    outline = custom_pad_board_outline(pad, pad_board_center(pad, fp.position, fp.rotation))
+    if outline is None or outline.geom_type != "Polygon" or not outline.is_valid:
+        return False
+    for index, item in enumerate(contacts.items):
+        if item.kind != PAD or item.key != key:
+            continue
+        if len(item.layers) != 1:
+            return False
+        # The connectivity graph checks a via centre against nonstandard
+        # pads. Its outer ring can touch this land from outside the outline.
+        if any(
+            other.kind == VIA
+            and other.center is not None
+            and not item.layers.isdisjoint(other.layers)
+            and outline.distance(Point(other.center)) <= other.radius + _PAD_EPS
+            for other in contacts.items
+        ):
+            return False
+        for a, b in contacts.bonds:
+            if index not in (a, b):
+                continue
+            other = contacts.items[b if a == index else a]
+            if other.kind != TRACK or not other.straight:
+                return False
+            # The path graph contracts endpoints inside a pad. A lateral
+            # contact, or a track crossing a void between two such endpoints,
+            # cannot be represented by that contraction.
+            inside = sum(outline.covers(Point(point)) for point in other.endpoints)
+            if not inside or (inside == 2 and not outline.covers(other.line)):
+                return False
+            if outline.intersection(other.line).geom_type not in {"Point", "LineString"}:
+                return False
+        return True
+    return False
+
+
 def _physical_pad_covers(fp: Footprint, pad: Pad, point: tuple[float, float]) -> bool:
     """True if ``point`` lies on the named pad's copper.
 
@@ -4300,6 +4951,13 @@ def _physical_pad_covers(fp: Footprint, pad: Pad, point: tuple[float, float]) ->
 
     offset = rotate_pad_offset(pad.position[0], pad.position[1], fp.rotation)
     center = (fp.position[0] + offset[0], fp.position[1] + offset[1])
+    if pad.shape == "custom":
+        from shapely.geometry import Point
+
+        from kicad_tools.geometry.copper import custom_pad_board_outline
+
+        outline = custom_pad_board_outline(pad, center)
+        return outline is not None and bool(outline.covers(Point(point)))
     try:
         half_w = float(pad.size[0]) / 2.0
         half_h = float(pad.size[1]) / 2.0
@@ -4468,20 +5126,34 @@ def resolve_current_path(
             sink=sink,
         )
 
+    net_number = source.net_number
+
+    @cache
+    def physical_contacts() -> CopperContactGraph:
+        from kicad_tools.validate.connectivity import ConnectivityValidator
+        from kicad_tools.validate.copper_contact import build_copper_contact_graph
+
+        return build_copper_contact_graph(ConnectivityValidator(pcb), net_number, with_bonds=True)
+
     # Unknown shapes or repeated physical pad numbers might hide alternate
     # routes. Refuse the net rather than silently ignoring their copper.
     unsupported = None
-    for fp in pcb.footprints:
+    for fp_index, fp in enumerate(pcb.footprints):
         seen_numbers: set[str] = set()
-        for pad in fp.pads:
+        for pad_index, pad in enumerate(fp.pads):
             if pad.net_name != spec.net_name or pad.type == "np_thru_hole":
                 continue
-            if pad.number in seen_numbers or pad.shape not in {
+            supported = pad.shape in {
                 "rect",
                 "roundrect",
                 "circle",
                 "oval",
-            }:
+            }
+            if pad.shape == "custom":
+                supported = _custom_land_supports_contacts(
+                    fp, pad, (fp_index, pad_index), physical_contacts()
+                )
+            if pad.number in seen_numbers or not supported:
                 unsupported = f"unsupported physical pad contact at {fp.reference}.{pad.number}"
             seen_numbers.add(pad.number)
     layers = {layer.name for layer in pcb.copper_layers}
@@ -4500,15 +5172,6 @@ def resolve_current_path(
         return PathResolution(
             spec=spec, status=STATUS_RESOLVED, source=source, sink=sink, segments=(), length_mm=0.0
         )
-
-    net_number = source.net_number
-
-    @cache
-    def physical_contacts() -> CopperContactGraph:
-        from kicad_tools.validate.connectivity import ConnectivityValidator
-        from kicad_tools.validate.copper_contact import build_copper_contact_graph
-
-        return build_copper_contact_graph(ConnectivityValidator(pcb), net_number, with_bonds=True)
 
     row_ports, cap_joints = _via_row_ports(pcb, net_number, physical_contacts)
     adjacency = _build_graph(
@@ -4589,6 +5252,7 @@ def resolve_current_path(
             # barrels or receiving copper turn other arms into dangling ends.
             if (
                 hub is not None
+                and endpoint_fp is not None
                 and endpoint_pad is not None
                 and endpoint_pad.type == "smd"
                 and len(arms) >= 2
@@ -4599,11 +5263,14 @@ def resolve_current_path(
                 )
                 and (
                     _candidate_via_array_leg_count(
-                        adjacency, pcb, hub, endpoint_pad, spec.net_name, arms
+                        adjacency, pcb, hub, endpoint_pad, spec.net_name, arms, fp=endpoint_fp
                     )
                     >= 2
                     or not _proved_load_exits(
-                        adjacency, {hub}, [(hub, node, edge) for node, edge in arms]
+                        adjacency,
+                        {hub},
+                        [(hub, node, edge) for node, edge in arms],
+                        allow_remote_pad_tracks=True,
                     )
                 )
             ):
@@ -4707,6 +5374,35 @@ def resolve_current_path(
             parallel_groups = (
                 _reduce_parallel_groups(cycle_graph, start, goal, contracted, blockers) or []
             )
+    # A declared conservative branch check (Issue #10799) is the one way a
+    # loop may still resolve: each rail arm into the takeoff and the unique
+    # spur beyond it are then judged alone at the full declared current, so
+    # the split the loop leaves unknown never matters. The proof needs the
+    # same unmodeled-copper clearance the grouped resolution above needed.
+    proved: _ProvedBranch | None = None
+    branch_failure: str | None = None
+    ordinary_group_ids = {id(seg) for group in parallel_groups for seg in group.segments}
+    if (
+        has_cycle
+        and spec.branch_check == BRANCH_CHECK_CONSERVATIVE
+        and not (unmodeled_group or unproved_row)
+    ):
+        # The opt-in is honoured even when the ordinary parallel reduction
+        # already resolved the path: the per-arm check is what was asked for.
+        branch_blockers: list[list[Segment]] = []
+        proved, branch_failure = _prove_branches(
+            cycle_graph, start, goal, contracted, branch_blockers
+        )
+        if proved is not None:
+            parallel_groups = list(proved.groups)
+        else:
+            # The requested proof failed. The summed-width reduction of the
+            # same loop is not what was asked for and would credit a split
+            # nobody established, so the path stays ambiguous and carries
+            # the proof's own reason (Issue #10799 review).
+            if not parallel_groups and not blockers:
+                blockers.extend(branch_blockers)
+            parallel_groups = []
     if has_cycle and not parallel_groups:
         witness = _component_cycle_witness(cycle_graph, start, contracted, goal)
         if witness and blockers:
@@ -4716,6 +5412,8 @@ def resolve_current_path(
             "loop/parallel return path reachable from them -- current split "
             "between branches cannot be determined from a single resolved path"
         )
+        if branch_failure:
+            reason += f"; the conservative branch check cannot be made: {branch_failure}"
         # Same-layer blocking branches name their own case (issue #9542):
         # parallel same-layer copper is supported only when the tracks
         # overlap into one conductor, so say what to draw instead.
@@ -4759,6 +5457,20 @@ def resolve_current_path(
             reason="physical via-to-bar contacts do not form a proved parallel layer change",
         )
 
+    if parallel_groups and proved is None:
+        # A remote pad-to-pad bar can prove that the component reduces to a
+        # tree without carrying any of this declaration's current.
+        remote_tracks = {
+            id(edge.segment) for edge in _paired_pad_tracks(adjacency, set(adjacency.pads.values()))
+        }
+        routed = {id(seg) for seg in path_segments}
+        parallel_groups = [
+            group
+            for group in parallel_groups
+            if len(group.segments) != 2
+            or not any(id(seg) in remote_tracks for seg in group.segments)
+            or any(id(seg) in routed for seg in group.segments)
+        ]
     if parallel_groups:
         group_ids = {id(seg) for group in parallel_groups for seg in group.segments}
         arm_edges = {
@@ -4848,6 +5560,18 @@ def resolve_current_path(
 
     group_tracks = {id(s) for group in parallel_groups for s in group.segments} - buried_ids
     path_segments = [s for s in path_segments if id(s) not in buried_ids]
+    if proved is not None:
+        # A proved branch check judges the copper its proof traverses -- each
+        # rail arm and the spur -- and nothing else of the trunk (#10799).
+        traversed = {id(span.segment): span.segment for span in proved.proof.spans()}
+        trunk_ids = ordinary_group_ids | {
+            id(seg) for group in proved.groups for seg in group.segments
+        }
+        path_segments = [s for s in path_segments if id(s) not in trunk_ids]
+        have = {id(s) for s in path_segments}
+        path_segments.extend(
+            seg for key, seg in traversed.items() if key not in buried_ids and key not in have
+        )
     on_path = {id(segment) for segment in path_segments}
     for array in (*arrays, *on_path_groups):
         group_tracks.update(id(s) for s in array.members)
@@ -4913,9 +5637,10 @@ def resolve_current_path(
         loop_free_spans=partial_spans,
         layer_changes=layer_changes,
         sense_taps=tuple({id(seg): seg for seg in sense_taps}.values()),
-        parallel_groups=tuple(measured_groups),
+        parallel_groups=tuple(measured_groups) if proved is None else (),
         traversal=traversal,
         layer_change_directions=_layer_change_directions(layer_changes, barrel_hops),
+        branch_proof=proved.proof if proved is not None else None,
     )
 
 
