@@ -106,6 +106,37 @@ The `assembly_smd_land_pattern` result then reports three distinct things per co
 
 `fab_edge_allowance_mm` is the most each copper edge may move, inward or outward, during fabrication. It is the engineer's board-order assumption until the supplier accepts it, so the finished-copper result is labelled conditional and never replaces the artwork result. With 0.0254 mm per edge the R23 width finishes between 2.4992 and 2.6008 mm and misses the 2.50 mm limit by 0.0008 mm; corrected 2.60 mm artwork finishes between 2.5492 and 2.6508 mm with 0.0492 mm to spare. Verify finished copper on the physical boards according to the order's inspection requirements. [UNI-ROYAL 2010 land pattern, section 8](https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf#page=5)
 
+### Numbered lands: drawing limits, project limits and the finished copper
+
+A numbered `pads` declaration can carry the same machinery in the numbered form. `drawing_limits` cites the manufacturer's windows for three dimensions: `land_width` (each land's shorter bounding-box extent), `land_length` (its longer extent) and `adjacent_gap` (the copper-to-copper gap of every adjacent pair of lands). `project_limits` has the same shape and holds the design's own constraint, cited by the mandatory `project_limits_source`; it is never merged into or substituted for `drawing_limits`, so a manufacturer maximum and a project minimum on one dimension are both checked and reported as separate records. Each declared limit must contain every nominal it limits, computed from the declared lands with the same adjacent-pair rule the placed copper is measured with.
+
+Two lands are adjacent when their bounding boxes overlap on one axis while the lands are separated on the other; the gap is the distance between the facing edges along the axis they are separated on. Corner-diagonal pairs are not evaluated. The MCP6001T-I/OT (SOT-23-5) example below: pins 1-3 at x = -1.40 mm and pins 4-5 at x = +1.40 mm on 0.95 mm pitch, each land 1.10 x 0.53 mm, so facing neighbours are 0.42 mm apart. [Microchip drawing C04-2091-OT Rev F, page 26](https://ww1.microchip.com/downloads/en/DeviceDoc/MCP6001-1R-1U-2-4-1-MHz-Low-Power-Op-Amp-DS20001733L.pdf#page=26)
+
+```yaml
+bom_entries:
+  - ref: U3
+    part: MCP6001T-I/OT
+    land_pattern:
+      source: "Microchip drawing C04-2091-OT Rev F, page 26"
+      pads:
+        1: {shape: rect, x_mm: -1.40, y_mm: -0.95, width_mm: 1.10, height_mm: 0.53}
+        2: {shape: rect, x_mm: -1.40, y_mm: 0.00, width_mm: 1.10, height_mm: 0.53}
+        3: {shape: rect, x_mm: -1.40, y_mm: 0.95, width_mm: 1.10, height_mm: 0.53}
+        4: {shape: rect, x_mm: 1.40, y_mm: 0.95, width_mm: 1.10, height_mm: 0.53}
+        5: {shape: rect, x_mm: 1.40, y_mm: -0.95, width_mm: 1.10, height_mm: 0.53}
+      drawing_limits:
+        land_width: {min_mm: 0.30, max_mm: 0.60}
+        adjacent_gap: {min_mm: 0.35, max_mm: 2.00}
+      project_limits:
+        land_width: {min_mm: 0.51, max_mm: 0.60}
+        adjacent_gap: {min_mm: 0.40, max_mm: 2.00}
+      project_limits_source: "Design review: 0.51 mm finished width and 0.40 mm gap"
+      fab_edge_allowance_mm: 0.02
+      fab_edge_allowance_source: "<the quotation, fabricator capability or engineer's assumption>"
+```
+
+The `assembly_smd_land_pattern` finding then carries the pin-by-pin `copper` comparison exactly as before, plus an `artwork` check of every placed land and gap against each block and, only when `fab_edge_allowance_mm` is set, a conditional `finished` check in which every land extent and gap spans the artwork `+/-2x` the allowance (a gap finishes at the minimum of its interval). Each record is tagged with its `origin` (`drawing` or `project`) and the source it is cited by, and names the feature, the limiting bound, the limit and the signed margin. In the example the artwork passes both blocks; with 0.01 mm per edge the finished copper passes exactly on the project boundary (gap 0.40 mm, width 0.51 mm); with 0.02 mm per edge it fails the project limits alone, with gap 2-3 finishing at 0.38 mm and each width at 0.49 mm, both 0.02 mm short, while the manufacturer's windows still pass. The allowance is still a board-order assumption until the supplier accepts it; without one there is no finished-copper result at all.
+
 
 ## The Editable Project: One Basename, One Working Revision
 
