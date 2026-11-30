@@ -4,10 +4,30 @@ from __future__ import annotations
 
 import hashlib
 import math
+from dataclasses import replace
 from pathlib import Path
 
 from kicad_tools.physics import Stackup
 from kicad_tools.schema.pcb import PCB
+
+
+def _merge_dielectric_plies(layers: list) -> list:
+    """Coalesce consecutive dielectric plies between two copper layers.
+
+    KiCad's native ``addsublayer`` stores one prepreg spacing as several plies.
+    Plies merge only when they share one permittivity (1e-6 tolerance), so a
+    differing dielectric constant still reports a mismatch; thicknesses sum.
+    """
+    merged: list = []
+    for layer in layers:
+        prev = merged[-1] if merged else None
+        if layer.is_dielectric and prev is not None and prev.is_dielectric:
+            if not math.isclose(prev.epsilon_r, layer.epsilon_r, rel_tol=0, abs_tol=1e-6):
+                raise ValueError("Stackup mismatch: dielectric constant")
+            merged[-1] = replace(prev, thickness_mm=prev.thickness_mm + layer.thickness_mm)
+        else:
+            merged.append(layer)
+    return merged
 
 
 def stackup_ordering_record(pcb_path: str | Path, factory_id: str) -> dict:
@@ -34,7 +54,7 @@ def stackup_ordering_record(pcb_path: str | Path, factory_id: str) -> dict:
     copper_indices = [i for i, layer in enumerate(actual.layers) if layer.is_copper]
     if not copper_indices:
         raise ValueError("Stackup mismatch: missing copper layers")
-    layers = actual.layers[copper_indices[0] : copper_indices[-1] + 1]
+    layers = _merge_dielectric_plies(actual.layers[copper_indices[0] : copper_indices[-1] + 1])
     if len(layers) != len(expected.layers):
         raise ValueError("Stackup mismatch: layer count")
     for index, (source, target) in enumerate(zip(layers, expected.layers, strict=True)):
