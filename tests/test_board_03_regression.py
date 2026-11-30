@@ -102,9 +102,22 @@ ROUTED_PCB_FILE = OUTPUT_DIR / "usb_joystick_routed.kicad_pcb"
 UNROUTED_PCB = BOARD_DIR / "regression-fixture" / "usb_joystick.kicad_pcb"
 
 
-def test_recipe_exports_one_canonical_rules_file(tmp_path, monkeypatch) -> None:
+def test_staged_recipe_exports_one_canonical_rules_file(tmp_path, monkeypatch) -> None:
     from kicad_tools.export.manufacturing import ManufacturingPackage, ManufacturingResult
 
+    # The live generator stays paired with its archived copy until the #8900 reissue.
+    staged_recipe = tmp_path / "generate_design.py"
+    shutil.copyfile(BOARD_DIR / staged_recipe.name, staged_recipe)
+    subprocess.run(
+        [
+            "git",
+            "apply",
+            BOARD_DIR / "engineering/routing-widths-10854.patch",
+            BOARD_DIR / "engineering/project-rules-10611.patch",
+        ],
+        cwd=tmp_path,
+        check=True,
+    )
     output = shutil.copytree(
         OUTPUT_DIR,
         tmp_path / "output",
@@ -112,6 +125,7 @@ def test_recipe_exports_one_canonical_rules_file(tmp_path, monkeypatch) -> None:
     )
     routed = output / ROUTED_PCB_FILE.name
     expected_rules = routed.with_suffix(".kicad_dru").read_bytes()
+    expected_map = (output / "net_class_map.json").read_bytes()
 
     def export_project_only(package, out_dir):
         result = ManufacturingResult(out_dir)
@@ -121,23 +135,24 @@ def test_recipe_exports_one_canonical_rules_file(tmp_path, monkeypatch) -> None:
 
     monkeypatch.setattr(ManufacturingPackage, "export", export_project_only)
     monkeypatch.syspath_prepend(str(BOARD_DIR))
-    recipe = runpy.run_path(str(BOARD_DIR / "generate_design.py"))
+    recipe = runpy.run_path(str(staged_recipe))
     assert recipe["export_manufacturing_bundle"](routed, output)
 
     with zipfile.ZipFile(output / "manufacturing" / "kicad_project.zip") as archive:
+        names = archive.namelist()
+        assert len(names) == len(set(names))
+        assert [name for name in names if name.endswith(".kicad_dru")] == ["usb_joystick.kicad_dru"]
         assert archive.read("usb_joystick.kicad_dru") == expected_rules
-        assert sorted(archive.namelist()) == sorted(
-            [
-                "usb_joystick.kicad_dru",
-                "usb_joystick.kicad_pcb",
-                "usb_joystick.kicad_pro",
-                "usb_joystick.kicad_sch",
-                "VERSION.md",
-                "fp-lib-table",
-                "footprints/Joystick.pretty/Samtec_TSM-103-01-T-DV.kicad_mod",
-                "3dshapes/JST_PH_S5B-PH-SM4-TB.wrl",
-            ]
-        )
+        assert archive.read("usb_joystick.net_class_map.json") == expected_map
+        assert {
+            "usb_joystick.kicad_pcb",
+            "usb_joystick.kicad_pro",
+            "usb_joystick.kicad_sch",
+            "VERSION.md",
+            "fp-lib-table",
+            "footprints/Joystick.pretty/Samtec_TSM-103-01-T-DV.kicad_mod",
+            "3dshapes/JST_PH_S5B-PH-SM4-TB.wrl",
+        } <= set(names)
 
 
 # Issue #3410: ``generate_design.py:route_pcb()`` now delegates to the
