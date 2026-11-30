@@ -33,7 +33,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `drc` | Parse DRC reports with manufacturer rules |
 | | `check` | Pure Python DRC (no kicad-cli) |
 | | `creepage` | HV creepage/clearance census (surface-path distance) |
-| | `finished-width` | Screen nominal and maximum finished track widths for physical and voltage-dependent spacing |
+| | `finished-width` | Screen nominal and maximum finished track widths for physical and voltage-dependent spacing, and re-resolve declared current paths across finished widths |
 | | `creepage-export-rules` | Export voltage-domain netclasses + pairwise HV clearance rules so kicad-cli DRC enforces creepage |
 | | `creepage-coverage` | Coverage preflight for a grouped creepage review of a board revision: changed-copper nets and the changed-net/peer pairs a `--pair-groups` selection never requests |
 | | `validate` | Validation tools (schematic-to-PCB sync) |
@@ -899,7 +899,11 @@ Each case then carries a `copper_gap` block: a net-independent census of open sl
 
 The screen widens straight and curved track copper equally on both sides of each centerline on its own layer. It copies the board and project rules to temporary directories. Pads, vias, copper artwork, saved zone fills and mask apertures retain their submitted sizes. Mask bridges and opens are reported separately. Pad etch, mask registration, plating and lower-width ampacity require separate checks.
 
-The receipt includes the process and source, each track's widths and identity, the board and rule hashes, native witnesses, and distances and requirements for each state. A negative signed gap between two straight tracks records overlap in millimetres. Exit 0 means both cases passed the selected screens, exit 1 means a case failed, and exit 2 means the screen could not run. The native receipt uses the pinned KiCad release. On a host with a different release, run with `KCT_KICAD_DOCKER=1`.
+With a `current_paths.json` sidecar, the screen stages one lower geometry for each distinct finished-width tolerance and fallback. It uses the same order as `path_ampacity`. A path's declared trace class takes precedence over the sidecar default, followed by the manufacturer profile. Each lower geometry starts from the authored track widths and rounds down to KiCad's 1 nm grid. If a modeled track reaches zero on that grid, the command exits 2 before running native DRC. If the fabricator supplies no lower tolerance and the sidecar has none, the receipt identifies the paths for which only nominal and upper geometry were screened.
+
+`current_paths.paths` records each path's status, reason, witness and implicated track UUIDs. Its `lower_case` field names the staged lower geometry for that path. A status of `ambiguous` means the screen could not prove a single branch. A status of `unresolved` means it found no continuous copper path. A proof change appears in `differing_proofs` and fails the affected geometry. Determining actual current sharing requires separate analysis. Native DRC and the voltage census run on the nominal and upper geometries. `kct check` evaluates connection and ampacity findings that persist at every width.
+
+The receipt includes the process and source, each track's widths and identity, the board and rule hashes, native witnesses, and distances and requirements for each state. A negative signed gap between two straight tracks records overlap in millimetres. Exit 0 means every case passed the selected screens, exit 1 means a case failed or a branch proof changed, and exit 2 means the screen could not run. The native receipt uses the pinned KiCad release. On a host with a different release, run with `KCT_KICAD_DOCKER=1`.
 
 ---
 
@@ -2106,11 +2110,11 @@ apart:
 Both are errors, so `kct check` fails either way; `margin_status` rides on
 the finding in `--format json` and is never part of its waiver key, so an
 existing waiver for the copper keeps matching whichever class it is. The
-message of either finding states the artwork width, the tolerance assumed
-and its provenance, the copper weight and layer class, the derated width and
-the required width together. Only the PCB copper is derated: a buttress
-wire's cross-section credit (`reinforcement_eligible` with a placed wire) is
-added whole.
+message of either finding states the artwork width, the tolerance that gave
+the finished width and its provenance, the copper weight and layer class,
+the derated width and the required width together. Only the PCB copper is
+derated: a buttress wire's cross-section credit (`reinforcement_eligible`
+with a placed wire) is added whole.
 
 The tolerance in force for a path is resolved in this order:
 
@@ -2154,6 +2158,13 @@ The tolerance in force for a path is resolved in this order:
   −20 %, not over-derated to 5.45 mm; a narrower one, a single-sided neck,
   takes the fallback bound outright, or its own artwork width when there is
   none. With no fallback at all the floor alone is the bound.
+- **A finding cites the bound that gave the figure it reports** (issue
+  #10839). A class floor governs only copper at or above it; a neck below it
+  is derated by the fallback, so the finding and the record attribute that
+  width to the fallback and its own provenance -- `order_default` or
+  `manufacturer_profile` -- never to the `trace_class` entry it superseded.
+  On a path whose pieces of copper are governed by different bounds, each
+  reported width carries its own.
 - **Provenance is mandatory.** Every entry carries `source`, `retrieved`
   (an ISO date) and `basis`, one of `capability_page` (the fab's published
   figure) or `order_confirmed` (a minimum the fab confirmed for this
@@ -2182,7 +2193,13 @@ The tolerance in force for a path is resolved in this order:
   `manufacturer_profile`), the worst `status`, and one `elements` entry per
   piece of copper judged holding `artwork_width_mm`, `wire_credit_mm`,
   `derated_width_mm`, `required_width_mm`, `copper_weight_oz`,
-  `layer_class` and `location` (a group's layers under `members`).
+  `layer_class` and `location` (a group's layers under `members`). The
+  record's `tolerance` and `tolerance_source` are those of the element that
+  decides its `status`, and every `elements` entry (and a group's `members`
+  entries) also carries the `tolerance` and `tolerance_source` of the bound
+  behind its own `derated_width_mm` (issue #10839), so a path with a
+  floor-governed bar and a fallback-governed neck reports each width with
+  the data that produced it.
   `kct check --verbose` prints the same figures as a table.
 
 ##### Operating cases: paths active at the same time (`cases`)
