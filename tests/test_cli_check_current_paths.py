@@ -451,7 +451,8 @@ class TestEndpointFailClosed:
         assert result == 2
         errors = [v for v in _path_ampacity_violations(report) if v["severity"] == "error"]
         assert len(errors) == 1
-        assert "P2.1 has no routed copper touching it" in errors[0]["message"]
+        assert "P2.1" in errors[0]["message"]
+        assert "no modeled terminal attachment" in errors[0]["message"]
 
     def test_moved_pad_reports_error_not_silent_pass(self, adequate_pcb: Path, tmp_path: Path):
         """A declared endpoint that no longer resolves is a visible error --
