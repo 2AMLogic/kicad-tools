@@ -16,6 +16,16 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-30
 
+- **PR #10992**: docs: cite the parallel-copper fragment and add its upgrade note
+- **PR #10970**: feat: judge via-row barrels one by one with a resistive ladder in path_ampacity
+- **PR #10950**: Attribute parallel copper to the current paths that traverse it
+- **PR #10965**: test(create-pcb): assert board-only footprints keep their library Datasheet
+- **PR #10924**: Support JLCPCB four-layer heavy-inner copper orders
+- **Issue #10988** (closed): changelog.d/10949.fixed.md: add the upgrade note and match the fragment bullet convention
+- **Issue #10958** (closed): path_ampacity: check current sharing along multi-via transfer rows with resistive rails
+- **Issue #10949** (closed): Current-path audit assigns parallel copper on a dead-end load branch to the through route
+- **Issue #10960** (closed): create-pcb: no automated test that a board-only footprint keeps its library Datasheet
+- **Issue #10923** (closed): Recognize JLCPCB four-layer 1.6 mm heavy-inner stackups in order preflight
 - **PR #10964**: fix: check conditional project clearance before suggesting trace shortcuts
 - **PR #10959**: test: pin plated-slot corner-overhang case that a bounding-box check would pass
 - **PR #10946**: fix: keep kct export succeeding when simulation evidence cannot be packaged
@@ -4745,47 +4755,6 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - **Issue #5700** (closed): Board 06 / diff-pair pours=BROKEN: exact-disc halo lets routing wall in plane-net pad J1.A4's stitch-via site
 - **Issue #5660** (closed): [Epic #5509] Phase 3a: switch halo marking (grid.py + grid.cpp) to the clearance kernel
 - **PR #5668**: feat(router): halo marking is the clearance kernel's exact dilation (#5660)
-
-### 2026-09-30
-
-- **PR #5850**: fix(router): reserve a stitch-via site per plane-net pad before routing (#5700)
-- **PR #5849**: docs(ecosystem): re-evaluate tscircuit, register its autorouter
-- **Issue #5843** (closed): Ecosystem registry: CLI silently drops unmapped categories; GitLab SPDX normalization is case-wrong
-- **PR #5846**: fix(ecosystem): guard CLI category listing and fix GitLab SPDX casing
-- **Issue #5815** (closed): label LVS: preserve sheet-qualified local net identities instead of reporting false mismatches
-- **PR #5844**: fix(lvs): walk every placement of a repeated sheet, with its own refs
-- **Issue #5839** (closed): feat: ecosystem registry — track related projects and where kicad-tools sits
-- **PR #5840**: feat(ecosystem): add tracked registry of related projects with drift detection
-- **Issue #5820** (closed): kct mcp serve should name the [mcp] extra when its dependencies are missing
-- **PR #5836**: fix: name the mcp extra when kicad_tools.mcp.server import fails
-- **Issue #5837** (closed): champion-epic.md Phase Progression's child-issue query misses title-prefix and prose-only phase issues
-- **PR #5838**: docs(loom): widen champion-epic phase queries to title-prefix children
-- **Issue #5826** (closed): Reconcile PR #5824 vs main's sheet-qualified LVS fix (b96acde2) — both have verified correctness bugs
-- **PR #5835**: fix: reconcile sheet-qualified LVS across #5809 and PR #5824 (#5826)
-- **Issue #5817** (closed): physical-gap: support filled footprint copper polygons used by standard net ties
-- **PR #5834**: fix(physical-gap): model filled and stroked footprint copper polygons
-- **Issue #5813** (closed): Feature: readiness should collect legitimate project dependencies outside the PCB directory
-- **PR #5830**: feat(readiness): collect project dependencies outside the PCB directory
-- **Issue #5818** (closed): native mask geometry: accept geometry-neutral silk_clearance rule context
-- **PR #5833**: fix: accept geometry-neutral silk_clearance in native mask rule context
-- **Issue #5810** (closed): CLI parser drift: kct check rejects mixed-copper values (--copper outer=X,inner=Y)
-- **PR #5831**: fix: kct check accepts keyed --copper outer=X,inner=Y
-- **Issue #5812** (closed): readiness: engine fingerprint records consumer repository HEAD for a dependency installed in its venv
-- **PR #5832**: fix: bind readiness engine fingerprint to kct's own provenance, not the venv's host repo
-- **Issue #5814** (closed): mask-to-copper: source guard rejects freshly loaded KiCad 10 name-only nets
-- **PR #5828**: fix: canonicalize both sides of the mask-to-copper source guard
-- **Issue #5811** (closed): check: polygonal silkscreen is silently omitted from clearance geometry
-- **PR #5829**: fix: model polygon silkscreen in the silk clearance geometry
-- **Issue #5816** (closed): readiness: unified CLI omits --generate and --verify supported by standalone runner
-- **PR #5827**: fix(cli): forward --generate/--verify to kct readiness
-- **Issue #5809** (closed): LVS: root-sheet local net names produce false label mismatches against KiCad-created PCB bindings
-- **PR #5823**: fix: sheet-qualify local net identities in label LVS (#5809)
-- **Issue #5804** (closed): Move jsonschema from core to mcp extra: only used by MCP server
-- **PR #5821**: chore(deps): move jsonschema from core dependencies to the mcp extra
-- **Issue #5807** (closed): readiness: HV isolation subcheck accepts unverified text as passing audit evidence
-- **PR #5822**: fix(readiness): bind the HV isolation gate to a measured audit, not free text
-- **Issue #5808** (closed): create-pcb: ignores project fp-lib-table and exits successfully after omitting required components
-- **PR #5819**: fix: create-pcb resolves footprints via project fp-lib-table, fails loudly on drops
 
 ### 2026-07-20 (evening)
 
