@@ -751,7 +751,9 @@ class AssemblyPackage:
                 rotation_overrides=rotation_overrides,
                 lcsc_by_reference=lcsc_by_ref,
             )
-            effective_config = get_pnp_formatter(self.fab_family, pnp_config).config
+            effective_config = get_pnp_formatter(
+                self.fab_family, pnp_config, rotation_overrides=rotation_overrides
+            ).config
             result.tht_excluded = extract_tht_exclusions(
                 footprints, effective_config, aux_origin=aux_origin
             )
@@ -1010,23 +1012,30 @@ def review_cpl_rotations(
     pcb_path = Path(pcb)
     manufacturer = manufacturer.lower()
     fab_family = get_fab_family(manufacturer)
-    footprints = list(PCB.load(str(pcb_path)).footprints)
+    sidecar = Path(overrides_path) if overrides_path else discover_rotation_overrides(pcb_path)
+    overrides = load_rotation_overrides(sidecar) if sidecar is not None else None
+    board = PCB.load(str(pcb_path))
+    footprints = list(board.footprints)
     if footprint_names:
         patched = []
         for fp in footprints:
             name = footprint_names.get(fp.reference)
-            if name and name != fp.name:
+            if (
+                name
+                and name != fp.name
+                and not (overrides and fp.name in overrides.centers_by_footprint_mm)
+            ):
                 fp = copy.copy(fp)
                 fp.name = name
             patched.append(fp)
         footprints = patched
 
-    sidecar = Path(overrides_path) if overrides_path else discover_rotation_overrides(pcb_path)
-    overrides = load_rotation_overrides(sidecar) if sidecar is not None else None
     corrections = profile_rotation_corrections(manufacturer)
     formatter = get_pnp_formatter(fab_family, pnp_config, corrections, overrides)
     placements = formatter.filter_placements(
-        extract_placements(footprints, formatter.config, lcsc_by_reference=lcsc_by_reference)
+        extract_placements(
+            footprints, formatter.config, _aux_origin_of(board.setup), lcsc_by_reference
+        )
     )
     return review_rotations(
         placements,

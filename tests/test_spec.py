@@ -859,31 +859,39 @@ class TestMountingHoleDeclaration:
         )
         assert declaration.pads == ["1", "2"]
 
-    def test_requires_exactly_two_pads(self):
-        from pydantic import ValidationError
-
+    @pytest.mark.parametrize("pads", [["A1"], ["A1", "A2", "13", "14", "21", "22"]])
+    def test_diameter_only_accepts_all_named_pads(self, pads):
         from kicad_tools.spec.schema import MountingHoleDeclaration
 
-        limits = {"min_mm": 1.9, "max_mm": 2.1}
-        with pytest.raises(ValidationError):
-            MountingHoleDeclaration(pads=["1"], hole_diameter=limits, source="drawing")
-        with pytest.raises(ValidationError):
-            MountingHoleDeclaration(pads=["1", "2", "3"], hole_diameter=limits, source="drawing")
-        with pytest.raises(ValidationError):
-            MountingHoleDeclaration(pads="1 2", hole_diameter=limits, source="drawing")
+        declaration = MountingHoleDeclaration(
+            pads=pads, hole_diameter={"min_mm": 1.30, "max_mm": 1.40}, source="relay drawing"
+        )
+        assert declaration.pads == pads
+        assert declaration.pitch is None
 
-    def test_requires_two_distinct_pads(self):
+    @pytest.mark.parametrize("pads", [[], "1 2", ["1", " "], ["1", "1"], ["1", "2", 2]])
+    def test_requires_distinct_nonblank_pad_numbers(self, pads):
         from pydantic import ValidationError
 
         from kicad_tools.spec.schema import MountingHoleDeclaration
 
         with pytest.raises(ValidationError):
             MountingHoleDeclaration(
-                pads=["1", "1"], hole_diameter={"min_mm": 1.9, "max_mm": 2.1}, source="drawing"
+                pads=pads, hole_diameter={"min_mm": 1.9, "max_mm": 2.1}, source="drawing"
             )
+
+    @pytest.mark.parametrize("pads", [["1"], ["1", "2", "3"]])
+    def test_pitch_identifies_exactly_one_pair(self, pads):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import MountingHoleDeclaration
+
         with pytest.raises(ValidationError):
             MountingHoleDeclaration(
-                pads=["1", " "], hole_diameter={"min_mm": 1.9, "max_mm": 2.1}, source="drawing"
+                pads=pads,
+                hole_diameter={"min_mm": 1.9, "max_mm": 2.1},
+                pitch={"min_mm": 9.9, "max_mm": 10.1},
+                source="drawing",
             )
 
     def test_requires_hole_diameter_limits(self):

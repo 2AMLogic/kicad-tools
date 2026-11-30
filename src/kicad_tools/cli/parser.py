@@ -22,6 +22,11 @@ from kicad_tools.cli.check_categories import CHECK_CATEGORIES
 from kicad_tools.cli.commands.readiness import add_readiness_voltage_map
 from kicad_tools.cli.copper_weight import add_check_copper_argument
 from kicad_tools.cli.export_cmd import (
+    EXPOSED_SPACE_REDUCTION_HELP,
+    EXPOSED_SPACE_REDUCTION_SOURCE_HELP,
+    EXPOSED_SPACE_SCREEN_HELP,
+    EXPOSED_SPACE_TARGET_HELP,
+    EXPOSED_SPACE_TARGET_SOURCE_HELP,
     STACKUP_ID_CHOICES,
     STACKUP_ID_HELP,
     USE_PROJECT_RULES_HELP,
@@ -11093,6 +11098,36 @@ def _add_export_parser(subparsers) -> None:
         dest="export_verify_reviewed_copper",
         action="store_true",
         help=VERIFY_REVIEWED_COPPER_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-reduction",
+        dest="export_exposed_space_reduction_pct",
+        type=float,
+        default=None,
+        metavar="PCT",
+        help=EXPOSED_SPACE_SCREEN_HELP + ". " + EXPOSED_SPACE_REDUCTION_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-target",
+        dest="export_exposed_space_target_mm",
+        type=float,
+        default=None,
+        metavar="MM",
+        help=EXPOSED_SPACE_TARGET_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-reduction-source",
+        dest="export_exposed_space_reduction_source",
+        default=None,
+        metavar="TEXT",
+        help=EXPOSED_SPACE_REDUCTION_SOURCE_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-target-source",
+        dest="export_exposed_space_target_source",
+        default=None,
+        metavar="TEXT",
+        help=EXPOSED_SPACE_TARGET_SOURCE_HELP,
     )
     export_parser.add_argument(
         "--format",
