@@ -274,6 +274,30 @@ def test_preflight_message_names_the_construction_and_dfm_entry(tmp_path):
     assert "DFM entry 4layer_2oz_inner2oz" in result.message
 
 
+@pytest.mark.parametrize("alias", ["jlc", "lcsc", "JLCPCB"])
+def test_manufacturer_aliases_record_the_same_construction_and_entry(tmp_path, alias):
+    """``--mfr jlc`` and ``--mfr jlcpcb`` must record the same construction (#10925)."""
+    pcb = PCB.load(named_board(tmp_path, "JLC041622-3313"))
+    assert resolve_ordered_copper(pcb, alias) == resolve_ordered_copper(pcb, "jlcpcb")
+    info = resolve_ordered_copper(pcb, alias)
+    assert info["construction"] == "JLC041622-3313"
+    assert info["dfm_table"]["entry"] == "4layer_2oz_inner2oz"
+
+
+def test_undeclared_stackup_resolves_the_entry_kct_check_resolves(tmp_path):
+    """No declared stackup: the profile-default inner weight keys the entry, not 0."""
+    from kicad_tools.cli.check_cmd import _dfm_stackup_args
+    from kicad_tools.manufacturers import get_profile
+
+    info = resolve_ordered_copper(PCB.load(_pcb(tmp_path, None, None)), "jlcpcb")
+    assert info["status"] == "undeclared"
+    profile = get_profile("jlcpcb")
+    n, outer, inner, _ = _dfm_stackup_args(None, None, None, 1.0, 4, profile)
+    expected = profile.get_dfm_entry(n, outer, inner)
+    assert expected is not None
+    assert info["dfm_table"]["entry"] == expected.key
+
+
 def test_manifest_binds_the_construction_to_its_dfm_entry(tmp_path):
     import json
 
@@ -309,6 +333,36 @@ def test_manifest_binds_the_construction_to_its_dfm_entry(tmp_path):
     dru = path.with_suffix(".kicad_dru").read_text()
     assert "(constraint clearance (min 0.15mm))" in dru
     assert "0.1016mm" not in dru
+
+
+@pytest.mark.parametrize("mfr", ["jlcpcb", "jlc"])
+def test_exported_manifest_records_one_construction_for_both_mfr_spellings(tmp_path, mfr):
+    """The exported record must not depend on how JLCPCB is spelled (#10925)."""
+    import json
+
+    from kicad_tools.export.manufacturing import ManufacturingConfig, ManufacturingPackage
+    from kicad_tools.export.preflight import PreflightConfig
+
+    path = named_board(tmp_path, "JLC041622-3313")
+    result = ManufacturingPackage(
+        path,
+        manufacturer=mfr,
+        config=ManufacturingConfig(
+            bom_source="pcb",
+            include_bom=False,
+            include_pnp=False,
+            include_gerbers=False,
+            include_report=False,
+            include_project_zip=False,
+            silk_fix=False,
+            preflight=PreflightConfig(skip_all=True),
+        ),
+    ).export(tmp_path / "out")
+    assert result.success, result.errors
+    ordered = json.loads(result.manifest_path.read_text())["ordered_copper"]
+    assert ordered["construction"] == "JLC041622-3313"
+    assert ordered["dfm_table"]["entry"] == "4layer_2oz_inner2oz"
+    assert ordered["dfm_table"]["resolved_by"] == "construction"
 
 
 # ---------------------------------------------------------------------------

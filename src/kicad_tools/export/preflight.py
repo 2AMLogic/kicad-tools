@@ -182,12 +182,18 @@ def resolve_dfm_table(
             receipt["reason"] = f"no table for {manufacturer}"
             return receipt
         receipt["version"] = table.version
-        entry = profile.get_dfm_entry(
-            layers,
-            outer_oz if outer_oz is not None else 1.0,
-            inner_oz if inner_oz is not None else 0.0,
-            construction=construction,
-        )
+        # Same key ``kct check`` builds (``_dfm_stackup_args``): an undeclared
+        # outer weight is 1 oz, a two-layer board has no inner copper, and an
+        # undeclared multilayer inner weight is the profile's default for that
+        # layer count (not 0), so check and export resolve the same entry.
+        eff_outer = outer_oz if outer_oz is not None else 1.0
+        if layers <= 2:
+            eff_inner = 0.0
+        elif inner_oz is not None:
+            eff_inner = inner_oz
+        else:
+            eff_inner = profile.get_design_rules(layers, eff_outer).inner_copper_oz
+        entry = profile.get_dfm_entry(layers, eff_outer, eff_inner, construction=construction)
         if entry is not None:
             receipt["entry"] = entry.key
             receipt["resolved_by"] = "construction" if entry.construction else "weight"
@@ -246,6 +252,11 @@ def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
         logger.debug("Could not resolve stackup copper: %s", e)
         return info
 
+    # ``--mfr jlc`` is an alias of ``jlcpcb``: gate on the canonical id so both
+    # spellings record the same construction and DFM entry (Issue #10925).
+    from ..manufacturers import canonical_manufacturer_id
+
+    manufacturer = canonical_manufacturer_id(manufacturer)
     if manufacturer in ("jlcpcb", "jlcpcb-tier1"):
         from .stackup import recognize_named_construction
 
