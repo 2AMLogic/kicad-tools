@@ -737,11 +737,15 @@ class PathAmpacityRule(DRCRule):
                     )
                 )
             if estimate.limitation:
+                # Mark a segment of the group whose current sharing is uncertain.
+                first = group.branches[0][0]
                 results.add(
                     DRCViolation(
                         rule_id=self.rule_id,
                         severity="info",
-                        layer="",
+                        layer=first.layer,
+                        location=self._segment_midpoint(first),
+                        nets=(spec.net_name,),
                         items=(spec.name, spec.net_name, "parallel member thermal estimate"),
                         message=f"Current path {spec.name!r} parallel member screening. {estimate.limitation}",
                     )
