@@ -8,6 +8,7 @@ Source: https://jlcpcb.com/capabilities/pcb-capabilities
 
 from .base import (
     AssemblyCapabilities,
+    CopperOrder,
     ManufacturerProfile,
     PartsLibrary,
     load_catalog_rotation_corrections,
@@ -163,8 +164,17 @@ LCSC_LIBRARY = PartsLibrary(
 # Four-layer 2 oz outer / 1 oz or 2 oz inner builds at the 1.6 mm ordering
 # thickness, read from JLCPCB's stackup selector (https://jlcpcb.com/impedance)
 # on 2026-11-29. Other thicknesses are not enabled until verified and documented.
-JLCPCB_HEAVY_INNER_ORDERS: dict[tuple[int, float], tuple[tuple[float, float], ...]] = {
-    (4, thickness): ((2.0, 1.0), (2.0, 2.0)) for thickness in (1.6,)
+_JLCPCB_STACKUP_SELECTOR = "https://jlcpcb.com/impedance"
+_JLCPCB_HEAVY_INNER_VERIFIED = "2026-11-29"
+JLCPCB_HEAVY_INNER_ORDERS: dict[tuple[int, float], tuple[CopperOrder, ...]] = {
+    (4, 1.6): (
+        CopperOrder(
+            2.0, 1.0, source_url=_JLCPCB_STACKUP_SELECTOR, verified_on=_JLCPCB_HEAVY_INNER_VERIFIED
+        ),
+        CopperOrder(
+            2.0, 2.0, source_url=_JLCPCB_STACKUP_SELECTOR, verified_on=_JLCPCB_HEAVY_INNER_VERIFIED
+        ),
+    )
 }
 
 JLCPCB_PROFILE = ManufacturerProfile(

@@ -1935,6 +1935,36 @@ def _export_project(tmp_path, order: str | None = None, c1: list[str] | None = N
 class TestPreflightMountingHoleFit:
     """Snap-in mounting holes vs a sourced drawing and the fab's finished-hole interval."""
 
+    def test_diameter_only_reports_every_relay_terminal(self, tmp_path):
+        pads = ["A1", "A2", "13", "14", "21"]
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {
+                "K1": [
+                    _tht_pad_at(pad, 1.50 if pad == "21" else 1.35, i * 5)
+                    for i, pad in enumerate(pads)
+                ]
+            },
+        )
+        entries = (
+            "  - ref: K1\n    part: 1393258-5\n    mounting_holes:\n"
+            "      pads: [A1, A2, '13', '14', '21', '22']\n"
+            "      hole_diameter: {min_mm: 1.30, max_mm: 1.40}\n"
+            "      source: TE SR2M PCB layout\n"
+        )
+        _write_lead_spec(tmp_path, entries, _snap_in_order_yaml(lower_mm="-0.05", upper_mm="0.05"))
+        result = _run_mounting_fit(pcb)
+        assert result.status == "FAIL"
+        assert {row["pad"]: row["status"] for row in result.data["diameters"]} == {
+            "A1": "pass",
+            "A2": "pass",
+            "13": "pass",
+            "14": "pass",
+            "21": "fail",
+            "22": "unassessed",
+        }
+        assert result.data["pitch"] == []
+
     @pytest.mark.parametrize(
         ("second_y", "side"),
         [(5.08, "upper"), (4.92, "lower"), (5.05, None), (4.95, None)],
@@ -5574,3 +5604,104 @@ class TestPreflightFabFamilyTHT:
         )
         checker._get_manufacturer_limits()
         assert seen == ["jlcpcb-tier1"]
+
+
+class TestPairedLeadPitch:
+    entry = (
+        "  - ref: C1\n    part: RADIAL\n"
+        "    lead: {shape: round, diameter_mm: 0.85, source: lead drawing}\n"
+        "    lead_pitch: {pads: [1, 2], pitch: {min_mm: 7.0, max_mm: 8.0}, source: cell drawing}\n"
+    )
+
+    def check(self, tmp_path, pads, order=None, entry=None):
+        pcb = _create_pcb_with_lead_pads(tmp_path, {"C1": pads})
+        _write_lead_spec(
+            tmp_path,
+            entries=self.entry if entry is None else entry,
+            manufacturing=_snap_in_order_yaml(pitch_mm="0.152") if order is None else order,
+        )
+        results = PreflightChecker(
+            pcb_path=pcb, config=PreflightConfig(skip_drc=True, skip_erc=True)
+        ).run_all()
+        result = _find_result(results, "assembly_lead_pitch")
+        assert result is not None
+        return result
+
+    @pytest.mark.parametrize(
+        ("holes", "status", "margin"),
+        [
+            ((1.2, 1.2), "FAIL", -0.382),
+            ((1.65, 1.65), "OK", 0.068),
+            ((1.55, 1.75), "OK", 0.068),
+            ((1.582, 1.582), "OK", 0.0),
+            ((1.58199, 1.58199), "FAIL", -0.00001),
+        ],
+    )
+    def test_pitch_and_individual_holes(self, tmp_path, holes, status, margin):
+        # A reversed vertical footprint has the same 7.5 mm centre distance.
+        pads = [_tht_pad_at("1", holes[0], 0, 7.5), _tht_pad_at("2", holes[1], 0, 0)]
+        r = self.check(tmp_path, pads)
+        assert r.status == status
+        row = r.data["pairs"][0]
+        assert row["fabricated"]["pitch_margin_mm"] == pytest.approx(margin)
+        assert row["reference"] == "C1" and row["pads"] == ["1", "2"]
+
+    def test_single_oversized_lead_cannot_borrow_other_hole(self, tmp_path):
+        r = self.check(tmp_path, [_tht_pad_at("1", 0.84, 0), _tht_pad_at("2", 3.8, 7.5)])
+        row = r.data["pairs"][0]
+        assert r.status == "FAIL" and row["nominal"]["individual_margins_mm"][0] < 0
+        assert row["nominal"]["pitch_margin_mm"] > 0
+
+    @pytest.mark.parametrize(("hole", "status"), [(1.65, "WARN"), (1.2, "FAIL")])
+    def test_missing_order_pitch(self, tmp_path, hole, status):
+        r = self.check(
+            tmp_path,
+            [_tht_pad_at("1", hole, 0), _tht_pad_at("2", hole, 7.5)],
+            order=_snap_in_order_yaml(pitch_mm=None),
+        )
+        assert r.status == status
+        assert r.data["pairs"][0]["fabricated"]["status"] == "unassessed"
+
+    def test_unsupported_slot(self, tmp_path):
+        r = self.check(
+            tmp_path,
+            [
+                _tht_pad_at("1", 1.65, 0),
+                _tht_pad_at("2", 1.65, 7.5).replace("(drill 1.65)", "(drill oval 2.4 1.2)"),
+            ],
+        )
+        assert r.status == "WARN" and "slot" in r.details
+
+    def test_invalid_and_absent_declarations(self, tmp_path):
+        r = self.check(
+            tmp_path,
+            [_tht_pad_at("1", 1.65, 0)],
+            entry=self.entry.replace("C1", "C1-C2").replace("pads: [1, 2]", "pads: [1, 1]"),
+        )
+        assert r.status == "WARN" and "distinct" in r.details
+        assert {p["reference"] for p in r.data["pairs"]} == {"C1", "C2"}
+
+    def test_tight_pitch_fails_even_without_finished_diameter(self, tmp_path):
+        order = (
+            "    target_fab: jlcpcb\n    hole_to_hole_pitch_tolerance_mm: 0.20\n"
+            "    hole_to_hole_pitch_tolerance_source: finished pitch drawing\n"
+        )
+        r = self.check(
+            tmp_path, [_tht_pad_at("1", 1.45, 0), _tht_pad_at("2", 1.45, 7.5)], order=order
+        )
+        row = r.data["pairs"][0]
+        assert r.status == "FAIL" and row["nominal"]["status"] == "pass"
+        assert row["nominal_holes_at_finished_pitch"]["pitch_margin_mm"] == pytest.approx(-0.1)
+
+    def test_invalid_override_and_missing_footprint_stay_unassessed(self, tmp_path):
+        entry = (
+            self.entry.replace("C1", "C1-C2")
+            + "    pad_leads: {'1': {shape: round, diameter_mm: -1, source: typo}}\n"
+        )
+        r = self.check(
+            tmp_path, [_tht_pad_at("1", 1.65, 0), _tht_pad_at("2", 1.65, 7.5)], entry=entry
+        )
+        assert r.status == "WARN"
+        assert len(r.data["pairs"]) == 2 and all(
+            p["status"] == "unassessed" for p in r.data["pairs"]
+        )

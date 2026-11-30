@@ -744,3 +744,52 @@ def test_readiness_detects_stale_catalog_rotations_without_a_sidecar(catalog_boa
     problems = _verify_cpl_rotations(options)
     assert any("U1" in message and "270" in message and "C51118" in message for message in problems)
     assert any("D1" in message and "0.0" in message and "C2286" in message for message in problems)
+
+
+def test_verify_centers_against_the_retained_file(board, tmp_path):
+    from kicad_tools.cli.readiness_cmd import _verify_cpl_rotations
+
+    sidecar = board.parent / SIDECAR_NAME
+    name = "Connector_PinHeader_2.54mm:PinHeader_1x05_P2.54mm_Vertical"
+    sidecar.write_text(f"centers_by_footprint_mm: {{'{name}': [4.5, 0.15]}}")
+    out = tmp_path / "out"
+    _ship_bundle(board, out)
+    options = _readiness_options(board, out)
+    assert _verify_cpl_rotations(options) == []
+    cpl = next(out.glob("cpl*.csv"))
+    with cpl.open() as stream:
+        rows = list(csv.DictReader(stream))
+    row = next(r for r in rows if r["Package"] == name)
+    row["Mid X"] = "0.0000mm"
+    with cpl.open("w", newline="") as stream:
+        writer = csv.DictWriter(stream, fieldnames=rows[0].keys())
+        writer.writeheader()
+        writer.writerows(rows)
+    assert any(
+        "position for " + row["Designator"] in error for error in _verify_cpl_rotations(options)
+    )
+
+
+def test_project_zip_retains_the_exact_placement_sidecar(board, tmp_path):
+    import zipfile
+
+    from kicad_tools.export.manufacturing import (
+        ManufacturingConfig,
+        ManufacturingPackage,
+        ManufacturingResult,
+    )
+
+    sidecar = board.parent / SIDECAR_NAME
+    sidecar.write_text(_SIDECAR)
+    output = tmp_path / "out"
+    assembly = _package(board).export(output)
+    assert assembly.success
+    result = ManufacturingResult(output_dir=output, assembly_result=assembly)
+    package = ManufacturingPackage(board, manufacturer="jlcpcb", config=ManufacturingConfig())
+    package._generate_project_zip(output, result)
+    assert result.project_zip_path
+    with zipfile.ZipFile(result.project_zip_path) as archive:
+        assert archive.read(SIDECAR_NAME) == sidecar.read_bytes()
+    sidecar.write_text(_SIDECAR + "# edited after export")
+    package._generate_project_zip(output, result)
+    assert any("sidecar changed" in e for e in result.errors)

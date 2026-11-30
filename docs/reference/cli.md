@@ -520,6 +520,20 @@ attribute, an anchor that stands neither on its net's plotted copper nor on a
 plotted mask opening, two records claiming one strip -- is reported `incomplete`
 with its reason, and the results on the other face stand.
 
+For each registered span, the package README and preflight report also give the
+nominal mask opening area and the area outside copper attributed to the wire's
+net, in mm². Both exclude the terminal apertures. An opening can extend past a
+trace by design, so a positive area is an observation for engineering review.
+
+The manifest records these areas in `copper_backing.opening_area_mm2` and
+`copper_backing.outside_own_net_mm2`. With complete attribution,
+`uncovered_area_mm2` gives the area without own-net backing. If part of the
+opening outside attributed copper overlies copper with no X2 net, backing
+status is `incomplete` with reason `unattributed_copper`. The
+`unattributed_within_outside_mm2` field gives the size of that part, and
+`uncovered_area_mm2` is null because its net is unknown. A missing or
+ambiguous strip has a null backing measurement and a reason on the opening.
+
 Declared current paths that do not resolve (moved/removed pad, ambiguous
 loop) are listed under `unresolved_paths` and warned about on stderr; they
 get no anchors and the exit code stays 0. `--format json` adds `anchor_mode`,
