@@ -2446,8 +2446,8 @@ class PreflightChecker:
 
         Issue #10476: a part assignment declares the mounting-hole pattern
         its package drawing requires (``bom_entries`` ``mounting_holes``:
-        two pad numbers, inclusive finished-hole diameter limits and, when
-        the drawing gives them, inclusive pitch limits).  For every placed,
+        one or more pad numbers, inclusive finished-hole diameter limits and,
+        for a pair, optional inclusive pitch limits).  For every placed,
         non-DNP reference this check judges the nominal drill and each
         evidenced end of the fabricator's finished-hole interval -- the
         general tolerance, or a documented guarantee covering the reference
