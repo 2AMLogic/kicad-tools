@@ -1514,7 +1514,7 @@ def test_npth_with_annular_copper_is_a_floating_conductor(tmp_path):
 
 @pytest.mark.parametrize("faces", [("F.Cu", "B.Cu"), ("B.Cu",), ()])
 def test_buried_pair_reports_direct_outer_face_gaps(tmp_path, faces):
-    from kicad_tools.cli.commands.creepage import _witness_cell
+    from kicad_tools.cli.commands.creepage import _outer_face_lines
 
     source = board_source(with_slot=False).split("  (footprint")[0]
     source = source.replace('(31 "B.Cu" signal)', '(1 "In1.Cu" signal)\n    (31 "B.Cu" signal)')
@@ -1533,16 +1533,21 @@ def test_buried_pair_reports_direct_outer_face_gaps(tmp_path, faces):
     payload = pair.to_dict()
     assert payload["witness_layer_location"] == "internal_copper_layer"
     face_gaps = payload["net_pair_outer_face_copper_gaps"]
-    assert set(face_gaps) == set(faces)
-    for layer in faces:
+    assert set(face_gaps) == {"F.Cu", "B.Cu"}
+    assert "solid-insulation" in payload["net_pair_outer_face_copper_gaps_basis"]
+    text = "\n".join(_outer_face_lines(pair))
+    assert "not a solid-insulation qualification" in text
+    for layer in ("F.Cu", "B.Cu"):
         gap = face_gaps[layer]
+        if layer not in faces:
+            assert gap == {"status": "no common pair"}
+            assert f"{layer}: no common pair" in text
+            continue
         assert gap["direct_gap_mm"] == (1.0 if layer == "F.Cu" else 2.5)
         assert math.dist(gap["point_a_mm"], gap["point_b_mm"]) == pytest.approx(
             gap["direct_gap_mm"]
         )
         assert gap["item_a"].startswith("segment") and gap["item_b"].startswith("segment")
-        assert layer in _witness_cell(pair)
-    if not faces:
-        assert "neither outer face" in _witness_cell(pair)
+        assert f"{layer}: {gap['direct_gap_mm']:.4f} mm" in text
     for edge in (row for row in report.pairs if row.kind == "edge"):
         assert "witness_layer_location" not in edge.to_dict()

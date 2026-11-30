@@ -1021,6 +1021,7 @@ class CreepagePair:
         if self.outer_face_copper_gaps is not None:
             base["witness_layer_location"] = "internal_copper_layer"
             base["net_pair_outer_face_copper_gaps"] = self.outer_face_copper_gaps
+            base["net_pair_outer_face_copper_gaps_basis"] = OUTER_FACE_GAPS_BASIS
         if self.footprint_ref is not None and self.pad_numbers is not None:
             base["footprint"] = self.footprint_ref
             base["pads"] = [self.pad_numbers[0], self.pad_numbers[1]]
@@ -3636,6 +3637,14 @@ def compute_creepage_census(
     return finish_report()
 
 
+NO_COMMON_PAIR = "no common pair"
+OUTER_FACE_GAPS_BASIS = (
+    "net-wide geometric, direct same-face copper distances; not a surface path "
+    "around a slot, not a through-air path around a sidewall, and not a "
+    "solid-insulation qualification"
+)
+
+
 def _add_outer_face_witnesses(
     pairs: list[CreepagePair],
     number_to_name: dict[int, str],
@@ -3655,11 +3664,14 @@ def _add_outer_face_witnesses(
             for face in faces:
                 unions = layer_unions.get(face, {})
                 a, b = key
-                if a not in unions or b not in unions:
-                    continue
-                items = layer_items[face]
-                witness = _witness(unions[a], unions[b], items[a], items[b])
-                if witness is not None:
+                witness = None
+                if a in unions and b in unions:
+                    items = layer_items[face]
+                    witness = _witness(unions[a], unions[b], items[a], items[b])
+                if witness is None:
+                    # AC2 (#10984): never omit a face silently.
+                    gaps[face] = {"status": NO_COMMON_PAIR}
+                else:
                     gaps[face] = {
                         "direct_gap_mm": round(unions[a].distance(unions[b]), 4),
                         "point_a_mm": [round(v, 4) for v in witness["point_a_mm"]],
