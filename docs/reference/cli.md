@@ -872,7 +872,7 @@ In `isolation.json`, each group names board nets. Each comparison expands to all
 | `--order-thickness-mm` | Use the purchased board thickness in mm for paths between board faces. |
 | `--waive-same-footprint`, `--waive-attach-zone` | Apply the selected waiver to eligible same-footprint pad pairs or rated-footprint attach zones. A separate board approach or a failing gap outside the zone still counts. |
 | `--exceptions` | Read reviewed, metric-specific exceptions for named footprint and pad pairs from JSON. |
-| `--format`, `--witness` | Select table or JSON output. Add the closest-point witness to the table. JSON includes the witness for measured pairs. |
+| `--format`, `--witness` | Select table or JSON output. Add the closest-point witness to the table. JSON includes the witness for measured pairs. When an inner layer binds a conductor pair, the table prints the direct copper gap on each outer face under that row without `--witness`. |
 
 ---
 
