@@ -21,9 +21,14 @@ from kicad_tools.export.exposed_space_screen import (
     COMPLETE,
     INCOMPLETE,
     MISSING_ARTWORK,
+    PER_EDGE,
     UNATTRIBUTED_COPPER,
+    UNRESOLVED_CLASS,
+    WHOLE_GAP,
+    EdgeAllowance,
     SpaceReduction,
     measure_exposed_space_screen,
+    opt_in_spec,
     unmeasured_exposed_space_screen,
 )
 
@@ -311,6 +316,8 @@ def test_trace_to_pad_reports_the_issue_arithmetic():
         "attributed": 2,
         "unattributed": 0,
         "unattributed_in_reach": 0,
+        "unresolved_in_reach": 0,
+        "reach_mm": round(2.5 / 0.7, 6),
         "candidate_pairs": 1,
         "findings": 1,
     }
@@ -660,6 +667,8 @@ def test_an_empty_copper_face_is_a_measured_zero():
         "attributed": 0,
         "unattributed": 0,
         "unattributed_in_reach": 0,
+        "unresolved_in_reach": 0,
+        "reach_mm": round(2.5 / 0.7, 6),
         "candidate_pairs": 0,
         "findings": 0,
     }
@@ -740,6 +749,335 @@ def test_non_finite_plot_origin_is_refused():
         )
 
 
+# --------------------------------------------------------------------------- absolute edge allowance (Issue #11008)
+
+ALLOWANCE_SOURCE = "APCB capabilities matrix, 1 oz copper without via fill: etch tolerance"
+ROUTING_TARGET = (
+    "a project routing target, not creepage, insulation certification or order acceptance"
+)
+# The board's native classes: VCC is held to 2.5 mm, every other net to Default's 0.25 mm.
+PROJECT = {
+    "net_settings": {
+        "classes": [
+            {"name": "Default", "clearance": 0.25},
+            {"name": "HV", "clearance": 2.5, "priority": 0},
+        ],
+        "netclass_assignments": {"VCC": ["HV"]},
+    }
+}
+# The issue's pad-to-track example: the GND pad's bottom edge at 10.5, a 2.536152 mm gap.
+ISSUE_TRACE = ({"net": "VCC"}, lambda g: _trace(g, (10.0, 13.286152), (20.0, 13.286152)))
+ISSUE_MEMBERS = {FRONT: front_items(GND_PAD, ISSUE_TRACE), BACK: back_items()}
+EDGE = EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE, 2.5, TARGET_SOURCE)
+GAP = EdgeAllowance(0.0254, WHOLE_GAP, ALLOWANCE_SOURCE, 2.5, TARGET_SOURCE)
+
+
+def test_per_edge_allowance_reports_the_issue_arithmetic():
+    result = measure_exposed_space_screen(ISSUE_MEMBERS, EDGE)
+
+    assert result.status == "WARN"
+    assert "1 different-net gap" in result.message
+    assert "the 2.5 mm target at a 0.0254 mm per-edge allowance" in result.message
+    assert ROUTING_TARGET in result.message
+    row = _one(result)
+    assert (row["face"], row["layer"], row["net_a"], row["net_b"]) == ("F", "F.Cu", "GND", "VCC")
+    assert (row["a"]["kind"], row["b"]["kind"]) == ("pad", "trace")
+    assert row["nominal_gap_mm"] == 2.536152
+    assert row["allowance_mm"] == 0.0508
+    assert row["allowance_interpretation"] == PER_EDGE
+    assert row["bound_mm"] == 2.485352
+    assert (row["target_mm"], row["target_source"]) == (2.5, TARGET_SOURCE)
+    assert (row["target_class"], row["target_net"]) == (None, None)
+    assert row["margin_mm"] == -0.014648
+    assert (row["edge_allowance_mm"], row["edge_allowance_interpretation"]) == (0.0254, PER_EDGE)
+    assert row["edge_allowance_source"] == ALLOWANCE_SOURCE
+    assert row["space_reduction_pct"] is None
+    on_a, on_b = row["closest_points_mm"]
+    assert (on_a[1], on_b[1]) == (10.5, 13.036152)
+    assert "2.53615 mm nominal, 2.48535 mm bound < 2.5 mm target" in result.details
+    assert "margin -0.01465 mm" in result.details
+    data = _assert_json(result)
+    assert data["schema_version"] == 2
+    assert data["model"] == EDGE.to_dict()
+    assert data["targets"] == {"net_classes": {}, "problem": None}
+    assert data["faces"]["F"]["reach_mm"] == 2.5508
+    assert data["faces"]["F"]["unresolved_in_reach"] == 0
+    assert data["coverage"] == {"status": COMPLETE, "reasons": []}
+    model = data["model"]
+    assert (model["edge_allowance_mm"], model["opposing_edges"], model["gap_reduction_mm"]) == (
+        0.0254,
+        2,
+        0.0508,
+    )
+    assert ROUTING_TARGET in model["scope"]
+
+
+def test_fixed_pad_to_pad_and_via_to_trace_pairs_lose_the_same_allowance():
+    members = {FRONT: front_items(GND_PAD_2, VCC_PAD_2, GND_VIA, VCC_TRACE_VIA), BACK: back_items()}
+    rows = _findings(measure_exposed_space_screen(members, EDGE))
+    assert [(row["a"]["kind"], row["b"]["kind"]) for row in rows] == [
+        ("via", "trace"),
+        ("pad", "pad"),
+    ]
+    assert [row["nominal_gap_mm"] for row in rows] == [2.25, 2.5]
+    assert [row["bound_mm"] for row in rows] == [2.1992, 2.4492]
+    assert [row["margin_mm"] for row in rows] == [-0.3008, -0.0508]
+    assert all(row["allowance_mm"] == 0.0508 for row in rows)
+
+
+def test_per_edge_and_whole_gap_give_different_bounds_for_one_gap():
+    assert EDGE.bound_mm(2.536152) == pytest.approx(2.485352, abs=1e-9)
+    assert GAP.bound_mm(2.536152) == pytest.approx(2.510752, abs=1e-9)
+    assert (EDGE.reach_for(2.5), GAP.reach_for(2.5)) == (
+        pytest.approx(2.5508),
+        pytest.approx(2.5254),
+    )
+    # The same 0.0254 mm read as a whole-gap tolerance leaves the 2.5 mm target met.
+    whole = measure_exposed_space_screen(ISSUE_MEMBERS, GAP)
+    assert whole.status == "OK"
+    assert _findings(whole) == []
+    assert "a 0.0254 mm whole-gap allowance" in whole.message
+    tighter = EdgeAllowance(0.0254, WHOLE_GAP, ALLOWANCE_SOURCE, 2.52, TARGET_SOURCE)
+    row = _one(measure_exposed_space_screen(ISSUE_MEMBERS, tighter))
+    assert (row["allowance_mm"], row["allowance_interpretation"]) == (0.0254, WHOLE_GAP)
+    assert (row["bound_mm"], row["target_mm"], row["margin_mm"]) == (2.510752, 2.52, -0.009248)
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "name"),
+    [
+        ("allowance_mm", 0, "edge_allowance_mm must be positive"),
+        ("allowance_mm", -0.0254, "edge_allowance_mm must be positive"),
+        ("allowance_mm", float("nan"), "edge_allowance_mm must be finite"),
+        ("allowance_mm", float("inf"), "edge_allowance_mm must be finite"),
+        ("allowance_mm", "abc", "edge_allowance_mm must be a number"),
+        ("allowance_mm", None, "edge_allowance_mm must be a number"),
+        ("interpretation", None, "edge_allowance_interpretation must be per_edge or whole_gap"),
+        (
+            "interpretation",
+            "each_edge",
+            "edge_allowance_interpretation must be per_edge or whole_gap",
+        ),
+        (
+            "interpretation",
+            "Per_Edge",
+            "edge_allowance_interpretation must be per_edge or whole_gap",
+        ),
+        ("interpretation", "", "edge_allowance_interpretation must be per_edge or whole_gap"),
+        ("allowance_source", "", "edge_allowance_source"),
+        ("allowance_source", "   ", "edge_allowance_source"),
+        ("allowance_source", None, "edge_allowance_source"),
+        ("target_mm", 0, "target_mm must be positive"),
+        ("target_mm", float("nan"), "target_mm must be finite"),
+        ("target_source", "", "space_target_source"),
+    ],
+)
+def test_invalid_allowance_inputs_fail_closed(field, value, name):
+    """No default interpretation or clearance is ever substituted for a bad input."""
+    values = {
+        "allowance_mm": 0.0254,
+        "interpretation": PER_EDGE,
+        "allowance_source": ALLOWANCE_SOURCE,
+        "target_mm": 2.5,
+        "target_source": TARGET_SOURCE,
+    }
+    values[field] = value
+    with pytest.raises(ValueError, match=name):
+        EdgeAllowance(**values)
+
+
+def test_an_explicit_target_comes_with_its_source_or_not_at_all():
+    with pytest.raises(ValueError, match="target_mm and space_target_source together"):
+        EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE, 2.5, None)
+    with pytest.raises(ValueError, match="target_mm and space_target_source together"):
+        EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE, None, TARGET_SOURCE)
+    bare = EdgeAllowance(0.0254, PER_EDGE, f"  {ALLOWANCE_SOURCE} \n")
+    assert (bare.target_mm, bare.target_source) == (None, None)
+    assert bare.allowance_source == ALLOWANCE_SOURCE
+    assert bare.to_dict()["reach_mm"] is None
+
+
+def test_the_two_tolerance_models_are_mutually_exclusive():
+    with pytest.raises(ValueError, match="never both"):
+        opt_in_spec(30.0, 2.5, REDUCTION_SOURCE, TARGET_SOURCE, 0.0254, PER_EDGE, ALLOWANCE_SOURCE)
+    with pytest.raises(ValueError, match="never both"):
+        opt_in_spec(None, None, REDUCTION_SOURCE, None, 0.0254, PER_EDGE, ALLOWANCE_SOURCE)
+    with pytest.raises(ValueError, match="never both"):
+        opt_in_spec(30.0, None, None, None, 0.0254, None, None)
+
+
+def test_a_partial_allowance_fails_closed_and_names_what_is_missing():
+    assert opt_in_spec(None, None, None, None, None, None, None) is None
+    with pytest.raises(
+        ValueError, match="missing edge_allowance_interpretation, edge_allowance_source"
+    ):
+        opt_in_spec(None, None, None, None, 0.0254, None, None)
+    with pytest.raises(ValueError, match="missing edge_allowance_interpretation"):
+        opt_in_spec(None, None, None, None, 0.0254, None, ALLOWANCE_SOURCE)
+    with pytest.raises(
+        ValueError, match="missing edge_allowance_mm, edge_allowance_interpretation"
+    ):
+        opt_in_spec(None, None, None, None, None, None, ALLOWANCE_SOURCE)
+    with pytest.raises(ValueError, match="target_mm and space_target_source together"):
+        opt_in_spec(None, 2.5, None, None, 0.0254, PER_EDGE, ALLOWANCE_SOURCE)
+    built = opt_in_spec(None, "2.5", None, TARGET_SOURCE, "0.0254", "per_edge", ALLOWANCE_SOURCE)
+    assert built == EDGE
+
+
+def test_the_percentage_path_of_the_opt_in_is_unchanged():
+    assert opt_in_spec(30.0, 2.5, REDUCTION_SOURCE, TARGET_SOURCE) == ISSUE
+    with pytest.raises(ValueError, match="space_target_source"):
+        opt_in_spec(30.0, None, REDUCTION_SOURCE, None)
+
+
+# --------------------------------------------------------------------------- net-class targets (Issue #11008)
+
+
+def test_each_pair_takes_the_larger_of_its_two_net_class_clearances():
+    spec = EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE)
+    result = measure_exposed_space_screen(ISSUE_MEMBERS, spec, project=PROJECT)
+
+    assert result.status == "WARN"
+    assert "their net-pair net-class targets at a 0.0254 mm per-edge allowance" in result.message
+    assert "(coverage complete)" in result.message
+    row = _one(result)
+    assert (row["nominal_gap_mm"], row["bound_mm"]) == (2.536152, 2.485352)
+    assert (row["target_mm"], row["margin_mm"]) == (2.5, -0.014648)
+    assert row["target_source"] == "net class HV (net VCC)"
+    assert (row["target_class"], row["target_net"]) == ("HV", "VCC")
+    data = _assert_json(result)
+    assert data["targets"] == {
+        "net_classes": {
+            "GND": {"clearance_mm": 0.25, "source_class": "Default"},
+            "VCC": {"clearance_mm": 2.5, "source_class": "HV"},
+        },
+        "problem": None,
+    }
+    assert data["faces"]["F"]["reach_mm"] == 2.5508
+    assert data["coverage"] == {"status": COMPLETE, "reasons": []}
+
+
+def test_a_pair_of_default_nets_is_held_to_the_default_class():
+    # Top edge at 10.7: a 0.2 mm gap below the GND pad.
+    close = ({"net": "SIG"}, lambda g: _trace(g, (10.0, 10.95), (20.0, 10.95)))
+    spec = EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE)
+    result = measure_exposed_space_screen(
+        {FRONT: front_items(GND_PAD, close), BACK: back_items()}, spec, project=PROJECT
+    )
+    row = _one(result)
+    assert (row["net_a"], row["net_b"], row["nominal_gap_mm"]) == ("GND", "SIG", 0.2)
+    assert (row["bound_mm"], row["target_mm"], row["margin_mm"]) == (0.1492, 0.25, -0.1008)
+    assert (row["target_source"], row["target_class"]) == ("net class Default (net GND)", "Default")
+    assert _entry(result).data["faces"]["F"]["reach_mm"] == 0.3008
+
+
+def test_an_explicit_target_is_a_floor_a_class_can_raise():
+    raised = _one(
+        measure_exposed_space_screen(
+            ISSUE_MEMBERS,
+            EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE, 1.0, "project note"),
+            project=PROJECT,
+        )
+    )
+    assert (raised["target_mm"], raised["target_source"], raised["target_class"]) == (
+        2.5,
+        "net class HV (net VCC)",
+        "HV",
+    )
+    floored = measure_exposed_space_screen(
+        ISSUE_MEMBERS,
+        EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE, 3.0, "project note"),
+        project=PROJECT,
+    )
+    row = _one(floored)
+    assert (row["target_mm"], row["target_source"], row["target_class"], row["target_net"]) == (
+        3.0,
+        "project note",
+        None,
+        None,
+    )
+    assert row["margin_mm"] == round(2.485352 - 3.0, 6)
+    assert "their net-pair net-class targets, at least the 3 mm target" in floored.message
+
+
+def test_the_percentage_model_takes_net_class_targets_too():
+    spec = SpaceReduction(30.0, 2.0, REDUCTION_SOURCE, TARGET_SOURCE)
+    row = _one(measure_exposed_space_screen(ISSUE_MEMBERS, spec, project=PROJECT))
+    assert row["bound_mm"] == round(2.536152 * 0.7, 6)
+    assert (row["target_mm"], row["target_source"]) == (2.5, "net class HV (net VCC)")
+    assert row["margin_mm"] == round(2.536152 * 0.7 - 2.5, 6)
+    assert (row["space_reduction_pct"], row["reduction_source"]) == (30.0, REDUCTION_SOURCE)
+
+
+def test_a_project_that_cannot_be_resolved_is_incomplete_not_defaulted():
+    old = {
+        "net_settings": {"meta": {"version": 2}, "classes": [{"name": "Default", "clearance": 0.2}]}
+    }
+    result = measure_exposed_space_screen(ISSUE_MEMBERS, EDGE, project=old)
+
+    assert result.status == "WARN"
+    assert "coverage incomplete: F.Cu:unresolved_class" in result.message
+    face = _entry(result).data["faces"]["F"]
+    assert face["status"] == INCOMPLETE
+    assert face["reasons"] == [UNRESOLVED_CLASS]
+    assert face["unresolved_in_reach"] == 2
+    assert "Unsupported net_settings schema: 2" in face["detail"]
+    assert UNRESOLVED_CLASS in result.details
+    # The explicit target still judges the pair; no clearance is substituted for the class.
+    row = _one(result)
+    assert (row["target_mm"], row["target_source"], row["target_class"]) == (
+        2.5,
+        TARGET_SOURCE,
+        None,
+    )
+    data = _assert_json(result)
+    assert data["targets"]["net_classes"] == {}
+    assert "Unsupported net_settings schema: 2" in data["targets"]["problem"]
+    assert data["coverage"] == {"status": INCOMPLETE, "reasons": ["F.Cu:unresolved_class"]}
+
+
+def test_without_any_target_nothing_is_judged_and_nothing_passes():
+    spec = EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE)
+    result = measure_exposed_space_screen(ISSUE_MEMBERS, spec)
+
+    assert result.status == "WARN"
+    assert result.message == "Exposed space screen not measured (F.Cu:unresolved_class)"
+    assert _findings(result) == []
+    face = _entry(result).data["faces"]["F"]
+    assert (face["reasons"], face["reach_mm"], face["candidate_pairs"]) == (
+        [UNRESOLVED_CLASS],
+        None,
+        0,
+    )
+    assert "no target" in face["detail"]
+    assert "not measured (unresolved_class" in result.details
+    # A project that declares no classes is no target either.
+    no_classes = measure_exposed_space_screen(ISSUE_MEMBERS, spec, project={"meta": {}})
+    assert _findings(no_classes) == [] and no_classes.status == "WARN"
+    assert _entry(no_classes).data["faces"]["F"]["reasons"] == [UNRESOLVED_CLASS]
+
+
+def test_the_project_is_read_from_a_path_like_the_board_directory(tmp_path: Path):
+    spec = EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE)
+    # No project file: as in #10995, nothing but the explicit target judges.
+    missing = measure_exposed_space_screen(
+        ISSUE_MEMBERS, EDGE, project=tmp_path / "board.kicad_pro"
+    )
+    assert _entry(missing).data["coverage"]["status"] == COMPLETE
+    assert _one(missing)["target_source"] == TARGET_SOURCE
+
+    written = tmp_path / "board.kicad_pro"
+    written.write_text(json.dumps(PROJECT))
+    row = _one(measure_exposed_space_screen(ISSUE_MEMBERS, spec, project=written))
+    assert (row["target_mm"], row["target_class"]) == (2.5, "HV")
+
+    written.write_text("{not json")
+    broken = measure_exposed_space_screen(ISSUE_MEMBERS, EDGE, project=written)
+    assert _entry(broken).data["faces"]["F"]["reasons"] == [UNRESOLVED_CLASS]
+    assert "Invalid JSON" in _entry(broken).data["targets"]["problem"]
+    assert _one(broken)["target_mm"] == 2.5
+
+
 # --------------------------------------------------------------------------- package entry point
 
 
@@ -768,8 +1106,18 @@ def _board_text(*, aux_origin=None) -> str:
 """
 
 
-def _package(tmp_path: Path, members: dict[str, str] | None, *, config=None, aux_origin=None):
-    """Drive ``ManufacturingPackage.export`` with the Gerber stage replaced by ``members``."""
+def _package(
+    tmp_path: Path,
+    members: dict[str, str] | None,
+    *,
+    config=None,
+    aux_origin=None,
+    project: dict | None = None,
+):
+    """Drive ``ManufacturingPackage.export`` with the Gerber stage replaced by ``members``.
+
+    ``project`` is written beside the board as its ``.kicad_pro``.
+    """
     from kicad_tools.export.assembly import AssemblyPackageResult
     from kicad_tools.export.manufacturing import ManufacturingConfig, ManufacturingPackage
     from kicad_tools.export.preflight import PreflightConfig
@@ -778,6 +1126,8 @@ def _package(tmp_path: Path, members: dict[str, str] | None, *, config=None, aux
     proj.mkdir(parents=True)
     pcb = proj / "board.kicad_pcb"
     pcb.write_text(_board_text(aux_origin=aux_origin))
+    if project is not None:
+        pcb.with_suffix(".kicad_pro").write_text(json.dumps(project))
     config = config or ManufacturingConfig(
         include_report=False,
         include_project_zip=False,
@@ -909,3 +1259,41 @@ def test_package_never_fails_on_a_measurement_error(tmp_path: Path, monkeypatch)
     assert entry.status == "WARN"
     assert "measurement_failed:RuntimeError" in entry.details
     assert entry.data["coverage"]["status"] == INCOMPLETE
+
+
+def test_package_judges_each_pair_against_the_board_net_classes(tmp_path: Path):
+    """The allowance with no explicit target reads the classes of the ``.kicad_pro`` beside the board."""
+    spec = EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE)
+    result = _package(tmp_path, ISSUE_MEMBERS, config=_config(spec), project=PROJECT)
+
+    (entry,) = _screen(result)
+    assert entry.status == "WARN"
+    (row,) = entry.data["findings"]
+    assert (row["nominal_gap_mm"], row["bound_mm"], row["margin_mm"]) == (
+        2.536152,
+        2.485352,
+        -0.014648,
+    )
+    assert (row["target_mm"], row["target_source"], row["target_class"]) == (
+        2.5,
+        "net class HV (net VCC)",
+        "HV",
+    )
+    assert entry.data["targets"]["net_classes"]["VCC"] == {
+        "clearance_mm": 2.5,
+        "source_class": "HV",
+    }
+    assert entry.data["coverage"] == {"status": COMPLETE, "reasons": []}
+    manifest = json.loads((tmp_path / "out" / "manifest.json").read_text())
+    shipped = next(p for p in manifest["preflight"] if p["name"] == CHECK_NAME)
+    assert shipped["data"]["schema_version"] == 2
+    # A layout target never turns into an export error.
+    assert result.errors == []
+
+
+def test_package_without_a_project_needs_an_explicit_target_to_judge(tmp_path: Path):
+    spec = EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE)
+    (entry,) = _screen(_package(tmp_path, ISSUE_MEMBERS, config=_config(spec)))
+    assert entry.status == "WARN"
+    assert entry.message == "Exposed space screen not measured (F.Cu:unresolved_class)"
+    assert entry.data["targets"] == {"net_classes": {}, "problem": None}

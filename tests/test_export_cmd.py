@@ -1352,6 +1352,13 @@ _EXPORT_PASS_THROUGH_CASES = {
         ["--exposed-space-target-source", "project routing class"],
         "project routing class",
     ),
+    # Issue #11008: the absolute edge allowance's three inputs, all or none.
+    "exposed_space_edge_allowance_mm": (["--exposed-space-edge-allowance", "0.0254"], 0.0254),
+    "exposed_space_edge_interpretation": (
+        ["--exposed-space-edge-interpretation", "per_edge"],
+        "per_edge",
+    ),
+    "exposed_space_edge_source": (["--exposed-space-edge-source", "APCB matrix"], "APCB matrix"),
     "output_format": (["--format", "json"], "json"),
 }
 
@@ -1494,8 +1501,117 @@ def test_exposed_space_screen_fails_closed_before_any_output(tmp_path, capsys, f
     assert not out.exists()
 
 
+# Issue #11008: the absolute edge allowance is a second model of the same gap.
+# It is never combined with the percentage reduction, and it is all-or-nothing.
+_EDGE_ALL = [
+    "--exposed-space-edge-allowance",
+    "0.0254",
+    "--exposed-space-edge-interpretation",
+    "per_edge",
+    "--exposed-space-edge-source",
+    "APCB matrix",
+]
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        ([*_EXPOSED_SPACE_ALL[:2], "--exposed-space-edge-allowance", "0.0254"], "never both"),
+        ([*_EDGE_ALL, "--exposed-space-reduction", "30"], "never both"),
+        (
+            ["--exposed-space-edge-allowance", "0.0254"],
+            "missing edge_allowance_interpretation, edge_allowance_source",
+        ),
+        (
+            ["--exposed-space-edge-allowance", "0.0254", "--exposed-space-edge-source", "x"],
+            "missing edge_allowance_interpretation",
+        ),
+        (
+            ["--exposed-space-edge-source", "x"],
+            "missing edge_allowance_mm, edge_allowance_interpretation",
+        ),
+        (
+            [*_EDGE_ALL[:2], "--exposed-space-edge-interpretation", "both", *_EDGE_ALL[4:]],
+            "edge_allowance_interpretation must be per_edge or whole_gap",
+        ),
+        (
+            ["--exposed-space-edge-allowance", "0", *_EDGE_ALL[2:]],
+            "edge_allowance_mm must be positive",
+        ),
+        (
+            ["--exposed-space-edge-allowance", "nan", *_EDGE_ALL[2:]],
+            "edge_allowance_mm must be finite",
+        ),
+        (
+            [*_EDGE_ALL[:4], "--exposed-space-edge-source", "  "],
+            "edge_allowance_source",
+        ),
+        (
+            [*_EDGE_ALL, "--exposed-space-target", "2.5"],
+            "target_mm and space_target_source together",
+        ),
+        (
+            [*_EDGE_ALL, "--exposed-space-target-source", "class"],
+            "target_mm and space_target_source together",
+        ),
+    ],
+)
+def test_edge_allowance_fails_closed_before_any_output(tmp_path, capsys, flags, expected):
+    from kicad_tools.cli.export_cmd import main
+
+    pcb = tmp_path / "board.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+    out = tmp_path / "out"
+    assert main([str(pcb), "-o", str(out), *flags]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("Error: --exposed-space-*: ")
+    assert expected in err
+    assert not out.exists()
+
+
+def test_edge_allowance_without_a_target_needs_the_project_net_classes(
+    tmp_path, capsys, monkeypatch
+):
+    """Nothing to judge against is refused before any output, as for --use-project-rules."""
+    from kicad_tools.cli.export_cmd import main
+    from kicad_tools.export.manufacturing import ManufacturingPackage, ManufacturingResult
+
+    monkeypatch.setattr(
+        ManufacturingPackage,
+        "export",
+        lambda package, output_dir, dry_run: ManufacturingResult(output_dir=output_dir),
+    )
+    pcb = tmp_path / "board.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+    out = tmp_path / "out"
+    assert main([str(pcb), "-o", str(out), *_EDGE_ALL]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("Error: --exposed-space-*: ")
+    assert "net classes" in err and "board.kicad_pro" in err
+    assert not out.exists()
+    # A .kicad_pro beside the board, or an explicit target, is what it asked for.
+    pcb.with_suffix(".kicad_pro").write_text("{}")
+    assert main([str(pcb), "-o", str(out), "--dry-run", *_EDGE_ALL]) == 0
+    assert (
+        main(
+            [
+                str(pcb),
+                "-o",
+                str(out),
+                "--dry-run",
+                *_EDGE_ALL,
+                "--exposed-space-target",
+                "2.5",
+                "--exposed-space-target-source",
+                "class",
+            ]
+        )
+        == 0
+    )
+
+
 def test_exposed_space_screen_inputs_reach_the_package(tmp_path, monkeypatch):
-    from kicad_tools.export.exposed_space_screen import SpaceReduction
+    from kicad_tools.export.exposed_space_screen import EdgeAllowance, SpaceReduction
     from kicad_tools.export.manufacturing import ManufacturingPackage, ManufacturingResult
 
     pcb = tmp_path / "board.kicad_pcb"
@@ -1509,9 +1625,27 @@ def test_exposed_space_screen_inputs_reach_the_package(tmp_path, monkeypatch):
     monkeypatch.setattr(ManufacturingPackage, "export", dry_run)
     assert export_main([str(pcb), "--dry-run"]) == 0
     assert export_main([str(pcb), "--dry-run", *_EXPOSED_SPACE_ALL]) == 0
+    pcb.with_suffix(".kicad_pro").write_text("{}")
+    assert export_main([str(pcb), "--dry-run", *_EDGE_ALL]) == 0
+    assert (
+        export_main(
+            [
+                str(pcb),
+                "--dry-run",
+                *_EDGE_ALL,
+                "--exposed-space-target-source",
+                "class",
+                "--exposed-space-target",
+                "2.5",
+            ]
+        )
+        == 0
+    )
     assert seen == [
         None,
         SpaceReduction(30.0, 2.5, "https://fab.example/tolerances", "project routing class"),
+        EdgeAllowance(0.0254, "per_edge", "APCB matrix"),
+        EdgeAllowance(0.0254, "per_edge", "APCB matrix", 2.5, "class"),
     ]
 
 
@@ -1524,9 +1658,16 @@ def test_exposed_space_screen_help_states_the_model():
         text = " ".join(a.help or "" for a in parser._actions if a.option_strings)
         assert "exposed_space_screen" in text
         assert "layout target, not an insulation verdict" in text
+        assert (
+            "project routing target, not creepage, insulation certification or order acceptance"
+            in text
+        )
         assert "submitted-artwork minimum and track-width tolerances are separate inputs" in text
         assert "All four --exposed-space-* options are required together" in text
         assert "does not run it" in text
+        assert "never both" in text
+        assert "per_edge" in text and "whole_gap" in text
+        assert "larger of its two nets" in text
 
 
 def test_exposed_space_screen_flags_forward_through_the_unified_cli(tmp_path, monkeypatch):
@@ -1546,3 +1687,12 @@ def test_exposed_space_screen_flags_forward_through_the_unified_cli(tmp_path, mo
     assert ns.exposed_space_target_mm == 2.5
     assert ns.exposed_space_reduction_source == "https://fab.example/tolerances"
     assert ns.exposed_space_target_source == "project routing class"
+
+    captured.clear()
+    assert cli_main(["export", str(pcb), "--exposed-space-target", "2.5", *_EDGE_ALL]) == 0
+    ns = build_parser().parse_args(captured["argv"])
+    assert ns.exposed_space_edge_allowance_mm == 0.0254
+    assert ns.exposed_space_edge_interpretation == "per_edge"
+    assert ns.exposed_space_edge_source == "APCB matrix"
+    assert (ns.exposed_space_reduction_pct, ns.exposed_space_reduction_source) == (None, None)
+    assert (ns.exposed_space_target_mm, ns.exposed_space_target_source) == (2.5, None)

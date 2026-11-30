@@ -1,35 +1,56 @@
-"""Exposed-face copper spacing at a sourced conductor-space reduction (Issue #10995).
+"""Exposed-face copper spacing at a sourced conductor tolerance (Issues #10995, #11008).
 
-A fabricator that publishes a percentage reduction in *conductor space* states
-a model distinct from a track-width tolerance: the finished gap between two
-conductors is ``nominal_gap * (1 - reduction)``, and it applies to every
-different-net pair on an exposed face, pad-to-trace and pad-to-pad included.
-Native DRC measures the nominal artwork, so a 2.53702 mm gap that a 30 %
-reduction takes to 1.77591 mm passes it and misses a 2.50 mm project target.
-``kct export --exposed-space-reduction PCT --exposed-space-target MM
---exposed-space-reduction-source TEXT --exposed-space-target-source TEXT``
-reports it. The screen measures the Gerber copper the package will ship --
+Native DRC measures the nominal artwork, so a gap that a fabrication
+tolerance takes below the project's finished-spacing target passes it and is
+missed. The opt-in screen measures the Gerber copper the package will ship --
 not the board file -- and appends one
 :class:`~kicad_tools.export.preflight.PreflightResult` named
-``exposed_space_screen``. A standard export does not run it.
+``exposed_space_screen``. A standard export does not run it. Two models of
+the finished gap exist and exactly one is given per screen.
 
-Inputs
-    All four are required together and none has a default. ``PCT`` is the
-    fabricator's space reduction in percent, strictly between 0 and 100. ``MM``
-    is the finished gap the project asks for, positive and finite. The two
-    sources say where each figure comes from: a supplier document or URL, and
-    the target's origin such as a project routing class. No percentage is
-    baked in from a profile, and a missing or invalid input is an error, never
-    a default (:class:`SpaceReduction` refuses to be built otherwise).
+Percentage reduction (#10995)
+    A fabricator that publishes a percentage reduction in *conductor space*
+    states a model distinct from a track-width tolerance: the finished gap
+    between two conductors is ``nominal_gap * (1 - reduction)``, and it
+    applies to every different-net pair on an exposed face, pad-to-trace and
+    pad-to-pad included. A 2.53702 mm gap that a 30 % reduction takes to
+    1.77591 mm passes a 2.50 mm project target. ``kct export
+    --exposed-space-reduction PCT --exposed-space-reduction-source TEXT``.
+
+Absolute edge allowance (#11008)
+    A fabricator's site matrix that labels an *etch tolerance* is read the way
+    the user says it is, never inferred from the label:
+    ``--exposed-space-edge-allowance MM`` is positive and finite (zero is
+    refused, as #10995 refuses a zero percentage);
+    ``--exposed-space-edge-interpretation`` is ``per_edge`` -- each of the two
+    opposing copper edges moves inward by ``MM``, ``bound = gap - 2 * MM`` --
+    or ``whole_gap`` -- ``bound = gap - MM`` -- with no default; and
+    ``--exposed-space-edge-source TEXT`` cites the matrix. On the issue's
+    fixture a 2.536152 mm pad-to-track gap at 0.0254 mm per edge finishes at
+    2.485352 mm, 0.014648 mm below a 2.50 mm target.
+
+The two are mutually exclusive: both supplied, or either partially supplied,
+is an error, never a default (:func:`opt_in_spec`).
+
+Targets
+    Each named net pair is held to the larger of its two nets' resolved
+    net-class clearances -- the board's native ``.kicad_pro`` classes, read
+    with KiCad's priority and inheritance semantics -- and of an explicit
+    ``--exposed-space-target MM --exposed-space-target-source TEXT``, which is
+    a floor every pair is held to and is required for the percentage model
+    (as in #10995). Every finding records its target and what supplied it. A
+    net that resolves to no class while classes are in use makes coverage
+    ``incomplete``: no clearance is substituted for it.
 
 What is measured
     Every plotted object of the face's copper member, with the X2 object
     attributes active when it was drawn: traces (draws), pad and via flashes,
-    and regions. For every pair of copper of *different* nets whose reduced
-    gap falls below the target, a finding reports the nominal edge-to-edge
-    gap, the reduced bound, the face and layer, the net pair, the closest
-    points of the two boundaries, the object kinds, and the target and the
-    reduction with their sources.
+    and regions. For every pair of copper of *different* nets whose bound
+    falls below the pair's target, a finding reports the nominal edge-to-edge
+    gap, the allowance taken off it, the finished bound, the signed margin to
+    the target, the face and layer, the net pair, the closest points of the
+    two boundaries, the object kinds, and the tolerance and the target with
+    their sources.
 
     A same-net pair is excluded: copper of one named net is not spaced against
     itself. Copper plotted with an empty net (a plotted "no net") has no net
@@ -39,65 +60,90 @@ What is measured
 
 Coverage
     ``coverage.status`` is ``complete`` only when both faces' copper members
-    were read and no copper without an X2 net attribute lies within the reach
-    of another object. Otherwise it is ``incomplete`` and ``coverage.reasons``
-    names ``<Layer>:missing_artwork`` (member absent, ambiguous, unreadable,
-    or not the layer its name claims) or ``<Layer>:unattributed_copper``
-    (copper whose net is unknown lies close enough to be of another net and
-    hide a finding). Findings on measured faces are kept either way, and a
-    zero is only a measured zero under complete coverage.
+    were read, no copper without an X2 net attribute lies within the reach
+    of another object, and no named net of a measured pair resolves to no
+    class while classes are in use. Otherwise it is ``incomplete`` and
+    ``coverage.reasons`` names ``<Layer>:missing_artwork`` (member absent,
+    ambiguous, unreadable, or not the layer its name claims),
+    ``<Layer>:unattributed_copper`` (copper whose net is unknown lies close
+    enough to be of another net and hide a finding) or
+    ``<Layer>:unresolved_class`` (a named net has no class clearance, so a
+    pair may be judged against too small a target or not at all). Findings on
+    measured faces are kept either way, and a zero is only a measured zero
+    under complete coverage.
 
 Separation
-    The bound is a layout target. It is not an insulation or creepage verdict
-    and no voltage-based threshold is applied. The supplier's
-    submitted-artwork minimum (``min_artwork_gap_mm`` of ``kct finished-width``)
-    and the track-width tolerance models (#10809, #10917) are separate inputs:
-    neither is read here, and no percentage is stacked on geometry another
-    model already widened. Edge-to-board, mask-to-copper, cross-layer and slot
-    or drill checks have their own models.
+    The bound is a project routing target. It is not creepage, insulation
+    certification or order acceptance, and no voltage-based threshold is
+    applied. The supplier's submitted-artwork minimum (``min_artwork_gap_mm``
+    of ``kct finished-width``) and the track-width tolerance models (#10809,
+    #10917) are separate inputs: neither is read here, and no tolerance is
+    stacked on geometry another model already widened. Conductor-width
+    tolerance and fixed-centreline models, edge-to-board, mask-to-copper,
+    cross-layer and slot or drill checks have their own models.
 
 Record
     ``PreflightResult.data`` is the versioned dictionary below, serialized
     as-is by ``kct export --format json`` and by ``manifest.json``::
 
         {
-          "schema_version": 1,
+          "schema_version": 2,
           "archive": "gerbers/gerbers.zip",
           "archive_sha256": "...",
           "coordinate_frame": "sheet-absolute, y down, mm",
           "plot_origin_mm": [100.0, 50.0],
           "model": {
-            "space_reduction_pct": 30.0, "reduction_factor": 0.7, "target_mm": 2.5,
-            "reach_mm": 3.571429,
-            "reduction_source": "https://www.multi-circuit-boards.eu/...",
-            "target_source": "project routing class",
+            "space_reduction_pct": 30.0, "reduction_factor": 0.7, "reduction_source": "...",
+            "edge_allowance_mm": null, "edge_allowance_interpretation": null,
+            "edge_allowance_source": null, "opposing_edges": null, "gap_reduction_mm": null,
+            "target_mm": 2.5, "target_source": "project routing class", "reach_mm": 3.571429,
+            "tolerance": "a 30% conductor-space reduction",
             "bound": "nominal_gap_mm * reduction_factor; a finding when bound_mm < target_mm",
             "scope": "...", "same_net": "excluded ...", "separate_inputs": "..."
+          },
+          "targets": {
+            "net_classes": {"VCC": {"clearance_mm": 2.5, "source_class": "HV"}},
+            "problem": null
           },
           "faces": {
             "F": {"layer": "F.Cu", "member": "board-F_Cu.gtl", "sha256": "...",
                   "status": "complete", "reasons": [], "detail": null,
                   "features": 12, "attributed": 12, "unattributed": 0,
-                  "unattributed_in_reach": 0, "candidate_pairs": 3, "findings": 1},
+                  "unattributed_in_reach": 0, "unresolved_in_reach": 0,
+                  "reach_mm": 3.571429, "candidate_pairs": 3, "findings": 1},
             "B": {"...": "..."}
           },
           "findings": [
             {"face": "F", "layer": "F.Cu", "net_a": "GND", "net_b": "VCC",
-             "a": {"kind": "pad", "net": "GND", "component": "U1", "pad": "3", "index": 2},
-             "b": {"kind": "trace", "net": "VCC", "component": null, "pad": null, "index": 5},
-             "nominal_gap_mm": 2.53702, "bound_mm": 1.775914, "target_mm": 2.5,
-             "overlap_mm2": 0.0, "closest_points_mm": [[110.0, 60.5], [110.0, 63.03702]],
-             "space_reduction_pct": 30.0, "reduction_source": "...", "target_source": "..."}
+              "a": {"kind": "pad", "net": "GND", "component": "U1", "pad": "3", "index": 2},
+              "b": {"kind": "trace", "net": "VCC", "component": null, "pad": null, "index": 5},
+              "nominal_gap_mm": 2.53702,
+              "allowance_mm": 0.761106, "allowance_interpretation": "proportional",
+              "space_reduction_pct": 30.0, "reduction_source": "...",
+              "edge_allowance_mm": null, "edge_allowance_interpretation": null,
+              "edge_allowance_source": null,
+              "bound_mm": 1.775914,
+              "target_mm": 2.5, "target_source": "project routing class",
+              "target_class": null, "target_net": null,
+              "margin_mm": -0.724086,
+              "overlap_mm2": 0.0, "closest_points_mm": [[110.0, 60.5], [110.0, 63.03702]]}
           ],
           "summary": {"findings": 1, "by_face": {"F": 1, "B": 0}},
           "coverage": {"status": "complete", "reasons": []}
         }
 
-    ``closest_points_mm`` are in the board's sheet frame: the plot frame of the
-    copper member shifted by ``plot_origin_mm``, which the export takes from
-    its Gerber configuration. The gaps themselves do not depend on it. The
-    status is ``OK`` only with complete coverage and no finding, ``WARN``
-    otherwise, and never ``FAIL``: a layout target does not block an export.
+    ``model.target_mm`` / ``model.target_source`` are the explicit floor;
+    ``targets.net_classes`` is each plotted net's resolved class clearance and
+    the class that supplied it; ``targets.problem`` says why the project's
+    classes could not be read. A face's ``reach_mm`` is the nominal gap whose
+    bound equals the largest target any of its pairs can have, ``null`` when
+    the face has no target to judge against. ``margin_mm`` is ``bound_mm -
+    target_mm``: negative is below. ``closest_points_mm`` are in the board's
+    sheet frame: the plot frame of the copper member shifted by
+    ``plot_origin_mm``, which the export takes from its Gerber configuration.
+    The gaps themselves do not depend on it. The status is ``OK`` only with
+    complete coverage and no finding, ``WARN`` otherwise, and never ``FAIL``:
+    a routing target does not block an export.
 """
 
 from __future__ import annotations
@@ -110,7 +156,7 @@ import zipfile
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 import numpy as np
 import shapely  # type: ignore[import-untyped]
@@ -120,11 +166,17 @@ from shapely.ops import nearest_points  # type: ignore[import-untyped]
 from ..validate.gerber_geometry import GerberFeature, parse_gerber_geometry
 from .preflight import PreflightResult
 
+if TYPE_CHECKING:
+    from ..core.project_clearance import NetclassClearance
+
 CHECK_NAME = "exposed_space_screen"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+ROUTING_TARGET = (
+    "a project routing target, not creepage, insulation certification or order acceptance"
+)
 SCOPE = (
     "exposed-face copper spacing of the shipped Gerber archive at a sourced "
-    "conductor-space reduction; a layout target, not an insulation verdict"
+    f"conductor tolerance; {ROUTING_TARGET}: a layout target, not an insulation verdict"
 )
 SAME_NET = (
     "excluded: copper of one named net is not spaced against itself; copper plotted "
@@ -134,6 +186,11 @@ SEPARATE_INPUTS = (
     "the supplier's submitted-artwork minimum (kct finished-width min_artwork_gap_mm) and "
     "track-width tolerances are separate inputs, not read here; edge, mask, cross-layer and "
     "slot checks have their own models"
+)
+TARGET_RULE = (
+    "each named net pair is held to the larger of its two nets' resolved net-class "
+    "clearances, floored by the explicit target when one is given; the explicit target "
+    "supplies the target on a tie"
 )
 
 #: The exposed copper layers, in the order they are reported.
@@ -152,6 +209,17 @@ COMPLETE = "complete"
 INCOMPLETE = "incomplete"
 MISSING_ARTWORK = "missing_artwork"
 UNATTRIBUTED_COPPER = "unattributed_copper"
+UNRESOLVED_CLASS = "unresolved_class"
+
+#: What an absolute allowance displaces. ``per_edge`` moves each of the two
+#: opposing copper edges inward; ``whole_gap`` comes off the gap as a whole.
+PER_EDGE = "per_edge"
+WHOLE_GAP = "whole_gap"
+INTERPRETATIONS = (PER_EDGE, WHOLE_GAP)
+#: How many opposing copper edges each interpretation moves inward.
+_EDGES = {PER_EDGE: 2, WHOLE_GAP: 1}
+#: A percentage reduction is proportional to the gap it comes off.
+PROPORTIONAL = "proportional"
 
 #: A plotted "no net" (``%TO.N,*%``), as distinct from no net attribute at all.
 NO_NET = ""
@@ -163,6 +231,7 @@ _QUERY_SLACK_MM = 1e-6
 _DETAIL_ROWS = 20
 
 _FIELDS = ("space_reduction_pct", "target_mm", "space_reduction_source", "space_target_source")
+_EDGE_FIELDS = ("edge_allowance_mm", "edge_allowance_interpretation", "edge_allowance_source")
 
 
 def _finite(value: Any, name: str) -> float:
@@ -181,15 +250,26 @@ def _source(value: Any, name: str) -> str:
     return value.strip()
 
 
+def _positive(value: Any, name: str) -> float:
+    number = _finite(value, name)
+    if number <= 0.0:
+        raise ValueError(f"{name} must be positive, got {value!r}")
+    return number
+
+
+# --------------------------------------------------------------------------- the tolerance
+
+
 @dataclass(frozen=True)
 class SpaceReduction:
     """A sourced conductor-space reduction and the finished gap it is judged against.
 
     ``reduction_pct`` is strictly between 0 and 100: zero is no reduction and
     100 a vanishing gap, and neither is a tolerance. ``target_mm`` is positive
-    and finite. Both sources are non-empty, which is what makes the figures
-    sourced rather than assumed. Any other input raises ``ValueError``, so an
-    invalid specification never runs with a default.
+    and finite, and is the explicit floor every pair is held to. Both sources
+    are non-empty, which is what makes the figures sourced rather than
+    assumed. Any other input raises ``ValueError``, so an invalid
+    specification never runs with a default.
     """
 
     reduction_pct: float
@@ -201,13 +281,11 @@ class SpaceReduction:
         object.__setattr__(
             self, "reduction_pct", _finite(self.reduction_pct, "space_reduction_pct")
         )
-        object.__setattr__(self, "target_mm", _finite(self.target_mm, "target_mm"))
+        object.__setattr__(self, "target_mm", _positive(self.target_mm, "target_mm"))
         if not 0.0 < self.reduction_pct < 100.0:
             raise ValueError(
                 f"space_reduction_pct must be strictly between 0 and 100, got {self.reduction_pct!r}"
             )
-        if self.target_mm <= 0.0:
-            raise ValueError(f"target_mm must be positive, got {self.target_mm!r}")
         object.__setattr__(
             self, "reduction_source", _source(self.reduction_source, "space_reduction_source")
         )
@@ -253,25 +331,303 @@ class SpaceReduction:
     @property
     def reach_mm(self) -> float:
         """The nominal gap whose bound equals the target; nothing farther is a finding."""
-        return self.target_mm / self.factor
+        return self.reach_for(self.target_mm)
+
+    def reach_for(self, target_mm: float) -> float:
+        """The nominal gap whose reduced bound equals ``target_mm``."""
+        return target_mm / self.factor
+
+    @property
+    def tolerance_text(self) -> str:
+        return f"a {self.reduction_pct:g}% conductor-space reduction"
 
     def bound_mm(self, gap_mm: float) -> float:
         """The finished gap a nominal ``gap_mm`` is reduced to."""
         return gap_mm * self.factor
 
+    def allowance_fields(self, gap_mm: float) -> dict[str, Any]:
+        return {
+            "space_reduction_pct": self.reduction_pct,
+            "reduction_source": self.reduction_source,
+            "edge_allowance_mm": None,
+            "edge_allowance_interpretation": None,
+            "edge_allowance_source": None,
+            "allowance_mm": round(gap_mm - self.bound_mm(gap_mm), 6),
+            "allowance_interpretation": PROPORTIONAL,
+        }
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "space_reduction_pct": self.reduction_pct,
             "reduction_factor": self.factor,
+            "reduction_source": self.reduction_source,
+            "edge_allowance_mm": None,
+            "edge_allowance_interpretation": None,
+            "edge_allowance_source": None,
+            "opposing_edges": None,
+            "gap_reduction_mm": None,
             "target_mm": self.target_mm,
             "reach_mm": round(self.reach_mm, 6),
-            "reduction_source": self.reduction_source,
             "target_source": self.target_source,
+            "tolerance": self.tolerance_text,
             "bound": "nominal_gap_mm * reduction_factor; a finding when bound_mm < target_mm",
             "scope": SCOPE,
             "same_net": SAME_NET,
             "separate_inputs": SEPARATE_INPUTS,
         }
+
+
+@dataclass(frozen=True)
+class EdgeAllowance:
+    """A sourced absolute etch allowance on the finished gap, in millimetres.
+
+    ``allowance_mm`` is positive and finite: zero is no allowance, and like
+    #10995's strict ``0 < pct`` it is refused rather than run as a nominal
+    control. ``interpretation`` states what the figure displaces and has no
+    default: ``per_edge`` moves each of the two opposing copper edges inward
+    by the allowance (``bound = gap - 2 * allowance``), ``whole_gap`` takes it
+    off the gap as a whole (``bound = gap - allowance``). The supplier's label
+    is never inferred from: the user states the interpretation and cites
+    ``allowance_source``.
+
+    ``target_mm`` / ``target_source`` are an optional explicit floor. Without
+    them each pair is judged against its nets' net-class clearances alone; one
+    without the other is refused. A negative bound is an overlap the allowance
+    has deepened.
+    """
+
+    allowance_mm: float
+    interpretation: str
+    allowance_source: str
+    target_mm: float | None = None
+    target_source: str | None = None
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "allowance_mm", _positive(self.allowance_mm, "edge_allowance_mm"))
+        if self.interpretation not in INTERPRETATIONS:
+            raise ValueError(
+                "edge_allowance_interpretation must be per_edge or whole_gap, got "
+                f"{self.interpretation!r}"
+            )
+        object.__setattr__(
+            self, "allowance_source", _source(self.allowance_source, "edge_allowance_source")
+        )
+        if (self.target_mm is None) != (self.target_source is None):
+            raise ValueError(
+                "the exposed space screen needs target_mm and space_target_source together, "
+                "or neither"
+            )
+        if self.target_mm is not None:
+            object.__setattr__(self, "target_mm", _positive(self.target_mm, "target_mm"))
+            object.__setattr__(
+                self, "target_source", _source(self.target_source, "space_target_source")
+            )
+
+    @property
+    def edges(self) -> int:
+        """How many opposing copper edges the allowance moves inward."""
+        return _EDGES[self.interpretation]
+
+    @property
+    def gap_reduction_mm(self) -> float:
+        """What the allowance takes off every gap, whatever its size."""
+        return self.edges * self.allowance_mm
+
+    @property
+    def tolerance_text(self) -> str:
+        return f"a {self.allowance_mm:g} mm {self.interpretation.replace('_', '-')} allowance"
+
+    def reach_for(self, target_mm: float) -> float:
+        """The nominal gap whose finished bound equals ``target_mm``."""
+        return target_mm + self.gap_reduction_mm
+
+    def bound_mm(self, gap_mm: float) -> float:
+        """The finished gap a nominal ``gap_mm`` is reduced to."""
+        return gap_mm - self.gap_reduction_mm
+
+    def allowance_fields(self, gap_mm: float) -> dict[str, Any]:
+        return {
+            "space_reduction_pct": None,
+            "reduction_source": None,
+            "edge_allowance_mm": self.allowance_mm,
+            "edge_allowance_interpretation": self.interpretation,
+            "edge_allowance_source": self.allowance_source,
+            "allowance_mm": round(self.gap_reduction_mm, 6),
+            "allowance_interpretation": self.interpretation,
+        }
+
+    def to_dict(self) -> dict[str, Any]:
+        target = self.target_mm
+        return {
+            "space_reduction_pct": None,
+            "reduction_factor": None,
+            "reduction_source": None,
+            "edge_allowance_mm": self.allowance_mm,
+            "edge_allowance_interpretation": self.interpretation,
+            "edge_allowance_source": self.allowance_source,
+            "opposing_edges": self.edges,
+            "gap_reduction_mm": self.gap_reduction_mm,
+            "target_mm": target,
+            "reach_mm": None if target is None else round(self.reach_for(target), 6),
+            "target_source": self.target_source,
+            "tolerance": self.tolerance_text,
+            "bound": (
+                f"nominal_gap_mm - {self.edges} * edge_allowance_mm ({self.interpretation}); "
+                "a finding when bound_mm < target_mm"
+            ),
+            "scope": SCOPE,
+            "same_net": SAME_NET,
+            "separate_inputs": SEPARATE_INPUTS,
+        }
+
+
+#: Either tolerance model; a screen takes exactly one.
+Tolerance = SpaceReduction | EdgeAllowance
+
+
+def opt_in_spec(
+    reduction_pct: float | None,
+    target_mm: float | None,
+    reduction_source: str | None,
+    target_source: str | None,
+    edge_allowance_mm: float | None = None,
+    edge_allowance_interpretation: str | None = None,
+    edge_allowance_source: str | None = None,
+) -> Tolerance | None:
+    """The specification when one tolerance model was supplied in full, ``None`` when none was.
+
+    The percentage reduction (#10995) and the absolute edge allowance (Issue
+    #11008) are two models of the same finished gap and are never combined:
+    both supplied together is an error, and either one partially supplied is
+    an error naming what is missing. ``target_mm`` / ``target_source`` are the
+    explicit floor, required for the percentage model and optional for the
+    absolute one. The screen has no defaults, so a partial specification fails
+    closed rather than running on a guess.
+    """
+    edge = (edge_allowance_mm, edge_allowance_interpretation, edge_allowance_source)
+    if all(value is None for value in edge):
+        return SpaceReduction.opt_in(reduction_pct, target_mm, reduction_source, target_source)
+    if reduction_pct is not None or reduction_source is not None:
+        raise ValueError(
+            "the exposed space screen takes a percentage conductor-space reduction "
+            "(space_reduction_pct) or an absolute edge allowance (edge_allowance_mm), "
+            "never both; drop one"
+        )
+    missing = [name for name, value in zip(_EDGE_FIELDS, edge, strict=True) if value is None]
+    if missing:
+        raise ValueError(
+            "the exposed space screen needs edge_allowance_mm, edge_allowance_interpretation "
+            "and edge_allowance_source together; missing " + ", ".join(missing)
+        )
+    return EdgeAllowance(
+        cast(float, edge_allowance_mm),
+        cast(str, edge_allowance_interpretation),
+        cast(str, edge_allowance_source),
+        target_mm,
+        target_source,
+    )
+
+
+# --------------------------------------------------------------------------- net-class targets
+
+
+@dataclass(frozen=True)
+class PairTarget:
+    """What one net pair's finished gap is held to, and what supplied it."""
+
+    mm: float
+    source: str
+    source_class: str | None = None
+    net: str | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "target_mm": self.mm,
+            "target_source": self.source,
+            "target_class": self.source_class,
+            "target_net": self.net,
+        }
+
+
+@dataclass(frozen=True)
+class _Classes:
+    """Each plotted net's resolved class clearance, and why the project could not be read."""
+
+    targets: Mapping[str, NetclassClearance]
+    problem: str | None = None
+
+    @property
+    def in_use(self) -> bool:
+        """Whether the board's classes were asked to judge the pairs, resolved or not."""
+        return bool(self.targets) or self.problem is not None
+
+
+_NO_CLASSES = _Classes({})
+
+
+def class_targets_for(
+    project: Mapping[str, Any] | Path | str | None, net_names: Iterable[str]
+) -> _Classes:
+    """Resolve each plotted net's net-class clearance from the board's ``.kicad_pro``.
+
+    ``project`` is the project's data, the path of the ``.kicad_pro`` beside
+    the board, or ``None``. The classes are read with KiCad's priority and
+    inheritance semantics by
+    :func:`~kicad_tools.core.project_clearance.resolve_project_clearances`
+    (``resolve_net_class_map_for_board`` only rekeys a sidecar map and is not
+    consulted). No file means no classes, as in #10995. A file that cannot be
+    read, or classes that cannot be resolved, resolve nothing and say why: no
+    clearance is ever substituted, so a pair is then judged only against the
+    explicit target and the coverage says so.
+    """
+    if project is None:
+        return _NO_CLASSES
+    name = "project"
+    try:
+        data: Any = project
+        if isinstance(project, (str, Path)):
+            name = Path(project).name
+            from ..core.project_file import load_project
+
+            data = load_project(project)
+        from ..core.project_clearance import resolve_project_clearances
+
+        return _Classes(dict(resolve_project_clearances(data, list(net_names))))
+    except FileNotFoundError:
+        return _NO_CLASSES
+    except (OSError, ValueError) as exc:
+        return _Classes({}, f"{name} net classes not resolved: {exc}")
+
+
+def _pair_target(
+    spec: Tolerance,
+    class_targets: Mapping[str, NetclassClearance],
+    net_a: str | None,
+    net_b: str | None,
+) -> PairTarget | None:
+    """The pair's target: the explicit floor, raised by either net's class clearance."""
+    best = None
+    if spec.target_mm is not None and spec.target_source is not None:
+        best = PairTarget(spec.target_mm, spec.target_source)
+    for net in (net_a, net_b):
+        cls = class_targets.get(net) if net is not None else None
+        if cls is not None and (best is None or cls.clearance > best.mm):
+            best = PairTarget(
+                cls.clearance, f"net class {cls.source_class} (net {net})", cls.source_class, net
+            )
+    return best
+
+
+def _face_reach(
+    spec: Tolerance, class_targets: Mapping[str, NetclassClearance], nets: np.ndarray
+) -> float | None:
+    """The reach of the largest target any pair on a face can have, or ``None`` when there is none."""
+    largest = spec.target_mm
+    for net in set(nets):
+        cls = class_targets.get(net) if net is not None else None
+        if cls is not None and (largest is None or cls.clearance > largest):
+            largest = cls.clearance
+    return None if largest is None else spec.reach_for(largest)
 
 
 # --------------------------------------------------------------------------- archive members
@@ -401,12 +757,21 @@ class _FaceMeasurement:
     """The different-net pairs within reach on one face, and what could not be judged."""
 
     copper: _Copper
-    status: str = COMPLETE
-    reason: str | None = None
-    detail: str | None = None
+    reach_mm: float | None = None
+    reasons: list[str] = field(default_factory=list)
+    details: list[str] = field(default_factory=list)
     unattributed_in_reach: int = 0
+    unresolved_in_reach: int = 0
     candidate_pairs: int = 0
     findings: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def status(self) -> str:
+        return INCOMPLETE if self.reasons else COMPLETE
+
+    def flag(self, reason: str, detail: str) -> None:
+        self.reasons.append(reason)
+        self.details.append(detail)
 
     def record(self) -> dict[str, Any]:
         features = self.copper.features
@@ -416,12 +781,14 @@ class _FaceMeasurement:
             "member": self.copper.member,
             "sha256": self.copper.sha256,
             "status": self.status,
-            "reasons": [self.reason] if self.reason else [],
-            "detail": self.detail,
+            "reasons": list(self.reasons),
+            "detail": "; ".join(self.details) or None,
             "features": len(features),
             "attributed": len(features) - unattributed,
             "unattributed": unattributed,
             "unattributed_in_reach": self.unattributed_in_reach,
+            "unresolved_in_reach": self.unresolved_in_reach,
+            "reach_mm": self.reach_mm,
             "candidate_pairs": self.candidate_pairs,
             "findings": len(self.findings),
         }
@@ -455,19 +822,21 @@ def _describe(feature: GerberFeature) -> dict[str, Any]:
 
 def _finding(
     copper: _Copper,
-    spec: SpaceReduction,
+    spec: Tolerance,
     origin: tuple[float, float],
     features: list[GerberFeature],
     geometries: list[Any],
     left: int,
     right: int,
     gap: float,
+    target: PairTarget,
 ) -> dict[str, Any]:
     a, b = features[left], features[right]
     on_a, on_b = nearest_points(geometries[left], geometries[right])
     overlap = 0.0
     if gap <= _CONTACT_MM:
         overlap = geometries[left].intersection(geometries[right]).area
+    bound = spec.bound_mm(gap)
     return {
         "face": FACE_OF[copper.layer],
         "layer": copper.layer,
@@ -476,45 +845,64 @@ def _finding(
         "a": _describe(a),
         "b": _describe(b),
         "nominal_gap_mm": round(gap, 6),
-        "bound_mm": round(spec.bound_mm(gap), 6),
-        "target_mm": spec.target_mm,
+        **spec.allowance_fields(gap),
+        "bound_mm": round(bound, 6),
+        **target.to_dict(),
+        "margin_mm": round(bound - target.mm, 6),
         "overlap_mm2": round(overlap, 9),
         "closest_points_mm": [
             [round(on_a.x + origin[0], 6), round(on_a.y + origin[1], 6)],
             [round(on_b.x + origin[0], 6), round(on_b.y + origin[1], 6)],
         ],
-        "space_reduction_pct": spec.reduction_pct,
-        "reduction_source": spec.reduction_source,
-        "target_source": spec.target_source,
     }
 
 
-def _measure_face(
-    copper: _Copper, spec: SpaceReduction, origin: tuple[float, float]
-) -> _FaceMeasurement:
-    """Every different-net pair on the face whose bound is below the target.
+def _unresolved_detail(count: int, classes: _Classes) -> str:
+    why = f" ({classes.problem})" if classes.problem else ""
+    return (
+        f"{count} named net object(s) plotted on this face resolve to no net class{why}, "
+        "so a pair among them may be judged against too small a target or not reported"
+    )
 
-    A bounding-box query returns every pair within the reach, self-pairs
-    included; those are dropped, the same named net is excluded, and copper
-    with no net attribute is counted as unattributed rather than guessed.
+
+def _measure_face(
+    copper: _Copper, spec: Tolerance, origin: tuple[float, float], classes: _Classes
+) -> _FaceMeasurement:
+    """Every different-net pair on the face whose bound is below its own target.
+
+    The bounding-box query uses the reach of the largest target any pair on
+    the face can have -- the explicit floor or a plotted net's class
+    clearance -- and each pair is then judged against its own. Self-pairs are
+    dropped, the same named net is excluded, copper with no net attribute is
+    counted as unattributed rather than guessed, and a named net that
+    resolves to no class is counted rather than given one.
     """
     measurement = _FaceMeasurement(copper)
     if copper.problem:
-        measurement.status, measurement.reason = INCOMPLETE, MISSING_ARTWORK
-        measurement.detail = copper.problem
+        measurement.flag(MISSING_ARTWORK, copper.problem)
         return measurement
     features = list(copper.features)
+    nets = np.array([feature.net for feature in features], dtype=object)
+    reach = _face_reach(spec, classes.targets, nets)
+    measurement.reach_mm = None if reach is None else round(reach, 6)
     if len(features) < 2:
+        return measurement
+    if reach is None:
+        why = f" ({classes.problem})" if classes.problem else ""
+        measurement.flag(
+            UNRESOLVED_CLASS,
+            "no target: no explicit target was given and no net plotted on this face "
+            f"resolves to a net class{why}",
+        )
         return measurement
     geometries = [feature.geometry for feature in features]
     tree = STRtree(geometries)
-    hits = tree.query(geometries, predicate="dwithin", distance=spec.reach_mm + _QUERY_SLACK_MM)
+    hits = tree.query(geometries, predicate="dwithin", distance=reach + _QUERY_SLACK_MM)
     left, right = hits[0], hits[1]
     keep = left < right
     left, right = left[keep], right[keep]
     if not len(left):
         return measurement
-    nets = np.array([feature.net for feature in features], dtype=object)
     net_a, net_b = nets[left], nets[right]
     unknown = np.array([net is None for net in net_a]) | np.array([net is None for net in net_b])
     same = np.array(
@@ -525,22 +913,42 @@ def _measure_face(
     if unknown.any():
         flagged = {int(i) for i in left[unknown]} | {int(j) for j in right[unknown]}
         measurement.unattributed_in_reach = sum(features[i].net is None for i in flagged)
-        measurement.status, measurement.reason = INCOMPLETE, UNATTRIBUTED_COPPER
-        measurement.detail = (
+        measurement.flag(
+            UNATTRIBUTED_COPPER,
             f"{measurement.unattributed_in_reach} copper object(s) plotted without an X2 net "
-            f"attribute lie within the {spec.reach_mm:.3f} mm reach of another object, so a "
-            "different-net pair among them may be unreported"
+            f"attribute lie within the {reach:.3f} mm reach of another object, so a "
+            "different-net pair among them may be unreported",
         )
+    if classes.in_use:
+        unclassed = np.array([net is not None and net not in classes.targets for net in nets])
+        unresolved = measure & (unclassed[left] | unclassed[right])
+        if unresolved.any():
+            touched = {int(i) for i in left[unresolved]} | {int(j) for j in right[unresolved]}
+            measurement.unresolved_in_reach = sum(bool(unclassed[i]) for i in touched)
+            measurement.flag(
+                UNRESOLVED_CLASS, _unresolved_detail(measurement.unresolved_in_reach, classes)
+            )
     chosen_left, chosen_right = left[measure], right[measure]
     if not len(chosen_left):
         return measurement
     array = np.array(geometries, dtype=object)
     gaps = shapely.distance(array[chosen_left], array[chosen_right])
-    below = gaps * spec.factor < spec.target_mm
+    targets = [
+        _pair_target(spec, classes.targets, features[i].net, features[j].net)
+        for i, j in zip(chosen_left, chosen_right, strict=True)
+    ]
+    # A pair with no target at all (NaN) is never a finding; it is reported as unresolved.
+    wanted = np.array([target.mm if target is not None else np.nan for target in targets])
+    below = spec.bound_mm(gaps) < wanted
     for position in np.flatnonzero(below):
+        target = targets[position]
+        if target is None:
+            continue
         i, j = int(chosen_left[position]), int(chosen_right[position])
         measurement.findings.append(
-            _finding(copper, spec, origin, features, geometries, i, j, float(gaps[position]))
+            _finding(
+                copper, spec, origin, features, geometries, i, j, float(gaps[position]), target
+            )
         )
     return measurement
 
@@ -559,10 +967,11 @@ def _origin(plot_origin_mm: tuple[float, float]) -> tuple[float, float]:
 
 
 def _record(
-    spec: SpaceReduction,
+    spec: Tolerance,
     archive_name: str | None,
     archive_sha256: str | None,
     origin: tuple[float, float],
+    classes: _Classes = _NO_CLASSES,
 ) -> dict[str, Any]:
     return {
         "schema_version": SCHEMA_VERSION,
@@ -571,6 +980,13 @@ def _record(
         "coordinate_frame": "sheet-absolute, y down, mm",
         "plot_origin_mm": [origin[0], origin[1]],
         "model": spec.to_dict(),
+        "targets": {
+            "net_classes": {
+                net: {"clearance_mm": cls.clearance, "source_class": cls.source_class}
+                for net, cls in sorted(classes.targets.items())
+            },
+            "problem": classes.problem,
+        },
         "faces": {},
         "findings": [],
         "summary": {"findings": 0, "by_face": {}},
@@ -597,7 +1013,9 @@ def _describe_finding(row: dict[str, Any]) -> str:
     return (
         f"{row['face']} {row['layer']}: {_who(row['a'])} to {_who(row['b'])}: "
         f"{row['nominal_gap_mm']:.5f} mm nominal, {row['bound_mm']:.5f} mm bound "
-        f"< {row['target_mm']:g} mm between ({_mm(ax)}, {_mm(ay)}) and ({_mm(bx)}, {_mm(by)})"
+        f"< {row['target_mm']:g} mm target ({row['target_source']}; "
+        f"margin {row['margin_mm']:+.5f} mm) "
+        f"between ({_mm(ax)}, {_mm(ay)}) and ({_mm(bx)}, {_mm(by)})"
     )
 
 
@@ -614,6 +1032,11 @@ def _details(data: dict[str, Any]) -> str:
                 f"{face} {info['layer']}: not measured ({MISSING_ARTWORK}: {info['detail']})"
             )
             continue
+        if info["reach_mm"] is None:
+            parts.append(
+                f"{face} {info['layer']}: not measured ({UNRESOLVED_CLASS}: {info['detail']})"
+            )
+            continue
         text = (
             f"{face} {info['layer']}: {info['attributed']} attributed object(s), "
             f"{info['candidate_pairs']} different-net pair(s) within reach, "
@@ -623,6 +1046,8 @@ def _details(data: dict[str, Any]) -> str:
             text += (
                 f" ({UNATTRIBUTED_COPPER}: {info['unattributed_in_reach']} object(s) within reach)"
             )
+        if UNRESOLVED_CLASS in info["reasons"]:
+            text += f" ({UNRESOLVED_CLASS}: {info['unresolved_in_reach']} object(s) within reach)"
         parts.append(text)
     rows: list[dict[str, Any]] = data["findings"]
     parts.extend(_describe_finding(row) for row in rows[:_DETAIL_ROWS])
@@ -636,25 +1061,34 @@ def _finish(data: dict[str, Any]) -> PreflightResult:
     findings: list[dict[str, Any]] = data["findings"]
     reasons: list[str] = data["coverage"]["reasons"]
     model = data["model"]
-    unmeasured = all(MISSING_ARTWORK in info["reasons"] for info in data["faces"].values())
-    if unmeasured:
+    explicit = model["target_mm"]
+    idle = all(
+        MISSING_ARTWORK in info["reasons"] or info["reach_mm"] is None
+        for info in data["faces"].values()
+    )
+    if idle:
         message = f"Exposed space screen not measured ({', '.join(reasons)})"
     else:
-        target = (
-            f"the {model['target_mm']:g} mm target at a "
-            f"{model['space_reduction_pct']:g}% conductor-space reduction"
+        if data["targets"]["net_classes"]:
+            floor = f", at least the {explicit:g} mm target" if explicit is not None else ""
+            target = f"their net-pair net-class targets{floor}"
+        else:
+            target = f"the {explicit:g} mm target"
+        judged = (
+            f"{target} at {model['tolerance']} ({ROUTING_TARGET}; "
+            "a layout target, not an insulation verdict)"
         )
         if findings:
             noun = "gap" + ("" if len(findings) == 1 else "s")
             verb = "falls" if len(findings) == 1 else "fall"
             message = (
                 f"Exposed space screen: {len(findings)} different-net {noun} on the shipped "
-                f"copper {verb} below {target} (a layout target, not an insulation verdict)"
+                f"copper {verb} below {judged}"
             )
         else:
             message = (
                 "Exposed space screen: no different-net gap on the shipped copper falls below "
-                f"{target} (a layout target, not an insulation verdict)"
+                f"{judged}"
             )
         message += (
             f" (coverage incomplete: {', '.join(reasons)})" if reasons else " (coverage complete)"
@@ -665,7 +1099,7 @@ def _finish(data: dict[str, Any]) -> PreflightResult:
 
 def unmeasured_exposed_space_screen(
     reasons: Iterable[str],
-    spec: SpaceReduction,
+    spec: Tolerance,
     *,
     archive_name: str | None = None,
     archive_sha256: str | None = None,
@@ -687,7 +1121,7 @@ def unmeasured_exposed_space_screen(
     data = _record(spec, archive_name, archive_sha256, origin)
     detail = "; ".join(reasons)
     for layer in LAYERS:
-        measurement = _measure_face(_Copper(layer, problem=detail), spec, origin)
+        measurement = _measure_face(_Copper(layer, problem=detail), spec, origin, _NO_CLASSES)
         data["faces"][FACE_OF[layer]] = measurement.record()
     data["coverage"] = {
         "status": INCOMPLETE,
@@ -698,11 +1132,12 @@ def unmeasured_exposed_space_screen(
 
 def measure_exposed_space_screen(
     archive: str | Path | Mapping[str, str] | zipfile.ZipFile | None,
-    spec: SpaceReduction,
+    spec: Tolerance,
     *,
     plot_origin_mm: tuple[float, float] = (0.0, 0.0),
     archive_name: str | None = None,
     archive_sha256: str | None = None,
+    project: Mapping[str, Any] | Path | str | None = None,
 ) -> PreflightResult:
     """Measure the shipped archive's exposed copper against ``spec``.
 
@@ -710,7 +1145,8 @@ def measure_exposed_space_screen(
         archive: The Gerber ZIP the package will ship, a directory holding the
             same members loose, a mapping of member names to their text, or
             ``None`` for a package with no Gerbers.
-        spec: The sourced reduction and target; see :class:`SpaceReduction`.
+        spec: The sourced tolerance and explicit floor; see :class:`SpaceReduction`
+            and :class:`EdgeAllowance`.
         plot_origin_mm: Where kicad-cli put the plot's origin in the sheet
             frame (``--use-drill-file-origin`` shifts the artwork by the
             board's aux origin). Only the reported locations depend on it.
@@ -718,20 +1154,21 @@ def measure_exposed_space_screen(
             the file's own name.
         archive_sha256: Archive digest for the record when ``archive`` is not
             a file (a mapping or an open ZIP carries none of its own).
+        project: The board's ``.kicad_pro`` (its data, or the file's path),
+            whose net classes give each net pair its target; see
+            :func:`class_targets_for`. ``None`` judges every pair against the
+            explicit floor alone.
 
     Returns:
         The ``exposed_space_screen`` result to append to ``preflight_results``.
     """
     origin = _origin(plot_origin_mm)
     source = Path(archive) if isinstance(archive, (str, Path)) else None
-    data = _record(
-        spec, archive_name or (source.name if source is not None else None), None, origin
-    )
     problem = None
     payloads: dict[str, tuple[bytes, str | None]] = {}
+    digest = None
     try:
         payloads, digest = _member_bytes(archive)
-        data["archive_sha256"] = archive_sha256 or digest
     except (OSError, zipfile.BadZipFile) as exc:
         problem = f"Gerber archive unreadable: {exc}"
     coppers = (
@@ -739,9 +1176,20 @@ def measure_exposed_space_screen(
         if problem
         else _load_copper(payloads)
     )
+    names = sorted(
+        {f.net for copper in coppers.values() for f in copper.features if f.net is not None}
+    )
+    classes = class_targets_for(project, names)
+    data = _record(
+        spec,
+        archive_name or (source.name if source is not None else None),
+        archive_sha256 or digest,
+        origin,
+        classes,
+    )
     reasons: list[str] = []
     for layer in LAYERS:
-        measurement = _measure_face(coppers[layer], spec, origin)
+        measurement = _measure_face(coppers[layer], spec, origin, classes)
         data["faces"][FACE_OF[layer]] = measurement.record()
         data["findings"].extend(measurement.findings)
         reasons.extend(f"{layer}:{reason}" for reason in data["faces"][FACE_OF[layer]]["reasons"])
