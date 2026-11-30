@@ -13,6 +13,7 @@ from kicad_tools.cli.route_cmd import (
 from kicad_tools.geometry.copper import standard_pad_polygon
 from kicad_tools.router.core import Autorouter
 from kicad_tools.router.layers import Layer
+from kicad_tools.router.optimizer.mask_entry import pad_entry_stubs
 from kicad_tools.router.optimizer.pad_slits import mask_opening_check
 from kicad_tools.router.primitives import Route, Segment
 from kicad_tools.router.rules import DesignRules
@@ -153,8 +154,17 @@ def _speed():
     return _router((164, 121), SPEED_PADS, SPEED, 18, "SPEED")
 
 
-def _run(router, *, guard):
-    args = argparse.Namespace(_mfr_mask_guard=GUARD) if guard else argparse.Namespace()
+#: The cited policy's warning tier, the distance a re-seated entry joint keeps
+#: from the opening it enters: ``_resolve_route_mask_via_clearance("jlcpcb")``.
+JLCPCB_MASK_WARNING = 0.15
+
+
+def _run(router, *, guard, advisory=JLCPCB_MASK_WARNING):
+    args = (
+        argparse.Namespace(_mfr_mask_guard=GUARD, _mfr_mask_via_clearance=advisory)
+        if guard
+        else argparse.Namespace()
+    )
     _optimize_traces(router, args, quiet=True)
     return router.routes[0]
 
@@ -233,17 +243,47 @@ def test_detour_shortcut_beside_own_pad_is_declined():
     assert _length(guarded) < _length(incoming)
 
 
-def test_rewrite_that_leaves_the_chain_no_worse_is_kept():
-    """The router's own RV1/2 exit already overlaps the wiper opening: the shortcut is kept."""
-    assert (
-        _points(_run(_speed(), guard=False))
-        == _points(_run(_speed(), guard=True))
-        == [
-            (170.55, 126.0),
-            (170.55, 130.41),
-            (169.96, 131.0),
-        ]
-    )
+def test_shortcut_beside_own_pad_is_kept_when_the_router_left_the_same_defect():
+    """The router's own RV1/2 exit already sits 0.014 mm from the wiper opening.
+
+    Without the guard the shortcut is kept: it trades the router's defect for one
+    of its own, and the veto only declines growth.
+    """
+    route = _run(_speed(), guard=False)
+    assert _points(route) == [
+        (170.55, 126.0),
+        (170.55, 130.41),
+        (169.96, 131.0),
+    ]
+    assert _mask_defects(route, RV1_2) == [0.0144]
+
+
+def test_entry_joint_inside_own_pad_clearance_is_reseated():
+    """With the guard the joint backs off one grid step past the clearing distance.
+
+    The vertical leg shortens to (170.55, 129.41), the 45 degree leg keeps its
+    offset and ends 0.18 mm from the opening (clear of the 0.15 mm warning tier),
+    and a 1.0 mm axis-aligned stub enters the wiper pad: the shape ``kct check``
+    reports as ``within_own_pad`` info.
+    """
+    route = _run(_speed(), guard=True)
+    assert _points(route) == [
+        (170.55, 126.0),
+        (170.55, 129.41),
+        (169.96, 130.0),
+        (169.96, 131.0),
+    ]
+    assert _mask_defects(route, RV1_2) == []
+    # The 45 degree leg is translated, not resized: the chain is no longer.
+    assert _length(route) == pytest.approx(_length(_run(_speed(), guard=False)))
+
+
+def test_reseated_joint_falls_back_to_the_danger_clearance_without_an_advisory_tier():
+    grid = _speed().grid
+    guard = mask_opening_check(grid, JLCPCB_MASK_CLEARANCE)
+    assert guard.seat_clearance == pytest.approx(JLCPCB_MASK_CLEARANCE + 0.0101)
+    advisory = mask_opening_check(grid, JLCPCB_MASK_CLEARANCE, 0.0, JLCPCB_MASK_WARNING)
+    assert advisory.seat_clearance == pytest.approx(JLCPCB_MASK_WARNING + 0.0101)
 
 
 @pytest.mark.parametrize(("grid", "clearance"), [(None, 0.09), ("grid", 0.0), ("grid", -0.1)])
@@ -434,3 +474,112 @@ def test_file_mask_fields_accept_equivalent_whitespace(tmp_path, space, setting)
     else:
         assert guard is None
         assert result == [points[0], points[-1]]
+
+
+# ---------------------------------------------------------------------------
+# pad_entry_stubs: the proposal on its own, on the board 05 shapes
+# ---------------------------------------------------------------------------
+
+SENSE_IN = [
+    (135.6375, 103.575),
+    (134.81, 103.575),
+    (132.92, 105.465),
+    (132.92, 113.4925),
+    (132.4125, 114.0),
+]
+#: R4/2 on board 05: a 1.025 x 1.4 roundrect centred (132.4125, 114.0), the SENSE_IN chain's end.
+R4_2 = ((132.4125, 114.0), (1.025, 1.4), "roundrect")
+SENSE_IN_PADS = [
+    ("U2", {"x": 135.6375, "y": 103.575, "width": 1.575, "height": 0.4, **_ROUNDRECT}),
+    ("R4", {"x": 132.4125, "y": 114.0, "width": 1.025, "height": 1.4, **_ROUNDRECT}),
+]
+
+
+def _sense_in():
+    return _router((126, 98), SENSE_IN_PADS, SENSE_IN, 32, "SENSE_IN")
+
+
+def _chain(points, net, name, width=0.2):
+    return [
+        Segment(*a, *b, width, Layer.F_CU, net, name)
+        for a, b in zip(points, points[1:], strict=False)
+    ]
+
+
+def _proposals(router, chain, advisory=JLCPCB_MASK_WARNING):
+    guard = mask_opening_check(router.grid, JLCPCB_MASK_CLEARANCE, 0.0, advisory)
+    return [(legs, chain) for legs, chain in pad_entry_stubs(chain, guard, router.grid.resolution)]
+
+
+def test_sense_in_exit_at_r4_is_reseated_at_its_far_end():
+    """The chain's closing legs are the board 05 shape: a vertical leg into a 45 degree entry."""
+    router = _sense_in()
+    incoming = _chain(SENSE_IN, 32, "SENSE_IN")
+    ((legs, candidate),) = _proposals(router, incoming)
+    assert _points_route(candidate) == [
+        (135.6375, 103.575),
+        (134.81, 103.575),
+        (132.92, 105.465),
+        (132.92, 112.4925),
+        (132.4125, 113.0),
+        (132.4125, 114.0),
+    ]
+    assert _points_route(legs) == [
+        (132.92, 105.465),
+        (132.92, 112.4925),
+        (132.4125, 113.0),
+        (132.4125, 114.0),
+    ]
+    # The chain's other end (U2/13: an axis stub out of the pin with the 45 degree
+    # leg bending at its end face) is the arrangement this repair leaves alone.
+    guard = mask_opening_check(router.grid, JLCPCB_MASK_CLEARANCE, 0.0, JLCPCB_MASK_WARNING)
+    assert guard.defects(incoming) == 2 and guard.defects(candidate) == 1
+
+
+def test_reversed_chain_is_reseated_at_its_start():
+    router = _speed()
+    incoming = _chain([(169.96, 131.0), (170.55, 130.41), (170.55, 126.0)], 18, "SPEED")
+    ((legs, candidate),) = _proposals(router, incoming)
+    assert _points_route(candidate) == [
+        (169.96, 131.0),
+        (169.96, 130.0),
+        (170.55, 129.41),
+        (170.55, 126.0),
+    ]
+
+
+@pytest.mark.parametrize(
+    "points",
+    [
+        # the joint is a V, not a 45 degree turn
+        [(170.55, 126.0), (170.55, 130.41), (171.14, 131.0)],
+        # the entry is not a true diagonal
+        [(170.55, 126.0), (170.55, 130.41), (169.96, 130.6)],
+        # the leg before the entry is itself diagonal
+        [(170.55, 126.0), (171.14, 126.59), (170.55, 130.41), (169.96, 131.0)][1:],
+        # the axis leg cannot keep its width once the joint backs off
+        [(170.55, 129.8), (170.55, 130.41), (169.96, 131.0)],
+        # the chain ends beside the pad, not in it
+        [(170.55, 126.0), (170.55, 130.41), (170.55, 130.95)],
+    ],
+)
+def test_shapes_that_are_not_this_defect_yield_nothing(points):
+    assert _proposals(_speed(), _chain(points, 18, "SPEED")) == []
+
+
+def test_a_joint_already_clear_of_the_opening_yields_nothing():
+    assert (
+        _proposals(
+            _speed(),
+            _chain(
+                [(170.55, 126.0), (170.55, 129.41), (169.96, 130.0), (169.96, 131.0)], 18, "SPEED"
+            ),
+        )
+        == []
+    )
+
+
+def _points_route(segments):
+    return [(round(s.x1, 6), round(s.y1, 6)) for s in segments] + [
+        (round(segments[-1].x2, 6), round(segments[-1].y2, 6))
+    ]
