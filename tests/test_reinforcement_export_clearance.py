@@ -1024,16 +1024,18 @@ def test_package_without_sidecar_is_unchanged(tmp_path: Path):
 
 
 @pytest.mark.parametrize(
-    ("refill", "outside", "unknown"),
+    ("refill", "outside", "unknown", "coverage"),
     [
-        pytest.param(None, 4.8, 0.0, id="gap"),
-        pytest.param((14, 2, "PGND"), 0.0, 0.0, id="same-net"),
-        pytest.param((14, 2, None), 4.8, 4.8, id="unattributed"),
-        pytest.param((13.5, 1, None), 4.8, 2.4, id="half-unattributed"),
-        pytest.param((12.5, 1, None), 4.8, 0.0, id="unattributed-tangent-to-gap"),
+        pytest.param(None, 4.8, 0.0, "complete", id="gap"),
+        pytest.param((14, 2, "PGND"), 0.0, 0.0, "complete", id="same-net"),
+        pytest.param((14, 2, None), 4.8, 4.8, "incomplete", id="unattributed"),
+        pytest.param((13.5, 1, None), 4.8, 2.4, "incomplete", id="half-unattributed"),
+        pytest.param((12.5, 1, None), 4.8, 0.0, "incomplete", id="unattributed-tangent-to-gap"),
     ],
 )
-def test_span_reports_backing_from_the_final_copper_image(tmp_path, refill, outside, unknown):
+def test_span_reports_backing_from_the_final_copper_image(
+    tmp_path, refill, outside, unknown, coverage
+):
     copper = copper_back()
     copper.clear()
     copper.flash(14, 10, "R,2.0X3.0")
@@ -1062,6 +1064,18 @@ def test_span_reports_backing_from_the_final_copper_image(tmp_path, refill, outs
         assert backing["status"] == "complete"
         assert backing["reason"] is None
         assert backing["uncovered_area_mm2"] == pytest.approx(outside)
+    # The backing is one of the measurements the roll-up counts, so an incomplete
+    # attribution makes the report incomplete and the preflight entry WARN, never
+    # a failure, exactly as the two foreign-copper minima do. The tangent refill
+    # leaves the backing complete but is itself the minima's unknown copper.
+    assert entry.data["coverage"] == coverage
+    assert entry.status == ("OK" if coverage == "complete" else "WARN")
+    assert result.errors == []
+    # Unknown copper inside the opening also spoils the span's own minima, so only
+    # the counted total shows that the backing itself is one of the measurements.
+    openings = [o for run in entry.data["runs"] for o in run["openings"]]
+    counted = 2 * len(openings) + sum(o["opening"] == "span" for o in openings)
+    assert f"{counted} measurement(s) complete" in entry.message
 
 
 def test_package_distinguishes_intact_and_split_backing_at_the_same_clearances(tmp_path):

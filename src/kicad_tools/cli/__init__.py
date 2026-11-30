@@ -1221,21 +1221,21 @@ def _run_export_command(args) -> int:
         sub_argv.extend(["--exposed-space-reduction", str(args.export_exposed_space_reduction_pct)])
     if getattr(args, "export_exposed_space_target_mm", None) is not None:
         sub_argv.extend(["--exposed-space-target", str(args.export_exposed_space_target_mm)])
-    if getattr(args, "export_exposed_space_reduction_source", None):
+    if getattr(args, "export_exposed_space_reduction_source", None) is not None:
         sub_argv.extend(
             ["--exposed-space-reduction-source", args.export_exposed_space_reduction_source]
         )
-    if getattr(args, "export_exposed_space_target_source", None):
+    if getattr(args, "export_exposed_space_target_source", None) is not None:
         sub_argv.extend(["--exposed-space-target-source", args.export_exposed_space_target_source])
     if getattr(args, "export_exposed_space_edge_allowance_mm", None) is not None:
         sub_argv.extend(
             ["--exposed-space-edge-allowance", str(args.export_exposed_space_edge_allowance_mm)]
         )
-    if getattr(args, "export_exposed_space_edge_interpretation", None):
+    if getattr(args, "export_exposed_space_edge_interpretation", None) is not None:
         sub_argv.extend(
             ["--exposed-space-edge-interpretation", args.export_exposed_space_edge_interpretation]
         )
-    if getattr(args, "export_exposed_space_edge_source", None):
+    if getattr(args, "export_exposed_space_edge_source", None) is not None:
         sub_argv.extend(["--exposed-space-edge-source", args.export_exposed_space_edge_source])
     if hasattr(args, "export_format") and args.export_format != "text":
         sub_argv.extend(["--format", args.export_format])

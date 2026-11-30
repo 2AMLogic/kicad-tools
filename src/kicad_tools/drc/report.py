@@ -600,6 +600,8 @@ def _parse_kct_check_json(data: dict, source_file: str = "") -> DRCReport:
         raw_type = ViolationType.from_string(type_str)
         refined_type = _infer_segment_via_type(raw_type, items)
 
+        # Non-mm findings (e.g. path_ampacity's "°C") must not land in *_mm.
+        in_mm = item.get("value_unit") in (None, "mm")
         violation = DRCViolation(
             type=refined_type,
             type_str=type_str,
@@ -610,8 +612,8 @@ def _parse_kct_check_json(data: dict, source_file: str = "") -> DRCReport:
             items=items,
             nets=[str(n) for n in item.get("nets", [])],
             witnesses=[str(w) for w in item.get("witnesses", [])],
-            required_value_mm=item.get("required_value"),
-            actual_value_mm=item.get("actual_value"),
+            required_value_mm=item.get("required_value") if in_mm else None,
+            actual_value_mm=item.get("actual_value") if in_mm else None,
         )
         _extract_values(violation.__dict__, message)
         # Generate fix suggestions

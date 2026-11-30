@@ -1696,3 +1696,99 @@ def test_exposed_space_screen_flags_forward_through_the_unified_cli(tmp_path, mo
     assert ns.exposed_space_edge_source == "APCB matrix"
     assert (ns.exposed_space_reduction_pct, ns.exposed_space_reduction_source) == (None, None)
     assert (ns.exposed_space_target_mm, ns.exposed_space_target_source) == (2.5, None)
+
+
+# Issue #11035: the two sources are forwarded on ``is not None`` like the figures, so an
+# empty string reaches the standalone command instead of being dropped as falsy.
+_EXPOSED_SPACE_EMPTY_SOURCE = [
+    (
+        "--exposed-space-reduction-source",
+        "space_reduction_source",
+        _EXPOSED_SPACE_ALL[:4] + _EXPOSED_SPACE_ALL[6:],
+        "missing space_reduction_pct, target_mm, space_target_source",
+    ),
+    (
+        "--exposed-space-target-source",
+        "space_target_source",
+        _EXPOSED_SPACE_ALL[:6],
+        "missing space_reduction_pct, target_mm, space_reduction_source",
+    ),
+]
+
+
+@pytest.mark.parametrize(("flag", "field", "others", "alone"), _EXPOSED_SPACE_EMPTY_SOURCE)
+def test_exposed_space_screen_empty_source_is_forwarded(
+    tmp_path, monkeypatch, flag, field, others, alone
+):
+    from kicad_tools.cli import main as cli_main
+
+    pcb = tmp_path / "board.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+    captured = {}
+
+    def spy_main(argv=None):
+        captured["argv"] = argv
+        return 0
+
+    monkeypatch.setattr("kicad_tools.cli.export_cmd.main", spy_main)
+    assert cli_main(["export", str(pcb), flag, ""]) == 0
+    forwarded = captured["argv"]
+    assert flag in forwarded, forwarded
+    assert forwarded[forwarded.index(flag) + 1] == ""
+
+
+@pytest.mark.parametrize(("flag", "field", "others", "alone"), _EXPOSED_SPACE_EMPTY_SOURCE)
+def test_exposed_space_screen_empty_source_fails_closed_through_the_unified_cli(
+    tmp_path, capsys, flag, field, others, alone
+):
+    from kicad_tools.cli import main as cli_main
+
+    pcb = tmp_path / "board.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+    out = tmp_path / "out"
+    base = ["export", str(pcb), "-o", str(out), "--dry-run"]
+
+    # Alone: a partial specification is refused, not a standard export with the screen off.
+    assert cli_main([*base, flag, ""]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("Error: --exposed-space-*: ")
+    assert alone in err
+
+    # With the other three: the empty source itself is named.
+    assert cli_main([*base, *others, flag, ""]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("Error: --exposed-space-*: ")
+    assert f"{field} must name where the figure comes from, got ''" in err
+    assert not out.exists()
+
+
+@pytest.mark.parametrize(
+    ("flags", "expected"),
+    [
+        (
+            ["--exposed-space-edge-source", ""],
+            "missing edge_allowance_mm, edge_allowance_interpretation",
+        ),
+        (
+            ["--exposed-space-edge-interpretation", ""],
+            "missing edge_allowance_mm, edge_allowance_source",
+        ),
+        (
+            [*_EDGE_ALL[:4], "--exposed-space-edge-source", ""],
+            "edge_allowance_source must name where the figure comes from",
+        ),
+        (
+            [*_EDGE_ALL[:2], "--exposed-space-edge-interpretation", "", *_EDGE_ALL[4:]],
+            "edge_allowance_interpretation must be per_edge or whole_gap",
+        ),
+    ],
+)
+def test_unified_export_rejects_empty_edge_allowance_text(tmp_path, capsys, flags, expected):
+    from kicad_tools.cli import main as cli_main
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text("(kicad_pcb)")
+    output = tmp_path / "manufacturing"
+    assert cli_main(["export", str(board), "-o", str(output), "--dry-run", *flags]) == 1
+    assert expected in capsys.readouterr().err
+    assert not output.exists()

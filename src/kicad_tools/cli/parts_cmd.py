@@ -1399,9 +1399,10 @@ def _availability_table(result, items, schematic_path: Path, quantity: int) -> N
         print(f"⚠ LOW STOCK ({len(low_stock)} parts):")
         for item in low_stock:
             print(f"  {item.reference}: {item.value} ({item.lcsc_part}){_auto_tag(item)}")
-            print(
-                f"    Stock: {item.quantity_available:,} (need {item.stock_demand:,} for this code)"
-            )
+            need = f"{item.quantity_needed:,}"
+            if item.stock_demand != item.quantity_needed:
+                need += f" for this row, {item.stock_demand:,} for this code"
+            print(f"    Stock: {item.quantity_available:,} (need {need})")
             if item.alternatives:
                 print("    Alternatives:")
                 for alt in item.alternatives:

@@ -10,8 +10,11 @@ as a ``.kicad_pcb`` stores them.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
+import struct
 import zipfile
+import zlib
 from pathlib import Path
 
 import pytest
@@ -722,6 +725,52 @@ def test_a_corrupt_member_keeps_the_other_layer(tmp_path: Path):
     assert _entry(result).data["faces"]["F"]["status"] == INCOMPLETE
     assert _entry(result).data["faces"]["B"]["status"] == COMPLETE
     assert len(_findings(result)) == 1 and _findings(result)[0]["face"] == "B"
+
+
+def _compressed_start(blob: bytes, name: str) -> int:
+    """Where a member's compressed bytes begin: past its local header, name and extra field."""
+    with zipfile.ZipFile(io.BytesIO(blob)) as archive:
+        header = archive.getinfo(name).header_offset
+    name_len, extra_len = struct.unpack_from("<HH", blob, header + 26)
+    return header + 30 + name_len + extra_len
+
+
+def _assert_front_lost_and_back_kept(result) -> None:
+    """The front face is missing artwork and the back face keeps its finding."""
+    faces = _entry(result).data["faces"]
+    assert faces["F"]["status"] == INCOMPLETE
+    assert faces["F"]["reasons"] == [MISSING_ARTWORK]
+    assert faces["F"]["detail"].startswith("archive member unreadable: ")
+    assert faces["B"]["status"] == COMPLETE
+    assert [row["face"] for row in _findings(result)] == ["B"]
+    assert result.data["coverage"] == {"status": INCOMPLETE, "reasons": ["F.Cu:missing_artwork"]}
+
+
+def test_a_deflate_stream_zlib_rejects_keeps_the_other_layer(tmp_path: Path):
+    """Issue #11035: a zlib error is that member's problem, not the whole screen's."""
+    members = {FRONT: front_items(GND_PAD, VCC_TRACE), BACK: back_items(GND_PAD_2, VCC_PAD_2)}
+    path = write_archive(tmp_path / "block-type.zip", members)
+    blob = bytearray(path.read_bytes())
+    # The reserved block type in the stream's first byte: the reader raises zlib.error, not
+    # BadZipFile, which the per-member handler already caught.
+    blob[_compressed_start(blob, FRONT)] |= 0b110
+    path.write_bytes(blob)
+    with pytest.raises(zlib.error):
+        zipfile.ZipFile(path).read(FRONT)
+    _assert_front_lost_and_back_kept(measure_exposed_space_screen(path, ISSUE))
+
+
+def test_a_truncated_deflate_stream_keeps_the_other_layer(tmp_path: Path):
+    """Issue #11035: a member cut short under an open archive is that member's problem too."""
+    # The front member is written last, so a cut inside its deflate stream leaves the back whole.
+    members = {BACK: back_items(GND_PAD_2, VCC_PAD_2), FRONT: front_items(GND_PAD, VCC_TRACE)}
+    staged = write_archive(tmp_path / "staged.zip", members).read_bytes()
+    data = io.BytesIO(staged)
+    with zipfile.ZipFile(data) as opened:
+        data.truncate(_compressed_start(staged, FRONT) + 1)
+        with pytest.raises(EOFError):
+            opened.read(FRONT)
+        _assert_front_lost_and_back_kept(measure_exposed_space_screen(opened, ISSUE))
 
 
 def test_an_absent_archive_path_is_unreadable(tmp_path: Path):

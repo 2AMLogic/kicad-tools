@@ -153,6 +153,7 @@ import io
 import math
 import re
 import zipfile
+import zlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -677,7 +678,7 @@ def _zip_bytes(archive: zipfile.ZipFile) -> dict[str, tuple[bytes, str | None]]:
             continue
         try:
             payloads[member.filename] = (archive.read(member), None)
-        except (zipfile.BadZipFile, OSError, RuntimeError) as exc:
+        except (OSError, EOFError, zipfile.BadZipFile, RuntimeError, zlib.error) as exc:
             payloads[member.filename] = (b"", f"archive member unreadable: {exc}")
     return payloads
 

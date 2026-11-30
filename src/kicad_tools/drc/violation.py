@@ -112,6 +112,7 @@ def _init_type_category_map() -> None:
             ViolationType.DIMENSION_VIA_DRILL: ViolationCategory.MANUFACTURING,
             ViolationType.DIMENSION_VIA_DIAMETER: ViolationCategory.MANUFACTURING,
             ViolationType.DIMENSION_ANNULAR_RING: ViolationCategory.MANUFACTURING,
+            ViolationType.DIMENSION_PLATED_SLOT_LENGTH: ViolationCategory.MANUFACTURING,
             ViolationType.SOLDER_MASK_CLEARANCE: ViolationCategory.MANUFACTURING,
             ViolationType.MIN_PAD_SIZE: ViolationCategory.MANUFACTURING,
             ViolationType.PTH_ANNULAR_RING: ViolationCategory.MANUFACTURING,
@@ -267,6 +268,7 @@ class ViolationType(Enum):
     DIMENSION_VIA_DRILL = "dimension_via_drill"
     DIMENSION_VIA_DIAMETER = "dimension_via_diameter"
     DIMENSION_ANNULAR_RING = "dimension_annular_ring"
+    DIMENSION_PLATED_SLOT_LENGTH = "dimension_plated_slot_length"
     # Hole-to-hole (drill center-to-center minus both radii) clearance from the
     # dimensions checker (``validate/rules/dimensions.py``).  Issue #4353: the
     # emitted ``rule_id`` was renamed from ``dimension_drill_clearance`` to
@@ -458,6 +460,7 @@ class ViolationType(Enum):
             "dimension_via_drill": cls.DIMENSION_VIA_DRILL,
             "dimension_via_diameter": cls.DIMENSION_VIA_DIAMETER,
             "dimension_annular_ring": cls.DIMENSION_ANNULAR_RING,
+            "dimension_plated_slot_length": cls.DIMENSION_PLATED_SLOT_LENGTH,
             # Hole-to-hole clearance (Issue #4353).  The new canonical id
             # ``hole_to_hole_clearance`` matches the enum value directly, but
             # is aliased here explicitly (mirroring the other dimension rules)
