@@ -306,6 +306,7 @@ def _plated_spec(*, reverse: bool = False, current_a: float = 13.42) -> CurrentP
 
 def _plated_terminal_board(
     *,
+    layers: int = 2,
     split_fcu: bool = False,
     split_bcu: bool = False,
     back_width: float | None = 2.75,
@@ -323,7 +324,7 @@ def _plated_terminal_board(
     hangs a 0.3 mm Kelvin tap off the split F.Cu vertex, wholly inside
     the pad before it exits to a third pad.
     """
-    pcb = PCB.create(width=60, height=60, center=False)
+    pcb = PCB.create(width=60, height=60, layers=layers, center=False)
     centre, bend, end = (20, 20), (20.65, 21.5), (20.65, 32.2)
     for ref, pos, shape, size in [
         ("J1", centre, "roundrect", (3.15, 3.15)),
@@ -463,3 +464,34 @@ def test_split_entry_sense_stub_contributes_no_power_path_width(reverse):
     ]
     assert len(entries) == 1
     assert entries[0].layer_widths() == {"F.Cu": 2.75, "B.Cu": 2.75}
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("inner_width", [2.4, 0.3, None])
+def test_four_layer_plated_terminal_entries(reverse, inner_width):
+    pcb = _plated_terminal_board(layers=4, split_fcu=True)
+    centre, bend, end = (20, 20), (20.65, 21.5), (20.65, 32.2)
+    for layer, width in (("In1.Cu", 2.55), ("In2.Cu", inner_width)):
+        if width is not None:
+            pcb.add_trace(centre, bend, width=width, layer=layer, net="NET1")
+        pcb.add_trace(bend, end, width=2.75, layer=layer, net="NET1")
+
+    spec = _plated_spec(reverse=reverse)
+    resolution = resolve_current_path(pcb, spec)
+    assert resolution.ok, resolution.reason
+    entries = [
+        group
+        for group in resolution.parallel_groups
+        if any(s.start == centre for s in group.segments)
+    ]
+    if inner_width is None:
+        assert not entries
+    else:
+        (entry,) = entries
+        assert entry.layer_widths() == {
+            "F.Cu": 2.75,
+            "B.Cu": 2.75,
+            "In1.Cu": 2.55,
+            "In2.Cu": inner_width,
+        }
+        assert audit_current_paths(pcb, [spec]).fully_covered
