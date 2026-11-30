@@ -3694,6 +3694,27 @@ class TestPreflightSmdLandPattern:
 
         assert "R41 [RHC2512FT4K70]: pass per 'Stackpole RHC series, page 2'" in result.details
 
+    def test_inherited_drawing_keeps_wrong_pad_count_in_report(self, tmp_path):
+        """Every placement of the reviewed MPN is covered even when a pad is missing."""
+        pads = _stackpole_rhc2512_pads()
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "R40", "pads": pads}, {"ref": "R41", "pads": pads[:1]}]
+        )
+        _write_lead_spec(
+            tmp_path,
+            "  - ref: R40\n    part: RHC2512FT4K70\n"
+            + _rhc2512_land_pattern_yaml("Stackpole RHC series, page 2")
+            + "  - ref: R41\n    part: RHC2512FT4K70\n",
+        )
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "WARN"
+        findings = {row["reference"]: row for row in result.data["components"]}
+        assert findings["R40"]["status"] == "pass"
+        assert findings["R41"]["status"] == "unassessed"
+        assert "expected 2 copper SMD pads, found 1" in findings["R41"]["reason"]
+
     def test_same_mpn_conflicting_declarations_leave_undeclared_row_unassessed(self, tmp_path):
         """Same geometry with different source text conflicts for an undeclared third row."""
         pcb = _create_pcb_with_smd_footprints(
