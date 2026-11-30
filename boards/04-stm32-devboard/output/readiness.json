@@ -55,7 +55,7 @@
     "output/manufacturing/assembly-back.pdf": "c4ca0943daa9fa6cac1e113661fc0fa1483df30e707ef38c65150b76efd17607",
     "output/manufacturing/assembly-front.pdf": "128c52830b1e797c2e702deecf4be33d558435e4edc5b8858d9fb22515419e53",
     "output/manufacturing/bom_jlcpcb.csv": "22f4f6e0ae921146268a6a0c94e0267283a7a8d64f24d90be807bb449873b27f",
-    "output/manufacturing/check-report.json": "f9b156f76086cbe2b4961ef333c0fe725cac6811ca93bb7c79a04bc505ec2d57",
+    "output/manufacturing/check-report.json": "8955ae269031d102b432e857a91b55b36ba5e9861ca6707d011a03af832ef696",
     "output/manufacturing/cpl_jlcpcb.csv": "5eaab518a18c6cfa01acf43562ca01b76b1649f2d60ec3db735d6aecebd529b2",
     "output/manufacturing/design-source/DESIGN_REVIEW.md": "08076e07ddfe0d9ee014e870c1d21d0fd0b756a9df27947f47336e2222dbe6b4",
     "output/manufacturing/design-source/README.md": "cdcf63b2473322456e32eae0e46afaea602d96edc779f2af6161d2a5616cc958",
@@ -73,7 +73,7 @@
     "output/manufacturing/images/pcb_front.png": "db09c33610e1188a978e109c0a20f99603e6bb94322232327f000518e1f73b33",
     "output/manufacturing/images/schematic_stm32_devboard.png": "4f216d5bc7746731f20242e856b427db660b8ea8c35623abeaab1770f49a1b2b",
     "output/manufacturing/kicad_project.zip": "71c7db9a96cb712009da7de7208830be2287672a32a74228dc3065a75ac97401",
-    "output/manufacturing/manifest.json": "9f3dfb5235c6433f2092f720c7a826f24ce6f9c9b8b4da243ccba629e93c0341",
+    "output/manufacturing/manifest.json": "205107bc9f44419c541af74906302d14859990bd5d1320d7f43ebc6179fc6c62",
     "output/manufacturing/manufacturing-requirements.json": "52ef1e5957c569c120a43b82a63c9dff8d3bf5dee2392e473e2e73f20b8fb199",
     "output/manufacturing/native-drc.json": "98b3e1eea2d868b39295d98fe7d9cc52e971a4e399010b203ca3380e6dc71bf4",
     "output/manufacturing/native-erc.json": "a63705556bc9c62121b86b9ba175962761eddaf7107211dc068c4acba96251ff",
@@ -81,9 +81,9 @@
     "output/manufacturing/report.md": "e8a95eee3b4f33c2de012aa6c31f4b6723fbc4716706e4b59ab68aa64b21458e",
     "output/manufacturing/report.pdf": "1209034bca24b01121a2b167192f079eab58b1da02b92085e5bc6c6ce9d179d4",
     "output/manufacturing-requirements.json": "52ef1e5957c569c120a43b82a63c9dff8d3bf5dee2392e473e2e73f20b8fb199",
-    "output/manufacturing.zip": "d929e81c828c74f40660d57978f38771340f95756d11ff361f37224b86871010",
+    "output/manufacturing.zip": "84c91436750042de2713d392eb9efe9c3e7c782a2bac719bba360edf3ce42497",
     "output/readiness/fill-consistency.json": "3369e42a5c0ea40c718cdf6016b83fa85b04260ad66cf757b282ea30ef9561b6",
-    "output/readiness/kct-check.json": "f9b156f76086cbe2b4961ef333c0fe725cac6811ca93bb7c79a04bc505ec2d57",
+    "output/readiness/kct-check.json": "8955ae269031d102b432e857a91b55b36ba5e9861ca6707d011a03af832ef696",
     "output/readiness/native-drc.json": "98b3e1eea2d868b39295d98fe7d9cc52e971a4e399010b203ca3380e6dc71bf4",
     "output/readiness/native-erc.json": "a63705556bc9c62121b86b9ba175962761eddaf7107211dc068c4acba96251ff",
     "output/stm32_devboard.kicad_pcb": "dc9bf3793858dc5dede975b9c36fe19bf72c2b911033dd2ccbdf511c8fd8ad98",
@@ -99,7 +99,7 @@
     "output/manufacturing/native-erc-linux.json": "9dd3742f1e9ebf0f5e44a107badabd035a933bf06552201fb0bb6a2f7eea22d8",
     "output/readiness/known-issues.json": "2932fe9565b9d45e77ed38e8af34605031eceed1b8d91e28748cd57c3c1bd13e",
     "output/net_class_map.json": "bcade62a35ac551b76773ef551c4f7d63b1b8c0a60a3721b5aa586fcb6390453",
-    "output/readiness/tier-check.json": "5b78436e061859e6c20b125c662566309f3e22a002ba92f74d5024c19362761c"
+    "output/readiness/tier-check.json": "c88c8d9e80b53bf25fe4918fce9ecf12d78d69a54cef07f73342a2e1b7cbe67d"
   },
   "evidence": {
     "kct_check": "output/readiness/kct-check.json",

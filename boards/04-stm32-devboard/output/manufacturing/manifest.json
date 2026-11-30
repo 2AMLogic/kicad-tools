@@ -25,8 +25,8 @@
       "size": 640
     },
     "check-report.json": {
-      "sha256": "f9b156f76086cbe2b4961ef333c0fe725cac6811ca93bb7c79a04bc505ec2d57",
-      "size": 56412
+      "sha256": "8955ae269031d102b432e857a91b55b36ba5e9861ca6707d011a03af832ef696",
+      "size": 56010
     },
     "cpl_jlcpcb.csv": {
       "sha256": "5eaab518a18c6cfa01acf43562ca01b76b1649f2d60ec3db735d6aecebd529b2",
@@ -299,6 +299,8 @@
           {
             "reference": "C14",
             "mpn": "CC0805KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0805_2012Metric",
             "source": null,
             "expected": null,
@@ -327,6 +329,8 @@
           {
             "reference": "R2",
             "mpn": "0805W8F1002T5E",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Resistor_SMD:R_0805_2012Metric",
             "source": null,
             "expected": null,
@@ -355,6 +359,8 @@
           {
             "reference": "C13",
             "mpn": "CC0805KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0805_2012Metric",
             "source": null,
             "expected": null,
@@ -383,6 +389,8 @@
           {
             "reference": "C3",
             "mpn": "CC0805KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0805_2012Metric",
             "source": null,
             "expected": null,
@@ -411,6 +419,8 @@
           {
             "reference": "C16",
             "mpn": "CL21A475KAQNNNE",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0805_2012Metric",
             "source": null,
             "expected": null,
@@ -439,6 +449,8 @@
           {
             "reference": "C11",
             "mpn": "CL21C200JBANNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0805_2012Metric",
             "source": null,
             "expected": null,
@@ -467,6 +479,8 @@
           {
             "reference": "R1",
             "mpn": "0805W8F3300T5E",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Resistor_SMD:R_0805_2012Metric",
             "source": null,
             "expected": null,
@@ -495,6 +509,8 @@
           {
             "reference": "C1",
             "mpn": "CL21A106KAYNNNE",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0805_2012Metric",
             "source": null,
             "expected": null,
@@ -523,6 +539,8 @@
           {
             "reference": "D1",
             "mpn": "17-21SURC/S530-A2/TR8",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "LED_SMD:LED_0805_2012Metric",
             "source": null,
             "expected": null,
@@ -551,6 +569,8 @@
           {
             "reference": "C2",
             "mpn": "CL21A106KAYNNNE",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0805_2012Metric",
             "source": null,
             "expected": null,
@@ -579,6 +599,8 @@
           {
             "reference": "C15",
             "mpn": "CC0805KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0805_2012Metric",
             "source": null,
             "expected": null,
@@ -607,6 +629,8 @@
           {
             "reference": "C12",
             "mpn": "CC0805KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0805_2012Metric",
             "source": null,
             "expected": null,
@@ -635,6 +659,8 @@
           {
             "reference": "C10",
             "mpn": "CL21C200JBANNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
             "footprint": "Capacitor_SMD:C_0805_2012Metric",
             "source": null,
             "expected": null,
@@ -680,6 +706,9 @@
         "summary": {
           "holes": 0,
           "pitch_pairs": 0,
+          "hole_to_hole_pitch_tolerance_mm": null,
+          "hole_to_hole_pitch_tolerance_source": null,
+          "pitch_order_unassessed": 0,
           "failed": 0,
           "unassessed": 0,
           "order_unassessed": 0,
@@ -741,9 +770,9 @@
             ],
             "per_board": 1,
             "stock": 9102,
-            "verified": true,
+            "verified": false,
             "source": "live",
-            "age_days": 0
+            "age_days": 1
           },
           {
             "lcsc": "C131244",
@@ -774,10 +803,10 @@
               "C2"
             ],
             "per_board": 2,
-            "stock": 9199328,
-            "verified": true,
+            "stock": 9199177,
+            "verified": false,
             "source": "live",
-            "age_days": 0
+            "age_days": 1
           },
           {
             "lcsc": "C17414",
@@ -785,10 +814,10 @@
               "R2"
             ],
             "per_board": 1,
-            "stock": 43010799,
-            "verified": true,
+            "stock": 43010792,
+            "verified": false,
             "source": "live",
-            "age_days": 0
+            "age_days": 1
           },
           {
             "lcsc": "C17630",
@@ -807,10 +836,10 @@
               "C16"
             ],
             "per_board": 1,
-            "stock": 2497513,
-            "verified": true,
+            "stock": 2497516,
+            "verified": false,
             "source": "live",
-            "age_days": 0
+            "age_days": 1
           },
           {
             "lcsc": "C1798",
@@ -820,9 +849,9 @@
             ],
             "per_board": 2,
             "stock": 72704,
-            "verified": true,
+            "verified": false,
             "source": "live",
-            "age_days": 0
+            "age_days": 1
           },
           {
             "lcsc": "C37208",
@@ -845,10 +874,10 @@
               "C3"
             ],
             "per_board": 5,
-            "stock": 19400708,
-            "verified": true,
+            "stock": 19399067,
+            "verified": false,
             "source": "live",
-            "age_days": 0
+            "age_days": 1
           },
           {
             "lcsc": "C8734",
@@ -856,10 +885,10 @@
               "U2"
             ],
             "per_board": 1,
-            "stock": 196095,
-            "verified": true,
+            "stock": 196066,
+            "verified": false,
             "source": "live",
-            "age_days": 0
+            "age_days": 1
           }
         ],
         "unresolved": [],
@@ -904,10 +933,10 @@
         0.0
       ]
     ],
+    "board_thickness_mm": 1.6,
     "ordered_outer_oz": 1.0,
     "ordered_inner_oz": 0.0,
-    "status": "undeclared",
-    "source": "https://jlcpcb.com/help/article/jlcpcb-copper-weight",
-    "source_verified": "2026-10-18"
-  }
+    "status": "undeclared"
+  },
+  "native_rule_source": "existing_project_files"
 }
