@@ -1546,3 +1546,67 @@ def test_exposed_space_screen_flags_forward_through_the_unified_cli(tmp_path, mo
     assert ns.exposed_space_target_mm == 2.5
     assert ns.exposed_space_reduction_source == "https://fab.example/tolerances"
     assert ns.exposed_space_target_source == "project routing class"
+
+
+# Issue #11035: the two sources are forwarded on ``is not None`` like the figures, so an
+# empty string reaches the standalone command instead of being dropped as falsy.
+_EXPOSED_SPACE_EMPTY_SOURCE = [
+    (
+        "--exposed-space-reduction-source",
+        "space_reduction_source",
+        _EXPOSED_SPACE_ALL[:4] + _EXPOSED_SPACE_ALL[6:],
+        "missing space_reduction_pct, target_mm, space_target_source",
+    ),
+    (
+        "--exposed-space-target-source",
+        "space_target_source",
+        _EXPOSED_SPACE_ALL[:6],
+        "missing space_reduction_pct, target_mm, space_reduction_source",
+    ),
+]
+
+
+@pytest.mark.parametrize(("flag", "field", "others", "alone"), _EXPOSED_SPACE_EMPTY_SOURCE)
+def test_exposed_space_screen_empty_source_is_forwarded(
+    tmp_path, monkeypatch, flag, field, others, alone
+):
+    from kicad_tools.cli import main as cli_main
+
+    pcb = tmp_path / "board.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+    captured = {}
+
+    def spy_main(argv=None):
+        captured["argv"] = argv
+        return 0
+
+    monkeypatch.setattr("kicad_tools.cli.export_cmd.main", spy_main)
+    assert cli_main(["export", str(pcb), flag, ""]) == 0
+    forwarded = captured["argv"]
+    assert flag in forwarded, forwarded
+    assert forwarded[forwarded.index(flag) + 1] == ""
+
+
+@pytest.mark.parametrize(("flag", "field", "others", "alone"), _EXPOSED_SPACE_EMPTY_SOURCE)
+def test_exposed_space_screen_empty_source_fails_closed_through_the_unified_cli(
+    tmp_path, capsys, flag, field, others, alone
+):
+    from kicad_tools.cli import main as cli_main
+
+    pcb = tmp_path / "board.kicad_pcb"
+    pcb.write_text("(kicad_pcb)")
+    out = tmp_path / "out"
+    base = ["export", str(pcb), "-o", str(out), "--dry-run"]
+
+    # Alone: a partial specification is refused, not a standard export with the screen off.
+    assert cli_main([*base, flag, ""]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("Error: --exposed-space-*: ")
+    assert alone in err
+
+    # With the other three: the empty source itself is named.
+    assert cli_main([*base, *others, flag, ""]) == 1
+    err = capsys.readouterr().err
+    assert err.startswith("Error: --exposed-space-*: ")
+    assert f"{field} must name where the figure comes from, got ''" in err
+    assert not out.exists()
