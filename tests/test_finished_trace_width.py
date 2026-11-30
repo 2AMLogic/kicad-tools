@@ -1,9 +1,54 @@
 """Upper etch tolerance about the artwork centerlines (Issue #10809)."""
 
 import json
+from itertools import combinations
 from uuid import UUID
 
 import pytest
+
+from tests.test_drc_mfr_not_checked_7170 import KICAD_CLI_10_DRC_TYPES
+
+_INTENTIONALLY_UNMODELLED = {
+    "footprint_symbol_field_mismatch": "footprint-symbol field parity; not assessed",
+    "footprint_symbol_mismatch": "footprint-symbol parity; not assessed",
+    "generic_error": "generic diagnostic; subject unknown",
+    "generic_warning": "generic diagnostic; subject unknown",
+    "item_on_disabled_layer": "layer rule; not shown independent of the width edit",
+    "items_not_allowed": "keepout rule; may constrain copper width or zone fill",
+    "missing_tuning_profile": "tuning profile; not assessed",
+    "padstack_invalid": "padstack definition; not assessed",
+    "text_on_edge_cuts": "text on the board outline; not assessed",
+    "track_angle": "track corner angle; not assessed",
+    "track_not_centered_on_via": "via entry geometry; not assessed",
+    "track_on_post_machined_layer": "post-machined-layer routing; not assessed",
+    "through_hole_pad_without_hole": "pad definition; not assessed",
+    "tuning_profile_track_geometries": "tuning profile geometry; not assessed",
+}
+
+
+def _disposition_problems(copper, non_gating, unmodelled, pinned):
+    """Defects in a three-way disposition of ``pinned`` keys: non-key spellings,
+    overlapping dispositions and keys with no disposition."""
+    groups = {
+        "_COPPER_CHECKS": set(copper),
+        "_NON_GATING": set(non_gating),
+        "unmodelled": set(unmodelled),
+    }
+    pinned = set(pinned)
+    problems = [
+        f"{name} holds the non-key {key!r}"
+        for name, group in groups.items()
+        for key in sorted(group - pinned)
+    ]
+    problems += [
+        f"{a} and {b} both claim {key!r}"
+        for a, b in combinations(groups, 2)
+        for key in sorted(groups[a] & groups[b])
+    ]
+    problems += [
+        f"no disposition for {key!r}" for key in sorted(pinned - set().union(*groups.values()))
+    ]
+    return problems
 
 
 def board_text(width=5.5, pitch=6):
@@ -45,6 +90,10 @@ def test_modeled_widths_change_only_routed_track_width_tokens():
     actual = widen_tracks(source, 20)
     assert actual == source.replace("(width 5.5)", "(width 6.6)").replace(
         "(width 1)", "(width 1.2)"
+    )
+    absolute = widen_tracks(source, plus_mm=0.1000001)
+    assert absolute == source.replace("(width 5.5)", "(width 5.600001)").replace(
+        "(width 1)", "(width 1.100001)"
     )
 
 
@@ -89,10 +138,61 @@ def test_process_bound_requires_provenance_for_the_selected_order():
         {"plus_pct": -3},
         {"plus_pct": True},
         {"plus_pct": float("nan")},
+        {"plus_mm": 0.1},
         {"retrieved": "0"},
     ):
         with pytest.raises(ValueError):
             upper_bound("oshpark", {**order, **change})
+
+
+def test_upper_screen_reads_only_the_explicit_profile_bound(tmp_path, monkeypatch):
+    from kicad_tools.creepage.finished_width import upper_bound
+    from kicad_tools.manufacturers import base
+
+    for profile in ("jlcpcb", "jlcpcb-tier1"):
+        tolerance = base.load_trace_width_tolerance(profile.replace("-", "_"))
+        assert tolerance.minus_pct == tolerance.plus_pct == 20
+        assert upper_bound(profile, None) == {
+            "manufacturer": profile,
+            "basis": tolerance.basis,
+            "source": tolerance.source,
+            "retrieved": tolerance.retrieved,
+            "plus_pct": 20,
+        }
+    monkeypatch.setattr(base, "_DATA_DIR", tmp_path)
+    profile_file = tmp_path / "jlcpcb.yaml"
+    data = {"minus_pct": 15, "basis": "capability_page", "source": "fab", "retrieved": "2026-11-29"}
+    profile_file.write_text(json.dumps({"trace_width_tolerance": data}))
+    with pytest.raises(ValueError, match="No verified upper"):
+        upper_bound("jlc", None)
+    data["plus_mm"] = 0.125
+    profile_file.write_text(json.dumps({"trace_width_tolerance": data}))
+    assert base.load_trace_width_tolerance("jlcpcb").to_dict() == data
+    assert upper_bound("jlc", None) == {
+        "manufacturer": "jlcpcb",
+        "basis": "capability_page",
+        "source": "fab",
+        "retrieved": "2026-11-29",
+        "plus_mm": 0.125,
+    }
+
+
+@pytest.mark.parametrize(
+    "upper",
+    [
+        {"plus_pct": 3, "plus_mm": 0},
+        {"plus_pct": -1},
+        {"plus_mm": False},
+        {"plus_mm": float("inf")},
+        {"plus_pct": 5, "retrieved": "20261129"},
+    ],
+)
+def test_invalid_upper_profile_declarations_fail_closed(upper):
+    from kicad_tools.manufacturers.base import TraceWidthTolerance
+
+    data = {"minus_mm": 0.1, "basis": "capability_page", "source": "fab", "retrieved": "2026-11-29"}
+    with pytest.raises(ValueError):
+        TraceWidthTolerance.from_dict({**data, **upper}, where="test profile")
 
 
 def test_voltage_witness_follows_the_curved_track_on_its_layer(tmp_path):
@@ -204,6 +304,119 @@ def test_missing_project_and_duplicate_state_fail_before_native_drc(tmp_path, ca
         == 2
     )
     assert "unique" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("voltage_map", "message"),
+    [
+        ({"RAIL": "invalid"}, "must be a number"),
+        (
+            {
+                "RAIL": 250,
+                "_pair_bounds": [{"nets": ["RAIL", "MISS"], "max_dv": 10, "why": "device limit"}],
+            },
+            "unmapped nets",
+        ),
+    ],
+)
+def test_invalid_second_voltage_state_fails_before_native_drc(
+    tmp_path, monkeypatch, capsys, voltage_map, message
+):
+    from kicad_tools.cli import kicad_toolchain, main
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    valid = tmp_path / "on.json"
+    valid.write_text('{"RAIL": 250, "RETURN": 0}')
+    invalid = tmp_path / "bad.json"
+    invalid.write_text(json.dumps(voltage_map))
+    monkeypatch.setattr(kicad_toolchain, "evidence_toolchain", lambda *_: pytest.fail("native DRC"))
+    assert (
+        main(
+            [
+                "finished-width",
+                str(board),
+                "--allow-default-rules",
+                "--pair",
+                "RAIL",
+                "RETURN",
+                "--state",
+                f"on={valid}",
+                "--state",
+                f"bad={invalid}",
+            ]
+        )
+        == 2
+    )
+    assert message in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("states", "pairs", "standard", "message"),
+    [
+        ({}, [("RAIL", "RETURN")], "iec60664", "--pair-groups"),
+        ({"on": {"RAIL": 250}}, [], "iec60664", "--pair-groups"),
+        ({"on": {"RAIL": 250}}, [("RAIL", "RETURN")], "unknown-standard", "unknown-standard"),
+    ],
+)
+def test_invalid_electrical_arguments_fail_before_native_drc(
+    tmp_path, monkeypatch, states, pairs, standard, message
+):
+    from kicad_tools.cli import kicad_toolchain
+    from kicad_tools.creepage.finished_width import screen
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    monkeypatch.setattr(kicad_toolchain, "evidence_toolchain", lambda *_: pytest.fail("native DRC"))
+    with pytest.raises(ValueError, match=message):
+        screen(board, "jlcpcb", None, states, pairs, allow_default_rules=True, standard=standard)
+
+
+def test_selected_pair_errors_remain_in_the_state_receipt(tmp_path):
+    from kicad_tools.creepage.finished_width import voltage_states
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    pairs = [("RAIL", "MISS"), ("RAIL", "RAIL"), ("RAIL", "RETURN")]
+    state = voltage_states(PCB.load(board), board, {"on": {"RAIL": 250}}, pairs)["on"]
+    assert not state["gate_passed"]
+    assert {row["reason"] for row in state["unresolved_pairs"]} == {
+        "unknown_net",
+        "identical_nets",
+        "no_potential",
+    }
+
+
+def test_pair_groups_feed_the_same_electrical_screen(tmp_path, monkeypatch, capsys):
+    from kicad_tools.cli import main
+    from kicad_tools.creepage import finished_width
+
+    board = tmp_path / "board.kicad_pcb"
+    state = tmp_path / "run.json"
+    state.write_text('{"HV": 100, "REF": 0, "SENSE": 3}')
+    groups = tmp_path / "pairs.json"
+    groups.write_text(
+        '{"groups":{"high":["HV"],"low":["REF","SENSE"]},"comparisons":[["high","low"]]}'
+    )
+    selections = []
+
+    def record(pcb, mfr, order, states, pairs, **options):
+        selections.append(pairs)
+        return {"passed": True}
+
+    monkeypatch.setattr(finished_width, "screen", record)
+    args = ["finished-width", str(board), "--state", f"run={state}", "--pair-groups", str(groups)]
+    assert main(args) == 0
+    pair_list = [("HV", "REF"), ("HV", "SENSE")]
+    assert selections.pop() == pair_list
+
+    assert main([*args, "--pair", "REF", "SENSE", "--pair-groups", str(groups)]) == 0
+    assert selections.pop() == [("REF", "SENSE"), *pair_list, *pair_list]
+    groups.write_text('{"groups":{},"comparisons":[["absent","missing"]]}')
+    assert main(args) == 2
+    assert str(groups) in capsys.readouterr().err
+    assert not selections
 
 
 def test_ignored_native_short_check_and_trackless_artwork_cannot_pass(tmp_path):
@@ -374,3 +587,133 @@ def test_unmodelled_native_type_fails_closed_and_creepage_is_measured(tmp_path):
         "ignored_checks": [],
     }
     assert _physical(clean, PCB.load(board))["passed"]
+
+
+def test_finished_width_pair_accepts_board_edge_endpoint(tmp_path):
+    from kicad_tools.creepage.finished_width import voltage_states
+    from kicad_tools.schema.pcb import PCB
+
+    from .creepage.fixtures import board_source
+
+    path = tmp_path / "edge.kicad_pcb"
+    path.write_text(board_source(with_slot=True))
+    edge = "<board edge>"
+    state = {"L_MAINS": 307, "GND": 0, "_edge_voltage": 120}
+    # `--pair` arrives from argparse as a list of two-item lists.
+    data = voltage_states(PCB.load(path), path, {"run": state}, [["L_MAINS", edge]])
+    report = data["run"]
+    assert not report["unresolved_pairs"] and report["pair_count"] == 1
+    row = report["pairs"][0]
+    assert {row["net_a"], row["net_b"]} == {"L_MAINS", edge}
+    assert row["governing_voltage_v"] == 187  # the configured edge voltage, not 307
+
+
+def test_native_type_dispositions_partition_the_pinned_kicad_cli_keys():
+    """Every pinned kicad-cli DRC key has exactly one disposition: a copper
+    finding, non-gating, or intentionally unmodelled (fails closed, by name)."""
+    from kicad_tools.creepage.finished_width import _COPPER_CHECKS, _NON_GATING
+
+    assert (
+        _disposition_problems(
+            _COPPER_CHECKS, _NON_GATING, _INTENTIONALLY_UNMODELLED, KICAD_CLI_10_DRC_TYPES
+        )
+        == []
+    )
+    assert all(_INTENTIONALLY_UNMODELLED.values())
+
+
+@pytest.mark.parametrize(
+    "copper,non_gating,unmodelled,expected",
+    [
+        ({"clearance"}, {"track_width"}, {"items_not_allowed"}, []),
+        ({"clearance"}, {"track_width"}, {}, ["no disposition for 'items_not_allowed'"]),
+        (
+            {"clearance"},
+            {"track_width", "item_not_allowed"},
+            {"items_not_allowed"},
+            ["_NON_GATING holds the non-key 'item_not_allowed'"],
+        ),
+        (
+            {"clearance"},
+            {"track_width", "clearance"},
+            {"items_not_allowed"},
+            ["_COPPER_CHECKS and _NON_GATING both claim 'clearance'"],
+        ),
+    ],
+)
+def test_disposition_check_reports_omitted_extra_and_overlapping_keys(
+    copper, non_gating, unmodelled, expected
+):
+    pinned = {"clearance", "track_width", "items_not_allowed"}
+    assert _disposition_problems(copper, non_gating, unmodelled, pinned) == expected
+
+
+@pytest.mark.parametrize("kind", ["hole_to_hole", "holes_co_located"])
+def test_drill_to_drill_rows_pass_the_width_screen(tmp_path, kind):
+    from kicad_tools.creepage.finished_width import _physical
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    native = {
+        "violations": [{"type": kind, "description": f"{kind} violation", "items": []}],
+        "unconnected_items": [],
+        "ignored_checks": [],
+    }
+    assert _physical(native, PCB.load(board)) == {
+        "passed": True,
+        "unmodelled_native_types": {},
+        "findings": [],
+        "ignored_copper_checks": [],
+        "unconnected_items": [],
+        "mask_bridge_findings": [],
+    }
+
+
+def test_every_pinned_key_reaches_its_declared_disposition(tmp_path):
+    from kicad_tools.creepage.finished_width import _COPPER_CHECKS, _NON_GATING, _physical
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    rows = [{"type": kind, "description": "", "items": []} for kind in KICAD_CLI_10_DRC_TYPES]
+    native = {"violations": rows, "unconnected_items": [], "ignored_checks": []}
+    physical = _physical(native, PCB.load(board))
+    assert {f["type"] for f in physical["findings"]} == _COPPER_CHECKS
+    assert physical["unmodelled_native_types"] == dict.fromkeys(_INTENTIONALLY_UNMODELLED, 1)
+    assert set(KICAD_CLI_10_DRC_TYPES) - _COPPER_CHECKS - set(_INTENTIONALLY_UNMODELLED) == (
+        _NON_GATING
+    )
+    assert physical["passed"] is False
+
+
+def test_unmodelled_rows_fail_closed_and_are_counted_by_name(tmp_path):
+    from kicad_tools.creepage.finished_width import _physical
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    kinds = [
+        "items_not_allowed",
+        "items_not_allowed",
+        "generic_error",
+        "brand_new_native_check",
+        "brand_new_native_check",
+        "brand_new_native_check",
+    ]
+    rows = [{"type": kind, "description": "", "items": []} for kind in kinds]
+    native = {"violations": rows, "unconnected_items": [], "ignored_checks": []}
+    physical = _physical(native, PCB.load(board))
+    assert physical["passed"] is False
+    assert physical["findings"] == []
+    assert physical["unmodelled_native_types"] == {
+        "brand_new_native_check": 3,
+        "generic_error": 1,
+        "items_not_allowed": 2,
+    }
+
+
+def test_item_labels_document_the_arc_form():
+    from kicad_tools.creepage import engine
+
+    assert "``arc:<uuid>``" in engine._net_labelled_geoms_on_layer.__doc__

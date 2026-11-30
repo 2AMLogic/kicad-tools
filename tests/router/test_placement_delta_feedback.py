@@ -861,11 +861,32 @@ def _xy(point) -> tuple[float, float]:
 
 
 def _cosmetic_state(fp) -> dict:
-    """Layer + geometry of every footprint text/graphic, order-stable."""
+    """Layer, ``justify`` and geometry of every footprint text/graphic, order-stable."""
     return {
-        "texts": [(t.layer, _xy(t.position)) for t in fp.texts],
+        "texts": [(t.layer, t.justify, _xy(t.position)) for t in fp.texts],
         "graphics": [(g.layer, _xy(g.start), _xy(g.end)) for g in fp.graphics],
     }
+
+
+def _text_tokens(fp) -> dict[str, tuple[str | None, tuple[str, ...]]]:
+    """``{key: (layer, sorted justify tokens)}`` of every text node of *fp*,
+    ``fp_text_box`` included, keyed by property name / text."""
+    out: dict[str, tuple[str | None, tuple[str, ...]]] = {}
+    for node in fp._sexp_node.iter_children():
+        if node.tag == "property":
+            key = f"property:{node.get_string(0)}"
+        elif node.tag == "fp_text":
+            key = f"fp_text:{node.get_string(1)}"
+        elif node.tag == "fp_text_box":
+            key = f"fp_text_box:{node.get_string(0)}"
+        else:
+            continue
+        effects = node.find_child("effects")
+        justify = effects.find_child("justify") if effects is not None else None
+        tokens = tuple(sorted(str(v) for v in justify.get_atoms())) if justify is not None else ()
+        layer = node.find_child("layer")
+        out[key] = (layer.get_string(0) if layer is not None else None, tokens)
+    return out
 
 
 class TestRevertedMirrorLeavesNoCosmeticResidue:
@@ -930,7 +951,9 @@ class TestRevertedMirrorLeavesNoCosmeticResidue:
         assert fp.layer == "F.Cu"
         assert fp.rotation == pytest.approx(30.0, abs=1e-6)
         assert _cosmetic_state(fp) == original
-        assert all(t.layer.startswith("F.") for t in fp.texts)
+        # Side-specific texts are back on the front; the fixture's
+        # side-neutral ``Cmts.User`` texts never left (Issue #10918).
+        assert not any(t.layer.startswith("B.") for t in fp.texts)
 
         # ...and the SAVED file agrees (the representation that ships).
         out = tmp_path / "after_revert_then_keep.kicad_pcb"
@@ -947,7 +970,10 @@ class TestRevertedMirrorLeavesNoCosmeticResidue:
         assert '(layer "B.SilkS")' not in text
         assert '(layer "B.Fab")' not in text
         assert '(layer "F.SilkS")' in text
-        assert "(justify mirror)" not in text
+        # Every text's ``(justify ...)`` is the authored one again -- the
+        # fixture's own pre-mirrored texts included, so the authored tokens
+        # are compared rather than asserting no ``mirror`` anywhere.
+        assert _text_tokens(reloaded) == _text_tokens(_u1(PCB.load(str(_MIRROR_FRONT))))
 
     def test_interrupted_mirror_trial_restores_upright_cosmetics(self, tmp_path: Path):
         """Issue #6314: a trial cut off mid-route must be fully undoable.
@@ -999,7 +1025,9 @@ class TestRevertedMirrorLeavesNoCosmeticResidue:
         assert _cosmetic_state(_u1(PCB.load(str(out)))) == original
         text = out.read_text()
         assert '(layer "B.SilkS")' not in text
-        assert "(justify mirror)" not in text
+        assert _text_tokens(_u1(PCB.load(str(out)))) == _text_tokens(
+            _u1(PCB.load(str(_MIRROR_FRONT)))
+        )
 
     @pytest.mark.parametrize("when", ["as-it-starts", "once-it-is-done"])
     def test_rewind_inside_the_reverts_own_flip_back_leaves_upright_cosmetics(
@@ -1063,7 +1091,9 @@ class TestRevertedMirrorLeavesNoCosmeticResidue:
         assert _cosmetic_state(_u1(PCB.load(str(out)))) == original
         text = out.read_text()
         assert '(layer "B.SilkS")' not in text
-        assert "(justify mirror)" not in text
+        assert _text_tokens(_u1(PCB.load(str(out)))) == _text_tokens(
+            _u1(PCB.load(str(_MIRROR_FRONT)))
+        )
 
 
 def _text_angles(fp) -> list[tuple[str, str, float]]:

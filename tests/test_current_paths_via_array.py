@@ -420,3 +420,43 @@ def test_off_angle_annular_overlap_is_not_lost_to_polygon_chords():
     )
     pcb.vias[-1].layers = ["In1.Cu", "In2.Cu"]
     assert not resolve_current_path(pcb, spec()).ok
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("damage", ["none", "dangling_load", "rail_detour"])
+def test_via_fed_load_on_remote_parallel_rail(reverse, damage):
+    pcb = PCB.create(layers=2)
+    for ref, x, y in [("J1", 10, 20), ("Q1", 40, 20.3), ("R40", 12, 40), ("R41", 18, 40)]:
+        _add_pad_footprint(pcb, ref=ref, x=x, y=y, net="NET1")
+        if ref in ("R40", "R41"):
+            pad = pcb.get_footprint(ref).pads[0]
+            pad.type, pad.shape, pad.layers = "smd", "rect", ["F.Cu"]
+
+    def trace(a, b, layer="F.Cu", width=0.4):
+        pcb.add_trace(a, b, width=width, layer=layer, net="NET1")
+
+    trace((10, 20), (40, 20.3), width=3)
+    if damage == "rail_detour":
+        trace((10, 20), (25, 15), "B.Cu", 3)
+        trace((25, 15), (40, 20.3), "B.Cu", 3)
+    else:
+        trace((40, 20.3), (10, 20), "B.Cu", 3)
+    trace((10, 20), (10, 40), "B.Cu")
+    pcb.add_via(10, 40, net="NET1")
+    trace((10, 40), (12, 40))
+    trace((12, 40), (16 if damage == "dangling_load" else 18, 40))
+    source, sink = PathEndpoint("J1", "1"), PathEndpoint("R40", "1")
+    if reverse:
+        source, sink = sink, source
+    declaration = replace(spec(), source=source, sink=sink)
+    result = resolve_current_path(pcb, declaration)
+    if damage != "none":
+        assert result.status == "ambiguous"
+        return
+    assert result.ok, result.reason
+    assert {id(seg) for seg in result.segments} == {id(seg) for seg in pcb.segments[2:4]}
+    assert result.min_width.width_mm == pytest.approx(0.4)
+    assert not result.parallel_groups
+    assert reinforcement_eligible_segment_ids(pcb, [declaration]) == {
+        id(seg) for seg in pcb.segments[2:4]
+    }

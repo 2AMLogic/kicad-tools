@@ -1018,7 +1018,7 @@ VM via placement, additional copper changes and five pad-specific pour
 clearances. #9424 still requires the unattended route to produce a passing
 board on every seed. [Scratch export verification](https://github.com/2AMLogic/kicad-tools/issues/9424#issuecomment-7247735385)
 
-### Increment split: split-aperture scoping deferred, 2026-11-29 UTC
+### Endpoint guards on each physical mask side, 2026-11-29 UTC
 
 The `3e030f396ed3` measurements above show that scoping the endpoint guard
 to a pad exposed by a separate mask aperture (`_stack_mask_layers`) moves
@@ -1027,18 +1027,14 @@ goes from 10 errors / 3 warnings to 12 / 4, and the nightly check from 0 / 0
 to 0 / 1 on every seed. The cause is the U2/14 detour recorded above (a
 three-segment path replaces one straight 0.50 mm F.Cu `GND` segment).
 
-This increment leaves the whole-pad split-aperture scoping out. It keeps the
-U2.29 landing repair and the copper-layer guard in `route_link`, and scopes
-mask lands per physical side: a shape is a land on a copper side when it opens
-that side, or when an unnumbered aperture on that side overlaps it, and is a
-tented margin when a same-numbered stack opens that side elsewhere. Stacks join
-shapes by overlapping area (an edge touch does not join), so a tented via
-annulus joined to the opening through the spreader is covered, and an opening
-on the opposite side never switches a land's keepout off. This differs from
-`078231fc10c6`: `src/kicad_tools/router/link_router.py` and
-`tests/test_link_router.py` have changed since that revision. The pinned
-three-seed boards were re-measured at this head's routing code (below); the
-earlier measurements stay attributed to the revisions named beside them.
+PR #10757 replaced whole-pad scoping with a separate endpoint guard on each
+physical side and retained the U2.29 landing repair. Copper shapes with the
+same pad number form a stack where their areas overlap. Within a stack that
+opens the mask, each shape keeps its guard on a side where it opens the mask
+itself or where a separate mask-only aperture overlaps the copper land on that
+layer. The aperture's pad number has no bearing on the overlap. An edge touch
+has zero area. On U2.29, the central land is exposed, while the surrounding
+spreader and the via annulus under the tented margin stay covered.
 
 #### Pinned three-seed re-grade at the per-side revision
 
@@ -1054,24 +1050,18 @@ Command: `scripts/ci/board_05_unattended.py --seeds 1337,42,7`; exit 0.
 | 42 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | clean | 122 | 400.8 |
 | 7 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | clean | 122 | 358.5 |
 
-The three graded boards are byte-identical (SHA-256 prefix `cabc77c728f4587e`).
-The `redundant_copper_staircase` warning and the extra U2/14 mask errors
-recorded at `3e030f396ed3` do not appear.
+All three `9379ebd88` boards have the same PCB SHA-256 as the `a0a5748e1`
+seed-42 board (`cabc77c728f4587e56a2de9b1c279a29750ef39afc02a44625a80c72b95f2449`).
+The full JLCPCB check on those bytes recorded 10 errors and 3 warnings at
+`a0a5748e1`. That byte match establishes that the extra U2/14 mask errors
+from `3e030f396ed3` were absent. The three nightly checks also recorded zero
+`redundant_copper_staircase` warnings.
 
-A follow-up `kct check --mfr jlcpcb` with `mask_to_copper` enabled reports
-0 errors / 0 warnings / 30 infos on each board, but the report carries
-`passed: false` because `mask_to_copper` is listed under
-`coverage_blocking_unknown` (no coverage verdict). This is **not** a clean
-full-mask result, so AC3 (remove the mask skip) stays open and the November 23
-ruling keeping the skip still applies. The earlier 10 / 3 and 12 / 4 mask
-counts were produced by a different grading path and are not directly
-comparable to this run.
-
-The latent defect behind the split-aperture change is **not fixed** here:
-a pad whose mask land is opened by a separate aperture can lose its endpoint
-guard. It needs its own increment, with the U2/14 routing consequence repaired
-and regraded on all three seeds. The `3e030f396ed3` commit is the starting
-point for that work.
+A follow-up `kct check --mfr jlcpcb` recorded 0 errors, 0 warnings and 30
+infos on each board. It reported `passed: false` and listed `mask_to_copper`
+under `coverage_blocking_unknown`. The endpoint guard for a separate aperture
+is in the router. Removing the nightly mask skip still requires a passing
+full-mask check under the November 23 decision on #9424.
 
 ### Via rings across their own pads' mask openings, 2026-11-29 UTC
 
