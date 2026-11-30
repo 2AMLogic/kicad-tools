@@ -4705,7 +4705,12 @@ def _named_construction(pcb: PCB, mfr: str) -> str | None:
     board, or any other manufacturer, gets ``None`` and stays on the weight
     path.
     """
-    if mfr not in ("jlcpcb", "jlcpcb-tier1"):
+    # Registered aliases (``jlc``, ``lcsc``) are the same fab as ``jlcpcb``;
+    # ``--mfr`` reaches here verbatim, so canonicalize at the gate that owns
+    # the guard and no caller can reintroduce the spelling gap (Issue #10925).
+    from kicad_tools.manufacturers import canonical_manufacturer_id
+
+    if canonical_manufacturer_id(mfr) not in ("jlcpcb", "jlcpcb-tier1"):
         return None
     from kicad_tools.export.stackup import recognize_named_construction
 

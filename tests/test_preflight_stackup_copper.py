@@ -533,3 +533,18 @@ def test_build_check_rule_set_alias_matches_canonical_floors(tmp_path, alias):
         == canonical.checker.design_rules.min_inner_clearance_mm
         == 0.15
     )
+
+
+@pytest.mark.parametrize("alias", ["jlc", "lcsc", "JLCPCB"])
+def test_kct_check_named_construction_gate_accepts_every_alias(tmp_path, alias):
+    """``kct check --mfr <alias>`` binds the construction like ``jlcpcb`` (#10925).
+
+    ``main()`` passes ``--mfr`` verbatim to ``_named_construction``.
+    """
+    from kicad_tools.cli.check_cmd import _named_construction
+
+    path = named_board(tmp_path, "JLC041622-3313")
+    pcb = PCB.load(path)
+    expected = _named_construction(pcb, "jlcpcb")
+    assert expected is not None
+    assert _named_construction(pcb, alias) == expected
