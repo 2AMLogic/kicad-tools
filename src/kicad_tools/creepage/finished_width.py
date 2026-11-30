@@ -15,10 +15,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kicad_tools.creepage.engine import (
+    BOARD_EDGE_LABEL,
+    OutlineUncertainty,
     board_net_key,
     compute_creepage_census,
     pair_bounds_from_dict,
     pair_bounds_unmapped_nets,
+    resolve_outline_uncertainty,
     voltage_map_from_dict,
 )
 from kicad_tools.creepage.standards import CreepageStandard, get_standard
@@ -104,6 +107,15 @@ _CLEARANCE = re.compile(r"(?:clearance|creepage|min)\s+([\d.]+)\s*mm;\s*actual\s
 # artwork limit is not a finished-gap contract.
 _ORDER_GAP_FIELDS = ("min_artwork_gap_mm", "min_finished_gap_mm")
 _GAP_RESULTS = ("artwork_gap", "finished_gap_observed", "finished_gap_requirement")
+# Order fields naming the routed-edge screen (Issue #10929): the ordered
+# outline process, an order-confirmed outline tolerance, or an order-confirmed
+# copper-to-profile registration guarantee with its own citation.
+_ORDER_OUTLINE_FIELDS = (
+    "outline_process",
+    "outline_tolerance_mm",
+    "copper_to_profile_registration_mm",
+    "copper_to_profile_registration_source",
+)
 
 
 def _is_gap(value: Any) -> bool:
@@ -113,6 +125,43 @@ def _is_gap(value: Any) -> bool:
         return math.isfinite(value) and value > 0
     except OverflowError:
         return False
+
+
+def _is_displacement(value: Any) -> bool:
+    """A finite, nonnegative edge displacement in millimetres (zero allowed)."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value) and value >= 0
+    except OverflowError:
+        return False
+
+
+def _check_order_outline(order: dict) -> None:
+    """Validate the optional outline fields of an order, failing closed (Issue #10929)."""
+    from kicad_tools.manufacturers.base import OUTLINE_PROCESSES
+
+    process = order.get("outline_process")
+    if process is not None and process not in OUTLINE_PROCESSES:
+        raise ValueError(f"outline_process must be one of {', '.join(OUTLINE_PROCESSES)}")
+    for name in ("outline_tolerance_mm", "copper_to_profile_registration_mm"):
+        if name in order and not _is_displacement(order[name]):
+            raise ValueError(f"{name} must be a finite, nonnegative displacement in millimetres")
+    registered = "copper_to_profile_registration_mm" in order
+    if registered and "outline_tolerance_mm" in order:
+        raise ValueError(
+            "The order sets only one of outline_tolerance_mm and copper_to_profile_registration_mm"
+        )
+    source = order.get("copper_to_profile_registration_source")
+    if registered and (not isinstance(source, str) or not source.strip()):
+        raise ValueError(
+            "copper_to_profile_registration_mm requires a nonempty "
+            "copper_to_profile_registration_source"
+        )
+    if not registered and source is not None:
+        raise ValueError(
+            "copper_to_profile_registration_source requires copper_to_profile_registration_mm"
+        )
 
 
 def upper_bound(manufacturer: str, order: dict | None) -> dict:
@@ -142,6 +191,7 @@ def upper_bound(manufacturer: str, order: dict | None) -> dict:
         "source",
         "retrieved",
         *_ORDER_GAP_FIELDS,
+        *_ORDER_OUTLINE_FIELDS,
     }
     if unknown:
         raise ValueError(f"Unsupported upper-bound order fields: {sorted(unknown)}")
@@ -168,6 +218,7 @@ def upper_bound(manufacturer: str, order: dict | None) -> dict:
     for field in _ORDER_GAP_FIELDS:
         if field in bound and not _is_gap(bound[field]):
             raise ValueError(f"{field} must be a finite, positive gap in millimetres")
+    _check_order_outline(bound)
     return bound
 
 
@@ -321,6 +372,7 @@ def voltage_states(
     insulation: str = "basic",
     overvoltage_category: str = "II",
     order_thickness_mm: float | None = None,
+    outline_uncertainty: OutlineUncertainty | None = None,
 ) -> dict:
     """Run the existing selected-pair census separately for each named state."""
     std, prepared = _prepare_voltage_states(pcb, states, pairs, standard)
@@ -343,6 +395,7 @@ def voltage_states(
             edge_voltage=edge,
             pair_bounds=bounds,
             selected_pairs=pairs,
+            outline_uncertainty=outline_uncertainty,
         )
         audited[name] = report.to_dict()
     return audited
@@ -723,6 +776,22 @@ def screen(
 
     _prepare_voltage_states(pcb_path, states, pairs, census_options.get("standard", "iec60664"))
     bound = upper_bound(manufacturer, order)
+    # Routed-edge tolerance (Issue #10929): every `<board edge>` pair is also
+    # screened against the contracted external profile, defaulting to the
+    # regular CNC process unless the order or project.kct names another; an
+    # order or project declaration alone is resolved and recorded too.  A
+    # conductor-only screen with no declaration never consults the outline.
+    edge_screened = any(BOARD_EDGE_LABEL in pair for pair in pairs)
+    outline = None
+    if edge_screened or any(name in bound for name in _ORDER_OUTLINE_FIELDS):
+        outline = resolve_outline_uncertainty(
+            bound["manufacturer"],
+            order=bound,
+            pcb_path=pcb_path,
+            default_process="cnc_regular" if edge_screened else None,
+        )
+    if outline is not None:
+        bound["outline"] = outline.to_dict()
     raw = pcb_path.read_bytes()
     rules = {
         path: path.read_bytes()
@@ -775,7 +844,14 @@ def screen(
                         pcb,
                         nominal_widths=nominal_widths if name == "upper" else None,
                     )
-                    voltages = voltage_states(pcb, pcb_path, states, pairs, **census_options)
+                    voltages = voltage_states(
+                        pcb,
+                        pcb_path,
+                        states,
+                        pairs,
+                        outline_uncertainty=outline,
+                        **census_options,
+                    )
                     copper_gap = _copper_gap(pcb, bound, name)
                     entry.update(
                         physical=physical,
@@ -837,6 +913,21 @@ def screen(
             "a finished-gap contract inferred from the submitted-artwork minimum",
         ],
     }
+    if outline is not None:
+        model["outline_scope"] = (
+            "Each conductor-to-<board edge> row is measured twice: against the artwork "
+            "Edge.Cuts (clearance_mm, creepage_mm, artwork_margin_mm, artwork_pass, witness) "
+            "and, in contracted_perimeter, against the external Edge.Cuts profiles contracted "
+            "inward by process.outline.inward_displacement_mm. That displacement is a recorded "
+            "screening assumption (process.outline.displacement_assumption): the supplier's "
+            "published overall-dimension tolerance taken wholly inward, or a documented "
+            "copper-to-profile registration guarantee that supersedes it; the published figure "
+            "itself is not a registration specification. Interior slots and cutouts stay at "
+            "artwork geometry: they are neither contracted nor allowed to mask the contracted "
+            "outer-perimeter spacing. Copper reaching past the contracted profile reports "
+            "0.0 mm and unclosed linework fails closed. The row's pass and margin_mm require "
+            "both measurements to clear their bounds."
+        )
     receipt: dict[str, Any] = {
         "board": str(pcb_path),
         "process": bound,

@@ -636,6 +636,61 @@ def test_finished_pitch_tolerance_requires_finite_width_and_source(width, source
         )
 
 
+class TestOutlineProcess:
+    """Ordered outline process and copper-to-profile registration (Issue #10929)."""
+
+    def test_outline_process_accepts_the_three_processes(self):
+        from kicad_tools.spec.schema import ManufacturingRequirements
+
+        for process in ("cnc_regular", "cnc_precision", "vcut"):
+            assert ManufacturingRequirements(outline_process=process).outline_process == process
+        assert ManufacturingRequirements().outline_process is None
+
+    @pytest.mark.parametrize("process", ["laser", "CNC_REGULAR", "cnc", 1, True])
+    def test_outline_process_rejects_unknown_processes(self, process):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import ManufacturingRequirements
+
+        with pytest.raises(ValidationError):
+            ManufacturingRequirements(outline_process=process)
+
+    def test_registration_requires_a_citation(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import ManufacturingRequirements
+
+        declared = ManufacturingRequirements(
+            copper_to_profile_registration_mm=0.01,
+            copper_to_profile_registration_source="JLCPCB order 4815 registration note",
+        )
+        assert declared.copper_to_profile_registration_mm == 0.01
+        zero = ManufacturingRequirements(
+            copper_to_profile_registration_mm=0, copper_to_profile_registration_source="order note"
+        )
+        assert zero.copper_to_profile_registration_mm == 0
+        for source in (None, "", "   "):
+            with pytest.raises(ValidationError, match="copper_to_profile_registration_source"):
+                ManufacturingRequirements(
+                    copper_to_profile_registration_mm=0.01,
+                    copper_to_profile_registration_source=source,
+                )
+
+    @pytest.mark.parametrize(
+        "registration", [-0.01, float("nan"), float("inf"), True, "0.01", False]
+    )
+    def test_registration_must_be_a_finite_nonnegative_number(self, registration):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import ManufacturingRequirements
+
+        with pytest.raises(ValidationError):
+            ManufacturingRequirements(
+                copper_to_profile_registration_mm=registration,
+                copper_to_profile_registration_source="order note",
+            )
+
+
 class TestFinishedHoleTolerance:
     """Fabricator lower finished-hole tolerance (Issue #10299)."""
 

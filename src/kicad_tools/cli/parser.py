@@ -994,6 +994,40 @@ def _add_creepage_parser(subparsers) -> None:
             "exit code follows -- CI consumers should key on 'gate_passed'."
         ),
     )
+    # Routed-edge tolerance (Issue #10929): screen conductor-to-edge rows
+    # against the external profile contracted inward by the fab's published
+    # outline tolerance for the ordered process.
+    creepage_parser.add_argument(
+        "--mfr",
+        dest="mfr",
+        default=None,
+        help=(
+            "Manufacturer profile whose published outline tolerances the "
+            "--outline-process screen reads (e.g. jlcpcb, jlcpcb-tier1). Default: the "
+            "board's project.kct requirements.manufacturing.target_fab, else jlcpcb."
+        ),
+    )
+    creepage_parser.add_argument(
+        "--outline-process",
+        dest="outline_process",
+        choices=["cnc_regular", "cnc_precision", "vcut"],
+        default=None,
+        help=(
+            "Ordered board-outline process to screen against (Issue #10929). The "
+            "fabricator's published overall-dimension tolerance for that process is "
+            "applied as an inward displacement of the external Edge.Cuts profile "
+            "(JLCPCB: cnc_regular 0.2 mm, cnc_precision 0.1 mm, vcut 0.4 mm; a "
+            "screening assumption, not a registration spec), and every "
+            "conductor-to-edge row must clear its requirement at both the artwork "
+            "and the contracted outline. Internal slots and cutouts stay at artwork "
+            "geometry; unclosed linework fails closed. Off by default: also activated "
+            "when project.kct declares requirements.manufacturing.outline_process or "
+            "copper_to_profile_registration_mm (a documented registration guarantee "
+            "that supersedes the published tolerance). JSON reports the artwork "
+            "measurement, artwork_margin_mm / artwork_pass and a contracted_perimeter "
+            "block per edge row, plus the resolved 'outline' provenance."
+        ),
+    )
 
 
 def _add_creepage_export_rules_parser(subparsers) -> None:

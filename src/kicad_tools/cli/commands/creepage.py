@@ -46,6 +46,7 @@ def run_creepage_command(args) -> int:
         SELV_WORKING_VOLTAGE_V,
         BoardThicknessError,
         CreepageExceptionError,
+        _project_outline_uncertainty,
         apply_census_waivers,
         board_net_key,
         compute_creepage_census,
@@ -54,6 +55,7 @@ def run_creepage_command(args) -> int:
         pair_bounds_from_dict,
         pair_bounds_unmapped_nets,
         resolve_hv_nets,
+        resolve_outline_uncertainty,
         voltage_map_from_dict,
     )
     from kicad_tools.creepage.standards import (
@@ -283,6 +285,28 @@ def run_creepage_command(args) -> int:
         from kicad_tools.router.pairwise_clearance import build_attach_zones
 
         attach_zones = build_attach_zones(pcb.footprints)
+    # --- Routed-edge tolerance (Issue #10929) -------------------------------
+    # The contracted-perimeter screen is active only when --outline-process is
+    # passed or project.kct declares an outline process or a registration
+    # guarantee; an artwork-only census is unchanged, and target_fab alone
+    # never activates it.  The fab profile is the explicit --mfr, else the
+    # project's target_fab, else jlcpcb.
+    outline = None
+    process_arg = getattr(args, "outline_process", None)
+    try:
+        project = _project_outline_uncertainty(pcb_path) or {}
+        project_declares_outline = any(
+            project.get(key) is not None
+            for key in ("outline_process", "copper_to_profile_registration_mm")
+        )
+        if process_arg or project_declares_outline:
+            manufacturer = getattr(args, "mfr", None) or project.get("target_fab") or "jlcpcb"
+            outline = resolve_outline_uncertainty(
+                manufacturer, process=process_arg, project=project, default_process="cnc_regular"
+            )
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
     try:
         report = compute_creepage_census(
             pcb,
@@ -312,6 +336,7 @@ def run_creepage_command(args) -> int:
             pair_bounds=pair_bounds or None,
             exceptions=exceptions,
             selected_pairs=selected_pairs,
+            outline_uncertainty=outline,
         )
     except BoardThicknessError as e:
         if fmt == "json":
@@ -566,6 +591,46 @@ def _witness_cell(p: CreepagePair) -> str:
     return cell
 
 
+def _outline_banner(report: CreepageReport) -> str:
+    """The resolved edge-position uncertainty, named by its three concepts (#10929)."""
+    if report.outline_uncertainty is None:
+        return ""
+    return f"Edge-position uncertainty: {report.outline_uncertainty.describe()}"
+
+
+def _print_outline_banner(report: CreepageReport) -> None:
+    if report.outline_uncertainty is not None:
+        print(_outline_banner(report))
+
+
+def _contracted_line(p: CreepagePair) -> str:
+    """The contracted-perimeter verdict printed under a screened edge row (#10929)."""
+    block = p.contracted_perimeter
+    assert block is not None
+    line = (
+        f"    contracted perimeter: {block['creepage_mm']:.3f} mm creepage, "
+        f"{block['clearance_mm']:.3f} mm clearance, margin {block['margin_mm']:+.3f} mm, "
+        f"{'PASS' if block['pass'] else 'FAIL'}; "
+        f"artwork {p.creepage_mm:.3f} mm {'PASS' if p.artwork_passed else 'FAIL'}"
+    )
+    witness = block.get("witness")
+    if witness:
+        ax, ay = witness["point_a_mm"]
+        bx, by = witness["point_b_mm"]
+        line += (
+            f"; witness ({ax:.3f},{ay:.3f}) {witness['item_a']} -> "
+            f"({bx:.3f},{by:.3f}) {witness['item_b']}"
+        )
+    if block.get("note"):
+        line += f" ({block['note']})"
+    return line
+
+
+def _print_contracted_line(p: CreepagePair) -> None:
+    if p.contracted_perimeter is not None:
+        print(_contracted_line(p))
+
+
 def _render_table_selected(report: CreepageReport, *, show_witness: bool = False) -> None:
     """Print the limited selected-pair diagnostic table (#10342)."""
     from kicad_tools.creepage.engine import SELECTED_PAIR_NOTICE
@@ -589,6 +654,7 @@ def _render_table_selected(report: CreepageReport, *, show_witness: bool = False
         print(f"Manual minimum creepage (--min): {report.min_mm:.3f} mm")
     requested = ", ".join(f"{a}--{b}" for a, b in (report.selected_pairs or []))
     print(f"Requested pairs ({len(report.selected_pairs or [])}): {requested}")
+    _print_outline_banner(report)
     print()
 
     if report.pairs:
@@ -612,6 +678,7 @@ def _render_table_selected(report: CreepageReport, *, show_witness: bool = False
                 f"{p.governing_bound:>8} {_rel_token(p):>10} {_result_token(p):>7}"
                 + (f"  {_witness_cell(p)}" if show_witness else "")
             )
+            _print_contracted_line(p)
             rules = [
                 f"{k}: {v.get('table_id', '?')}"
                 for k, v in (p.provenance or {}).items()
@@ -663,6 +730,7 @@ def _render_table(
     print(f"Board: {report.board}")
     print(f"Required minimum creepage (--min): {report.min_mm:.3f} mm")
     print(f"HV nets ({len(report.hv_nets)}): {', '.join(report.hv_nets)}")
+    _print_outline_banner(report)
     print()
 
     if not report.pairs:
@@ -685,6 +753,7 @@ def _render_table(
             f"{p.margin_mm:>9.3f}  {_rel_token(p):>10}  {result:>7}"
             + (f"  {_witness_cell(p)}" if show_witness else "")
         )
+        _print_contracted_line(p)
 
     print()
     _print_gate_summary(report, f"{report.min_mm:.3f} mm creepage")
@@ -785,6 +854,7 @@ def _render_table_standard(
     if report.min_mm is not None:
         print(f"Manual override (--min): {report.min_mm:.3f} mm  (stricter governs)")
     print(f"HV nets ({len(report.hv_nets)}): {', '.join(report.hv_nets)}")
+    _print_outline_banner(report)
     print(f"NOTE: {DISCLAIMER}")
     print()
 
@@ -812,6 +882,7 @@ def _render_table_standard(
             f"{p.margin_mm:>8.3f} {p.governing_bound:>8} {_rel_token(p):>10} {result:>7}"
             + (f"  {_witness_cell(p)}" if show_witness else "")
         )
+        _print_contracted_line(p)
 
     print()
     _print_gate_summary(report, "the derived creepage/clearance requirement")

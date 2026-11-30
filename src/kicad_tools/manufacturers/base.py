@@ -417,6 +417,143 @@ def load_trace_width_tolerance(manufacturer_id: str) -> TraceWidthTolerance | No
     return TraceWidthTolerance.from_dict(raw, where=f"{manufacturer_id} trace_width_tolerance")
 
 
+#: Ordered board-outline processes a fab may publish a dimension tolerance for
+#: (Issue #10929).  ``cnc_regular`` / ``cnc_precision`` are routed profiles at
+#: the fab's regular and high precision; ``vcut`` is a V-scored edge.
+OUTLINE_PROCESSES: tuple[str, ...] = ("cnc_regular", "cnc_precision", "vcut")
+
+#: Allowed ``basis`` values of an :class:`OutlineTolerance` (Issue #10929).
+OUTLINE_TOLERANCE_BASES: tuple[str, ...] = ("capability_page", "order_confirmed")
+
+
+@dataclass(frozen=True)
+class OutlineTolerance:
+    """The outline dimension tolerance published for one ordering process.
+
+    JLCPCB's capability page gives *overall board dimension* tolerances per
+    process -- ``+/-0.2 mm`` regular and ``+/-0.1 mm`` high-precision CNC
+    routing, ``+/-0.4 mm`` V-scoring -- not a copper-to-outline registration
+    spec. The creepage census turns one into an inward edge displacement only
+    through a recorded assumption, so the published figure is kept apart from
+    the displacement it produces (``OutlineUncertainty`` in the creepage
+    engine).
+
+    Attributes:
+        process: One of :data:`OUTLINE_PROCESSES`.
+        dimensional_tolerance_mm: The published ``+/-T`` in mm (``T >= 0``).
+        source: Where the figure comes from (a capability-page URL or an
+            order-confirmation reference). Mandatory.
+        basis: One of :data:`OUTLINE_TOLERANCE_BASES`.
+        retrieved: ISO date the source was read. Mandatory.
+    """
+
+    process: str
+    dimensional_tolerance_mm: float
+    source: str
+    basis: str
+    retrieved: str
+
+    def __post_init__(self) -> None:
+        """Reject a malformed or unattributed tolerance (fail closed)."""
+        if self.process not in OUTLINE_PROCESSES:
+            raise ValueError(
+                f"outline_tolerance process must be one of {', '.join(OUTLINE_PROCESSES)}, "
+                f"got {self.process!r}"
+            )
+        for name in ("source", "retrieved"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"outline_tolerance {self.process!r} missing non-empty {name!r}")
+        if self.basis not in OUTLINE_TOLERANCE_BASES:
+            raise ValueError(
+                f"outline_tolerance 'basis' must be one of "
+                f"{', '.join(OUTLINE_TOLERANCE_BASES)}, got {self.basis!r}"
+            )
+        value = self.dimensional_tolerance_mm
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+        ):
+            raise ValueError(
+                f"outline_tolerance {self.process!r} 'dimensional_tolerance_mm' must be a "
+                "finite number"
+            )
+        if value < 0.0:
+            raise ValueError(
+                f"outline_tolerance {self.process!r} 'dimensional_tolerance_mm' must not be "
+                f"negative, got {value}"
+            )
+        if date.fromisoformat(self.retrieved).isoformat() != self.retrieved:
+            raise ValueError("retrieved must be a YYYY-MM-DD date")
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize the published figure and its provenance."""
+        return {
+            "process": self.process,
+            "dimensional_tolerance_mm": self.dimensional_tolerance_mm,
+            "basis": self.basis,
+            "source": self.source,
+            "retrieved": self.retrieved,
+        }
+
+    @classmethod
+    def from_dict(cls, process: str, data: object, *, where: str) -> OutlineTolerance:
+        """Build from a mapping (profile YAML), naming ``where`` in errors.
+
+        Unknown keys are rejected so a misspelled field cannot silently drop
+        the tolerance.
+        """
+        if not isinstance(data, dict):
+            raise ValueError(f"{where} must be an object, got {data!r}")
+        known = {"dimensional_tolerance_mm", "basis", "source", "retrieved"}
+        unknown = sorted(set(data) - known)
+        if unknown:
+            raise ValueError(f"{where} has unsupported key(s): {', '.join(unknown)}")
+
+        def _text(name: str) -> str:
+            value = data.get(name)
+            return value if isinstance(value, str) else ""
+
+        value = data.get("dimensional_tolerance_mm")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{where}: 'dimensional_tolerance_mm' must be a finite number")
+        try:
+            return cls(
+                process=process,
+                dimensional_tolerance_mm=value,
+                basis=_text("basis"),
+                source=_text("source"),
+                retrieved=_text("retrieved"),
+            )
+        except ValueError as e:
+            raise ValueError(f"{where}: {e}") from e
+
+
+def load_outline_tolerances(manufacturer_id: str) -> dict[str, OutlineTolerance] | None:
+    """Load the ``outline_tolerances:`` block of a fab's YAML (``None`` if absent).
+
+    Returns one :class:`OutlineTolerance` per ordered process. A profile
+    without verified outline data keeps ``None`` and never inherits another
+    fabricator's figure. A block that is present but malformed raises
+    ``ValueError``.
+    """
+    yaml_path = _DATA_DIR / f"{manufacturer_id}.yaml"
+    if not yaml_path.exists():
+        return None
+    raw = _load_yaml(yaml_path).get("outline_tolerances")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError(f"{manufacturer_id} outline_tolerances must be a mapping keyed by process")
+    return {
+        process: OutlineTolerance.from_dict(
+            process, entry, where=f"{manufacturer_id} outline_tolerances.{process}"
+        )
+        for process, entry in raw.items()
+    }
+
+
 def load_dfm_thresholds(manufacturer_id: str) -> DfmThresholdTable | None:
     """Load the ``dfm_thresholds:`` section of a fab's YAML (None if absent).
 
