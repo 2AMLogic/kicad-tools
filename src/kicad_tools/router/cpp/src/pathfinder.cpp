@@ -1328,6 +1328,31 @@ bool Pathfinder::is_via_blocked_diag(int x, int y, int net, bool allow_sharing,
         }
     }
 
+    // Issue #9424: the mask twin of the block above -- the annulus against
+    // its OWN net's SMD pad OPENING (the pad copper grown by the board's
+    // solder-mask margin), on an outer layer only: an inner pad opens no
+    // mask.  A ring that crosses the pad's outline is copper beside the
+    // opening, a ``mask_to_copper`` error under ``kct check --mfr`` even
+    // though the slit band accepts the seat as one copper union.  The ring
+    // must sit wholly inside the pad or clear the opening by the cited
+    // policy's distance.  OFF when the caller resolved none -- never a
+    // literal.  Same arithmetic as Python ``Pathfinder._own_pad_mask_clear``
+    // (types.hpp's ``same_net_pad_mask_ring_exposed`` is the shared copy).
+    if (rules_.same_net_pad_mask_clearance_mm > 0.0f) {
+        const auto [wx, wy] = grid_.grid_to_world(x, y);
+        const double half = search_via_half_diam_mm_ > 0
+            ? search_via_half_diam_mm_ : rules_.via_diameter / 2.0;
+        const int last = grid_.layers() - 1;
+        for (const auto& pad : grid_.pads()) {
+            if (pad.net != net || pad.layer_idx < 0) continue;
+            if (pad.layer_idx != 0 && pad.layer_idx != last) continue;
+            if (same_net_pad_mask_ring_exposed(wx, wy, half, pad,
+                                               rules_.solder_mask_margin_mm,
+                                               rules_.same_net_pad_mask_clearance_mm))
+                return true;
+        }
+    }
+
     // Issue #9208: the trace-population twin of the block above -- the annulus
     // against its OWN net's stored trace copper (any layer: a through via's
     // annulus exists on every layer).  Same two acceptable regions at the

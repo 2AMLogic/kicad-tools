@@ -53,7 +53,7 @@ if TYPE_CHECKING:
     from pydantic_core import ErrorDetails
 
     from ..spec.schema import PurchasingEntry
-    from .exposed_space_screen import SpaceReduction
+    from .exposed_space_screen import Tolerance
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +80,9 @@ class ManufacturingConfig(AssemblyConfig):
 
     ``exposed_space`` opts the export into the ``exposed_space_screen``
     preflight measurement of the shipped archive (``kct export
-    --exposed-space-reduction ...``, Issue #10995); it is ``None`` by default.
+    --exposed-space-reduction ...``, Issue #10995; ``--exposed-space-edge-allowance
+    ...``, Issue #11008); it is ``None`` by default. Each net pair is judged
+    against its nets' classes in the ``.kicad_pro`` beside the board.
     """
 
     # Report settings
@@ -174,10 +176,10 @@ class ManufacturingConfig(AssemblyConfig):
     # Readiness supplies its check gate's selected file during normalization.
     archive_current_paths: bool = True
 
-    # Issue #10995: a sourced conductor-space reduction and finished target
-    # (:class:`~kicad_tools.export.exposed_space_screen.SpaceReduction`), or
+    # Issues #10995 / #11008: a sourced conductor tolerance and optional explicit
+    # floor (:class:`~kicad_tools.export.exposed_space_screen.Tolerance`), or
     # ``None`` when the exposed space screen was not asked for.
-    exposed_space: SpaceReduction | None = None
+    exposed_space: Tolerance | None = None
 
 
 @dataclass
@@ -246,6 +248,11 @@ class ManufacturingResult:
     simulation: dict | None = None
     simulation_paths: list[Path] = field(default_factory=list)
     simulation_evidence: Any | None = field(default=None, repr=False)
+    # Issue #11078: nominal clearance of the board's declared flat links
+    # against the shipped films (``to_dict()`` of
+    # :class:`~kicad_tools.export.flat_link_clearance.FlatLinkClearanceReport`),
+    # or ``None`` when the board has no flat-link sidecar.
+    flat_link_clearance: dict | None = None
 
     @property
     def success(self) -> bool:
@@ -2113,6 +2120,7 @@ class ManufacturingPackage:
         # Step 1.6: measure the Gerber archive that will ship (Issue #10422),
         # before the report, README and manifest are written from it.
         self._measure_reinforcement_clearance(result)
+        self._measure_flat_link_clearance(result)
         if self.config.preflight is None or not self.config.preflight.skip_all:
             self._check_gerber_job_clearance(result)
         # Supplementary purchasing list (Issue #10431).  Staged, or
@@ -2302,10 +2310,11 @@ class ManufacturingPackage:
         ``None`` appends the validation error to ``result``: the caller
         stops with nothing written.
         """
+        from ..manufacturers import canonical_manufacturer_id
         from .stackup import stackup_ordering_record
 
         try:
-            if self.manufacturer not in {"jlcpcb", "jlcpcb-tier1"}:
+            if canonical_manufacturer_id(self.manufacturer) not in {"jlcpcb", "jlcpcb-tier1"}:
                 raise ValueError("JLCPCB construction requires a JLCPCB manufacturer")
             record = stackup_ordering_record(self.pcb_path, stackup_id)
             return str(record["pcb_sha256"])
@@ -2795,6 +2804,35 @@ class ManufacturingPackage:
         result.reinforcement_clearance = report.to_dict()
         result.preflight_results.append(report.preflight_result())
 
+    def _measure_flat_link_clearance(self, result: ManufacturingResult) -> None:
+        """Step 1.7: measure the shipped films against the flat-link sidecar (Issue #11078).
+
+        Only a board with a ``<board>.flat-links.json`` sidecar is measured;
+        without one nothing is recorded and the package is byte-for-byte what
+        it was. A sidecar that cannot be read is reported as such, never
+        skipped. The measurements are nominal geometry with no verdict: they
+        become one preflight entry, whose status says only whether every link
+        could be measured, so they never turn into an export error, a
+        clearance verdict or an ampacity credit.
+        """
+        from .flat_link_clearance import measure_flat_link_clearance, read_flat_link_sidecar
+
+        sidecar = read_flat_link_sidecar(self._lookup_pcb_path)
+        if sidecar is None:
+            return
+        try:
+            assembly = result.assembly_result
+            report = measure_flat_link_clearance(
+                assembly.gerber_path if assembly is not None else None,
+                sidecar,
+                plot_origin_mm=self._gerber_plot_origin(),
+            )
+        except Exception as e:  # noqa: BLE001 - a nominal measurement must never fail an export
+            logger.warning("Flat-link clearance measurement skipped: %s", e)
+            return
+        result.flat_link_clearance = report.to_dict()
+        result.preflight_results.append(report.preflight_result())
+
     def _measure_via_land_overlap(self, result: ManufacturingResult) -> None:
         """Measure the shipped archive's plated via drills against same-face SMD lands.
 
@@ -2843,14 +2881,16 @@ class ManufacturingPackage:
         result.preflight_results.append(measurement)
 
     def _measure_exposed_space_screen(self, result: ManufacturingResult) -> None:
-        """Screen the shipped archive's exposed copper at a conductor-space reduction.
+        """Screen the shipped archive's exposed copper at a conductor tolerance.
 
-        Opt-in through ``ManufacturingConfig.exposed_space`` (Issue #10995).
-        Runs once the archive exists and before the report and the manifest
-        read ``preflight_results``. A missing or unreadable archive, or a
-        failure of the measurement itself, is recorded as incomplete coverage
-        and never blocks the export: the bound is a layout target, not an
-        export error.
+        Opt-in through ``ManufacturingConfig.exposed_space`` (Issues #10995,
+        #11008). Each net pair takes the larger of its two nets' net-class
+        clearances from the ``.kicad_pro`` beside the board, floored by the
+        explicit target. Runs once the archive exists and before the report
+        and the manifest read ``preflight_results``. A missing or unreadable
+        archive, or a failure of the measurement itself, is recorded as
+        incomplete coverage and never blocks the export: the bound is a
+        routing target, not an export error.
         """
         from .exposed_space_screen import (
             measure_exposed_space_screen,
@@ -2879,6 +2919,7 @@ class ManufacturingPackage:
                 spec,
                 plot_origin_mm=origin,
                 archive_name=name,
+                project=self.pcb_path.with_suffix(".kicad_pro"),
             )
         except (zipfile.BadZipFile, OSError) as exc:
             logger.warning("Exposed space screen: archive %s is unreadable: %s", archive, exc)
@@ -4585,6 +4626,20 @@ class ManufacturingPackage:
                 "board's electrical spacing decision and the fabrication checks are separate. "
                 "Distances and artwork digests: manifest.json, preflight entry "
                 "reinforcement_clearance."
+            )
+            lines.append("")
+
+        if result.flat_link_clearance:
+            from .flat_link_clearance import summary_lines as flat_link_lines
+
+            clearance = result.flat_link_clearance
+            title = "Flat-link clearance (nominal, measured on the shipped films):"
+            lines.append(title)
+            lines.append("-" * len(title))
+            lines.extend(flat_link_lines(clearance))
+            lines.append(
+                "  Nominal geometry for engineering review, with no verdict: distances and "
+                "artwork digests are in manifest.json, preflight entry flat_link_clearance."
             )
             lines.append("")
 

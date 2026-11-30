@@ -34,6 +34,10 @@
         "ends_snapped": 0,
         "segments_removed": 0,
         "status": "applied"
+      },
+      "redundant_copper": {
+        "findings": 0,
+        "status": "not-needed"
       }
     }
   },
@@ -43,15 +47,15 @@
   },
   "files": {
     "README.txt": {
-      "sha256": "886961007c4f80db7d445c46f727bfa9f800f1be5542533a829bb46fcd2bb420",
-      "size": 2217
+      "sha256": "562e2a9f62651974097c6b2210faaf8e1f6a5203d1e228264658704d0c405fc4",
+      "size": 2261
     },
     "assembly-back.pdf": {
-      "sha256": "1b87a266377db1dadf6539c1799f0cd9ae1881ba978d8b27405e55a268670240",
+      "sha256": "b430a64a79542fa474f3c2095ddf88654a3610bce52d12da02e785083afcf205",
       "size": 8804
     },
     "assembly-front.pdf": {
-      "sha256": "9b42685b0a8d78e10340e23ca8288005ee698174a60d92f213a8fe965fba260a",
+      "sha256": "47161b3444571e3a8a3a58aa16681a83b87896e8b1fe3e5fcd8ffe9da7c25e7e",
       "size": 18775
     },
     "bom_jlcpcb.csv": {
@@ -59,8 +63,8 @@
       "size": 175
     },
     "check-report.json": {
-      "sha256": "47ce77067243f7a697df39d3ad75817a0f64fe6847564b6044b6f7c076cdd813",
-      "size": 116944
+      "sha256": "01c90dd50bc1a41de2e7d5dfe2011e3326cd6091618a3633804fee53e54f878f",
+      "size": 118859
     },
     "cpl_jlcpcb.csv": {
       "sha256": "847457252c291c9086804931f5016de06f78dc1aa1020d4a0068bc98ddd89c36",
@@ -95,8 +99,8 @@
       "size": 187057
     },
     "images/schematic_voltage_divider.png": {
-      "sha256": "27f0d0565c634d8f676c0d0b5e2edc214da86fdaa29c5f495a58dde423e213bf",
-      "size": 118129
+      "sha256": "02421af6d6d8fcfc31b5d5d4ddbb02bba24ae16635caccd9e9c90b4acb05e10b",
+      "size": 118121
     },
     "kicad_project.zip": {
       "sha256": "1c47363d5dacdf776b6bf0e11fed89209584abd0cd1dc3131522d3913cc46657",
@@ -111,23 +115,25 @@
       "size": 13488
     },
     "report.md": {
-      "sha256": "bf599350c4d789b2dc9e4f6f2c00d3554aae89a0a63b254f0712edfea37c6019",
+      "sha256": "2bc610740d0f8d0720065966883e39ca86ac5e4fd179ec7aabfc6b8f67dbd575",
       "size": 2464
     },
     "report.pdf": {
-      "sha256": "ef303078fa09f5c7c1f4d68abfa169f69d0048811e6047ac235a76df89a1c171",
-      "size": 903153
+      "sha256": "511b4ed6a17d1e9a468b633c037947e21ee4dded1f59b6aaa08fc54ee022008e",
+      "size": 887299
     },
     "schematic.pdf": {
-      "sha256": "a991e62113ca25938e8bf7a93f51c3aec574ba70aeeea71b1b57dedf48fba403",
+      "sha256": "6f46256ebca197723f3c22a58ebd584092405eebedf67e1b87a842ad93ae8df4",
       "size": 47852
     }
   },
-  "generated_at": "2026-11-27T20:57:03+00:00",
+  "generated_at": "2026-11-30T09:25:00Z",
   "kicad_tools_version": "0.29.0",
   "manufacturer": "jlcpcb",
   "mode": "assembly",
+  "native_rule_source": "existing_project_files",
   "ordered_copper": {
+    "board_thickness_mm": 1.6,
     "layers": 2,
     "ordered_inner_oz": 0.0,
     "ordered_outer_oz": 1.0,
@@ -141,8 +147,6 @@
         0.0
       ]
     ],
-    "source": "https://jlcpcb.com/help/article/jlcpcb-copper-weight",
-    "source_verified": "2026-10-18",
     "stackup_inner_oz": null,
     "stackup_outer_oz": null,
     "status": "undeclared"
@@ -281,6 +285,8 @@
             },
             "mismatched_fields": [],
             "mpn": "0805W8F1002T5E",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN 0805W8F1002T5E",
             "reference": "R1",
             "source": null,
@@ -309,6 +315,8 @@
             },
             "mismatched_fields": [],
             "mpn": "0805W8F1002T5E",
+            "mpn_source": "bom_entries",
+            "pcb_mpn": null,
             "reason": "no verified SMD land pattern declared for MPN 0805W8F1002T5E",
             "reference": "R2",
             "source": null,
@@ -338,9 +346,12 @@
           "finished_hole_tolerance_mm": null,
           "finished_hole_tolerance_source": null,
           "finished_hole_tolerance_upper_mm": null,
+          "hole_to_hole_pitch_tolerance_mm": null,
+          "hole_to_hole_pitch_tolerance_source": null,
           "holes": 0,
           "invalid_declarations": 0,
           "order_unassessed": 0,
+          "pitch_order_unassessed": 0,
           "pitch_pairs": 0,
           "unassessed": 0
         }
@@ -388,7 +399,7 @@
         "order_boards": 5,
         "parts": [
           {
-            "age_days": 2,
+            "age_days": 1,
             "lcsc": "C17414",
             "per_board": 2,
             "refs": [
@@ -396,7 +407,7 @@
               "R2"
             ],
             "source": "live",
-            "stock": 43985975,
+            "stock": 43010792,
             "verified": false
           },
           {
