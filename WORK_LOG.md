@@ -20,7 +20,7 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 - **PR #10953**: fix: mirror footprint inner copper through the board stack
 - **Issue #11004** (closed): main is red: test_lower_bound_resolution_is_path_ampacity_s compares a 3-tuple to the 4-field _ToleranceBinding
 - **Issue #10971** (closed): Current-path audit drops the inner and back terminal entries of a proved four-layer link
-- **Issue #10928** (closed): mirror strategy keeps inner-copper footprint items on their original layer on 4+ layer boards
+- **Issue #10928** (closed): fix: mirror strategy keeps inner-copper footprint items on their original layer on 4+ layer boards
 - **PR #10992**: docs: cite the parallel-copper fragment and add its upgrade note
 - **PR #10970**: feat: judge via-row barrels one by one with a resistive ladder in path_ampacity
 - **PR #10950**: Attribute parallel copper to the current paths that traverse it
