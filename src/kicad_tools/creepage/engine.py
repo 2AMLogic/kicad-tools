@@ -901,6 +901,11 @@ class CreepagePair:
         """``True`` when no contracted perimeter gates this row, or it clears its bounds."""
         return self.contracted_perimeter is None or bool(self.contracted_perimeter["pass"])
 
+    # Net-wide direct copper gaps on each outer face when the witness lies on
+    # an inner layer. A face without a common pair reports
+    # ``{"status": "no common pair"}``; the mapping is never empty.
+    outer_face_copper_gaps: dict[str, dict[str, Any]] | None = None
+
     @property
     def residual_passed(self) -> bool:
         """``True`` when the copper OUTSIDE the attach zone still clears its bounds.
@@ -1052,6 +1057,10 @@ class CreepagePair:
         # byte-identically to the pre-#10317 schema.  ``gate_pass`` gives the
         # row's waiver-aware verdict (a partially waived pair shows its
         # remaining failure as ``false``).
+        if self.outer_face_copper_gaps is not None:
+            base["witness_layer_location"] = "internal_copper_layer"
+            base["net_pair_outer_face_copper_gaps"] = self.outer_face_copper_gaps
+            base["net_pair_outer_face_copper_gaps_basis"] = OUTER_FACE_GAPS_BASIS
         if self.footprint_ref is not None and self.pad_numbers is not None:
             base["footprint"] = self.footprint_ref
             base["pads"] = [self.pad_numbers[0], self.pad_numbers[1]]
@@ -4255,6 +4264,10 @@ def compute_creepage_census(
                 row.provenance.get("voltage", {}).get("delta_v_v") if map_mode else working_voltage
             )
 
+    # An inner-layer minimum can hide an actionable outer approach. Keep the
+    # geometric diagnostics independent of surface-path, air and waiver verdicts.
+    _add_outer_face_witnesses(report.pairs, number_to_name, layer_unions, layer_items)
+
     # Deterministic ordering: by net A, then edge last, then net B; within a
     # net pair the collapsed/#8232 rows keep their historical order
     # (same-footprint before board), and the #10317 per-pad-pair rows sort by
@@ -4270,6 +4283,57 @@ def compute_creepage_census(
         )
     )
     return finish_report()
+
+
+NO_COMMON_PAIR = "no common pair"
+OUTER_FACE_GAPS_BASIS = (
+    "net-wide geometric, direct same-face copper distances; not a surface path "
+    "around a slot, not a through-air path around a sidewall, and not a "
+    "solid-insulation qualification"
+)
+
+
+def _add_outer_face_witnesses(
+    pairs: list[CreepagePair],
+    number_to_name: dict[int, str],
+    layer_unions: dict[str, dict[int, Any]],
+    layer_items: dict[str, Labelled],
+) -> None:
+    by_name = {name: number for number, name in number_to_name.items()}
+    faces = ("F.Cu", "B.Cu")
+    inner_layers = layer_unions.keys() - set(faces)
+    cache: dict[tuple[int, int], dict[str, dict[str, Any]]] = {}
+    for pair in pairs:
+        if pair.kind != "conductor" or pair.layer not in inner_layers:
+            continue
+        num_a, num_b = by_name.get(pair.net_a), by_name.get(pair.net_b)
+        if num_a is None or num_b is None:
+            # Undeclared net number: no net-wide union to measure (same
+            # degradation as the census's other net-name lookups).
+            continue
+        key = (num_a, num_b)
+        if key not in cache:
+            gaps: dict[str, dict[str, Any]] = {}
+            for face in faces:
+                unions = layer_unions.get(face, {})
+                a, b = key
+                witness = None
+                if a in unions and b in unions:
+                    items = layer_items[face]
+                    witness = _witness(unions[a], unions[b], items[a], items[b])
+                if witness is None:
+                    # AC2 (#10984): never omit a face silently.
+                    gaps[face] = {"status": NO_COMMON_PAIR}
+                else:
+                    gaps[face] = {
+                        "direct_gap_mm": round(unions[a].distance(unions[b]), 4),
+                        "point_a_mm": [round(v, 4) for v in witness["point_a_mm"]],
+                        "point_b_mm": [round(v, 4) for v in witness["point_b_mm"]],
+                        "item_a": witness["item_a"],
+                        "item_b": witness["item_b"],
+                    }
+            cache[key] = gaps
+        pair.outer_face_copper_gaps = cache[key]
 
 
 def _resolve_selected_pairs(

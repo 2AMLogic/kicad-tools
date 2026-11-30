@@ -1446,6 +1446,11 @@ def _type_a_header_pads() -> dict:
     }
 
 
+def _circle_pad() -> dict:
+    """Synthetic round land: a 2.00 mm circle centred on the footprint origin."""
+    return {"shape": "circle", "x_mm": 0.0, "y_mm": 0.0, "width_mm": 2.0, "height_mm": 2.0}
+
+
 class TestSmdLandPatternNumberedPads:
     """Numbered per-pad SMD land-pattern declarations for multi-pad parts (Issue #11021)."""
 
@@ -1575,6 +1580,48 @@ class TestSmdLandPatternNumberedPads:
                 paste={"width_mm": 2.0, "height_mm": 3.0},
                 source=self.SOURCE,
             )
+
+    def test_pattern_paste_inherited_by_circle_pad_requires_equal_axes(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        with pytest.raises(
+            ValidationError,
+            match=r"paste aperture with shape 'circle' requires equal width and height \(1\.0 vs 2\.0\)",
+        ):
+            SmdLandPattern(
+                source=self.SOURCE,
+                paste={"width_mm": 1.0, "height_mm": 2.0},
+                pads={"1": _circle_pad()},
+            )
+
+    @pytest.mark.parametrize(
+        ("paste", "pads"),
+        [
+            ({"width_mm": 1.0, "height_mm": 1.0}, {"1": _circle_pad()}),
+            ({"width_mm": 1.0, "height_mm": 1.001}, {"1": _circle_pad()}),
+            (
+                {"width_mm": 1.0, "height_mm": 2.0},
+                {
+                    "1": {
+                        "shape": "rect",
+                        "x_mm": 5.0,
+                        "y_mm": 0.0,
+                        "width_mm": 1.0,
+                        "height_mm": 1.0,
+                    },
+                    "2": _circle_pad() | {"paste": {"width_mm": 0.8, "height_mm": 0.8}},
+                },
+            ),
+        ],
+    )
+    def test_pattern_paste_axes_checked_only_for_pads_that_inherit_it(self, paste, pads):
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        pattern = SmdLandPattern(source=self.SOURCE, paste=paste, pads=pads)
+        assert pattern.mode == "pads"
+        assert pattern.effective_paste("1").width_mm == pytest.approx(paste["width_mm"])
 
     def test_overlapping_lands_rejected_but_touching_lands_allowed(self):
         from pydantic import ValidationError

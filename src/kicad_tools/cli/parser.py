@@ -128,7 +128,7 @@ Provides CLI commands for common KiCad operations via the `kicad-tools` or `kct`
     kicad-tools sch <command> <file>   - Schematic analysis tools
     kicad-tools pcb <command> <file>   - PCB query tools
     kicad-tools lib <command> <file>   - Symbol library tools
-    kicad-tools footprint <command>    - Footprint generation tools
+    kicad-tools footprint <command>    - Footprint generation and promotion tools
     kicad-tools mfr <command>          - Manufacturer tools
     kicad-tools parts <command>        - LCSC parts lookup and search
     kicad-tools datasheet <command>    - Datasheet search, download, and PDF parsing
@@ -191,6 +191,7 @@ Examples:
     kct footprint generate qfp --pins 48 --pitch 0.5
     kct footprint generate sot --variant SOT-23
     kct footprint generate --list
+    kct footprint promote board.kicad_pcb
     kct interactive
     kct interactive --project myboard.kicad_pro
     kct audit project.kicad_pro --mfr jlcpcb
@@ -4544,6 +4545,12 @@ def _add_footprint_parser(subparsers) -> None:
         help="Generate parametric footprints",
         add_help=False,  # Let footprint_generate handle --help itself
     )
+
+    # footprint promote - dispatched in cli/commands/footprint.py to
+    # footprint_cmd.run_promote (issue #10903).
+    from .footprint_cmd import add_promote_parser
+
+    add_promote_parser(footprint_subparsers)
 
 
 def _add_mfr_parser(subparsers) -> None:

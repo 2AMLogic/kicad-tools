@@ -18,6 +18,19 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-30
 
+- **PR #11068**: fix(validate): make own-pad entry heading-aware for a track end on its pad edge
+- **PR #11074**: chore(deps): bump astro from 7.4.7 to 7.4.12 in /site
+- **PR #10967**: feat: identify the limiting contour in creepage edge witnesses
+- **PR #10612**: fix(board03): stage editable project rules for the coordinated reissue
+- **PR #11027**: feat(check): identify PCB tracks in path ampacity screenings
+- **PR #11062**: fix: refuse optimize-traces on an unparseable .kicad_dru
+- **PR #11063**: fix: default omitted padstack roundrect_rratio to 0 and read zero-radius RoundRect flashes
+- **Issue #10510** (closed): create-pr.sh exits 126 on hosts with a config tier over 128 KiB: installed config resolver predates loom#15313
+- **Issue #11048** (closed): Elbow flip withheld when a hugging leg ends exactly on its own pad's edge (reads own-pad entry)
+- **Issue #10966** (closed): Identify the perimeter or interior cutout in a creepage board-edge witness
+- **Issue #11026** (closed): Identify original board tracks in finished-width current-path screening records
+- **Issue #11053** (closed): optimize-traces is silent when .kicad_dru fails to parse (fail-closed, no diagnostic)
+- **Issue #11060** (closed): Honor omitted corner radii in KiCad padstack layers and zero-radius Gerber flashes
 - **Issue #11025** (closed): Reroute pad-ended pour slots to existing same-net copper
 - **PR #11032**: feat: reroute pad-ended pour-slot runs to same-net copper
 - **Issue #11054** (closed): BoardRulesCollisionChecker fails open on an unresolvable neighbour net name or a missing grid
