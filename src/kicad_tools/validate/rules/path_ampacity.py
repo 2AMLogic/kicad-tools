@@ -178,14 +178,36 @@ TOLERANCE_SOURCE_MANUFACTURER = "manufacturer_profile"
 
 
 class _ToleranceBinding(NamedTuple):
-    """A path's effective finished-width tolerance, its floor fallback and origin."""
+    """A path's effective finished-width tolerance, its floor fallback, and where each came from."""
 
     tolerance: TraceWidthTolerance | None
     fallback: TraceWidthTolerance | None
     source: str | None
+    fallback_source: str | None = None
 
-    def pair(self) -> tuple[TraceWidthTolerance | None, TraceWidthTolerance | None]:
-        return (self.tolerance, self.fallback)
+    def source_of(self, governing: TraceWidthTolerance | None) -> str | None:
+        """Where ``governing`` came from, if it is one of this binding's tolerances."""
+        if governing is self.tolerance:
+            return self.source
+        if governing is self.fallback:
+            return self.fallback_source
+        return None
+
+    def bound(
+        self, artwork_width_mm: float
+    ) -> tuple[float, TraceWidthTolerance | None, str | None]:
+        """This binding's finished-width lower bound of ``artwork_width_mm``, the tolerance that
+        gave it and where that tolerance came from (Issue #10839).
+
+        A floor entry superseded by its fallback yields the fallback and its
+        own provenance, never the entry's.
+        """
+        if self.tolerance is None:
+            return artwork_width_mm, None, None
+        width, governing = self.tolerance.derated_width_bound(
+            artwork_width_mm, fallback=self.fallback
+        )
+        return width, governing, self.source_of(governing)
 
 
 class _WidthRow(NamedTuple):
@@ -199,7 +221,10 @@ class _WidthRow(NamedTuple):
     element. ``required_width_mm`` is the IPC-2221 floor for the element's
     copper weight and layer class; ``capacity`` / ``derated_capacity`` are a
     group's summed ``width / required`` shares (``None`` for a track or
-    joint).
+    joint). ``tolerance`` is the tolerance whose bound gave the copper's
+    derated figure and ``tolerance_source`` where it came from (Issue
+    #10839) -- for a group, that of the layer reduced the most;
+    ``member_tolerances`` holds each layer's own, in ``members`` order.
     """
 
     kind: str
@@ -214,6 +239,9 @@ class _WidthRow(NamedTuple):
     derated_capacity: float | None = None
     location: tuple[float, float] | None = None
     members: tuple[dict[str, object], ...] = ()
+    tolerance: TraceWidthTolerance | None = None
+    tolerance_source: str | None = None
+    member_tolerances: tuple[TraceWidthTolerance | None, ...] = ()
 
     @property
     def effective_width_mm(self) -> float:
@@ -252,6 +280,8 @@ class _WidthRow(NamedTuple):
             "wire_credit_mm": self.wire_credit_mm,
             "effective_width_mm": self.effective_width_mm,
             "derated_width_mm": self.derated_width_mm,
+            "tolerance": self.tolerance.to_dict() if self.tolerance is not None else None,
+            "tolerance_source": self.tolerance_source,
             "required_width_mm": self.required_width_mm,
             "status": self.status,
         }
@@ -508,10 +538,9 @@ class PathAmpacityRule(DRCRule):
             if spec.pulsed_a is not None and spec.pulse_duration_s is None:
                 results.add(self._unchecked_fusing_violation(spec))
 
-            binding = _ToleranceBinding(*self._resolve_tolerance(spec, design_rules, results))
+            binding = self._resolve_tolerance(spec, design_rules, results)
             tolerance_by_spec[id(spec)] = binding
-            tolerance, fallback = binding.pair()
-            screening = self._new_screening(spec, thermal, tolerance, binding.source)
+            screening = self._new_screening(spec, thermal, binding.tolerance, binding.source)
             self.screenings.append(screening)
 
             # A stitching via inside doubled copper carries no series current
@@ -551,7 +580,7 @@ class PathAmpacityRule(DRCRule):
                     group,
                     design_rules,
                     required_cache,
-                    tolerances=[(tolerance, fallback)],
+                    bindings=[binding],
                 )
                 elements.append(row)
                 if violation is not None:
@@ -587,8 +616,8 @@ class PathAmpacityRule(DRCRule):
                     credit_mm = span.credit_mm
                     effective_width_mm = actual_width_mm + credit_mm
                     location = self._span_midpoint(segment, span.t0, span.t1)
-                    derated_copper_mm, governing = self._screen_width(
-                        actual_width_mm, [(tolerance, fallback)]
+                    derated_copper_mm, governing, governing_source = self._screen_width(
+                        actual_width_mm, [binding]
                     )
                     derated_width_mm = derated_copper_mm + credit_mm
                     row = _WidthRow(
@@ -601,6 +630,8 @@ class PathAmpacityRule(DRCRule):
                         layer_class="external" if external else "internal",
                         wire_credit_mm=credit_mm,
                         location=location,
+                        tolerance=governing,
+                        tolerance_source=governing_source,
                     )
 
                     # Doubled copper is judged on its summed cross-section
@@ -663,8 +694,8 @@ class PathAmpacityRule(DRCRule):
 
     def _resolve_tolerance(
         self, spec: CurrentPathSpec, design_rules: DesignRules, results: DRCResults
-    ) -> tuple[TraceWidthTolerance | None, TraceWidthTolerance | None, str | None]:
-        """The tolerance judging ``spec``, its floor fallback, and where it came from.
+    ) -> _ToleranceBinding:
+        """The tolerance judging ``spec``, its floor fallback, and where each came from.
 
         Resolution order: the spec's ``trace_class`` entry in the sidecar
         (an undeclared class is an ``error``, and the chain continues so the
@@ -673,44 +704,64 @@ class PathAmpacityRule(DRCRule):
         named manufacturer with no recorded tolerance warns, once per
         resolved path, that only nominal width was checked; a bare
         ``DesignRules`` stays silent. ``apply_trace_width_tolerance=False``
-        short-circuits to nominal-only with no warning.
+        short-circuits to nominal-only with no warning. The fallback a
+        ``min_finished_width_mm`` entry defers to is the order default, else
+        the profile, and ``fallback_source`` names which (Issue #10839).
         """
+        none = _ToleranceBinding(None, None, None)
         if not self.apply_trace_width_tolerance:
-            return None, None, None
+            return none
         overrides = self.trace_width_tolerances
         process = design_rules.trace_width_tolerance
+        process_source = TOLERANCE_SOURCE_MANUFACTURER if process is not None else None
         if spec.trace_class is not None:
             entry = overrides.trace_classes.get(spec.trace_class) if overrides is not None else None
             if entry is not None:
-                fallback = overrides.default if overrides is not None else None
-                return entry, fallback or process, TOLERANCE_SOURCE_TRACE_CLASS
+                default = overrides.default if overrides is not None else None
+                fallback, fallback_source = (
+                    (default, TOLERANCE_SOURCE_ORDER_DEFAULT)
+                    if default is not None
+                    else (process, process_source)
+                )
+                return _ToleranceBinding(
+                    entry, fallback, TOLERANCE_SOURCE_TRACE_CLASS, fallback_source
+                )
             results.add(self._unknown_trace_class_violation(spec))
         if overrides is not None and overrides.default is not None:
-            return overrides.default, process, TOLERANCE_SOURCE_ORDER_DEFAULT
+            return _ToleranceBinding(
+                overrides.default, process, TOLERANCE_SOURCE_ORDER_DEFAULT, process_source
+            )
         if process is None and self.manufacturer_id is not None:
             results.add(self._tolerance_unavailable_violation(spec))
-        return process, None, TOLERANCE_SOURCE_MANUFACTURER if process is not None else None
+        return _ToleranceBinding(process, None, process_source)
 
     @staticmethod
     def _screen_width(
         artwork_width_mm: float,
-        tolerances: Sequence[tuple[TraceWidthTolerance | None, TraceWidthTolerance | None]],
-    ) -> tuple[float, TraceWidthTolerance | None]:
-        """The finished-width lower bound of ``artwork_width_mm`` and the tolerance giving it.
+        bindings: Sequence[_ToleranceBinding],
+    ) -> tuple[float, TraceWidthTolerance | None, str | None]:
+        """The finished-width lower bound of ``artwork_width_mm``, the tolerance giving it and
+        where that tolerance came from.
 
-        With several tolerances (an operating-case element shared by paths
-        of different trace classes) the smallest bound governs, so shared
-        copper is never screened more leniently than its strictest path.
+        With several bindings (an operating-case element shared by paths of
+        different trace classes) the smallest bound governs, so shared copper
+        is never screened more leniently than its strictest path. The
+        tolerance returned is the one whose bound actually produced the
+        figure -- a floor entry's fallback when the fallback governed, never
+        the superseded entry (Issue #10839); ``None`` when no tolerance did.
         """
         best_width = artwork_width_mm
         best_tolerance: TraceWidthTolerance | None = None
-        for tolerance, fallback in tolerances:
-            if tolerance is None:
+        best_source: str | None = None
+        judged = False
+        for binding in bindings:
+            if binding.tolerance is None:
                 continue
-            candidate = tolerance.derated_width_mm(artwork_width_mm, fallback=fallback)
-            if best_tolerance is None or candidate < best_width - 1e-12:
-                best_width, best_tolerance = candidate, tolerance
-        return best_width, best_tolerance
+            candidate, governing, source = binding.bound(artwork_width_mm)
+            if not judged or candidate < best_width - 1e-12:
+                best_width, best_tolerance, best_source = candidate, governing, source
+                judged = True
+        return best_width, best_tolerance, best_source
 
     @staticmethod
     def _new_screening(
@@ -733,14 +784,24 @@ class PathAmpacityRule(DRCRule):
 
     @staticmethod
     def _finish_screening(screening: dict[str, object], elements: list[_WidthRow]) -> str:
-        """Store ``elements`` and fold their worst status into the record."""
-        status = "pass"
-        for row in elements:
-            if row.status == MARGIN_NOMINAL_SHORTFALL:
-                status = MARGIN_NOMINAL_SHORTFALL
-                break
-            if row.status == MARGIN_FINISHED_WIDTH_SHORTFALL:
-                status = MARGIN_FINISHED_WIDTH_SHORTFALL
+        """Store ``elements`` and fold their worst status into the record.
+
+        The record is initialised from the path's binding before anything is
+        measured; a ``min_finished_width_mm`` entry may then have been
+        superseded by its fallback on every element, so the record's
+        ``tolerance`` / ``tolerance_source`` become those of the element that
+        decides its status (Issue #10839) -- the bound behind the width a
+        reader of the record's ``status`` will look at. Elements of one path
+        can be governed by different bounds, so each carries its own.
+        """
+        rank = {MARGIN_NOMINAL_SHORTFALL: 2, MARGIN_FINISHED_WIDTH_SHORTFALL: 1, "pass": 0}
+        worst = max(elements, key=lambda row: rank[row.status], default=None)
+        status = worst.status if worst is not None else "pass"
+        if worst is not None:
+            screening["tolerance"] = (
+                worst.tolerance.to_dict() if worst.tolerance is not None else None
+            )
+            screening["tolerance_source"] = worst.tolerance_source
         screening["elements"] = [row.to_dict() for row in elements]
         screening["status"] = status
         return status
@@ -748,19 +809,17 @@ class PathAmpacityRule(DRCRule):
     @staticmethod
     def _row_tolerances(
         element, tolerance_by_spec: dict[int, _ToleranceBinding]
-    ) -> list[tuple[TraceWidthTolerance | None, TraceWidthTolerance | None]]:
-        """The tolerances of every distinct path crossing an operating-case element."""
-        tolerances: list[tuple[TraceWidthTolerance | None, TraceWidthTolerance | None]] = []
+    ) -> list[_ToleranceBinding]:
+        """The bindings of every distinct path crossing an operating-case element."""
+        bindings: list[_ToleranceBinding] = []
         seen: set[int] = set()
         for cover in element.covers:
             key = id(cover.spec)
             if key in seen:
                 continue
             seen.add(key)
-            tolerances.append(
-                tolerance_by_spec.get(key, _ToleranceBinding(None, None, None)).pair()
-            )
-        return tolerances
+            bindings.append(tolerance_by_spec.get(key, _ToleranceBinding(None, None, None)))
+        return bindings
 
     def _screen_group(
         self,
@@ -768,9 +827,9 @@ class PathAmpacityRule(DRCRule):
         current_a: float,
         design_rules: DesignRules,
         required_cache: dict[bool, float],
-        tolerances: Sequence[tuple[TraceWidthTolerance | None, TraceWidthTolerance | None]],
+        bindings: Sequence[_ToleranceBinding],
         location: tuple[float, float],
-    ) -> tuple[_WidthRow, TraceWidthTolerance | None]:
+    ) -> _WidthRow:
         """Screen a parallel group layer by layer, at nominal and finished width.
 
         Each layer in :meth:`ParallelGroup.layer_widths` is derated on its
@@ -778,16 +837,19 @@ class PathAmpacityRule(DRCRule):
         capacity is the sum of the per-layer shares -- so a pinch on one
         layer still limits that layer (issues #8790, #9542) after derating.
         The row's scalar copper weight / requirement are ``None`` when the
-        layers disagree; ``members`` then carries each layer's own. The
-        returned tolerance is the one that reduces its layer the most.
+        layers disagree; ``members`` then carries each layer's own, with the
+        bound behind its derated figure. The row's ``tolerance`` is the one
+        that reduces its layer the most.
         """
         members: list[dict[str, object]] = []
+        member_tolerances: list[TraceWidthTolerance | None] = []
         artwork_total = derated_total = 0.0
         capacity = derated_capacity = 0.0
         requireds: set[float] = set()
         weights: set[float] = set()
         classes: set[str] = set()
         governing: TraceWidthTolerance | None = None
+        governing_source: str | None = None
         governing_ratio = math.inf
         for layer, width in group.layer_widths().items():
             external = self._is_external_layer(layer)
@@ -795,7 +857,7 @@ class PathAmpacityRule(DRCRule):
             if required is None:
                 required = self._required_width_mm(current_a, design_rules, external=external)
                 required_cache[external] = required
-            derated, tolerance = self._screen_width(width, tolerances)
+            derated, tolerance, source = self._screen_width(width, bindings)
             weight_oz = self._copper_weight_oz(design_rules, external=external)
             layer_class = "external" if external else "internal"
             members.append(
@@ -805,9 +867,12 @@ class PathAmpacityRule(DRCRule):
                     "copper_weight_oz": weight_oz,
                     "artwork_width_mm": width,
                     "derated_width_mm": derated,
+                    "tolerance": tolerance.to_dict() if tolerance is not None else None,
+                    "tolerance_source": source,
                     "required_width_mm": required,
                 }
             )
+            member_tolerances.append(tolerance)
             artwork_total += width
             derated_total += derated
             capacity += width / required if required > 0 else math.inf
@@ -818,7 +883,7 @@ class PathAmpacityRule(DRCRule):
             if tolerance is not None:
                 ratio = derated / width if width > 0 else 0.0
                 if governing is None or ratio < governing_ratio - 1e-12:
-                    governing, governing_ratio = tolerance, ratio
+                    governing, governing_source, governing_ratio = tolerance, source, ratio
         row = _WidthRow(
             kind="group",
             layer="+".join(str(member["layer"]) for member in members),
@@ -831,8 +896,11 @@ class PathAmpacityRule(DRCRule):
             derated_capacity=derated_capacity,
             location=location,
             members=tuple(members),
+            tolerance=governing,
+            tolerance_source=governing_source,
+            member_tolerances=tuple(member_tolerances),
         )
-        return row, governing
+        return row
 
     @staticmethod
     def _weight_clause(row: _WidthRow) -> str:
@@ -872,6 +940,25 @@ class PathAmpacityRule(DRCRule):
         return (
             f"artwork {artwork} = {row.artwork_width_mm:.3f}mm, "
             f"derated to {derated} = {row.derated_width_mm:.3f}mm"
+        )
+
+    @staticmethod
+    def _group_tolerance_clause(row: _WidthRow) -> str:
+        """The tolerance(s) behind a group's derated figures, for findings.
+
+        One clause when every layer's figure came from the same tolerance. A
+        layer's figure can come from another bound than its neighbour's -- a
+        class floor governs one layer and its fallback the next -- and then
+        each tolerance is named with the layer it derated (Issue #10839).
+        """
+        if row.tolerance is None:
+            return "the active tolerance"
+        if len({id(tolerance) for tolerance in row.member_tolerances}) <= 1:
+            return row.tolerance.describe()
+        return ", ".join(
+            f"{tolerance.describe()} on {member['layer']}"
+            for member, tolerance in zip(row.members, row.member_tolerances, strict=True)
+            if tolerance is not None
         )
 
     def _unknown_trace_class_violation(self, spec: CurrentPathSpec) -> DRCViolation:
@@ -1086,14 +1173,14 @@ class PathAmpacityRule(DRCRule):
         hi_a, lo_a = element.hi.current_a, element.lo.current_a
         if hi_a <= element.independent_a + eps:
             return
-        tolerances = self._row_tolerances(element, tolerance_by_spec or {})
-        fail_hi = self._case_failures(element, hi_a, design_rules, wire_areas, tolerances)
+        bindings = self._row_tolerances(element, tolerance_by_spec or {})
+        fail_hi = self._case_failures(element, hi_a, design_rules, wire_areas, bindings)
         if not fail_hi:
             return
         fail_keys: set[tuple] = set()
         if not element.direction_known:
             fail_lo = (
-                self._case_failures(element, lo_a, design_rules, wire_areas, tolerances)
+                self._case_failures(element, lo_a, design_rules, wire_areas, bindings)
                 if lo_a > element.independent_a + eps
                 else []
             )
@@ -1106,29 +1193,23 @@ class PathAmpacityRule(DRCRule):
                 )
             )
             if "row" in failure:
-                self._record_case_screening(
-                    case,
-                    element,
-                    failure["row"],
-                    failure["tolerance"],
-                    hi_a,
-                    tolerance_by_spec or {},
-                )
+                self._record_case_screening(case, element, failure["row"], hi_a)
 
     def _record_case_screening(
         self,
         case: OperatingCase,
         element,
         row: _WidthRow,
-        tolerance: TraceWidthTolerance | None,
         current_a: float,
-        tolerance_by_spec: dict[int, _ToleranceBinding],
     ) -> None:
         """Screening record for shared copper an operating case found wanting.
 
         One record per path crossing the element (a case finding's items
         already name the case and every path), carrying the element's row
-        and the combined current it was judged at.
+        and the combined current it was judged at. The record cites the
+        bound behind the row's figure -- the strictest among the paths
+        crossing the element -- and where that bound came from, which can be
+        another path's data (Issue #10839).
         """
         seen: set[int] = set()
         for cover in element.covers:
@@ -1136,10 +1217,10 @@ class PathAmpacityRule(DRCRule):
             if id(spec) in seen:
                 continue
             seen.add(id(spec))
-            binding = tolerance_by_spec.get(id(spec), _ToleranceBinding(None, None, None))
-            record = self._new_screening(spec, spec.thermal_design_current(), tolerance, None)
+            record = self._new_screening(
+                spec, spec.thermal_design_current(), row.tolerance, row.tolerance_source
+            )
             record["case"] = case.name
-            record["tolerance_source"] = binding.source
             record["case_current_a"] = current_a
             record["status"] = row.status
             record["elements"] = [row.to_dict()]
@@ -1151,14 +1232,15 @@ class PathAmpacityRule(DRCRule):
         current_a: float,
         design_rules: DesignRules,
         wire_areas: Sequence[tuple[WiredLeg, float]],
-        tolerances: Sequence[tuple[TraceWidthTolerance | None, TraceWidthTolerance | None]] = (),
+        bindings: Sequence[_ToleranceBinding] = (),
     ) -> list[dict]:
         """Where ``element`` cannot carry ``current_a``, as plain records.
 
         Width records (``group``, ``track``, ``joint``) carry the screened
-        :class:`_WidthRow` and its governing tolerance (Issue #10803): a
-        span fails at its finished-width lower bound as well as at nominal,
-        and the record's ``margin_status`` says which.
+        :class:`_WidthRow`, whose ``tolerance`` is the one that gave its
+        derated figure (Issue #10803): a span fails at its finished-width
+        lower bound as well as at nominal, and the record's ``margin_status``
+        says which.
         """
         ref = element.cover.ref
         kind = element.cover.kind
@@ -1177,12 +1259,12 @@ class PathAmpacityRule(DRCRule):
                 )
             return failures
         if kind == "group":
-            row, tolerance = self._screen_group(
+            row = self._screen_group(
                 ref,
                 current_a,
                 design_rules,
                 {},
-                tolerances,
+                bindings,
                 self._segment_midpoint(ref.branches[0][0]),
             )
             if not row.nominal_ok or not row.derated_ok:
@@ -1193,7 +1275,6 @@ class PathAmpacityRule(DRCRule):
                         "share": row.capacity if not row.nominal_ok else row.derated_capacity,
                         "location": row.location,
                         "row": row,
-                        "tolerance": tolerance,
                         "margin_status": row.status,
                     }
                 )
@@ -1221,7 +1302,7 @@ class PathAmpacityRule(DRCRule):
                 t0, t1 = span.t0, span.t1
             width = getattr(segment, "width", 0.0)
             effective = width + span.credit_mm
-            derated_copper, tolerance = self._screen_width(width, tolerances)
+            derated_copper, tolerance, source = self._screen_width(width, bindings)
             row = _WidthRow(
                 kind=kind,
                 layer=layer,
@@ -1232,6 +1313,8 @@ class PathAmpacityRule(DRCRule):
                 layer_class="external" if external else "internal",
                 wire_credit_mm=span.credit_mm,
                 location=self._span_midpoint(segment, t0, t1),
+                tolerance=tolerance,
+                tolerance_source=source,
             )
             if not row.nominal_ok or not row.derated_ok:
                 failures.append(
@@ -1247,7 +1330,6 @@ class PathAmpacityRule(DRCRule):
                         "oz": self._copper_weight_oz(design_rules, external=external),
                         "location": row.location,
                         "row": row,
-                        "tolerance": tolerance,
                         "margin_status": row.status,
                     }
                 )
@@ -1296,7 +1378,6 @@ class PathAmpacityRule(DRCRule):
         elif kind == "group":
             ref = element.cover.ref
             row: _WidthRow = failure["row"]
-            tolerance: TraceWidthTolerance | None = failure["tolerance"]
             shape_clause = f"{ref.shape} width {ref.width_mm:.3f}mm"
             if failure["margin_status"] == MARGIN_FINISHED_WIDTH_SHORTFALL:
                 message = (
@@ -1304,17 +1385,17 @@ class PathAmpacityRule(DRCRule):
                     f"the finished-width lower bound for {current_clause}: "
                     f"{self._group_widths_clause(row)} ({self._weight_clause(row)}), "
                     f"{self._requires_clause(row)}; provides {failure['share']:.0%} of the "
-                    f"requirement after {tolerance.describe() if tolerance else 'derating'}"
+                    f"requirement after {self._group_tolerance_clause(row)}"
                 )
             else:
                 message = (
                     f"{head}: {ref.describe()} too narrow for {current_clause}: {shape_clause} "
                     f"provides {failure['share']:.0%} of the IPC-2221 requirement"
                 )
-                if tolerance is not None:
+                if row.tolerance is not None:
                     message += (
                         f"; finished width {row.derated_width_mm:.3f}mm after "
-                        f"{tolerance.describe()}"
+                        f"{self._group_tolerance_clause(row)}"
                     )
             layer = ref.branches[0][0].layer
             actual, required_value = failure["share"], 1.0
@@ -1322,7 +1403,7 @@ class PathAmpacityRule(DRCRule):
         else:
             layer = failure["layer"]
             row = failure["row"]
-            tolerance = failure["tolerance"]
+            tolerance = row.tolerance
             layer_class = "external" if failure["external"] else "internal"
             width_clause = f"width {failure['width']:.3f}mm"
             if failure["leg"] is not None:
@@ -1380,7 +1461,7 @@ class PathAmpacityRule(DRCRule):
         design_rules: DesignRules,
         required_cache: dict[bool, float],
         *,
-        tolerances: Sequence[tuple[TraceWidthTolerance | None, TraceWidthTolerance | None]] = (),
+        bindings: Sequence[_ToleranceBinding] = (),
     ) -> tuple[DRCViolation | None, _WidthRow]:
         """Judge doubled copper on its effective cross-section (issues #8790, #9542).
 
@@ -1397,12 +1478,12 @@ class PathAmpacityRule(DRCRule):
         and the screened row for the path's screening record.
         """
         first = group.branches[0][0]
-        row, tolerance = self._screen_group(
+        row = self._screen_group(
             group,
             thermal.current_a,
             design_rules,
             required_cache,
-            tolerances,
+            bindings,
             self._segment_midpoint(first),
         )
         if row.nominal_ok and row.derated_ok:
@@ -1416,9 +1497,10 @@ class PathAmpacityRule(DRCRule):
                 f"{head} too narrow for {thermal.description}: {group.shape} width "
                 f"{group.width_mm:.3f}mm provides {row.capacity:.0%} of the IPC-2221 requirement"
             )
-            if tolerance is not None:
+            if row.tolerance is not None:
                 message += (
-                    f"; finished width {row.derated_width_mm:.3f}mm after {tolerance.describe()}"
+                    f"; finished width {row.derated_width_mm:.3f}mm after "
+                    f"{self._group_tolerance_clause(row)}"
                 )
             actual: float = row.capacity or 0.0
             margin_status = MARGIN_NOMINAL_SHORTFALL
@@ -1427,7 +1509,7 @@ class PathAmpacityRule(DRCRule):
                 f"{head} passes nominal artwork width but fails at the finished-width "
                 f"lower bound for {thermal.description}: {self._group_widths_clause(row)} "
                 f"({self._weight_clause(row)}), {self._requires_clause(row)}; derated by "
-                f"{tolerance.describe() if tolerance else 'the active tolerance'}, providing "
+                f"{self._group_tolerance_clause(row)}, providing "
                 f"{row.derated_capacity:.0%} of the requirement"
             )
             actual = row.derated_capacity or 0.0
