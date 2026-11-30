@@ -441,6 +441,9 @@ def run_check_command(args) -> int:
 
 def run_validate_command(args) -> int:
     """Handle validate command."""
+    if getattr(args, "firmware_target", None):
+        return _run_firmware_target(args)
+
     if getattr(args, "channel_intent", None) or getattr(args, "validate_netlist", None):
         return _run_channel_intent(args)
 
@@ -465,6 +468,7 @@ def run_validate_command(args) -> int:
         print(
             "Usage: kicad-tools validate --channel-intent <intent.json> <schematic|netlist> <pcb>"
         )
+        print("       kicad-tools validate --firmware-target <name> <spec.kct> [design] [pcb]")
         print("       kicad-tools validate --sync [options] <project>")
         print("       kicad-tools validate --sync [options] <schematic> <pcb>")
         print("       kicad-tools validate --connectivity [options] <pcb>")
@@ -550,6 +554,100 @@ def _run_channel_intent(args) -> int:
                 )
         print(f"Channel intent: {len(findings)} mismatches")
     return int(bool(findings))
+
+
+def _run_firmware_target(args) -> int:
+    import json
+    import sys
+    from dataclasses import asdict
+    from pathlib import Path
+
+    from kicad_tools.exceptions import KiCadToolsError
+    from kicad_tools.spec.parser import load_spec
+    from kicad_tools.validate.firmware_targets import check_firmware_target, spec_artifacts
+
+    if not args.firmware_target or any(
+        (
+            args.channel_intent,
+            args.sync,
+            args.connectivity,
+            args.consistency,
+            args.lvs,
+            args.placement,
+        )
+    ):
+        print("Select --firmware-target as the sole validation mode", file=sys.stderr)
+        return 2
+    specs = [Path(path) for path in args.validate_files if Path(path).suffix == ".kct"]
+    given = [Path(path) for path in args.validate_files if Path(path).suffix != ".kct"]
+    designs = [Path(path) for path in (args.validate_netlist, args.validate_schematic) if path]
+    designs += [path for path in given if path.suffix != ".kicad_pcb"]
+    boards = [Path(path) for path in (args.validate_pcb,) if path]
+    boards += [path for path in given if path.suffix == ".kicad_pcb"]
+    if len(specs) != 1 or len(designs) > 1 or len(boards) > 1:
+        print(
+            "Provide one .kct spec and at most one schematic or netlist and one .kicad_pcb",
+            file=sys.stderr,
+        )
+        return 2
+
+    try:
+        spec = load_spec(specs[0])
+        if spec.firmware is None:
+            raise ValueError(f"{specs[0]} declares no firmware targets")
+        schematic, board = spec_artifacts(spec, specs[0])
+        design = designs[0] if designs else schematic
+        pcb = boards[0] if boards else board
+        if design is None or pcb is None:
+            raise ValueError(
+                f"{specs[0]} names no schematic or board artifact; pass both paths explicitly"
+            )
+        pins = spec.firmware.pins_for(args.firmware_target)
+        findings = check_firmware_target(pins, args.firmware_target, design, pcb)
+    except (ValueError, OSError, RuntimeError, KiCadToolsError) as exc:
+        print(f"Firmware target check failed: {exc}", file=sys.stderr)
+        return 2
+
+    if args.validate_format == "json":
+        print(json.dumps({"findings": [asdict(f) for f in findings]}, indent=2, ensure_ascii=False))
+    else:
+        if args.validate_format != "summary":
+            for f in findings:
+                print(_format_finding(f))
+        print(
+            f"Firmware target {args.firmware_target}: {len(findings)} mismatches "
+            f"across {len(pins)} declared pins"
+        )
+    return int(bool(findings))
+
+
+def _format_finding(f) -> str:
+    from kicad_tools.validate.firmware_targets import (
+        FLOATING_UNMARKED,
+        MISSING_FOOTPRINT,
+        MISSING_PAD,
+        MISSING_PIN,
+        MISSING_SYMBOL,
+    )
+
+    def observed(net, no_connect=False):
+        if net is None:
+            return "unconnected"
+        return "no-connect" if no_connect else net
+
+    if f.reason in (MISSING_SYMBOL, MISSING_PIN):
+        schematic, board = "absent", "not compared"
+    elif f.reason in (MISSING_FOOTPRINT, MISSING_PAD):
+        schematic, board = observed(f.schematic, f.schematic_no_connect), "absent"
+    else:
+        schematic = observed(f.schematic, f.schematic_no_connect)
+        board = observed(f.pcb)
+    if f.reason == FLOATING_UNMARKED:
+        schematic = "floating, no marker"
+    return (
+        f"{f.target} {f.ref} pin {f.pin} ({f.pin_function}): expected {f.expected}, "
+        f"schematic {schematic}, board {board} [{f.reason}]"
+    )
 
 
 def run_validate_connectivity_command(args) -> int:
