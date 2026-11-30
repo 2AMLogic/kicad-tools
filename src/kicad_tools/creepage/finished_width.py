@@ -538,8 +538,9 @@ def _declared_paths(pcb_path: Path, source: str, manufacturer: str) -> dict | No
                     "message": (
                         f"The board's declared stack ({layers} layers, {outer_oz:g} oz outer "
                         f"copper) has no matching {manufacturer!r} profile entry; its clearance "
-                        f"floors come from the fallback {design_rules.outer_copper_oz:g} oz "
-                        f"preset ({design_rules.min_clearance_mm:.4f} mm min clearance) and it "
+                        f"floors come from the fallback "
+                        f"{profile.design_rules_key(layers, outer_oz)!r} preset "
+                        f"({design_rules.min_clearance_mm:.4f} mm min clearance) and it "
                         "inherits no profile 'trace_width_tolerance'. Only a current-paths "
                         "sidecar 'trace_width_tolerance' applies"
                     ),
