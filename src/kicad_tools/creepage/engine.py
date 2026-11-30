@@ -3596,6 +3596,11 @@ def compute_creepage_census(
 
         edge_geom = board_edge_geometry(pcb)
         perimeter = _external_perimeter(edge_geom)
+        cutouts = (
+            edge_geom.difference(perimeter)
+            if edge_geom is not None and perimeter is not None
+            else None
+        )
         for hv_num in edge_nets:
             parts = [unions[hv_num] for unions in layer_unions.values() if hv_num in unions]
             if not parts or edge_geom is None or edge_geom.is_empty:
@@ -3615,18 +3620,20 @@ def compute_creepage_census(
             hv_items = [it for li in layer_items.values() for it in li.get(hv_num, [])]
             edge_witness = _witness(hv_all, edge_geom, hv_items, "Edge.Cuts")
             if edge_witness is not None:
-                if perimeter is None:
-                    edge_witness["edge_boundary"] = "unclassified"
-                else:
+                edge_witness["edge_boundary"] = "unclassified"
+                if perimeter is not None and cutouts is not None:
                     from shapely.geometry import Point
 
                     edge_point = Point(edge_witness["point_b_mm"])
-                    edge_witness["edge_boundary"] = (
-                        "external_perimeter"
-                        if edge_point.distance(perimeter) <= _EPS
-                        else "interior_contour"
-                    )
-                    edge_witness["external_perimeter_clearance_mm"] = hv_all.distance(perimeter)
+                    on_perimeter = edge_point.distance(perimeter) <= _EPS
+                    on_cutout = not cutouts.is_empty and edge_point.distance(cutouts) <= _EPS
+                    # A shared vertex belongs to both rings; its label cannot
+                    # identify which physical boundary governs this witness.
+                    if on_perimeter != on_cutout:
+                        edge_witness["edge_boundary"] = (
+                            "external_perimeter" if on_perimeter else "interior_contour"
+                        )
+                        edge_witness["external_perimeter_clearance_mm"] = hv_all.distance(perimeter)
             if map_mode:
                 req_creep, req_clear, prov = _pair_requirement(hv_nets[hv_num], None, edge=True)
                 report.pairs.append(

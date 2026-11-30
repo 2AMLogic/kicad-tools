@@ -1411,6 +1411,33 @@ def test_edge_witness_distinguishes_profile_and_slot(tmp_path, slot, open_line, 
         assert witness["external_perimeter_clearance_mm"] == pytest.approx(9.0)
 
 
+@pytest.mark.parametrize("tip_x, boundary", [(112.5, "unclassified"), (113, "external_perimeter")])
+def test_edge_witness_at_shared_notch_and_cutout_vertex(tmp_path, tip_x, boundary):
+    from itertools import pairwise
+
+    # From the L_MAINS pad the nearest point is the re-entrant notch at
+    # (112.5, 108). A closed triangular cutout can end on that same point.
+    def lines(points):
+        return "\n".join(
+            f'(gr_line (start {x} {y}) (end {u} {v}) (layer "Edge.Cuts") (width 0.1))'
+            for (x, y), (u, v) in pairwise(points)
+        )
+
+    source = board_source(with_slot=False).replace(
+        '(gr_line (start 100 100) (end 140 100) (layer "Edge.Cuts") (width 0.1))',
+        lines([(100, 100), (108, 100), (112.5, 108), (117, 100), (140, 100)]),
+    )
+    cutout = lines([(tip_x, 108), (117.5, 108.5), (117.5, 110), (tip_x, 108)])
+    pcb = _load(tmp_path, source.rstrip()[:-1] + cutout + ")")
+    report = compute_creepage_census(pcb, resolve_hv_nets(pcb, "HV", _hv_map()), min_mm=2)
+    row = next(p for p in report.pairs if p.kind == "edge")
+    witness = row.to_dict()["witness"]
+    assert witness["point_b_mm"] == [12.5, 8.0]
+    assert row.clearance_mm == pytest.approx((1.5**2 + 1) ** 0.5)
+    assert witness["edge_boundary"] == boundary
+    assert ("external_perimeter_clearance_mm" in witness) == (boundary == "external_perimeter")
+
+
 def test_external_perimeter_keeps_disjoint_profiles_and_omits_their_cutouts():
     from shapely.geometry import box
     from shapely.ops import unary_union
