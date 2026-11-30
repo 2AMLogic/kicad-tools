@@ -49,7 +49,7 @@ def _skewed_pair_board(tmp_path):
     return pcb_path, ncm_path
 
 
-def _route(tmp_path, pcb_path, ncm_path, *extra: str) -> int:
+def _route(tmp_path, pcb_path, ncm_path, *extra: str, length_match: bool = True) -> int:
     from kicad_tools.cli.route_cmd import main as route_main
 
     return route_main(
@@ -58,7 +58,7 @@ def _route(tmp_path, pcb_path, ncm_path, *extra: str) -> int:
             "-o",
             str(tmp_path / "out.kicad_pcb"),
             "--differential-pairs",
-            "--length-match-diffpairs",
+            *(["--length-match-diffpairs"] if length_match else []),
             "--net-class-map",
             str(ncm_path),
             "--skip-drc",
@@ -89,6 +89,34 @@ class TestDefaultPathRunsSkewTuner:
         assert "LAYER ESCALATION SUMMARY" not in out
         assert out.count(_HEADER) == 1, out[-4000:]
         assert "Summary: 1 tuned" in out
+
+
+def test_length_match_respects_single_ended_opt_out_and_explicit_partner(tmp_path, capsys):
+    from kicad_tools.schema.pcb import PCB
+
+    pcb_path, ncm_path = _skewed_pair_board(tmp_path)
+    routing = json.loads(ncm_path.read_text())
+    routing["SIG_P"]["infer_diffpair"] = False
+    ncm_path.write_text(json.dumps(routing))
+
+    def saved_tracks():
+        return sorted(
+            (s.net_name, s.layer, s.start, s.end, s.width)
+            for s in PCB.load(tmp_path / "out.kicad_pcb").segments
+        )
+
+    assert _route(tmp_path, pcb_path, ncm_path, length_match=False) == 0
+    untuned = saved_tracks()
+    capsys.readouterr()
+    assert _route(tmp_path, pcb_path, ncm_path) == 0
+    assert saved_tracks() == untuned
+    assert "No differential pairs detected" in capsys.readouterr().out
+
+    routing["SIG_P"]["diffpair_partner"] = "SIG_N"
+    ncm_path.write_text(json.dumps(routing))
+    assert _route(tmp_path, pcb_path, ncm_path) == 0
+    assert "Summary: 1 tuned" in capsys.readouterr().out
+    assert saved_tracks() != untuned
 
 
 def _calls_in(func_name: str) -> set[str]:

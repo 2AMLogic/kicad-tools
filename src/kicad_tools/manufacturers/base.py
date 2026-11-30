@@ -8,7 +8,9 @@ manufacturer profiles that can be used across different fabrication houses.
 from __future__ import annotations
 
 import fnmatch
+import math
 from dataclasses import dataclass, field, replace
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -53,10 +55,12 @@ def load_design_rules_from_yaml(manufacturer_id: str) -> dict[str, DesignRules]:
     # Issue #10803: one process-level finished trace-width tolerance per
     # profile, attached to every stackup config the file defines.
     tolerance = load_trace_width_tolerance(manufacturer_id)
+    # DesignRules exposes the lower bound used by ampacity and its receipts.
+    lower = tolerance.lower_only() if tolerance is not None else None
 
     for config_name, config_data in data.get("design_rules", {}).items():
         config = dict(config_data)
-        config.setdefault("trace_width_tolerance", tolerance)
+        config.setdefault("trace_width_tolerance", lower)
         rules[config_name] = DesignRules(**config)
 
     return rules
@@ -163,13 +167,14 @@ TRACE_WIDTH_TOLERANCE_BASES: tuple[str, ...] = ("capability_page", "order_confir
 
 @dataclass(frozen=True)
 class TraceWidthTolerance:
-    """The lower bound on a trace's *finished* width, with provenance (Issue #10803).
+    """Finished trace-width bounds sharing one source and retrieval date.
 
     IPC-2221 ampacity is checked against the width drawn in the artwork, but
     the fab etches to a tolerance: JLCPCB publishes +/-20 % on track width,
     so a bar drawn at 5.50 mm may arrive at 4.40 mm. This model carries that
     bound so ``path_ampacity`` can screen a nominal pass against the copper
-    the board will actually have. Exactly one bound form is set:
+    the board will actually have. Each declaration has one lower bound and
+    can also specify an upper bound for etch and spacing checks.
 
     Attributes:
         minus_pct: Relative reduction, in percent of the artwork width
@@ -177,12 +182,16 @@ class TraceWidthTolerance:
         minus_mm: Absolute reduction in mm. Never negative.
         min_finished_width_mm: A confirmed finished-width floor in mm. It
             never inflates copper: a segment narrower than the floor falls
-            back to ``fallback`` (the process/order tolerance) instead.
+            back to ``fallback`` (the process/order tolerance) instead. Nor
+            does it make the screen stricter than that fallback: a segment
+            at or above the floor is held to the looser of the two.
         source: Where the figure comes from (a capability-page URL or an
             order-confirmation reference). Mandatory.
         basis: One of :data:`TRACE_WIDTH_TOLERANCE_BASES`.
         retrieved: ISO date the source was read. Mandatory.
         label: Optional short name of the fabricator or order, for messages.
+        plus_pct: Optional upper increase in percent of the artwork width.
+        plus_mm: Optional upper increase in mm, as an alternative to ``plus_pct``.
     """
 
     source: str
@@ -192,13 +201,13 @@ class TraceWidthTolerance:
     minus_mm: float | None = None
     min_finished_width_mm: float | None = None
     label: str = ""
+    plus_pct: float | None = None
+    plus_mm: float | None = None
 
     def __post_init__(self) -> None:
         """Reject a malformed or unattributed tolerance (fail closed).
 
-        Mirrors :class:`DfmThreshold`: provenance is mandatory per number, and
-        a tolerance with no bound, two bounds, or an out-of-range one is a
-        declaration error rather than something to coerce or ignore.
+        Require provenance, one lower bound and at most one upper bound.
         """
         import math
 
@@ -245,6 +254,24 @@ class TraceWidthTolerance:
                 "trace_width_tolerance 'min_finished_width_mm' must be positive, "
                 f"got {self.min_finished_width_mm}"
             )
+        if self.plus_pct is not None and self.plus_mm is not None:
+            raise ValueError("trace_width_tolerance may set only one of 'plus_pct' and 'plus_mm'")
+        if (upper := self.upper_bound) is not None:
+            if _finite(upper) < 0:
+                raise ValueError(f"trace_width_tolerance {upper!r} must be nonnegative")
+            if date.fromisoformat(self.retrieved).isoformat() != self.retrieved:
+                raise ValueError("retrieved must be a YYYY-MM-DD date")
+
+    @property
+    def upper_bound(self) -> str | None:
+        """Return the declared upper bound form, if the source gives one."""
+        if self.plus_pct is not None:
+            return "plus_pct"
+        return "plus_mm" if self.plus_mm is not None else None
+
+    def lower_only(self) -> TraceWidthTolerance:
+        """The declaration used by ampacity, including the source of its lower bound."""
+        return self if self.upper_bound is None else replace(self, plus_pct=None, plus_mm=None)
 
     @property
     def bound(self) -> str:
@@ -262,18 +289,46 @@ class TraceWidthTolerance:
         A ``min_finished_width_mm`` floor never inflates copper: a segment
         narrower than the floor is derated by ``fallback`` (the active
         process/order tolerance) instead, or left at its artwork width when
-        there is none. The other two forms reduce the artwork width and never
-        return a negative figure.
+        there is none. At or above the floor both figures are valid lower
+        bounds, so the looser one governs and a confirmation can only ever
+        relax the screen, never hold a wide trunk to the floor (Issue
+        #10835); with no ``fallback``, or one whose own floor does not apply
+        to this artwork, the floor alone is the bound. The other two forms
+        reduce the artwork width and never return a negative figure.
+        :meth:`derated_width_bound` returns the same figure together with the
+        tolerance that gave it.
+        """
+        return self.derated_width_bound(artwork_width_mm, fallback=fallback)[0]
+
+    def derated_width_bound(
+        self, artwork_width_mm: float, *, fallback: TraceWidthTolerance | None = None
+    ) -> tuple[float, TraceWidthTolerance | None]:
+        """:meth:`derated_width_mm`'s figure, and the tolerance whose bound gave it.
+
+        A finding cites the second element, so it names the data a reader has
+        to check (Issue #10839). Below a ``min_finished_width_mm`` floor the
+        figure is ``fallback``'s, and the fallback governs in turn: through its
+        own form or, if it is a floor this segment is below as well, not at
+        all. With no fallback the segment keeps its artwork width, which no
+        tolerance gave (``None``). At or above the floor the looser of the
+        floor and an *applicable* fallback bound governs (Issue #10835); a
+        fallback whose governing tolerance is ``None`` is inapplicable here
+        and cannot displace the floor. ``minus_pct`` and ``minus_mm`` always
+        govern their own figure.
         """
         if self.min_finished_width_mm is not None:
-            if artwork_width_mm >= self.min_finished_width_mm:
-                return self.min_finished_width_mm
+            if artwork_width_mm < self.min_finished_width_mm:
+                if fallback is not None:
+                    return fallback.derated_width_bound(artwork_width_mm)
+                return artwork_width_mm, None
             if fallback is not None:
-                return fallback.derated_width_mm(artwork_width_mm)
-            return artwork_width_mm
+                fallback_width, fallback_governing = fallback.derated_width_bound(artwork_width_mm)
+                if fallback_governing is not None and fallback_width > self.min_finished_width_mm:
+                    return fallback_width, fallback_governing
+            return self.min_finished_width_mm, self
         if self.minus_pct is not None:
-            return max(0.0, artwork_width_mm * (1.0 - self.minus_pct / 100.0))
-        return max(0.0, artwork_width_mm - float(self.minus_mm or 0.0))
+            return max(0.0, artwork_width_mm * (1.0 - self.minus_pct / 100.0)), self
+        return max(0.0, artwork_width_mm - float(self.minus_mm or 0.0)), self
 
     def describe(self) -> str:
         """The bound and its provenance, concisely, for findings and reports."""
@@ -287,7 +342,7 @@ class TraceWidthTolerance:
         return f"{bound} track-width tolerance ({where}: {self.source}, retrieved {self.retrieved})"
 
     def to_dict(self) -> dict[str, object]:
-        """The bound that is set plus its provenance, in the sidecar/YAML form."""
+        """Serialize the declared bounds and their shared provenance."""
         data: dict[str, object] = {
             self.bound: getattr(self, self.bound),
             "source": self.source,
@@ -296,6 +351,8 @@ class TraceWidthTolerance:
         }
         if self.label:
             data["label"] = self.label
+        if (upper := self.upper_bound) is not None:
+            data[upper] = getattr(self, upper)
         return data
 
     @classmethod
@@ -311,6 +368,8 @@ class TraceWidthTolerance:
             "minus_pct",
             "minus_mm",
             "min_finished_width_mm",
+            "plus_pct",
+            "plus_mm",
             "source",
             "basis",
             "retrieved",
@@ -335,6 +394,8 @@ class TraceWidthTolerance:
                 minus_mm=data.get("minus_mm"),
                 min_finished_width_mm=data.get("min_finished_width_mm"),
                 label=_text("label"),
+                plus_pct=data.get("plus_pct"),
+                plus_mm=data.get("plus_mm"),
             )
         except ValueError as e:
             raise ValueError(f"{where}: {e}") from e
@@ -661,6 +722,8 @@ class DesignRules:
     # ``None`` means no tolerance data is recorded for this fab: path ampacity
     # is checked at nominal artwork width only and says so.
     trace_width_tolerance: TraceWidthTolerance | None = None
+    # Overall plated slot length divided by tool diameter. None leaves slots ungraded.
+    min_plated_slot_length_width_ratio: float | None = None
 
     def __post_init__(self) -> None:
         """Enforce ``min_inner_clearance_mm <= min_clearance_mm`` (Issue #9113).
@@ -673,6 +736,9 @@ class DesignRules:
         rather than in the YAML loader, also covers ``dataclasses.replace``
         and hand-built profiles.
         """
+        ratio = self.min_plated_slot_length_width_ratio
+        if ratio is not None and (not math.isfinite(ratio) or ratio < 1):
+            raise ValueError("min_plated_slot_length_width_ratio must be finite and at least 1")
         inner = self.min_inner_clearance_mm
         if inner is not None and inner > self.min_clearance_mm:
             raise ValueError(
@@ -760,6 +826,7 @@ class DesignRules:
             "blind_buried_vias_supported": self.blind_buried_vias_supported,
             "micro_vias_supported": self.micro_vias_supported,
             "trace_width_warning_mm": self.trace_width_warning_mm,
+            "min_plated_slot_length_width_ratio": self.min_plated_slot_length_width_ratio,
             "trace_width_tolerance": (
                 self.trace_width_tolerance.to_dict()
                 if self.trace_width_tolerance is not None
@@ -865,6 +932,36 @@ class PartsLibrary:
         return self.search_url_template.format(part_number=part_number)
 
 
+# Relative window for matching a declared board thickness to a nominal ordering
+# thickness: a stackup summed from layer entries (e.g. 1.589 mm) is still a
+# nominal 1.6 mm order.
+THICKNESS_MATCH_REL_TOL = 0.03
+
+
+def thickness_close(actual_mm: float, nominal_mm: float) -> bool:
+    """True when a declared board thickness is within 3 % of a nominal one."""
+    return abs(actual_mm - nominal_mm) <= THICKNESS_MATCH_REL_TOL * nominal_mm
+
+
+@dataclass(frozen=True)
+class CopperOrder:
+    """One orderable ``(outer, inner)`` copper build tied to a board thickness.
+
+    ``source_url`` / ``verified_on`` record where and when the fab's capability
+    for this build was read (Issue #10983).  Both are ``None`` when the entry
+    carries no recorded provenance; a receipt then claims none.
+    """
+
+    outer_oz: float
+    inner_oz: float
+    source_url: str | None = None
+    verified_on: str | None = None
+
+    @property
+    def option(self) -> tuple[float, float]:
+        return (self.outer_oz, self.inner_oz)
+
+
 @dataclass
 class ManufacturerProfile:
     """Complete manufacturer profile with all capabilities."""
@@ -930,6 +1027,10 @@ class ManufacturerProfile:
     # Versioned per-stackup DFM threshold table with per-number provenance
     # (Issue #8839).  ``None`` => this fab has no table (checks unchanged).
     dfm_thresholds: DfmThresholdTable | None = None
+    # Orderable options tied to a nominal thickness, separate from measured DFM floors.
+    copper_orders_by_size: dict[tuple[int, float], tuple[CopperOrder, ...]] = field(
+        default_factory=dict
+    )
 
     def get_dfm_entry(self, layers: int, outer_oz: float, inner_oz: float) -> DfmEntry | None:
         """Strict DFM-table lookup; ``None`` for an uncovered stackup (fail closed)."""
@@ -1035,11 +1136,14 @@ class ManufacturerProfile:
             )
         return effective
 
-    def copper_options(self, layers: int) -> list[tuple[float, float]]:
+    def copper_options(
+        self, layers: int, board_thickness_mm: float | None = None
+    ) -> list[tuple[float, float]]:
         """Distinct ``(outer_oz, inner_oz)`` builds the profile offers for a layer count.
 
         Derived from the ``<N>layer_*`` design-rule entries so the stackup-vs-order
         preflight check (issue #7209) compares against what the fab provides.
+        A nominal thickness also selects any verified thickness-specific orders.
         """
         prefix = f"{layers}layer_"
         options: list[tuple[float, float]] = []
@@ -1048,7 +1152,44 @@ class ManufacturerProfile:
                 opt = (float(rules.outer_copper_oz), float(rules.inner_copper_oz))
                 if opt not in options:
                     options.append(opt)
+        if board_thickness_mm is not None:
+            for (n_layers, nominal), orders in self.copper_orders_by_size.items():
+                if n_layers != layers or not thickness_close(board_thickness_mm, nominal):
+                    continue
+                for order in orders:
+                    if order.option not in options:
+                        options.append(order.option)
         return options
+
+    def copper_order_thicknesses(self, layers: int, option: tuple[float, float]) -> list[float]:
+        """Nominal board thicknesses (mm) at which a thickness-keyed order is offered.
+
+        Empty when ``option`` is not in ``copper_orders_by_size`` for ``layers``
+        (e.g. it comes from ``design_rules`` and applies at every thickness).
+        """
+        return sorted(
+            nominal
+            for (n_layers, nominal), orders in self.copper_orders_by_size.items()
+            if n_layers == layers and any(order.option == option for order in orders)
+        )
+
+    def copper_order_entry(
+        self, layers: int, option: tuple[float, float], board_thickness_mm: float | None
+    ) -> CopperOrder | None:
+        """The thickness-keyed order offering ``option`` at this board thickness.
+
+        ``design_rules`` builds apply at every thickness and record no
+        provenance, so a build only they offer returns ``None`` (Issue #10983).
+        """
+        if board_thickness_mm is None:
+            return None
+        for (n_layers, nominal), orders in self.copper_orders_by_size.items():
+            if n_layers != layers or not thickness_close(board_thickness_mm, nominal):
+                continue
+            for order in orders:
+                if order.option == option:
+                    return order
+        return None
 
     def get_part_search_url(self, part_number: str) -> str | None:
         """Get URL to search for a part in manufacturer's library."""

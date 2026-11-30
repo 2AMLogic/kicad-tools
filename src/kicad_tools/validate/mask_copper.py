@@ -24,10 +24,18 @@ same-net pour) is also declarable through a ``MaskEscapeIntent``.
 ``<net relation>`` is one of
 
 - ``same-net own-pad entry`` -- the conductor shares the opening owner's net
-  and terminates inside the opening: for ``segment``/``arc`` conductors one of
-  the conductor's endpoints (the farthest-apart pair of boundary points of its
-  copper, i.e. the rounded track caps) lies within the opening; for a ``via``
-  its center stands in for an endpoint. This is a track entering or leaving its
+  and has an endpoint in or on the opening. Straight segments use their
+  authored endpoints. Without source endpoints, segments and arcs use the
+  farthest pair of points on the conductor boundary. A via uses its center.
+  An endpoint exactly on the opening boundary counts as in it (a closed-set
+  test): an escape that stops on its own pad's edge is the pad's own escape,
+  and the repairer carries it on into the pad as one (issue #9939). A
+  strict test withholds that repair (measured on the pinned image, issue
+  #11038). ``_within_own_pad`` condition 4 is stricter -- an edge-sitting
+  end is not inside the pad -- so such a finding reads ``own-pad entry`` and
+  keeps its measured verdict, which is the intended pairing: the label says
+  what the copper is, the class whether it is clean.
+  This is a track entering or leaving its
   own pad, the shape a fab reports when the exposure is the pad's own escape.
 - ``same-net pass-through`` -- same net, but no endpoint inside: the track
   passes or bends across the opening without terminating there.
@@ -1830,7 +1838,7 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
     # The shapely.geometry stubs error is consumed at the first import site
     # (_conductor_endpoints above); a second ignore here would read as unused.
     from shapely import STRtree
-    from shapely.geometry import GeometryCollection, box
+    from shapely.geometry import GeometryCollection, MultiPoint, box
     from shapely.ops import nearest_points, unary_union
 
     binding = source_binding(geometry)
@@ -2184,7 +2192,7 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                 owner_ref = owner_items[0].get("pad_ref") if single_pad_owner else None
                 own_pad_entry = None
                 if same_net and single_pad_owner and item["kind"] in ("segment", "arc", "via"):
-                    # Endpoint within the opening = the conductor terminates
+                    # Endpoint in or on the opening = the conductor terminates
                     # at its own pad (own-pad entry); otherwise it merely
                     # passes or bends through (pass-through). A via has no
                     # endpoint; its center stands in for one (docstring).
@@ -2193,7 +2201,8 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                     else:
                         endpoint = endpoint_cache.get(identity)
                         if endpoint is None:
-                            endpoint = _conductor_endpoints(copper)
+                            ends = item.get("endpoints_mm")
+                            endpoint = MultiPoint(ends) if ends else _conductor_endpoints(copper)
                             endpoint_cache[identity] = endpoint
                     own_pad_entry = (
                         bool(opening.intersects(endpoint)) if endpoint is not None else False

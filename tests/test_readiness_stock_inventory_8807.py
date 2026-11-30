@@ -387,6 +387,24 @@ def test_default_cache_path_is_pinned_by_env_under_redirected_xdg(tmp_path, monk
     assert "1 of 1 assigned item(s) verified against offline catalog" in values.message
 
 
+def test_pin_survives_repeated_checks_on_one_default_checker(tmp_path, monkeypatch):
+    """Lazy parts-cache memoisation must not turn "nothing injected" into "injected".
+
+    The first catalog-consulting check builds the default cache; a second check
+    on the same instance must still resolve the env-pinned catalog (#10655).
+    """
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "redirected"))
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    _give_host_catalog(shared, "hit", [_row("C999")])
+    monkeypatch.setenv(CATALOG_ENV_VAR, str(shared / "jlcparts.sqlite3"))
+
+    checker = _checker_on_default_cache(tmp_path, [("R1", "C999")])
+    for _ in range(2):
+        assert checker.check_bom_lcsc_stock().data["sources"]["offline_catalog"] == "hit"
+        assert checker._check_bom_lcsc_values().status == "OK"
+
+
 def test_injected_cache_keeps_its_own_catalog_whatever_the_pin(tmp_path, monkeypatch):
     """The pin is for the default path: an injected ``parts_cache`` stays hermetic."""
     shared = tmp_path / "shared"

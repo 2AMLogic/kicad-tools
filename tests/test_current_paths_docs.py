@@ -334,8 +334,11 @@ def test_burst_illustration_is_what_the_checker_sizes_the_feed_for() -> None:
     rms = math.sqrt(duty * peak**2 + (1 - duty) * between**2)
     assert (float(published["base"]), float(published["peak"])) == pytest.approx((between, peak))
     assert float(published["rms"]) == pytest.approx(rms, abs=0.005)
-    (finding,) = _case_findings(specs, [case])
-    assert finding.severity == "error"
+    findings = _case_findings(specs, [case])
+    (finding,) = [v for v in findings if v.severity == "error"]
+    (missing,) = [v for v in findings if v.severity == "warning"]
+    assert "pulse_duration_s" in missing.message
+    assert set(missing.items) >= {"burst", "VOUT_LOAD", "VOUT_HOLDUP"}
     assert f"combined {rms:.4g}A" in finding.message
     assert finding.location == pytest.approx(FEED_MIDPOINT)
 

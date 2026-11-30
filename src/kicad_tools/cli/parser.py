@@ -22,6 +22,11 @@ from kicad_tools.cli.check_categories import CHECK_CATEGORIES
 from kicad_tools.cli.commands.readiness import add_readiness_voltage_map
 from kicad_tools.cli.copper_weight import add_check_copper_argument
 from kicad_tools.cli.export_cmd import (
+    EXPOSED_SPACE_REDUCTION_HELP,
+    EXPOSED_SPACE_REDUCTION_SOURCE_HELP,
+    EXPOSED_SPACE_SCREEN_HELP,
+    EXPOSED_SPACE_TARGET_HELP,
+    EXPOSED_SPACE_TARGET_SOURCE_HELP,
     STACKUP_ID_CHOICES,
     STACKUP_ID_HELP,
     USE_PROJECT_RULES_HELP,
@@ -241,6 +246,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_creepage_parser(subparsers)
     _add_finished_width_parser(subparsers)
     _add_creepage_export_rules_parser(subparsers)
+    _add_creepage_coverage_parser(subparsers)
     _add_voltage_map_merge_parser(subparsers)
     _add_sch_parser(subparsers)
     _add_pcb_parser(subparsers)
@@ -956,10 +962,9 @@ def _add_creepage_parser(subparsers) -> None:
         metavar=("NET_A", "NET_B"),
         default=None,
         help=(
-            "Limited diagnostic: measure ONLY this exact, unordered conductor pair "
-            "(repeatable; a reversed duplicate is measured once).  Neither net needs "
-            "to be HV, and no census, board-edge row or implicit 0 V comparison is "
-            "made.  Combine with --voltage-map for one operating state: a selected "
+            "Measure this unordered pair (repeatable). Use '<board edge>' as an endpoint "
+            "to compare copper with Edge.Cuts at the configured edge voltage. "
+            "Neither conductor needs to be HV. Combine with --voltage-map: a selected "
             "net absent from the map is reported as unmeasurable (an explicit 0 is "
             "valid).  Unknown nets and pairs with no measurable path are named and "
             "exit non-zero, as does a measured violation.  Table and JSON output are "
@@ -1079,6 +1084,98 @@ def _add_creepage_export_rules_parser(subparsers) -> None:
         help="Print the derived netclasses + rules without writing any files.",
     )
     add_format_flag(p)
+
+
+def _add_creepage_coverage_parser(subparsers) -> None:
+    """Add creepage-coverage parser (coverage preflight for a grouped review, #10909).
+
+    A NEW SIBLING top-level command (like ``creepage-export-rules``): the flat
+    ``kct creepage <pcb>`` census takes a board as its first positional, so it
+    cannot grow subcommands without breaking its documented invocation.  The
+    command measures nothing; it lists the changed-copper nets of a board
+    revision and the changed-net/peer pairs a ``--pair-groups`` selection
+    never requests.
+    """
+    p = subparsers.add_parser(
+        "creepage-coverage",
+        help=(
+            "Coverage preflight for a grouped creepage review of a board revision: "
+            "changed-copper nets and the changed-net/peer pairs a --pair-groups "
+            "selection never requests (Issue #10909)"
+        ),
+    )
+    p.add_argument(
+        "old",
+        metavar="OLD",
+        help="Board before the revision: a .kicad_pcb path or a git REV:path spec",
+    )
+    p.add_argument(
+        "new",
+        metavar="NEW",
+        help="Board after the revision: a .kicad_pcb path or a git REV:path spec",
+    )
+    p.add_argument(
+        "--peers",
+        metavar="FILE",
+        action="append",
+        required=True,
+        help=(
+            "Required-peer declaration, repeatable: a JSON object mapping group name "
+            'to a list of net names, e.g. {"storage": ["/CHG", "/SRC_NEG"], "line": '
+            '["/FUSED_LINE"], "edge": ["<board edge>"]}. Every changed-copper net must '
+            "be compared with every member (itself excepted); <board edge> names the "
+            "board outline. A --pair-groups file is accepted too: its groups are the "
+            "peers and its comparisons are ignored."
+        ),
+    )
+    p.add_argument(
+        "--pair-groups",
+        metavar="FILE",
+        action="append",
+        help=(
+            "The selection under review, in the `kct creepage --pair-groups` format "
+            "(repeatable). Its expanded comparisons, plus any --pair, are what the "
+            "required pairs are checked against."
+        ),
+    )
+    p.add_argument(
+        "--pair",
+        dest="pairs",
+        nargs=2,
+        action="append",
+        metavar=("NET_A", "NET_B"),
+        default=None,
+        help="Explicit pair of the selection (repeatable), as in `kct creepage --pair`.",
+    )
+    p.add_argument(
+        "--state",
+        action="append",
+        default=[],
+        metavar="NAME=VOLTAGE_MAP.json",
+        help=(
+            "Selected operating state, repeatable: a `kct creepage --voltage-map` file "
+            "in which every endpoint of a requested pair must have a potential. A "
+            "requested pair whose net is absent from a state is missing_voltage in "
+            "that state; without --state no potential is checked."
+        ),
+    )
+    p.add_argument(
+        "--fail-on-missing",
+        dest="fail_on_missing",
+        action="store_true",
+        help=(
+            "Exit 2 when any required pair is missing (for CI). Default exits 0, so an "
+            "intentional partial screen keeps working; the report is identical either way."
+        ),
+    )
+    add_format_flag(
+        p,
+        help_text=(
+            "Output format (default: text).  json emits one JSON document on stdout "
+            "with changed_nets, required_pairs and missing_pairs "
+            '(errors surface as {"error": ...}, exit codes unchanged)'
+        ),
+    )
 
 
 def _add_voltage_map_merge_parser(subparsers) -> None:
@@ -11001,6 +11098,36 @@ def _add_export_parser(subparsers) -> None:
         dest="export_verify_reviewed_copper",
         action="store_true",
         help=VERIFY_REVIEWED_COPPER_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-reduction",
+        dest="export_exposed_space_reduction_pct",
+        type=float,
+        default=None,
+        metavar="PCT",
+        help=EXPOSED_SPACE_SCREEN_HELP + ". " + EXPOSED_SPACE_REDUCTION_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-target",
+        dest="export_exposed_space_target_mm",
+        type=float,
+        default=None,
+        metavar="MM",
+        help=EXPOSED_SPACE_TARGET_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-reduction-source",
+        dest="export_exposed_space_reduction_source",
+        default=None,
+        metavar="TEXT",
+        help=EXPOSED_SPACE_REDUCTION_SOURCE_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-target-source",
+        dest="export_exposed_space_target_source",
+        default=None,
+        metavar="TEXT",
+        help=EXPOSED_SPACE_TARGET_SOURCE_HELP,
     )
     export_parser.add_argument(
         "--format",

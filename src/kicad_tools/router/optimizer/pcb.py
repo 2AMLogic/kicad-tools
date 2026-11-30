@@ -536,6 +536,40 @@ _PAD_VIOLATION_CATEGORIES = frozenset(
 _STALE_FILL_RULES = frozenset({"clearance_segment_zone"})
 
 
+# Issue #10935: the mask screen's per-opening keys.  The referee emits one
+# ``mask_to_copper@<mask layer>:<opening uuid>`` entry per exposed opening --
+# the same keys the pour-slot cleanup referee compares (#10883) -- so the
+# per-net gate can reject a rewrite that clears an exposure at one opening
+# and creates one at another, which the ``mask_to_copper`` total cannot see.
+_MASK_OPENING_PREFIX = "mask_to_copper@"
+
+
+def _protected_keys(counts: dict[str, int]) -> set[str]:
+    """Every count the per-net gate must never see grow: the pad-violation
+    categories, plus each per-opening mask key ``counts`` holds."""
+    return set(_PAD_VIOLATION_CATEGORIES) | {
+        k for k in counts if k.startswith(_MASK_OPENING_PREFIX)
+    }
+
+
+def _regressed_counts(before: dict[str, int], after: dict[str, int]) -> dict[str, int]:
+    """Per-rule counts ``after`` holds above ``before``.
+
+    Issue #10935: a per-opening mask key (``mask_to_copper@<opening>``) is
+    reported only while its category total did not rise.  Once it did,
+    ``mask_to_copper`` already names the regression and the opening keys would
+    list the same findings again; when the total is flat they are the only
+    thing that can name the opening the rewrite newly exposed -- the same
+    rule the pour-slot referee's reason follows (Issue #10883).
+    """
+    grew = {
+        k: n - before.get(k, 0)
+        for k, n in after.items()
+        if k != "__total__" and n > before.get(k, 0)
+    }
+    return {k: n for k, n in grew.items() if "@" not in k or k.partition("@")[0] not in grew}
+
+
 def _run_drc_error_count_by_category(
     pcb_text: str,
     manufacturer: str,
@@ -576,6 +610,13 @@ def _run_drc_error_count_by_category(
     --mfr`` reports it.  ``None`` (the default) keeps the pre-#9748 referee;
     a screen that cannot model the board contributes nothing and reports
     ``not_evaluated`` through its ``status``.
+
+    Issue #10935: with a screen, the ``mask_to_copper`` total is also broken
+    down into one ``mask_to_copper@<mask layer>:<opening uuid>`` key per
+    exposed opening (the pour-slot referee's keys, Issue #10883).  The keys
+    sum to the category and are not added to ``__total__``; they let the
+    rollback gate reject an exposure that *moved* to another opening at a flat
+    total.
     """
     import shutil
     from dataclasses import replace
@@ -650,10 +691,15 @@ def _run_drc_error_count_by_category(
         # counts nothing when the snapshot cannot model the board, and says so
         # through the screen's ``status`` (read by the summary line).
         if mask_screen is not None:
-            mask_findings = mask_screen.count(tmp_path, pcb)
+            mask_findings = mask_screen.count_by_opening(tmp_path, pcb)
             if mask_findings:
-                counts["mask_to_copper"] = counts.get("mask_to_copper", 0) + mask_findings
-                counts["__total__"] += mask_findings
+                total = sum(mask_findings.values())
+                counts["mask_to_copper"] = counts.get("mask_to_copper", 0) + total
+                counts["__total__"] += total
+                # Issue #10935: the same findings keyed by opening, a
+                # breakdown of the category above rather than more findings.
+                for opening, n in mask_findings.items():
+                    counts[f"{_MASK_OPENING_PREFIX}{opening}"] = n
         return counts
     finally:
         shutil.rmtree(scratch_dir, ignore_errors=True)
@@ -671,11 +717,13 @@ def _pad_violations_grew(
     show-stopper (the route literally crosses a pad), so any growth in
     ``clearance_pad_segment`` or ``clearance_pad_via`` triggers
     rollback regardless of what other categories did.
+
+    Issue #10935: the mask screen's per-opening keys count the same way, so
+    a rewrite that clears an exposure at one opening and creates one at
+    another is a swap too -- the ``mask_to_copper`` total is flat, the
+    opening that newly acquired a finding is not.
     """
-    for category in _PAD_VIOLATION_CATEGORIES:
-        if after.get(category, 0) > before.get(category, 0):
-            return True
-    return False
+    return any(after.get(key, 0) > before.get(key, 0) for key in _protected_keys(after))
 
 
 def _segment_multiset(segs: list[Segment]) -> Counter:
@@ -1246,8 +1294,10 @@ def optimize_pcb(
     a manufacturer mask policy (JLCPCB family) the referee additionally
     screens ``mask_to_copper`` conservatively over the pure mask snapshot
     (Issue #9748), and growth in that category rolls back the same way --
-    or the summary reports the rule not evaluated when the snapshot cannot
-    model the board.  If the rollback loop cannot reach baseline, nets are
+    per opening, so a rewrite that moves an exposure from one opening to
+    another at a flat total is rolled back too (Issue #10935) -- or the
+    summary reports the rule not evaluated when the snapshot cannot model the
+    board.  If the rollback loop cannot reach baseline, nets are
     re-admitted one at a time and only those that keep the board at
     baseline are kept (Issue #8367); if none qualifies, all changed nets
     are reverted.
@@ -1492,10 +1542,13 @@ def optimize_pcb(
                 # error count *or* shrinks a pad-violation category (even
                 # when the total is flat).  The previous gate
                 # ``trial_errors < full_errors`` missed category swaps.
+                # Issue #10935: a per-opening mask count shrinking counts the
+                # same way -- reverting the swap above removes the exposure the
+                # rewrite created, which the category total never showed.
                 trial_total = trial_counts["__total__"]
                 pad_shrunk = any(
-                    trial_counts.get(c, 0) < current_counts.get(c, 0)
-                    for c in _PAD_VIOLATION_CATEGORIES
+                    trial_counts.get(k, 0) < current_counts.get(k, 0)
+                    for k in _protected_keys(current_counts)
                 )
                 if trial_total < full_errors or pad_shrunk:
                     # Reverting this net helped -- keep original segments
@@ -1504,11 +1557,7 @@ def optimize_pcb(
                     rolled_back_nets.add(net)
                     # Issue #8207: what disappeared by reverting this net is
                     # what its rewrite introduced.
-                    net_violations[net] = {
-                        c: n - trial_counts.get(c, 0)
-                        for c, n in current_counts.items()
-                        if c != "__total__" and n > trial_counts.get(c, 0)
-                    }
+                    net_violations[net] = _regressed_counts(trial_counts, current_counts)
                     full_errors = trial_total
                     current_counts = trial_counts
 
@@ -1530,11 +1579,7 @@ def optimize_pcb(
             if full_errors > baseline_errors or _pad_violations_grew(
                 baseline_counts, current_counts
             ):
-                above_rules = {
-                    c: n - baseline_counts.get(c, 0)
-                    for c, n in current_counts.items()
-                    if c != "__total__" and n > baseline_counts.get(c, 0)
-                }
+                above_rules = _regressed_counts(baseline_counts, current_counts)
                 changed_nets = [n for n in proposed if proposed[n] != original[n]]
                 prev_rolled = set(rolled_back_nets)
                 final = {n: original[n] for n in proposed}
@@ -1560,11 +1605,7 @@ def optimize_pcb(
                         net_violations.pop(net, None)
                     else:
                         rolled_back_nets.add(net)
-                        net_violations[net] = {
-                            c: n - baseline_counts.get(c, 0)
-                            for c, n in trial_counts.items()
-                            if c != "__total__" and n > baseline_counts.get(c, 0)
-                        }
+                        net_violations[net] = _regressed_counts(baseline_counts, trial_counts)
                 # Recount nets_rolled_back from scratch (greedy phase counts
                 # are superseded by the rebuild).
                 stats.nets_rolled_back += len(rolled_back_nets - prev_rolled) - len(

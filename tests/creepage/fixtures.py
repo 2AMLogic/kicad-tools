@@ -817,3 +817,72 @@ def board_edge_contour_source(
     )
     parts.append(")\n")
     return "".join(parts)
+
+
+# ---------------------------------------------------------------------------
+# Coverage-preflight revisions (Issue #10909)
+# ---------------------------------------------------------------------------
+
+_COVERAGE_HEADER = """\
+(kicad_pcb
+  (version 20240108)
+  (generator "test_creepage")
+  (general (thickness 1.6))
+  (paper "A4")
+  (layers
+    (0 "F.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+  (net 1 "/CHG")
+  (net 2 "/STORAGE_POS")
+  (net 3 "/SRC_NEG")
+  (net 4 "/FUSED_LINE")
+  (net 5 "/REF_COND")
+  (net 6 "NOCU")
+"""
+
+# (pad reference, net number, net name, x) of the five power pads; NOCU is
+# declared (net 6) and carries no copper.
+_COVERAGE_PADS = (
+    ("U1", 1, "/CHG", 104),
+    ("U2", 2, "/STORAGE_POS", 110),
+    ("U3", 3, "/SRC_NEG", 116),
+    ("U4", 4, "/FUSED_LINE", 122),
+    ("U5", 5, "/REF_COND", 128),
+)
+
+
+def _coverage_track(x: float, y: float, net_number: int, net_name: str, width: float, uid: str):
+    return (
+        f'  (segment (start {x} {y}) (end {x + 4} {y}) (width {width}) (layer "F.Cu") '
+        f'(uuid "{uid}") (net {net_number} "{net_name}"))\n'
+    )
+
+
+def board_coverage_revisions_source(*, new_drops: str = "") -> tuple[str, str]:
+    """Two revisions of a five-net power board for the coverage preflight (#10909).
+
+    OLD: ``/CHG``, ``/STORAGE_POS``, ``/SRC_NEG``, ``/FUSED_LINE`` and
+    ``/REF_COND`` each carry one 2x2 mm F.Cu pad and a 0.5 mm track above it;
+    ``NOCU`` is declared and has no copper.  NEW: the ``/CHG`` track is widened
+    to 1.0 mm and ``/SRC_NEG`` gains a second track, so exactly those two nets
+    changed copper.  ``new_drops`` names a net whose pad and tracks the NEW
+    revision loses entirely (the net stays declared but carries no copper).
+    """
+    revisions = []
+    for revised in (False, True):
+        parts = [_COVERAGE_HEADER, _OUTLINE]
+        for ref, net_number, net_name, x in _COVERAGE_PADS:
+            if revised and net_name == new_drops:
+                continue
+            parts.append(_footprint(ref, x, 110, net_number, net_name))
+            width = "1.0" if revised and net_name == "/CHG" else "0.5"
+            parts.append(_coverage_track(x, 105, net_number, net_name, width, f"{ref}-track"))
+            if revised and net_name == "/SRC_NEG":
+                parts.append(_coverage_track(x, 107, net_number, net_name, "0.5", f"{ref}-added"))
+        parts.append(")\n")
+        revisions.append("".join(parts))
+    return revisions[0], revisions[1]

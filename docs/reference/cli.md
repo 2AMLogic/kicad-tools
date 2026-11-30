@@ -33,8 +33,9 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `drc` | Parse DRC reports with manufacturer rules |
 | | `check` | Pure Python DRC (no kicad-cli) |
 | | `creepage` | HV creepage/clearance census (surface-path distance) |
-| | `finished-width` | Screen nominal and maximum finished track widths for physical and voltage-dependent spacing |
+| | `finished-width` | Screen nominal and maximum finished track widths for physical and voltage-dependent spacing, and re-resolve declared current paths across finished widths |
 | | `creepage-export-rules` | Export voltage-domain netclasses + pairwise HV clearance rules so kicad-cli DRC enforces creepage |
+| | `creepage-coverage` | Coverage preflight for a grouped creepage review of a board revision: changed-copper nets and the changed-net/peer pairs a `--pair-groups` selection never requests |
 | | `validate` | Validation tools (schematic-to-PCB sync) |
 | | `validate-footprints` | Validate footprints for pad spacing issues |
 | | `net-status` | Report net connectivity status for a PCB |
@@ -519,6 +520,20 @@ attribute, an anchor that stands neither on its net's plotted copper nor on a
 plotted mask opening, two records claiming one strip -- is reported `incomplete`
 with its reason, and the results on the other face stand.
 
+For each registered span, the package README and preflight report also give the
+nominal mask opening area and the area outside copper attributed to the wire's
+net, in mm². Both exclude the terminal apertures. An opening can extend past a
+trace by design, so a positive area is an observation for engineering review.
+
+The manifest records these areas in `copper_backing.opening_area_mm2` and
+`copper_backing.outside_own_net_mm2`. With complete attribution,
+`uncovered_area_mm2` gives the area without own-net backing. If part of the
+opening outside attributed copper overlies copper with no X2 net, backing
+status is `incomplete` with reason `unattributed_copper`. The
+`unattributed_within_outside_mm2` field gives the size of that part, and
+`uncovered_area_mm2` is null because its net is unknown. A missing or
+ambiguous strip has a null backing measurement and a reason on the opening.
+
 Declared current paths that do not resolve (moved/removed pad, ambiguous
 loop) are listed under `unresolved_paths` and warned about on stderr; they
 get no anchors and the exit code stays 0. `--format json` adds `anchor_mode`,
@@ -829,6 +844,37 @@ kct mfr compare  # Show all manufacturer rules side by side
 
 ---
 
+### `creepage`
+
+Measure surface creepage and through-air clearance on the saved board. Use a manual minimum or select a standard and voltage inputs to derive the requirements. The default census starts from high-voltage nets. Use a pair selection to measure specific conductors.
+
+```bash
+kct creepage board.kicad_pcb --standard iec60664 --pollution-degree 2 \
+  --voltage-map operating.json --pair-groups isolation.json --format json
+```
+
+In `isolation.json`, each group names board nets. Each comparison expands to all distinct pairs between its two groups. This example selects LINE–GND and NEUTRAL–GND.
+
+```json
+{"groups":{"supply":["LINE","NEUTRAL"],"control":["GND"]},"comparisons":[["supply","control"]]}
+```
+
+| Option | Effect |
+| --- | --- |
+| `--pair`, `--pair-groups` | Repeat either option. Explicit pairs come first, followed by group files in command-line order. Each unordered pair is measured once. The receipt names unresolved pairs and the command exits nonzero. |
+| `--net-class`, `--net-class-map` | Set the high-voltage class for the census (default `HV`) and optionally supply net-to-class assignments. |
+| `--min` | Set a creepage minimum in mm. When combined with a standard, the higher creepage requirement governs each pair. |
+| `--standard`, `--pollution-degree` | Select `iec60664` or `iec62368` and pollution degree 1, 2 or 3 for table-derived requirements. |
+| `--working-voltage`, `--voltage-map` | Supply RMS working voltage in volts or a JSON map of net potentials for per-pair requirements. |
+| `--census-threshold` | Add nets to the voltage-map census when their potential differs from the board-edge reference by at least this many volts (default 30). |
+| `--material-group`, `--insulation`, `--overvoltage-category` | Set the material group, insulation type and overvoltage category for the selected standard. |
+| `--order-thickness-mm` | Use the purchased board thickness in mm for paths between board faces. |
+| `--waive-same-footprint`, `--waive-attach-zone` | Apply the selected waiver to eligible same-footprint pad pairs or rated-footprint attach zones. A separate board approach or a failing gap outside the zone still counts. |
+| `--exceptions` | Read reviewed, metric-specific exceptions for named footprint and pad pairs from JSON. |
+| `--format`, `--witness` | Select table or JSON output. Add the closest-point witness to the table. JSON includes the witness for measured pairs. |
+
+---
+
 ### `finished-width`
 
 Compare the submitted copper with an upper finished trace-width model. KiCad checks shorts and clearance independently of voltage. Each named voltage map also runs the selected-pair creepage and air-clearance census. The JSON receipt goes to standard output.
@@ -838,7 +884,18 @@ kct finished-width board.kicad_pcb --mfr jlcpcb \
   --pair RAIL RETURN --state operating=operating.json --state idle=idle.json
 ```
 
-Each voltage map uses the `kct creepage --voltage-map` format. Repeat `--pair` for additional net pairs. Omit both `--state` and `--pair` for a physical-only screen. Use `--project` to select a different KiCad project and its sibling rules, or `--allow-default-rules` to explicitly screen a board without rule sidecars. Standard, pollution degree, material group, insulation, overvoltage category and order thickness are configurable.
+Each voltage map uses the `kct creepage --voltage-map` format. To use one checked-in selection across states, repeat `--state` and pass `--pair-groups isolation.json` using the `groups` and `comparisons` format above. You can repeat and combine `--pair` and `--pair-groups`. Explicit pairs come first, followed by the group files in command-line order. Omit the states and both pair selectors for a physical-only screen.
+
+| Option | Effect |
+| --- | --- |
+| `--mfr`, `--order` | Choose the manufacturer profile (default `jlcpcb`) or supply its order-confirmed upper tolerance and source in JSON. |
+| `--project`, `--allow-default-rules` | Select a KiCad project and its sibling rules, or explicitly use KiCad defaults on a board without rule sidecars. |
+| `--state` | Supply one `NAME=VOLTAGE_MAP.json` per electrical state. |
+| `--pair`, `--pair-groups` | Select two named nets or expand a group file. The same selection applies to every state at both widths. |
+| `--standard`, `--pollution-degree`, `--material-group` | Select the electrical spacing standard, pollution degree and material group. The defaults are `iec60664`, 2 and `IIIa`. |
+| `--insulation`, `--overvoltage-category` | Select insulation type and overvoltage category. The defaults are basic and II. |
+| `--order-thickness-mm` | Set the purchased board thickness in mm for cross-face electrical measurements. |
+| `--format` | Write the JSON receipt to standard output. |
 
 JLCPCB's published +20% upper width applies to the standard and Capability Plus profiles. An order-confirmed upper tolerance can be supplied with `--order order.json`. For example, an order that guarantees a 5% upper bound can record this contract as follows. [JLCPCB capabilities](https://jlcpcb.com/capabilities/pcb-capabilities/)
 
@@ -846,9 +903,23 @@ JLCPCB's published +20% upper width applies to the standard and Capability Plus 
 {"manufacturer":"jlcpcb","plus_pct":5,"basis":"order_confirmed","source":"Fabricator confirmation for order 123","retrieved":"2026-11-28"}
 ```
 
+The order file may also carry two optional copper-gap thresholds in millimetres, each bound to the stage it describes: `min_artwork_gap_mm` is the fabricator's submitted-artwork minimum and gates the nominal case; `min_finished_gap_mm` is an independently confirmed minimum finished gap and gates the upper case. Both share the order's `basis`/`source`/`retrieved`.
+
+```json
+{"manufacturer":"jlcpcb","plus_pct":5,"basis":"order_confirmed","source":"Fabricator confirmation for order 123","retrieved":"2026-11-28","min_artwork_gap_mm":0.15,"min_finished_gap_mm":0.14}
+```
+
+Each case then carries a `copper_gap` block: a net-independent census of open slits on the unioned per-layer copper, same-net and unlike-net, zone fills included, with layer, nets, witnesses, closest boundaries and the applied width tolerance per finding. `artwork_gap` measures the nominal artwork against the submitted-artwork minimum. `finished_gap_observed` lists upper-case same-net gaps below that same minimum with a count and distance histogram and never gates: an artwork minimum is not a finished-gap contract. `finished_gap_requirement` measures the upper geometry against the confirmed finished-gap minimum and fails the case below it. Incomplete coverage (an unfilled zone, an unsupported pad shape) fails closed. Without both fields `copper_gap` is `{"status": "not_supplied"}`.
+
 The screen widens straight and curved track copper equally on both sides of each centerline on its own layer. It copies the board and project rules to temporary directories. Pads, vias, copper artwork, saved zone fills and mask apertures retain their submitted sizes. Mask bridges and opens are reported separately. Pad etch, mask registration, plating and lower-width ampacity require separate checks.
 
-The receipt includes the process and source, each track's widths and identity, the board and rule hashes, native witnesses, and distances and requirements for each state. A negative signed gap between two straight tracks records overlap in millimetres. Exit 0 means both cases passed the selected screens, exit 1 means a case failed, and exit 2 means the screen could not run. The native receipt uses the pinned KiCad release. On a host with a different release, run with `KCT_KICAD_DOCKER=1`.
+With a `current_paths.json` sidecar, the screen stages one lower geometry for each distinct finished-width tolerance and fallback. It uses the same order as `path_ampacity`. A path's declared trace class takes precedence over the sidecar default, followed by the manufacturer profile. Each lower geometry starts from the authored track widths and rounds down to KiCad's 1 nm grid. If a modeled track reaches zero on that grid, the command exits 2 before running native DRC. If the fabricator supplies no lower tolerance and the sidecar has none, the receipt identifies the paths for which only nominal and upper geometry were screened.
+
+`current_paths.paths` records each path's status, reason, witness and implicated track UUIDs. Its `lower_case` field names the staged lower geometry for that path. A status of `ambiguous` means the screen could not prove a single branch. A status of `unresolved` means it found no continuous copper path. A proof change appears in `differing_proofs` and fails the affected geometry. Determining actual current sharing requires separate analysis. Native DRC and the voltage census run on the nominal and upper geometries. `kct check` evaluates connection and ampacity findings that persist at every width.
+
+When the upper case reports native findings, `cases.upper.physical.finding_groups` groups the clearance rows that together prove one fixed pad-channel deficit: two parallel traces on one layer running between two rectangular pads whose facing edges are parallel to the traces, where the pad walls keep their submitted size while the traces widen, so the span between the pads can no longer hold both traces and their required clearances. The key appears on the upper case only, and only when the geometry and an unambiguous native rule and measurement for each of the three gaps prove such a channel; otherwise it is absent and the findings stand ungrouped. The grouped rows stay in `physical.findings`, and the verdict and exit code never depend on the key. Each group carries `finding_indices`, the positions in `physical.findings` of its pad-trace, trace-trace and trace-pad rows, and `member_count`, their number. Its `channel_deficit` record gives the `layer`; the two `pads`, each as a `pad` reference and number with its `uuid`; and the two `traces`, each by `uuid`, `net`, `nominal_width_mm` and the `corner_width_mm` of the upper geometry. `cross_section_mm` is the pair of sheet-coordinate points, one on each pad wall, where the span is measured, and `overlap_length_mm` is the length over which both pads and both traces overlap. `gaps` lists the three clearances in pad-trace, trace-trace, trace-pad order, each with its two `items` UUIDs, the rule `source` the native report names, `required_clearance_mm` and `measured_gap_mm`. `required_span_mm` is the two upper trace widths plus the required gaps, `nominal_required_span_mm` the same at the authored widths, `available_span_mm` the span between the facing pad edges, and `deficit_mm` the amount by which the required span exceeds it.
+
+The receipt includes the process and source, each track's widths and identity, the board and rule hashes, native witnesses, and distances and requirements for each state. A negative signed gap between two straight tracks records overlap in millimetres. Exit 0 means every case passed the selected screens, exit 1 means a case failed or a branch proof changed, and exit 2 means the screen could not run. The native receipt uses the pinned KiCad release. On a host with a different release, run with `KCT_KICAD_DOCKER=1`.
 
 ---
 
@@ -2055,11 +2126,11 @@ apart:
 Both are errors, so `kct check` fails either way; `margin_status` rides on
 the finding in `--format json` and is never part of its waiver key, so an
 existing waiver for the copper keeps matching whichever class it is. The
-message of either finding states the artwork width, the tolerance assumed
-and its provenance, the copper weight and layer class, the derated width and
-the required width together. Only the PCB copper is derated: a buttress
-wire's cross-section credit (`reinforcement_eligible` with a placed wire) is
-added whole.
+message of either finding states the artwork width, the tolerance that gave
+the finished width and its provenance, the copper weight and layer class,
+the derated width and the required width together. Only the PCB copper is
+derated: a buttress wire's cross-section credit (`reinforcement_eligible`
+with a placed wire) is added whole.
 
 The tolerance in force for a path is resolved in this order:
 
@@ -2095,10 +2166,21 @@ The tolerance in force for a path is resolved in this order:
 - **A tolerance sets exactly one bound.** `minus_pct` (percent of the
   artwork width, in `[0, 100)`), `minus_mm` (an absolute reduction, never
   negative) or `min_finished_width_mm` (a confirmed finished-width floor,
-  positive). A floor never inflates copper: a segment at or above the floor
-  is held to the floor, and a narrower one -- a single-sided neck -- falls
-  back to the order default, else the profile's tolerance, else its own
-  artwork width.
+  positive). A floor never inflates copper and never makes the screen
+  stricter than the tolerance it falls back to (issue #10835): a segment at
+  or above the floor is held to the looser of the floor and that fallback's
+  bound -- the order default, else the profile's tolerance -- so a 20 mm
+  trunk in a class confirmed at 5.45 mm is screened at 16 mm under JLCPCB's
+  −20 %, not over-derated to 5.45 mm; a narrower one, a single-sided neck,
+  takes the fallback bound outright, or its own artwork width when there is
+  none. With no fallback at all the floor alone is the bound.
+- **A finding cites the bound that gave the figure it reports** (issue
+  #10839). A class floor governs only copper at or above it; a neck below it
+  is derated by the fallback, so the finding and the record attribute that
+  width to the fallback and its own provenance -- `order_default` or
+  `manufacturer_profile` -- never to the `trace_class` entry it superseded.
+  On a path whose pieces of copper are governed by different bounds, each
+  reported width carries its own.
 - **Provenance is mandatory.** Every entry carries `source`, `retrieved`
   (an ISO date) and `basis`, one of `capability_page` (the fab's published
   figure) or `order_confirmed` (a minimum the fab confirmed for this
@@ -2127,7 +2209,13 @@ The tolerance in force for a path is resolved in this order:
   `manufacturer_profile`), the worst `status`, and one `elements` entry per
   piece of copper judged holding `artwork_width_mm`, `wire_credit_mm`,
   `derated_width_mm`, `required_width_mm`, `copper_weight_oz`,
-  `layer_class` and `location` (a group's layers under `members`).
+  `layer_class` and `location` (a group's layers under `members`). The
+  record's `tolerance` and `tolerance_source` are those of the element that
+  decides its `status`, and every `elements` entry (and a group's `members`
+  entries) also carries the `tolerance` and `tolerance_source` of the bound
+  behind its own `derated_width_mm` (issue #10839), so a path with a
+  floor-governed bar and a fallback-governed neck reports each width with
+  the data that produced it.
   `kct check --verbose` prints the same figures as a table.
 
 ##### Operating cases: paths active at the same time (`cases`)
@@ -2245,6 +2333,8 @@ With `VOUT_LOAD` declaring `"pulsed_a": 6.0` and `VOUT_HOLDUP`
 `"pulsed_a": 4.0`, both at `"duty_cycle": 0.1`, the `burst` case puts 1.0 A
 on the shared feed between pulses and 10 A at the coincident peak, and
 sizes the feed for their 3.30 A RMS (`sqrt(0.1*10² + 0.9*1²)`).
+The example omits pulse durations, so the shared-feed fusing check also
+reports the missing durations for both contributors.
 
 `pulse_overlap` is read only where two or more pulsed members share copper.
 A lone pulsed member needs none: that copper is judged at its RMS when the
@@ -2258,9 +2348,16 @@ With two or more pulsed members on shared copper:
 | `"disjoint"` | At most one pulse is up at a time. | A `duty_cycle` on every pulsed path, summing to at most 1. |
 
 When the duty-cycle requirement is not met, only the steady sum is checked
-and a `warning` reports what is missing. Fusing is never combined: the
-Onderdonk check (`pulse_duration_s`) stays a per-path check at each path's
-own `pulsed_a`.
+and a `warning` reports what is missing.
+
+The Onderdonk check also evaluates shared traces at minimum finished
+copper width, including reinforcement only along the bonded length.
+A single pulse includes the other members' steady current. Coincident
+pulses of equal duration add with their traversal signs. For disjoint
+pulses the check uses the individual event with the greatest I²t.
+A warning identifies missing durations, ambiguous traversal, unequal
+coincident pulse edges, or an unknown split between parallel conductors.
+The per-path checks still run on every arm.
 
 ##### Low-current tap on a verified doubled rail (`branch_check`)
 
@@ -2960,7 +3057,7 @@ kct optimize-traces <pcb_file> [options]
 | `--chamfer-size` | 45-degree chamfer size in mm (default: 0.5) |
 | `--verbose`, `-v` | Print a per-net table (segments and length before/after, `(rolled back)` marker) after the summary |
 | `--dry-run` | Show results without writing |
-| `--pour-slots` | Spread parallel tracks on different nets to clear `pour_slot` advisories. Requires `kicad-cli` and is skipped during a dry run. After each proposed edit, KiCad refills the zones and runs DRC. The optimizer rolls back the edit if any violation count or the number of unconnected items increases. |
+| `--pour-slots` | Spread parallel tracks on different nets to clear `pour_slot` advisories. Requires `kicad-cli` and is skipped during a dry run. After each proposed edit, KiCad refills the zones and runs DRC. The optimizer rolls back the edit if any violation count or the number of unconnected items increases. With `--drc-aware`, it also rolls back an edit that would expose copper through a mask opening (the manufacturer's `mask_to_copper` rule), and the `pour_slots` summary reports whether that screen ran (`mask_to_copper`: `screened`, `partial` with `mask_to_copper_gaps`, or `not_evaluated`). |
 | `--pour-slots-pack` | With `--pour-slots`, try moving a pair closer together when spreading it fails. Packing closes the gap to the clearance limit and removes the intervening strip of ground copper, so no fillable strip (and no pour slot) remains. |
 | `--quiet`, `-q` | Suppress progress output |
 | `--drc-aware` | Roll back per-net optimizations that increase DRC violations (requires `--mfr`) |
@@ -3453,6 +3550,37 @@ machine consumers need not scrape stderr; failure paths emit
 > each scenario) and use the merged envelope for the `kct creepage` /
 > `kct audit` gate. Teaching the route consumers to difference intervals is
 > #4411 follow-up work.
+
+### `creepage-coverage`
+
+Coverage preflight for a grouped creepage review of a board revision (Issue #10909). `kct creepage --pair-groups` measures exactly the comparisons its group file lists, so a net whose copper changed but which the file lists only as somebody else's peer is measured against nobody, and the screen keeps passing while that net's own spacing against the other peers and the board outline was never requested. The command measures nothing: it lists the nets whose copper changed between two revisions and the changed-net/peer pairs the selection never asks for.
+
+```bash
+kct creepage-coverage origin/main:board.kicad_pcb board.kicad_pcb \
+  --peers peers.json --pair-groups groups.json \
+  --state charged=charged.json --state discharged=discharged.json \
+  --fail-on-missing
+```
+
+Each side is a `.kicad_pcb` path or a git `REV:path` spec, as for `kct pcb diff`. `--peers` (required, repeatable) declares the required peer groups: a JSON object mapping a group name to a list of net names, with `<board edge>` as an ordinary member naming the outline.
+
+```json
+{"storage": ["/CHG", "/STORAGE_POS", "/SRC_NEG"], "line": ["/FUSED_LINE"], "reference": ["/REF_COND"], "edge": ["<board edge>"]}
+```
+
+Every changed-copper net must be compared with every declared peer (itself excepted). A `--pair-groups` file is accepted as the declaration too: its groups become the peers and its comparisons are ignored. `--pair-groups` and `--pair` describe the selection under review, in the `kct creepage` forms. Changed copper means any added, removed or changed track, via, pad, zone outline or zone fill in the `kct pcb diff` of the two boards; silk, mask and outline edits are not triggers, and a pad reassigned between two nets changes both.
+
+Every required pair the selection leaves without a measurement is reported with one reason, never mixed:
+
+| Reason | Meaning | Fix |
+|---|---|---|
+| `absent_conductor` | An endpoint other than `<board edge>` is not on the NEW board or carries no copper there; it outranks the other two | the board or the declaration |
+| `not_requested` | No `--pair-groups` comparison and no `--pair` asks for the pair | add the comparison to the selection |
+| `missing_voltage` | The pair is requested, but in a listed state an endpoint is absent from that state's voltage map (the census reports it as `no_potential`) | add the potential to that state's map |
+
+Repeat `--state NAME=FILE` to name each operating state (`kct creepage --voltage-map` format); a `missing_voltage` pair lists the states it applies to, the other reasons apply to every selected state. Without `--state` no potential is checked.
+
+Exit 0 means the check ran, also when pairs are missing, so an intentional partial screen keeps working; the text report says `COMPLETE` or `INCOMPLETE` either way. `--fail-on-missing` exits 2 instead when any pair is missing, for CI. Exit 1 means an input could not be read. `--format json` carries `changed_nets`, `required_pairs` and `missing_pairs` (see [Machine output](machine-output.md)).
 
 ---
 

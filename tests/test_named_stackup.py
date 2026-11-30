@@ -936,3 +936,58 @@ def test_save_pcb_returns_hash_of_published_bytes(tmp_path):
     target = tmp_path / "board.kicad_pcb"
     digest = save_pcb(parse_string("(kicad_pcb (version 20240108))"), target)
     assert digest == hashlib.sha256(target.read_bytes()).hexdigest()
+
+
+@pytest.mark.parametrize(
+    "identifier,prepreg,core,inner,order",
+    [("JLC041621-3313", 0.092, 1.23, 0.030, 1), ("JLC041622-3313", 0.1835, 0.96, 0.061, 2)],
+)
+def test_heavy_stack_distinguishes_finished_dimensions_from_order_weight(
+    identifier, prepreg, core, inner, order
+):
+    from kicad_tools.cli.export_cmd import STACKUP_ID_CHOICES
+
+    assert identifier in STACKUP_ID_CHOICES
+    stack = Stackup.jlcpcb_named(identifier)
+    assert [layer.thickness_mm for layer in stack.layers] == pytest.approx(
+        [0.07, prepreg, inner, core, inner, prepreg, 0.07]
+    )
+    assert stack.construction["outer_copper_oz"] == 2
+    assert stack.construction["inner_copper_oz"] == order
+
+
+def _split_prepreg(path, first, second, eps2="4.1"):
+    """Rewrite each 0.1835 mm prepreg as two native ``addsublayer`` plies."""
+    text = path.read_text()
+    old = '(thickness 0.1835)\n\t\t\t\t(material "FR4")\n\t\t\t\t(epsilon_r 4.1)\n\t\t\t\t(loss_tangent 0.02)\n'
+    assert text.count(old) == 2
+    new = (
+        f'(thickness {first})\n\t\t\t\t(material "FR4")\n\t\t\t\t(epsilon_r 4.1)\n'
+        "\t\t\t\t(loss_tangent 0.02)\n\t\t\t\taddsublayer\n"
+        f'\t\t\t\t(thickness {second})\n\t\t\t\t(material "FR4")\n'
+        f"\t\t\t\t(epsilon_r {eps2})\n\t\t\t\t(loss_tangent 0.02)\n"
+    )
+    path.write_text(text.replace(old, new))
+
+
+@pytest.mark.parametrize("plies", [(0.09175, 0.09175), (0.0734, 0.1101)])
+def test_native_two_ply_prepreg_matches_named_stackup(tmp_path, plies):
+    from kicad_tools.export.stackup import stackup_ordering_record
+
+    path = authored_pcb(tmp_path, "JLC041622-3313")
+    _split_prepreg(path, *plies)
+    record = stackup_ordering_record(path, "JLC041622-3313")
+    assert record["construction"]["factory_id"] == "JLC041622-3313"
+
+
+@pytest.mark.parametrize(
+    "plies,eps2",
+    [((0.09175, 0.10175), "4.1"), ((0.09175, 0.09175), "4.4")],
+)
+def test_native_two_ply_prepreg_real_differences_still_rejected(tmp_path, plies, eps2):
+    from kicad_tools.export.stackup import stackup_ordering_record
+
+    path = authored_pcb(tmp_path, "JLC041622-3313")
+    _split_prepreg(path, *plies, eps2=eps2)
+    with pytest.raises(ValueError, match="mismatch"):
+        stackup_ordering_record(path, "JLC041622-3313")

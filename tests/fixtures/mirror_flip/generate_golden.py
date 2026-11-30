@@ -25,7 +25,18 @@ Versions/Current/bin/python3 tests/fixtures/mirror_flip/generate_golden.py
 Originally generated with KiCad 10.0.5; the custom pads 5 and 6 (Issue #9530)
 were added and the pair regenerated with KiCad 10.0.6 (the CI-pinned image),
 as was the layer-asymmetric padstack pad 7 (Issue #9752) and the one-sided
-outer pads 8-11 (Issue #9773).
+outer pads 8-11 (Issue #9773), and the text cases below (Issue #10918).
+
+U1's texts pin KiCad's ``(justify mirror)`` rule: ``FOOTPRINT.Flip`` toggles
+``mirror`` on a text whose layer is side-specific (``F.*``/``B.*``/``In<N>.Cu``)
+and leaves a side-neutral one (``Cmts.User`` here) exactly as authored, so the
+fixture carries a pre-mirrored ``F.SilkS`` text (the toggle *removes* its
+``mirror``), a mirrored and an unmirrored ``Cmts.User`` text (both untouched)
+and an ``fp_text_box`` on each of ``F.SilkS`` and ``Cmts.User``.  Measured
+black-box on the CI-pinned 10.0.6 image, an ``In1.Cu`` text toggles ``mirror``
+too -- even on this two-layer board, where the layer name does not change --
+but it cannot live in the golden: ``In1.Cu`` is a disabled copper layer here
+and ``kicad-cli pcb drc`` reports ``item_on_disabled_layer`` as an error.
 """
 
 from __future__ import annotations
@@ -318,6 +329,72 @@ def add_silk_line(fp: pcbnew.FOOTPRINT, x1: float, y1: float, x2: float, y2: flo
     line.Move(fp.GetPosition())
 
 
+_TEXT_FONT_MM = 0.8
+
+
+def add_text(
+    fp: pcbnew.FOOTPRINT,
+    text: str,
+    x_mm: float,
+    y_mm: float,
+    layer: int,
+    *,
+    h_justify: int | None = None,
+    v_justify: int | None = None,
+    mirrored: bool = False,
+) -> None:
+    """Add a footprint ``fp_text`` at footprint-local (x, y) with a chosen justification.
+
+    KiCad's ``Flip`` toggles ``(justify mirror)`` only on a side-specific layer
+    (Issue #10918), so the golden needs texts that start mirrored as well as
+    texts on a side-neutral layer; ``h_justify`` / ``v_justify`` / ``mirrored``
+    select the authored ``(justify ...)`` tokens.
+    """
+    item = pcbnew.PCB_TEXT(fp)
+    item.SetText(text)
+    item.SetLayer(layer)
+    item.SetTextSize(VECTOR2I(mm(_TEXT_FONT_MM), mm(_TEXT_FONT_MM)))
+    item.SetTextThickness(mm(0.12))
+    if h_justify is not None:
+        item.SetHorizJustify(h_justify)
+    if v_justify is not None:
+        item.SetVertJustify(v_justify)
+    item.SetMirrored(mirrored)
+    fp.Add(item)
+    # The footprint is unrotated when texts are added, so FP-relative == the
+    # local offsets that end up in the file.
+    item.SetFPRelativePosition(VECTOR2I(mm(x_mm), mm(y_mm)))
+
+
+def add_text_box(
+    fp: pcbnew.FOOTPRINT,
+    text: str,
+    x_mm: float,
+    y_mm: float,
+    w_mm: float,
+    h_mm: float,
+    layer: int,
+    *,
+    h_justify: int | None = None,
+    v_justify: int | None = None,
+) -> None:
+    """Add an ``fp_text_box`` centred at footprint-local (x, y)."""
+    box = pcbnew.PCB_TEXTBOX(fp)
+    box.SetText(text)
+    box.SetLayer(layer)
+    box.SetTextSize(VECTOR2I(mm(_TEXT_FONT_MM), mm(_TEXT_FONT_MM)))
+    box.SetTextThickness(mm(0.12))
+    if h_justify is not None:
+        box.SetHorizJustify(h_justify)
+    if v_justify is not None:
+        box.SetVertJustify(v_justify)
+    # A text box is stored by its two opposite corners.
+    box.SetStart(VECTOR2I(mm(x_mm - w_mm / 2), mm(y_mm - h_mm / 2)))
+    box.SetEnd(VECTOR2I(mm(x_mm + w_mm / 2), mm(y_mm + h_mm / 2)))
+    fp.Add(box)
+    box.Move(fp.GetPosition())
+
+
 def main() -> int:
     print("pcbnew build:", pcbnew.GetBuildVersion())
     board = pcbnew.NewBoard(str(OUT_DIR / "_scratch.kicad_pcb"))
@@ -393,6 +470,48 @@ def main() -> int:
     # An asymmetric silk mark (pin-1 tick) so the cosmetic side-flip is
     # observable in the golden too.
     add_silk_line(fp, -2.6, -1.6, -2.0, -1.6)
+
+    # Texts below the pad field (local y < -3.1), one ``(justify mirror)``
+    # case each (Issue #10918).  KiCad's Flip must leave the ``Cmts.User`` pair
+    # exactly as authored and drop ``mirror`` from the two pre-mirrored
+    # ``F.SilkS`` texts.  (An inner-copper text is deliberately absent: on
+    # this two-layer board ``In1.Cu`` is a disabled copper layer and KiCad's
+    # DRC reports ``item_on_disabled_layer`` as an error, which would fail the
+    # kicad-cli cross-gate; ``In<N>.Cu`` is covered by unit tests instead.)
+    add_text(
+        fp,
+        "SILK_LEFT_MIRROR",
+        -7.5,
+        -4.4,
+        pcbnew.F_SilkS,
+        h_justify=pcbnew.GR_TEXT_H_ALIGN_LEFT,
+        mirrored=True,
+    )
+    add_text(fp, "SILK_CENTER_MIRROR", -1.0, -5.4, pcbnew.F_SilkS, mirrored=True)
+    add_text(fp, "CMTS_PLAIN", -5.5, -6.4, pcbnew.Cmts_User)
+    add_text(fp, "CMTS_MIRROR", 3.5, -6.4, pcbnew.Cmts_User, mirrored=True)
+    add_text_box(
+        fp,
+        "SILK_BOX",
+        6.0,
+        -2.5,
+        3.0,
+        1.2,
+        pcbnew.F_SilkS,
+        h_justify=pcbnew.GR_TEXT_H_ALIGN_LEFT,
+        v_justify=pcbnew.GR_TEXT_V_ALIGN_TOP,
+    )
+    add_text_box(
+        fp,
+        "CMTS_BOX",
+        6.0,
+        -0.5,
+        3.0,
+        1.2,
+        pcbnew.Cmts_User,
+        h_justify=pcbnew.GR_TEXT_H_ALIGN_RIGHT,
+        v_justify=pcbnew.GR_TEXT_V_ALIGN_BOTTOM,
+    )
 
     # A rotated footprint exercises the orientation sign handling.  30 deg is
     # deliberately NOT a fixed point of either candidate transform

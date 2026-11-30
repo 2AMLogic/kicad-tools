@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from kicad_tools.manufacturers import get_all_manufacturer_names
 
 if TYPE_CHECKING:
+    from kicad_tools.export.exposed_space_screen import SpaceReduction
     from kicad_tools.export.manufacturing import ManufacturingConfig
 
 # Single source for ``--stackup-id`` (Issue #6881): both this standalone parser
@@ -25,7 +26,12 @@ if TYPE_CHECKING:
 # ``Stackup.jlcpcb_named`` (asserted in tests/test_export_cmd.py); kept as
 # literals here because importing ``kicad_tools.physics`` would pull the whole
 # physics package into CLI start-up.
-STACKUP_ID_CHOICES: tuple[str, ...] = ("JLC04161H-3313", "JLC04161H-7628")
+STACKUP_ID_CHOICES: tuple[str, ...] = (
+    "JLC04161H-3313",
+    "JLC04161H-7628",
+    "JLC041621-3313",
+    "JLC041622-3313",
+)
 STACKUP_ID_HELP = (
     "Verify this factory construction against actual PCB layers and bundle ordering metadata"
 )
@@ -41,6 +47,29 @@ VERIFY_REVIEWED_COPPER_HELP = (
     "Changed copper withholds the package, leaves the checked-out sources untouched and "
     "writes a diagnostic report beside the output directory; the manifest names the "
     "reviewed PCB by SHA-256. Cannot be combined with --no-gerbers"
+)
+# Likewise shared with the unified ``kct export`` subparser (Issue #10995).
+EXPOSED_SPACE_SCREEN_HELP = (
+    "Opt in to the exposed_space_screen preflight result (Issue #10995): every "
+    "different-net gap on each exposed face of the shipped Gerber copper whose "
+    "bound, nominal_gap_mm * (1 - PCT/100), is below --exposed-space-target. The "
+    "bound is a layout target, not an insulation verdict. The supplier's "
+    "submitted-artwork minimum and track-width tolerances are separate inputs. "
+    "All four --exposed-space-* options are required together; a standard export "
+    "does not run it"
+)
+EXPOSED_SPACE_REDUCTION_HELP = (
+    "The fabricator's conductor-space reduction in percent, strictly between 0 and 100 "
+    "(Issue #10995)"
+)
+EXPOSED_SPACE_TARGET_HELP = (
+    "The finished different-net gap the project asks for, in mm, positive and finite (Issue #10995)"
+)
+EXPOSED_SPACE_REDUCTION_SOURCE_HELP = (
+    "Where --exposed-space-reduction comes from: the supplier's document or URL (Issue #10995)"
+)
+EXPOSED_SPACE_TARGET_SOURCE_HELP = (
+    "Where --exposed-space-target comes from, e.g. the project's routing class (Issue #10995)"
 )
 
 
@@ -352,6 +381,36 @@ def build_parser() -> argparse.ArgumentParser:
         help=VERIFY_REVIEWED_COPPER_HELP,
     )
     parser.add_argument(
+        "--exposed-space-reduction",
+        dest="exposed_space_reduction_pct",
+        type=float,
+        default=None,
+        metavar="PCT",
+        help=EXPOSED_SPACE_SCREEN_HELP + ". " + EXPOSED_SPACE_REDUCTION_HELP,
+    )
+    parser.add_argument(
+        "--exposed-space-target",
+        dest="exposed_space_target_mm",
+        type=float,
+        default=None,
+        metavar="MM",
+        help=EXPOSED_SPACE_TARGET_HELP,
+    )
+    parser.add_argument(
+        "--exposed-space-reduction-source",
+        dest="exposed_space_reduction_source",
+        default=None,
+        metavar="TEXT",
+        help=EXPOSED_SPACE_REDUCTION_SOURCE_HELP,
+    )
+    parser.add_argument(
+        "--exposed-space-target-source",
+        dest="exposed_space_target_source",
+        default=None,
+        metavar="TEXT",
+        help=EXPOSED_SPACE_TARGET_SOURCE_HELP,
+    )
+    parser.add_argument(
         "--format",
         dest="output_format",
         default="text",
@@ -404,6 +463,7 @@ def build_manufacturing_config(
     silk_fix: bool = True,
     via_land_overlap: bool = False,
     verify_reviewed_copper: bool = False,
+    exposed_space: SpaceReduction | None = None,
 ) -> ManufacturingConfig:
     """Build the ``PreflightConfig`` + ``ManufacturingConfig`` ``kct export`` uses.
 
@@ -471,6 +531,7 @@ def build_manufacturing_config(
         silk_fix=silk_fix,
         via_land_overlap=via_land_overlap,
         verify_reviewed_copper=verify_reviewed_copper,
+        exposed_space=exposed_space,
     )
 
 
@@ -551,6 +612,22 @@ def run_export(args: argparse.Namespace) -> int:
         )
         return 1
 
+    # Issue #10995: refused here, before any output directory exists. The
+    # screen has no defaults, so a partial or invalid specification is an
+    # error rather than a measurement that silently ran on a guess.
+    from kicad_tools.export.exposed_space_screen import SpaceReduction
+
+    try:
+        exposed_space = SpaceReduction.opt_in(
+            getattr(args, "exposed_space_reduction_pct", None),
+            getattr(args, "exposed_space_target_mm", None),
+            getattr(args, "exposed_space_reduction_source", None),
+            getattr(args, "exposed_space_target_source", None),
+        )
+    except ValueError as exc:
+        print(f"Error: --exposed-space-*: {exc}", file=sys.stderr)
+        return 1
+
     # Determine output directory
     output_dir = Path(args.output) if args.output else pcb_path.parent / "manufacturing"
 
@@ -589,6 +666,7 @@ def run_export(args: argparse.Namespace) -> int:
         silk_fix=not getattr(args, "no_silk_fix", False),
         via_land_overlap=getattr(args, "via_land_overlap", False),
         verify_reviewed_copper=verify_reviewed_copper,
+        exposed_space=exposed_space,
     )
 
     pkg = ManufacturingPackage(

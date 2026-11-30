@@ -7,12 +7,14 @@ Checks LCSC stock levels and identifies availability issues before ordering.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from kicad_tools.parts.lcsc import LCSCClient
     from kicad_tools.parts.models import Part
     from kicad_tools.schema.bom import BOM, BOMItem
 
@@ -81,13 +83,23 @@ class PartAvailabilityResult:
     # How the LCSC number was assigned when it was not in the schematic
     # ("auto" = catalog match, "cache" = stale enrichment cache); "" otherwise.
     lcsc_source: str = ""
+    # A row keeps its own cost allocation even when other rows buy the same code.
+    order_quantity_needed: int | None = None
+
+    @property
+    def stock_demand(self) -> int:
+        return (
+            self.quantity_needed
+            if self.order_quantity_needed is None
+            else self.order_quantity_needed
+        )
 
     @property
     def sufficient_stock(self) -> bool:
         """Check if enough stock for needed quantity."""
         return (
             self.status in (AvailabilityStatus.AVAILABLE, AvailabilityStatus.LOW_STOCK)
-            and self.quantity_available >= self.quantity_needed
+            and self.quantity_available >= self.stock_demand
         )
 
     @property
@@ -96,7 +108,7 @@ class PartAvailabilityResult:
         if not self.price_breaks:
             return None
         # Find applicable price break
-        applicable = [p for qty, p in self.price_breaks if qty <= self.quantity_needed]
+        applicable = [p for qty, p in self.price_breaks if qty <= self.stock_demand]
         if applicable:
             return applicable[-1]  # Highest quantity break that applies
         return self.price_breaks[0][1] if self.price_breaks else None
@@ -119,6 +131,7 @@ class PartAvailabilityResult:
             "lcsc_part": self.lcsc_part,
             "lcsc_source": self.lcsc_source,
             "quantity_needed": self.quantity_needed,
+            "order_quantity_needed": self.stock_demand,
             "quantity_available": self.quantity_available,
             "status": self.status.value,
             "in_stock": self.in_stock,
@@ -184,7 +197,13 @@ class BOMAvailabilityResult:
 
     @property
     def total_cost(self) -> float | None:
-        """Calculate total cost for all parts (None if any price is unknown)."""
+        """Calculate total cost for all parts (None if any price is unknown).
+
+        Rows that share an order code are apportioned: each row pays the
+        code's ``unit_price`` -- looked up at the combined ``stock_demand`` --
+        times its own ``quantity_needed``, so a shared code is costed once
+        across its rows rather than counted once per row.
+        """
         total = 0.0
         for item in self.items:
             if item.extended_price is None:
@@ -247,7 +266,7 @@ class LCSCAvailabilityChecker:
         self.low_stock_threshold = low_stock_threshold
         self.find_alternatives = find_alternatives
         self.max_alternatives = max_alternatives
-        self._client = None
+        self._client: LCSCClient | None = None
 
     def _get_client(self):
         """Get or create LCSC client."""
@@ -353,23 +372,19 @@ class LCSCAvailabilityChecker:
         results: list[PartAvailabilityResult] = []
 
         # Group BOM items and collect LCSC numbers
-        groups = bom.grouped()
-        lcsc_parts = []
+        groups = bom.grouped(by="value+footprint+lcsc", include_dnp=False)
+        demand: Counter[str] = Counter()
         for group in groups:
             if group.lcsc:
-                lcsc_parts.append(group.lcsc)
+                demand[group.lcsc.upper()] += group.quantity * quantity
 
         # Bulk fetch parts (stale-unverified cache entries are refetched live)
         parts_map, unavailable, refresh_errors = self._fetch_parts(
-            client, lcsc_parts, bypass_cache=bypass_cache
+            client, list(demand), bypass_cache=bypass_cache
         )
 
         # Check each group
         for group in groups:
-            # Skip DNP items
-            if group.items and group.items[0].dnp:
-                continue
-
             qty_needed = group.quantity * quantity
             result = self._check_item(
                 reference=group.references.split(",")[0].strip(),
@@ -378,6 +393,7 @@ class LCSCAvailabilityChecker:
                 mpn=group.mpn or None,
                 lcsc=group.lcsc or None,
                 quantity_needed=qty_needed,
+                order_quantity_needed=demand[group.lcsc.upper()] if group.lcsc else None,
                 parts_map=parts_map,
                 unavailable=unavailable,
                 refresh_errors=refresh_errors,
@@ -410,27 +426,30 @@ class LCSCAvailabilityChecker:
         results: list[PartAvailabilityResult] = []
 
         # Collect LCSC numbers
-        lcsc_parts = [item.lcsc for item in items if item.lcsc]
+        fitted = [
+            (item, getattr(item, "quantity", 1) * quantity)
+            for item in items
+            if not item.dnp and not item.is_virtual
+        ]
+        demand: Counter[str] = Counter()
+        for item, qty_needed in fitted:
+            if item.lcsc:
+                demand[item.lcsc.upper()] += qty_needed
 
         # Bulk fetch parts (stale-unverified cache entries are refetched live)
         parts_map, unavailable, refresh_errors = self._fetch_parts(
-            client, lcsc_parts, bypass_cache=bypass_cache
+            client, list(demand), bypass_cache=bypass_cache
         )
 
         # Check each item
-        for item in items:
-            if item.dnp or item.is_virtual:
-                continue
-
-            qty_needed = item.quantity if hasattr(item, "quantity") else 1
-            qty_needed *= quantity
-
+        for item, qty_needed in fitted:
             result = self._check_item(
                 reference=item.reference,
                 value=item.value,
                 footprint=item.footprint,
                 mpn=item.mpn or None,
                 lcsc=item.lcsc or None,
+                order_quantity_needed=demand[item.lcsc.upper()] if item.lcsc else None,
                 quantity_needed=qty_needed,
                 parts_map=parts_map,
                 unavailable=unavailable,
@@ -455,6 +474,7 @@ class LCSCAvailabilityChecker:
         parts_map: dict[str, Part],
         unavailable: set[str] | None = None,
         refresh_errors: dict[str, str] | None = None,
+        order_quantity_needed: int | None = None,
     ) -> PartAvailabilityResult:
         """Check availability for a single item."""
         # No LCSC part number
@@ -466,6 +486,7 @@ class LCSCAvailabilityChecker:
                 mpn=mpn,
                 lcsc_part=None,
                 quantity_needed=quantity_needed,
+                order_quantity_needed=order_quantity_needed,
                 quantity_available=0,
                 status=AvailabilityStatus.NO_LCSC,
                 in_stock=False,
@@ -482,6 +503,7 @@ class LCSCAvailabilityChecker:
                 mpn=mpn,
                 lcsc_part=lcsc,
                 quantity_needed=quantity_needed,
+                order_quantity_needed=order_quantity_needed,
                 quantity_available=0,
                 status=AvailabilityStatus.UNAVAILABLE
                 if lcsc.upper() in (unavailable or set())
@@ -492,9 +514,9 @@ class LCSCAvailabilityChecker:
                 else "Part not found in LCSC database",
             )
 
-        # Determine status
+        demand = quantity_needed if order_quantity_needed is None else order_quantity_needed
         status = (
-            self._determine_status(part.stock, quantity_needed)
+            self._determine_status(part.stock, demand)
             if part.stock_verified
             else AvailabilityStatus.UNKNOWN
         )
@@ -506,7 +528,7 @@ class LCSCAvailabilityChecker:
         # Find alternatives if not available
         alternatives = []
         if self.find_alternatives and status != AvailabilityStatus.AVAILABLE and mpn:
-            alternatives = self._find_alternatives(mpn, part, quantity_needed)
+            alternatives = self._find_alternatives(mpn, part, demand)
 
         return PartAvailabilityResult(
             reference=reference,
@@ -515,6 +537,7 @@ class LCSCAvailabilityChecker:
             mpn=mpn or part.mfr_part,
             lcsc_part=lcsc,
             quantity_needed=quantity_needed,
+            order_quantity_needed=order_quantity_needed,
             quantity_available=part.stock,
             status=status,
             in_stock=in_stock,
