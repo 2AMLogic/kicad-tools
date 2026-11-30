@@ -928,6 +928,37 @@ def test_genuine_loop_elsewhere_stays_ambiguous_and_names_both_branches():
         ]
 
 
+def test_barrel_only_loop_reports_the_real_positions_and_layers():
+    pcb = PCB.create(layers=4)
+    for ref, x in [("J1", 5), ("J2", 19)]:
+        _add_pad_footprint(pcb, ref=ref, x=x, y=10, net="P")
+        pcb.footprints[-1].pads[0].size = (4, 4)
+        pcb.footprints[-1].pads[0].drill = 2
+    pcb.add_trace((5, 10), (15, 10), width=3, layer="B.Cu", net="P")
+    for layer in ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"):
+        pcb.add_trace((15, 10), (18, 10), width=6, layer=layer, net="P")
+    pcb.add_via(15, 10, size=1.6, drill=0.95, net="P")
+    assert resolve_current_path(pcb, _spec()).status == "resolved"
+
+    holes = {(15, 10), (14.2, 8.5), (15.9, 8.4), (13.6, 10.1), (14.5, 11.6), (16.4, 11.6)}
+    for x, y in sorted(holes - {(15, 10)}):
+        pcb.add_via(x, y, size=1.6, drill=0.95, net="P")
+    result = resolve_current_path(pcb, _spec())
+    assert result.status == "ambiguous"
+    text = describe_witness(result.witness, origin=(100, 50))
+    spans = []
+    for branch in result.witness["loop_branches"]:
+        assert branch["segments"] == 0 and branch["vias"] == 1
+        (barrel,) = branch["barrels"]
+        x, y = barrel["position"]
+        assert (x, y) in holes
+        first, last = barrel["layers"]
+        assert first != last
+        assert f"[barrel ({x + 100:.3f}, {y + 50:.3f}) {first}/{last}]" in text
+        spans.append((x, y, first, last))
+    assert len(set(spans)) == 2
+
+
 def test_loop_at_a_declared_endpoint_splits_at_that_pad():
     """The endpoint pad is a junction of the loop even with only two arms."""
     result = resolve_current_path(_lane_with_loop_and_spur(), _spec())

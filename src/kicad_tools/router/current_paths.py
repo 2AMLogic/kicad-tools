@@ -4523,6 +4523,8 @@ def _loop_branches(
     "vias"}``: its end junctions (board-relative), the copper layers it
     runs on, and how many routed segments and via barrels it holds.
     The segment_uuids list identifies its source tracks when the board supplies IDs.
+    Each barrel record keeps its physical XY and contacted layer pair before
+    junction contraction, which can map distinct barrels to one displayed point.
     """
     roots, ends = _contracted_component(graph, start, arrays)
     if closing not in ends:
@@ -4571,11 +4573,23 @@ def _loop_branches(
         a, b = arc[0][0], (ring + ring)[ring.index(arc[-1]) + 1][0]
         if index:
             a, b = b, a  # both branches read from the same junction
+        barrels = []
+        for _, edge in arc:
+            if edge.segment is None and edge.ends is not None:
+                first_end, last_end = edge.ends
+                if first_end[2] != last_end[2]:
+                    barrels.append(
+                        {
+                            "position": [first_end[0], first_end[1]],
+                            "layers": [first_end[2], last_end[2]],
+                        }
+                    )
         out.append(
             {
                 "start": junction_point(a),
                 "end": junction_point(b),
                 "layers": layers,
+                "barrels": barrels,
                 "segments": len(segments),
                 "segment_uuids": [s.uuid for s in segments.values() if s.uuid],
                 "vias": sum(1 for _, e in arc if e.segment is None),
@@ -5137,6 +5151,10 @@ def describe_witness(witness: dict[str, object], origin: tuple[float, float] = (
             track_ids = cast("list[str]", b.get("segment_uuids") or [])
             if b["segments"] == 1 and track_ids:
                 parts[-1] += f" [track {track_ids[0]}]"
+            if not b["segments"]:
+                for barrel in cast("list[dict[str, object]]", b.get("barrels") or []):
+                    span = "/".join(cast("list[str]", barrel["layers"]))
+                    parts[-1] += f" [barrel {_witness_point(barrel['position'], origin)} {span}]"
         out += f" [loop branches: {'; '.join(parts)}]"
     return out
 
