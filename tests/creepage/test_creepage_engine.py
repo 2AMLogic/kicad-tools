@@ -1414,6 +1414,19 @@ def test_edge_witness_distinguishes_profile_and_slot(tmp_path, slot, open_line, 
     else:
         assert witness["external_perimeter_clearance_mm"] == pytest.approx(9.0)
         assert "edge_boundary_note" not in witness
+        assert witness["edge_contour_id"] == (
+            "perimeter" if boundary == "external_perimeter" else witness["edge_contour_id"]
+        )
+        if boundary == "interior_contour":
+            assert witness["edge_contour_id"].startswith("cutout@(")
+        pa = witness["external_perimeter_point_a_mm"]
+        pb = witness["external_perimeter_point_b_mm"]
+        assert math.dist(pa, pb) == pytest.approx(9.0, abs=1e-3)
+        assert "perimeter" in _witness_cell(row)
+        assert f"{pb[0]:.3f},{pb[1]:.3f}" in _witness_cell(row)
+    if open_line:
+        assert "edge_contour_id" not in witness
+        assert "external_perimeter_point_a_mm" not in witness
 
 
 @pytest.mark.parametrize("tip_x, boundary", [(112.5, "unclassified"), (113, "external_perimeter")])
@@ -1443,6 +1456,8 @@ def test_edge_witness_at_shared_notch_and_cutout_vertex(tmp_path, tip_x, boundar
     assert row.clearance_mm == pytest.approx((1.5**2 + 1) ** 0.5)
     assert witness["edge_boundary"] == boundary
     assert ("external_perimeter_clearance_mm" in witness) == (boundary == "external_perimeter")
+    assert ("edge_contour_id" in witness) == (boundary == "external_perimeter")
+    assert ("external_perimeter_point_b_mm" in witness) == (boundary == "external_perimeter")
     if boundary == "unclassified":
         assert witness["edge_boundary_note"] == (
             "witness point is shared by an external perimeter and an interior contour"
@@ -1674,3 +1689,53 @@ def test_npth_with_annular_copper_is_a_floating_conductor(tmp_path):
     assert pair.creepage_mm == pytest.approx(0.8 + 0.8, abs=1e-2)
     assert not pair.passed
     assert report.netless_items == 1
+
+
+def test_classified_rings_assign_stable_contour_ids():
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    from kicad_tools.creepage.engine import _classified_rings
+
+    outer = box(0, 0, 40, 30).exterior
+    cut = box(10, 10, 20, 20).exterior
+    got = {cid: role for role, cid, _ in _classified_rings(unary_union([outer, cut]))}
+    assert got == {"perimeter": "external_perimeter", "cutout@(15.0,15.0)": "interior_contour"}
+
+    two = unary_union([box(0, 0, 10, 10).exterior, box(20, 0, 30, 10).exterior])
+    ids = sorted(cid for _r, cid, _ in _classified_rings(two))
+    assert ids == ["exterior@(25.0,5.0)", "exterior@(5.0,5.0)"]
+
+    nested = unary_union(
+        [box(0, 0, 40, 40).exterior, box(5, 5, 35, 35).exterior, box(10, 10, 30, 30).exterior]
+    )
+    roles = sorted(cid.split("@")[0] for _r, cid, _ in _classified_rings(nested))
+    assert roles == ["cutout", "exterior", "exterior"]
+
+
+@pytest.mark.parametrize("second", [(20, 15, 28, 20)])
+def test_edge_witness_two_cutouts_sharing_a_vertex_is_unclassified(tmp_path, second):
+    """Two interior rings touching at the witness point must not pick one ID."""
+    from kicad_tools.cli.commands.creepage import _witness_cell
+
+    def ring(pts):
+        return "\n".join(
+            f'(gr_line (start {a} {b}) (end {c} {d}) (layer "Edge.Cuts") (width 0.1))'
+            for (a, b), (c, d) in zip(pts, pts[1:], strict=False)
+        )
+
+    # Pad witness lands on the shared vertex (file 111, 108): two cutouts meet there.
+    source = board_source(with_slot=False).rstrip()[:-1]
+    left = ring([(107, 104), (111, 104), (111, 108), (107, 108), (107, 104)])
+    right = ring([(111, 108), (115, 108), (115, 104), (111, 108)])
+    source += left + right + ")"
+    pcb = _load(tmp_path, source)
+    report = compute_creepage_census(pcb, resolve_hv_nets(pcb, "HV", _hv_map()), min_mm=2)
+    row = next(p for p in report.pairs if p.kind == "edge")
+    witness = row.to_dict()["witness"]
+    assert witness["point_b_mm"] == [11.0, 8.0]
+    assert witness["edge_boundary"] == "unclassified"
+    assert "edge_contour_id" not in witness
+    assert "external_perimeter_point_a_mm" not in witness
+    assert "several contours" in witness["edge_boundary_note"]
+    assert witness["edge_boundary_note"] in _witness_cell(row)

@@ -551,12 +551,18 @@ def _witness_cell(p: CreepagePair) -> str:
     cell = f"{x:.3f},{y:.3f} {w['item_a']} -> {w['item_b']}"
     if "edge_boundary" in w:
         label = w["edge_boundary"].replace("_", " ")
+        if "edge_contour_id" in w:
+            label += f" {w['edge_contour_id']}"
         if "edge_boundary_note" in w:
             cell += f" ({label}: {w['edge_boundary_note']})"
         else:
             cell += f" ({label})"
     if "external_perimeter_clearance_mm" in w:
         cell += f", external perimeter {w['external_perimeter_clearance_mm']:.3f} mm"
+        if "external_perimeter_point_a_mm" in w and "external_perimeter_point_b_mm" in w:
+            ax, ay = w["external_perimeter_point_a_mm"]
+            bx, by = w["external_perimeter_point_b_mm"]
+            cell += f" [{ax:.3f},{ay:.3f} -> {bx:.3f},{by:.3f}]"
     return cell
 
 

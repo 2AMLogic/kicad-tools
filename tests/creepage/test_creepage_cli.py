@@ -769,7 +769,15 @@ def test_json_rows_all_carry_witness(tmp_path, capsys):
     for row in payload["pairs"]:
         keys = {"point_a_mm", "point_b_mm", "item_a", "item_b"}
         if row["kind"] == "edge":
-            keys.update(("edge_boundary", "external_perimeter_clearance_mm"))
+            keys.update(
+                (
+                    "edge_boundary",
+                    "edge_contour_id",
+                    "external_perimeter_clearance_mm",
+                    "external_perimeter_point_a_mm",
+                    "external_perimeter_point_b_mm",
+                )
+            )
         assert set(row["witness"]) == keys
 
 
@@ -786,6 +794,8 @@ def test_witness_column_only_with_flag(tmp_path, capsys):
     assert "Witness" in with_w
     assert "11.000," in with_w
     assert "Edge.Cuts" in with_w
+    assert "external perimeter 9.000 mm [" in with_w
+    assert "(external perimeter perimeter)" in with_w
 
 
 def test_unclassified_edge_witness_reports_note_in_json_and_table(tmp_path, capsys):
