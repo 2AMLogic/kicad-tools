@@ -1884,6 +1884,39 @@ class TestPreflightLeadFit:
                 f"{bad_ref} pad 1: no matching plated through-hole pad on PCB"
             ]
 
+    def test_no_lead_range_preserves_literal_zero_padded_spelling(self, tmp_path):
+        """TP01-TP02 covers TP01/TP02 only; a board with TP1/TP2 reports the declaration missing."""
+        source = "test plan section 3"
+        spec_kwargs = {
+            "no_lead": f"  - ref: TP01-TP02\n    pad: 1\n    source: {source}\n",
+        }
+
+        padded = tmp_path / "padded"
+        padded.mkdir()
+        pcb = _create_pcb_with_lead_pads(
+            padded, {"TP01": [_tht_pad("1", 1.00)], "TP02": [_tht_pad("1", 1.00)]}
+        )
+        _write_lead_spec(padded, "", _LEAD_FIT_TOLERANCE_YAML, **spec_kwargs)
+        result = _run_lead_fit(pcb)
+        assert result.status == "OK"
+        assert result.data["summary"]["no_lead"] == 2
+        assert result.data["no_lead_pads_not_applied"] == []
+
+        bare = tmp_path / "bare"
+        bare.mkdir()
+        pcb = _create_pcb_with_lead_pads(
+            bare, {"TP1": [_tht_pad("1", 1.00)], "TP2": [_tht_pad("1", 1.00)]}
+        )
+        _write_lead_spec(bare, "", _LEAD_FIT_TOLERANCE_YAML, **spec_kwargs)
+        result = _run_lead_fit(pcb)
+        assert result.status == "WARN"
+        assert result.data["summary"]["no_lead"] == 0
+        assert result.data["summary"]["unassessed"] == 2
+        assert result.data["no_lead_pads_not_applied"] == [
+            "TP01 pad 1: no matching plated through-hole pad on PCB",
+            "TP02 pad 1: no matching plated through-hole pad on PCB",
+        ]
+
     def test_undeclared_test_point_and_populated_test_loop_remain_unassessed(self, tmp_path):
         """TP prefix, missing MPN, or populated test loop without lead data stay unassessed."""
         pcb = _create_pcb_with_lead_pads(

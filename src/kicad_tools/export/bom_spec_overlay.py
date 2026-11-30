@@ -226,7 +226,7 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
 _REF_RE = re.compile(r"^([A-Za-z]+)(\d+)([A-Za-z]*)$")
 
 
-def expand_ref_range(ref_spec: str) -> list[str]:
+def expand_ref_range(ref_spec: str, *, preserve_spelling: bool = False) -> list[str]:
     """Expand a reference designator or dash-separated range.
 
     Examples::
@@ -241,6 +241,10 @@ def expand_ref_range(ref_spec: str) -> list[str]:
 
     If the string cannot be parsed as a range it is returned as-is in a
     single-element list.
+
+    With ``preserve_spelling=True`` unsuffixed ranges keep the starting digit
+    width as well (``TP01-TP02`` -> ``["TP01", "TP02"]``), so the expansion
+    names the literal designators written, never their normalised forms.
     """
     if "-" not in ref_spec:
         return [ref_spec.strip()]
@@ -266,7 +270,7 @@ def expand_ref_range(ref_spec: str) -> list[str]:
         return [ref_spec.strip()]
 
     numbers = range(num_start, num_end + 1)
-    if not suffix:
+    if not suffix and not preserve_spelling:
         # Existing unsuffixed intervals identify parts by prefix and integer.
         return [f"{prefix}{n}" for n in numbers]
 
