@@ -2521,6 +2521,28 @@ class PreflightChecker:
         self._assembly_profile_cache: ManufacturerProfile | None = None
         self._assembly_profile_resolved = False
 
+    def run_assembly_fit(self) -> list[PreflightResult]:
+        """Check only the board and its assembly fit against the selected order."""
+        pcb = self._check_pcb_parseable()
+        if pcb.status == "FAIL":
+            return [pcb]
+        if self.spec_path and self._load_project_spec()[0] is None:
+            return [
+                pcb,
+                PreflightResult("project_spec", "FAIL", f"Could not read {self.spec_path}"),
+            ]
+        return [pcb, *self._assembly_fit_checks()]
+
+    def _assembly_fit_checks(self) -> list[PreflightResult]:
+        lead_fit = self._check_assembly_lead_fit()
+        results = [lead_fit]
+        pitch = self._check_assembly_lead_pitch(lead_fit)
+        if pitch is not None:
+            results.append(pitch)
+        results.append(self._check_assembly_smd_land_pattern())
+        results.append(self._check_assembly_mounting_hole_fit())
+        return results
+
     def run_all(self) -> list[PreflightResult]:
         """Run all applicable pre-flight checks.
 
@@ -2550,18 +2572,7 @@ class PreflightChecker:
             results.append(self._check_footprints_present())
             results.append(self._check_board_dimensions())
             results.append(self._check_drill_holes())
-            # Through-hole lead fit against the finished plated hole
-            # (Issue #10299).  Runs whenever the board loads: pads without
-            # verified lead dimensions report *unassessed* rather than
-            # passing silently.
-            lead_fit = self._check_assembly_lead_fit()
-            results.append(lead_fit)
-            pair_fit = self._check_assembly_lead_pitch(lead_fit)
-            if pair_fit is not None:
-                results.append(pair_fit)
-            # MPN-specific two-terminal SMD land-pattern check (Issue #10505).
-            results.append(self._check_assembly_smd_land_pattern())
-            results.append(self._check_assembly_mounting_hole_fit())
+            results.extend(self._assembly_fit_checks())
             results.append(self._check_stackup_copper())
 
         # THT-in-CPL warning

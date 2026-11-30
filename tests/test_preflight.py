@@ -1932,6 +1932,50 @@ def _export_project(tmp_path, order: str | None = None, c1: list[str] | None = N
     return pcb
 
 
+@pytest.mark.parametrize(
+    ("mfr", "upper", "status", "exit_code"),
+    [
+        ("custom-shop", "0.0762", "OK", 0),
+        ("other-shop", "0.0762", "WARN", 0),
+        ("custom-shop", "0.13", "FAIL", 1),
+    ],
+)
+def test_check_fit_cli_for_quoted_process(tmp_path, capsys, mfr, upper, status, exit_code):
+    from kicad_tools.cli import main
+
+    pcb = _create_mounting_pcb(tmp_path)
+    order = _snap_in_order_yaml(upper_mm=upper, lower_mm="-0.0762", pitch_mm="0.0508")
+    _write_snap_in_spec(
+        tmp_path, order=order.replace("target_fab: jlcpcb", "target_fab: custom-shop")
+    )
+    original = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    assert main(["footprint", "check-fit", str(pcb), "--mfr", mfr, "--format", "json"]) == exit_code
+    report = json.loads(capsys.readouterr().out)
+    assert report["manufacturer"] == mfr
+    checks = {r["name"]: r for r in report["checks"]}
+    mounting = checks["assembly_mounting_hole_fit"]
+    assert mounting["status"] == status
+    assert mounting["data"]["summary"]["holes"] == 4
+    assert mounting["data"]["summary"]["pitch_pairs"] == 2
+    assert mounting["data"]["summary"]["order_unassessed"] == (4 if status == "WARN" else 0)
+    assert "assembly_lead_fit" in checks and "assembly_smd_land_pattern" in checks
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == original
+
+
+def test_check_fit_cli_missing_inputs(tmp_path, capsys):
+    from kicad_tools.cli import main
+
+    args = ["--mfr", "custom-shop", "--format", "json"]
+    assert main(["footprint", "check-fit", str(tmp_path / "missing.kicad_pcb"), *args]) == 1
+    assert json.loads(capsys.readouterr().out)["checks"][0]["status"] == "FAIL"
+    pcb = _create_mounting_pcb(tmp_path)
+    assert (
+        main(["footprint", "check-fit", str(pcb), "--spec", str(tmp_path / "missing.kct"), *args])
+        == 1
+    )
+    assert json.loads(capsys.readouterr().out)["checks"][-1]["name"] == "project_spec"
+
+
 class TestPreflightMountingHoleFit:
     """Snap-in mounting holes vs a sourced drawing and the fab's finished-hole interval."""
 

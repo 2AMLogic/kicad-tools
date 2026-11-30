@@ -68,6 +68,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `clean` | Clean up old/orphaned files from KiCad projects |
 | **Libraries** | `lib` | Symbol and footprint library tools |
 | | `footprint` | Footprint generation and tools |
+| | `footprint check-fit` | Check through-hole leads, mounting holes, pitch and SMD lands against a selected fabrication order |
 | | `footprint promote` | Promote repeated edited footprint instances into a project-local library and rebind schematic + PCB (#10903) |
 | | `parts` | LCSC parts lookup and search |
 | | `datasheet` | Datasheet search and PDF parsing |
@@ -1763,6 +1764,12 @@ kct footprint <subcommand> [options]
 
 Pad-spacing validation and repair live in the top-level
 `kct validate-footprints` and `kct fix-footprints` commands.
+
+**`footprint check-fit`** compares the board dimensions with the component drawings and the proposed order in the project spec. Supply the fabricator identifier on the quotation. A custom fabricator can supply order tolerances through the spec. Unassessed dimensions appear in the report. A failed measurement or unreadable input returns exit status 1. The command reads the board and spec without generating an export.
+
+```sh
+kct footprint check-fit board.kicad_pcb --mfr custom-shop --spec project.kct --format json
+```
 
 **`footprint promote`** -- when a finisher has edited every instance of a
 footprint on the board, `kicad-cli pcb drc` reports one `lib_footprint_mismatch`

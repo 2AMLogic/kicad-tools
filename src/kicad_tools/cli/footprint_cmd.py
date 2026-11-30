@@ -722,6 +722,31 @@ def print_apply_result(result, *, dry_run: bool) -> None:
             print(line)
 
 
+def run_check_fit(args: argparse.Namespace) -> int:
+    """Report the assembly preflight measurements for a single fabrication order."""
+    from kicad_tools.export.bom_spec_overlay import find_spec_file
+    from kicad_tools.export.preflight import PreflightChecker
+
+    pcb = Path(args.pcb)
+    spec = Path(args.spec) if args.spec else find_spec_file(pcb.parent)
+    checker = PreflightChecker(pcb, manufacturer=args.mfr, spec_path=spec)
+    results = checker.run_assembly_fit()
+    if args.format == "json":
+        print(
+            json.dumps(
+                {"manufacturer": checker.manufacturer, "checks": [r.to_dict() for r in results]},
+                indent=2,
+            )
+        )
+    else:
+        print(f"Assembly fit for {checker.manufacturer}")
+        for r in results:
+            print(f"[{r.status}] {r.name}: {r.message}")
+            if r.details:
+                print(r.details)
+    return int(checker.has_failures(results))
+
+
 def run_promote(args: argparse.Namespace) -> int:
     """``kct footprint promote``: report groups of identical instances, or apply one."""
     from kicad_tools.cli.format_options import emit_json, stdout_to_stderr_when
