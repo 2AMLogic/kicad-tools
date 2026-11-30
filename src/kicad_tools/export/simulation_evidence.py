@@ -48,6 +48,7 @@ import json
 import math
 import os
 import re
+from collections.abc import Collection
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -60,6 +61,9 @@ INVALID = "invalid"
 
 #: Bundle sub-directory holding the packaged evidence.
 EVIDENCE_DIR = "simulation"
+#: The declaration's own member under :data:`EVIDENCE_DIR`; a case name may not
+#: be this, because each case's files live under ``simulation/<name>/``.
+DECLARATION_MEMBER = "declaration.json"
 DECLARATION_SUFFIX = ".simulations.json"
 
 _MAX_JSON_BYTES = 1 << 20
@@ -89,7 +93,12 @@ class CaseVerdict:
     #: bundle-relative path -> bytes to package for this case
     evidence: dict[str, bytes] = field(default_factory=dict)
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, packaged: Collection[str] | None = None) -> dict[str, Any]:
+        """Verdict as recorded in the manifest.
+
+        ``packaged`` is the set of bundle-relative paths that reached the
+        bundle; the ``evidence`` list is limited to it (Issue #10539).
+        """
         d: dict[str, Any] = {"name": self.name, "status": self.status}
         if self.quantity:
             d["quantity"] = self.quantity
@@ -106,7 +115,7 @@ class CaseVerdict:
             d["tested_sha256"] = dict(self.tested_sha256)
         if self.current_sha256:
             d["current_sha256"] = dict(self.current_sha256)
-        d["evidence"] = sorted(self.evidence)
+        d["evidence"] = sorted(rel for rel in self.evidence if packaged is None or rel in packaged)
         return d
 
     def describe(self) -> str:
@@ -150,28 +159,29 @@ class SimulationEvidence:
             out[case.status] += 1
         return out
 
-    @property
-    def all_passed(self) -> bool:
-        return (
-            not self.diagnostic and bool(self.cases) and all(c.status == PASS for c in self.cases)
-        )
-
     def evidence_files(self) -> dict[str, bytes]:
         """Everything to package, keyed by bundle-relative POSIX path."""
         files: dict[str, bytes] = {}
         if self.declaration_bytes is not None:
-            files[f"{EVIDENCE_DIR}/declaration.json"] = self.declaration_bytes
+            files[f"{EVIDENCE_DIR}/{DECLARATION_MEMBER}"] = self.declaration_bytes
         for case in self.cases:
             files.update(case.evidence)
         return files
 
-    def to_dict(self) -> dict[str, Any]:
+    def to_dict(self, packaged: Collection[str] | None = None) -> dict[str, Any]:
+        """Verdicts as recorded in the manifest.
+
+        ``packaged`` is the set of bundle-relative paths that reached the
+        bundle, so the manifest never lists a file that was not written
+        (Issue #10539).
+        """
+        declaration = f"{EVIDENCE_DIR}/{DECLARATION_MEMBER}"
         d: dict[str, Any] = {
-            "declaration": f"{EVIDENCE_DIR}/declaration.json"
-            if self.declaration_bytes is not None
+            "declaration": declaration
+            if self.declaration_bytes is not None and (packaged is None or declaration in packaged)
             else None,
             "summary": self.counts,
-            "cases": [c.to_dict() for c in self.cases],
+            "cases": [c.to_dict(packaged) for c in self.cases],
         }
         if self.diagnostic:
             d["diagnostic"] = self.diagnostic
@@ -254,6 +264,13 @@ def _evaluate_case(root: Path, case: Any, index: int) -> CaseVerdict:
             name=f"case[{index}]",
             status=INVALID,
             diagnostic="case needs a 'name' of letters, digits, '.', '_' or '-'",
+        )
+    if name == DECLARATION_MEMBER:
+        # Issue #10539: ``simulation/<name>/`` would sit under the declaration.
+        return CaseVerdict(
+            name=name,
+            status=INVALID,
+            diagnostic=f"case name {DECLARATION_MEMBER!r} is reserved for the packaged declaration",
         )
     verdict = CaseVerdict(name=name, status=INVALID)
     try:
@@ -421,8 +438,13 @@ def readme_lines(
     native_drc: str | None,
     *,
     non_native_drc: tuple[str | None, str] | None = None,
+    packaged: Collection[str] | None = None,
 ) -> list[str]:
-    """README section: one row per case, native DRC reported on its own line."""
+    """README section: one row per case, native DRC reported on its own line.
+
+    ``packaged`` is the set of bundle-relative paths that reached the bundle;
+    the evidence line is printed only when something did (Issue #10539).
+    """
     title = "Simulation evidence (supplied by an external producer; not native DRC):"
     lines = [title, "-" * len(title)]
     if native_drc is not None:
@@ -447,7 +469,8 @@ def readme_lines(
             "  Summary: " + ", ".join(f"{n} {k.replace('_', ' ')}" for k, n in counts.items() if n)
         )
     lines.extend(f"  {case.describe()}" for case in evidence.cases)
-    if evidence.evidence_files():
+    bundled = evidence.evidence_files() if packaged is None else packaged
+    if bundled:
         lines.append(f"  Evidence files: {EVIDENCE_DIR}/ (hashed in manifest.json)")
     lines.append("")
     return lines
