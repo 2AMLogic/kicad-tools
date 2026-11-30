@@ -8,8 +8,15 @@ a track of the same net, under the project rules and at the run's own width.
 The control is a committed reduction of that geometry
 (``tests/fixtures/pour_slot_reroute_11025.py``): the same 0.625 mm edge gap
 over a 0.800 mm threshold, the pad-ended 0.50 mm VCC run, and VCC copper
-reachable from inside the package.  The native controls below run on whatever
-``kicad-cli`` is installed and skip without one.
+reachable from inside the package.
+
+Issue #11071 adds the Board 03 case beside it
+(``tests/fixtures/pour_slot_reroute_11071.py``): the search keeps the pour's
+fill threshold from the tracks the run slots a pour with, a junction sits on
+its own route grid, an approach that would run beside any track for longer
+than the threshold is refused whatever its segments' directions, and the
+original is kept with the reason when nothing passes.  The native controls
+below run on whatever ``kicad-cli`` is installed and skip without one.
 """
 
 from __future__ import annotations
@@ -17,16 +24,27 @@ from __future__ import annotations
 import json
 import math
 import shutil
+from dataclasses import replace
 from pathlib import Path
+from typing import Any
 
 import pytest
 
 from kicad_tools.cli import optimize_cmd
-from kicad_tools.optim.pour_slot_cleanup import _REROUTE_REFEREE_TRIES, cleanup_pour_slots
+from kicad_tools.optim.pour_slot_cleanup import (
+    _REROUTE_REFEREE_TRIES,
+    SPREAD_MARGIN_MM,
+    _alongside_runs,
+    _pad_end,
+    _reroute_rules,
+    _track_copper,
+    cleanup_pour_slots,
+)
 from kicad_tools.router.board_clearance_rules import BoardClearanceRules
 from kicad_tools.router.quantize import ANGLE_TOL_DEG, off_angle_degrees
 from kicad_tools.schema.pcb import PCB
-from kicad_tools.validate.rules.pour_slot import iter_pour_slot_pairs
+from kicad_tools.validate.rules.pour_slot import _same_net_land, iter_pour_slot_pairs
+from tests.fixtures import pour_slot_reroute_11071 as board03
 from tests.fixtures.pour_slot_reroute_11025 import BOARD
 
 VCC_PADS = (("U1", "2"), ("U1", "44"), ("C1", "1"))
@@ -329,17 +347,28 @@ def test_unroutable_junctions_report_the_attempted_nets(tmp_path: Path, monkeypa
     from kicad_tools.router import link_router
 
     attempts = []
+    offered = []
+    real_sites = link_router.junction_sites
 
     def no_route(_board, _number, name, *args, **kwargs):
         attempts.append(name)
         return None
 
+    def counting_sites(*args, **kwargs):
+        sites = real_sites(*args, **kwargs)
+        offered.extend(sites)
+        return sites
+
     monkeypatch.setattr(link_router, "route_link", no_route)
+    monkeypatch.setattr(link_router, "junction_sites", counting_sites)
     pcb, result, removed, added = _reroute(tmp_path, _ok)
     assert not removed and not added
-    assert set(attempts) == {"VCC"}
+    assert set(attempts) == {"VCC"} and offered
+    # Issue #11071: every junction is searched with the slot floors, then again
+    # under the project rules alone; the reason counts junctions, not searches.
+    assert len(attempts) == 2 * len(offered)
     (reason,) = result.left_alone_reasons
-    assert f"VCC: no routable approach to the offered junctions ({len(attempts)} tried)" in reason
+    assert f"VCC: no routable approach to the offered junctions ({len(offered)} tried)" in reason
     assert "USB_MCU_D-" in reason
     assert {s.uuid for s in pcb.segments} == {s.uuid for s in _load(tmp_path).segments}
 
@@ -422,6 +451,406 @@ def test_native_negative_control_removal_reopens_the_supply(tmp_path: Path):
     assert added
     pcb.remove_segments(added)
     reopened = tmp_path / "reopened.kicad_pcb"
+    pcb.save(reopened)
+    report = _drc(reopened, tmp_path, refill=True)
+    assert len(report["unconnected_items"]) == 1
+    assert any(
+        "Pad 2 [VCC] of U1" in item["description"]
+        for item in report["unconnected_items"][0]["items"]
+    )
+
+
+# -- Board 03: the pour clearance in the search (Issue #11071) -----------------
+
+BOARD03_PADS = (("U1", "2"), ("C1", "1"))
+SLOT_TRACK = board03.SLOT_TRACK
+JUNCTION = (10.2, 7.0)
+#: A 0.50 mm approach from inside U1.2 to the junction that zigzags beside the
+#: ISP_MOSI track of ``second_run``: every segment is at 45 or 90 degrees to it,
+#: so no segment is parallel and the slot detector reports nothing.
+ZIGZAG = [((10.4 if k % 2 == 0 else 10.3), round(9.5 - 0.1 * k, 1)) for k in range(23)] + [
+    (10.2, 7.1),
+    JUNCTION,
+]
+
+
+def _point(p):
+    from shapely.geometry import Point
+
+    return Point(p)
+
+
+def _slot(pcb: PCB):
+    (pair,) = list(iter_pour_slot_pairs(pcb))
+    run = next(s for s in _net(pcb, "VCC") if s.start[0] == s.end[0])
+    track = next(s for s in pcb.segments if (s.start, s.end) == SLOT_TRACK)
+    return pair, run, track
+
+
+def _added(pcb: PCB, new: list) -> list:
+    keys = {(g[0], g[1], g[3]) for g in new}
+    return [s for s in _net(pcb, "VCC") if (s.start, s.end, s.width) in keys]
+
+
+def _one_island(pcb: PCB, pads) -> bool:
+    from kicad_tools.router.link_router import _build_model, net_components
+
+    model = _build_model(pcb)
+    number = next(n for n, net in pcb.nets.items() if net.name == "VCC")
+    components = net_components(model, number)
+    return len(components) == 1 and all(
+        _pad_land(pcb, ref, num).intersects(components[0]["F.Cu"]) for ref, num in pads
+    )
+
+
+def _exposed_gap(pcb: PCB, approach: list, track) -> float:
+    """Edge gap from the approach's copper outside VCC pad land to ``track``."""
+    from shapely.ops import unary_union
+
+    land = unary_union([_pad_land(pcb, ref, num) for ref, num in BOARD03_PADS])
+    copper = unary_union(
+        [_track_copper(s) for s in approach if not land.covers(_track_copper(s))]
+    ).difference(land)
+    return copper.distance(_track_copper(track))
+
+
+def test_board03_reduction_reproduces_the_slot(tmp_path: Path):
+    pcb = _load(tmp_path, board03.BOARD)
+    pair, run, _track = _slot(pcb)
+    assert pair.gap == pytest.approx(0.725) and pair.threshold == pytest.approx(0.8)
+    assert {pair.first.net_name, pair.second.net_name} == {"VCC", "USB_MCU_D-"}
+    assert run.width == pytest.approx(0.5) and run.end == JUNCTION
+    assert _pad_end(pcb, run) == ("U1", "2")
+
+
+def test_project_rules_alone_offer_the_slot_line_again(tmp_path: Path):
+    """The premise: at the netclass clearance the only junction is reached along the run."""
+    from copy import deepcopy
+
+    from shapely.geometry import Point
+
+    from kicad_tools.router import link_router
+
+    pcb = _load(tmp_path, board03.BOARD)
+    _pair, run, track = _slot(pcb)
+    trial = deepcopy(pcb)
+    trial.remove_segments([run])
+    source = link_router.terminal_for_pad(trial, "U1", "2")
+    model = link_router._build_model(trial)
+    goal = link_router.LinkTerminal("junction F.Cu", JUNCTION, {"F.Cu": Point(JUNCTION)})
+
+    def search(rules):
+        route = link_router.route_link(
+            trial,
+            run.net_number,
+            "VCC",
+            source,
+            goal,
+            rules,
+            model=model,
+            allowed_layers=["F.Cu"],
+            grid_anchor=JUNCTION,
+            grid_digits=2,
+        )
+        assert route is not None and route.segments[-1][2:4] == JUNCTION
+        return route.segments
+
+    plain = search(_reroute_rules(pcb, run, _pair, None))
+    assert len(plain) == 1 and plain[0][:2] == (10.2, 9.35)  # the run's own line
+    floored = replace(
+        _reroute_rules(pcb, run, _pair, None),
+        slot_floors=((_track_copper(track), "F.Cu", _pair.threshold + SPREAD_MARGIN_MM),),
+    )
+    segments = search(floored)
+    longest = max(segments, key=lambda s: math.hypot(s[2] - s[0], s[3] - s[1]))
+    assert min(longest[0], longest[2]) >= 10.2 + 0.1  # the run beside the track, to its right
+
+
+def test_reroute_keeps_the_fill_threshold_beside_the_slot_track(tmp_path: Path):
+    pcb, result, old, new = _reroute(tmp_path, _ok, text=board03.BOARD)
+    assert (result.rerouted, result.spread, result.packed) == (1, 0, 0)
+    assert result.left_alone == 0 and (result.pairs_before, result.pairs_after) == (1, 0)
+    assert len(old) == 1 and old[0][2] == "VCC"  # the pad-ended run is gone
+    added = _added(pcb, new)
+    assert added and all(s.layer == "F.Cu" and s.width == pytest.approx(0.5) for s in added)
+    assert max(off_angle_degrees(s.end[0] - s.start[0], s.end[1] - s.start[1]) for s in added) <= (
+        ANGLE_TOL_DEG
+    )
+    # It bonds inside U1.2, reaches the junction the run left behind, and keeps
+    # the fill threshold (not the netclass clearance) from the slot track.
+    chain = sorted(added, key=lambda s: _pad_land(pcb, "U1", "2").distance(_point(s.start)))
+    assert _pad_land(pcb, "U1", "2").covers(_point(chain[0].start))
+    assert any(JUNCTION in (s.start, s.end) for s in added)
+    reference = _load(tmp_path, board03.BOARD)
+    assert _exposed_gap(pcb, added, _slot(reference)[2]) >= 0.8 + SPREAD_MARGIN_MM - 1e-6
+    assert _one_island(pcb, BOARD03_PADS)
+    assert list(iter_pour_slot_pairs(pcb)) == []
+
+
+def test_board03_reference_geometry_is_untouched(tmp_path: Path):
+    pcb, _result, _old, _new = _reroute(tmp_path, _ok, text=board03.BOARD)
+    reference = _load(tmp_path, board03.BOARD)
+    assert [(s.uuid, s.start, s.end) for s in _net(pcb, "USB_MCU_D-")] == [
+        (s.uuid, s.start, s.end) for s in _net(reference, "USB_MCU_D-")
+    ]
+    for ref, num in BOARD03_PADS:
+        assert _pad_land(pcb, ref, num).equals(_pad_land(reference, ref, num))
+
+
+@pytest.mark.parametrize(
+    ("variant", "refusal"),
+    [
+        (
+            board03.wedge,
+            "no approach clears the slot (1 junction(s) offered); would run beside USB_MCU_D- for",
+        ),
+        (board03.sealed, "no routable approach to the offered junctions (1 tried)"),
+        (board03.second_run, "would run beside ISP_MOSI for 1.75 mm, USB_MCU_D- for 1.35 mm"),
+    ],
+)
+def test_board03_refusals_keep_the_original_with_the_reason(tmp_path: Path, variant, refusal):
+    text = variant(board03.BOARD)
+    pcb, result, old, new = _reroute(tmp_path, _ok, text=text)
+    assert (result.rerouted, result.changed, result.left_alone) == (0, False, 1)
+    (why,) = result.left_alone_reasons
+    assert why.startswith("endpoint on a pad; reroute USB_MCU_D-: ") and refusal in why
+    assert not old and not new  # the original connection, untouched
+    assert _geometry(pcb) == _geometry(_load(tmp_path, text))
+
+
+def test_second_run_joins_the_floors_and_the_junction_is_searched_again(
+    tmp_path: Path, monkeypatch
+):
+    from kicad_tools.router import link_router
+
+    floored = []
+    real = link_router.route_link
+
+    def recording(pcb_, _number, _name, _a, b, rules_, **kwargs):
+        coppers = [copper for copper, _layer, _floor in getattr(rules_, "slot_floors", ())]
+        if len(coppers) > 1:
+            floored.append(tuple(sorted(c.bounds for c in coppers)))
+        return real(pcb_, _number, _name, _a, b, rules_, **kwargs)
+
+    monkeypatch.setattr(link_router, "route_link", recording)
+    _pcb, result, _old, _new = _reroute(tmp_path, _ok, text=board03.second_run(board03.BOARD))
+    assert result.rerouted == 0 and result.left_alone == 1
+    mosi = next(s for s in _pcb.segments if s.net_name == "ISP_MOSI")
+    (retry,) = floored
+    assert _track_copper(mosi).bounds in retry
+    assert _track_copper(_slot(_load(tmp_path, board03.BOARD))[2]).bounds in retry
+
+
+def test_zigzag_beside_a_second_run_is_refused(tmp_path: Path, monkeypatch):
+    """The detector is clear; the floor check is not."""
+    from copy import deepcopy
+
+    from kicad_tools.router import link_router
+
+    text = board03.second_run(board03.BOARD)
+    reference = _load(tmp_path, text)
+    _pair, run, _track = _slot(reference)
+    probe = deepcopy(reference)
+    probe.remove_segments([run])
+    for a, b in zip(ZIGZAG, ZIGZAG[1:], strict=False):
+        probe.add_trace(a, b, width=0.5, layer="F.Cu", net="VCC", dedupe=False)
+    assert list(iter_pour_slot_pairs(probe)) == []  # the blind spot
+    seen = []
+    real = link_router.route_link
+
+    def zigzag_first(pcb_, _number, name, _a, b, rules_, **kwargs):
+        floors = getattr(rules_, "slot_floors", ())
+        if len(floors) == 1:
+            seen.append(floors)
+            return link_router.LinkRoute(
+                _number,
+                name,
+                run.width,
+                0.6,
+                0.3,
+                [
+                    (x1, y1, x2, y2, "F.Cu")
+                    for (x1, y1), (x2, y2) in zip(ZIGZAG, ZIGZAG[1:], strict=False)
+                ],
+            )
+        return real(pcb_, _number, name, _a, b, rules_, **kwargs)
+
+    monkeypatch.setattr(link_router, "route_link", zigzag_first)
+    monkeypatch.setattr(link_router, "collapse_link_route", lambda route: route)
+    pcb, result, old, new = _reroute(tmp_path, _ok, text=text)
+    assert (result.rerouted, result.changed) == (0, False) and result.left_alone == 1
+    assert "would run beside ISP_MOSI for 1.90 mm" in result.left_alone_reasons[0]
+    assert not old and not new and _geometry(pcb) == _geometry(reference)
+    assert len(seen) == 1  # offered once, then the second track was floored
+
+
+def _foreign(pcb: PCB, layer: str = "F.Cu") -> tuple[list, Any]:
+    """``(foreign, own_land)`` for ``_alongside_runs`` as the reroute builds them."""
+    from shapely.geometry import LineString
+
+    number = next(n for n, net in pcb.nets.items() if net.name == "VCC")
+    land = _same_net_land(pcb, [layer], {layer: []})
+    foreign = []
+    seen = set()
+    for s in pcb.segments:
+        if s.layer != layer or s.net_number == number or (s.start, s.end) in seen:
+            continue
+        seen.add((s.start, s.end))
+        foreign.append(
+            (s, _track_copper(s), LineString([s.start, s.end]), land.get((layer, s.net_number)))
+        )
+    return foreign, land.get((layer, number))
+
+
+def test_alongside_runs_measures_the_zigzag_not_a_pass_around_the_end(tmp_path: Path):
+    layer = "F.Cu"
+    floor = 0.8 + SPREAD_MARGIN_MM
+
+    def runs(pcb: PCB, points: list) -> list:
+        foreign, own = _foreign(pcb)
+        found = _alongside_runs(
+            [
+                (x1, y1, x2, y2, layer)
+                for (x1, y1), (x2, y2) in zip(points, points[1:], strict=False)
+            ],
+            0.5,
+            layer,
+            own,
+            foreign,
+            floor,
+        )
+        return [(s.net_name, round(span, 2)) for s, span in found]
+
+    beside_mosi = _load(tmp_path, board03.second_run(board03.BOARD))
+    assert runs(beside_mosi, ZIGZAG) == [("ISP_MOSI", 1.9)]
+    # A perpendicular approach that ends beside the track covers none of its length.
+    assert runs(beside_mosi, [(10.4, 7.0), (10.4, 6.2), (11.8, 6.2), (11.8, 7.0)]) == []
+
+    plain = _load(tmp_path, board03.BOARD)
+    # A run exactly at the fill threshold still fills, as the detector judges it.
+    assert runs(plain, [(10.28, 9.4), (10.28, 7.9)]) == []
+    # Copper under the approach's own pad land is not exposed; beside the pad it is.
+    assert runs(plain, [(10.2, 9.56), (10.2, 10.44)]) == []
+    assert runs(plain, [(10.2, 8.2), (10.2, 9.08)]) == [("USB_MCU_D-", 0.88)]
+
+
+def test_slot_floor_rules_raise_only_the_named_track(tmp_path: Path):
+    from kicad_tools.router import link_router
+
+    pcb = _load(tmp_path, board03.second_run(board03.BOARD))
+    _pair, run, track = _slot(pcb)
+    model = link_router._build_model(pcb)
+    plain = _reroute_rules(pcb, run, _pair, None)
+    floored = replace(plain, slot_floors=((_track_copper(track), "F.Cu", 0.9),))
+    slot_item = next(
+        it for it in model.items if not it.is_pad and it.layers["F.Cu"].equals(_track_copper(track))
+    )
+    mosi = next(s for s in pcb.segments if s.net_name == "ISP_MOSI")
+    mosi_item = next(
+        it for it in model.items if not it.is_pad and it.layers["F.Cu"].equals(_track_copper(mosi))
+    )
+    parts = floored.clearance_parts(
+        "VCC", slot_item.net, "F.Cu", slot_item.layers["F.Cu"], slot_item
+    )
+    assert parts and all(c == pytest.approx(0.9) for _geom, c in parts)
+    assert floored.clearance_parts(
+        "VCC", mosi_item.net, "F.Cu", mosi_item.layers["F.Cu"], mosi_item
+    ) == (plain.clearance_parts("VCC", mosi_item.net, "F.Cu", mosi_item.layers["F.Cu"], mosi_item))
+    # A via is not the approach: the floor does not reach it.
+    assert floored.clearance_parts(
+        "VCC", slot_item.net, "F.Cu", slot_item.layers["F.Cu"], slot_item, "Via"
+    ) == plain.clearance_parts(
+        "VCC", slot_item.net, "F.Cu", slot_item.layers["F.Cu"], slot_item, "Via"
+    )
+
+
+def test_every_junction_goal_sits_on_its_own_route_grid(tmp_path: Path, monkeypatch):
+    """A junction snapped to a noisy track end matched no grid cell and was never reached."""
+    from kicad_tools.router import link_router
+
+    goals = []
+    real = link_router.route_link
+
+    def recording(pcb_, number, name, a, b, rules_, **kwargs):
+        goals.append((b.point, kwargs["grid_digits"]))
+        return real(pcb_, number, name, a, b, rules_, **kwargs)
+
+    monkeypatch.setattr(link_router, "route_link", recording)
+    pcb, result, _old, _new = _reroute(tmp_path, _ok)  # the reduced #11025 control
+    assert result.rerouted == 1 and goals
+    assert all(tuple(round(v, digits) for v in point) == point for point, digits in goals)
+    # The host end that carries the board origin's float noise is searched too,
+    # as the point its own grid stores.
+    host = next(s for s in _net(_load(tmp_path), "VCC") if s.uuid.endswith("000000000013"))
+    assert host.start[1] != 5.7  # 5.699999999999999
+    assert (round(host.start[0], 2), round(host.start[1], 2)) in [point for point, _d in goals]
+
+
+@pytest.mark.parametrize(
+    ("variant", "rerouted"),
+    [(lambda text: text, 1), (board03.wedge, 0), (board03.sealed, 0), (board03.second_run, 0)],
+)
+def test_cli_pass_saves_the_board03_reroute_or_the_original(
+    tmp_path: Path, no_native, variant, rerouted
+):
+    text = variant(board03.BOARD)
+    board = tmp_path / "board03.kicad_pcb"
+    board.write_text(text)
+    original = _geometry(PCB.load(board))
+    summary = optimize_cmd._run_pour_slot_pass(board, board)
+    saved = _geometry(PCB.load(board))
+    assert [s for s in saved if s[2] == "USB_MCU_D-"] == [
+        s for s in original if s[2] == "USB_MCU_D-"
+    ]
+    if rerouted:
+        assert (summary["rerouted"], summary["pairs_before"], summary["pairs_after"]) == (1, 1, 0)
+        assert summary["reroute_reports"][0].startswith("VCC approach to U1.2 rerouted: ")
+        assert saved != original and list(iter_pour_slot_pairs(PCB.load(board))) == []
+    else:
+        assert (summary["rerouted"], summary["left_alone"]) == (0, 1)
+        assert saved == original
+
+
+@needs_kicad
+def test_native_board03_reduction_holds_saved_and_refilled(tmp_path: Path):
+    from kicad_tools.cli.runner import run_refill_zones
+
+    pcb = _load(tmp_path, board03.BOARD)
+    board = tmp_path / "board.kicad_pcb"  # what _load wrote
+    rules = BoardClearanceRules.from_board(board)
+    baseline = optimize_cmd._kicad_cli_drc_counts(board, rules_from=board)
+    assert baseline is not None and baseline["unconnected"] == 0
+    assert set(baseline) <= {"lib_footprint_issues", "unconnected"}
+    referee = _native_referee(tmp_path, board)
+    result = cleanup_pour_slots(pcb, referee=referee, netclass_clearances=rules)
+    assert result.rerouted == 1 and result.pairs_after == 0
+    assert referee.calls == [baseline, baseline]  # the approach offered first is the one kept
+    saved = tmp_path / "saved03.kicad_pcb"
+    pcb.save(saved)
+    assert run_refill_zones(saved).success
+    report = _drc(saved, tmp_path, refill=False)  # the saved board, as written
+    assert _types(report) == ["lib_footprint_issues"] * 3  # the three footprints only
+    assert report["unconnected_items"] == []
+    assert run_refill_zones(saved).success  # an independent refill
+    report = _drc(saved, tmp_path, refill=True)
+    assert _types(report) == ["lib_footprint_issues"] * 3 and report["unconnected_items"] == []
+    assert list(iter_pour_slot_pairs(PCB.load(str(saved)))) == []
+
+
+@needs_kicad
+def test_native_board03_negative_control_cut_reopens_u1_2(tmp_path: Path):
+    pcb = _load(tmp_path, board03.BOARD)
+    board = tmp_path / "board.kicad_pcb"  # what _load wrote
+    rules = BoardClearanceRules.from_board(board)
+    before = _geometry(pcb)
+    result = cleanup_pour_slots(
+        pcb, referee=_native_referee(tmp_path, board), netclass_clearances=rules
+    )
+    assert result.rerouted == 1
+    added = [s for s in pcb.segments if (s.start, s.end, s.net_name, s.width) not in before]
+    assert added
+    pcb.remove_segments(added)
+    reopened = tmp_path / "reopened03.kicad_pcb"
     pcb.save(reopened)
     report = _drc(reopened, tmp_path, refill=True)
     assert len(report["unconnected_items"]) == 1
