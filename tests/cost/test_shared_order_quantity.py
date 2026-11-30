@@ -164,7 +164,7 @@ def test_bom_table_keeps_row_quantity_and_marks_combined_demand(capsys):
         for line in capsys.readouterr().out.splitlines()
         if line.startswith("F")
     ]
-    assert shared[3:] == ["5", "10", "! low_stock (need 15 across rows)"]
+    assert shared[3:] == ["5", "10", "! low_stock (order needs 15)"]
     assert single[3:] == ["5", "2", "! low_stock"]
 
 
@@ -183,3 +183,34 @@ def test_parts_table_shows_row_quantity_and_combined_demand(capsys):
     out = capsys.readouterr().out
     assert "    Stock: 10 (need 5 for this row, 15 for this code)" in out
     assert "    Stock: 2 (need 5)\n" in out
+
+
+@pytest.mark.parametrize("api", ["check_bom", "check_items"])
+@pytest.mark.parametrize("stock,enough", [(2, False), (4, True)])
+def test_supplier_minimum_can_exceed_aggregate_fitted_quantity(api, stock, enough):
+    checker = checker_for(stock, min_order=4, prices=[PartPrice(1, 2.00), PartPrice(4, 1.00)])
+    items = [holder("D3", "left"), holder("D4", "right")]
+    result = getattr(checker, api)(BOM(items) if api == "check_bom" else items)
+
+    assert result.all_available == enough
+    assert sum(i.quantity_needed for i in result.items) == 2
+    for row in result.items:
+        assert row.sufficient_stock == enough
+        assert row.to_dict()["order_quantity_needed"] == 4
+        assert row.unit_price == 1.00
+        assert row.extended_price == 1.00
+
+
+def test_alternative_uses_its_own_minimum_and_price_tier():
+    checker = checker_for(
+        2, find_alternatives=True, min_order=4, prices=[PartPrice(1, 2.00), PartPrice(4, 1.00)]
+    )
+    checker._client.search.return_value = SearchResult(
+        query="LAMP",
+        parts=[
+            Part(lcsc_part="C900", stock=3, min_order=2, prices=[PartPrice(2, 1.50)]),
+            Part(lcsc_part="C901", stock=4, min_order=5),
+        ],
+    )
+    [row] = checker.check_bom(BOM([holder("D3", "red", mpn="LAMP")]), quantity=2).items
+    assert [(a.lcsc_part, a.price_diff) for a in row.alternatives] == [("C900", 0.50)]
