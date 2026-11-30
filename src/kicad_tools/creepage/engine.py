@@ -2111,7 +2111,7 @@ def _external_perimeter(edge_geometry: Any) -> Any | None:
     # only, independently of contour winding or area.
     polys = [Polygon(ring) for ring in rings]
     keep = []
-    for p, ring in zip(polys, rings):
+    for p, ring in zip(polys, rings, strict=True):
         depth = sum(1 for q in polys if q is not p and q.contains(p))
         if depth % 2 == 0:
             keep.append(ring)
