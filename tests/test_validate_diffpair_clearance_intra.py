@@ -23,6 +23,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
+import pytest
+
 from kicad_tools.manufacturers import DesignRules
 from kicad_tools.validate.rules.clearance import ClearanceRule
 from kicad_tools.validate.rules.diffpair_clearance_intra import (
@@ -694,5 +696,33 @@ def test_independent_channels_skip_pair_specific_clearance():
     control = NetClassRouting(name="Control", infer_diffpair=False)
     checker = _checker(0.10, net_class_map={"X_POS": control}, authored_min_clearance_mm=0.15)
     assert not checker.check_diffpair_clearance_intra().violations
+    findings = checker.check_clearances().violations
+    assert [(v.rule_id, v.actual_value) for v in findings] == [
+        ("clearance_segment_segment", pytest.approx(0.10))
+    ]
     checker.net_class_map["X_NEG"] = NetClassRouting(name="Control", diffpair_partner="X_POS")
     assert len(checker.check_diffpair_clearance_intra().violations) == 1
+    assert not checker.check_clearances().violations
+
+
+@pytest.mark.parametrize("group", [False, True], ids=["explicit-partner", "kicad-group"])
+def test_explicit_pair_without_suffix_has_one_clearance_finding(group):
+    from kicad_tools.router.rules import NetClassRouting
+    from kicad_tools.validate import DRCChecker
+
+    pcb = _StubPCB(
+        _nets={1: _StubNet(1, "OUT_A"), 2: _StubNet(2, "OUT_B")},
+        _segments=_parallel_segments(net_a=1, name_a="OUT_A", net_b=2, name_b="OUT_B", gap_mm=0.10),
+    )
+    if group:
+        pcb.kicad_diff_pair_groups = [("OUT_A", "OUT_B")]
+    routing = NetClassRouting(
+        name="Pair",
+        infer_diffpair=False,
+        diffpair_partner=None if group else "OUT_B",
+        intra_pair_clearance=0.20,
+    )
+    checker = DRCChecker(pcb, manufacturer="jlcpcb", net_class_map={"OUT_A": routing})
+    checker.design_rules = _design_rules(0.127)
+    assert not checker.check_clearances().violations
+    assert [v.required_value for v in checker.check_diffpair_clearance_intra().violations] == [0.2]
