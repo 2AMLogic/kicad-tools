@@ -734,16 +734,25 @@ def run_check_fit(args: argparse.Namespace) -> int:
     if args.format == "json":
         print(
             json.dumps(
-                {"manufacturer": checker.manufacturer, "checks": [r.to_dict() for r in results]},
+                {
+                    "manufacturer": checker.manufacturer,
+                    "spec": str(spec) if spec else None,
+                    "checks": [r.to_dict() for r in results],
+                },
                 indent=2,
             )
         )
     else:
         print(f"Assembly fit for {checker.manufacturer}")
+        print(f"Spec: {spec if spec else '(none found)'}")
         for r in results:
             print(f"[{r.status}] {r.name}: {r.message}")
             if r.details:
                 print(r.details)
+    # Exit 2: the quotation could not be read (absent/unreadable spec), so the
+    # comparison never ran; exit 1: a measurement failed.
+    if any(r.name == "project_spec" and r.status == "FAIL" for r in results):
+        return 2
     return int(checker.has_failures(results))
 
 

@@ -1971,9 +1971,27 @@ def test_check_fit_cli_missing_inputs(tmp_path, capsys):
     pcb = _create_mounting_pcb(tmp_path)
     assert (
         main(["footprint", "check-fit", str(pcb), "--spec", str(tmp_path / "missing.kct"), *args])
-        == 1
+        == 2
     )
-    assert json.loads(capsys.readouterr().out)["checks"][-1]["name"] == "project_spec"
+    report = json.loads(capsys.readouterr().out)
+    assert report["checks"][-1]["name"] == "project_spec"
+    assert report["spec"] == str(tmp_path / "missing.kct")
+
+
+def test_check_fit_cli_absent_spec_is_an_error(tmp_path, capsys):
+    from kicad_tools.cli import main
+
+    pcb = _create_mounting_pcb(tmp_path)
+    args = ["footprint", "check-fit", str(pcb), "--mfr", "custom-shop"]
+    assert main([*args, "--format", "json"]) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["spec"] is None
+    assert report["checks"][-1]["name"] == "project_spec"
+    assert report["checks"][-1]["status"] == "FAIL"
+    assert not any(r["name"].startswith("assembly_") for r in report["checks"])
+    assert main(args) == 2
+    out = capsys.readouterr().out
+    assert "Spec: (none found)" in out and "[FAIL] project_spec" in out
 
 
 class TestPreflightMountingHoleFit:

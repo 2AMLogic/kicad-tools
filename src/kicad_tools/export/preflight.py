@@ -2526,7 +2526,17 @@ class PreflightChecker:
         pcb = self._check_pcb_parseable()
         if pcb.status == "FAIL":
             return [pcb]
-        if self.spec_path and self._load_project_spec()[0] is None:
+        if not self.spec_path:
+            return [
+                pcb,
+                PreflightResult(
+                    "project_spec",
+                    "FAIL",
+                    "No project spec (.kct) found; pass --spec. The assembly fit cannot be "
+                    "compared against a quotation that was never read",
+                ),
+            ]
+        if self._load_project_spec()[0] is None:
             return [
                 pcb,
                 PreflightResult("project_spec", "FAIL", f"Could not read {self.spec_path}"),
