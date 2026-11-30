@@ -3500,6 +3500,17 @@ def test_elbow_selective_undo_preserves_both_authored_ends_when_other_action_is_
 def test_elbow_keeps_native_clearance_when_pad_connectivity_is_disabled(
     tmp_path, monkeypatch, capsys, pad_clearance, permitted
 ):
+    """The elbow flip (#9939) on a leg that is unambiguously a pass-through.
+
+    SW1's pad is 0.01 mm clear of leg A's authored end on purpose
+    (c8f4deb1d). At the pre-#10978 geometry the end sits exactly on the pad
+    edge (y = 39.60), which the closed-set ``own_pad_entry`` test reads as an
+    own-pad entry, so the flip -- offered only to a pass-through finding --
+    is withheld and both parametrisations fail (measured on the pinned
+    image). The closed-set rule stands for the edge-stopped escape of the
+    same #9939 (issue #11038); the withheld flip is issue #11048. Restore the
+    knife-edge only together with that fix.
+    """
     from kicad_tools.cli.kicad_toolchain import evidence_toolchain
     from kicad_tools.drc.geometric import run_geometric_drc
 

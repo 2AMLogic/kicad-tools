@@ -516,15 +516,22 @@ def _build_collision_checker(pcb_path: Path, project_path: Path | None = None):
     """
     import contextlib
 
+    from kicad_tools.router.board_clearance_rules import BoardClearanceRules
     from kicad_tools.router.io import load_pcb_for_routing
     from kicad_tools.router.optimizer import make_collision_checker
     from kicad_tools.router.optimizer.collision import CollisionChecker
+    from kicad_tools.router.optimizer.trace import board_rules_collision_checker
 
+    rules_base = project_path if project_path is not None else pcb_path
     with contextlib.redirect_stdout(sys.stderr):
         router, _net_map = load_pcb_for_routing(
             str(pcb_path),
             project_path=project_path,
-            rules=_declared_design_rules(pcb_path),
+            rules=_declared_design_rules(
+                pcb_path,
+                project_path=project_path,
+                include_conditional_dru=False,
+            ),
             router_class_floors=False,
             validate_drc=False,
             load_existing_routes=True,
@@ -548,10 +555,20 @@ def _build_collision_checker(pcb_path: Path, project_path: Path | None = None):
 
         clearance = max(float(getattr(router.rules, "trace_clearance", 0.0)), 0.25)
         checker = HoleClearanceChecker(checker, holes, clearance)
+
+    # Issue #10980: evaluate conditional ``.kicad_dru`` ``clearance`` and
+    # ``physical_clearance`` rules per pair, failing closed on ``dru_error``.
+    board_rules = BoardClearanceRules.from_board(rules_base)
+    checker = board_rules_collision_checker(checker, router, board_rules)
     return router, checker
 
 
-def _declared_design_rules(pcb_path: Path):
+def _declared_design_rules(
+    pcb_path: Path,
+    project_path: Path | None = None,
+    *,
+    include_conditional_dru: bool = True,
+):
     """The board's ``DesignRules`` with the clearance its own DRC enforces (#8269).
 
     ``load_pcb_for_routing`` reads clearance only from the ``.kicad_pcb``.  A
@@ -574,8 +591,34 @@ def _declared_design_rules(pcb_path: Path):
     from kicad_tools.router.io import parse_pcb_design_rules
 
     resolved = resolve_routing_clearances(pcb_path, target_mm=0.0)
-    trace_mm = resolved.trace.required_mm
-    via_mm = resolved.via.required_mm
+    if project_path is not None or not include_conditional_dru:
+        from kicad_tools.router.clearance_resolver import (
+            read_declared_clearance_rules,
+            resolve_base_clearance,
+            resolve_via_clearance,
+        )
+
+        declared = read_declared_clearance_rules(project_path or pcb_path)
+        if not include_conditional_dru:
+            declared = replace(declared, dru_conditional_mm=None)
+        trace = resolve_base_clearance(
+            target_mm=0.0,
+            declared=declared,
+            fab_floor_mm=resolved.fab_floor_mm,
+            manufacturer=resolved.manufacturer,
+        )
+        via = resolve_via_clearance(
+            declared=declared,
+            fab_floor_mm=resolved.fab_floor_mm,
+            manufacturer=resolved.manufacturer,
+            default_mm=0.0,
+            trace_clearance_mm=trace.required_mm,
+        )
+        trace_mm = trace.required_mm
+        via_mm = via.required_mm
+    else:
+        trace_mm = resolved.trace.required_mm
+        via_mm = resolved.via.required_mm
     if trace_mm <= 0 or via_mm <= 0:
         return None
     rules = parse_pcb_design_rules(Path(pcb_path).read_text()).to_design_rules()
