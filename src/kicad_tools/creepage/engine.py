@@ -1028,18 +1028,19 @@ class CreepagePair:
         if self.governing_voltage_v is not None:
             base["governing_voltage_v"] = round(self.governing_voltage_v, 4)
         if self.witness is not None:
-            base["witness"] = {
+            witness: dict[str, Any] = {
                 "point_a_mm": [round(v, 4) for v in self.witness["point_a_mm"]],
                 "point_b_mm": [round(v, 4) for v in self.witness["point_b_mm"]],
                 "item_a": self.witness["item_a"],
                 "item_b": self.witness["item_b"],
             }
             if "edge_boundary" in self.witness:
-                base["witness"]["edge_boundary"] = self.witness["edge_boundary"]
+                witness["edge_boundary"] = self.witness["edge_boundary"]
             if "external_perimeter_clearance_mm" in self.witness:
-                base["witness"]["external_perimeter_clearance_mm"] = round(
+                witness["external_perimeter_clearance_mm"] = round(
                     self.witness["external_perimeter_clearance_mm"], 4
                 )
+            base["witness"] = witness
         if self.relationship == "attach_zone":
             base["residual_pass"] = self.residual_passed
             if self.residual_creepage_mm is not None:
