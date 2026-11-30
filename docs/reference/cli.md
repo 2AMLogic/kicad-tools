@@ -931,7 +931,7 @@ kct finished-width board.kicad_pcb --mfr jlcpcb \
   --pair RAIL RETURN --state operating=operating.json --state idle=idle.json
 ```
 
-For a Gerber cross-check, add `--upper-board` with a new path, e.g. `--upper-board inspection.kicad_pcb`, and plot the saved board with its existing zone fills. The command writes a new file even when the screen reports a spacing or branch failure. The SHA-256 of that file is recorded in `cases.upper.sha256`. Use the original project rules if you run additional native checks.
+For a Gerber cross-check, add `--upper-board` with a new path, e.g. `--upper-board inspection.kicad_pcb`, and plot the saved board with its existing zone fills. The command writes a new file even when the screen reports a spacing or branch failure. The SHA-256 of that file is recorded in `cases.upper.sha256`. The file is diagnostic artwork for inspection and comparison, not a fabrication artifact. Use the original project rules if you run additional native checks.
 
 Each voltage map uses the `kct creepage --voltage-map` format. To use one checked-in selection across states, repeat `--state` and pass `--pair-groups isolation.json` using the `groups` and `comparisons` format above. You can repeat and combine `--pair` and `--pair-groups`. Explicit pairs come first, followed by the group files in command-line order. Omit the states and both pair selectors for a physical-only screen.
 

@@ -761,6 +761,10 @@ def screen(
     from kicad_tools.cli.runner import run_drc
     from kicad_tools.router.current_paths import resolve_current_path
 
+    if upper_board is not None and (upper_board.exists() or upper_board.is_symlink()):
+        raise ValueError(f"--upper-board {upper_board} already exists; choose a new file")
+    if upper_board is not None and not upper_board.parent.is_dir():
+        raise ValueError(f"--upper-board {upper_board}: directory {upper_board.parent} does not exist")
     _prepare_voltage_states(pcb_path, states, pairs, census_options.get("standard", "iec60664"))
     bound = upper_bound(manufacturer, order)
     raw = pcb_path.read_bytes()
@@ -997,5 +1001,4 @@ def screen(
             artifact = Path(output_stage) / "upper.kicad_pcb"
             artifact.write_bytes(upper.encode("utf-8"))
             upper_board.hardlink_to(artifact)
-        audit["upper"]["inspection_board"] = str(upper_board)
     return receipt

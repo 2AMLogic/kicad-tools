@@ -596,7 +596,6 @@ def test_cli_retains_exact_upper_board(tmp_path, native_screen, capsys, pitch, e
     cmd = ["finished-width", str(board), "--allow-default-rules", "--upper-board"]
     assert main([*cmd, str(output)]) == exit_code
     upper = json.loads(capsys.readouterr().out)["cases"]["upper"]
-    assert upper["inspection_board"] == str(output)
     assert sha256(output.read_bytes()).hexdigest() == upper["sha256"]
     assert output.read_bytes() != source
     output.write_bytes(b"existing board")

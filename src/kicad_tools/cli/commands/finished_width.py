@@ -23,7 +23,8 @@ def add_parser(subparsers) -> None:
         type=Path,
         metavar="PATH",
         help="Save the screened upper-width PCB for inspection, including on a failing screen. "
-        "Choose a new file. Plot it with its saved fills to reproduce the modeled geometry.",
+        "Choose a new file. Plot it with its saved fills to reproduce the modeled geometry. "
+        "Diagnostic artwork for inspection and comparison, not a fabrication artifact.",
     )
     parser.add_argument("--mfr", default="jlcpcb", help="Manufacturer profile (default: jlcpcb)")
     parser.add_argument(
