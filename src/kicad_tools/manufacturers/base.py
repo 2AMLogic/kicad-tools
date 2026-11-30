@@ -8,6 +8,7 @@ manufacturer profiles that can be used across different fabrication houses.
 from __future__ import annotations
 
 import fnmatch
+import math
 from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
@@ -721,6 +722,8 @@ class DesignRules:
     # ``None`` means no tolerance data is recorded for this fab: path ampacity
     # is checked at nominal artwork width only and says so.
     trace_width_tolerance: TraceWidthTolerance | None = None
+    # Overall plated slot length divided by tool diameter. None leaves slots ungraded.
+    min_plated_slot_length_width_ratio: float | None = None
 
     def __post_init__(self) -> None:
         """Enforce ``min_inner_clearance_mm <= min_clearance_mm`` (Issue #9113).
@@ -733,6 +736,9 @@ class DesignRules:
         rather than in the YAML loader, also covers ``dataclasses.replace``
         and hand-built profiles.
         """
+        ratio = self.min_plated_slot_length_width_ratio
+        if ratio is not None and (not math.isfinite(ratio) or ratio < 1):
+            raise ValueError("min_plated_slot_length_width_ratio must be finite and at least 1")
         inner = self.min_inner_clearance_mm
         if inner is not None and inner > self.min_clearance_mm:
             raise ValueError(
@@ -820,6 +826,7 @@ class DesignRules:
             "blind_buried_vias_supported": self.blind_buried_vias_supported,
             "micro_vias_supported": self.micro_vias_supported,
             "trace_width_warning_mm": self.trace_width_warning_mm,
+            "min_plated_slot_length_width_ratio": self.min_plated_slot_length_width_ratio,
             "trace_width_tolerance": (
                 self.trace_width_tolerance.to_dict()
                 if self.trace_width_tolerance is not None
@@ -936,6 +943,25 @@ def thickness_close(actual_mm: float, nominal_mm: float) -> bool:
     return abs(actual_mm - nominal_mm) <= THICKNESS_MATCH_REL_TOL * nominal_mm
 
 
+@dataclass(frozen=True)
+class CopperOrder:
+    """One orderable ``(outer, inner)`` copper build tied to a board thickness.
+
+    ``source_url`` / ``verified_on`` record where and when the fab's capability
+    for this build was read (Issue #10983).  Both are ``None`` when the entry
+    carries no recorded provenance; a receipt then claims none.
+    """
+
+    outer_oz: float
+    inner_oz: float
+    source_url: str | None = None
+    verified_on: str | None = None
+
+    @property
+    def option(self) -> tuple[float, float]:
+        return (self.outer_oz, self.inner_oz)
+
+
 @dataclass
 class ManufacturerProfile:
     """Complete manufacturer profile with all capabilities."""
@@ -1002,7 +1028,7 @@ class ManufacturerProfile:
     # (Issue #8839).  ``None`` => this fab has no table (checks unchanged).
     dfm_thresholds: DfmThresholdTable | None = None
     # Orderable options tied to a nominal thickness, separate from measured DFM floors.
-    copper_orders_by_size: dict[tuple[int, float], tuple[tuple[float, float], ...]] = field(
+    copper_orders_by_size: dict[tuple[int, float], tuple[CopperOrder, ...]] = field(
         default_factory=dict
     )
 
@@ -1127,12 +1153,12 @@ class ManufacturerProfile:
                 if opt not in options:
                     options.append(opt)
         if board_thickness_mm is not None:
-            for (n_layers, nominal), extras in self.copper_orders_by_size.items():
+            for (n_layers, nominal), orders in self.copper_orders_by_size.items():
                 if n_layers != layers or not thickness_close(board_thickness_mm, nominal):
                     continue
-                for option in extras:
-                    if option not in options:
-                        options.append(option)
+                for order in orders:
+                    if order.option not in options:
+                        options.append(order.option)
         return options
 
     def copper_order_thicknesses(self, layers: int, option: tuple[float, float]) -> list[float]:
@@ -1143,9 +1169,27 @@ class ManufacturerProfile:
         """
         return sorted(
             nominal
-            for (n_layers, nominal), extras in self.copper_orders_by_size.items()
-            if n_layers == layers and option in extras
+            for (n_layers, nominal), orders in self.copper_orders_by_size.items()
+            if n_layers == layers and any(order.option == option for order in orders)
         )
+
+    def copper_order_entry(
+        self, layers: int, option: tuple[float, float], board_thickness_mm: float | None
+    ) -> CopperOrder | None:
+        """The thickness-keyed order offering ``option`` at this board thickness.
+
+        ``design_rules`` builds apply at every thickness and record no
+        provenance, so a build only they offer returns ``None`` (Issue #10983).
+        """
+        if board_thickness_mm is None:
+            return None
+        for (n_layers, nominal), orders in self.copper_orders_by_size.items():
+            if n_layers != layers or not thickness_close(board_thickness_mm, nominal):
+                continue
+            for order in orders:
+                if order.option == option:
+                    return order
+        return None
 
     def get_part_search_url(self, part_number: str) -> str | None:
         """Get URL to search for a part in manufacturer's library."""

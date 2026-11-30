@@ -22,6 +22,11 @@ from kicad_tools.cli.check_categories import CHECK_CATEGORIES
 from kicad_tools.cli.commands.readiness import add_readiness_voltage_map
 from kicad_tools.cli.copper_weight import add_check_copper_argument
 from kicad_tools.cli.export_cmd import (
+    EXPOSED_SPACE_REDUCTION_HELP,
+    EXPOSED_SPACE_REDUCTION_SOURCE_HELP,
+    EXPOSED_SPACE_SCREEN_HELP,
+    EXPOSED_SPACE_TARGET_HELP,
+    EXPOSED_SPACE_TARGET_SOURCE_HELP,
     STACKUP_ID_CHOICES,
     STACKUP_ID_HELP,
     USE_PROJECT_RULES_HELP,
@@ -123,7 +128,7 @@ Provides CLI commands for common KiCad operations via the `kicad-tools` or `kct`
     kicad-tools sch <command> <file>   - Schematic analysis tools
     kicad-tools pcb <command> <file>   - PCB query tools
     kicad-tools lib <command> <file>   - Symbol library tools
-    kicad-tools footprint <command>    - Footprint generation tools
+    kicad-tools footprint <command>    - Footprint generation and promotion tools
     kicad-tools mfr <command>          - Manufacturer tools
     kicad-tools parts <command>        - LCSC parts lookup and search
     kicad-tools datasheet <command>    - Datasheet search, download, and PDF parsing
@@ -186,6 +191,7 @@ Examples:
     kct footprint generate qfp --pins 48 --pitch 0.5
     kct footprint generate sot --variant SOT-23
     kct footprint generate --list
+    kct footprint promote board.kicad_pcb
     kct interactive
     kct interactive --project myboard.kicad_pro
     kct audit project.kicad_pro --mfr jlcpcb
@@ -4505,6 +4511,12 @@ def _add_footprint_parser(subparsers) -> None:
         help="Generate parametric footprints",
         add_help=False,  # Let footprint_generate handle --help itself
     )
+
+    # footprint promote - dispatched in cli/commands/footprint.py to
+    # footprint_cmd.run_promote (issue #10903).
+    from .footprint_cmd import add_promote_parser
+
+    add_promote_parser(footprint_subparsers)
 
 
 def _add_mfr_parser(subparsers) -> None:
@@ -11093,6 +11105,36 @@ def _add_export_parser(subparsers) -> None:
         dest="export_verify_reviewed_copper",
         action="store_true",
         help=VERIFY_REVIEWED_COPPER_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-reduction",
+        dest="export_exposed_space_reduction_pct",
+        type=float,
+        default=None,
+        metavar="PCT",
+        help=EXPOSED_SPACE_SCREEN_HELP + ". " + EXPOSED_SPACE_REDUCTION_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-target",
+        dest="export_exposed_space_target_mm",
+        type=float,
+        default=None,
+        metavar="MM",
+        help=EXPOSED_SPACE_TARGET_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-reduction-source",
+        dest="export_exposed_space_reduction_source",
+        default=None,
+        metavar="TEXT",
+        help=EXPOSED_SPACE_REDUCTION_SOURCE_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-target-source",
+        dest="export_exposed_space_target_source",
+        default=None,
+        metavar="TEXT",
+        help=EXPOSED_SPACE_TARGET_SOURCE_HELP,
     )
     export_parser.add_argument(
         "--format",

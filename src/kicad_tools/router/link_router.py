@@ -55,6 +55,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from kicad_tools.geometry.copper import padstack_copper_outlines
 from kicad_tools.router.pad_geometry import routing_pad_chamfer
 from kicad_tools.router.via_clearance import COORD_WRITE_GUARD_MM
 
@@ -382,71 +383,6 @@ def _pad_layers(pad_layers: list[str], copper: list[str]) -> list[str]:
     return out
 
 
-def _padstack_lands(fp: Any, pad: Any, layers: Collection[str]) -> dict[str, Any] | None:
-    """Standard copper outlines per layer, or None when the pad has uniform geometry.
-
-    KiCad keeps the front definition on the pad and the other definitions under
-    its padstack. An unmodelled or missing layer cannot establish contact.
-    """
-    node = getattr(pad, "_sexp_node", None)
-    stack = node.find_child("padstack") if node is not None else None
-    if stack is None:
-        return None
-    mode = stack.find_child("mode")
-    name = mode.get_string(0) if mode is not None else None
-    if name == "normal" and not stack.find_children("layer"):
-        return None
-    if name not in ("front_inner_back", "custom"):
-        return {}
-
-    from kicad_tools.geometry.copper import (
-        EXACT_PAD_SHAPES,
-        pad_copper_outline,
-        pad_outline_is_exact,
-    )
-
-    by_name: dict[str, Any] = {}
-    if pad_outline_is_exact(pad):
-        by_name["F.Cu"] = pad_copper_outline(pad, fp.position, fp.rotation)
-    for entry in stack.find_children("layer"):
-        layer = entry.get_string(0)
-        size, shape = entry.find_child("size"), entry.find_child("shape")
-        if layer is None or size is None or shape is None:
-            continue
-        kind = shape.get_string(0)
-        w, h = size.get_float(0), size.get_float(1)
-        if kind not in EXACT_PAD_SHAPES or entry.find_child("chamfer") is not None:
-            continue
-        if (
-            w is None
-            or h is None
-            or not (math.isfinite(w) and math.isfinite(h) and w > 0 and h > 0)
-        ):
-            continue
-        offset = entry.find_child("offset")
-        dx, dy = (offset.get_float(0), offset.get_float(1)) if offset is not None else (0.0, 0.0)
-        rounding = entry.find_child("roundrect_rratio")
-        ratio = rounding.get_float(0) if rounding is not None else 0.25
-        if any(value is None or not math.isfinite(value) for value in (dx, dy, ratio)):
-            continue
-        # Detach the view: mutation of a linked Pad writes through to the board.
-        land = replace(
-            pad,
-            _sexp_node=None,
-            shape=kind,
-            size=(w, h),
-            drill_offset=(dx, dy),
-            roundrect_rratio=ratio,
-        )
-        by_name[layer] = pad_copper_outline(land, fp.position, fp.rotation)
-    result = {}
-    for layer in layers:
-        key = "Inner" if name == "front_inner_back" and layer.startswith("In") else layer
-        if (outline := by_name.get(key)) is not None:
-            result[layer] = outline
-    return result
-
-
 def _pad_geometry(fp: Any, pad: Any) -> Any:
     """Board-relative copper outline of a footprint pad (un-eroded)."""
     from shapely.geometry import LineString, Point, Polygon
@@ -673,7 +609,7 @@ def _build_model(pcb: PCB) -> _BoardModel:
             geom = _pad_geometry(fp, pad)
             pad_drill = float(getattr(pad, "drill", 0.0) or 0.0)
             lands = dict.fromkeys(layers, geom)
-            stack = _padstack_lands(fp, pad, layers)
+            stack = padstack_copper_outlines(fp, pad, layers)
             if stack is not None:
                 lands.update(stack)
             pad_geoms.extend(lands.values() if stack is not None else (geom,))
@@ -851,7 +787,7 @@ def terminal_for_pad(pcb: PCB, ref: str, pad_number: str) -> LinkTerminal | None
             if not pad_outline_is_exact(pad) or chamfer_ratio > 0:
                 geom = _approximated_pad_box(fp, pad, geom, selected, chamfer_ratio)
             c = geom.centroid
-            stack = _padstack_lands(fp, pad, layers)
+            stack = padstack_copper_outlines(fp, pad, layers)
             # The ordinary named-pad route retains its existing approximation
             # for unmodelled shapes. Junctions separately require exact lands.
             lands = dict.fromkeys(layers, geom)
@@ -970,7 +906,7 @@ def _join_island(pcb: PCB, model: _BoardModel, net_number: int, pad: LinkTermina
             if pin.net_number != net_number:
                 continue
             layers = _pad_layers(pin.layers, copper)
-            lands = _padstack_lands(fp, pin, layers)
+            lands = padstack_copper_outlines(fp, pin, layers)
             if lands is None:
                 lands = _uniform_pad_lands(fp, pin, layers)
             if not lands:
@@ -1658,7 +1594,7 @@ def _junction_pad_areas(
             mask_layers = {f"{side}.Cu" for side in pad_mask_sides(pin)}
             layers = set(_pad_layers(pin.layers, model.copper)) | mask_layers
             is_target = f"{fp.reference}.{pin.number}" == destination.label
-            stack = _padstack_lands(fp, pin, layers)
+            stack = padstack_copper_outlines(fp, pin, layers)
             if stack is None:
                 outline = pad_copper_outline(pin, fp.position, fp.rotation)
                 if outline is None:

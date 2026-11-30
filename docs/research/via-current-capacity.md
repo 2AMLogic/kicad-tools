@@ -91,12 +91,15 @@ back trace carrying a 16 AWG wire, fed at one end, 2 oz copper, 1.6 mm board.
 The aggregate rating passes all three (16.2 A to 19.2 A against 13.47 A),
 so only the per-barrel estimate flags them. Here both ports sit at one end
 of the row and a wider collector evens the sharing out, so the hottest
-barrel cools. The ports decide which rail helps: with the same row fed at
-one end and drained at the other over a *bare* 2.4 mm back trace, widening
-the collector from 8 mm to 12 mm raises the exit-side barrel from 7.27 A to
-7.63 A instead, because more current then reaches the far end. Swapping
-entry and exit mirrors the currents (the ladder is reciprocal), so the path's
-direction does not matter -- only where its copper meets the row.
+barrel cools. The ports decide which rail helps. Take the 1.62 mm finished
+hole, 20 um plating case and put its ports at opposite ends of the row, the
+current entering the collector at the first barrel and leaving through a
+*bare* 2.4 mm back trace (no wire) at the last, so that the exit-side
+barrel is the one at the back-trace port. Widening the collector from 8 mm
+to 12 mm then raises that exit-side barrel from 7.27 A to 7.63 A instead,
+because more current then reaches the far end. Swapping entry and exit
+mirrors the currents (the ladder is reciprocal), so the path's direction
+does not matter -- only where its copper meets the row.
 
 **Out of the model.** The estimate is made only for a straight row with one
 entry and one exit station. Non-collinear barrels (a hand-placed tie

@@ -19,6 +19,8 @@ geometry at the issue's scale (issue body: 5.5 mm bars, 2.4/3.6 mm pads,
 0.5 mm tab entry).
 """
 
+import math
+
 import pytest
 from shapely.geometry import LineString, Point, box
 
@@ -130,6 +132,14 @@ def _severity(result):
         if v.rule_id == "mask_to_copper" and OTHER in v.items
     ]
     return found[0] if found else None
+
+
+def _message(result):
+    return next(
+        v.message
+        for v in assessment_results(result).violations
+        if v.rule_id == "mask_to_copper" and OTHER in v.items
+    )
 
 
 # --- the wide bar: copper covers the pad's whole perimeter band -----------------------
@@ -273,3 +283,170 @@ def test_own_pour_thermal_still_rejects_a_custom_pad():
     from kicad_tools.validate.mask_copper import _WITHIN_OWN_PAD_OWNER_KINDS
 
     assert "pad:custom" not in _WITHIN_OWN_PAD_OWNER_KINDS
+
+
+@pytest.mark.parametrize("end_y,expected_entry", [(0, True), (-2.1, False)])
+def test_offset_fuse_entry_uses_track_centerline(end_y, expected_entry):
+    pad = Point(0, 0).buffer(1.65, quad_segs=64)
+    copper, source = track((0.30, -7.70), (0.30, end_y), width=4.0)
+    result, measurement = _only(_geometry(copper, pad=pad, owner_kind="pad:circle", extra=source))
+    assert measurement.own_pad_entry is expected_entry
+    assert measurement.relation == "overlap"
+    assert _severity(result) == "error"
+
+
+# --- an authored end exactly on the opening boundary (issue #11038) ---------------------
+
+_EDGE = 1.2
+
+
+@pytest.mark.parametrize(
+    "end_x", [_EDGE - 1e-3, _EDGE, _EDGE + 1e-3], ids=["inside", "edge", "outside"]
+)
+def test_own_pad_entry_brackets_the_opening_edge(end_x):
+    """One micrometre either side of the edge, and the edge itself: the
+    boundary is closed, so the edge reads with the inside."""
+    result, m = _only(_segment((5.0, 0.0), (end_x, 0.0), 0.2))
+    assert m is not None and m.relation == "overlap"
+    assert m.own_pad_entry is (end_x <= _EDGE)
+
+
+@pytest.mark.parametrize(
+    "a, b, entry",
+    [
+        ((5.0, 0.0), (_EDGE, 0.0), True),  # arrives at the edge head-on
+        ((_EDGE, 0.0), (2.0, 0.8), True),  # the edge-stopped escape, leaving at 45 degrees
+        ((-5.0, -_EDGE), (0.0, -_EDGE), False),  # the elbow leg, running along the edge
+    ],
+    ids=["head-on", "escape", "along-edge"],
+)
+def test_authored_end_on_the_opening_edge_is_an_own_pad_entry(a, b, entry):
+    """An end exactly on the opening boundary is ``own-pad entry`` unless the
+    track runs along the edge it sits on (#11038 closed-set rule, made
+    heading-aware by #11048).
+
+    The repairer carries an escape stopped on its own pad's edge on into the
+    pad (#9939, ``mask_edge_stopped_escape``), and offers the mirror elbow
+    flip to pass-through findings only. Both repairs act on an end on the
+    edge; what tells them apart is the heading there. A leg that hugs the
+    edge (centreline parallel to it) skims the opening without crossing
+    into it and is a pass-through; one that meets the edge head-on or
+    leaves it at an angle is an entry. ``_within_own_pad`` condition 4
+    (strictly inside, #9261) still fails every such end, so the class keeps
+    its measured verdict: the label names what the copper is, the class
+    whether it is clean.
+    """
+    result, m = _only(_segment(a, b, 0.2))
+    assert m is not None and m.relation == "overlap"
+    assert m.own_pad_entry is entry
+    assert m.within_own_pad_failed_condition == 4
+    assert m.disposition == "violation"
+    assert ("same-net own-pad entry" in _message(result)) is entry
+    assert ("same-net pass-through" in _message(result)) is not entry
+
+
+# --- a tangent leg on a polygonized curved boundary (issue #11048) ---------------------
+
+
+def _vertex_nearest(polygon, target):
+    """The boundary vertex nearest *target*, read from the geometry itself so
+    the point sits exactly on the plotted boundary."""
+    return min(
+        polygon.exterior.coords,
+        key=lambda c: (c[0] - target[0]) ** 2 + (c[1] - target[1]) ** 2,
+    )
+
+
+def _leg_to(vertex, heading_deg, length=2.0):
+    """A leg of *length* whose authored end is *vertex*, arriving along
+    *heading_deg* (counter-clockwise from +x)."""
+    angle = math.radians(heading_deg)
+    return (
+        (vertex[0] - length * math.cos(angle), vertex[1] - length * math.sin(angle)),
+        (vertex[0], vertex[1]),
+    )
+
+
+# The bottom (270 degree) vertex of the circle: its tangent is horizontal, and
+# the two incident chords sit ~0.7 degrees either side of it.
+_CIRCLE_BOTTOM = _vertex_nearest(CIRCLE_24, (0.0, -1.2))
+# ``TAB`` is the rounded rectangle box(-1.7, -0.95, 1.7, 0.95) grown by 0.2 mm:
+# its straight bottom edge is y = -1.15, and its bottom-left arc is centred at
+# (-1.7, -0.95) with 5.625 degree chords, so a vertex tangent is ~2.8 degrees
+# from each incident chord.
+_ARC_CENTRE = (-1.7, -0.95)
+_ARC_VERTEX = _vertex_nearest(
+    TAB,
+    (
+        _ARC_CENTRE[0] - 0.2 * math.cos(math.radians(225)),
+        _ARC_CENTRE[1] - 0.2 * math.sin(math.radians(225)),
+    ),
+)
+_ARC_TANGENT_DEG = (
+    math.degrees(math.atan2(_ARC_VERTEX[1] - _ARC_CENTRE[1], _ARC_VERTEX[0] - _ARC_CENTRE[0]))
+    + 90.0
+)
+
+
+@pytest.mark.parametrize(
+    "pad, owner_kind, leg",
+    [
+        pytest.param(CIRCLE_24, "pad:circle", _leg_to(_CIRCLE_BOTTOM, 0.0, 3.0), id="circle"),
+        pytest.param(TAB, "pad:custom", ((-5.0, -1.15), (0.0, -1.15)), id="roundrect-edge"),
+        pytest.param(TAB, "pad:custom", _leg_to(_ARC_VERTEX, _ARC_TANGENT_DEG), id="roundrect-arc"),
+    ],
+)
+def test_tangent_leg_on_a_curved_boundary_is_a_pass_through(pad, owner_kind, leg):
+    """A leg ending on a curved opening boundary with its centreline along the
+    local tangent reads pass-through.
+
+    A plotted circle or arc is a chain of polygon chords, so the hug is only
+    parallel to an incident chord within the tangent tolerance, never exactly.
+    """
+    a, b = leg
+    result, m = _only(_segment(a, b, 0.2, pad=pad, owner_kind=owner_kind))
+    assert m is not None and m.relation == "overlap"
+    assert m.own_pad_entry is False
+    assert m.within_own_pad_failed_condition == 4
+    assert m.disposition == "violation"
+    assert "same-net pass-through" in _message(result)
+    assert "same-net own-pad entry" not in _message(result)
+
+
+@pytest.mark.parametrize(
+    "heading_deg, entry",
+    [(0.0, False), (3.0, False), (10.0, True), (45.0, True), (90.0, True)],
+    ids=["tangent", "within-tolerance", "off-tangent", "escape", "head-on"],
+)
+def test_heading_at_a_curved_boundary_vertex_decides_the_label(heading_deg, entry):
+    """Into one boundary vertex of a circle, the heading alone flips the label:
+    within the tangent tolerance the leg hugs (pass-through), beyond it the
+    leg meets the boundary (own-pad entry)."""
+    a, b = _leg_to(_CIRCLE_BOTTOM, heading_deg)
+    result, m = _only(_segment(a, b, 0.2, pad=CIRCLE_24, owner_kind="pad:circle"))
+    assert m is not None and m.relation == "overlap"
+    assert m.own_pad_entry is entry
+    assert m.within_own_pad_failed_condition == 4
+    assert m.disposition == "violation"
+    assert ("same-net own-pad entry" in _message(result)) is entry
+    assert ("same-net pass-through" in _message(result)) is not entry
+
+
+@pytest.mark.parametrize(
+    "a, entry",
+    [
+        ((-1.0, _EDGE), False),  # along the top edge, into the corner
+        ((_EDGE, -1.0), False),  # along the right edge, into the corner
+        ((2.0, 2.0), True),  # diagonal, along neither incident edge
+    ],
+    ids=["along-top-edge", "along-right-edge", "diagonal"],
+)
+def test_rect_corner_leg_hugs_when_parallel_to_either_incident_edge(a, entry):
+    """At a corner two edges meet; a leg parallel to either one still hugs."""
+    result, m = _only(_segment(a, (_EDGE, _EDGE), 0.2))
+    assert m is not None and m.relation == "overlap"
+    assert m.own_pad_entry is entry
+    assert m.within_own_pad_failed_condition == 4
+    assert m.disposition == "violation"
+    assert ("same-net own-pad entry" in _message(result)) is entry
+    assert ("same-net pass-through" in _message(result)) is not entry
