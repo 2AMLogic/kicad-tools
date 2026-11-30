@@ -3700,6 +3700,85 @@ class TestPreflightSmdLandPattern:
         assert findings["R41"]["status"] == "unassessed"
         assert "expected 2 copper SMD pads, found 1" in findings["R41"]["reason"]
 
+    def test_direct_declaration_with_one_pad_reports_the_inherited_reason(self, tmp_path):
+        """A directly declared drawing and an inherited one report a missing pad identically."""
+        pads = _stackpole_rhc2512_pads()
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [{"ref": "R40", "pads": pads[:1]}, {"ref": "R41", "pads": pads[:1]}],
+        )
+        _write_lead_spec(
+            tmp_path,
+            "  - ref: R40\n    part: RHC2512FT4K70\n"
+            + _rhc2512_land_pattern_yaml("Stackpole RHC series, page 2")
+            + "  - ref: R41\n    part: RHC2512FT4K70\n",
+        )
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "WARN"
+        findings = {row["reference"]: row for row in result.data["components"]}
+        assert set(findings) == {"R40", "R41"}
+
+        # R40 declares the drawing itself and R41 inherits it: both are reported
+        # with the same pad-count reason and the same named drawing.
+        r40, r41 = findings["R40"], findings["R41"]
+        expected_reason = (
+            "expected 2 copper SMD pads, found 1; only two-terminal SMD chips are assessed"
+        )
+        for finding in (r40, r41):
+            assert finding["mpn"] == "RHC2512FT4K70"
+            assert finding["status"] == "unassessed"
+            assert finding["reason"] == expected_reason
+            assert finding["source"] == "Stackpole RHC series, page 2"
+            assert finding["expected"]["pad_shape"] == "rect"
+            assert finding["measured"] is None
+        assert r40["expected"] == r41["expected"]
+        assert f"R40 [RHC2512FT4K70]: unassessed: {expected_reason}" in result.details
+
+    def test_one_pad_placement_without_any_declaration_stays_skipped(self, tmp_path):
+        """The pad-count report needs an applicable drawing; an undeclared part is still skipped."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "R40", "pads": _stackpole_rhc2512_pads()[:1]}]
+        )
+        _write_lead_spec(tmp_path, "  - ref: R40\n    part: RHC2512FT10K0\n")
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "OK"
+        assert result.data["components"] == []
+
+    def test_inherited_drawing_with_zero_copper_pads_is_unassessed(self, tmp_path):
+        """A placement of the reviewed MPN with no copper at all is reported, not skipped."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {"ref": "R40", "pads": _stackpole_rhc2512_pads()},
+                {"ref": "R41", "pads": []},
+            ],
+        )
+        _write_lead_spec(
+            tmp_path,
+            "  - ref: R40\n    part: RHC2512FT4K70\n"
+            + _rhc2512_land_pattern_yaml("Stackpole RHC series, page 2")
+            + "  - ref: R41\n    part: RHC2512FT4K70\n",
+        )
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "WARN"
+        findings = {row["reference"]: row for row in result.data["components"]}
+        assert findings["R40"]["status"] == "pass"
+        r41 = findings["R41"]
+        assert r41["mpn"] == "RHC2512FT4K70"
+        assert r41["status"] == "unassessed"
+        assert (
+            r41["reason"]
+            == "expected 2 copper SMD pads, found 0; only two-terminal SMD chips are assessed"
+        )
+        assert r41["source"] == "Stackpole RHC series, page 2"
+        assert r41["measured"] is None
+
     def test_same_mpn_conflicting_declarations_leave_undeclared_row_unassessed(self, tmp_path):
         """Same geometry with different source text conflicts for an undeclared third row."""
         pcb = _create_pcb_with_smd_footprints(
@@ -3751,6 +3830,56 @@ class TestPreflightSmdLandPattern:
             "R42 [RHC2512FT4K70]: unassessed: "
             "conflicting SMD land-pattern declarations for MPN RHC2512FT4K70"
         ) in result.details
+
+    def test_same_mpn_conflicting_declarations_report_undeclared_row_missing_a_pad(self, tmp_path):
+        """An undeclared row with a missing pad is reported with both the conflict and pad-count reasons."""
+        pads = _stackpole_rhc2512_pads()
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {"ref": "R40", "pads": pads},
+                {"ref": "R41", "pads": pads},
+                {"ref": "R42", "pads": pads[:1]},
+            ],
+        )
+        _write_lead_spec(
+            tmp_path,
+            "  - ref: R40\n"
+            "    part: RHC2512FT4K70\n"
+            + _rhc2512_land_pattern_yaml("Stackpole RHC series, page 2")
+            + "  - ref: R41\n"
+            "    part: RHC2512FT4K70\n"
+            + _rhc2512_land_pattern_yaml("Stackpole RHC series, p. 2")
+            + "  - ref: R42\n"
+            "    part: RHC2512FT4K70\n",
+        )
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "WARN"
+        assert result.data["summary"] == {
+            "components": 3,
+            "passed": 2,
+            "failed": 0,
+            "unassessed": 1,
+        }
+        by_ref = {c["reference"]: c for c in result.data["components"]}
+        assert by_ref["R40"]["status"] == "pass"
+        assert by_ref["R41"]["status"] == "pass"
+
+        # R42 is reported rather than skipped, and names both reasons.
+        expected_reason = (
+            "conflicting SMD land-pattern declarations for MPN RHC2512FT4K70; "
+            "expected 2 copper SMD pads, found 1; only two-terminal SMD chips are assessed"
+        )
+        r42 = by_ref["R42"]
+        assert r42["mpn"] == "RHC2512FT4K70"
+        assert r42["status"] == "unassessed"
+        assert r42["reason"] == expected_reason
+        assert r42["source"] is None
+        assert r42["expected"] is None
+        assert r42["measured"] is None
+        assert f"R42 [RHC2512FT4K70]: unassessed: {expected_reason}" in result.details
 
     @pytest.mark.parametrize(
         ("pads", "expected_reason"),
