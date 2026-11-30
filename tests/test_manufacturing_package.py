@@ -1,6 +1,7 @@
 """Tests for the manufacturing package generator."""
 
 import csv
+import errno
 import io
 import json
 import logging
@@ -394,6 +395,50 @@ class TestManufacturingResult:
     def test_all_files_empty_when_nothing_generated(self, tmp_path):
         result = ManufacturingResult(output_dir=tmp_path)
         assert result.all_files == []
+
+    def test_existing_positional_results_and_simulation_share_the_manifest(self, tmp_path):
+        purchasing = tmp_path / "purchasing.json"
+        declaration = tmp_path / "simulation" / "declaration.json"
+        declaration.parent.mkdir()
+        purchasing.write_text("[]")
+        declaration.write_text("{}")
+        clearance = {"minimum_clearance_mm": 0.4}
+        reviewed = {"pcb_sha256": "1" * 64}
+        simulation = {"cases": []}
+        # The original positional layout extends through reviewed_copper on main.
+        result = ManufacturingResult(
+            tmp_path,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            [],
+            [],
+            [],
+            [],
+            [],
+            None,
+            None,
+            None,
+            None,
+            clearance,
+            purchasing,
+            ["front panel gasket"],
+            reviewed,
+            simulation=simulation,
+            simulation_paths=[declaration],
+        )
+        assert result.reinforcement_clearance == clearance
+        assert result.purchasing_path == purchasing
+        assert result.purchasing_pending == ["front panel gasket"]
+        assert set(result.all_files) == {purchasing, declaration}
+        manifest = _build_manifest(result, tmp_path / "board.kicad_pcb", "jlcpcb")
+        assert manifest["reviewed_copper"] == reviewed
+        assert manifest["simulation"] == simulation
+        assert set(manifest["files"]) == {"purchasing.json", "simulation/declaration.json"}
 
     def test_all_files_includes_everything(self, tmp_path):
         from kicad_tools.export.assembly import AssemblyPackageResult
@@ -3965,3 +4010,714 @@ class TestPurchasingList:
         assert "R1 pad 1" in gnd_err
         assert "GND and VCC" in gnd_err
         assert not fresh.exists()
+
+
+class TestSimulationEvidence:
+    """Issue #10468: revision-bound simulation limits and fault-case evidence."""
+
+    DECK = b"* fault: gate open, command on\nV1 in 0 SIN(0 325 50)\n.end\n"
+
+    @staticmethod
+    def _digest(data: bytes) -> str:
+        import hashlib
+
+        return hashlib.sha256(data).hexdigest()
+
+    def _project(self, tmp_path, monkeypatch, cases=None):
+        project = tmp_path / "project"
+        (project / "sim").mkdir(parents=True)
+        pcb = project / "board.kicad_pcb"
+        pcb.write_text("(kicad_pcb)")
+        (project / "board.kicad_pro").write_text("{}")
+        for name, value in (("installed", 85.6), ("proposed", 121.5)):
+            (project / "sim" / f"{name}.cir").write_bytes(self.DECK + name.encode())
+            self._write_result(project, name, value)
+        declared = cases or [self._case("installed"), self._case("proposed")]
+        (project / "board.simulations.json").write_text(json.dumps({"cases": declared}))
+
+        from kicad_tools.export import assembly
+
+        def fake_assembly_export(self, output_dir=None):
+            od = Path(output_dir) if output_dir else self.config.output_dir
+            od.mkdir(parents=True, exist_ok=True)
+            bom = od / "bom_jlcpcb.csv"
+            bom.write_text("Comment,Designator,Footprint,LCSC Part #\n")
+            return assembly.AssemblyPackageResult(output_dir=od, bom_path=bom)
+
+        monkeypatch.setattr(assembly.AssemblyPackage, "export", fake_assembly_export)
+        return project, pcb
+
+    @staticmethod
+    def _case(name, **extra):
+        case = {
+            "name": name,
+            "deck": f"sim/{name}.cir",
+            "result": f"sim/{name}.result.json",
+            "quantity": "optotriac_irms",
+            "unit": "mA",
+            "upper": 100,
+        }
+        case.update(extra)
+        return case
+
+    def _write_result(self, project, name, measured, **override):
+        record = {
+            "case": name,
+            "quantity": "optotriac_irms",
+            "unit": "mA",
+            "value": measured,
+            "deck_sha256": self._digest((project / "sim" / f"{name}.cir").read_bytes()),
+        }
+        record.update(override)
+        (project / "sim" / f"{name}.result.json").write_text(json.dumps(record))
+
+    @staticmethod
+    def _export(pcb, tmp_path, name="bundle"):
+        config = ManufacturingConfig(
+            include_report=False, bom_source="pcb", preflight=PreflightConfig(skip_all=True)
+        )
+        result = ManufacturingPackage(pcb_path=pcb, config=config).export(tmp_path / name)
+        assert result.success, result.errors
+        return result
+
+    @staticmethod
+    def _cases(result):
+        return {c["name"]: c for c in result.simulation["cases"]}
+
+    def test_pass_and_out_of_range_reported_in_readme_and_manifest(self, tmp_path, monkeypatch):
+        _, pcb = self._project(tmp_path, monkeypatch)
+        result = self._export(pcb, tmp_path)
+        cases = self._cases(result)
+        assert cases["installed"]["status"] == "pass"
+        assert cases["installed"]["measured"] == 85.6
+        assert cases["proposed"]["status"] == "out_of_range"
+        assert (cases["proposed"]["measured"], cases["proposed"]["upper"]) == (121.5, 100.0)
+        assert cases["proposed"]["unit"] == "mA"
+
+        manifest = json.loads(result.manifest_path.read_text())
+        assert {c["name"]: c["status"] for c in manifest["simulation"]["cases"]} == {
+            "installed": "pass",
+            "proposed": "out_of_range",
+        }
+        assert "simulation" not in {pr["name"] for pr in manifest.get("preflight", [])}
+        readme = result.readme_path.read_text()
+        assert "[PASS] installed: optotriac_irms = 85.6 mA (limit <= 100 mA)" in readme
+        assert "[OUT OF RANGE] proposed: optotriac_irms = 121.5 mA (limit <= 100 mA)" in readme
+        assert "Native DRC:" in readme
+        assert any("proposed" in w for w in result.warnings)
+
+    def test_bundle_verifies_after_move_and_detects_modified_evidence(self, tmp_path, monkeypatch):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        result = self._export(pcb, tmp_path)
+        manifest = json.loads(result.manifest_path.read_text())
+        case = next(c for c in manifest["simulation"]["cases"] if c["name"] == "installed")
+        assert case["tested_sha256"] == case["current_sha256"]
+        for rel in case["evidence"]:
+            assert rel in manifest["files"]
+
+        moved = tmp_path / "recipient"
+        shutil.copytree(result.output_dir, moved)
+        shutil.rmtree(project)
+        shutil.rmtree(result.output_dir)
+        assert verify_manifest(moved / "manifest.json") == []
+        packaged = moved / "simulation" / "proposed" / "sim" / "proposed.result.json"
+        packaged.write_text(packaged.read_text().replace("121.5", "90"))
+        assert any("sha256 mismatch" in e for e in verify_manifest(moved / "manifest.json"))
+
+    def test_edited_deck_with_retained_result_is_stale(self, tmp_path, monkeypatch):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        (project / "sim" / "installed.cir").write_bytes(self.DECK + b"changed")
+        cases = self._cases(self._export(pcb, tmp_path))
+        assert cases["installed"]["status"] == "stale"
+        assert cases["installed"]["tested_sha256"] != cases["installed"]["current_sha256"]
+        assert cases["proposed"]["status"] == "out_of_range"
+
+    def test_omitted_library_recorded_by_producer_invalidates_case(self, tmp_path, monkeypatch):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        model = project / "sim" / "supply.lib"
+        model.write_text("Rsource in out 10")
+        digest = self._digest(model.read_bytes())
+        self._write_result(
+            project,
+            "installed",
+            85.6,
+            inputs={"sim/supply.lib": digest, "sim/absent_from_disk.lib": digest},
+        )
+        model.write_text("Rsource in out 25")
+        result = self._export(pcb, tmp_path)
+        manifest = json.loads(result.manifest_path.read_text())
+        case = next(c for c in manifest["simulation"]["cases"] if c["name"] == "installed")
+        assert case["status"] == "invalid"
+        assert "sim/supply.lib" in case["diagnostic"]
+        assert "sim/absent_from_disk.lib" in case["diagnostic"]
+        for name in ("supply.lib", "absent_from_disk.lib"):
+            assert not any(rel.endswith(name) for rel in case["evidence"])
+            assert not any(rel.endswith(name) for rel in manifest["files"])
+
+    @pytest.mark.parametrize(
+        "producer_only",
+        [[], ["sim/retired-a.lib", "sim/retired-b.lib"]],
+        ids=["missing", "invalid"],
+    )
+    def test_missing_model_with_readable_result(self, tmp_path, monkeypatch, producer_only):
+        declared = "sim/supply.lib"
+        case = self._case("installed", inputs=[declared])
+        project, pcb = self._project(tmp_path, monkeypatch, [case])
+        recorded = dict.fromkeys([declared, *producer_only], self._digest(b"tested model"))
+        self._write_result(project, "installed", 85.6, inputs=recorded)
+
+        result = self._export(pcb, tmp_path)
+        manifest = json.loads(result.manifest_path.read_text())
+        row = manifest["simulation"]["cases"][0]
+        if producer_only:
+            assert row["status"] == "invalid"
+            assert all(path in row["diagnostic"] for path in producer_only)
+        else:
+            assert row["status"] == "missing"
+            assert declared in row["diagnostic"]
+        assert row["diagnostic"] in result.readme_path.read_text()
+        assert not any(path.endswith(".lib") for path in row["evidence"])
+        assert not any(path.endswith(".lib") for path in manifest["files"])
+
+    def test_removed_result_is_missing(self, tmp_path, monkeypatch):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        (project / "sim" / "installed.result.json").unlink()
+        cases = self._cases(self._export(pcb, tmp_path))
+        assert cases["installed"]["status"] == "missing"
+
+    @pytest.mark.parametrize(
+        "override",
+        [
+            {"case": "other"},
+            {"unit": "A"},
+            {"quantity": "heat"},
+            {"value": "85.6"},
+            {"value": True},
+            {"value": None},
+            {"deck_sha256": "nothex"},
+        ],
+    )
+    def test_mismatched_or_malformed_record_cannot_pass(self, tmp_path, monkeypatch, override):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        self._write_result(project, "installed", 85.6, **override)
+        case = self._cases(self._export(pcb, tmp_path))["installed"]
+        assert case["status"] == "invalid"
+        assert case["diagnostic"]
+
+    @pytest.mark.parametrize("raw", ["NaN", "Infinity", "{not json", "[1]"])
+    def test_non_finite_or_unparseable_result_is_invalid(self, tmp_path, monkeypatch, raw):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        (project / "sim" / "installed.result.json").write_text(
+            raw
+            if raw.startswith(("{", "["))
+            else '{"case": "installed", "quantity": "optotriac_irms", "unit": "mA", "value": '
+            + raw
+            + "}"
+        )
+        assert self._cases(self._export(pcb, tmp_path))["installed"]["status"] == "invalid"
+
+    def test_bounds_are_inclusive_and_lower_bound_applies(self, tmp_path, monkeypatch):
+        cases = [
+            self._case("installed"),
+            self._case("proposed", upper=None, lower=130),
+        ]
+        for case in cases:
+            case.pop("upper") if case["upper"] is None else None
+        project, pcb = self._project(tmp_path, monkeypatch, cases)
+        self._write_result(project, "installed", 100.0)
+        got = self._cases(self._export(pcb, tmp_path))
+        assert got["installed"]["status"] == "pass"
+        assert got["proposed"]["status"] == "out_of_range"  # 121.5 < lower 130
+
+    @pytest.mark.parametrize("ref", ["../outside.cir", "/etc/hostname", "sim/../../x"])
+    def test_reference_outside_project_root_is_invalid(self, tmp_path, monkeypatch, ref):
+        cases = [self._case("installed", deck=ref)]
+        _, pcb = self._project(tmp_path, monkeypatch, cases)
+        case = self._cases(self._export(pcb, tmp_path))["installed"]
+        assert case["status"] == "invalid"
+        assert "outside the project root" in case["diagnostic"]
+
+    def test_symlink_escaping_project_root_is_invalid(self, tmp_path, monkeypatch):
+        outside = tmp_path / "secret.cir"
+        outside.write_text("secret")
+        project, pcb = self._project(tmp_path, monkeypatch)
+        (project / "sim" / "installed.cir").unlink()
+        (project / "sim" / "installed.cir").symlink_to(outside)
+        case = self._cases(self._export(pcb, tmp_path))["installed"]
+        assert case["status"] == "invalid"
+        assert not list((tmp_path / "bundle").rglob("secret*"))
+
+    def test_extra_declared_input_binds_the_result(self, tmp_path, monkeypatch):
+        cases = [self._case("installed", inputs=["sim/model.lib"])]
+        project, pcb = self._project(tmp_path, monkeypatch, cases)
+        lib = project / "sim" / "model.lib"
+        lib.write_text("v1")
+        self._write_result(
+            project, "installed", 85.6, inputs={"sim/model.lib": self._digest(b"v1")}
+        )
+        assert self._cases(self._export(pcb, tmp_path))["installed"]["status"] == "pass"
+        lib.write_text("v2")
+        assert self._cases(self._export(pcb, tmp_path, "b2"))["installed"]["status"] == "stale"
+
+    def test_malformed_declaration_is_diagnosed_not_fatal(self, tmp_path, monkeypatch):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        (project / "board.simulations.json").write_text("{nope")
+        result = self._export(pcb, tmp_path)
+        assert result.simulation["cases"] == []
+        assert "diagnostic" in result.simulation
+        assert any("Simulation evidence" in w for w in result.warnings)
+
+    def test_no_declaration_keeps_existing_output(self, tmp_path, monkeypatch):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        (project / "board.simulations.json").unlink()
+        result = self._export(pcb, tmp_path)
+        assert result.simulation is None
+        assert "simulation" not in json.loads(result.manifest_path.read_text())
+        assert "Simulation evidence" not in result.readme_path.read_text()
+        assert not (result.output_dir / "simulation").exists()
+
+    @pytest.mark.parametrize("include_project_zip", [True, False])
+    def test_reexport_without_declaration_removes_old_evidence(
+        self, tmp_path, monkeypatch, include_project_zip
+    ):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        config = ManufacturingConfig(
+            include_report=False,
+            include_project_zip=include_project_zip,
+            bom_source="pcb",
+            preflight=PreflightConfig(skip_all=True),
+        )
+        bundle = tmp_path / "bundle"
+        result = ManufacturingPackage(pcb_path=pcb, config=config).export(bundle)
+        assert result.success, result.errors
+        assert (result.output_dir / "simulation").is_dir()
+        (project / "board.simulations.json").unlink()
+        result = ManufacturingPackage(pcb_path=pcb, config=config).export(bundle)
+        assert result.success, result.errors
+        assert not (result.output_dir / "simulation").exists()
+
+    @pytest.mark.parametrize("include_project_zip", [True, False])
+    def test_export_into_project_dir_preserves_authored_simulation_files(
+        self, tmp_path, monkeypatch, include_project_zip
+    ):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        (project / "board.simulations.json").unlink()
+        authored = project / "simulation" / "input.cir"
+        authored.parent.mkdir(parents=True)
+        authored.write_bytes(b"* user-authored simulation deck\n.end\n")
+
+        config = ManufacturingConfig(
+            include_report=False,
+            include_project_zip=include_project_zip,
+            bom_source="pcb",
+            preflight=PreflightConfig(skip_all=True),
+        )
+        result = ManufacturingPackage(pcb_path=pcb, config=config).export(project)
+        assert result.success, result.errors
+        assert authored.is_file()
+        assert authored.read_bytes() == b"* user-authored simulation deck\n.end\n"
+
+    @pytest.mark.parametrize("include_project_zip", [True, False])
+    def test_reexport_into_project_dir_cleans_only_generated_evidence(
+        self, tmp_path, monkeypatch, include_project_zip
+    ):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        authored = project / "simulation" / "input.cir"
+        authored.parent.mkdir(parents=True)
+        authored.write_bytes(b"* keep me\n")
+
+        config = ManufacturingConfig(
+            include_report=False,
+            include_project_zip=include_project_zip,
+            bom_source="pcb",
+            preflight=PreflightConfig(skip_all=True),
+        )
+        first = ManufacturingPackage(pcb_path=pcb, config=config).export(project)
+        assert first.success, first.errors
+        assert authored.read_bytes() == b"* keep me\n"
+        assert (project / "simulation" / "declaration.json").is_file()
+        assert (project / "simulation" / "installed" / "sim" / "installed.cir").is_file()
+
+        (project / "board.simulations.json").unlink()
+        second = ManufacturingPackage(pcb_path=pcb, config=config).export(project)
+        assert second.success, second.errors
+        assert authored.is_file()
+        assert authored.read_bytes() == b"* keep me\n"
+        assert not (project / "simulation" / "declaration.json").exists()
+        assert not (project / "simulation" / "installed").exists()
+
+    @pytest.mark.parametrize("include_project_zip", [True, False])
+    @pytest.mark.parametrize(
+        "destination", ["simulation/declaration.json", "simulation/installed/sim/installed.cir"]
+    )
+    def test_rejects_existing_simulation_evidence_destinations(
+        self, tmp_path, monkeypatch, include_project_zip, destination
+    ):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        config = ManufacturingConfig(
+            include_report=False,
+            include_project_zip=include_project_zip,
+            bom_source="pcb",
+            preflight=PreflightConfig(skip_all=True),
+        )
+        authored = project / destination
+        authored.parent.mkdir(parents=True)
+        authored.write_bytes(b"authored evidence\n")
+        result = ManufacturingPackage(pcb_path=pcb, config=config).export(project)
+
+        assert not result.success
+        assert any(str(Path(destination)) in error for error in result.errors)
+        assert authored.read_bytes() == b"authored evidence\n"
+        assert not (project / config.manifest_name).exists()
+        assert not (project / "bom_jlcpcb.csv").exists()
+
+    @pytest.mark.parametrize("include_project_zip", [True, False])
+    @pytest.mark.parametrize("edit_during_export", [False, True])
+    def test_reexport_preserves_edited_simulation_evidence(
+        self, tmp_path, monkeypatch, include_project_zip, edit_during_export
+    ):
+        from kicad_tools.export.manufacturing import _PackageOutputs
+
+        project, pcb = self._project(tmp_path, monkeypatch)
+        config = ManufacturingConfig(
+            include_report=False,
+            include_project_zip=include_project_zip,
+            bom_source="pcb",
+            preflight=PreflightConfig(skip_all=True),
+        )
+        package = ManufacturingPackage(pcb_path=pcb, config=config)
+        first = package.export(project)
+        assert first.success, first.errors
+        manifest = first.manifest_path.read_bytes()
+        declaration = project / "simulation/declaration.json"
+        if edit_during_export:
+            seed = _PackageOutputs.seed
+
+            def edit_before_seed(layout, candidate):
+                declaration.write_bytes(b"edited after export\n")
+                return seed(layout, candidate)
+
+            monkeypatch.setattr(_PackageOutputs, "seed", edit_before_seed)
+        else:
+            declaration.write_bytes(b"edited after export\n")
+
+        second = package.export(project)
+        assert not second.success
+        assert any(str(Path("simulation/declaration.json")) in error for error in second.errors)
+        assert declaration.read_bytes() == b"edited after export\n"
+        assert first.manifest_path.read_bytes() == manifest
+
+    def test_readme_reserves_native_drc_for_kicad_reports(self, tmp_path, monkeypatch):
+        project, pcb = self._project(tmp_path, monkeypatch)
+
+        # 1. kct-check report (e.g. `kct check --drc-only --only zero_length_segment`)
+        kct_report = project / "kct_drc.json"
+        kct_report.write_text(
+            json.dumps(
+                {
+                    "file": pcb.name,
+                    "manufacturer": "jlcpcb",
+                    "layers": 2,
+                    "summary": {
+                        "errors": 0,
+                        "warnings": 0,
+                        "rules_checked": 1,
+                        "rules_skipped": 56,
+                        "passed": True,
+                    },
+                    "violations": [],
+                }
+            )
+        )
+        kct_cfg = ManufacturingConfig(
+            include_report=False,
+            bom_source="pcb",
+            preflight=PreflightConfig(skip_erc=True, drc_report_path=kct_report),
+        )
+        kct_result = ManufacturingPackage(pcb_path=pcb, config=kct_cfg).export(tmp_path / "b_kct")
+        assert kct_result.success, kct_result.errors
+        kct_drc_pr = next(pr for pr in kct_result.preflight_results if pr.name == "drc")
+        assert kct_drc_pr.drc_report_source == "kct-check"
+        kct_readme = kct_result.readme_path.read_text()
+        assert "Native DRC: OK" not in kct_readme
+        assert (
+            "Native DRC: not provided (preflight read a kct-check report, not kicad-cli)"
+            in kct_readme
+        )
+        assert "Preflight DRC (kct-check): OK (DRC: 0 errors, 0 warnings)" in kct_readme
+
+        # 2. kicad-cli JSON report with 2 warnings
+        kicad_report = project / "kicad_drc.json"
+        kicad_report.write_text(
+            json.dumps(
+                {
+                    "source": pcb.name,
+                    "date": "2026-11-28T00:00:00+00:00",
+                    "violations": [
+                        {
+                            "type": "silk_over_copper",
+                            "description": "Silkscreen clipped by solder mask",
+                            "severity": "warning",
+                            "items": [],
+                        },
+                        {
+                            "type": "silk_over_copper",
+                            "description": "Silkscreen overlap",
+                            "severity": "warning",
+                            "items": [],
+                        },
+                    ],
+                    "unconnected_items": [],
+                    "schematic_parity": [],
+                }
+            )
+        )
+        kicad_cfg = ManufacturingConfig(
+            include_report=False,
+            bom_source="pcb",
+            preflight=PreflightConfig(skip_erc=True, drc_report_path=kicad_report),
+        )
+        kicad_result = ManufacturingPackage(pcb_path=pcb, config=kicad_cfg).export(
+            tmp_path / "b_kicad"
+        )
+        assert kicad_result.success, kicad_result.errors
+        kicad_drc_pr = next(pr for pr in kicad_result.preflight_results if pr.name == "drc")
+        assert kicad_drc_pr.drc_report_source == "kicad-cli"
+        kicad_readme = kicad_result.readme_path.read_text()
+        assert "Native DRC: WARN (DRC passed with 2 warning(s))" in kicad_readme
+
+        # 3. kicad-cli text report (.rpt)
+        kicad_rpt = project / "kicad_drc.rpt"
+        kicad_rpt.write_text(
+            f"** Drc report for {pcb.name} **\n"
+            "** Created on 2026-11-28T00:00:00+0000 **\n\n"
+            "** Found 0 DRC violations **\n"
+            "** Found 0 Footprint errors **\n"
+            "** End of Report **\n"
+        )
+        rpt_cfg = ManufacturingConfig(
+            include_report=False,
+            bom_source="pcb",
+            preflight=PreflightConfig(skip_erc=True, drc_report_path=kicad_rpt),
+        )
+        rpt_result = ManufacturingPackage(pcb_path=pcb, config=rpt_cfg).export(tmp_path / "b_rpt")
+        assert rpt_result.success, rpt_result.errors
+        rpt_drc_pr = next(pr for pr in rpt_result.preflight_results if pr.name == "drc")
+        assert rpt_drc_pr.drc_report_source == "kicad-cli"
+        assert "Native DRC: OK (DRC: 0 errors, 0 warnings)" in rpt_result.readme_path.read_text()
+
+        for result in (kct_result, kicad_result, rpt_result):
+            manifest = json.loads(result.manifest_path.read_text())
+            drc = next(check for check in manifest["preflight"] if check["name"] == "drc")
+            assert set(drc) == {"name", "status", "message"}
+
+    @pytest.mark.parametrize("deck_alias", ["sim/installed.cir", "./sim/installed.cir"])
+    def test_deck_repeated_in_inputs_is_rejected_even_with_replacement_digest(
+        self, tmp_path, monkeypatch, deck_alias
+    ):
+        cases = [self._case("installed", inputs=[deck_alias])]
+        project, pcb = self._project(tmp_path, monkeypatch, cases)
+        current_digest = self._digest((project / "sim" / "installed.cir").read_bytes())
+        stale_digest = "0" * 64
+        self._write_result(
+            project,
+            "installed",
+            85.6,
+            deck_sha256=stale_digest,
+            inputs={"sim/installed.cir": current_digest},
+        )
+        case = self._cases(self._export(pcb, tmp_path))["installed"]
+        assert case["status"] == "invalid"
+        assert "deck" in case["diagnostic"]
+        assert "tested_sha256" not in case
+
+    def test_duplicate_inputs_in_declaration_is_invalid(self, tmp_path, monkeypatch):
+        cases = [self._case("installed", inputs=["sim/model.lib", "./sim/model.lib"])]
+        project, pcb = self._project(tmp_path, monkeypatch, cases)
+        (project / "sim" / "model.lib").write_text("v1")
+        self._write_result(
+            project, "installed", 85.6, inputs={"sim/model.lib": self._digest(b"v1")}
+        )
+        case = self._cases(self._export(pcb, tmp_path))["installed"]
+        assert case["status"] == "invalid"
+        assert "more than once" in case["diagnostic"]
+
+    @pytest.mark.parametrize("secret_content", ["TOP_SECRET_NOT_JSON", '{"cases": []}'])
+    def test_declaration_symlink_escaping_project_root_is_rejected_without_reading(
+        self, tmp_path, monkeypatch, secret_content
+    ):
+        outside = tmp_path / "outside_secret.txt"
+        outside.write_text(secret_content)
+        project, pcb = self._project(tmp_path, monkeypatch)
+        decl = project / "board.simulations.json"
+        decl.unlink()
+        decl.symlink_to(outside)
+
+        result = self._export(pcb, tmp_path)
+        assert result.simulation["declaration"] is None
+        assert result.simulation["cases"] == []
+        assert "outside the project root" in result.simulation["diagnostic"]
+        assert not (result.output_dir / "simulation").exists()
+        for f in result.all_files:
+            assert secret_content not in f.read_text(errors="ignore")
+
+    def test_dangling_declaration_symlink_outside_project_root_is_rejected(
+        self, tmp_path, monkeypatch
+    ):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        decl = project / "board.simulations.json"
+        decl.unlink()
+        decl.symlink_to(tmp_path / "nonexistent_outside.json")
+
+        result = self._export(pcb, tmp_path)
+        assert result.simulation["declaration"] is None
+        assert result.simulation["cases"] == []
+        assert "outside the project root" in result.simulation["diagnostic"]
+        assert not (result.output_dir / "simulation").exists()
+
+    @pytest.mark.parametrize("huge", [10**310, -(10**310)])
+    @pytest.mark.parametrize("field_name", ["upper", "lower", "value"])
+    def test_overflowing_numeric_values_mark_only_that_case_invalid(
+        self, tmp_path, monkeypatch, huge, field_name
+    ):
+        installed = self._case("installed")
+        if field_name in ("upper", "lower"):
+            installed[field_name] = huge
+        cases = [installed, self._case("proposed")]
+        project, pcb = self._project(tmp_path, monkeypatch, cases)
+        if field_name == "value":
+            self._write_result(project, "installed", huge)
+
+        got = self._cases(self._export(pcb, tmp_path))
+        assert got["installed"]["status"] == "invalid"
+        assert "finite" in got["installed"]["diagnostic"]
+        assert got["proposed"]["status"] == "out_of_range"
+
+    # Issue #10539: packaging failures never fail the export.
+    def test_case_named_declaration_json_is_invalid_not_fatal(self, tmp_path, monkeypatch):
+        reserved = "declaration.json"
+        cases = [self._case(reserved), self._case("installed")]
+        project, pcb = self._project(tmp_path, monkeypatch, cases)
+        (project / "sim" / f"{reserved}.cir").write_bytes(self.DECK)
+        self._write_result(project, reserved, 85.6)
+
+        result = self._export(pcb, tmp_path)
+        got = self._cases(result)
+        assert got[reserved]["status"] == "invalid"
+        assert "declaration.json" in got[reserved]["diagnostic"]
+        assert "reserved" in got[reserved]["diagnostic"]
+        assert got[reserved]["evidence"] == []
+        assert got["installed"]["status"] == "pass"
+        assert any("[INVALID] declaration.json" in w for w in result.warnings)
+
+        packaged = result.output_dir / "simulation" / "declaration.json"
+        assert packaged.read_bytes() == (project / "board.simulations.json").read_bytes()
+        assert not (result.output_dir / "simulation" / reserved / "sim").exists()
+        assert verify_manifest(result.manifest_path) == []
+
+    @staticmethod
+    def _bundle_files(result):
+        return {
+            p.relative_to(result.output_dir).as_posix()
+            for p in (result.output_dir / "simulation").rglob("*")
+            if p.is_file()
+        }
+
+    @pytest.mark.parametrize("refresh", [False, True], ids=["fresh", "refresh"])
+    @pytest.mark.parametrize("failure", ["opening", "writing"])
+    def test_evidence_write_failure_warns_and_manifest_matches_disk(
+        self, tmp_path, monkeypatch, refresh, failure
+    ):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        failed = "simulation/installed/sim/installed.cir"
+        deck = project / "sim" / "installed.cir"
+        if refresh:
+            previous = self._export(pcb, tmp_path)
+            assert verify_manifest(previous.manifest_path) == []
+            assert (previous.output_dir / failed).read_bytes() == deck.read_bytes()
+            deck.write_bytes(deck.read_bytes() + b"\n* revised deck\n")
+            self._write_result(project, "installed", 85.6)
+        real_open = Path.open
+
+        def fail_deck(path, mode="r", *args, **kwargs):
+            if mode != "wb" or not path.match(failed):
+                return real_open(path, mode, *args, **kwargs)
+            if failure == "opening":
+                raise OSError(errno.ENAMETOOLONG, "File name too long")
+            stream = real_open(path, mode, *args, **kwargs)
+            write = stream.write
+
+            def write_prefix(data):
+                write(data[:7])
+                raise OSError(errno.EFBIG, "File too large")
+
+            stream.write = write_prefix
+            return stream
+
+        monkeypatch.setattr(Path, "open", fail_deck)
+        result = self._export(pcb, tmp_path)
+
+        assert result.errors == []
+        [warning] = [w for w in result.warnings if failed in w]
+        assert ("File name too long" if failure == "opening" else "File too large") in warning
+        written = {
+            "simulation/declaration.json",
+            "simulation/installed/sim/installed.result.json",
+            "simulation/proposed/sim/proposed.cir",
+            "simulation/proposed/sim/proposed.result.json",
+        }
+        assert self._bundle_files(result) == written
+        assert {p.relative_to(result.output_dir).as_posix() for p in result.simulation_paths} == (
+            written
+        )
+        manifest = json.loads(result.manifest_path.read_text())
+        assert {rel for rel in manifest["files"] if rel.startswith("simulation/")} == written
+        cases = {c["name"]: c for c in manifest["simulation"]["cases"]}
+        assert cases["installed"]["status"] == "pass"
+        assert cases["installed"]["evidence"] == ["simulation/installed/sim/installed.result.json"]
+        assert cases["proposed"]["evidence"] == [
+            "simulation/proposed/sim/proposed.cir",
+            "simulation/proposed/sim/proposed.result.json",
+        ]
+        assert verify_manifest(result.manifest_path) == []
+
+        # The partial bundle is owned by its manifest, so a re-export completes it.
+        monkeypatch.setattr(Path, "open", real_open)
+        again = self._export(pcb, tmp_path)
+        assert again.errors == []
+        assert (again.output_dir / failed).read_bytes() == deck.read_bytes()
+        cases = {c["name"]: c for c in again.simulation["cases"]}
+        assert cases["installed"]["evidence"] == [
+            failed,
+            "simulation/installed/sim/installed.result.json",
+        ]
+        assert verify_manifest(again.manifest_path) == []
+
+    def test_no_evidence_packaged_reports_verdicts_without_evidence(self, tmp_path, monkeypatch):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        real_open = Path.open
+
+        def fail_simulation_writes(path, mode="r", *args, **kwargs):
+            if mode == "wb" and "simulation" in path.parts:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real_open(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", fail_simulation_writes)
+        result = self._export(pcb, tmp_path)
+
+        assert result.errors == []
+        assert len([w for w in result.warnings if "not packaged" in w]) == 5
+        assert self._bundle_files(result) == set()
+        assert result.simulation_paths == []
+        manifest = json.loads(result.manifest_path.read_text())
+        assert not any(rel.startswith("simulation/") for rel in manifest["files"])
+        assert manifest["simulation"]["declaration"] is None
+        assert {c["name"]: c["status"] for c in manifest["simulation"]["cases"]} == {
+            "installed": "pass",
+            "proposed": "out_of_range",
+        }
+        assert all(c["evidence"] == [] for c in manifest["simulation"]["cases"])
+        readme = result.readme_path.read_text()
+        assert "[PASS] installed" in readme
+        assert "Evidence files:" not in readme
+        assert verify_manifest(result.manifest_path) == []

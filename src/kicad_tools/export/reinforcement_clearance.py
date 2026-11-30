@@ -21,6 +21,14 @@ says whether that is a positive area: a shifted strip that crosses foreign
 copper reads ``0.0`` with ``exposed`` true, an edge contact ``0.0`` with
 ``exposed`` false.
 
+**Span backing.** For a registered strip, measure the area outside copper
+attributed to the run's X2 net. Areas exclude the anchor openings. Copper
+with an unknown net in that area makes the backing attribution incomplete.
+The plotted areas remain available for review. The backing is one of the
+measurements the report's coverage counts, exactly as the two minima are:
+an incomplete attribution makes the ``coverage`` ``incomplete`` and the
+preflight entry ``WARN``, never an export failure.
+
 **No verdict.** The numbers are nominal geometry for engineering review. No
 voltage or creepage threshold is applied, the board-specific electrical spacing
 decision stays where it was, and the existing fabrication checks do not read
@@ -44,9 +52,9 @@ valid results on the other face are kept:
 * ``ambiguous_run_ownership`` -- another record claims the same plotted strip,
   or a record of another net claims the same anchor opening.
 * ``opening_not_plotted`` -- no plotted strip stroke joins the anchors.
-* ``unattributed_copper`` (one minimum only) -- copper plotted without an X2
-  net attribute lies no farther than the nearest attributed copper, so it could
-  change that minimum.
+* ``unattributed_copper`` -- copper plotted without an X2 net attribute
+  could change a distance minimum or occupies part of the strip outside the
+  attributed backing. Each affected measurement reports its own status.
 
 A complete face with no eligible foreign copper reports no candidate. Copper
 plotted after an attribute reset is not "no foreign copper": its net is unknown,
@@ -64,7 +72,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 import numpy as np
 import shapely  # type: ignore[import-untyped]
@@ -152,9 +160,20 @@ class ClearanceMinimum:
         }
 
 
+class SpanBacking(TypedDict):
+    """Areas of a registered strip opening, excluding its anchor apertures."""
+
+    status: Literal["complete", "incomplete"]
+    reason: str | None
+    opening_area_mm2: float
+    outside_own_net_mm2: float
+    unattributed_within_outside_mm2: float
+    uncovered_area_mm2: float | None
+
+
 @dataclass
 class OpeningMeasurement:
-    """The two minima of one plotted opening a sidecar run claims."""
+    """Foreign-copper minima and, on a measured span, the run's copper backing."""
 
     opening: str
     face: str
@@ -165,6 +184,7 @@ class OpeningMeasurement:
     detail: str | None
     all_copper: ClearanceMinimum
     exposed: ClearanceMinimum
+    copper_backing: SpanBacking | None = None
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -177,6 +197,7 @@ class OpeningMeasurement:
             "detail": self.detail,
             "all_copper": self.all_copper.to_dict(),
             "exposed": self.exposed.to_dict(),
+            "copper_backing": self.copper_backing,
         }
 
 
@@ -198,6 +219,15 @@ class RunMeasurement:
             "anchors": self.anchors,
             "openings": [o.to_dict() for o in self.openings],
         }
+
+
+def _measurement_statuses(runs: Iterable[RunMeasurement]) -> Iterable[str]:
+    for run in runs:
+        for opening in run.openings:
+            yield opening.all_copper.status
+            yield opening.exposed.status
+            if opening.opening == "span":
+                yield opening.copper_backing["status"] if opening.copper_backing else "incomplete"
 
 
 @dataclass
@@ -229,10 +259,10 @@ class ReinforcementClearanceReport:
         judges the distances, so it never becomes an export failure.
         """
         openings = [o.to_dict() for run in self.runs for o in run.openings]
-        minima = [m for o in openings for m in (o["all_copper"], o["exposed"])]
-        complete = sum(m["status"] == "complete" for m in minima)
+        statuses = list(_measurement_statuses(self.runs))
+        complete = statuses.count("complete")
         status: Literal["OK", "WARN"] = "OK" if self.coverage == "complete" else "WARN"
-        counted = f"{complete} of {len(minima)}" if status == "WARN" else f"{complete}"
+        counted = f"{complete} of {len(statuses)}" if status == "WARN" else f"{complete}"
         return PreflightResult(
             name=CHECK_NAME,
             status=status,
@@ -253,10 +283,22 @@ def describe_opening(opening: dict[str, Any]) -> str:
     )
     if opening["status"] == "incomplete":
         return f"{where}: incomplete ({opening['reason']})"
-    return (
+    text = (
         f"{where}: {_describe_minimum(opening['all_copper'])}; "
         f"{_describe_minimum(opening['exposed'])}"
     )
+    backing = opening.get("copper_backing")
+    if backing:
+        text += (
+            f". The {backing['opening_area_mm2']:.3f} mm² opening has "
+            f"{backing['outside_own_net_mm2']:.3f} mm² outside copper attributed to the run"
+        )
+        if backing.get("status") == "incomplete" or backing["unattributed_within_outside_mm2"]:
+            text += (
+                f", including {backing['unattributed_within_outside_mm2']:.3f} mm² "
+                "over unattributed copper (backing attribution incomplete)"
+            )
+    return text
 
 
 def summary_lines(report: dict[str, Any]) -> list[str]:
@@ -372,7 +414,9 @@ class _Face:
         self.mask = layers[f"{side}.Mask"]
         self.by_net: dict[str, list[GerberFeature]] = defaultdict(list)
         self._own_trees: dict[str, Any] = {}
-        self._candidates: dict[tuple[str | None, bool], tuple[list[Any], list[Any], Any]] = {}
+        self._candidates: dict[
+            tuple[str | tuple[str, ...] | None, bool], tuple[list[Any], list[Any], Any]
+        ] = {}
         self._exposed: dict[int, Any] = {}
         self._mask_tree: Any = None
         self._hulls: Any = None
@@ -394,14 +438,47 @@ class _Face:
         own = self.by_net.get(net)
         if not own:
             return False
-        if net not in self._own_trees:
-            self._own_trees[net] = STRtree([feature.geometry for feature in own])
         minx, miny, maxx, maxy = point.bounds
         window = box(minx - tolerance, miny - tolerance, maxx + tolerance, maxy + tolerance)
         return any(
-            own[int(i)].geometry.distance(point) <= tolerance
-            for i in self._own_trees[net].query(window)
+            geometry.distance(point) <= tolerance for geometry in self._own_in_window(net, window)
         )
+
+    def _own_in_window(self, net: str, window: Any) -> list[Any]:
+        own = self.by_net[net]
+        if net not in self._own_trees:
+            self._own_trees[net] = STRtree([feature.geometry for feature in own])
+        return [own[int(i)].geometry for i in self._own_trees[net].query(window)]
+
+    def span_backing(self, opening: Any, net: str) -> SpanBacking:
+        """Nominal opening area outside attributed backing, including unknown attribution."""
+        own = unary_union(self._own_in_window(net, opening))
+        outside = opening.difference(own)
+        outside_area = outside.area
+        unknown_area = 0.0
+        # Suppress a fringe only if even its far edge is within the plotting
+        # uncertainty of the run's copper. Keep the full nominal area of a gap.
+        if (
+            outside_area
+            and outside.difference(own.buffer(_UNCERTAINTY_MM)).area <= _AREA_EPSILON_MM2
+        ):
+            outside_area = 0.0
+        if outside_area:
+            _, unknown, _ = self.candidates(None, exposed_only=False)
+            pieces = [g for g in unknown if g.intersects(outside)]
+            if pieces:
+                unlabelled = unary_union(pieces)
+                if _positive_exposure(outside, unlabelled):
+                    unknown_area = outside.intersection(unlabelled).area
+        outside_mm2 = round(outside_area, 6)
+        return {
+            "status": "incomplete" if unknown_area else "complete",
+            "reason": "unattributed_copper" if unknown_area else None,
+            "opening_area_mm2": round(opening.area, 6),
+            "outside_own_net_mm2": outside_mm2,
+            "unattributed_within_outside_mm2": round(unknown_area, 6),
+            "uncovered_area_mm2": None if unknown_area else outside_mm2,
+        }
 
     def anchor_opening(self, point: Any, tolerance: float) -> list[GerberFeature]:
         """Mask flashes and regions standing on ``point``; strip strokes are not anchor openings."""
@@ -487,10 +564,12 @@ class _Face:
             )
         return self._exposed[feature.index]
 
-    def candidates(self, net: str | None, exposed_only: bool):
+    def candidates(self, net: str | tuple[str, ...] | None, exposed_only: bool):
         """``(features, geometries, bounds)`` of the copper a minimum is measured against.
 
-        ``net`` names the run: the copper of every other net is returned. ``None``
+        ``net`` names the run: the copper of every other net is returned; a
+        tuple names several nets the measured opening belongs to (a flat
+        link's eyes, ``flat_link_clearance``) and excludes them all. ``None``
         returns the copper plotted without an X2 net attribute, whose net is
         unknown. With ``exposed_only`` each geometry is clipped to the plotted
         mask openings, and copper with nothing exposed drops out.
@@ -500,7 +579,13 @@ class _Face:
             if net is None:
                 features = [f for f in self.copper.features if f.net is None]
             else:
-                features = [f for name, own in self.by_net.items() if name != net for f in own]
+                own_nets = {net} if isinstance(net, str) else set(net)
+                features = [
+                    f
+                    for name, features_of_net in self.by_net.items()
+                    if name not in own_nets
+                    for f in features_of_net
+                ]
             geometries = [self.exposed(f) if exposed_only else f.geometry for f in features]
             kept = [pair for pair in zip(features, geometries, strict=True) if pair[1] is not None]
 
@@ -512,7 +597,7 @@ class _Face:
             )
         return self._candidates[key]
 
-    def nearest(self, opening: Any, net: str | None, exposed_only: bool):
+    def nearest(self, opening: Any, net: str | tuple[str, ...] | None, exposed_only: bool):
         """``(feature, geometry, distance)`` of the nearest candidate copper.
 
         At zero exposed distance, positive exposure takes priority over contact.
@@ -559,9 +644,14 @@ def _positive_exposure(opening: Any, geometry: Any) -> bool:
 
 
 def _measure(
-    opening: Any, face: _Face, net: str, kind: str, origin: list[float]
+    opening: Any, face: _Face, net: str | tuple[str, ...], kind: str, origin: list[float]
 ) -> ClearanceMinimum:
-    """One edge-to-edge minimum from ``opening`` to copper of another net."""
+    """One edge-to-edge minimum from ``opening`` to copper of another net.
+
+    ``net`` is the run's net, or the nets of a flat link's eyes
+    (``flat_link_clearance``): copper of any of them is the minimum's own and
+    is not a candidate.
+    """
     exposed_only = kind == EXPOSED
     minimum = ClearanceMinimum(kind, "complete", members=face.members())
     unknown = face.nearest(opening, None, exposed_only)
@@ -825,7 +915,9 @@ def _span(plan: _RunPlan, face: _Face, origin: list[float], tolerance: float) ->
         return fail(
             "opening_not_plotted", "the plotted strip lies wholly within the anchor openings"
         )
-    return _measured(opening, "span", face, plan.run.net, None, None, origin, plan.run.label)
+    measurement = _measured(opening, "span", face, plan.run.net, None, None, origin, plan.run.label)
+    measurement.copper_backing = face.span_backing(opening, plan.run.net)
+    return measurement
 
 
 def _anchor(
@@ -933,10 +1025,9 @@ def measure_reinforcement_clearance(
     tolerance = MASK_TOLERANCE_MM + _UNCERTAINTY_MM
     plans = _plan_runs(runs, faces, origin, tolerance)
     measured = [_run_measurement(plan, faces, origin, tolerance) for plan in plans]
-    minima = [m for run in measured for o in run.openings for m in (o.all_copper, o.exposed)]
     if not measured:
         coverage = "not_run"
-    elif all(minimum.status == "complete" for minimum in minima):
+    elif all(status == "complete" for status in _measurement_statuses(measured)):
         coverage = "complete"
     else:
         coverage = "incomplete"

@@ -32,12 +32,17 @@ class AssemblySpecErrors:
     land_patterns: dict[int, str] = field(default_factory=dict)
     tolerance: str | None = None
     tolerance_upper: str | None = None
+    slot_tolerance: str | None = None
+    pitch_tolerance: str | None = None
+    lead_pitch: dict[int, str] = field(default_factory=dict)
     mounting: dict[int, str] = field(default_factory=dict)
     guarantees: dict[str, str] = field(default_factory=dict)
     wires: dict[int, str] = field(default_factory=dict)
     """Invalid prepared diameter or source, keyed by the wire declaration's row (Issue #10473)."""
     unattached_wires: list[str] = field(default_factory=list)
     """Wire declarations that name no usable pad, as ``wire_terminations[<row>]: <reason>``."""
+    unattached_no_lead: list[str] = field(default_factory=list)
+    """Malformed no-lead pad declarations dropped at load time, as ``no_lead_pads[<row>]: <reason>``."""
 
 
 def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
@@ -45,8 +50,9 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
 
     Profile errors identify the BOM row and pad (None for the part-level lead).
     Land-pattern errors identify the BOM row. Wire errors identify the termination row.
-    A malformed mounting declaration, upper finished-hole tolerance or
-    finished-hole guarantee (Issue #10476) is dropped alone, so the valid
+    A malformed mounting declaration, upper finished-hole tolerance,
+    finished-hole guarantee (Issue #10476) or hole-to-hole pitch tolerance
+    and source pair (Issue #10825) is dropped alone, so the valid
     declarations beside it keep their effect.  Other schema errors retain
     the regular spec loader's strict behavior.
     """
@@ -62,8 +68,13 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
     except ValidationError as exc:
         dropped_guarantees: set[int] = set()
         dropped: set[int] = set()
+        dropped_no_lead: set[int] = set()
         for error in exc.errors():
             loc = error["loc"]
+            if loc[:3] == ("requirements", "manufacturing", "finished_slot_tolerance"):
+                data["requirements"]["manufacturing"].pop("finished_slot_tolerance", None)
+                errors.slot_tolerance = f"invalid finished_slot_tolerance: {error['msg']}"
+                continue
             if loc == ("requirements", "manufacturing", "finished_hole_tolerance_mm"):
                 data["requirements"]["manufacturing"].pop("finished_hole_tolerance_mm", None)
                 errors.tolerance = f"invalid {loc[-1]}: {error['msg']}"
@@ -78,6 +89,15 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
             if loc == ("requirements", "manufacturing", "finished_hole_tolerance_upper_mm"):
                 data["requirements"]["manufacturing"].pop("finished_hole_tolerance_upper_mm", None)
                 errors.tolerance_upper = f"invalid {loc[-1]}: {error['msg']}"
+                continue
+            if loc[:2] == ("requirements", "manufacturing") and loc[2:] in (
+                ("hole_to_hole_pitch_tolerance_mm",),
+                ("hole_to_hole_pitch_tolerance_source",),
+            ):
+                manufacturing = data["requirements"]["manufacturing"]
+                manufacturing.pop("hole_to_hole_pitch_tolerance_mm", None)
+                manufacturing.pop("hole_to_hole_pitch_tolerance_source", None)
+                errors.pitch_tolerance = f"invalid {loc[2]}: {error['msg']}"
                 continue
             if loc[:3] == ("requirements", "manufacturing", "finished_hole_guarantees"):
                 manufacturing = data["requirements"]["manufacturing"]
@@ -115,6 +135,19 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
                             f"wire_terminations[{row}]: {where + ': ' if where else ''}{error['msg']}"
                         )
                 continue
+            if loc and loc[0] == "no_lead_pads":
+                if len(loc) < 2 or not isinstance(loc[1], int):
+                    if "no_lead_pads" in data:
+                        del data["no_lead_pads"]
+                        errors.unattached_no_lead.append(f"no_lead_pads: {error['msg']}")
+                elif loc[1] not in dropped_no_lead:
+                    row = loc[1]
+                    dropped_no_lead.add(row)
+                    where = ".".join(map(str, loc[2:]))
+                    errors.unattached_no_lead.append(
+                        f"no_lead_pads[{row}]: {where + ': ' if where else ''}{error['msg']}"
+                    )
+                continue
             if len(loc) < 3 or loc[0] != "bom_entries" or not isinstance(loc[1], int):
                 raise
             row = loc[1]
@@ -140,6 +173,10 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
             elif loc[2:] == ("pad_leads",):
                 data["bom_entries"][row].pop("pad_leads", None)
                 errors.pad_containers[row] = f"invalid pad_leads: {error['msg']}"
+                continue
+            elif loc[2] == "lead_pitch":
+                data["bom_entries"][row].pop("lead_pitch", None)
+                errors.lead_pitch[row] = f"invalid lead_pitch: {error['msg']}"
                 continue
             elif loc[2] == "mounting_holes":
                 data["bom_entries"][row].pop("mounting_holes", None)
@@ -173,6 +210,12 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
                 kept.append(declaration)
             data["wire_terminations"] = kept
             errors.wires = remapped
+        if dropped_no_lead:
+            data["no_lead_pads"] = [
+                declaration
+                for row, declaration in enumerate(data["no_lead_pads"])
+                if row not in dropped_no_lead
+            ]
     return ProjectSpec.model_validate(data), errors
 
 
@@ -180,20 +223,28 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
 # Reference-range expansion
 # ---------------------------------------------------------------------------
 
-_REF_RE = re.compile(r"^([A-Za-z]+)(\d+)$")
+_REF_RE = re.compile(r"^([A-Za-z]+)(\d+)([A-Za-z]*)$")
 
 
-def expand_ref_range(ref_spec: str) -> list[str]:
+def expand_ref_range(ref_spec: str, *, preserve_spelling: bool = False) -> list[str]:
     """Expand a reference designator or dash-separated range.
 
     Examples::
 
         expand_ref_range("U1")        -> ["U1"]
         expand_ref_range("Q1-Q4")     -> ["Q1", "Q2", "Q3", "Q4"]
+        expand_ref_range("Q1A-Q3A")   -> ["Q1A", "Q2A", "Q3A"]
+        expand_ref_range("Q09A-Q10A") -> ["Q09A", "Q10A"]
+        expand_ref_range("Q01A-Q1A")  -> ["Q01A-Q1A"]  (mixed spelling: literal)
+        expand_ref_range("R01-R02")   -> ["R1", "R2"]
         expand_ref_range("R10-R12")   -> ["R10", "R11", "R12"]
 
     If the string cannot be parsed as a range it is returned as-is in a
     single-element list.
+
+    With ``preserve_spelling=True`` unsuffixed ranges keep the starting digit
+    width as well (``TP01-TP02`` -> ``["TP01", "TP02"]``), so the expansion
+    names the literal designators written, never their normalised forms.
     """
     if "-" not in ref_spec:
         return [ref_spec.strip()]
@@ -206,20 +257,30 @@ def expand_ref_range(ref_spec: str) -> list[str]:
         # Not a valid range -- return the raw string
         return [ref_spec.strip()]
 
-    prefix_start = start_match.group(1)
-    prefix_end = end_match.group(1)
-
-    if prefix_start != prefix_end:
-        # Different prefixes (e.g. "R1-C4") -- not a valid range
+    prefix, _, suffix = start_match.groups()
+    if (prefix, suffix) != (end_match.group(1), end_match.group(3)):
         return [ref_spec.strip()]
 
-    num_start = int(start_match.group(2))
-    num_end = int(end_match.group(2))
+    start_digits = start_match.group(2)
+    end_digits = end_match.group(2)
+    num_start = int(start_digits)
+    num_end = int(end_digits)
 
     if num_start > num_end:
         return [ref_spec.strip()]
 
-    return [f"{prefix_start}{n}" for n in range(num_start, num_end + 1)]
+    numbers = range(num_start, num_end + 1)
+    if not suffix and not preserve_spelling:
+        # Existing unsuffixed intervals identify parts by prefix and integer.
+        return [f"{prefix}{n}" for n in numbers]
+
+    # Suffixed designators preserve the starting digit width. Both endpoints
+    # must agree with that spelling before the interval selects physical parts.
+    width = len(start_digits)
+    if f"{num_end:0{width}d}" != end_digits:
+        return [ref_spec.strip()]
+
+    return [f"{prefix}{n:0{width}d}{suffix}" for n in numbers]
 
 
 # ---------------------------------------------------------------------------

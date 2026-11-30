@@ -79,6 +79,145 @@ def test_slot_on_path_lengthens_creepage():
     assert creepage == pytest.approx(expected, abs=0.05)
 
 
+def test_rounded_slot_visibility_reuses_obstacle_interiors(monkeypatch):
+    from shapely.geometry import LineString
+    from shapely.geometry.base import BaseGeometry
+
+    a = _box(-1.5, -0.2, -1.0, 0.2)
+    b = _box(1.0, -0.2, 1.5, 0.2)
+    slot = LineString([(0, -1), (0, 1)]).buffer(0.5, quad_segs=16)
+    calls = 0
+    buffer = BaseGeometry.buffer
+
+    def counted_buffer(self, *args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return buffer(self, *args, **kwargs)
+
+    monkeypatch.setattr(BaseGeometry, "buffer", counted_buffer)
+    clearance, creepage = surface_path_length(a, b, [slot], dimension_x_mm=0)
+    assert clearance == pytest.approx(2.0)
+    # Reference result from the original scalar, positive-length edge test.
+    assert creepage == pytest.approx(3.4333759396433754, abs=1e-9)
+    assert calls <= 2  # nearest segment and graph construction
+
+
+def test_census_slot_graph_reused_with_independent_source_and_sink_edges(monkeypatch):
+    from kicad_tools.creepage import engine
+
+    slot = _box(-0.2, -1, 0.2, 1)
+    cutouts = engine._CensusCutouts([slot])
+    build = engine._slot_visibility
+    builds = []
+
+    def counted(obstacles):
+        builds.append(len(obstacles))
+        return build(obstacles)
+
+    left = _box(-3, -0.2, -2.8, 0.2)
+    right = _box(2.8, -0.2, 3, 0.2)
+    lower = _box(2.8, -0.7, 3, -0.6)
+    expected = [surface_path_length(left, pad, [slot], _bridged=True) for pad in (right, lower)]
+    monkeypatch.setattr(engine, "_slot_visibility", counted)
+    actual = [surface_path_length(left, pad, cutouts, _bridged=True) for pad in (right, lower)]
+    assert actual == expected
+    assert builds == [1]
+
+
+def _reference_seed(geom, segments, node, interiors):
+    """Scalar endpoint search used before the batched implementation (#10818)."""
+    import numpy as np
+    from shapely.geometry import Point
+
+    from kicad_tools.creepage import engine
+
+    if geom.distance(Point(node)) <= 0.0:
+        return 0.0
+    if len(segments) == 0:
+        return math.inf
+    feet = engine._feet_on_segments(node[None, :], segments)[0]
+    starts = np.concatenate([feet, segments[:, 0, :], segments[:, 1, :]])
+    lengths = np.hypot(starts[:, 0] - node[0], starts[:, 1] - node[1])
+    return engine._first_admissible(
+        lengths, starts, np.broadcast_to(node, starts.shape), interiors, math.inf
+    )
+
+
+def test_batched_seeds_match_scalar_for_random_shapes_and_slots(monkeypatch):
+    import numpy as np
+    from shapely.geometry import GeometryCollection, LineString, MultiPolygon, Point, Polygon
+
+    from kicad_tools.creepage import engine
+
+    # Exercise multiple chunks and progressive candidate batches on these small fixtures.
+    monkeypatch.setattr(engine, "_SEED_BATCH_CANDIDATES", 32)
+    rng = np.random.default_rng(10818)
+    for _ in range(12):
+        x, y = rng.uniform(-2, 2, size=2)
+        slot = LineString([(x, -1), (y, 1)]).buffer(0.5, quad_segs=8)
+        interiors = engine._obstacle_interiors([slot, _box(3, -3, 4, -2)])
+        nodes = np.vstack([np.asarray(slot.exterior.coords)[:-1], rng.uniform(-5, 5, size=(12, 2))])
+        shapes = [
+            Point(x - 2, y),
+            LineString([(x - 3, y), (x, y + 1)]),
+            MultiPolygon([_box(-5, -4, -4, -3), _box(x, y, x + 1, y + 1)]),
+            Polygon([(-5, -5), (-5, 5), (5, 5), (5, -5)], [list(slot.exterior.coords)]),
+            GeometryCollection(),
+        ]
+        for geom in shapes:
+            segments = engine._boundary_segments(geom)
+            expected = [_reference_seed(geom, segments, node, interiors) for node in nodes]
+            actual = engine._seed_lengths(geom, segments, nodes, interiors)
+            assert actual.tobytes() == np.asarray(expected, dtype=float).tobytes()
+
+
+def test_detour_batches_seed_visibility_on_a_warm_slot(monkeypatch):
+    import shapely
+    from shapely.geometry import LineString
+
+    from kicad_tools.creepage import engine
+
+    slot = LineString([(0, -1), (0, 1)]).buffer(0.5, quad_segs=16)
+    cutouts = engine._CensusCutouts([slot])
+    vertex_count = len(cutouts.visibility.vertices)
+    intersects = shapely.intersects
+    calls = 0
+
+    def counted(*args, **kwargs):
+        nonlocal calls
+        calls += 1
+        return intersects(*args, **kwargs)
+
+    monkeypatch.setattr(shapely, "intersects", counted)
+    a, b = _box(-1.5, -0.2, -1.0, 0.2), _box(1.0, -0.2, 1.5, 0.2)
+    assert engine._shortest_detour(a, b, cutouts) == pytest.approx(3.4333759396433754, abs=1e-9)
+    assert calls < vertex_count  # The scalar seeder called intersects once per vertex per end.
+
+
+def test_seed_boundary_contact_and_occlusion():
+    import numpy as np
+    from shapely.geometry import Point, Polygon
+
+    from kicad_tools.creepage import engine
+
+    shape = _box(-2, -1, -1, 1)
+    nodes = np.asarray([(-1.5, 0), (-1, 1), (0, 0), (2, 0)], dtype=float)
+    barrier = _box(-0.5, -2, 0.5, 2)
+    segments = engine._boundary_segments(shape)
+    expected = [0.0, 0.0, math.inf, math.inf]
+    assert engine._seed_lengths(shape, segments, nodes, [barrier]).tolist() == expected
+    assert engine._seed_lengths(shape, segments[:0], nodes, []).tolist() == expected
+    assert engine._seed_lengths(shape, segments, nodes[:0], []).size == 0
+
+    # A single point of contact with the shrunk interior blocks an endpoint seed.
+    point = Point(-1, 0)
+    tangent = Polygon([(0, 0), (1, 1), (-1, 1)])
+    tangent_seed = engine._seed_lengths(
+        point, engine._boundary_segments(point), np.array([[1.0, 0.0]]), [tangent]
+    )
+    assert tangent_seed[0] == math.inf
+
+
 def test_offset_cutout_not_between_pair_does_not_lengthen():
     # A mounting-hole cutout well above the straight path must not detour it.
     a = _box(0.0, -0.5, 1.0, 0.5)
@@ -1240,6 +1379,185 @@ def test_edge_row_witness_names_edge_cuts(tmp_path):
     assert "witness" in edge.to_dict()
 
 
+@pytest.mark.parametrize(
+    ("slot", "open_line", "boundary", "gap"),
+    [
+        (False, False, "external_perimeter", 9.0),
+        (True, False, "interior_contour", 8.0),
+        (False, True, "unclassified", 4.0),
+    ],
+)
+def test_edge_witness_distinguishes_profile_and_slot(tmp_path, slot, open_line, boundary, gap):
+    from kicad_tools.cli.commands.creepage import _witness_cell
+
+    source = board_source(with_slot=slot)
+    if open_line:
+        source = (
+            source.rstrip()[:-1]
+            + '(gr_line (start 115 109) (end 115 111) (layer "Edge.Cuts") (width 0.1)))'
+        )
+    pcb = _load(tmp_path, source)
+    report = compute_creepage_census(pcb, resolve_hv_nets(pcb, "HV", _hv_map()), min_mm=8.5)
+    row = next(p for p in report.pairs if p.kind == "edge")
+    witness = row.to_dict()["witness"]
+    assert row.clearance_mm == pytest.approx(gap)
+    assert row.to_dict()["pass"] == (gap >= 8.5)
+    assert witness["item_b"] == "Edge.Cuts"
+    assert witness["edge_boundary"] == boundary
+    assert boundary.replace("_", " ") in _witness_cell(row)
+    if open_line:
+        assert "external_perimeter_clearance_mm" not in witness
+        assert witness["edge_boundary_note"] == (
+            "Edge.Cuts linework does not close into simple rings"
+        )
+        assert witness["edge_boundary_note"] in _witness_cell(row)
+    else:
+        assert witness["external_perimeter_clearance_mm"] == pytest.approx(9.0)
+        assert "edge_boundary_note" not in witness
+        assert witness["edge_contour_id"] == (
+            "perimeter" if boundary == "external_perimeter" else witness["edge_contour_id"]
+        )
+        if boundary == "interior_contour":
+            assert witness["edge_contour_id"].startswith("cutout@(")
+        pa = witness["external_perimeter_point_a_mm"]
+        pb = witness["external_perimeter_point_b_mm"]
+        assert math.dist(pa, pb) == pytest.approx(9.0, abs=1e-3)
+        assert "perimeter" in _witness_cell(row)
+        assert f"{pb[0]:.3f},{pb[1]:.3f}" in _witness_cell(row)
+    if open_line:
+        assert "edge_contour_id" not in witness
+        assert "external_perimeter_point_a_mm" not in witness
+
+
+@pytest.mark.parametrize("tip_x, boundary", [(112.5, "unclassified"), (113, "external_perimeter")])
+def test_edge_witness_at_shared_notch_and_cutout_vertex(tmp_path, tip_x, boundary):
+    from itertools import pairwise
+
+    from kicad_tools.cli.commands.creepage import _witness_cell
+
+    # From the L_MAINS pad the nearest point is the re-entrant notch at
+    # (112.5, 108). A closed triangular cutout can end on that same point.
+    def lines(points):
+        return "\n".join(
+            f'(gr_line (start {x} {y}) (end {u} {v}) (layer "Edge.Cuts") (width 0.1))'
+            for (x, y), (u, v) in pairwise(points)
+        )
+
+    source = board_source(with_slot=False).replace(
+        '(gr_line (start 100 100) (end 140 100) (layer "Edge.Cuts") (width 0.1))',
+        lines([(100, 100), (108, 100), (112.5, 108), (117, 100), (140, 100)]),
+    )
+    cutout = lines([(tip_x, 108), (117.5, 108.5), (117.5, 110), (tip_x, 108)])
+    pcb = _load(tmp_path, source.rstrip()[:-1] + cutout + ")")
+    report = compute_creepage_census(pcb, resolve_hv_nets(pcb, "HV", _hv_map()), min_mm=2)
+    row = next(p for p in report.pairs if p.kind == "edge")
+    witness = row.to_dict()["witness"]
+    assert witness["point_b_mm"] == [12.5, 8.0]
+    assert row.clearance_mm == pytest.approx((1.5**2 + 1) ** 0.5)
+    assert witness["edge_boundary"] == boundary
+    assert ("external_perimeter_clearance_mm" in witness) == (boundary == "external_perimeter")
+    assert ("edge_contour_id" in witness) == (boundary == "external_perimeter")
+    assert ("external_perimeter_point_b_mm" in witness) == (boundary == "external_perimeter")
+    if boundary == "unclassified":
+        assert witness["edge_boundary_note"] == (
+            "witness point is shared by an external perimeter and an interior contour"
+        )
+        assert witness["edge_boundary_note"] in _witness_cell(row)
+    else:
+        assert "edge_boundary_note" not in witness
+
+
+def test_edge_witness_overlapping_notch_rect_reports_unclassified_note(tmp_path):
+    from itertools import pairwise
+
+    def lines(points):
+        return "\n".join(
+            f'(gr_line (start {x} {y}) (end {u} {v}) (layer "Edge.Cuts") (width 0.1))'
+            for (x, y), (u, v) in pairwise(points)
+        )
+
+    # A closed notch rectangle overlapping the outer edge creates degree-3
+    # junctions, so Edge.Cuts does not decompose into simple unbranched rings.
+    notch = lines([(108, 100), (112, 100), (112, 104), (108, 104), (108, 100)])
+    source = board_source(with_slot=False).rstrip()[:-1] + notch + ")"
+    pcb = _load(tmp_path, source)
+    report = compute_creepage_census(pcb, resolve_hv_nets(pcb, "HV", _hv_map()), min_mm=2)
+    row = next(p for p in report.pairs if p.kind == "edge")
+    witness = row.to_dict()["witness"]
+    assert witness["edge_boundary"] == "unclassified"
+    assert witness["edge_boundary_note"] == "Edge.Cuts linework does not close into simple rings"
+    assert "external_perimeter_clearance_mm" not in witness
+
+
+def test_external_perimeter_keeps_disjoint_profiles_and_omits_their_cutouts():
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    from kicad_tools.creepage.engine import _external_perimeter
+
+    a, b = box(0, 0, 10, 10).boundary, box(14, 0, 18, 5).boundary
+    slot = box(3, 3, 4, 6).boundary
+    assert _external_perimeter(unary_union([a, b, slot])).equals(unary_union([a, b]))
+
+
+@pytest.mark.parametrize("with_nested_slot", [False, True])
+def test_external_perimeter_keeps_body_nested_inside_a_window(tmp_path, with_nested_slot):
+    from itertools import pairwise
+
+    from shapely.geometry import Point, box
+    from shapely.ops import unary_union
+
+    from kicad_tools.creepage.engine import _external_perimeter
+
+    outer = box(100, 100, 150, 130).boundary
+    window = box(104, 104, 146, 126).boundary
+    body = box(115, 108, 135, 122).boundary
+    geoms = [outer, window, body]
+    if with_nested_slot:
+        # Depth-3 slot inside the nested body is dropped from external perimeter.
+        geoms.append(box(125, 110, 127, 120).boundary)
+    result = _external_perimeter(unary_union(geoms))
+    assert result.equals(unary_union([outer, body]))
+    assert result.distance(Point(114.4, 115)) == pytest.approx(0.6)
+
+    # End-to-end census check: a 2x2 pad centered at (116.6, 115) has its left
+    # copper edge at x=115.6, 0.6 mm from the nested body's exterior wall x=115.
+    def rect_lines(x0, y0, x1, y1):
+        pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+        return "\n".join(
+            f'  (gr_line (start {x} {y}) (end {u} {v}) (layer "Edge.Cuts") (width 0.1))'
+            for (x, y), (u, v) in pairwise(pts)
+        )
+
+    cuts = [
+        rect_lines(100, 100, 150, 130),
+        rect_lines(104, 104, 146, 126),
+        rect_lines(115, 108, 135, 122),
+    ]
+    if with_nested_slot:
+        cuts.append(rect_lines(125, 110, 127, 120))
+    source = (
+        '(kicad_pcb (version 20240108) (generator "test_creepage") (general (thickness 1.6))\n'
+        '  (layers (0 "F.Cu" signal) (44 "Edge.Cuts" user))\n'
+        "  (setup (pad_to_mask_clearance 0))\n"
+        '  (net 0 "") (net 1 "L_MAINS") (net 2 "GND")\n'
+        + "\n".join(cuts)
+        + '\n  (footprint "test:pad" (layer "F.Cu") (at 116.6 115)\n'
+        '    (pad "1" smd rect (at 0 0) (size 2 2) (layers "F.Cu") (net 1 "L_MAINS")))\n'
+        '  (footprint "test:pad" (layer "F.Cu") (at 132 115)\n'
+        '    (pad "1" smd rect (at 0 0) (size 2 2) (layers "F.Cu") (net 2 "GND")))\n'
+        ")\n"
+    )
+    pcb = _load(tmp_path, source)
+    report = compute_creepage_census(pcb, resolve_hv_nets(pcb, "HV", _hv_map()), min_mm=2.0)
+    row = next(p for p in report.pairs if p.kind == "edge")
+    witness = row.to_dict()["witness"]
+    assert row.clearance_mm == pytest.approx(0.6)
+    assert witness["edge_boundary"] == "external_perimeter"
+    assert witness["external_perimeter_clearance_mm"] == pytest.approx(0.6)
+    assert "edge_boundary_note" not in witness
+
+
 def test_same_footprint_and_extra_board_row_have_distinct_witnesses(tmp_path):
     pcb = _load(tmp_path, board_same_footprint_hides_board_source(board_gap_mm=0.8))
     report = _census_samefp(pcb)
@@ -1371,3 +1689,109 @@ def test_npth_with_annular_copper_is_a_floating_conductor(tmp_path):
     assert pair.creepage_mm == pytest.approx(0.8 + 0.8, abs=1e-2)
     assert not pair.passed
     assert report.netless_items == 1
+
+
+def test_classified_rings_assign_stable_contour_ids():
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    from kicad_tools.creepage.engine import _classified_rings
+
+    outer = box(0, 0, 40, 30).exterior
+    cut = box(10, 10, 20, 20).exterior
+    got = {cid: role for role, cid, _ in _classified_rings(unary_union([outer, cut]))}
+    assert got == {"perimeter": "external_perimeter", "cutout@(15.0,15.0)": "interior_contour"}
+
+    two = unary_union([box(0, 0, 10, 10).exterior, box(20, 0, 30, 10).exterior])
+    ids = sorted(cid for _r, cid, _ in _classified_rings(two))
+    assert ids == ["exterior@(25.0,5.0)", "exterior@(5.0,5.0)"]
+
+    nested = unary_union(
+        [box(0, 0, 40, 40).exterior, box(5, 5, 35, 35).exterior, box(10, 10, 30, 30).exterior]
+    )
+    roles = sorted(cid.split("@")[0] for _r, cid, _ in _classified_rings(nested))
+    assert roles == ["cutout", "exterior", "exterior"]
+
+
+@pytest.mark.parametrize("second", [(20, 15, 28, 20)])
+def test_edge_witness_two_cutouts_sharing_a_vertex_is_unclassified(tmp_path, second):
+    """Two interior rings touching at the witness point must not pick one ID."""
+    from kicad_tools.cli.commands.creepage import _witness_cell
+
+    def ring(pts):
+        return "\n".join(
+            f'(gr_line (start {a} {b}) (end {c} {d}) (layer "Edge.Cuts") (width 0.1))'
+            for (a, b), (c, d) in zip(pts, pts[1:], strict=False)
+        )
+
+    # Pad witness lands on the shared vertex (file 111, 108): two cutouts meet there.
+    source = board_source(with_slot=False).rstrip()[:-1]
+    left = ring([(107, 104), (111, 104), (111, 108), (107, 108), (107, 104)])
+    right = ring([(111, 108), (115, 108), (115, 104), (111, 108)])
+    source += left + right + ")"
+    pcb = _load(tmp_path, source)
+    report = compute_creepage_census(pcb, resolve_hv_nets(pcb, "HV", _hv_map()), min_mm=2)
+    row = next(p for p in report.pairs if p.kind == "edge")
+    witness = row.to_dict()["witness"]
+    assert witness["point_b_mm"] == [11.0, 8.0]
+    assert witness["edge_boundary"] == "unclassified"
+    assert "edge_contour_id" not in witness
+    assert "external_perimeter_point_a_mm" not in witness
+    assert "several contours" in witness["edge_boundary_note"]
+    assert witness["edge_boundary_note"] in _witness_cell(row)
+
+
+@pytest.mark.parametrize("faces", [("F.Cu", "B.Cu"), ("B.Cu",), ()])
+def test_buried_pair_reports_direct_outer_face_gaps(tmp_path, faces):
+    from kicad_tools.cli.commands.creepage import _outer_face_lines
+
+    source = board_source(with_slot=False).split("  (footprint")[0]
+    source = source.replace('(31 "B.Cu" signal)', '(1 "In1.Cu" signal)\n    (31 "B.Cu" signal)')
+    for layer, gap in [("In1.Cu", 0.2), ("F.Cu", 1.0), ("B.Cu", 2.5)]:
+        if layer != "In1.Cu" and layer not in faces:
+            continue
+        for net, y in [(1, 107), (2, 108 + gap)]:
+            source += (
+                f'(segment (start 110 {y}) (end 130 {y}) (width 1) (layer "{layer}") (net {net}))\n'
+            )
+    pcb = _load(tmp_path, source + ")")
+    report = compute_creepage_census(pcb, resolve_hv_nets(pcb, "HV", _hv_map()), min_mm=1.5)
+    pair = _conductor_pair(report, "GND")
+    assert pair.layer == "In1.Cu" and pair.clearance_mm == pytest.approx(0.2, abs=1e-4)
+    assert not report.gate_passed
+    payload = pair.to_dict()
+    assert payload["witness_layer_location"] == "internal_copper_layer"
+    face_gaps = payload["net_pair_outer_face_copper_gaps"]
+    assert set(face_gaps) == {"F.Cu", "B.Cu"}
+    assert "solid-insulation" in payload["net_pair_outer_face_copper_gaps_basis"]
+    text = "\n".join(_outer_face_lines(pair))
+    assert "not a solid-insulation qualification" in text
+    for layer in ("F.Cu", "B.Cu"):
+        gap = face_gaps[layer]
+        if layer not in faces:
+            assert gap == {"status": "no common pair"}
+            assert f"{layer}: no common pair" in text
+            continue
+        assert gap["direct_gap_mm"] == (1.0 if layer == "F.Cu" else 2.5)
+        assert math.dist(gap["point_a_mm"], gap["point_b_mm"]) == pytest.approx(
+            gap["direct_gap_mm"]
+        )
+        assert gap["item_a"].startswith("segment") and gap["item_b"].startswith("segment")
+        assert f"{layer}: {gap['direct_gap_mm']:.4f} mm" in text
+    for edge in (row for row in report.pairs if row.kind == "edge"):
+        assert "witness_layer_location" not in edge.to_dict()
+
+
+def test_buried_pair_with_undeclared_net_does_not_raise(tmp_path):
+    """An inner-layer binding pair on a net number the net table omits must
+    degrade (no outer-face field), not raise ``KeyError`` (#10984)."""
+    source = board_source(with_slot=False).split("  (footprint")[0]
+    source = source.replace('(31 "B.Cu" signal)', '(1 "In1.Cu" signal)\n    (31 "B.Cu" signal)')
+    for net, y in [(1, 107), (7, 108.2)]:
+        source += (
+            f'(segment (start 110 {y}) (end 130 {y}) (width 1) (layer "In1.Cu") (net {net}))\n'
+        )
+    pcb = _load(tmp_path, source + ")")
+    report = compute_creepage_census(pcb, resolve_hv_nets(pcb, "HV", _hv_map()), min_mm=1.5)
+    for pair in report.pairs:
+        assert "net_pair_outer_face_copper_gaps" not in pair.to_dict() or pair.net_b != "net7"

@@ -149,3 +149,51 @@ The order package uses the same filled PCB and the production DRU for both
 plots and checks. Its assembly CSV contains all 43 placements. The six
 board-only fiducials are present in the fabrication artwork. Hardware
 testing remains pending.
+
+## Reviewed class widths (Issue #10451)
+
+The six-layer design requires 0.200 mm minimum copper on the six supply,
+ground and regulator-capacitor nets identified by the engineering clock-spacing
+check. Their native class is `AUX_POWER`. The ten remaining `AUX` signals use
+a 0.180 mm minimum. The 38 SDRAM nets and `SWCLK` retain their reviewed
+0.180 mm geometry. The SDRAM groups keep their original 50 Ω ±10% target,
+5 mm group spread and 10 mm clock-relative limit.
+[Maintainer decision](https://github.com/2AMLogic/kicad-tools/pull/10507#issuecomment-7247103986)
+
+The width correction widens 177 power and ground segments in the authored
+placement and escape board and 181 in the reviewed routing. The table counts
+the straight segments in each source. All 1,486 routed SDRAM and SWD clock
+segments measure 0.180 mm. The PCBs contain no track arcs.
+
+| Net | Native class | Authored at 0.180 / 0.200 mm | Routed at 0.180 / 0.200 mm |
+|---|---|---:|---:|
+| +5V | AUX_POWER | 0 / 7 | 0 / 8 |
+| +3V3 | AUX_POWER | 0 / 69 | 0 / 71 |
+| +3V3_A | AUX_POWER | 0 / 14 | 0 / 15 |
+| GND | AUX_POWER | 0 / 80 | 0 / 80 |
+| VCAP1 | AUX_POWER | 0 / 3 | 0 / 3 |
+| VCAP2 | AUX_POWER | 0 / 4 | 0 / 4 |
+| BOOT0 | AUX | 3 / 2 | 3 / 4 |
+| NRST | AUX | 2 / 1 | 2 / 9 |
+| SWDIO | AUX | 2 / 0 | 10 / 0 |
+| SWO | AUX | 0 / 1 | 2 / 4 |
+| UART_TX | AUX | 0 / 0 | 2 / 1 |
+| UART_RX | AUX | 0 / 1 | 2 / 1 |
+| LED_PASS | AUX | 2 / 0 | 15 / 0 |
+| LED_PASS_A | AUX | 0 / 0 | 0 / 2 |
+| LED_FAIL | AUX | 0 / 0 | 12 / 0 |
+| LED_FAIL_A | AUX | 0 / 0 | 0 / 2 |
+
+Each sidecar entry names its track width and class. All 55 entries use their
+full width through the pad escapes. The authored project assigns the same
+classes in KiCad. Before filling, `validate.py` emits the class clearances and
+pad-attachment rules, writes the routed class widths and checks the resolved
+assignments. The authored `.kicad_dru` adds native track-width minima for the
+signal and power classes. The validator checks that the native project and
+custom rules survive later constraint emission byte for byte.
+
+`build.py` regenerates the schematic and checks the reviewed copper against
+the fresh circuit. `scripts/boards/refresh_bundles_6404.py` binds the resulting
+native DRC, ERC, LVS, SDRAM timing and manufacturing outputs to the release
+record. U3 uses the catalog's 270° JLCPCB placement rotation for C51118.
+[Placement decision](https://github.com/2AMLogic/kicad-tools/issues/10198)

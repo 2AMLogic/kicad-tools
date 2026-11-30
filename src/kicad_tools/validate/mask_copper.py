@@ -24,13 +24,28 @@ same-net pour) is also declarable through a ``MaskEscapeIntent``.
 ``<net relation>`` is one of
 
 - ``same-net own-pad entry`` -- the conductor shares the opening owner's net
-  and terminates inside the opening: for ``segment``/``arc`` conductors one of
-  the conductor's endpoints (the farthest-apart pair of boundary points of its
-  copper, i.e. the rounded track caps) lies within the opening; for a ``via``
-  its center stands in for an endpoint. This is a track entering or leaving its
+  and has an endpoint in or on the opening. Straight segments use their
+  authored endpoints. Without source endpoints, segments and arcs use the
+  farthest pair of points on the conductor boundary. A via uses its center.
+  An endpoint exactly on the opening boundary counts as in it (a closed-set
+  test): an escape that stops on its own pad's edge is the pad's own escape,
+  and the repairer carries it on into the pad as one (issue #9939). A
+  strict test withholds that repair (measured on the pinned image, issue
+  #11038). A straight segment's authored end on the boundary counts as in it
+  only when the segment meets the boundary there: when its centreline runs
+  along the edge it sits on (parallel to a boundary segment through the end
+  within 5 degrees), it skims the opening without crossing into it and reads
+  ``same-net pass-through`` instead (issue #11048) -- the label the
+  repairer's mirror elbow flip is offered to. An end strictly inside is
+  always an entry. ``_within_own_pad`` condition 4 is stricter -- an
+  edge-sitting end is not inside the pad -- so such a finding reads
+  ``own-pad entry`` and keeps its measured verdict, which is the intended
+  pairing: the label says what the copper is, the class whether it is clean.
+  This is a track entering or leaving its
   own pad, the shape a fab reports when the exposure is the pad's own escape.
 - ``same-net pass-through`` -- same net, but no endpoint inside: the track
-  passes or bends across the opening without terminating there.
+  passes or bends across the opening without terminating there, or hugs its
+  own pad's edge with an end on it (issue #11048).
 - ``different-net`` -- the conductor's identified net differs from the
   opening owner's.
 - ``same-net`` -- same net, but the entry/pass-through distinction does not
@@ -188,7 +203,9 @@ different-net pour keep their measured verdict.
 from __future__ import annotations
 
 import math
+from collections.abc import Sequence
 from dataclasses import asdict, dataclass, field
+from itertools import pairwise
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -643,6 +660,83 @@ _AREA_EPSILON_MM2 = 1e-9
 #: 0.21 mm tracks as one width.
 _AUTHORED_WIDTH_TOLERANCE_MM = 1e-6
 
+#: An authored end within this of an opening's boundary is *on* it (mm): the
+#: same nanometre grid, so an end 1 µm inside is strictly inside.
+_BOUNDARY_BAND_MM = 1e-6
+
+#: Sine of the largest angle between a track's centreline and a boundary edge
+#: that still reads as the track running along that edge. A plotted circle or
+#: arc is a chain of chords (0.7 degrees off the tangent at ``quad_segs=64``,
+#: Gerber arc facets 1 to 3 degrees); a 45 degree escape is far above it.
+_TANGENT_SIN = math.sin(math.radians(5.0))
+
+
+def _boundary_lines(boundary):
+    """The ``LineString`` pieces of an opening's boundary."""
+    if boundary.geom_type in ("LineString", "LinearRing"):
+        yield boundary
+    elif hasattr(boundary, "geoms"):
+        for part in boundary.geoms:
+            yield from _boundary_lines(part)
+
+
+def _runs_along_incident_edge(boundary, point, dx, dy):
+    """Whether the heading ``(dx, dy)`` at *point* of *boundary* runs along it.
+
+    True when the heading is parallel to a non-degenerate boundary segment
+    within ``_BOUNDARY_BAND_MM`` of *point*, within the ``_TANGENT_SIN``
+    angle. A degenerate heading (a zero-length segment) has no direction to
+    run along anything and reads ``False``.
+    """
+    px, py = point.x, point.y
+    norm = math.hypot(dx, dy)
+    if norm == 0.0:
+        return False
+    for line in _boundary_lines(boundary):
+        coords = list(line.coords)
+        for (ux, uy), (vx, vy) in pairwise(coords):
+            ex, ey = vx - ux, vy - uy
+            edge_norm = math.hypot(ex, ey)
+            if edge_norm == 0.0:
+                continue
+            wx, wy = px - ux, py - uy
+            t = min(1.0, max(0.0, (wx * ex + wy * ey) / (edge_norm * edge_norm)))
+            if math.hypot(px - (ux + t * ex), py - (uy + t * ey)) > _BOUNDARY_BAND_MM:
+                continue
+            if abs(dx * ey - dy * ex) <= _TANGENT_SIN * norm * edge_norm:
+                return True
+    return False
+
+
+def _segment_own_pad_entry(opening, endpoints_mm):
+    """Whether a straight segment's authored ends make it an own-pad entry.
+
+    The closed-set rule stands (issue #11038): an end in or on the opening
+    counts, an end outside it does not, and an end strictly inside the
+    opening is an entry. An end on the boundary (within ``_BOUNDARY_BAND_MM``
+    of it) is an entry unless the segment's centreline runs along the edge it
+    sits on (issue #11048): a leg that hugs its own pad's edge skims the
+    opening without crossing into it, so it is a pass-through. Both #9939
+    repairs act on an end on the edge and need opposite labels -- an escape
+    stopped on the edge meets it at an angle and keeps the entry label that
+    carries it on into the pad, while the hugging elbow leg reads
+    pass-through, the only finding the mirror elbow flip is offered to.
+    """
+    from shapely.geometry import Point
+
+    (ax, ay), (bx, by) = endpoints_mm
+    boundary = opening.boundary
+    on_boundary = []
+    for x, y in ((ax, ay), (bx, by)):
+        point = Point(x, y)
+        if not opening.intersects(point):
+            continue
+        if boundary.distance(point) > _BOUNDARY_BAND_MM:
+            return True
+        on_boundary.append(point)
+    dx, dy = bx - ax, by - ay
+    return any(not _runs_along_incident_edge(boundary, p, dx, dy) for p in on_boundary)
+
 
 def _tracks_at(conductors, index, net, point, tolerance):
     """Same-net tracks and vias whose copper reaches *point* on this layer.
@@ -922,45 +1016,152 @@ def clean_own_pad_entry(
     )
 
 
+@dataclass(frozen=True)
+class LandPad:
+    """One pad as :func:`resolve_mask_land` reads it (issue #10784).
+
+    ``identity`` names the pad for its caller; ``footprint`` is the key its
+    inventory gives the owning footprint (a UUID, a component id -- anything
+    the pads of one footprint share); ``terminal`` the pad's number or
+    ``None`` when it has none. ``copper`` is its copper on the judged copper
+    layer and ``mask`` its material on the judged mask side, ``None`` when it
+    has none there. ``layers`` are its authored layers and ``copper_authored``
+    whether it is on any copper layer at all, inner layers and native copper
+    polygons included.
+    """
+
+    identity: Any
+    kind: str
+    footprint: str
+    terminal: str | None
+    net: str
+    copper: Any
+    mask: Any
+    layers: tuple[str, ...]
+    copper_authored: bool
+
+
+def resolve_mask_land(
+    owner: LandPad, opening, pads: Sequence[LandPad]
+) -> tuple[Any, LandPad | None]:
+    """``(copper, land)`` the own-land classes judge a pad's ``opening`` against.
+
+    A footprint can describe one terminal as a separate, unnumbered mask-only
+    aperture over a numbered land (issue #10323), or as a copper-only pad with
+    a second pad of the same number -- copper and mask -- inside it (issue
+    #10758). Both are one land with one opening, and ``mask_to_copper`` judges
+    a same-net conductor against that land. This is the one reading of it for
+    the checker and for any caller holding the footprint's pads:
+    :func:`clean_own_pad_entry` is only as right as the ``owner_copper`` its
+    caller passes, so a caller whose pad inventory says the opening sits on a
+    larger land passes the copper returned here.
+
+    ``owner`` is the pad whose opening it is and ``pads`` the pads that may be
+    that land -- the footprint's pads, or those near the opening. A pad of
+    another footprint, one that touches neither the owner's mask shape nor the
+    opening, and the owner itself are not considered. Returns ``owner.copper``
+    and ``None`` whenever the opening is not exactly one land's: the owner
+    has no footprint or no mask there, it is not a pad, or the assembly is
+    ambiguous -- a second pad touching the opening, an overhang, a pad of
+    another number or net, or a candidate with an opening of its own. The
+    caller then keeps the owner's own copper, as the checker keeps its
+    measured verdict. For a separate aperture that is ``None``: it has no
+    copper of its own.
+    """
+    from shapely.ops import unary_union
+
+    if opening.is_empty or not owner.footprint or not owner.kind.startswith("pad:"):
+        return owner.copper, None
+    if owner.mask is None:
+        return owner.copper, None
+    if not owner.terminal and not owner.net:
+        # The worker only emits outer-layer copper polygons. Inner copper and
+        # wildcard copper memberships are recorded in the authored layer list.
+        if not owner.layers or owner.copper_authored or owner.copper is not None:
+            return owner.copper, None
+        land = None
+        for pad in pads:
+            if (
+                not pad.kind.startswith("pad:")
+                or pad.footprint != owner.footprint
+                or pad.copper is None
+            ):
+                continue
+            if not pad.copper.intersects(owner.mask) and not pad.copper.intersects(opening):
+                continue
+            # A second touching pad, an overhang, or an unidentified land makes
+            # the assembly's intended electrical owner ambiguous.
+            if (
+                land is not None
+                or not pad.terminal
+                or not pad.net
+                or not pad.copper.covers(owner.mask)
+                or not pad.copper.covers(opening)
+            ):
+                return owner.copper, None
+            land = pad
+        return (land.copper if land is not None else None), land
+    if owner.copper is None or not owner.terminal or not owner.net:
+        return owner.copper, None
+    containing = None
+    land = None
+    for pad in pads:
+        if (
+            pad.identity == owner.identity
+            or not pad.kind.startswith("pad:")
+            or pad.footprint != owner.footprint
+            or pad.copper is None
+        ):
+            continue
+        if not pad.copper.intersects(owner.mask) and not pad.copper.intersects(opening):
+            continue
+        if (
+            containing is not None
+            or pad.terminal != owner.terminal
+            or pad.net != owner.net
+            or pad.mask is not None
+            or not pad.copper.covers(owner.mask)
+            or not pad.copper.covers(opening)
+        ):
+            return owner.copper, None
+        containing = pad.copper
+        land = pad
+    if containing is None:
+        return owner.copper, None
+    return unary_union([owner.copper, containing]), land
+
+
+def _land_pad(identity, item, side, layer):
+    """One attributed object as :func:`resolve_mask_land` reads it on ``side``/``layer``."""
+    copper = item["layers_geometry"].get(layer)
+    mask = item["layers_geometry"].get(side)
+    authored = item.get("layers") or ()
+    return LandPad(
+        identity,
+        item["kind"],
+        item.get("parent_uuid") or "",
+        item.get("pad_ref"),
+        item.get("net") or "",
+        None if copper is None or copper.is_empty else copper,
+        None if mask is None or mask.is_empty else mask,
+        tuple(authored),
+        any(name.endswith(".Cu") for name in authored)
+        or any(name.endswith(".Cu") for name in item["layers_geometry"]),
+    )
+
+
 def _separate_mask_land(owner, side, opening, candidates, conductors):
     """Resolve a technical mask pad to the single numbered land beneath it."""
-    parent = owner.get("parent_uuid")
-    layers = owner["layers_geometry"]
-    # The worker only emits outer-layer copper polygons. Inner copper and
-    # wildcard copper memberships are recorded in the authored layer list.
-    authored_layers = owner.get("layers")
-    if (
-        not parent
-        or not owner["kind"].startswith("pad:")
-        or owner.get("net")
-        or owner.get("pad_ref")
-        or not authored_layers
-        or any(layer.endswith(".Cu") for layer in authored_layers)
-        or any(layer.endswith(".Cu") for layer in layers)
-        or opening.is_empty
-    ):
-        return None
-
-    shape = layers[side]
-    land = None
-    for position in candidates:
-        _, item, copper = conductors[position]
-        if not item["kind"].startswith("pad:") or item.get("parent_uuid") != parent:
-            continue
-        if not copper.intersects(shape) and not copper.intersects(opening):
-            continue
-        # A second touching pad, an overhang, or an unidentified land makes
-        # the assembly's intended electrical owner ambiguous.
-        if (
-            land is not None
-            or not item.get("pad_ref")
-            or not item.get("net")
-            or not copper.covers(shape)
-            or not copper.covers(opening)
-        ):
-            return None
-        land = item
-    return land
+    items = {identity: item for identity, item, _ in (conductors[p] for p in candidates)}
+    _, land = resolve_mask_land(
+        _land_pad(None, owner, side, side.replace(".Mask", ".Cu")),
+        opening,
+        [
+            _land_pad(identity, item, side, side.replace(".Mask", ".Cu"))
+            for identity, item in items.items()
+        ],
+    )
+    return items[land.identity] if land is not None else None
 
 
 def _compound_land_copper(owner, owner_identity, side, layer, opening, candidates, conductors):
@@ -977,62 +1178,14 @@ def _compound_land_copper(owner, owner_identity, side, layer, opening, candidate
     Returns ``(copper, land_item)``: ``land_item`` is the enclosing pad (or
     ``None`` when the opening keeps its own pad's copper). Callers judge shape
     eligibility and the foreign-pad guard against it, as for a separate aperture.
-
-    The copper returned is the opening's own pad together with the one
-    copper-only pad of its terminal that contains the aperture: a pad of the
-    same footprint (``parent_uuid``) with the same pad reference and identified
-    net, whose copper on this layer covers the pad's mask shape and the
-    opening, carrying no mask material on this side. The opening keeps its own
-    pad's copper when there is no such pad, and whenever the land is not that
-    assembly or is ambiguous, exactly as ``_separate_mask_land`` refuses one:
-    another pad of the footprint touching the opening that is not it, a second
-    pad of the terminal, a pad of another number, footprint or net, copper that
-    leaves part of the aperture overhanging, or a pad with an opening of its
-    own. The entry tests then keep their measured verdict.
     """
-    from shapely.ops import unary_union
-
-    own_copper = owner["layers_geometry"].get(layer)
-    terminal = owner.get("pad_ref")
-    parent = owner.get("parent_uuid")
-    net = owner.get("net")
-    if (
-        own_copper is None
-        or own_copper.is_empty
-        or opening.is_empty
-        or not parent
-        or not terminal
-        or not net
-    ):
-        return own_copper, None
-    shape = owner["layers_geometry"][side]
-    containing = None
-    containing_item = None
-    for position in candidates:
-        identity, item, copper = conductors[position]
-        if (
-            identity == owner_identity
-            or not item["kind"].startswith("pad:")
-            or item.get("parent_uuid") != parent
-        ):
-            continue
-        if not copper.intersects(shape) and not copper.intersects(opening):
-            continue
-        mask = item["layers_geometry"].get(side)
-        if (
-            containing is not None
-            or item.get("pad_ref") != terminal
-            or item.get("net") != net
-            or (mask is not None and not mask.is_empty)
-            or not copper.covers(shape)
-            or not copper.covers(opening)
-        ):
-            return own_copper, None
-        containing = copper
-        containing_item = item
-    if containing is None:
-        return own_copper, None
-    return unary_union([own_copper, containing]), containing_item
+    items = {identity: item for identity, item, _ in (conductors[p] for p in candidates)}
+    copper, land = resolve_mask_land(
+        _land_pad(owner_identity, owner, side, layer),
+        opening,
+        [_land_pad(identity, item, side, layer) for identity, item in items.items()],
+    )
+    return copper, (items[land.identity] if land is not None else None)
 
 
 def _same_footprint_pads(owner_items, item) -> bool:
@@ -1770,7 +1923,7 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
     # The shapely.geometry stubs error is consumed at the first import site
     # (_conductor_endpoints above); a second ignore here would read as unused.
     from shapely import STRtree
-    from shapely.geometry import GeometryCollection, box
+    from shapely.geometry import GeometryCollection, MultiPoint, box
     from shapely.ops import nearest_points, unary_union
 
     binding = source_binding(geometry)
@@ -2124,20 +2277,26 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                 owner_ref = owner_items[0].get("pad_ref") if single_pad_owner else None
                 own_pad_entry = None
                 if same_net and single_pad_owner and item["kind"] in ("segment", "arc", "via"):
-                    # Endpoint within the opening = the conductor terminates
+                    # Endpoint in or on the opening = the conductor terminates
                     # at its own pad (own-pad entry); otherwise it merely
                     # passes or bends through (pass-through). A via has no
-                    # endpoint; its center stands in for one (docstring).
+                    # endpoint; its center stands in for one (docstring). A
+                    # straight segment with authored ends is judged by them,
+                    # heading-aware on the boundary (issue #11048).
                     if item["kind"] == "via":
                         endpoint = copper.centroid
+                        own_pad_entry = bool(opening.intersects(endpoint))
+                    elif item["kind"] == "segment" and item.get("endpoints_mm"):
+                        own_pad_entry = _segment_own_pad_entry(opening, item["endpoints_mm"])
                     else:
                         endpoint = endpoint_cache.get(identity)
                         if endpoint is None:
-                            endpoint = _conductor_endpoints(copper)
+                            ends = item.get("endpoints_mm")
+                            endpoint = MultiPoint(ends) if ends else _conductor_endpoints(copper)
                             endpoint_cache[identity] = endpoint
-                    own_pad_entry = (
-                        bool(opening.intersects(endpoint)) if endpoint is not None else False
-                    )
+                        own_pad_entry = (
+                            bool(opening.intersects(endpoint)) if endpoint is not None else False
+                        )
                 # Issue #9315: copper that a reinforce wire run exposes on
                 # purpose is not an error. The opening is attributed to its
                 # sidecar record; the run's own track, anchor vias and

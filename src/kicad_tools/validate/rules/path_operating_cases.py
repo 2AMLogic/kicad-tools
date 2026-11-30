@@ -50,6 +50,7 @@ if TYPE_CHECKING:
     from kicad_tools.router.current_paths import (
         CurrentPathSpec,
         PathResolution,
+        TraversedSpan,
     )
 
 #: Elementary intervals shorter than this (mm) are numerical noise.
@@ -198,6 +199,10 @@ class Cover:
     sign: int
     ref: object
     spec: CurrentPathSpec
+    #: The path may or may not carry its current here (one rail arm among
+    #: several, or a proved tap through a doubled group): no direction is
+    #: established, so opposing members must not be credited with cancelling.
+    optional: bool = False
 
 
 def build_covers(resolution: PathResolution, authored_ids: frozenset[int]) -> list[Cover]:
@@ -216,7 +221,38 @@ def build_covers(resolution: PathResolution, authored_ids: frozenset[int]) -> li
     group_ids = {id(seg) for group in resolution.parallel_groups for seg in group.segments}
 
     directed_ids: set[int] = set()
-    for span in resolution.traversal:
+    proof = resolution.branch_proof
+    if proof is not None:
+        # A proved conservative tap (Issue #10799) divides no current among
+        # its arms: each arm and the spur carry the whole case current, so
+        # every traversed interval is covered at that arm's own route
+        # direction. The one BFS route's directed spans are not the arms'
+        # split, so none is used.
+        #
+        # Only the spur is certain to carry the current. A rail arm is one
+        # of several alternatives, so the current on it is anywhere between
+        # none and the whole load, in either direction relative to another
+        # member: such a cover is ``optional`` and opposing members are
+        # never credited with cancelling there.
+        def _span_key(sp: TraversedSpan) -> tuple[int, float, float]:
+            return (id(sp.segment), round(sp.lo, 6), round(sp.hi, 6))
+
+        spur_keys = {_span_key(sp) for sp in proof.spur_spans}
+        for span in proof.spans():
+            directed_ids.add(id(span.segment))
+            covers.append(
+                Cover(
+                    "track",
+                    ("track", id(span.segment)),
+                    span.lo,
+                    span.hi,
+                    span.sign,
+                    span.segment,
+                    spec,
+                    optional=_span_key(span) not in spur_keys,
+                )
+            )
+    for span in () if proof is not None else resolution.traversal:
         if id(span.segment) in group_ids:
             continue
         directed_ids.add(id(span.segment))
@@ -315,6 +351,45 @@ class ElementResult:
         return tuple(dict.fromkeys(c.spec.name for c in self.covers))
 
 
+def shared_pulse_exposure(
+    element: ElementResult, currents: dict[str, float], overlap: str | None
+) -> tuple[tuple[float, float] | None, str]:
+    """The rectangular event with the largest I²t on this shared conductor."""
+    from kicad_tools.router.current_paths import PULSE_OVERLAP_COINCIDENT
+
+    if len(element.paths) < 2:
+        return None, ""
+    pulsed = [c for c in element.covers if c.spec.pulsed_a is not None]
+    if not pulsed:
+        return None, ""
+    missing = [c.spec.name for c in pulsed if c.spec.pulse_duration_s is None]
+    if missing:
+        return None, f"pulse_duration_s for {', '.join(missing)}"
+    if len(pulsed) > 1 and overlap is None:
+        return None, "pulse_overlap for the pulsed contributors"
+    if element.cover.kind in ("group", "transfer"):
+        return None, "pulse current in each parallel conductor or barrel"
+    if any(c.sign == 0 or c.optional for c in element.covers):
+        return None, "the traversal direction and current through the shared conductor"
+
+    base = sum(c.sign * currents[c.spec.name] for c in element.covers)
+    events: list[tuple[float, float]] = []
+    for cover in pulsed:
+        spec = cover.spec
+        assert spec.pulsed_a is not None and spec.pulse_duration_s is not None
+        idle = currents[spec.name]
+        delta = cover.sign * (math.copysign(spec.pulsed_a, idle) - idle)
+        events.append((delta, spec.pulse_duration_s))
+    if len(events) > 1 and overlap == PULSE_OVERLAP_COINCIDENT:
+        duration = events[0][1]
+        if any(t != duration for _, t in events):
+            return None, "relative pulse edges for unequal coincident durations"
+        return (abs(base + sum(delta for delta, _ in events)), duration), ""
+    # A lone pulse, or each explicitly disjoint pulse riding the other loads.
+    exposures = [(abs(base + delta), duration) for delta, duration in events]
+    return max(exposures, key=lambda event: event[0] ** 2 * event[1]), ""
+
+
 def _extremes(
     members: Sequence[tuple[Member, int]], overlap: str | None
 ) -> tuple[CombinedCurrent, CombinedCurrent]:
@@ -362,6 +437,28 @@ def evaluate_case(
         for cover in covers_by_path.get(member.spec.name, ()):
             by_key[cover.key].append((member, cover))
 
+    # A proved probe covers each rail arm as plain track, while a force path
+    # over the same doubled rails covers them as one parallel group. Both
+    # currents cross that copper at once, so the probe's whole load is also
+    # a member of every group whose rails it covers -- in a direction the
+    # arm-by-arm proof does not establish (Issue #10799).
+    present = {(m.spec.name, key) for key, entries in by_key.items() for m, _ in entries}
+    for key in [k for k, e in by_key.items() if e[0][1].kind == "group"]:
+        group_ids = key[1]
+        group_cover = by_key[key][0][1]
+        for member in members:
+            if (member.spec.name, key) in present:
+                continue
+            touching = [
+                c
+                for c in covers_by_path.get(member.spec.name, ())
+                if c.kind == "track" and id(c.ref) in group_ids
+            ]
+            if touching:
+                by_key[key].append(
+                    (member, replace(group_cover, spec=member.spec, sign=0, optional=True))
+                )
+
     results: list[ElementResult] = []
     for key, entries in by_key.items():
         first = entries[0][1]
@@ -381,7 +478,15 @@ def evaluate_case(
             ]
             if not here:
                 continue
-            lo, hi = _extremes([(m, c.sign) for m, c in here], overlap)
+            if any(c.optional for _, c in here):
+                # An optional cover leaves the members' relative direction
+                # unproved, so every member is taken at its own magnitude in
+                # the adding direction: no cancellation is credited.
+                lo = hi = combine_waves(
+                    [m.wave(1 if m.current_a >= 0 else -1) for m, _ in here], overlap
+                )
+            else:
+                lo, hi = _extremes([(m, c.sign) for m, c in here], overlap)
             judged = [
                 a
                 for ilo, ihi, a in independent.get(key, ())

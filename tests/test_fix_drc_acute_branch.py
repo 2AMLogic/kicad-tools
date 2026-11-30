@@ -23,6 +23,7 @@ from kicad_tools.drc.report import DRCReport
 from kicad_tools.drc.violation import DRCViolation, Location, Severity, ViolationType
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.validate.mask_copper import MaskCopperAssessment
+from kicad_tools.validate.rules.redundant_copper import RedundantCopperRule
 from kicad_tools.validate.rules.sharp_trace_corner import SharpTraceCornerRule
 
 _PLANNER_TESTS = Path(__file__).resolve().parent / "test_repair_acute_branch.py"
@@ -346,3 +347,57 @@ def test_post_pass_connectivity_drop_restores_input_board(tmp_path, quiet, monke
     monkeypatch.setattr(fix_drc_cmd, "_regressed_nets", lambda _b, _a: {"SIG"})
     assert fix_drc_cmd.main(_argv(board)) == 3
     assert board.read_bytes() == before
+
+
+# --- the staircase a right-angle entry exposes (Issue #10847) ----------------
+
+
+def _joy_x(tmp_path: Path) -> Path:
+    return Fixtures._joy_x(tmp_path, name="usb.kicad_pcb")
+
+
+def test_a_tap_and_its_staircase_rewrite_are_written_together(tmp_path, quiet):
+    """Board 03 [JOY_X F.Cu]: the saved board carries the tap and the exposed
+    staircase's rewrite, and the saved-board re-check keeps both."""
+    board = _joy_x(tmp_path)
+    before = board.read_bytes()
+    assert fix_drc_cmd.main(_argv(board)) == 0
+    saved = PCB.load(board)
+    assert board.read_bytes() != before
+    assert SharpTraceCornerRule().check(saved, None).violations == []
+    assert RedundantCopperRule().check(saved, None).violations == []
+    trunk = {(36.0, 26.4), (43.6625, 26.4)}
+    assert any({s.start, s.end} == trunk for s in saved.segments)
+
+
+def test_dry_run_lists_the_tap_and_the_staircase_rewrite(tmp_path, quiet, capsys):
+    board = _joy_x(tmp_path)
+    before = board.read_bytes()
+    argv = _argv(board, "--dry-run", "--format", "json")
+    argv.remove("--quiet")
+    assert fix_drc_cmd.main(argv) == 0
+    assert board.read_bytes() == before
+    block = json.loads(capsys.readouterr().out)["acute_branch"]
+    assert block["violations"] == 1 and block["repaired"] == 1
+    assert [e["kind"] for e in block["edits"]] == ["rewrite_tap", "rewrite_chain"]
+    assert block["by_rule"] == {"sharp_trace_corner": 1, "redundant_copper_staircase": 1}
+    assert block["unrepaired"] == []
+
+
+def test_a_staircase_rewrite_the_saved_board_refuses_takes_its_tap_back(tmp_path, quiet):
+    """The saved board reports a dangling end on the rewritten trunk -- copper
+    only the staircase edit touches -- and the staircase the tap exposes.  The
+    rewrite is put back, then the tap beside the finding it uncovered; each
+    further landing ends the same way, so the board is the input byte for byte."""
+    board = _joy_x(tmp_path)
+    before = board.read_bytes()
+    for ordinal in range(1, fix_drc_cmd._REDUNDANT_TXN_ROUNDS + 1):
+        quiet.extra[ordinal] = [
+            _warning("track_dangling", ("SIG",), 40.0, 26.4),
+            _warning("redundant_copper_staircase", ("SIG",), 35.2, 27.2),
+        ]
+    assert fix_drc_cmd.main(_argv(board)) == 2
+    assert board.read_bytes() == before
+    assert quiet.last is not None
+    remaining = [v for v in quiet.last.violations if v.type_str == "sharp_trace_corner"]
+    assert len(remaining) == 1 and remaining[0].nets == ["SIG"]

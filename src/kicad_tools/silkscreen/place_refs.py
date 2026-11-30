@@ -44,6 +44,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from kicad_tools._shapely import require_shapely
+from kicad_tools.core.arcs import arc_sweep
 from kicad_tools.core.board_outline import board_outline_bounds, outline_graphics
 from kicad_tools.core.sexp_file import save_pcb
 from kicad_tools.geometry.courtyard import _courtyard_polygon, _fp_transform, _side_has_geometry
@@ -78,6 +79,8 @@ if TYPE_CHECKING:
 
 # Floating-point tolerance, matching ``validate.rules.silkscreen``.
 _EPSILON_MM = 1e-4
+
+_OUTLINE_JOIN_TOLERANCE_MM = 0.01
 
 #: A reference should sit at least this much closer (mm) to its own courtyard
 #: than to any other part's, so a reader attributes it to the right part
@@ -514,34 +517,103 @@ class _SilkscreenPCB(PCB):
         super()._detect_board_origin()
 
 
+def _near_miss_gap(
+    segments: list[tuple[tuple[float, float], tuple[float, float]]],
+    *,
+    coincident_mm: float,
+    join_mm: float,
+) -> tuple[tuple[float, float], tuple[float, float]] | None:
+    """Find two unmatched endpoints on different segments less than ``join_mm`` apart."""
+    ends: dict[tuple[float, float], set[int]] = {}
+    for index, segment in enumerate(segments):
+        for point in segment:
+            ends.setdefault(point, set()).add(index)
+
+    # Exact joints account for the internal vertices of a tessellated arc.
+    # For the remaining ends, also recognize coincident mates as the contour walk does.
+    loose = []
+    for point, owners in ends.items():
+        if len(owners) == 1 and not any(
+            owners != other_owners and PCB._points_close(point, other, coincident_mm)
+            for other, other_owners in ends.items()
+        ):
+            loose.append(point)
+
+    for point in loose:
+        nearest = min(
+            ((math.dist(point, other), other) for other in loose if ends[other] != ends[point]),
+            default=None,
+        )
+        if nearest is None:
+            continue
+        distance, other = nearest
+        # Subtracting board coordinates can put an exact 0.010000 mm gap just
+        # below the threshold. At 0.01 mm the relative roundoff guard is 1e-11 mm.
+        if distance < join_mm and not math.isclose(distance, join_mm):
+            return point, other
+    return None
+
+
+def _open_contour_reason(
+    segments: list[tuple[tuple[float, float], tuple[float, float]]],
+    arc_ends: list[tuple[float, float]],
+    *,
+    coincident_mm: float,
+) -> str:
+    """Say why a curved outline failed the coincident-endpoint walk (Issue #10811).
+
+    Adjacent chords of a tessellated arc can be shorter than the straight
+    outline's join tolerance, so a curved outline joins only coincident
+    endpoints and an authored gap under that tolerance opens the contour.
+    The walk still fails closed; only the reason is refined. ``arc_ends`` are
+    the arcs' authored start and end points, which the tessellation keeps
+    exactly, so a loose endpoint on one is a join with that arc.
+    """
+    generic = "board outline unavailable: open or branched contour"
+    gap = _near_miss_gap(segments, coincident_mm=coincident_mm, join_mm=_OUTLINE_JOIN_TOLERANCE_MM)
+    if gap is None:
+        return generic
+    at_arc_join = any(
+        PCB._points_close(end, arc_end, coincident_mm) for end in gap for arc_end in arc_ends
+    )
+    where = "at an arc join" if at_arc_join else "in an outline with arcs"
+    return (
+        f"board outline unavailable: gap < {_OUTLINE_JOIN_TOLERANCE_MM} mm {where} (open contour)"
+    )
+
+
 def _board_material(pcb: _SilkscreenPCB, Polygon: Any) -> tuple[list, Any | None, str]:
     """Resolve closed polygon contours without guessing missing board material.
 
-    Reuse the schema's segment stitching and 0.01mm endpoint tolerance.
-    Nested contours alternate material/cutout (including islands). Curved
-    outlines are explicitly unsupported here: the schema's two-chord arc
-    approximation is not sufficiently accurate to prove containment.
+    Reuse the schema's closed-contour stitching.
+    Nested contours alternate material/cutout (including islands). Arc segments
+    retain their schema-certified maximum approximation error.
     """
     if pcb.outline_error:
         return [], None, pcb.outline_error
     segments = pcb.get_board_outline_segments()
     ox, oy = pcb._board_origin
+    arc_ends: list[tuple[float, float]] = []
     # Walk the shared outline node stream: top-level gr_* plus footprint-local
-    # Edge.Cuts re-emitted in board coordinates. Curved geometry is still
-    # refused here (the two-chord arc approximation is not accurate enough to
-    # prove containment), exactly as it is for board-level graphics.
+    # Edge.Cuts re-emitted in board coordinates.
     for node in outline_graphics(pcb._sexp):
         name = node.tag or ""
-        if name not in {"gr_line", "gr_rect", "gr_poly"}:
+        if name not in {"gr_line", "gr_rect", "gr_poly", "gr_arc"}:
             return segments, None, f"board outline unavailable: unsupported {name}"
-        if name in {"gr_line", "gr_rect"}:
-            for endpoint in ("start", "end"):
+        if name in {"gr_line", "gr_rect", "gr_arc"}:
+            vertices = []
+            for endpoint in ("start", "mid", "end") if name == "gr_arc" else ("start", "end"):
                 point = node.find_child(endpoint)
                 if point is None or len(point.get_atoms()) != 2:
                     return segments, None, "board outline unavailable: malformed endpoint"
-                for coordinate in (point.get_float(0), point.get_float(1)):
-                    if coordinate is None or not math.isfinite(coordinate):
-                        return segments, None, "board outline unavailable: malformed endpoint"
+                x, y = point.get_float(0), point.get_float(1)
+                if x is None or y is None or not math.isfinite(x) or not math.isfinite(y):
+                    return segments, None, "board outline unavailable: malformed endpoint"
+                vertices.append((x, y))
+            if name == "gr_arc" and arc_sweep(vertices[0], vertices[1], vertices[2]) is None:
+                return segments, None, "board outline unavailable: degenerate arc"
+            if name == "gr_arc":
+                arc_ends.extend((v[0] - ox, v[1] - oy) for v in (vertices[0], vertices[2]))
         if name == "gr_poly":
             pts = node.find_child("pts")
             vertices = []
@@ -566,18 +638,26 @@ def _board_material(pcb: _SilkscreenPCB, Polygon: Any) -> tuple[list, Any | None
         return segments, None, "board outline unavailable: missing Edge.Cuts"
     if any(not math.isfinite(v) for segment in segments for point in segment for v in point):
         return segments, None, "board outline unavailable: non-finite coordinates"
+    error_mm = getattr(segments, "max_error_mm", 0.0)
+    # Adjacent vertices of a certified arc can be less than 0.01 mm apart.
+    # For curved outlines join only coincident endpoints (allowing roundoff),
+    # otherwise each short chord can appear to branch into its neighbours.
+    tolerance = 1e-9 if error_mm else _OUTLINE_JOIN_TOLERANCE_MM
     contours: list[Any] = []
-    for indices in PCB._group_segments_by_connectivity(segments, 0.01):
-        ring = PCB._chain_segment_indices(segments, indices, 0.01)
+    for indices in PCB._group_segments_by_connectivity(segments, tolerance):
+        ring = PCB._chain_segment_indices(segments, indices, tolerance)
         if not ring:
-            return segments, None, "board outline unavailable: open or branched contour"
+            reason = "board outline unavailable: open or branched contour"
+            if error_mm:
+                reason = _open_contour_reason(segments, arc_ends, coincident_mm=tolerance)
+            return segments, None, reason
         polygon = Polygon(ring)
         if not polygon.is_valid or polygon.is_empty or polygon.area <= 0:
             return segments, None, "board outline unavailable: invalid contour"
         for other in contours:
             # Separate islands and strictly nested cutouts are valid; touching
             # or crossing contours do not define an unambiguous material side.
-            if polygon.boundary.intersects(other.boundary):
+            if polygon.boundary.distance(other.boundary) <= 2 * error_mm:
                 return segments, None, "board outline unavailable: intersecting contours"
         contours.append(polygon)
     material = Polygon()
@@ -1223,7 +1303,8 @@ class SilkRefPlacer:
                     board_material=board_material,
                     outline_error=outline_error,
                     clearance_mm=clearance_mm + KICAD_TEXT_EXTENT_SLACK_MM,
-                    edge_clearance_mm=edge_clearance_mm,
+                    edge_clearance_mm=edge_clearance_mm
+                    + getattr(outline_segments, "max_error_mm", 0.0),
                 )
 
             bbox = _component_bbox(footprint, side, Polygon)

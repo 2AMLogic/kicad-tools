@@ -465,6 +465,16 @@ def test_bus_is_repitched_jointly():
     assert all(b - a - 0.2 >= 0.85 for a, b in zip(ys, ys[1:], strict=False))
 
 
+def test_bus_can_repitch_around_an_unselected_edge():
+    pcb = _bus()
+    fixed = next(s for s in pcb.segments if s.net_name == "N3")
+    before = (fixed.start, fixed.end, fixed.uuid)
+    result = cleanup_pour_slots(pcb, referee=_ok, movable_nets={"N0", "N1", "N2"})
+    assert result.buses_repitched == 1 and result.pairs_after == 0
+    retained = next(s for s in pcb.segments if s.net_name == "N3")
+    assert (retained.start, retained.end, retained.uuid) == before
+
+
 def test_boxed_in_bus_reports_channel_message():
     pcb = _bus(walls=True)
     res = cleanup_pour_slots(pcb, referee=_ok)

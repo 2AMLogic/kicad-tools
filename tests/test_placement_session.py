@@ -1,6 +1,7 @@
 """Tests for the placement session and query API."""
 
 import json
+import threading
 from pathlib import Path
 
 import pytest
@@ -669,3 +670,62 @@ class TestQueryMoveBeforeState:
         align = query_alignment(session, ["C1", "C2"], axis="x")
         assert align.success
         assert align.score_delta != 0.0
+
+
+class TestSessionSerialisation:
+    """Regression tests for issue #11072: one session serialises its callers."""
+
+    @pytest.mark.parametrize(
+        "other_call",
+        [
+            pytest.param(lambda s: s.query_move("C1", 121.0, 120.0), id="query_move"),
+            pytest.param(lambda s: s.apply_move("C1", 121.0, 120.0), id="apply_move"),
+            pytest.param(lambda s: s.undo(), id="undo"),
+            pytest.param(lambda s: s.commit(), id="commit"),
+            pytest.param(lambda s: s.rollback(), id="rollback"),
+            pytest.param(
+                lambda s: s.get_suggestions("C1", num_suggestions=1, search_radius=2.5),
+                id="get_suggestions",
+            ),
+            pytest.param(lambda s: s.get_status(), id="get_status"),
+            pytest.param(lambda s: s.get_drc_summary(), id="get_drc_summary"),
+            pytest.param(lambda s: s.get_component_position("C1"), id="get_component_position"),
+            pytest.param(lambda s: s.list_components(), id="list_components"),
+        ],
+    )
+    def test_no_method_runs_while_a_query_is_in_flight(
+        self, session: PlacementSession, monkeypatch: pytest.MonkeyPatch, other_call
+    ) -> None:
+        in_flight = threading.Event()
+        release = threading.Event()
+        bodies_entered: list[str] = []
+        entered_lock = threading.Lock()
+        real_check_move = session._drc_engine.check_move
+
+        def gated_check_move(ref: str, x: float, y: float):
+            with entered_lock:
+                bodies_entered.append(threading.current_thread().name)
+            if threading.current_thread().name == "held":
+                in_flight.set()
+                release.wait(timeout=10)
+            return real_check_move(ref, x, y)
+
+        monkeypatch.setattr(session._drc_engine, "check_move", gated_check_move)
+
+        held = threading.Thread(target=session.query_move, args=("C1", 122.0, 120.0), name="held")
+        held.start()
+        other = threading.Thread(target=other_call, args=(session,), name="other")
+        try:
+            assert in_flight.wait(timeout=10)
+            other.start()
+            # The held call is parked until this test releases it, so the other
+            # call can only still be alive because it is waiting for the session.
+            other.join(timeout=0.25)
+            assert other.is_alive()
+            with entered_lock:
+                assert bodies_entered == ["held"]
+        finally:
+            release.set()
+            held.join(timeout=10)
+            if other.ident is not None:
+                other.join(timeout=10)

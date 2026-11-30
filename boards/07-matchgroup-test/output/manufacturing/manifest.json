@@ -1,7 +1,7 @@
 {
   "version": "1.0",
   "kicad_tools_version": "0.29.0",
-  "generated_at": "2026-11-22T22:26:11+00:00",
+  "generated_at": "2026-11-28T23:12:36+00:00",
   "manufacturer": "jlcpcb",
   "files": {
     "README.txt": {
@@ -9,28 +9,28 @@
       "size": 2462
     },
     "assembly-back.pdf": {
-      "sha256": "a9c1b81c64ef0bc090f2de93a1db881e49273897d87a0732b126fd186f7ce6b8",
-      "size": 73690
+      "sha256": "b188446b2da63df78e7cba4a01818900bd482c7bd201f904b31fbf9d58ab2460",
+      "size": 73697
     },
     "assembly-front.pdf": {
-      "sha256": "9e15b2affde8e67bbcdbd3a0da86a6ae3d69a052a45c10f733000921485c4b66",
-      "size": 102558
+      "sha256": "65023fe3719705d079d8bc7649e6b6351e05fc008a0becf05a94e670f643da96",
+      "size": 102566
     },
     "bom_jlcpcb.csv": {
       "sha256": "9a19d03858c394f555d4a24c797811254f8cc142f03e0f69c44568d2fb9fc2a3",
       "size": 1079
     },
     "check-report.json": {
-      "sha256": "53ab896837403c52864b4a43615dc11fa015a055340223a4764b055d5e480c10",
-      "size": 2158392
+      "sha256": "d717626e730d970b099c9af62c6b07624e47992ce88e0908abe11fa510575e25",
+      "size": 2419272
     },
     "cpl_jlcpcb.csv": {
-      "sha256": "7a368280866bb60d701da97927018ea1483b2660ba49ee58794951a3277304e8",
+      "sha256": "f31483ec5d24ceef3208334eb783590d09ac05f2e6ce37cfc85e114d0ae4d6a7",
       "size": 3356
     },
     "design-source.zip": {
-      "sha256": "721150898a4a0b353ffcb4aacb9b15517d45dd4749e9112b38f38fc183d7ab19",
-      "size": 1055816
+      "sha256": "380e5cb710f8ac4f19b617576890c663c6b3a8ea54dcd5ef1d5a1af68c8d3b35",
+      "size": 1079010
     },
     "engineering/README.md": {
       "sha256": "01d740ab03c93becd281066b1141366ad00287c0e91725e1eca6bf843876ec0e",
@@ -45,7 +45,7 @@
       "size": 3909
     },
     "engineering/escape-coupling-scenarios.json": {
-      "sha256": "9be8367b8621162bd0fff7fe32d154fbddf752a4f161283b1f822aca112b9448",
+      "sha256": "c23faa3a8dd596ef6fdfdaaea7e012697638922f8f790e0b32cf5d6ffdb1aa55",
       "size": 2695
     },
     "engineering/experiments/README.md": {
@@ -97,7 +97,7 @@
       "size": 8038
     },
     "engineering/package-escape-spacing.json": {
-      "sha256": "f5ffeb93fc7d411e4dacead663efd9cce0c16548ee04485fede3dc9fbd88b668",
+      "sha256": "939461f1c401bc606d2ab4485174f96d8680e054bf19280e5cdfda5149ec92d9",
       "size": 72914
     },
     "fill-consistency.json": {
@@ -173,28 +173,28 @@
       "size": 2237
     },
     "gerbers/gerbers.zip": {
-      "sha256": "404b52097e327f04cf8e71ea6d718cfe5bf8f20122fb18281b2ecd3447bafbb8",
-      "size": 149336
+      "sha256": "f0514179f30a8332c1160131b5e858188e851c1f6d9576a2d313a3f0b0af3517",
+      "size": 149346
     },
     "images/assembly.png": {
-      "sha256": "c96b9a351d57295ee65116ae6033f032f8aa76e3b8239b5f2e554e89570d110f",
-      "size": 589097
+      "sha256": "7e0a3c875c624111a6fef80f70f8ae11536d822eb915db36e9a695e7acf94064",
+      "size": 589186
     },
     "images/layer_B_Cu.png": {
-      "sha256": "ae3f58445ebd24aa03a52d89796ec3b462972c8cedc23ec8b1e3d182506b3b6e",
-      "size": 248705
+      "sha256": "7ae28cb9f71a43613c03ede9b3f0e3dfacb157cdceb96be178178c343d70b6e6",
+      "size": 248484
     },
     "images/layer_F_Cu.png": {
-      "sha256": "85b1d771a64086019092165b31daaadb5738a837786b1ea32183f86e56470370",
-      "size": 267872
+      "sha256": "6baab76883c4103d0753abbc7e0459b95396f5eea61054854c0ebe79ffc5ca10",
+      "size": 267394
     },
     "images/layer_In1_Cu.png": {
       "sha256": "bc84b76086b018e511bf9ff8e02bb15db18e13770ff4f6ac2f857f697a357237",
       "size": 242521
     },
     "images/layer_In2_Cu.png": {
-      "sha256": "2faf24d2e139a862f3c55ae014a3b4131e71dcc7c510fb06c3a86cf5c238e3fb",
-      "size": 228376
+      "sha256": "45269411382886e39d3e4ccbbcaf4499748424fb0f3b7c3943c28e5190b4b43f",
+      "size": 228233
     },
     "images/layer_In3_Cu.png": {
       "sha256": "51f735812b9ff86799cd5f763941ebe774ea0efb1fb4c4984cca8e7c1e6e2b37",
@@ -205,24 +205,24 @@
       "size": 262849
     },
     "images/pcb_back.png": {
-      "sha256": "2568a179ec8d12c6223901d8af4a4eb8f59aafe321a47ea8c97e01b8a306fa2c",
-      "size": 324922
+      "sha256": "d6f3e9b6ee649aee4cd737fc1e4275956c8b72878f64f5dcc5a4fae043ed70d8",
+      "size": 323777
     },
     "images/pcb_copper.png": {
-      "sha256": "24e2840b42ab9f9600cfca142784b3e0ad468df935d2b9cfb3ba3e54a56b3ef0",
-      "size": 390806
+      "sha256": "72969dc966b4ba39827ee7949e7de66539497886f348b2471f07b751dea57c53",
+      "size": 390151
     },
     "images/pcb_front.png": {
-      "sha256": "ba58de7f04d76fcd69169e992408b02bbe8f1349d4d330509bfa98b769a30df1",
-      "size": 412385
+      "sha256": "ea6d46137dcba17dd036428040d98f2f974911c30c9841efcd1ba87934b85104",
+      "size": 412266
     },
     "images/schematic_matchgroup_test.png": {
-      "sha256": "359cd1772fb3bd8ec0443518f3406ce0cae7e4a05027137dfc06c03c1ccaad5c",
-      "size": 394937
+      "sha256": "d75f45309823f99362d959e33ec21561dd077624b645238241cd26f446546381",
+      "size": 394913
     },
     "kicad_project.zip": {
-      "sha256": "e1c15c18c729c8aadae9c323874012f2e7d49ef5ae701acf774eee3e6509eacc",
-      "size": 239594
+      "sha256": "7562a894bee427832bf1274e41c5ab4f3986b32a812394fbbc52d9a4f889cf28",
+      "size": 241891
     },
     "lvs.json": {
       "sha256": "590e87395d997669151b91020f3a030c33cd470fb216132160e7144ff711fc4d",
@@ -237,24 +237,24 @@
       "size": 988
     },
     "procurement-review.md": {
-      "sha256": "e25ef62423d3e8cd477799b215a7d787c40ff9f1fb88626f690e156372fa7457",
-      "size": 11717
+      "sha256": "d8a3314112eee7312d0e2a04bbf107890405b900f00140fa7da42ae6231f7f48",
+      "size": 12653
     },
     "procurement.json": {
       "sha256": "bf93404c4f9bbcb5f1ec27ed6457cef9b455d01d1615809763c74a378a53509d",
       "size": 5172
     },
     "report.md": {
-      "sha256": "066d6d6d2152591ef4ee7ea23eb0686209cf19bee69b9754fbc3dd3570c9b0ef",
+      "sha256": "c7997d2f0c567a6ec6260466a36243fdf99efe95e83aa3fa98350c714bbce7d9",
       "size": 4678
     },
     "report.pdf": {
-      "sha256": "b6c2d2f5b193c38343299f179de4a699c0fc3af5d8672fc055e0f3aa22f282cc",
-      "size": 3841813
+      "sha256": "386f9700e94b7cbaa29252612616b6e6208f85c1d7743b268364b2620ad7459d",
+      "size": 3884324
     },
     "schematic.pdf": {
-      "sha256": "88a25aa7dd761729bc7d897d8fbfacc50bf7754a04ad8233111550e8f223eb97",
-      "size": 196313
+      "sha256": "63dd665a1fd109422135e6b3ee53f540ad62787502c5ec507f1eaf452c661cfe",
+      "size": 196679
     }
   },
   "board": {
@@ -299,6 +299,1319 @@
       "message": "Drill holes present (213 vias, 11 TH pads)"
     },
     {
+      "name": "assembly_lead_fit",
+      "status": "WARN",
+      "message": "Through-hole lead fit unverified: 11 pad(s) unassessed (no verified lead or prepared wire dimensions, or unsupported geometry); no failures",
+      "details": "J1 pad 1 [B-2100S02P-A110]: unassessed: no verified lead dimensions declared for pad 1 of B-2100S02P-A110\nJ1 pad 2 [B-2100S02P-A110]: unassessed: no verified lead dimensions declared for pad 2 of B-2100S02P-A110\nJ2 pad 1 [2.54-1x6P]: unassessed: no verified lead dimensions declared for pad 1 of 2.54-1x6P\nJ2 pad 2 [2.54-1x6P]: unassessed: no verified lead dimensions declared for pad 2 of 2.54-1x6P\nJ2 pad 3 [2.54-1x6P]: unassessed: no verified lead dimensions declared for pad 3 of 2.54-1x6P\nJ2 pad 4 [2.54-1x6P]: unassessed: no verified lead dimensions declared for pad 4 of 2.54-1x6P\nJ2 pad 5 [2.54-1x6P]: unassessed: no verified lead dimensions declared for pad 5 of 2.54-1x6P\nJ2 pad 6 [2.54-1x6P]: unassessed: no verified lead dimensions declared for pad 6 of 2.54-1x6P\nJ3 pad 1 [2.54-1*3P]: unassessed: no verified lead dimensions declared for pad 1 of 2.54-1*3P\nJ3 pad 2 [2.54-1*3P]: unassessed: no verified lead dimensions declared for pad 2 of 2.54-1*3P\nJ3 pad 3 [2.54-1*3P]: unassessed: no verified lead dimensions declared for pad 3 of 2.54-1*3P\nAssessment covers centred geometric fit only (not lead pitch or placement tolerances).",
+      "data": {
+        "pads": [
+          {
+            "reference": "J1",
+            "pad": "1",
+            "mpn": "B-2100S02P-A110",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 1.0
+            },
+            "lead": null,
+            "wire": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad 1 of B-2100S02P-A110"
+          },
+          {
+            "reference": "J1",
+            "pad": "2",
+            "mpn": "B-2100S02P-A110",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 1.0
+            },
+            "lead": null,
+            "wire": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad 2 of B-2100S02P-A110"
+          },
+          {
+            "reference": "J2",
+            "pad": "1",
+            "mpn": "2.54-1x6P",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 1.0
+            },
+            "lead": null,
+            "wire": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad 1 of 2.54-1x6P"
+          },
+          {
+            "reference": "J2",
+            "pad": "2",
+            "mpn": "2.54-1x6P",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 1.0
+            },
+            "lead": null,
+            "wire": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad 2 of 2.54-1x6P"
+          },
+          {
+            "reference": "J2",
+            "pad": "3",
+            "mpn": "2.54-1x6P",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 1.0
+            },
+            "lead": null,
+            "wire": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad 3 of 2.54-1x6P"
+          },
+          {
+            "reference": "J2",
+            "pad": "4",
+            "mpn": "2.54-1x6P",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 1.0
+            },
+            "lead": null,
+            "wire": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad 4 of 2.54-1x6P"
+          },
+          {
+            "reference": "J2",
+            "pad": "5",
+            "mpn": "2.54-1x6P",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 1.0
+            },
+            "lead": null,
+            "wire": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad 5 of 2.54-1x6P"
+          },
+          {
+            "reference": "J2",
+            "pad": "6",
+            "mpn": "2.54-1x6P",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 1.0
+            },
+            "lead": null,
+            "wire": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad 6 of 2.54-1x6P"
+          },
+          {
+            "reference": "J3",
+            "pad": "1",
+            "mpn": "2.54-1*3P",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 1.0
+            },
+            "lead": null,
+            "wire": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad 1 of 2.54-1*3P"
+          },
+          {
+            "reference": "J3",
+            "pad": "2",
+            "mpn": "2.54-1*3P",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 1.0
+            },
+            "lead": null,
+            "wire": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad 2 of 2.54-1*3P"
+          },
+          {
+            "reference": "J3",
+            "pad": "3",
+            "mpn": "2.54-1*3P",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 1.0
+            },
+            "lead": null,
+            "wire": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad 3 of 2.54-1*3P"
+          }
+        ],
+        "wire_terminations_not_applied": [],
+        "summary": {
+          "pads": 11,
+          "failed": 0,
+          "unassessed": 11,
+          "tolerance_unassessed": 0,
+          "finished_hole_tolerance_mm": null,
+          "finished_hole_tolerance_source": null
+        }
+      }
+    },
+    {
+      "name": "assembly_smd_land_pattern",
+      "status": "WARN",
+      "message": "SMD land pattern unverified: 37 two-terminal SMD component(s) unassessed (missing MPN, source, or usable geometry); no failures",
+      "details": "C1 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC2 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC3 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.950 x 0.900 mm, pad 2 roundrect 0.950 x 0.900 mm, pitch 1.550 mm, outer span 2.500 mm)\nC4 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.950 x 0.900 mm, pad 2 roundrect 0.950 x 0.900 mm, pitch 1.550 mm, outer span 2.500 mm)\nC5 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.950 x 0.900 mm, pad 2 roundrect 0.950 x 0.900 mm, pitch 1.550 mm, outer span 2.500 mm)\nC6 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.950 x 0.900 mm, pad 2 roundrect 0.950 x 0.900 mm, pitch 1.550 mm, outer span 2.500 mm)\nC7 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC8 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC9 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC10 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.950 x 0.900 mm, pad 2 roundrect 0.950 x 0.900 mm, pitch 1.550 mm, outer span 2.500 mm)\nC11 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.950 x 0.900 mm, pad 2 roundrect 0.950 x 0.900 mm, pitch 1.550 mm, outer span 2.500 mm)\nC12 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.950 x 0.900 mm, pad 2 roundrect 0.950 x 0.900 mm, pitch 1.550 mm, outer span 2.500 mm)\nC13 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC14 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC15 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC16 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC17 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC18 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC19 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC20 [CL10A475KP8NNNC]: unassessed: no verified SMD land pattern declared for MPN CL10A475KP8NNNC (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC21 [CL10A475KP8NNNC]: unassessed: no verified SMD land pattern declared for MPN CL10A475KP8NNNC (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC22 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC23 [CL10A105KB8NNNC]: unassessed: no verified SMD land pattern declared for MPN CL10A105KB8NNNC (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC24 [CL10A225KO8NNNC]: unassessed: no verified SMD land pattern declared for MPN CL10A225KO8NNNC (measured: pad 1 roundrect 0.950 x 0.900 mm, pad 2 roundrect 0.950 x 0.900 mm, pitch 1.550 mm, outer span 2.500 mm)\nC25 [CL10A225KO8NNNC]: unassessed: no verified SMD land pattern declared for MPN CL10A225KO8NNNC (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC26 [CL10A106KP8NNNC]: unassessed: no verified SMD land pattern declared for MPN CL10A106KP8NNNC (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC27 [CL10A106KP8NNNC]: unassessed: no verified SMD land pattern declared for MPN CL10A106KP8NNNC (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC28 [CC0603KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0603KRX7R9BB104 (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC29 [CL10B103KB8NNNC]: unassessed: no verified SMD land pattern declared for MPN CL10B103KB8NNNC (measured: pad 1 roundrect 0.950 x 0.900 mm, pad 2 roundrect 0.950 x 0.900 mm, pitch 1.550 mm, outer span 2.500 mm)\nC30 [CL10B103KB8NNNC]: unassessed: no verified SMD land pattern declared for MPN CL10B103KB8NNNC (measured: pad 1 roundrect 0.950 x 0.900 mm, pad 2 roundrect 0.950 x 0.900 mm, pitch 1.550 mm, outer span 2.500 mm)\nD1 [LTST-C190KGKT]: unassessed: no verified SMD land pattern declared for MPN LTST-C190KGKT (measured: pad 1 roundrect 0.875 x 0.950 mm, pad 2 roundrect 0.875 x 0.950 mm, pitch 1.575 mm, outer span 2.450 mm)\nD2 [LTST-C190KRKT]: unassessed: no verified SMD land pattern declared for MPN LTST-C190KRKT (measured: pad 1 roundrect 0.875 x 0.950 mm, pad 2 roundrect 0.875 x 0.950 mm, pitch 1.575 mm, outer span 2.450 mm)\nR1 [0603WAF0000T5E]: unassessed: no verified SMD land pattern declared for MPN 0603WAF0000T5E (measured: pad 1 roundrect 0.800 x 0.950 mm, pad 2 roundrect 0.800 x 0.950 mm, pitch 1.650 mm, outer span 2.450 mm)\nR2 [0603WAF1002T5E]: unassessed: no verified SMD land pattern declared for MPN 0603WAF1002T5E (measured: pad 1 roundrect 0.800 x 0.950 mm, pad 2 roundrect 0.800 x 0.950 mm, pitch 1.650 mm, outer span 2.450 mm)\nR3 [0603WAF1002T5E]: unassessed: no verified SMD land pattern declared for MPN 0603WAF1002T5E (measured: pad 1 roundrect 0.800 x 0.950 mm, pad 2 roundrect 0.800 x 0.950 mm, pitch 1.650 mm, outer span 2.450 mm)\nR4 [0603WAF1001T5E]: unassessed: no verified SMD land pattern declared for MPN 0603WAF1001T5E (measured: pad 1 roundrect 0.800 x 0.950 mm, pad 2 roundrect 0.800 x 0.950 mm, pitch 1.650 mm, outer span 2.450 mm)\nR5 [0603WAF1001T5E]: unassessed: no verified SMD land pattern declared for MPN 0603WAF1001T5E (measured: pad 1 roundrect 0.800 x 0.950 mm, pad 2 roundrect 0.800 x 0.950 mm, pitch 1.650 mm, outer span 2.450 mm)\nDimensional comparison tolerance: +/-0.001 mm (two-terminal SMD copper pads; placement rotation and mirroring undone).",
+      "data": {
+        "components": [
+          {
+            "reference": "C20",
+            "mpn": "CL10A475KP8NNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CL10A475KP8NNNC"
+          },
+          {
+            "reference": "R4",
+            "mpn": "0603WAF1001T5E",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Resistor_SMD:R_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.65,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN 0603WAF1001T5E"
+          },
+          {
+            "reference": "R2",
+            "mpn": "0603WAF1002T5E",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Resistor_SMD:R_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.65,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN 0603WAF1002T5E"
+          },
+          {
+            "reference": "C27",
+            "mpn": "CL10A106KP8NNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CL10A106KP8NNNC"
+          },
+          {
+            "reference": "D1",
+            "mpn": "LTST-C190KGKT",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "LED_SMD:LED_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.875,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.875,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.575,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN LTST-C190KGKT"
+          },
+          {
+            "reference": "R3",
+            "mpn": "0603WAF1002T5E",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Resistor_SMD:R_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.65,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN 0603WAF1002T5E"
+          },
+          {
+            "reference": "D2",
+            "mpn": "LTST-C190KRKT",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "LED_SMD:LED_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.875,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.875,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.575,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN LTST-C190KRKT"
+          },
+          {
+            "reference": "R5",
+            "mpn": "0603WAF1001T5E",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Resistor_SMD:R_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.65,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN 0603WAF1001T5E"
+          },
+          {
+            "reference": "R1",
+            "mpn": "0603WAF0000T5E",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Resistor_SMD:R_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.65,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN 0603WAF0000T5E"
+          },
+          {
+            "reference": "C26",
+            "mpn": "CL10A106KP8NNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CL10A106KP8NNNC"
+          },
+          {
+            "reference": "C28",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C21",
+            "mpn": "CL10A475KP8NNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CL10A475KP8NNNC"
+          },
+          {
+            "reference": "C4",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.5
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C22",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C13",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C11",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.5
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C24",
+            "mpn": "CL10A225KO8NNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.5
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CL10A225KO8NNNC"
+          },
+          {
+            "reference": "C29",
+            "mpn": "CL10B103KB8NNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.5
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CL10B103KB8NNNC"
+          },
+          {
+            "reference": "C15",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C19",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C25",
+            "mpn": "CL10A225KO8NNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CL10A225KO8NNNC"
+          },
+          {
+            "reference": "C7",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C3",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.5
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C30",
+            "mpn": "CL10B103KB8NNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.5
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CL10B103KB8NNNC"
+          },
+          {
+            "reference": "C6",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.5
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C8",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C16",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C2",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C10",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.5
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C14",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C17",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C23",
+            "mpn": "CL10A105KB8NNNC",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CL10A105KB8NNNC"
+          },
+          {
+            "reference": "C1",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C9",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C18",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C12",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.5
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          },
+          {
+            "reference": "C5",
+            "mpn": "CC0603KRX7R9BB104",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.95,
+                  "width_mm": 0.9
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.5
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN CC0603KRX7R9BB104"
+          }
+        ],
+        "tolerance_mm": 0.001,
+        "summary": {
+          "components": 37,
+          "passed": 0,
+          "failed": 0,
+          "unassessed": 37
+        }
+      }
+    },
+    {
+      "name": "assembly_mounting_hole_fit",
+      "status": "OK",
+      "message": "No placed references with a mounting-hole declaration; mounting-hole fit not applicable",
+      "data": {
+        "diameters": [],
+        "pitch": [],
+        "summary": {
+          "holes": 0,
+          "pitch_pairs": 0,
+          "hole_to_hole_pitch_tolerance_mm": null,
+          "hole_to_hole_pitch_tolerance_source": null,
+          "pitch_order_unassessed": 0,
+          "failed": 0,
+          "unassessed": 0,
+          "order_unassessed": 0,
+          "invalid_declarations": 0,
+          "finished_hole_tolerance_mm": null,
+          "finished_hole_tolerance_upper_mm": null,
+          "finished_hole_tolerance_source": null
+        },
+        "invalid_declarations": []
+      }
+    },
+    {
       "name": "stackup_copper",
       "status": "OK",
       "message": "Stackup copper matches the jlcpcb order (outer 1 oz, inner 0.5 oz)"
@@ -329,7 +1642,7 @@
     {
       "name": "bom_lcsc_values",
       "status": "OK",
-      "message": "43 of 43 assigned item(s) verified against offline catalog and parts cache; no LCSC value/package mismatches"
+      "message": "43 of 43 assigned item(s) verified against offline catalog; no LCSC value/package mismatches"
     },
     {
       "name": "bom_lcsc_stock",
@@ -388,10 +1701,10 @@
               "C9"
             ],
             "per_board": 21,
-            "stock": 53657540,
+            "stock": 50349394,
             "verified": false,
-            "source": "live",
-            "age_days": 1
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C15849",
@@ -399,10 +1712,10 @@
               "C23"
             ],
             "per_board": 1,
-            "stock": 13131967,
+            "stock": 9868521,
             "verified": false,
-            "source": "live",
-            "age_days": 16
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C1589",
@@ -457,10 +1770,10 @@
               "R1"
             ],
             "per_board": 1,
-            "stock": 19226360,
+            "stock": 24128786,
             "verified": false,
-            "source": "live",
-            "age_days": 16
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C21190",
@@ -469,10 +1782,10 @@
               "R5"
             ],
             "per_board": 2,
-            "stock": 40918095,
+            "stock": 24277749,
             "verified": false,
-            "source": "live",
-            "age_days": 1
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C23630",
@@ -481,10 +1794,10 @@
               "C25"
             ],
             "per_board": 2,
-            "stock": 2363695,
+            "stock": 3527026,
             "verified": false,
-            "source": "live",
-            "age_days": 16
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C25804",
@@ -526,10 +1839,10 @@
               "U3"
             ],
             "per_board": 1,
-            "stock": 10752,
+            "stock": 12535,
             "verified": false,
-            "source": "live",
-            "age_days": 12
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C84808",
@@ -554,7 +1867,11 @@
             "age_days": null
           }
         ],
-        "unresolved": []
+        "unresolved": [],
+        "sources": {
+          "parts_cache": "miss",
+          "offline_catalog": "hit"
+        }
       }
     },
     {
@@ -592,11 +1909,10 @@
         1.0
       ]
     ],
+    "board_thickness_mm": 1.6,
     "ordered_outer_oz": 1.0,
     "ordered_inner_oz": 0.5,
-    "status": "match",
-    "source": "https://jlcpcb.com/help/article/jlcpcb-copper-weight",
-    "source_verified": "2026-10-18"
+    "status": "match"
   },
   "mode": "assembly"
 }

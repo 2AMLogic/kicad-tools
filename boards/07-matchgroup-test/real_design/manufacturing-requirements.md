@@ -7,9 +7,12 @@ release: use only a final package whose readiness evidence passes all gates.
   sublayer in the native project, including the central prepreg/core/prepreg.
 - Copper order: F signal / In1 ground / In2 signal / In3 signal / In4 3.3 V /
   B signal. Do not replace the reference planes with routed signal layers.
-- Outer copper 0.035 mm, inner copper 0.0152 mm. Finished bus trace width
-  0.18 mm; reviewed 50 ohm ±10% single-ended geometry. Factory stack/material
-  substitutions or width changes require recalculation and routing review.
+- Outer copper 0.035 mm, inner copper 0.0152 mm. Finish the SDRAM bus at
+  0.180 mm for the reviewed 50 Ω ±10% single-ended geometry. The minimum
+  track width is 0.200 mm for +5V, +3V3, +3V3_A, GND, VCAP1 and VCAP2,
+  including their pad escapes. The remaining auxiliary signals use a
+  0.180 mm minimum. Factory stack, material or width substitutions require
+  recalculation and routing review.
 - Ordinary full-span plated through vias, 0.5 mm diameter and 0.2 mm drill.
   No microvias, blind/buried vias, or via-in-pad processing is intended.
 - Two-sided SMT assembly: 40 SMT components, including 25 back-side capacitors.

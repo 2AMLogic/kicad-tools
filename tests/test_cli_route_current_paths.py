@@ -45,18 +45,24 @@ import pytest
 
 from kicad_tools.cli import route_cmd
 from kicad_tools.drc.geometric import GeometricDRCResult
+from kicad_tools.manufacturers import TraceWidthTolerance
 from kicad_tools.router.current_paths import (
     CurrentPathSpec,
     PathEndpoint,
+    TraceWidthToleranceOverrides,
     dump_current_path_specs,
+    load_current_path_sidecar,
     load_current_path_specs,
 )
 
 # IPC-2221 external 1oz floor for the trunk's declared 15 A is ~12.585 mm,
 # and for the sense spec's declared 0.01 A it is ~0.0005 mm -- negligible
 # next to any physically routable trace.  Same reference values as
-# tests/test_cli_check_current_paths.py.
-ADEQUATE_TRUNK_WIDTH_MM = 13.0
+# tests/test_cli_check_current_paths.py.  Since Issue #10803 the jlcpcb
+# route gate screens at JLCPCB's published -20% finished track width, so a
+# full pass needs >= 16.0 mm (12.80 mm finished); 13.0 mm passes on paper only.
+ADEQUATE_TRUNK_WIDTH_MM = 16.0
+NOMINAL_ONLY_TRUNK_WIDTH_MM = 13.0
 NARROW_TRUNK_WIDTH_MM = 2.0
 SENSE_WIDTH_MM = 0.2
 
@@ -256,6 +262,38 @@ class TestPreloadCurrentPaths:
         assert [s.name for s in args._loaded_current_paths] == ["TRUNK", "SENSE"]
         assert args._current_paths_input_path == sidecar.resolve()
 
+    def test_preload_stashes_the_tolerance_section(self, tmp_path):
+        """Issue #10803: the sidecar's finished-width tolerances ride along."""
+        pcb = _write_t_network_pcb(tmp_path / "b.kicad_pcb", trunk_width=ADEQUATE_TRUNK_WIDTH_MM)
+        sidecar = tmp_path / "declared.json"
+        sidecar.write_text(
+            json.dumps(
+                dump_current_path_specs(
+                    [_trunk_spec()],
+                    trace_width_tolerances=TraceWidthToleranceOverrides(
+                        default=TraceWidthTolerance(
+                            minus_pct=20.0,
+                            source="https://jlcpcb.com/capabilities/pcb-capabilities/",
+                            basis="capability_page",
+                            retrieved="2026-11-29",
+                        )
+                    ),
+                )
+            )
+        )
+        args = _route_args(current_paths=str(sidecar))
+        assert route_cmd._preload_current_paths(args, pcb) == 0
+        assert args._loaded_trace_width_tolerances.default.minus_pct == pytest.approx(20.0)
+
+        bare = _route_args(current_paths=None)
+        assert (
+            route_cmd._preload_current_paths(
+                bare, _write_t_network_pcb(tmp_path / "c.kicad_pcb", trunk_width=13.0)
+            )
+            == 0
+        )
+        assert bare._loaded_trace_width_tolerances is None
+
     def test_explicit_missing_file_is_error(self, tmp_path, capsys):
         pcb = _write_t_network_pcb(tmp_path / "b.kicad_pcb", trunk_width=13.0)
         args = _route_args(current_paths=str(tmp_path / "nope.json"))
@@ -367,7 +405,9 @@ def _path_ampacity_warnings(captured: dict) -> list:
     return [v for v in results.warnings if getattr(v, "rule_id", "") == "path_ampacity"]
 
 
-def _run_gate(board: Path, specs, *, input_path: Path | None = None) -> tuple[int, int]:
+def _run_gate(
+    board: Path, specs, *, input_path: Path | None = None, trace_width_tolerances=None
+) -> tuple[int, int]:
     return route_cmd.run_post_route_drc(
         output_path=board,
         manufacturer="jlcpcb",
@@ -375,6 +415,7 @@ def _run_gate(board: Path, specs, *, input_path: Path | None = None) -> tuple[in
         quiet=True,
         current_path_specs=specs,
         current_paths_input_path=input_path,
+        trace_width_tolerances=trace_width_tolerances,
     )
 
 
@@ -391,6 +432,24 @@ class TestRoutePostDrcPathAmpacity:
 
         assert captured["kwargs"]["current_path_specs"] is not None
         assert _path_ampacity_violations(captured) == []
+
+    def test_nominal_only_trunk_fails_at_the_finished_width(self, tmp_path, monkeypatch):
+        """Issue #10803: 13.0 mm clears 15 A on paper; at JLCPCB's -20% it
+        arrives at 10.40 mm, and the route gate says which of the two failed."""
+        _patch_geometric_absent(monkeypatch)
+        captured = _capture_drc_results(monkeypatch)
+        board = _write_t_network_pcb(
+            tmp_path / "routed.kicad_pcb", trunk_width=NOMINAL_ONLY_TRUNK_WIDTH_MM
+        )
+
+        errors, _ = _run_gate(board, [_trunk_spec(), _sense_spec()])
+
+        violations = [v for v in _path_ampacity_violations(captured) if "TRUNK" in v.items]
+        assert len(violations) == 2  # both trunk segments
+        assert {v.margin_status for v in violations} == {"finished_width_shortfall"}
+        assert all("passes nominal artwork width" in v.message for v in violations)
+        assert errors > 0
+        assert captured["kwargs"]["trace_width_tolerances"] is None
 
     def test_narrow_trunk_fails(self, tmp_path, monkeypatch):
         """T-network acceptance test, fail side: the 15 A trunk is too thin.
@@ -771,6 +830,79 @@ class TestCurrentPathsSidecarEmission:
         reloaded = load_current_path_specs(out_dir / "current_paths.json")
         assert reloaded == [pulsed]
         assert reloaded[0].thermal_design_current().basis == "rms"
+
+    def test_branch_check_survives_the_emitted_sidecar(self, tmp_path, monkeypatch):
+        """A conservative branch check is re-declared verbatim (issue #10799).
+
+        Without this, a later bare ``kct check`` would judge the tap as an
+        ordinary unique-route declaration -- the ambiguous one the author
+        opted out of -- instead of the branch proof the route gate ran.
+        """
+        _patch_geometric_absent(monkeypatch)
+        _capture_drc_results(monkeypatch)
+        out_dir = tmp_path / "output"
+        out_dir.mkdir()
+        board = _write_t_network_pcb(
+            out_dir / "routed.kicad_pcb", trunk_width=ADEQUATE_TRUNK_WIDTH_MM
+        )
+        spec = CurrentPathSpec(
+            name="SENSE",
+            net_name="NET1",
+            source=PathEndpoint("J1", "1"),
+            sink=PathEndpoint("U3", "1"),
+            continuous_a=0.001,
+            reinforcement_eligible=False,
+            branch_check="conservative",
+        )
+
+        _run_gate(board, [spec])
+
+        reloaded = load_current_path_specs(out_dir / "current_paths.json")
+        assert reloaded == [spec]
+        assert reloaded[0].branch_check == "conservative"
+
+    def test_trace_width_tolerance_survives_the_emitted_sidecar(self, tmp_path, monkeypatch):
+        """Issue #10803: the finished-width tolerance section is re-emitted.
+
+        Without it a later bare ``kct check`` would screen the routed board
+        at the profile's -20% instead of the order-confirmed minimum the
+        route gate judged it at.
+        """
+        _patch_geometric_absent(monkeypatch)
+        _capture_drc_results(monkeypatch)
+        out_dir = tmp_path / "output"
+        out_dir.mkdir()
+        board = _write_t_network_pcb(out_dir / "routed.kicad_pcb", trunk_width=13.0)
+        tolerances = TraceWidthToleranceOverrides(
+            trace_classes={
+                "power_bar": TraceWidthTolerance(
+                    minus_pct=1.0,
+                    source="JLCPCB order 7 confirmation",
+                    basis="order_confirmed",
+                    retrieved="2026-11-29",
+                )
+            }
+        )
+        declared = CurrentPathSpec(
+            name="TRUNK",
+            net_name="NET1",
+            source=PathEndpoint("J1", "1"),
+            sink=PathEndpoint("J2", "1"),
+            continuous_a=15.0,
+            reinforcement_eligible=True,
+            trace_class="power_bar",
+        )
+
+        _run_gate(board, [declared], trace_width_tolerances=tolerances)
+
+        reloaded = load_current_path_sidecar(out_dir / "current_paths.json")
+        assert reloaded.trace_width_tolerances == tolerances
+        assert reloaded.specs == [declared]
+        assert reloaded.specs[0].trace_class == "power_bar"
+        payload = json.loads((out_dir / "current_paths.json").read_text())
+        assert payload["trace_width_tolerance"]["trace_classes"]["power_bar"]["basis"] == (
+            "order_confirmed"
+        )
 
     def test_no_sidecar_written_when_nothing_declared(self, tmp_path, monkeypatch):
         """An empty sidecar would read as 'declared and clean' -- never write one."""

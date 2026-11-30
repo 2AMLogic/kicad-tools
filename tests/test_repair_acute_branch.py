@@ -13,7 +13,7 @@ from __future__ import annotations
 import math
 import time
 from collections import Counter
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import pytest
@@ -383,6 +383,116 @@ def test_taps_that_compete_for_one_landing_are_planned_in_the_order_that_fits_bo
     assert {straight.start, straight.end} == {second.end, (40.4, 12.4)}
 
 
+# --- the staircase a right-angle entry exposes (Issue #10847) ----------------
+
+
+def _joy_x(
+    tmp_path: Path,
+    *,
+    locked: int | None = None,
+    foreign: bool = True,
+    name: str = "board.kicad_pcb",
+) -> Path:
+    """Board 03's JOY_X tap (F.Cu): a 45-degree entry into a horizontal trunk
+    that, once the tap no longer splits it, is a three-segment staircase.
+
+    The last three signal tracks are that staircase; ``locked`` locks one of
+    them by index.  ``foreign`` is the other net's short track beside the
+    trunk, which the shortcut's clearance gate has to route around.
+    """
+    signal = [
+        _Seg((34.4, 27.2), (33.6, 28.0)),
+        _Seg((35.2, 28.8), (34.0, 28.8)),
+        _Seg((36.8, 27.2), (35.2, 28.8)),
+        _Seg((40.0, 27.2), (34.4, 27.2)),
+        _Seg((40.8, 26.4), (40.0, 27.2)),
+        _Seg((43.6625, 26.4), (40.8, 26.4)),
+    ]
+    if locked is not None:
+        signal[locked] = replace(signal[locked], locked=True)
+    items = [*signal, _Seg((41.9, 27.1), (41.9, 27.4), net_number=2)] if foreign else signal
+    return _write(tmp_path, items, name=name)
+
+
+def test_a_tap_whose_entry_exposes_a_staircase_is_kept_with_that_rewrite(tmp_path):
+    """Board 03 [JOY_X F.Cu]: the straight entry clears the corner, and the
+    trunk it lands on is then a staircase the rule reports.  The
+    redundant-copper repairer's own edit clears that finding, so the tap and
+    the rewrite are kept together as one candidate."""
+    path = _joy_x(tmp_path)
+    before = PCB.load(path)
+    assert [_at(v) for v in _sharp(before)] == [(36.8, 27.2)]
+    assert not RedundantCopperRule().check(before, None).violations
+
+    repairer = _repairer(path)
+    result = repairer.plan(_sharp(before))
+    assert result.unrepaired == []
+    tap, cleanup = result.edits
+    assert tap.kind == "rewrite_tap" and tap.rule_id == "sharp_trace_corner"
+    assert tap.legs == ((35.2, 28.8), (35.2, 27.2))
+    assert cleanup.kind == "rewrite_chain" and cleanup.rule_id == "redundant_copper_staircase"
+    assert (cleanup.net_name, cleanup.layer) == ("SIG", "F.Cu")
+    out = tmp_path / "out.kicad_pcb"
+    repairer.save(out)
+    saved = PCB.load(out)
+    assert _sharp(saved) == []
+    assert not RedundantCopperRule().check(saved, None).violations
+
+
+def test_vetoing_the_tap_puts_back_its_staircase_rewrite_too(tmp_path):
+    """The rewrite is the tap's candidate: a veto of the tap edit takes the
+    edit planned after it off the board too, and the input bytes come back."""
+    path = _joy_x(tmp_path)
+    original = path.read_bytes()
+    repairer = _repairer(path)
+    tap, cleanup = repairer.plan(_sharp(PCB.load(path))).edits
+    gone = repairer.veto(tap, "new_drc_error")
+    assert [(g.uuid, g.reason) for g in gone] == [
+        (tap.uuid, "new_drc_error"),
+        (cleanup.uuid, "replanned"),
+    ]
+    assert repairer.edits == ()
+    restored = tmp_path / "restored.kicad_pcb"
+    repairer.save(restored)
+    assert restored.read_bytes() == original
+
+
+@pytest.mark.parametrize("locked", [3, 4, 5], ids=["trunk", "first_bend", "far_run"])
+def test_a_locked_staircase_vetoes_the_tap_that_exposes_it(tmp_path, locked):
+    """Locking any of the staircase's three tracks makes the redundant-copper
+    repairer decline (``locked_segment``): the candidate as a whole is
+    refused, the finding is reported as before, and the copper is the input."""
+    path = _joy_x(tmp_path, locked=locked)
+    original = path.read_bytes()
+    repairer = _repairer(path)
+    result = repairer.plan(_sharp(PCB.load(path)))
+    assert result.edits == []
+    assert [(u.net_name, u.reason) for u in result.unrepaired] == [
+        ("SIG", "new_redundant_copper_staircase")
+    ]
+    out = tmp_path / "out.kicad_pcb"
+    repairer.save(out)
+    assert out.read_bytes() == original
+
+
+def test_a_staircase_the_redundant_planner_cannot_rewrite_vetoes_the_tap_too(tmp_path):
+    """Without the foreign track beside the trunk the staircase's whole-segment
+    shortcut clears the gates but cannot be rebuilt from the board's own end
+    nodes (``path_not_reproducible``): the second planner declines, so the tap
+    is vetoed with the finding it exposed and the copper is the input."""
+    path = _joy_x(tmp_path, foreign=False)
+    original = path.read_bytes()
+    repairer = _repairer(path)
+    result = repairer.plan(_sharp(PCB.load(path)))
+    assert result.edits == []
+    assert [(u.net_name, u.reason) for u in result.unrepaired] == [
+        ("SIG", "new_redundant_copper_staircase")
+    ]
+    out = tmp_path / "out.kicad_pcb"
+    repairer.save(out)
+    assert out.read_bytes() == original
+
+
 # --- not this repair's shape ------------------------------------------------
 
 
@@ -499,14 +609,18 @@ def _board03_repairer(board: Path) -> AcuteBranchRepairer:
 @pytest.mark.timeout(600)
 def test_board03_acute_branches_are_rerouted_from_the_committed_copper(tmp_path):
     """The census the issue measured (25 sharp corners on the published board)
-    and the planner's result on it: every edit rewrites one tap -- the carrier
-    and its other taps stay -- and each residual names why it has no entry.
+    and the planner's result on it: every edit is a tap rewrite -- the carrier
+    and its other taps stay -- or the staircase rewrite a tap's right-angle
+    entry exposed (Issue #10847), on that tap's net and layer; each residual
+    names why it has no entry.
 
     The published copper still carries the staircases the redundant-copper
-    cleanup rewrites, so a right-angle entry that turns its own feeding tracks
-    into a reportable staircase is refused here more often than on the cleaned
-    published board (22 sites to 3 in its verified cleanup). The coordinated
-    reissue input has its own measurement in ``engineering/acute-branch-10732.json``.
+    cleanup rewrites, so a right-angle entry here often turns its own feeding
+    tracks into a reportable staircase. The verified acute-branch cleanup
+    cleared all 22 sharp junctions left on the published copper. Each staircase
+    is rewritten with its tap, and the plan leaves the net with no additional
+    ``redundant_copper`` finding. The coordinated reissue input has its own
+    measurement in ``engineering/acute-branch-10732.json``.
     """
     board, pcb = _board03(tmp_path)
     findings = _sharp(pcb)
@@ -524,8 +638,10 @@ def test_board03_acute_branches_are_rerouted_from_the_committed_copper(tmp_path)
     }
 
     original = {s.uuid: s for s in pcb.segments}
-    for edit in result.edits:
-        assert edit.kind == "rewrite_tap" and edit.net_name and edit.layer
+    taps = [edit for edit in result.edits if edit.kind == "rewrite_tap"]
+    cleanups = [edit for edit in result.edits if edit.kind != "rewrite_tap"]
+    for edit in taps:
+        assert edit.rule_id == "sharp_trace_corner" and edit.net_name and edit.layer
         assert len(edit.removed) >= 1 and 1 <= len(edit.added) <= 2
         # Width, net and layer are the tap's own.
         assert {s.width for s in edit.removed} == {edit.width} == {a.width for a in edit.added}
@@ -542,6 +658,16 @@ def test_board03_acute_branches_are_rerouted_from_the_committed_copper(tmp_path)
                 (edit.net_name, edit.layer, round(end[0], 3), round(end[1], 3)) in sites
                 for end in (removed.start, removed.end)
             )
+    for edit in cleanups:
+        # A staircase rewrite stays on the net and layer of a tap kept with it,
+        # and takes off input tracks or a right-angle leg such a tap just put
+        # on (it is a step of the staircase the landing exposed).
+        assert edit.kind == "rewrite_chain" and edit.rule_id == "redundant_copper_staircase"
+        assert any(tap.net_name == edit.net_name and tap.layer == edit.layer for tap in taps)
+        legs = {a.uuid: tap for tap in taps for a in tap.added}
+        for removed in edit.removed:
+            source = original[removed.uuid] if removed.uuid in original else legs[removed.uuid]
+            assert (source.net_name, source.layer) == (edit.net_name, edit.layer)
     out = tmp_path / "out.kicad_pcb"
     repairer.save(out)
     after = _sharp(PCB.load(out))

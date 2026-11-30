@@ -38,18 +38,10 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 EXIT_HV_UNCLASSIFIED = 2
 
 
-def _unique_exception_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    fields = {}
-    for key, value in pairs:
-        if key in fields:
-            raise ValueError(f"duplicate key {key!r}")
-        fields[key] = value
-    return fields
-
-
 def run_creepage_command(args) -> int:
     """Handle the ``creepage`` command.  Returns the process exit code."""
     from kicad_tools._shapely import has_shapely
+    from kicad_tools.creepage._json import unique_fields
     from kicad_tools.creepage.engine import (
         SELV_WORKING_VOLTAGE_V,
         BoardThicknessError,
@@ -103,7 +95,16 @@ def run_creepage_command(args) -> int:
 
     pcb = PCB.load(pcb_path)
     net_class = getattr(args, "net_class", "HV") or "HV"
-    selected_pairs = [(a, b) for a, b in (getattr(args, "pairs", None) or [])] or None
+    from kicad_tools.creepage.pair_groups import load_group_pairs
+
+    pairs = [(a, b) for a, b in (getattr(args, "pairs", None) or [])]
+    for group_file in getattr(args, "pair_groups", None) or []:
+        try:
+            pairs.extend(load_group_pairs(Path(group_file)))
+        except (OSError, ValueError) as exc:
+            print(f"Error reading --pair-groups {group_file}: {exc}", file=sys.stderr)
+            return 1
+    selected_pairs = pairs or None
 
     # --- Optional per-net voltage map (#4371) --------------------------------
     # When supplied, the required creepage/clearance is derived PER PAIR from
@@ -246,7 +247,7 @@ def run_creepage_command(args) -> int:
             print(f"Error: creepage-exceptions file not found: {exc_path}", file=sys.stderr)
             return 1
         try:
-            data = json.loads(exc_path.read_text(), object_pairs_hook=_unique_exception_fields)
+            data = json.loads(exc_path.read_text(), object_pairs_hook=unique_fields)
             exceptions = creepage_exceptions_from_dict(data)
         except json.JSONDecodeError as e:
             print(f"Error: parsing creepage-exceptions JSON: {e}", file=sys.stderr)
@@ -542,12 +543,49 @@ def _print_gate_summary(report: CreepageReport, unit_desc: str) -> None:
 
 
 def _witness_cell(p: CreepagePair) -> str:
-    """``x,y item_a -> item_b`` for the ``--witness`` column (#8301)."""
+    """``x,y item_a -> item_b`` (plus edge boundary attribution) for ``--witness`` (#8301, #10966)."""
     w = p.witness
     if not w:
         return "-"
     x, y = w["point_a_mm"]
-    return f"{x:.3f},{y:.3f} {w['item_a']} -> {w['item_b']}"
+    cell = f"{x:.3f},{y:.3f} {w['item_a']} -> {w['item_b']}"
+    if "edge_boundary" in w:
+        label = w["edge_boundary"].replace("_", " ")
+        if "edge_contour_id" in w:
+            label += f" {w['edge_contour_id']}"
+        if "edge_boundary_note" in w:
+            cell += f" ({label}: {w['edge_boundary_note']})"
+        else:
+            cell += f" ({label})"
+    if "external_perimeter_clearance_mm" in w:
+        cell += f", external perimeter {w['external_perimeter_clearance_mm']:.3f} mm"
+        if "external_perimeter_point_a_mm" in w and "external_perimeter_point_b_mm" in w:
+            ax, ay = w["external_perimeter_point_a_mm"]
+            bx, by = w["external_perimeter_point_b_mm"]
+            cell += f" [{ax:.3f},{ay:.3f} -> {bx:.3f},{by:.3f}]"
+    if p.outer_face_copper_gaps is not None:
+        cell += " (internal witness)"
+    return cell
+
+
+def _outer_face_lines(p: CreepagePair) -> list[str]:
+    """Indented lines printed under an inner-layer binding row (#10984 AC2/AC3/AC6)."""
+    gaps = p.outer_face_copper_gaps
+    if gaps is None:
+        return []
+    lines = ["    outer-face direct copper gaps (net-wide, same-face):"]
+    for face, gap in gaps.items():
+        if "direct_gap_mm" in gap:
+            lines.append(
+                f"      {face}: {gap['direct_gap_mm']:.4f} mm {gap['item_a']} -> {gap['item_b']}"
+            )
+        else:
+            lines.append(f"      {face}: {gap.get('status', 'no common pair')}")
+    lines.append(
+        "      (geometric direct distances; not a surface path around a slot, not a "
+        "through-air path around a sidewall, not a solid-insulation qualification)"
+    )
+    return lines
 
 
 def _render_table_selected(report: CreepageReport, *, show_witness: bool = False) -> None:
@@ -596,6 +634,8 @@ def _render_table_selected(report: CreepageReport, *, show_witness: bool = False
                 f"{p.governing_bound:>8} {_rel_token(p):>10} {_result_token(p):>7}"
                 + (f"  {_witness_cell(p)}" if show_witness else "")
             )
+            for _line in _outer_face_lines(p):
+                print(_line)
             rules = [
                 f"{k}: {v.get('table_id', '?')}"
                 for k, v in (p.provenance or {}).items()
@@ -669,6 +709,8 @@ def _render_table(
             f"{p.margin_mm:>9.3f}  {_rel_token(p):>10}  {result:>7}"
             + (f"  {_witness_cell(p)}" if show_witness else "")
         )
+        for _line in _outer_face_lines(p):
+            print(_line)
 
     print()
     _print_gate_summary(report, f"{report.min_mm:.3f} mm creepage")
@@ -796,6 +838,8 @@ def _render_table_standard(
             f"{p.margin_mm:>8.3f} {p.governing_bound:>8} {_rel_token(p):>10} {result:>7}"
             + (f"  {_witness_cell(p)}" if show_witness else "")
         )
+        for _line in _outer_face_lines(p):
+            print(_line)
 
     print()
     _print_gate_summary(report, "the derived creepage/clearance requirement")

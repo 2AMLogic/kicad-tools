@@ -17,6 +17,7 @@ from typing import TYPE_CHECKING
 from kicad_tools.manufacturers import get_all_manufacturer_names
 
 if TYPE_CHECKING:
+    from kicad_tools.export.exposed_space_screen import Tolerance
     from kicad_tools.export.manufacturing import ManufacturingConfig
 
 # Single source for ``--stackup-id`` (Issue #6881): both this standalone parser
@@ -25,9 +26,19 @@ if TYPE_CHECKING:
 # ``Stackup.jlcpcb_named`` (asserted in tests/test_export_cmd.py); kept as
 # literals here because importing ``kicad_tools.physics`` would pull the whole
 # physics package into CLI start-up.
-STACKUP_ID_CHOICES: tuple[str, ...] = ("JLC04161H-3313", "JLC04161H-7628")
+STACKUP_ID_CHOICES: tuple[str, ...] = (
+    "JLC04161H-3313",
+    "JLC04161H-7628",
+    "JLC041621-3313",
+    "JLC041622-3313",
+)
 STACKUP_ID_HELP = (
     "Verify this factory construction against actual PCB layers and bundle ordering metadata"
+)
+USE_PROJECT_RULES_HELP = (
+    "Use the sibling KiCad project's native rules. Verify the exported copper against the saved PCB. "
+    "The target manufacturer still selects package formats and preflight checks. "
+    "Use --no-silk-fix to preserve the authored silkscreen as well."
 )
 # Likewise shared with the unified ``kct export`` subparser (Issue #10492).
 VERIFY_REVIEWED_COPPER_HELP = (
@@ -36,6 +47,55 @@ VERIFY_REVIEWED_COPPER_HELP = (
     "Changed copper withholds the package, leaves the checked-out sources untouched and "
     "writes a diagnostic report beside the output directory; the manifest names the "
     "reviewed PCB by SHA-256. Cannot be combined with --no-gerbers"
+)
+# Likewise shared with the unified ``kct export`` subparser (Issues #10995, #11008).
+EXPOSED_SPACE_SCREEN_HELP = (
+    "Opt in to the exposed_space_screen preflight result (Issue #10995): every "
+    "different-net gap on each exposed face of the shipped Gerber copper whose "
+    "finished bound falls below its target. One tolerance model is given: a percentage "
+    "conductor-space reduction (--exposed-space-reduction), bound = nominal_gap_mm * "
+    "(1 - PCT/100), or an absolute edge allowance (--exposed-space-edge-allowance), "
+    "never both. Each named net pair is judged against the larger of its two nets' "
+    "net-class clearances from the board's .kicad_pro, and at least the explicit "
+    "--exposed-space-target. The bound is a project routing target, not creepage, "
+    "insulation certification or order acceptance: a layout target, not an insulation "
+    "verdict. The supplier's submitted-artwork minimum and track-width tolerances are "
+    "separate inputs. All four --exposed-space-* options are required together for the "
+    "percentage model, and the three edge options for the absolute one; a standard export "
+    "does not run it"
+)
+EXPOSED_SPACE_REDUCTION_HELP = (
+    "The fabricator's conductor-space reduction in percent, strictly between 0 and 100 "
+    "(Issue #10995); needs --exposed-space-target, --exposed-space-reduction-source and "
+    "--exposed-space-target-source, and cannot be combined with --exposed-space-edge-allowance"
+)
+EXPOSED_SPACE_TARGET_HELP = (
+    "The finished different-net gap the project asks for, in mm, positive and finite: a "
+    "floor every pair is held to, which a net class with a larger clearance raises. "
+    "Required with --exposed-space-reduction (Issue #10995); optional with "
+    "--exposed-space-edge-allowance, which without it is judged against net classes alone"
+)
+EXPOSED_SPACE_REDUCTION_SOURCE_HELP = (
+    "Where --exposed-space-reduction comes from: the supplier's document or URL (Issue #10995)"
+)
+EXPOSED_SPACE_TARGET_SOURCE_HELP = (
+    "Where --exposed-space-target comes from, e.g. the project's routing class (Issue #10995)"
+)
+EXPOSED_SPACE_EDGE_ALLOWANCE_HELP = (
+    "The fabricator's absolute etch allowance in mm, positive and finite (zero is refused): "
+    "an outward movement of each opposing copper edge (Issue #11008). Needs "
+    "--exposed-space-edge-interpretation and --exposed-space-edge-source, and cannot be "
+    "combined with --exposed-space-reduction"
+)
+EXPOSED_SPACE_EDGE_INTERPRETATION_HELP = (
+    "What --exposed-space-edge-allowance displaces, stated by you and never inferred from "
+    "the supplier's label: per_edge moves each of the two opposing copper edges inward "
+    "(bound = nominal_gap_mm - 2 * MM) or whole_gap comes off the gap as a whole "
+    "(bound = nominal_gap_mm - MM). No default (Issue #11008)"
+)
+EXPOSED_SPACE_EDGE_SOURCE_HELP = (
+    "Where --exposed-space-edge-allowance and its interpretation come from: the supplier's "
+    "site matrix, document or URL, and how it labels the tolerance (Issue #11008)"
 )
 
 
@@ -147,6 +207,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Skip KiCad project ZIP creation",
     )
+    parser.add_argument("--use-project-rules", action="store_true", help=USE_PROJECT_RULES_HELP)
     parser.add_argument(
         "--no-ampacity-rules",
         action="store_true",
@@ -346,6 +407,58 @@ def build_parser() -> argparse.ArgumentParser:
         help=VERIFY_REVIEWED_COPPER_HELP,
     )
     parser.add_argument(
+        "--exposed-space-reduction",
+        dest="exposed_space_reduction_pct",
+        type=float,
+        default=None,
+        metavar="PCT",
+        help=EXPOSED_SPACE_SCREEN_HELP + ". " + EXPOSED_SPACE_REDUCTION_HELP,
+    )
+    parser.add_argument(
+        "--exposed-space-target",
+        dest="exposed_space_target_mm",
+        type=float,
+        default=None,
+        metavar="MM",
+        help=EXPOSED_SPACE_TARGET_HELP,
+    )
+    parser.add_argument(
+        "--exposed-space-reduction-source",
+        dest="exposed_space_reduction_source",
+        default=None,
+        metavar="TEXT",
+        help=EXPOSED_SPACE_REDUCTION_SOURCE_HELP,
+    )
+    parser.add_argument(
+        "--exposed-space-target-source",
+        dest="exposed_space_target_source",
+        default=None,
+        metavar="TEXT",
+        help=EXPOSED_SPACE_TARGET_SOURCE_HELP,
+    )
+    parser.add_argument(
+        "--exposed-space-edge-allowance",
+        dest="exposed_space_edge_allowance_mm",
+        type=float,
+        default=None,
+        metavar="MM",
+        help=EXPOSED_SPACE_EDGE_ALLOWANCE_HELP,
+    )
+    parser.add_argument(
+        "--exposed-space-edge-interpretation",
+        dest="exposed_space_edge_interpretation",
+        default=None,
+        metavar="per_edge|whole_gap",
+        help=EXPOSED_SPACE_EDGE_INTERPRETATION_HELP,
+    )
+    parser.add_argument(
+        "--exposed-space-edge-source",
+        dest="exposed_space_edge_source",
+        default=None,
+        metavar="TEXT",
+        help=EXPOSED_SPACE_EDGE_SOURCE_HELP,
+    )
+    parser.add_argument(
         "--format",
         dest="output_format",
         default="text",
@@ -372,6 +485,7 @@ def build_manufacturing_config(
     include_report: bool = True,
     include_project_zip: bool = True,
     emit_ampacity_rules: bool = True,
+    emit_drc_constraints: bool = True,
     auto_lcsc: bool = True,
     no_spec: bool = False,
     spec_path: Path | None = None,
@@ -397,6 +511,7 @@ def build_manufacturing_config(
     silk_fix: bool = True,
     via_land_overlap: bool = False,
     verify_reviewed_copper: bool = False,
+    exposed_space: Tolerance | None = None,
 ) -> ManufacturingConfig:
     """Build the ``PreflightConfig`` + ``ManufacturingConfig`` ``kct export`` uses.
 
@@ -446,6 +561,7 @@ def build_manufacturing_config(
         include_report=include_report,
         include_project_zip=include_project_zip,
         emit_ampacity_rules=emit_ampacity_rules,
+        emit_drc_constraints=emit_drc_constraints,
         auto_lcsc=auto_lcsc,
         no_spec=no_spec,
         spec_path=spec_path,
@@ -463,6 +579,7 @@ def build_manufacturing_config(
         silk_fix=silk_fix,
         via_land_overlap=via_land_overlap,
         verify_reviewed_copper=verify_reviewed_copper,
+        exposed_space=exposed_space,
     )
 
 
@@ -526,10 +643,52 @@ def run_export(args: argparse.Namespace) -> int:
     # library refuses the same combination for callers that build the config
     # themselves.
     verify_reviewed_copper = getattr(args, "verify_reviewed_copper", False)
+    use_project_rules = getattr(args, "use_project_rules", False)
+    if use_project_rules and not pcb_path.with_suffix(".kicad_pro").is_file():
+        print(
+            f"Error: --use-project-rules needs {pcb_path.with_suffix('.kicad_pro')}",
+            file=sys.stderr,
+        )
+        return 1
+    if use_project_rules and not args.no_gerbers:
+        verify_reviewed_copper = True
     if verify_reviewed_copper and args.no_gerbers:
         print(
             "Error: --verify-reviewed-copper compares the package's Gerber copper with the "
             "saved board, so it cannot be combined with --no-gerbers.",
+            file=sys.stderr,
+        )
+        return 1
+
+    # Issues #10995 / #11008: refused here, before any output directory exists.
+    # The screen has no defaults, so a partial, mixed or invalid specification
+    # is an error rather than a measurement that silently ran on a guess.
+    from kicad_tools.export.exposed_space_screen import EdgeAllowance, opt_in_spec
+
+    try:
+        exposed_space = opt_in_spec(
+            getattr(args, "exposed_space_reduction_pct", None),
+            getattr(args, "exposed_space_target_mm", None),
+            getattr(args, "exposed_space_reduction_source", None),
+            getattr(args, "exposed_space_target_source", None),
+            getattr(args, "exposed_space_edge_allowance_mm", None),
+            getattr(args, "exposed_space_edge_interpretation", None),
+            getattr(args, "exposed_space_edge_source", None),
+        )
+    except ValueError as exc:
+        print(f"Error: --exposed-space-*: {exc}", file=sys.stderr)
+        return 1
+    if (
+        isinstance(exposed_space, EdgeAllowance)
+        and exposed_space.target_mm is None
+        and not pcb_path.with_suffix(".kicad_pro").is_file()
+    ):
+        # Without an explicit floor the pairs are judged against net classes, so
+        # there must be a project to read them from.
+        print(
+            f"Error: --exposed-space-*: an edge allowance with no --exposed-space-target is "
+            f"judged against net classes, so it needs {pcb_path.with_suffix('.kicad_pro')} "
+            "(or --exposed-space-target and --exposed-space-target-source)",
             file=sys.stderr,
         )
         return 1
@@ -546,6 +705,7 @@ def run_export(args: argparse.Namespace) -> int:
         include_report=not args.no_report,
         include_project_zip=not args.no_project_zip,
         emit_ampacity_rules=not getattr(args, "no_ampacity_rules", False),
+        emit_drc_constraints=not use_project_rules,
         auto_lcsc=args.auto_lcsc and not args.no_auto_lcsc,
         no_spec=getattr(args, "no_spec", False),
         spec_path=spec_path,
@@ -571,6 +731,7 @@ def run_export(args: argparse.Namespace) -> int:
         silk_fix=not getattr(args, "no_silk_fix", False),
         via_land_overlap=getattr(args, "via_land_overlap", False),
         verify_reviewed_copper=verify_reviewed_copper,
+        exposed_space=exposed_space,
     )
 
     pkg = ManufacturingPackage(

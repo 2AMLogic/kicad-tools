@@ -2,6 +2,65 @@
 
 Sections moved byte-for-byte from [WORK_LOG.md](../WORK_LOG.md) by `loom-daemon work-docs archive`.
 
+### 2026-09-30
+
+- **PR #5850**: fix(router): reserve a stitch-via site per plane-net pad before routing (#5700)
+- **PR #5849**: docs(ecosystem): re-evaluate tscircuit, register its autorouter
+- **Issue #5843** (closed): Ecosystem registry: CLI silently drops unmapped categories; GitLab SPDX normalization is case-wrong
+- **PR #5846**: fix(ecosystem): guard CLI category listing and fix GitLab SPDX casing
+- **Issue #5815** (closed): label LVS: preserve sheet-qualified local net identities instead of reporting false mismatches
+- **PR #5844**: fix(lvs): walk every placement of a repeated sheet, with its own refs
+- **Issue #5839** (closed): feat: ecosystem registry — track related projects and where kicad-tools sits
+- **PR #5840**: feat(ecosystem): add tracked registry of related projects with drift detection
+- **Issue #5820** (closed): kct mcp serve should name the [mcp] extra when its dependencies are missing
+- **PR #5836**: fix: name the mcp extra when kicad_tools.mcp.server import fails
+- **Issue #5837** (closed): champion-epic.md Phase Progression's child-issue query misses title-prefix and prose-only phase issues
+- **PR #5838**: docs(loom): widen champion-epic phase queries to title-prefix children
+- **Issue #5826** (closed): Reconcile PR #5824 vs main's sheet-qualified LVS fix (b96acde2) — both have verified correctness bugs
+- **PR #5835**: fix: reconcile sheet-qualified LVS across #5809 and PR #5824 (#5826)
+- **Issue #5817** (closed): physical-gap: support filled footprint copper polygons used by standard net ties
+- **PR #5834**: fix(physical-gap): model filled and stroked footprint copper polygons
+- **Issue #5813** (closed): Feature: readiness should collect legitimate project dependencies outside the PCB directory
+- **PR #5830**: feat(readiness): collect project dependencies outside the PCB directory
+- **Issue #5818** (closed): native mask geometry: accept geometry-neutral silk_clearance rule context
+- **PR #5833**: fix: accept geometry-neutral silk_clearance in native mask rule context
+- **Issue #5810** (closed): CLI parser drift: kct check rejects mixed-copper values (--copper outer=X,inner=Y)
+- **PR #5831**: fix: kct check accepts keyed --copper outer=X,inner=Y
+- **Issue #5812** (closed): readiness: engine fingerprint records consumer repository HEAD for a dependency installed in its venv
+- **PR #5832**: fix: bind readiness engine fingerprint to kct's own provenance, not the venv's host repo
+- **Issue #5814** (closed): mask-to-copper: source guard rejects freshly loaded KiCad 10 name-only nets
+- **PR #5828**: fix: canonicalize both sides of the mask-to-copper source guard
+- **Issue #5811** (closed): check: polygonal silkscreen is silently omitted from clearance geometry
+- **PR #5829**: fix: model polygon silkscreen in the silk clearance geometry
+- **Issue #5816** (closed): readiness: unified CLI omits --generate and --verify supported by standalone runner
+- **PR #5827**: fix(cli): forward --generate/--verify to kct readiness
+- **Issue #5809** (closed): LVS: root-sheet local net names produce false label mismatches against KiCad-created PCB bindings
+- **PR #5823**: fix: sheet-qualify local net identities in label LVS (#5809)
+- **Issue #5804** (closed): Move jsonschema from core to mcp extra: only used by MCP server
+- **PR #5821**: chore(deps): move jsonschema from core dependencies to the mcp extra
+- **Issue #5807** (closed): readiness: HV isolation subcheck accepts unverified text as passing audit evidence
+- **PR #5822**: fix(readiness): bind the HV isolation gate to a measured audit, not free text
+- **Issue #5808** (closed): create-pcb: ignores project fp-lib-table and exits successfully after omitting required components
+- **PR #5819**: fix: create-pcb resolves footprints via project fp-lib-table, fails loudly on drops
+
+### 2026-09-29
+
+- **PR #5806**: chore(loom): pin #5783's lease-guard files so resync stops failing
+- **PR #5799**: docs(research): benchmark KRT on boards 04/05/07 and fix the harness timeout leak
+- **Issue #5790** (closed): research: extend KRT benchmark to boards 04/05/07 (fanout, length-matching, dense bundles) + fix reproduce command
+- **PR #5797**: fix(router): default kct route to reserve declared plane layers from signal
+- **PR #5796**: chore(claude): fix malformed ./scripts/** Bash permission rules
+- **PR #5794**: fix(router): exclude already-connected nets from --preserve-existing route set
+- **PR #5793**: chore(loom): discover_epic_children gains a title-prefix epic-child source
+- **PR #5792**: chore(loom): scope sweep-lease peer check to same-issue, add worktree co-occupancy guard
+- **Issue #5791** (closed): champion-common.md: discover_epic_children misses title-prefix-only phase issues (recurred on #5774 and #5784)
+- **Issue #5789** (closed): kct route routes signals on declared reference-plane layers by default (board 06: 22.8 mm on In1.Cu); default --reserve-plane-layers on
+- **Issue #5788** (closed): kct route --preserve-existing re-routes already-complete nets and drops their copper (board 06a: 64/64 LVDS segments lost)
+- **Issue #5783** (closed): loom: sweep-lease mechanism failed to prevent 4-way concurrent claim + worktree collision on issue #5781
+- **PR #5780**: ci(release): tag merged release SHA, GitHub Release, PyPI check (#5777)
+- **Issue #5777** (closed): [Epic #5774] Phase 3: tag merged SHA, publish via workflow_call, GitHub Release on release-PR merge
+- **Issue #5774** (closed): Epic: automated daily releases through CI
+
 ### 2026-09-28
 
 - **PR #5782**: docs(research): compare and benchmark KiCadRoutingTools vs kct route (#5781)
