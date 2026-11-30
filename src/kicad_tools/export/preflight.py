@@ -2877,10 +2877,12 @@ class PreflightChecker:
 
             copper_pads = _copper_smd_pads(fp)
             entry_pair = entries.get(fp.reference)
-            has_declared_pattern = entry_pair is not None and (
-                entry_pair[1].land_pattern is not None or entry_pair[0] in spec_errors.land_patterns
+            has_applicable_pattern = entry_pair is not None and (
+                entry_pair[1].land_pattern is not None
+                or entry_pair[0] in spec_errors.land_patterns
+                or entry_pair[1].part.strip() in patterns_by_mpn
             )
-            if len(copper_pads) != 2 and not has_declared_pattern:
+            if len(copper_pads) != 2 and not has_applicable_pattern:
                 continue
 
             mpn: str | None = None
