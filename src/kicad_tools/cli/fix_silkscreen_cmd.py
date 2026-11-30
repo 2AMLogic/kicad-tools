@@ -40,6 +40,7 @@ from collections import Counter
 from dataclasses import asdict
 from pathlib import Path
 
+from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.drc.repair_silkscreen import (
     HoleClearanceRepairResult,
     PadClearanceRepairResult,
@@ -561,6 +562,7 @@ Examples:
     parser.add_argument("pcb", help="Path to .kicad_pcb file")
     parser.add_argument(
         "--mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default="jlcpcb",
         help="Manufacturer to use for design rules (default: jlcpcb)",
