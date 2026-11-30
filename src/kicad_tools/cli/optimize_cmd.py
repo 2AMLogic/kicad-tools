@@ -398,6 +398,7 @@ def _run_pour_slot_pass(
     rules_from: Path | None,
     pack: bool = False,
     mask_screen: Any | None = None,
+    movable_nets: set[str] | None = None,
 ) -> dict:
     """Run the refereed pour-slot cleanup on the written board (Issue #8440).
 
@@ -451,7 +452,9 @@ def _run_pour_slot_pass(
                         score[f"mask_to_copper@{key}"] = n
             return score
 
-    result = cleanup_pour_slots(pcb, clearances, referee=referee, pack=pack)
+    result = cleanup_pour_slots(
+        pcb, clearances, referee=referee, pack=pack, movable_nets=movable_nets
+    )
     if mask_screen is not None and mask_status == "off":
         # Nothing was attempted (no resolvable pair, or kicad-cli could not
         # run the baseline), so the referee never screened: report what it
@@ -1471,6 +1474,9 @@ def _run_optimization(args: argparse.Namespace, files: contextlib.ExitStack) -> 
                 Path(args.project) if args.project else None,
                 pack=args.pour_slots_pack,
                 mask_screen=mask_screen,
+                movable_nets={row.net for row in stats.per_net}
+                if args.net or args.net_pattern
+                else None,
             )
         except Exception as exc:
             if candidate == destination:

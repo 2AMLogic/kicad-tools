@@ -162,8 +162,8 @@ def test_reroute_derives_a_replacement_from_the_board(tmp_path: Path):
 def test_reference_geometry_is_untouched(tmp_path: Path):
     pcb, _result, _old, _new = _reroute(tmp_path, _ok)
     reference = _load(tmp_path)
-    assert [(s.start, s.end) for s in _net(pcb, "USB_MCU_D-")] == [
-        (s.start, s.end) for s in _net(reference, "USB_MCU_D-")
+    assert [(s.uuid, s.start, s.end) for s in _net(pcb, "USB_MCU_D-")] == [
+        (s.uuid, s.start, s.end) for s in _net(reference, "USB_MCU_D-")
     ]
     for ref, num in VCC_PADS:
         assert _pad_land(pcb, ref, num).equals(_pad_land(reference, ref, num))
@@ -193,7 +193,8 @@ def test_illegal_candidate_retains_the_original(tmp_path: Path):
     assert (result.rerouted, result.changed) == (0, False)
     assert result.left_alone == 1
     assert result.left_alone_reasons == [
-        "endpoint on a pad; reroute referee rejected (clearance +1)"
+        "endpoint on a pad; reroute USB_MCU_D-: no same-net track outside every pad to join"
+        " / VCC: referee rejected (clearance +1)"
     ]
     assert not old and not new  # the original connection, untouched
     assert 1 < len(calls) <= 1 + _REROUTE_REFEREE_TRIES
@@ -209,7 +210,8 @@ def test_disconnected_candidate_retains_the_original(tmp_path: Path):
     _pcb, result, old, new = _reroute(tmp_path, referee)
     assert not result.changed and result.left_alone == 1
     assert result.left_alone_reasons == [
-        "endpoint on a pad; reroute referee rejected (unconnected +1)"
+        "endpoint on a pad; reroute USB_MCU_D-: no same-net track outside every pad to join"
+        " / VCC: referee rejected (unconnected +1)"
     ]
     assert not old and not new
 
@@ -226,7 +228,7 @@ def test_no_same_net_copper_on_the_layer_retains_the_original(tmp_path: Path):
     assert (result.rerouted, result.changed) == (0, False)
     assert result.left_alone == 1
     (why,) = result.left_alone_reasons
-    assert why.startswith("endpoint on a pad; reroute no VCC ") and "U1.2" in why
+    assert "VCC: no VCC pad on F.Cu beside U1.2" in why
     assert not old and not new
     # Neither pad-ended run produces a candidate, so none reaches the referee.
     assert len(calls) == 1
@@ -278,11 +280,23 @@ def test_cli_pass_reports_and_saves_the_reroute(tmp_path: Path, no_native):
     assert _pads_share_one_island(saved)
 
 
-def test_cli_text_summary_names_the_reroute(tmp_path: Path, capsys, no_native):
+@pytest.mark.parametrize(
+    ("selector", "rerouted"),
+    [
+        ([], True),
+        (["--net", "VCC"], True),
+        (["--net-pattern", "VC*"], True),
+        (["--net", "USB_MCU_D-"], False),
+        (["--net-pattern", "USB*"], False),
+        (["--net-pattern", "vc*"], False),
+    ],
+)
+def test_cli_reroutes_only_selected_copper(tmp_path: Path, capsys, no_native, selector, rerouted):
     from kicad_tools.cli import main
 
     board = tmp_path / "board.kicad_pcb"
     board.write_text(BOARD)
+    original = _geometry(PCB.load(board))
     argv = [
         "optimize-traces",
         str(board),
@@ -294,11 +308,40 @@ def test_cli_text_summary_names_the_reroute(tmp_path: Path, capsys, no_native):
         "--no-staircase",
         "--no-pull-tight",
         "--no-detour",
+        *selector,
     ]
     assert main(argv) == 0
     out = capsys.readouterr().out
-    assert "1 rerouted, " in out and "(1 -> 0 slot pairs)" in out
-    assert "  rerouted: VCC approach to U1.2 rerouted: " in out
+    saved = _geometry(PCB.load(board))
+    assert [s for s in saved if s[2] == "USB_MCU_D-"] == [
+        s for s in original if s[2] == "USB_MCU_D-"
+    ]
+    if rerouted:
+        assert "1 rerouted, " in out and "(1 -> 0 slot pairs)" in out
+        assert "  rerouted: VCC approach to U1.2 rerouted: " in out
+        assert saved != original
+    else:
+        assert "1 left alone (1 -> 1 slot pairs)" in out
+        assert saved == original
+
+
+def test_unroutable_junctions_report_the_attempted_nets(tmp_path: Path, monkeypatch):
+    from kicad_tools.router import link_router
+
+    attempts = []
+
+    def no_route(_board, _number, name, *args, **kwargs):
+        attempts.append(name)
+        return None
+
+    monkeypatch.setattr(link_router, "route_link", no_route)
+    pcb, result, removed, added = _reroute(tmp_path, _ok)
+    assert not removed and not added
+    assert set(attempts) == {"VCC"}
+    (reason,) = result.left_alone_reasons
+    assert f"VCC: no routable approach to the offered junctions ({len(attempts)} tried)" in reason
+    assert "USB_MCU_D-" in reason
+    assert {s.uuid for s in pcb.segments} == {s.uuid for s in _load(tmp_path).segments}
 
 
 # -- native controls -------------------------------------------------------

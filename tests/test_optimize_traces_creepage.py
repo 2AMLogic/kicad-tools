@@ -426,6 +426,7 @@ def test_finished_board_that_regresses_after_refill_reverts_to_input(
     assert pour.call_count == 1 and pour.call_args.kwargs == {
         "pack": False,
         "mask_screen": None,
+        "movable_nets": None,
     }
     data = json.loads(capsys.readouterr().out)
     assert out.read_bytes() == pcb.read_bytes() == original
@@ -474,6 +475,7 @@ def test_public_command_reports_successful_pour_pass(pcb, vmap, tmp_path, capsys
     assert pour.call_count == 1 and pour.call_args.kwargs == {
         "pack": pack,
         "mask_screen": None,
+        "movable_nets": None,
     }
     data = json.loads(capsys.readouterr().out)
     assert data["saved"] and data["pour_slots"] == summary

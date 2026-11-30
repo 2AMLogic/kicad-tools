@@ -532,6 +532,7 @@ def _repitch_bus(
     runs: list,
     bus_pairs: list[PourSlotPair],
     pads: list,
+    movable_nets: set[str] | None = None,
 ) -> tuple[list | None, str | None]:
     """Try to re-pitch ``runs`` jointly.
 
@@ -580,6 +581,9 @@ def _repitch_bus(
         for run, d in zip(runs, deltas, strict=True):
             if abs(d) < MIN_SHIFT_MM:
                 continue
+            if movable_nets is not None and run.net_name not in movable_nets:
+                why = "bus re-pitch would move an unselected net"
+                break
             sub, why = _plan_shift(pcb, run, n[0] * d, n[1] * d, pads)
             if why:
                 break
@@ -656,6 +660,29 @@ def _reroute_rules(
     return LinkRouteRules(trace_width=mover.width, clearance=floor)
 
 
+def _add_approach(
+    pcb: Any, segments: list[tuple[float, float, float, float, str]], mover: Any
+) -> list:
+    """Place the candidate geometry at the width and net of the run it replaces."""
+    added: list = []
+    try:
+        for x1, y1, x2, y2, layer in segments:
+            added.extend(
+                pcb.add_trace(
+                    (x1, y1),
+                    (x2, y2),
+                    width=mover.width,
+                    layer=layer,
+                    net=mover.net_name,
+                    dedupe=False,
+                )
+            )
+    except Exception:
+        pcb.remove_segments(added)
+        raise
+    return added
+
+
 def _reroute_pad_run(
     pcb: Any,
     mover: Any,
@@ -679,6 +706,7 @@ def _reroute_pad_run(
     ``(None, None, reason)`` when nothing passed, or ``(None, None, None)``
     when the run does not end inside a same-net pad and nothing was tried.
     """
+    from copy import deepcopy
     from dataclasses import replace
 
     from shapely.geometry import Point
@@ -707,25 +735,19 @@ def _reroute_pad_run(
     rules = _reroute_rules(pcb, mover, pair, clearances)
     origin = pcb.board_origin
 
-    def restore() -> None:
-        pcb.add_trace(
-            mover.start, mover.end, width=mover.width, layer=layer, net=net_name, dedupe=False
-        )
-
-    # Cut the run first so the search cannot simply follow its old line, and
-    # so the pad's island is whatever the cut leaves behind.
-    pcb.remove_segments([mover])
-    source = terminal_for_pad(pcb, ref, number)
+    # Cutting and re-adding a refused track mints a new KiCad UUID. Search
+    # on a copy so a later accepted edit can safely save the original board.
+    trial = deepcopy(pcb)
+    trial.remove_segments([mover])
+    source = terminal_for_pad(trial, ref, number)
     if source is None or layer not in source.layers:
-        restore()
         return None, None, f"pad {ref}.{number} has no modelled land on {layer}"
     if source.exact_pad_lands is not None:
         lands = {ly: g for ly, g in source.exact_pad_lands.items() if ly in source.layers}
         if not lands:
-            restore()
             return None, None, f"pad {ref}.{number} has no exact land on {layer}"
         source = replace(source, layers=lands)
-    model = _build_model(pcb)
+    model = _build_model(trial)
     components = net_components(model, net_number)
     own = next(
         (
@@ -737,20 +759,18 @@ def _reroute_pad_run(
     )
     rest = [comp for i, comp in enumerate(components) if i != own]
     if own is None or not rest:
-        restore()
         return None, None, f"no {net_name} copper left to join {ref}.{number} to"
     target = rest[0]  # the net's largest island, largest first
     if layer not in target:
-        restore()
         return None, None, f"no {net_name} copper on {layer} to join {ref}.{number} to"
     # A same-net pad on that island anchors the junction search: its tracks
     # are the ones electrically connected to the net body the pad must reach.
     destination, best = None, math.inf
-    for fp in pcb.footprints:
+    for fp in trial.footprints:
         for pad in fp.pads:
             if pad.net_number != net_number or (fp.reference, str(pad.number)) == fixed:
                 continue
-            terminal = terminal_for_pad(pcb, fp.reference, str(pad.number))
+            terminal = terminal_for_pad(trial, fp.reference, str(pad.number))
             if terminal is None or layer not in terminal.layers:
                 continue
             land = terminal.layers[layer]
@@ -760,14 +780,12 @@ def _reroute_pad_run(
             if d < best:
                 destination, best = terminal, d
     if destination is None:
-        restore()
         return None, None, f"no {net_name} pad on {layer} beside {ref}.{number} to route to"
-    pad_areas, _ = _junction_pad_areas(pcb, model, destination)
+    pad_areas, _ = _junction_pad_areas(trial, model, destination)
     if not pad_areas:
-        restore()
         return None, None, "pad mask openings are not modelled"
     sites = junction_sites(
-        pcb,
+        trial,
         model,
         net_number,
         destination,
@@ -777,8 +795,9 @@ def _reroute_pad_run(
         allowed_layers=[layer],
         pad_areas=pad_areas,
     )
-    last_why = "no same-net track outside every pad to join"
+    reached = 0
     refereed = 0
+    referee_reason = None
     for _dist, seg, raw in sites:
         # The junction as the writer stores it: on the host's own end when it
         # is one, else the nearest file-representable point on its centreline.
@@ -795,7 +814,7 @@ def _reroute_pad_run(
             continue
         goal = LinkTerminal(f"junction {layer}", site, {layer: Point(site)})
         route = route_link(
-            pcb,
+            trial,
             net_number,
             net_name,
             source,
@@ -822,17 +841,16 @@ def _reroute_pad_run(
         x, y, _x2, _y2, first = route.segments[0]
         if not source.layers.get(first, Point()).covers(Point((x, y))):
             continue  # must bond inside the pad, not beside it
-        added: list = []
-        for x1, y1, x2, y2, ly in route.segments:
-            added.extend(
-                pcb.add_trace(
-                    (x1, y1), (x2, y2), width=mover.width, layer=ly, net=net_name, dedupe=False
-                )
-            )
-        after = _slots(pcb, clearances)
-        score = referee(pcb) if _reduces_slots(current, after) else None
+        added = _add_approach(trial, route.segments, mover)
+        reached += 1
+        if not _reduces_slots(current, _slots(trial, clearances)):
+            trial.remove_segments(added)
+            continue
+        score = referee(trial)
         if score is not None and _no_worse(score, baseline):
             length = sum(math.hypot(x2 - x1, y2 - y1) for x1, y1, x2, y2, _ in route.segments)
+            added = _add_approach(pcb, route.segments, mover)
+            pcb.remove_segments([mover])
             return (
                 [(mover, added)],
                 score,
@@ -841,16 +859,26 @@ def _reroute_pad_run(
                     f"{length:.2f} mm, joined {net_name} copper at ({site[0]:.2f}, {site[1]:.2f})"
                 ),
             )
-        pcb.remove_segments(added)
-        if score is None:
-            last_why = "no slot-free approach found"
-            continue
+        trial.remove_segments(added)
         refereed += 1
-        last_why = _regressed_reason(score, baseline)
+        referee_reason = (
+            _regressed_reason(score, baseline)
+            if score is not None
+            else "referee unavailable for candidate"
+        )
         if refereed >= _REROUTE_REFEREE_TRIES:
             break
-    restore()
-    return None, None, last_why
+    if referee_reason is not None:
+        return None, None, referee_reason
+    if reached:
+        return (
+            None,
+            None,
+            f"no slot-free approach found (reached {reached} of {len(sites)} offered)",
+        )
+    if sites:
+        return None, None, f"no routable approach to the offered junctions ({len(sites)} tried)"
+    return None, None, "no same-net track outside every pad to join"
 
 
 def cleanup_pour_slots(
@@ -859,8 +887,9 @@ def cleanup_pour_slots(
     *,
     referee: Referee,
     pack: bool = False,
+    movable_nets: set[str] | None = None,
 ) -> PourSlotCleanupResult:
-    """Spread (and, with ``pack=True``, pack) pour-slot pairs in place, refereed per edit."""
+    """Repair pour slots on movable nets, measuring the full board before and after each edit."""
     result = PourSlotCleanupResult()
     pairs = _slots(pcb, netclass_clearances)
     result.pairs_before = result.pairs_after = len(pairs)
@@ -904,7 +933,7 @@ def cleanup_pour_slots(
             if bkey in dead_buses:
                 continue
             bus_step = True
-            done, why = _repitch_bus(pcb, runs, bus_pairs, pads)
+            done, why = _repitch_bus(pcb, runs, bus_pairs, pads, movable_nets)
             if done is not None:
                 after = _slots(pcb, netclass_clearances)
                 score = referee(pcb) if _reduces_slots(current, after) else None
@@ -931,8 +960,14 @@ def cleanup_pour_slots(
         a, b = pair.first, pair.second
         la = math.hypot(a.end[0] - a.start[0], a.end[1] - a.start[1])
         lb = math.hypot(b.end[0] - b.start[0], b.end[1] - b.start[1])
-        mover_order = (1, 0) if lb <= la else (0, 1)  # move the shorter run first
-        for mover_idx in mover_order:
+        mover_order = (b, a) if lb <= la else (a, b)  # move the shorter run first
+        mover_nets = [
+            s.net_name for s in mover_order if movable_nets is None or s.net_name in movable_nets
+        ]
+        if not mover_nets:
+            last_why = "neither net selected for editing"
+        reroute_reasons = []
+        for mover_net in mover_nets:
             for kind in ("spread", "pack") if pack else ("spread",):
                 # An undone attempt re-adds fresh segment objects, so look the
                 # pair up again rather than holding stale references.
@@ -940,14 +975,17 @@ def cleanup_pour_slots(
                     (
                         p
                         for p in _slots(pcb, netclass_clearances)
-                        if not p.unresolved_rules and _pair_key(p) == key
+                        if not p.unresolved_rules
+                        and _pair_key(p) == key
+                        and mover_net in (p.first.net_name, p.second.net_name)
                     ),
                     None,
                 )
                 if cur is None:
                     break
-                pr = (cur.first, cur.second)
-                mover, anchor = pr[mover_idx], pr[1 - mover_idx]
+                mover, anchor = cur.first, cur.second
+                if mover.net_name != mover_net:
+                    mover, anchor = anchor, mover
                 ux, uy = anchor.end[0] - anchor.start[0], anchor.end[1] - anchor.start[1]
                 n = math.hypot(ux, uy)
                 nx, ny = -uy / n, ux / n
@@ -976,15 +1014,9 @@ def cleanup_pour_slots(
                         resolved = True
                         break
                     if note is not None:
-                        why = f"endpoint on a pad; reroute {note}"
+                        reroute_reasons.append(f"{mover_net}: {note}")
                 if why:
-                    # The pack attempt repeats the bare pad refusal; keep the
-                    # reroute's fuller reason rather than overwriting it.
-                    if not (
-                        why == "endpoint on a pad"
-                        and last_why.startswith("endpoint on a pad; reroute")
-                    ):
-                        last_why = why
+                    last_why = why
                     continue
                 if not _clear_of_others(pcb, plan, cur.clearance):
                     last_why = "no clear room for the shifted run"
@@ -1008,6 +1040,8 @@ def cleanup_pour_slots(
         if not resolved:
             dead.add(_pair_key(pair))
             result.left_alone += 1
+            if reroute_reasons:
+                last_why = "endpoint on a pad; reroute " + " / ".join(reroute_reasons)
             result.left_alone_reasons.append(last_why)
 
     result.pairs_after = len(current)
