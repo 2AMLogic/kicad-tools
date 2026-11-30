@@ -548,6 +548,48 @@ def test_reversed_chain_is_reseated_at_its_start():
     ]
 
 
+def test_reversed_chain_with_a_far_leg_keeps_it_and_reseats_the_start():
+    """A chain longer than two legs: the start is re-seated and every later leg survives."""
+    incoming = _chain(
+        [(169.96, 131.0), (170.55, 130.41), (170.55, 126.0), (175.0, 126.0)], 18, "SPEED"
+    )
+    ((legs, candidate),) = _proposals(_speed(), incoming)
+    assert _points_route(candidate) == [
+        (169.96, 131.0),
+        (169.96, 130.0),
+        (170.55, 129.41),
+        (170.55, 126.0),
+        (175.0, 126.0),
+    ]
+    assert _points_route(legs) == _points_route(candidate)[:4]
+    contiguous = all(a.end == b.start for a, b in zip(candidate, candidate[1:], strict=False))
+    assert contiguous and candidate[0].start == incoming[0].start
+    assert candidate[-1].end == incoming[-1].end
+
+
+@pytest.mark.parametrize(
+    "points",
+    [
+        # the axis leg closes on the pad travelling +y, -y, +x and -x
+        [(170.55, 126.0), (170.55, 130.41), (169.96, 131.0)],
+        [(170.55, 136.0), (170.55, 131.59), (169.96, 131.0)],
+        [(165.0, 130.41), (169.37, 130.41), (169.96, 131.0)],
+        [(175.0, 130.41), (170.55, 130.41), (169.96, 131.0)],
+    ],
+    ids=["+y", "-y", "+x", "-x"],
+)
+def test_every_closing_direction_is_reseated(points):
+    router = _speed()
+    incoming = _chain(points, 18, "SPEED")
+    ((legs, candidate),) = _proposals(router, incoming)
+    guard = mask_opening_check(router.grid, JLCPCB_MASK_CLEARANCE, 0.0, JLCPCB_MASK_WARNING)
+    assert guard.defects(candidate) < guard.defects(incoming)
+    assert all(a.end == b.start for a, b in zip(candidate, candidate[1:], strict=False))
+    assert (candidate[0].start, candidate[-1].end) == (incoming[0].start, incoming[-1].end)
+    # the stub enters the pad axis-aligned from the side the chain came from
+    assert (legs[-1].x1 == legs[-1].x2) or (legs[-1].y1 == legs[-1].y2)
+
+
 @pytest.mark.parametrize(
     "points",
     [

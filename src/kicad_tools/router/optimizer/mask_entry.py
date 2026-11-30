@@ -42,7 +42,7 @@ def _stub_length(
 ) -> float | None:
     """The shortest whole-grid-step stub whose far end keeps ``seat_clearance`` from *opening*.
 
-    The stub leaves *centre* along ``-axis``.  The opening is convex and holds
+    *axis* is the signed unit step of the travel; the stub leaves *centre* along ``-axis``.  The opening is convex and holds
     the centre, so the distance from the stepped point to it never decreases;
     a step past the opening's far side is always clear, which bounds the scan.
     """
@@ -65,7 +65,9 @@ def pad_entry_stubs(
     degrees into a true diagonal that ends strictly inside a same-net opening
     on the chain's layer, and the axis leg is a mask defect against that
     opening.  The axis leg must keep at least its own width once the joint has
-    backed off; an end that cannot, or does not, qualify yields nothing.
+    backed off; an end that cannot, or does not, qualify yields nothing.  The
+    caller takes the first proposal it accepts, so a chain defective at both
+    ends is re-seated at one end per optimizer pass.
     """
     from ..quantize import is_45_aligned
 
@@ -73,7 +75,7 @@ def pad_entry_stubs(
         return
     net, layer = segments[0].net, segments[0].layer
     for reverse in (False, True):
-        axis_leg, entry = _reverse_path(segments[-2:]) if reverse else segments[-2:]
+        axis_leg, entry = _reverse_path(segments[:2]) if reverse else segments[-2:]
         if (
             axis_leg.end != entry.start
             or axis_leg.width != entry.width
@@ -94,6 +96,9 @@ def pad_entry_stubs(
         travel = math.copysign(1.0, dx or dy)
         if travel != math.copysign(1.0, ex if axis[0] else ey):
             continue
+        # From here ``axis`` is the signed unit step of the travel, so the stub
+        # and the joint's back-off follow the leg in any of the four directions.
+        axis = (axis[0] * int(travel), axis[1] * int(travel))
         centre = (entry.x2, entry.y2)
         found = guard.entry_opening(*centre, net, layer)
         if found is None:
