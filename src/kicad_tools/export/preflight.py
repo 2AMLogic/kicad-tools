@@ -50,6 +50,7 @@ if TYPE_CHECKING:
         MountingHoleDeclaration,
         ProjectSpec,
         SmdLandPattern,
+        StraightLeadPitch,
         WireTermination,
     )
 
@@ -713,6 +714,93 @@ def _pitch_member_issue(number: str, found: list[Pad], missing_reason: str | Non
     if pad.drill_offset != (0.0, 0.0):
         return f"declared pad {number} has an offset drill; its hole centre is not measured"
     return None
+
+
+def _lead_pair_margin(
+    diametral_gaps: list[Decimal], hole_pitch: Decimal, delta: Decimal, limits: DimensionLimits
+) -> dict:
+    # Each lead centre can translate by half of its diametral gap. The component
+    # can turn freely, so only the distance between centres constrains the pair.
+    low = max(Decimal(0), hole_pitch - delta)
+    high = hole_pitch + delta
+    mismatch = max(high - _decimal_mm(limits.min_mm), _decimal_mm(limits.max_mm) - low)
+    margin = sum(diametral_gaps, Decimal(0)) / 2 - mismatch
+    return {
+        "status": "pass" if min(*diametral_gaps, margin) >= 0 else "fail",
+        "individual_margins_mm": [float(gap) for gap in diametral_gaps],
+        "hole_pitch_interval_mm": [float(low), float(high)],
+        "pitch_margin_mm": float(margin),
+    }
+
+
+def _straight_lead_pair(
+    fp: Footprint,
+    declaration: StraightLeadPitch,
+    mpn: str,
+    per_pad: dict,
+    order: _FinishedHoleOrder,
+    errors: AssemblySpecErrors,
+) -> dict:
+    finding: dict = {
+        "reference": fp.reference,
+        "pads": list(declaration.pads),
+        "mpn": mpn,
+        "drawing": {**declaration.pitch.model_dump(), "source": declaration.source},
+        "status": "unassessed",
+    }
+    gaps = []
+    centers = []
+    for number in declaration.pads:
+        found, missing = _declared_pads(fp, number)
+        reason = _pitch_member_issue(number, found, missing)
+        if reason:
+            return {**finding, "reason": reason}
+        pad = found[0]
+        record = per_pad[fp.reference, number]
+        lead = record.get("lead") or {}
+        if lead.get("shape") != "round":
+            return {**finding, "reason": f"pad {number} needs a verified round component lead"}
+        gaps.append(_decimal_mm(pad.drill) - _decimal_mm(lead["diameter_mm"]))
+        centers.append(tuple(_decimal_mm(c) for c in pad.position))
+    (x1, y1), (x2, y2) = centers
+    pitch = ((x1 - x2) ** 2 + (y1 - y2) ** 2).sqrt()
+    nominal = _lead_pair_margin(gaps, pitch, Decimal(0), declaration.pitch)
+    finding["nominal"] = nominal
+    finding["finished_hole_source"] = order.source
+    finding["finished_pitch_source"] = order.pitch_source
+    missing = (
+        order.fab_mismatch or errors.tolerance or errors.pitch_tolerance or order.pitch_scope_error
+    )
+    if order.lower_mm is None or order.pitch_tolerance is None or missing:
+        fabricated = {
+            "status": "unassessed",
+            "reason": missing or "finished hole diameter and pitch tolerances are both required",
+        }
+    else:
+        fabricated = _lead_pair_margin(
+            [g + _decimal_mm(order.lower_mm) for g in gaps],
+            pitch,
+            _decimal_mm(order.pitch_tolerance),
+            declaration.pitch,
+        )
+    finding["fabricated"] = fabricated
+    # A smaller hole can already fail at nominal centres when the order pitch
+    # is unknown. Report that evidence independently of the full tolerance case.
+    assessed = [nominal, fabricated]
+    if order.lower_mm is not None:
+        at_nominal_pitch = _lead_pair_margin(
+            [g + _decimal_mm(order.lower_mm) for g in gaps], pitch, Decimal(0), declaration.pitch
+        )
+        finding["minimum_holes_at_nominal_pitch"] = at_nominal_pitch
+        assessed.append(at_nominal_pitch)
+    if order.pitch_tolerance is not None and order.lower_mm is None:
+        at_nominal_diameter = _lead_pair_margin(
+            gaps, pitch, _decimal_mm(order.pitch_tolerance), declaration.pitch
+        )
+        finding["nominal_holes_at_finished_pitch"] = at_nominal_diameter
+        assessed.append(at_nominal_diameter)
+    finding["status"] = _combined_status(assessed)
+    return finding
 
 
 def _mounting_pitch_finding(
@@ -1725,7 +1813,11 @@ class PreflightChecker:
             # (Issue #10299).  Runs whenever the board loads: pads without
             # verified lead dimensions report *unassessed* rather than
             # passing silently.
-            results.append(self._check_assembly_lead_fit())
+            lead_fit = self._check_assembly_lead_fit()
+            results.append(lead_fit)
+            pair_fit = self._check_assembly_lead_pitch(lead_fit)
+            if pair_fit is not None:
+                results.append(pair_fit)
             # MPN-specific two-terminal SMD land-pattern check (Issue #10505).
             results.append(self._check_assembly_smd_land_pattern())
             results.append(self._check_assembly_mounting_hole_fit())
@@ -2439,6 +2531,65 @@ class PreflightChecker:
             message=message,
             details="\n".join(lines),
             data=data,
+        )
+
+    def _check_assembly_lead_pitch(self, lead_fit: PreflightResult) -> PreflightResult | None:
+        """Check simultaneous insertion of the specified pairs of straight round leads."""
+        spec, errors, entries = self._assembly_assignments()
+        declared = {
+            ref: (index, entry)
+            for ref, (index, entry) in entries.items()
+            if entry.lead_pitch is not None or index in errors.lead_pitch
+        }
+        if not declared or self._pcb is None:
+            return None
+        order = self._finished_hole_order(spec)
+        footprints = {fp.reference: fp for fp in self._pcb.footprints}
+        per_pad = {(r["reference"], r["pad"]): r for r in (lead_fit.data or {}).get("pads", [])}
+        pairs = []
+        for ref, (index, entry) in declared.items():
+            fp = footprints.get(ref)
+            if fp is not None and fp.dnp:
+                continue
+            if index in errors.lead_pitch or fp is None or entry.lead_pitch is None:
+                pairs.append(
+                    {
+                        "reference": ref,
+                        "mpn": entry.part,
+                        "status": "unassessed",
+                        "reason": errors.lead_pitch.get(index, "no matching footprint"),
+                    }
+                )
+            else:
+                pairs.append(
+                    _straight_lead_pair(fp, entry.lead_pitch, entry.part, per_pad, order, errors)
+                )
+        if not pairs:
+            return None
+        result = _combined_status(pairs)
+        lines = []
+        for pair in pairs:
+            details = pair.get("reason") or (pair.get("fabricated") or {}).get("reason")
+            margins = [
+                f"{k} {pair[k]['pitch_margin_mm']:+.4f} mm"
+                for k in (
+                    "nominal",
+                    "minimum_holes_at_nominal_pitch",
+                    "nominal_holes_at_finished_pitch",
+                    "fabricated",
+                )
+                if "pitch_margin_mm" in pair.get(k, {})
+            ]
+            lines.append(
+                f"{pair['reference']} {','.join(pair.get('pads', []))} [{pair['mpn']}]: {pair['status']} "
+                + ", ".join(margins + ([details] if details else []))
+            )
+        return PreflightResult(
+            name="assembly_lead_pitch",
+            status={"pass": "OK", "fail": "FAIL", "unassessed": "WARN"}[result],
+            message=f"Straight-lead pair fit: {result} ({len(pairs)} assessed or declared pairs)",
+            details="\n".join(lines),
+            data={"pairs": pairs},
         )
 
     def _check_assembly_mounting_hole_fit(self) -> PreflightResult:

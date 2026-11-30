@@ -54,6 +54,30 @@ requirements:
 
 This example covers the mounting pattern. For a 10.08 mm pitch with a 10.10 mm drawing maximum, preflight reports a finished upper limit of 10.13 mm and a 0.03 mm overrun. The export manifest records both ends and the source under `assembly_mounting_hole_fit.data.pitch[].fabricated`. An absent or inapplicable tolerance leaves the finished pitch unassessed and keeps the nominal result visible. Verify finished pitch on the physical boards according to the order's inspection requirements.
 
+For radial parts whose drawing specifies the pitch of the component leads, add a
+`lead_pitch` to the BOM assignment. Both named pads need verified round lead
+diameters through `lead` or `pad_leads`.
+
+```yaml
+bom_entries:
+  - ref: C1-C40
+    part: ADCR-S03R0SA256MB
+    lead: {shape: round, diameter_mm: 0.85, source: "Abracon ADCR-S03R0S rev E, p. 2"}
+    lead_pitch:
+      pads: ["1", "2"]
+      pitch: {min_mm: 7.0, max_mm: 8.0}
+      source: "Abracon ADCR-S03R0S rev E, p. 2"
+```
+
+Each round hole allows a straight lead to move by half its diametral clearance.
+The sum of those two distances must cover the worst difference between component
+and hole pitch. Each lead must also fit its own hole. The `assembly_lead_pitch`
+result records nominal fit and the applicable order limits. Supply a sourced
+hole-to-hole pitch tolerance for the selected fabrication process to assess the
+finished pair. An individual hole's position tolerance needs a separate
+engineering interpretation. Check insertion and solder fill on the physical assembly.
+
+
 ## The Editable Project: One Basename, One Working Revision
 
 KiCad opens a project through one basename: `board.kicad_pro` pairs with
