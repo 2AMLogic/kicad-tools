@@ -5,6 +5,7 @@ Footprint validation and repair commands.
 Usage:
     kicad-tools validate-footprints board.kicad_pcb [options]
     kicad-tools fix-footprints board.kicad_pcb [options]
+    kicad-tools footprint promote board.kicad_pcb [options]
 
 Examples:
     # Validate footprints with default clearance (0.15mm)
@@ -24,11 +25,19 @@ Examples:
 
     # Preview fixes without applying
     kicad-tools fix-footprints board.kicad_pcb --dry-run
+
+    # Report groups of identical (edited) footprint instances
+    kicad-tools footprint promote board.kicad_pcb
+
+    # Promote one group into a project-local library and rebind board + schematic
+    kicad-tools footprint promote board.kicad_pcb --apply --group 3f9a2c1b7e0d --name Project:CP_Radial_silk
 """
 
 import argparse
 import json
+import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 from kicad_tools.footprints.fixer import FootprintFix, FootprintFixer
@@ -541,6 +550,282 @@ def main_fix(argv: list[str] | None = None) -> int:
             return 1
 
     return 0
+
+
+# ---------------------------------------------------------------------------
+# kct footprint promote (issue #10903)
+# ---------------------------------------------------------------------------
+
+_PROMOTE_EPILOG = """\
+examples:
+  # report (read-only): groups of identical instances, divergence, library mismatch
+  kct footprint promote board.kicad_pcb
+  kct footprint promote board.kicad_pcb --format json
+
+  # promote one group into a project library; rebinds PCB and schematic together
+  kct footprint promote board.kicad_pcb --apply --group 3f9a2c1b7e0d \\
+      --name Project:CP_Radial_D5.0mm_P2.50mm_silk
+"""
+
+_MAX_SHOWN_DIFFERENCES = 8
+
+_LIBRARY_STATUS_TEXT = {
+    "match": "matches library",
+    "mismatch": "differs from library",
+    "error": "library unreadable",
+    "not_found": "library not found",
+}
+
+
+def _natural(text: str) -> list[object]:
+    return [int(part) if part.isdigit() else part for part in re.split(r"(\d+)", text)]
+
+
+def _degrees(rotation: float) -> str:
+    return f"{rotation:g}\N{DEGREE SIGN}"
+
+
+def _print_differences(title: str, differences, label_before: str, label_after: str) -> None:
+    from kicad_tools.library.promote import format_difference
+
+    print(f"    {title} ({label_before} vs {label_after}):")
+    for diff in differences[:_MAX_SHOWN_DIFFERENCES]:
+        print(f"      - {format_difference(diff, label_before, label_after)}")
+    if len(differences) > _MAX_SHOWN_DIFFERENCES:
+        print(f"      ... and {len(differences) - _MAX_SHOWN_DIFFERENCES} more")
+
+
+def print_promote_report(report) -> None:
+    """Text rendering of a :class:`kicad_tools.library.promote.PromoteReport`."""
+    from kicad_tools.library.promote import report_to_dict
+
+    print(f"Footprint promote report: {report.pcb_path}")
+    print(f"Project root: {report.project_root}")
+    table = report.fp_lib_table if report.fp_lib_table.is_file() else "(no fp-lib-table yet)"
+    print(f"fp-lib-table: {table}")
+    print()
+    if not report.groups:
+        print("No footprints on this board.")
+        return
+    by_lib: dict[str, list] = {}
+    for group in report.groups:
+        by_lib.setdefault(group.lib_id, []).append(group)
+    for lib_id, groups in by_lib.items():
+        total = sum(group.count for group in groups)
+        origin = "project-local" if groups[0].project_local else "library"
+        print(
+            f"{lib_id or '(no library id)'}  ({total} instance{'s' if total != 1 else ''}, {origin})"
+        )
+        for group in groups:
+            flags = ["singleton"] if group.count < 2 else []
+            flags.append(_LIBRARY_STATUS_TEXT[group.library_status])
+            if group.divergent_from:
+                flags.append(f"diverges from group {group.divergent_from}")
+            if group.promotable:
+                flags.append("PROMOTABLE")
+            count = group.count
+            print(
+                f"  group {group.id}  {count} instance{'s' if count != 1 else ''}  [{', '.join(flags)}]"
+            )
+            print(f"    members: {', '.join(sorted(group.references, key=_natural))}")
+            if group.promotable:
+                print(f"    promote from: {group.source} (least placement noise)")
+            sides = Counter(member.side for member in group.members)
+            poses = ", ".join(
+                f"{side_count} {'back' if side == 'B' else 'front'}"
+                for side, side_count in sorted(sides.items())
+            )
+            rotations = ", ".join(_degrees(r) for r in sorted({m.rotation for m in group.members}))
+            print(f"    poses: {poses}; rotations {rotations}")
+            if group.library_status == "mismatch":
+                _print_differences(
+                    "differs from library", group.library_differences, "instance", "library"
+                )
+            if group.divergence:
+                _print_differences(
+                    f"differs from group {group.divergent_from}",
+                    group.divergence,
+                    "that group",
+                    "this",
+                )
+        print()
+    summary = report_to_dict(report)["summary"]
+    print(
+        f"Summary: {summary['footprints']} footprints in {summary['library_ids']} library id(s), "
+        f"{summary['groups']} group(s); {summary['promotable']} promotable, {summary['divergent']} divergent, "
+        f"{summary['singletons']} singleton, {summary['library_mismatches']} differing from their library."
+    )
+    if report.promotable:
+        print("Promote with: kct footprint promote <pcb> --apply --group <id> --name <Lib:Name>")
+    else:
+        print("Nothing to promote: no group of two or more instances differs from its library.")
+
+
+def _print_layer_comparison(result, *, only_differences: bool) -> int:
+    """Print one line per compared instance; returns the number that differ."""
+    differing_count = 0
+    for reference, layers in result.comparisons:
+        differing = [layer for layer in layers if not layer.identical]
+        if differing:
+            differing_count += 1
+        if only_differences and not differing:
+            continue
+        member = next(m for m in result.group.members if m.reference == reference)
+        pose = f"{'back' if member.side == 'B' else 'front'} {_degrees(member.rotation)}"
+        counts = ", ".join(
+            f"{layer.layer} {layer.before_count}"
+            + (f"->{layer.after_count}" if layer.after_count != layer.before_count else "")
+            for layer in layers
+        )
+        print(f"  {reference:<8} {pose:<14} {'DIFFERS' if differing else 'identical':<9} {counts}")
+        for layer in differing:
+            for item in layer.only_before[:3]:
+                print(f"      only on board ({layer.layer}): {item[:120]}")
+            for item in layer.only_after[:3]:
+                print(f"      only from library ({layer.layer}): {item[:120]}")
+    return differing_count
+
+
+def print_apply_result(result, *, dry_run: bool) -> None:
+    """Text rendering of a :class:`kicad_tools.library.promote.ApplyResult`."""
+    if result.group is None or (result.error and not result.comparisons):
+        print(f"Error: {result.error}", file=sys.stderr)
+        return
+    group = result.group
+    print(
+        f"{'Would promote' if dry_run else 'Promoting'} group {group.id} "
+        f"({group.lib_id or '(no library id)'}, {group.count} instances) -> {result.new_lib_id}"
+    )
+    target = result.library_footprint
+    state = "new" if result.library_footprint_created else "overwrite"
+    print(f"Library footprint: {target} ({state}, from {result.source})")
+    if result.fp_lib_table_registered:
+        nickname = result.new_lib_id.split(":", 1)[0]
+        print(
+            f"fp-lib-table: register '{nickname}' -> ${{KIPRJMOD}}/{nickname}.pretty in {result.fp_lib_table}"
+        )
+    print(
+        "Manufacturing-layer comparison (board instance vs library footprint at the instance's pose):"
+    )
+    differing = _print_layer_comparison(result, only_differences=bool(result.differences))
+    print(
+        f"  {len(result.comparisons) - differing} of {len(result.comparisons)} instances identical on every layer"
+    )
+    if result.error:
+        print(f"Error: {result.error}", file=sys.stderr)
+        return
+    if dry_run:
+        print("Dry run: nothing written.")
+        return
+    for line in result.log:
+        if line:
+            print(line)
+
+
+def run_promote(args: argparse.Namespace) -> int:
+    """``kct footprint promote``: report groups of identical instances, or apply one."""
+    from kicad_tools.cli.format_options import emit_json, stdout_to_stderr_when
+    from kicad_tools.library.promote import (
+        apply_promotion,
+        build_report,
+        report_to_dict,
+        result_to_dict,
+    )
+
+    as_json = getattr(args, "format", "text") == "json"
+    pcb_path = Path(args.pcb)
+    if not pcb_path.exists():
+        print(f"Error: File not found: {pcb_path}", file=sys.stderr)
+        return 1
+    try:
+        with stdout_to_stderr_when(as_json):
+            report = build_report(pcb_path)
+    except Exception as e:
+        print(f"Error loading PCB: {e}", file=sys.stderr)
+        return 1
+
+    if not args.apply:
+        if as_json:
+            emit_json(report_to_dict(report))
+        else:
+            print_promote_report(report)
+        return 0
+
+    if not args.group or not args.name:
+        print(
+            "Error: --apply needs --group <id> and --name <Lib:Name>; run the report first",
+            file=sys.stderr,
+        )
+        return 1
+    try:
+        with stdout_to_stderr_when(as_json):
+            result = apply_promotion(
+                report,
+                args.group,
+                args.name,
+                schematic=args.schematic,
+                overwrite=args.overwrite,
+                backup=not args.no_backup,
+                write=not args.dry_run,
+            )
+    except Exception as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    if as_json:
+        emit_json(result_to_dict(result))
+    else:
+        print_apply_result(result, dry_run=args.dry_run)
+    return 0 if result.ok else 1
+
+
+def add_promote_parser(subparsers) -> None:
+    """Register ``footprint promote`` under the ``footprint`` subparsers."""
+    from kicad_tools.cli.format_options import add_format_flag
+
+    parser = subparsers.add_parser(
+        "promote",
+        help="Promote repeated edited footprint instances into a project-local library",
+        description=(
+            "Group the board's footprints by normalized geometry (pads, graphics, models; "
+            "back-side instances de-flipped, every instance un-rotated) and list each group "
+            "with its members, any instance that diverges from its group, and whether the "
+            "group still matches its library footprint. Read-only unless --apply is given."
+        ),
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=_PROMOTE_EPILOG,
+    )
+    parser.add_argument("pcb", help="Path to .kicad_pcb file")
+    parser.add_argument(
+        "--schematic",
+        help="Root .kicad_sch whose Footprint properties are rebound with --apply "
+        "(default: <project root>/<board>.kicad_sch)",
+    )
+    parser.add_argument(
+        "--apply",
+        action="store_true",
+        help="Write the library footprint, register the library and rebind PCB + schematic",
+    )
+    parser.add_argument("--group", help="Group id from the report to promote (with --apply)")
+    parser.add_argument(
+        "--name",
+        help="New footprint as 'Lib:Name', written to <project>/<Lib>.pretty (with --apply)",
+    )
+    parser.add_argument(
+        "--overwrite",
+        action="store_true",
+        help="Replace an existing Lib:Name in the target library",
+    )
+    parser.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="With --apply: run every check and the layer comparison, write nothing",
+    )
+    parser.add_argument(
+        "--no-backup",
+        action="store_true",
+        help="Do not copy each schematic sheet to <sheet>_backup_<stamp>.kicad_sch before the rebind",
+    )
+    add_format_flag(parser)
 
 
 if __name__ == "__main__":

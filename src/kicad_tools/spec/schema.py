@@ -1550,6 +1550,13 @@ class SmdLandPattern(SpecModel):
                     raise ValueError(
                         f"SMD land pattern pads {first_number} and {second_number} overlap"
                     )
+        paste = self.paste
+        if (
+            paste is not None
+            and paste.shape is None
+            and any(target.paste is None and target.shape == "circle" for target in pads.values())
+        ):
+            _require_equal_circle_axes(paste.width_mm, paste.height_mm, "paste aperture")
         return self
 
     @property
