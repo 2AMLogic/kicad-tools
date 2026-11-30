@@ -1121,3 +1121,67 @@ gate goes from 0 / 0 to 0 / 2 and the change is not landable on its own:
   the optimizer declined it.
 
 Each is its own source repair, to land with the guard or before it.
+
+### The acute straight tap squared, 2026-11-30 UTC
+
+Host `loom-crew-1` (16 vCPU shared with other work, 1-minute load 12 to 19),
+pinned kicad-cli 10.0.6 through `KCT_KICAD_DOCKER=1`, C++ router build 80.
+Seed 42 only; seeds 7 and 1337 were not run.
+
+`origin/main` @ `4cdab8175` merged into the guard branch (102 commits, none
+under `boards/05-bldc-motor-controller/`). The public gate on that merge
+saves the 2026-11-29 board byte for byte (SHA-256 `36c52817…`), exits 1 with
+the mask pass skipped (0 errors / 2 warnings, 120 vias, wall 639.5 s) and
+grades the same two warnings, so the base for this increment did not move.
+
+Where the `VM` junction comes from (commit journal of that board): two
+connections leave pad (121.8, 81.0) south-west along one diagonal, and the
+trace optimizer slides each connection's jog into the corner (records 745,
+747), so both diagonals lie on one line and the second connection's vertical
+leg starts at (120.245, 82.555), on the first connection's longer trunk. The
+reconcile then drops the covered diagonal (record 907), which leaves the
+vertical leg tapping the trunk at 45 degrees. The via entry the reconcile
+already squares does not apply: the vertical leg ends in its own via 11 mm
+away, whose perpendicular foot lies far past the 2.9 mm trunk.
+
+The change is in `_square_acute_entries` (`router/optimizer/sibling.py`).
+When the via entry yields nothing, or the branch ends in no via, a route that
+shared a covered escape leg may square a straight tap on a kept trunk of
+another route: the tap moves along the trunk toward the open wedge and the
+branch leaves through a perpendicular stub as long as the wider leg, then
+rejoins its own line. The stub foot keeps half the trunk width from both
+trunk ends; a tap under pad or via copper is left alone, as the rule does not
+report it. The stub and the remainder pass the same gates as the via entry:
+the optimizer's clearance, fab pad gap, mask-opening and pad-escape checks,
+the via gap check, the covered-copper test, and the stationary and contact
+tests over the piece the rewrite removes. On this board the vertical leg
+(120.245, 82.555) to (120.245, 93.635) becomes the stub (120.104, 82.696) to
+(120.245, 82.838) and the remainder (120.245, 82.838) to (120.245, 93.635);
+no other segment or via differs from the guard board.
+
+| Revision | Seed | Route exit | Nets | Connections | Native DRC err / warn / open | ERC | Nightly errors / warnings | Vias | Gate exit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| guard on `4cdab8175` | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 2 | 120 | 1 |
+| guard + squared tap | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 1 | 120 | 1 |
+
+The second row was routed with the harness's exact `kct route` command
+(`--no-cache`, the protocol flags, `--mfr jlcpcb`, `--seed 42`, the
+unattended net-class map), then prepared and graded with the gate's own
+`prepare_for_grading` and `--grade-only` on the pinned toolchain; it is not a
+whole-gate run, so it has no harness wall time (the route log's own total is
+406.7 s and no wall-clock bound fired). Copper and label LVS are clean. Its
+full JLCPCB check reports 5 errors, 2 warnings and 257 infos with complete
+coverage: the five mask errors are unchanged (track entries at U2/13, J3/3,
+U3/7, RV1/2 and R4/2), the `+5V` weld-via warning at U2/16 stays, and the
+`sharp_trace_corner` is gone.
+
+The `nFAULT` B.Cu staircase remains, and the guard with this repair is still
+not landable alone (0 / 1 against main's 0 / 0). Its geometry, measured on
+the same board: the one-bend diagonal lies on the first leg's own line and
+passes 0.1515 mm from the `DRIVER_SLEEP` via at (144.945, 103.385) and
+0.2137 mm from `EN_C`'s parallel diagonal, both at or above the route's
+0.15 mm trace clearance, which is why `kct check` accepts the shortcut. The
+standalone `kct optimize-traces --net nFAULT` leaves the staircase: its grid
+resolves a 0.2 mm trace clearance on a 0.1 mm raster and its exact
+routed-copper check refuses that leg. Which gate refuses it inside the route
+was not isolated here; that needs the live route grid.
