@@ -714,6 +714,7 @@ def screen(
     pairs: list[tuple[str, str]],
     *,
     project: Path | None = None,
+    upper_board: Path | None = None,
     allow_default_rules: bool = False,
     **census_options: Any,
 ) -> dict:
@@ -948,4 +949,11 @@ def screen(
         ]
     receipt["cases"] = audit
     receipt["passed"] = all(case["passed"] for case in audit.values())
+    if upper_board is not None:
+        # Publish complete bytes in one operation, preserving a racing writer or input alias.
+        with tempfile.TemporaryDirectory(dir=upper_board.parent) as output_stage:
+            artifact = Path(output_stage) / "upper.kicad_pcb"
+            artifact.write_bytes(upper.encode("utf-8"))
+            upper_board.hardlink_to(artifact)
+        audit["upper"]["inspection_board"] = str(upper_board)
     return receipt
