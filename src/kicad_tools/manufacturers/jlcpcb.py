@@ -160,9 +160,11 @@ LCSC_LIBRARY = PartsLibrary(
 )
 
 # Complete JLCPCB Profile
-# Enabled four-layer builds returned by JLCPCB's stackup selector (2026-11-29).
+# Four-layer 2 oz outer / 1 oz or 2 oz inner builds at the 1.6 mm ordering
+# thickness, read from JLCPCB's stackup selector (https://jlcpcb.com/impedance)
+# on 2026-11-29. Other thicknesses are not enabled until verified and documented.
 JLCPCB_HEAVY_INNER_ORDERS: dict[tuple[int, float], tuple[tuple[float, float], ...]] = {
-    (4, thickness): ((2.0, 1.0), (2.0, 2.0)) for thickness in (0.8, 1.0, 1.2, 1.6, 2.0)
+    (4, thickness): ((2.0, 1.0), (2.0, 2.0)) for thickness in (1.6,)
 }
 
 JLCPCB_PROFILE = ManufacturerProfile(

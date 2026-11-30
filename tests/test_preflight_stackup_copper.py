@@ -125,3 +125,33 @@ def test_four_layer_heavy_inner_uses_manufacturer_template(
         path.read_text().replace("(general (thickness 1.6))", "(general (thickness 1.37))")
     )
     assert resolve_ordered_copper(PCB.load(path), manufacturer)["status"] == "mismatch"
+
+
+@pytest.mark.parametrize("declared", ["1.589", "1.614", "1.5642"])
+def test_heavy_inner_thickness_matched_within_tolerance(tmp_path, declared):
+    from kicad_tools.export.preflight import resolve_ordered_copper
+    from kicad_tools.schema.pcb import PCB
+
+    path = _pcb(tmp_path, 0.070, 0.061)
+    path.write_text(
+        path.read_text().replace("(general (thickness 1.6))", f"(general (thickness {declared}))")
+    )
+    assert resolve_ordered_copper(PCB.load(path), "jlcpcb")["status"] == "match"
+
+
+def test_heavy_inner_wrong_thickness_message_names_offered_thickness(tmp_path):
+    from kicad_tools.export.preflight import PreflightChecker
+    from kicad_tools.schema.pcb import PCB
+
+    path = _pcb(tmp_path, 0.070, 0.061)
+    path.write_text(
+        path.read_text().replace("(general (thickness 1.6))", "(general (thickness 1.2))")
+    )
+    checker = PreflightChecker.__new__(PreflightChecker)
+    checker._pcb = PCB.load(path)
+    checker.manufacturer = "jlcpcb"
+    result = checker._check_stackup_copper()
+    assert result.status == "FAIL"
+    assert "1.2 mm board thickness" in result.message
+    assert "only at 1.6 mm" in result.details
+    assert "copper_orders_by_size" in result.details

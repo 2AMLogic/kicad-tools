@@ -2,7 +2,14 @@
 
 Select the physical factory construction explicitly when calculating controlled
 impedance or preparing an order. The 1.6 mm stackups below use the supplier's
-finished copper and dielectric dimensions. [JLCPCB stackup selector](https://jlcpcb.com/impedance)
+finished copper and dielectric dimensions, read from the
+[JLCPCB stackup selector](https://jlcpcb.com/impedance). The two 1 / 0.5 oz
+constructions were checked against JLCPCB's primary impedance table on
+2026-09-10; the two 2 oz outer constructions (`JLC041621-3313`,
+`JLC041622-3313`) were read from the selector on 2026-11-29. The 2 / 1 oz and
+2 / 2 oz four-layer orders are enabled at 1.6 mm board thickness only (declared
+thickness within 3 %); other thicknesses fail the `stackup_copper` preflight
+until they are verified and documented.
 
 | Identifier | Ordered outer / inner | Outer copper | Outer prepreg, each | Prepreg εr | Inner copper, each | Core | Core εr |
 |---|---|---:|---:|---:|---:|---:|---:|

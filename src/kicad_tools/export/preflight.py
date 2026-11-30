@@ -161,7 +161,9 @@ def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
 
     Returns a dict with ``layers``, ``stackup_outer_oz`` / ``stackup_inner_oz``
     (``None`` when the board declares no usable stackup), ``profile_options``
-    (list of ``[outer, inner]`` the fab offers for this layer count),
+    (list of ``[outer, inner]`` the fab offers for this layer count at the
+    board's declared thickness: ``design_rules`` builds plus any thickness-keyed
+    ``copper_orders_by_size`` builds), ``board_thickness_mm``,
     ``ordered_outer_oz`` / ``ordered_inner_oz`` (the matched option, else
     ``None``) and ``status``: ``match`` | ``mismatch`` | ``undeclared`` |
     ``unknown``.  Never raises.
@@ -171,6 +173,7 @@ def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
         "stackup_outer_oz": None,
         "stackup_inner_oz": None,
         "profile_options": [],
+        "board_thickness_mm": None,
         "ordered_outer_oz": None,
         "ordered_inner_oz": None,
         "status": "unknown",
@@ -182,6 +185,7 @@ def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
         layers = len(pcb.copper_layers)
         info["layers"] = layers
         profile = get_profile(manufacturer)
+        info["board_thickness_mm"] = pcb.general_thickness
         options = profile.copper_options(layers, pcb.general_thickness)
         info["profile_options"] = [list(o) for o in options]
         derived = Stackup.from_pcb(pcb).outer_inner_copper_oz()
@@ -2706,6 +2710,33 @@ class PreflightChecker:
             data=data,
         )
 
+    def _thickness_only_hint(self, info: dict) -> str:
+        """Name the thicknesses that offer the declared copper, when only thickness misses."""
+        try:
+            from ..manufacturers import get_profile
+
+            profile = get_profile(self.manufacturer)
+            layers = info["layers"]
+            outer, inner = info["stackup_outer_oz"], info["stackup_inner_oz"]
+            found: set[float] = set()
+            for (n_layers, _nominal), extras in profile.copper_orders_by_size.items():
+                if n_layers != layers:
+                    continue
+                for opt_outer, opt_inner in extras:
+                    if (outer is None or _oz_close(outer, opt_outer)) and (
+                        inner is None or opt_inner <= 0 or _oz_close(inner, opt_inner)
+                    ):
+                        found.update(
+                            profile.copper_order_thicknesses(layers, (opt_outer, opt_inner))
+                        )
+        except Exception as e:  # noqa: BLE001 - hint is best-effort
+            logger.debug("Could not derive thickness hint: %s", e)
+            return ""
+        if not found:
+            return ""
+        listed = ", ".join(f"{t:g} mm" for t in sorted(found))
+        return f"This copper is offered only at {listed} board thickness."
+
     def _check_stackup_copper(self) -> PreflightResult:
         """Fail when the stackup's copper weight is not one the fab order provides (#7209)."""
         if self._pcb is None:
@@ -2730,6 +2761,27 @@ class PreflightChecker:
             offered = "; ".join(
                 f"outer {_fmt_oz(o)} / inner {_fmt_oz(i)}" for o, i in info["profile_options"]
             )
+            thickness_hint = (
+                self._thickness_only_hint(info) if info["board_thickness_mm"] is not None else ""
+            )
+            if thickness_hint:
+                return PreflightResult(
+                    name="stackup_copper",
+                    status="FAIL",
+                    message=(
+                        f"Board stackup declares outer {_fmt_oz(info['stackup_outer_oz'])} / "
+                        f"inner {_fmt_oz(info['stackup_inner_oz'])} copper, which "
+                        f"{self.manufacturer} does not provide for {info['layers']} layers "
+                        f"at {info['board_thickness_mm']:g} mm board thickness"
+                    ),
+                    details=(
+                        f"Profile offers at this thickness: {offered}. {thickness_hint} "
+                        "Set the board thickness to an offered value, or correct the "
+                        "stackup to an offered build. To enable another thickness, add it "
+                        "to the profile's thickness-keyed copper_orders_by_size, not "
+                        "design_rules (which would grant the copper at every thickness)."
+                    ),
+                )
             return PreflightResult(
                 name="stackup_copper",
                 status="FAIL",
@@ -2741,8 +2793,8 @@ class PreflightChecker:
                 details=(
                     f"Profile offers: {offered}. The ampacity gate trusts the stackup, so "
                     "the board could pass on copper nobody orders. Correct the stackup to an "
-                    "offered build, or, if the fab does offer this copper, add the "
-                    "option to the manufacturer profile's design_rules."
+                    "offered build, or, if the fab does offer this copper at every board "
+                    "thickness, add the option to the manufacturer profile's design_rules."
                 ),
             )
         return PreflightResult(
