@@ -308,6 +308,31 @@ class SessionManager:
 _session_manager = SessionManager()
 
 
+def _violation_detail(violation) -> DRCViolationDetail:
+    """Build the MCP view of one ``kicad_tools.drc.incremental.Violation``.
+
+    ``Violation`` carries no ``id``; its identity is ``(rule_id, location,
+    items)`` -- the fields its ``__hash__``/``__eq__`` compare -- so the id is
+    formatted from exactly those. A violation reported as new and later as
+    resolved therefore keeps one id across both lists.
+
+    Args:
+        violation: A ``Violation`` from a ``DRCDelta``
+
+    Returns:
+        DRCViolationDetail for the MCP response
+    """
+    x, y = violation.location
+    return DRCViolationDetail(
+        id=f"{violation.rule_id}@{x:.3f},{y:.3f}|{','.join(violation.items)}",
+        type=violation.rule_id,
+        severity=violation.severity or "error",
+        message=violation.message,
+        components=list(violation.items) if violation.items else [],
+        location=violation.location,
+    )
+
+
 def _convert_drc_delta(drc_delta) -> DRCDeltaInfo | None:
     """Convert internal DRCDelta to MCP DRCDeltaInfo type.
 
@@ -321,29 +346,9 @@ def _convert_drc_delta(drc_delta) -> DRCDeltaInfo | None:
         return None
 
     # Convert violations to MCP format
-    new_violations = [
-        DRCViolationDetail(
-            id=v.id,
-            type=v.rule_id,
-            severity=v.severity or "error",
-            message=v.message,
-            components=list(v.items) if v.items else [],
-            location=v.location,
-        )
-        for v in drc_delta.new_violations
-    ]
+    new_violations = [_violation_detail(v) for v in drc_delta.new_violations]
 
-    resolved_violations = [
-        DRCViolationDetail(
-            id=v.id,
-            type=v.rule_id,
-            severity=v.severity or "error",
-            message=v.message,
-            components=list(v.items) if v.items else [],
-            location=v.location,
-        )
-        for v in drc_delta.resolved_violations
-    ]
+    resolved_violations = [_violation_detail(v) for v in drc_delta.resolved_violations]
 
     # Calculate delta string - note: total_violations is set to 0 as delta doesn't track total
     # Use session_status for accurate total counts

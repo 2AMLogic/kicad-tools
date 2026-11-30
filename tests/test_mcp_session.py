@@ -17,6 +17,7 @@ import pytest
 
 pytest.importorskip("pydantic")
 
+from kicad_tools.drc.incremental import DRCDelta, Violation
 from kicad_tools.mcp.tools import session as session_tools
 from kicad_tools.mcp.tools.session import (
     apply_move,
@@ -784,6 +785,135 @@ class TestDRCDeltaInApplyMove:
         assert "drc" in d
 
         rollback_session(session_result.session_id)
+
+
+class TestDRCDeltaWithViolations:
+    """Issue #11142: a move whose DRCDelta is non-empty returns the delta instead of raising."""
+
+    @pytest.fixture
+    def thermal_pcb_path(self, tmp_path: Path) -> str:
+        pcb_file = tmp_path / "thermal_board.kicad_pcb"
+        pcb_file.write_text(PCB_THERMAL)
+        return str(pcb_file)
+
+    def test_apply_move_creating_violation_returns_drc_delta(self, thermal_pcb_path: str) -> None:
+        """R1 onto R2 (different nets touching) reports the new clearance violation."""
+        session_id = start_session(thermal_pcb_path).session_id
+
+        result = apply_move(session_id, "R1", 25.0, 20.0)
+
+        assert result.success is True
+        assert result.drc is not None
+        assert len(result.drc.new_violations) == 1
+        assert result.drc.resolved_violations == []
+        assert result.drc.delta == "+1 -0 = +1 net"
+
+        detail = result.drc.new_violations[0]
+        assert detail.id
+        assert detail.type == "clearance"
+        assert detail.severity == "error"
+        assert "Clearance" in detail.message
+        assert sorted(detail.components) == ["R1-1", "R2-1"]
+        assert detail.location == (24.49, 20.0)
+
+        rollback_session(session_id)
+
+    def test_query_move_creating_violation_returns_drc_preview(self, thermal_pcb_path: str) -> None:
+        """Previewing the same move returns a non-empty drc_preview without raising."""
+        session_id = start_session(thermal_pcb_path).session_id
+
+        result = query_move(session_id, "R1", 25.0, 20.0)
+
+        assert result.success is True
+        assert result.would_succeed is True
+        assert result.drc_preview is not None
+        assert len(result.drc_preview.new_violations) == 1
+        assert result.drc_preview.resolved_violations == []
+        assert result.net_drc_change == 1
+        assert result.recommendation.startswith("CAUTION")
+
+        rollback_session(session_id)
+
+    def test_move_resolving_violation_populates_resolved_with_same_id(
+        self, thermal_pcb_path: str
+    ) -> None:
+        """Moving R1 back resolves the violation under the id it was created with."""
+        session_id = start_session(thermal_pcb_path).session_id
+
+        created = apply_move(session_id, "R1", 25.0, 20.0)
+        resolved = apply_move(session_id, "R1", 20.0, 20.0)
+
+        assert resolved.success is True
+        assert resolved.drc is not None
+        assert resolved.drc.new_violations == []
+        assert len(resolved.drc.resolved_violations) == 1
+        assert resolved.drc.delta == "+0 -1 = -1 net"
+
+        before = created.drc.new_violations[0]
+        after = resolved.drc.resolved_violations[0]
+        assert after.id == before.id
+        assert after.type == before.type
+        assert after.components == before.components
+        assert after.location == before.location
+
+        rollback_session(session_id)
+
+    def test_drc_neutral_move_returns_empty_delta_lists(self, thermal_pcb_path: str) -> None:
+        """A DRC-neutral move still returns a delta with empty lists."""
+        session_id = start_session(thermal_pcb_path).session_id
+
+        result = apply_move(session_id, "U2", 75.0, 90.0)
+
+        assert result.success is True
+        assert result.drc is not None
+        assert result.drc.new_violations == []
+        assert result.drc.resolved_violations == []
+        assert result.drc.delta == "+0 -0 = +0 net"
+
+        rollback_session(session_id)
+
+    def test_convert_drc_delta_none_returns_none(self) -> None:
+        """A missing delta converts to None."""
+        assert session_tools._convert_drc_delta(None) is None
+
+    def test_convert_drc_delta_maps_fields_and_derives_stable_id(self) -> None:
+        """Fields map across, a falsy severity falls back to "error", and the id is deterministic."""
+        violation = Violation(
+            rule_id="clearance",
+            message="Clearance 0.050mm < minimum 0.102mm",
+            severity="",
+            location=(1.0, 2.5),
+            items=("C1-1", "R3-2"),
+        )
+        same_identity = Violation(
+            rule_id="clearance",
+            message="unrelated wording",
+            severity="warning",
+            location=(1.0, 2.5),
+            items=("C1-1", "R3-2"),
+        )
+
+        created = session_tools._convert_drc_delta(DRCDelta(new_violations=[violation]))
+        resolved = session_tools._convert_drc_delta(DRCDelta(resolved_violations=[same_identity]))
+
+        assert created is not None and resolved is not None
+        detail = created.new_violations[0]
+        assert detail.id == resolved.resolved_violations[0].id
+        assert detail.id.startswith("clearance")
+        assert all(component in detail.id for component in ("C1-1", "R3-2"))
+        assert detail.type == "clearance"
+        assert detail.severity == "error"
+        assert resolved.resolved_violations[0].severity == "warning"
+        assert detail.message == violation.message
+        assert detail.components == ["C1-1", "R3-2"]
+        assert detail.location == (1.0, 2.5)
+
+        other_rule = Violation(
+            rule_id="short", message="m", location=(1.0, 2.5), items=("C1-1", "R3-2")
+        )
+        other = session_tools._convert_drc_delta(DRCDelta(new_violations=[other_rule]))
+        assert other is not None
+        assert other.new_violations[0].id != detail.id
 
 
 class TestSessionStatus:
