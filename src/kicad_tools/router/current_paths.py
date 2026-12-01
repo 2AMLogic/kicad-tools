@@ -6118,7 +6118,7 @@ def resolve_current_path(
                     _unmodeled_track_witness(blocking)
                     for blocking in sorted(
                         blocking_tracks.values(),
-                        key=lambda t: (t.layer, t.start, t.end, t.uuid),
+                        key=lambda t: (t.layer, t.start, t.end, t.uuid or ""),
                     )
                 ]
         if witness and blockers:
