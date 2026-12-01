@@ -1622,6 +1622,18 @@ def _add_check_parser(subparsers) -> None:
         ),
     )
     check_parser.add_argument(
+        "--body-envelopes",
+        dest="body_envelopes",
+        default=None,
+        help=(
+            "Path to a .body_envelopes.json sidecar declaring each "
+            "component's maximum mechanical body (circle). The body_envelope "
+            "check reports, per ref, how far the authored courtyard falls "
+            "short of containing it. Auto-discovered next to the board when "
+            "this flag is omitted (Issue #11232)."
+        ),
+    )
+    check_parser.add_argument(
         "--waivers",
         dest="waivers",
         default=None,

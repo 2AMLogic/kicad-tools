@@ -568,6 +568,50 @@ at that git revision, so sidecars next to the board come along. The diff also
 lists coverage changes. It exits 2 when NEW introduces error findings, or
 warnings under `--strict`.
 
+### Component body envelopes (Issue #11232)
+
+KiCad's `courtyards_overlap` only compares courtyards with each other, so a
+courtyard the footprint author drew too small passes even when the fitted
+part is bigger than it (a Nichicon LGU2E471MELB with a 31.5 mm maximum sleeve
+under a 30.50 mm authored circle, with the body centre 5 mm off the pin-1
+origin). An optional `.body_envelopes.json` sidecar next to the board declares
+each part's real maximum body, and `kct check` reports, per ref, how far the
+authored courtyard falls short of containing it plus a placement allowance:
+
+```json
+{
+  "version": 1,
+  "envelopes": [
+    {
+      "ref": "C1",
+      "shape": "circle",
+      "center_mm": [0.0, 5.0],
+      "diameter_mm": 31.5,
+      "allowance_mm": 0.25,
+      "drawing": "Nichicon e-LGU p.1"
+    }
+  ]
+}
+```
+
+`center_mm` is in the footprint's authored (library) frame; the rule applies
+the footprint's rotation and the back-side mirror, so one declaration serves a
+part however it is placed, and the reported shortfall is the limiting one (the
+nearest side of the courtyard). Only `circle` is judged. Findings:
+
+- `body_envelope_shortfall` (error): the courtyard is short by `actual_value`
+  mm; `closest_locations[0]` (JSON) is the limiting point on the courtyard.
+  The message cites the `drawing`.
+- `body_envelope_unverifiable` (warning): the entry was not judged -- an
+  unsupported `shape`, a `ref` not on the board, or a footprint with no
+  resolvable `F.CrtYd`/`B.CrtYd`. Never reported as a pass.
+- `body_envelope_summary` (info): `N declared / M evaluated` with the
+  per-outcome counts, so "nothing declared" cannot read as "all pass".
+
+`--body-envelopes PATH` overrides the sidecar path (an explicit malformed file
+is a hard error; a malformed auto-discovered one is ignored with a warning).
+With no sidecar the `body_envelope` category is `skipped:no_body_envelopes_declared`.
+
 ### Coverage: unknown is not pass
 
 The JSON report has a `coverage` map with one entry per check category. Each
@@ -589,6 +633,10 @@ evaluate the board. Examples:
   `(attr ... allow_missing_courtyard)` on a part with no body. Footprints with
   no pads, `board_only` footprints and the `MountingHole:`, `Fiducial:` and
   `NetTie:` libraries are exempt (Issue #7204).
+- `body_envelope` with `body_envelope_unverifiable (N declared envelope(s))`:
+  N declared body envelopes were never compared with their courtyard (each
+  also gets a `body_envelope_unverifiable` warning). See [Component body
+  envelopes](#component-body-envelopes-issue-11232).
 
 `skipped` means the check did not apply, for example because nothing was
 declared to verify or it was deselected. The table output prints every
