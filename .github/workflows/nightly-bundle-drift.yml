@@ -15,9 +15,17 @@ name: Nightly Bundle Drift Gate
 # compares the per-rule violation counts (only those, not report bytes) with
 # each committed check report, naming the stale report as drift.
 #
-# A board whose receipt is `blocked` (Board 04 until #10664 lands) also exits 1,
-# reported as BLOCKED rather than drift (Issue #10662's verdict gate), so this
-# job is expected red on main until that copper repair merges.
+# A board whose receipt is `blocked` also exits 1, reported as BLOCKED rather
+# than drift (Issue #10662's verdict gate). So does a refused gate, reported as
+# REFUSED with "drift is unknown". As of 2026-11-30 this job is red for the
+# second reason: Board 04 is refused at the schematic-parity gate (52 findings,
+# #11041), so it is expected red on main until that refusal is resolved. An
+# earlier comment here said "red until #10664 lands"; that copper repair landed
+# on 2026-11-28 and the job stayed red (Issue #11359).
+#
+# A failed run opens or updates one deduped tracking issue (Issue #11359) so
+# the red has a reader; the file-failure-issue job below does that and is not
+# auto-closed on recovery.
 #
 # Nightly and dispatch only, never a required per-PR check: the driver does a
 # full ERC/DRC/replot per board, and a rule change must not fail unrelated
@@ -181,3 +189,54 @@ jobs:
               echo "No drift log was produced -- see the job logs."
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  # Issue #11359: a failed scheduled run otherwise has no reader. Open or
+  # update ONE deduped tracking issue -- ecosystem-drift.yml's open-or-comment
+  # recipe. The issues scope is granted to this job alone; the drift job above
+  # stays contents: read. Not auto-closed on recovery.
+  file-failure-issue:
+    name: File or update the failure issue
+    needs: [bundle-drift]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or comment on the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TITLE="Nightly bundle drift gate failed"
+          BODY_FILE="$RUNNER_TEMP/failure-issue.md"
+          {
+            echo "The scheduled **Nightly Bundle Drift Gate** run"
+            echo "[${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})"
+            echo "failed at \`${GITHUB_SHA}\`."
+            echo
+            echo "Read the \`== --check\` verdict line in the job summary and"
+            echo "the uploaded \`bundle-drift-${GITHUB_RUN_ID}\` artifact. A"
+            echo "\`REFUSED <board>\` line means a gate refused the fresh run"
+            echo "and drift is unknown; a \`BLOCKED <board>\` line is the"
+            echo "#10662 verdict gate; only a board named as drifted is a real"
+            echo "bundle drift."
+            echo
+            echo "Filed by \`nightly-bundle-drift.yml\` (Issue #11359)."
+          } > "$BODY_FILE"
+
+          # Dedupe against OPEN issues only: a same-titled closed issue means
+          # an earlier failure was resolved, so a recurrence files fresh.
+          EXISTING=$(gh issue list --state open --search "$TITLE in:title" \
+            --json number --jq '.[0].number // empty')
+
+          if [ -n "$EXISTING" ]; then
+            # --body-file is correct here; `--body @path` would post the
+            # literal string "@path".
+            gh issue comment "$EXISTING" --body-file "$BODY_FILE"
+            echo "Updated existing issue #$EXISTING"
+          else
+            gh issue create --title "$TITLE" --body-file "$BODY_FILE" \
+              --label "loom:triage"
+          fi
