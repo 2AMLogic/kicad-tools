@@ -519,6 +519,10 @@ class _StepEntities:
     wrappers: dict[int, int | None] = field(default_factory=dict)
     topology: dict[int, list[int]] = field(default_factory=dict)
     roots: list[int] = field(default_factory=list)
+    #: representations a product definition points at (SHAPE_DEFINITION_REPRESENTATION)
+    product_reps: list[int] = field(default_factory=list)
+    #: representation id -> representations related to it
+    rep_relations: dict[int, list[int]] = field(default_factory=dict)
     unmeasured: set[str] = field(default_factory=set)
 
 
@@ -546,6 +550,15 @@ def _parse_step(text: str) -> _StepEntities:
         name = name_match.group(1).upper()
         if name in _UNMEASURED_TYPES:
             entities.unmeasured.add(name)
+            continue
+        if name in ("SHAPE_DEFINITION_REPRESENTATION", "SHAPE_REPRESENTATION_RELATIONSHIP"):
+            refs = [int(m.group(1)) for m in _REF_RE.finditer(rhs[name_match.end() :])]
+            if name == "SHAPE_DEFINITION_REPRESENTATION":
+                if len(refs) >= 2:
+                    entities.product_reps.append(refs[1])
+            elif len(refs) >= 2:
+                entities.rep_relations.setdefault(refs[-2], []).append(refs[-1])
+                entities.rep_relations.setdefault(refs[-1], []).append(refs[-2])
             continue
         if name not in _KEPT_TYPES:
             continue
@@ -588,8 +601,19 @@ def _parse_step(text: str) -> _StepEntities:
             entities.poly_loops[entity_id] = [int(m.group(1)) for m in _REF_RE.finditer(body)]
         else:
             entities.topology[entity_id] = [int(m.group(1)) for m in _REF_RE.finditer(body)]
-            if name in _SOLID_TYPES or name in _REPRESENTATION_TYPES:
-                entities.roots.append(entity_id)
+    # Only geometry the placed product reaches is measured: a solid the file
+    # carries but no product representation references is not part of the
+    # part KiCad exports, so it must not move the measurement.
+    seen: set[int] = set()
+    queue = deque(entities.product_reps)
+    while queue:
+        rep = queue.popleft()
+        if rep in seen:
+            continue
+        seen.add(rep)
+        if rep in entities.topology:
+            entities.roots.append(rep)
+        queue.extend(entities.rep_relations.get(rep, ()))
     return entities
 
 
@@ -697,7 +721,7 @@ def place_solid(text: str, transform: ModelTransform) -> PlacedBody:
             "instanced geometry (" + ", ".join(sorted(entities.unmeasured)) + ") is not measured"
         )
     if not entities.roots:
-        raise StepError("no solid geometry found (no solid or shape representation)")
+        raise StepError("no solid geometry found (no product shape representation reaches a solid)")
     scale = _length_unit_scale(text)
     zs: list[float] = []
     vertices = 0
@@ -872,67 +896,95 @@ def _emit(
     )
 
 
-def _measure_models(
-    fp: dict[str, Any],
-) -> tuple[
-    list[PlacedBody], list[str], list[str], list[str], list[PlacedBody], list[dict[str, Any]]
-]:
+@dataclass
+class _Measured:
+    """What measuring one footprint's models produced."""
+
+    bodies: list[PlacedBody] = field(default_factory=list)
+    #: the model each of ``bodies`` came from, in the same order
+    models: list[dict[str, Any]] = field(default_factory=list)
+    paths: list[str] = field(default_factory=list)
+    missing: list[str] = field(default_factory=list)
+    unreadable: list[str] = field(default_factory=list)
+    host_bodies: list[PlacedBody] = field(default_factory=list)
+    host_models: list[dict[str, Any]] = field(default_factory=list)
+    #: why a host-library model could not be read: host detail, never a finding
+    host_unreadable: list[str] = field(default_factory=list)
+
+
+def _measure_models(fp: dict[str, Any]) -> _Measured:
     """Measure a footprint's models.
 
-    Returns the project-relative bodies and their paths, the project-relative
-    refs that could not be opened, the files that opened to nothing, the
-    bodies of host-library models (for a note only) and those models.
+    Project-relative bodies become findings.  A host-library model is measured
+    for a stderr note only, and a failure to read one is part of that note: a
+    file's presence on this host must never change the portable result.
     """
-    bodies: list[PlacedBody] = []
-    paths: list[str] = []
-    missing: list[str] = []
-    unreadable: list[str] = []
-    host_bodies: list[PlacedBody] = []
-    host_models: list[dict[str, Any]] = []
+    out = _Measured()
     for m in fp["models"]:
         if m["embedded"]:
-            unreadable.append(f"{m['raw']}: embedded model data is not read")
+            out.unreadable.append(f"{m['raw']}: embedded model data is not read")
         elif m["klass"] in _READABLE_CLASSES and m["path"]:
             try:
                 body = measure_step_solid(m["path"], m["transform"])
             except StepError as exc:
-                unreadable.append(f"{m['path']}: {exc}")
+                if m["portable"]:
+                    out.unreadable.append(f"{m['path']}: {exc}")
+                else:
+                    out.host_models.append(m)
+                    out.host_unreadable.append(f"{m['raw']}: {exc}")
                 continue
             if m["portable"]:
-                bodies.append(body)
-                paths.append(m["path"])
+                out.bodies.append(body)
+                out.models.append(m)
+                out.paths.append(m["path"])
             else:
-                host_bodies.append(body)
-                host_models.append(m)
+                out.host_bodies.append(body)
+                out.host_models.append(m)
         elif m["portable"]:
-            missing.append(f"{m['raw']}: {_GAP_REASONS.get(m['klass'], m['klass'])}")
+            out.missing.append(f"{m['raw']}: {_GAP_REASONS.get(m['klass'], m['klass'])}")
         else:
-            host_models.append(m)
-    return bodies, paths, missing, unreadable, host_bodies, host_models
+            out.host_models.append(m)
+    return out
+
+
+def _datum_model(models: list[dict[str, Any]], approved_real: str | None) -> dict[str, Any] | None:
+    """The model the seating datum is declared in, independent of model order.
+
+    The datum is a coordinate in the approved model's own frame.  Without an
+    approved model among them, it is only meaningful when one model is measured.
+    """
+    if approved_real is not None:
+        for m in models:
+            if m["path"] and os.path.realpath(m["path"]) == approved_real:
+                return m
+    return models[0] if len(models) == 1 else None
 
 
 def _host_note(
     fp: dict[str, Any],
-    host_bodies: list[PlacedBody],
-    host_models: list[dict[str, Any]],
+    measured: _Measured,
     record: PackageEnvelope,
 ) -> str:
     where = f"{fp['reference']} ({fp['layer']})"
-    refs = ", ".join(m["raw"] for m in host_models)
-    if host_bodies and record.seating_datum_mm is not None:
-        datum_z = host_models[0]["transform"].placed_z((0.0, 0.0, record.seating_datum_mm))
+    host_bodies = measured.host_bodies
+    refs = ", ".join(m["raw"] for m in measured.host_models)
+    datum_model = _datum_model(measured.host_models, None)
+    if host_bodies and record.seating_datum_mm is not None and datum_model is not None:
+        datum_z = datum_model["transform"].placed_z((0.0, 0.0, record.seating_datum_mm))
         body = max(b.z_max for b in host_bodies) - datum_z
         tail = datum_z - min(b.z_min for b in host_bodies)
-        measured = f"measures {_fmt(body)} body / {_fmt(tail)} tails from the seating datum"
+        measured_text = f"measures {_fmt(body)} body / {_fmt(tail)} tails from the seating datum"
     elif host_bodies:
         span = max(b.z_max for b in host_bodies) - min(b.z_min for b in host_bodies)
-        measured = f"spans {_fmt(span)} along Z"
+        measured_text = f"spans {_fmt(span)} along Z"
     else:
-        measured = "not measured on this host"
-        if fp["missing_root"]:
-            measured += f" (no model library at ${{{fp['missing_root']}}})"
+        measured_text = "not measured on this host"
+        if measured.host_unreadable:
+            measured_text += " (" + "; ".join(measured.host_unreadable) + ")"
+        elif fp["missing_root"]:
+            measured_text += f" (no model library at ${{{fp['missing_root']}}})"
     return (
-        f"NOTE: {where}: host-library model ({refs}) {measured} "
+        f"NOTE: {where}: host-library model ({refs}) {measured_text} "
         "(not a finding: the model is not project-relative; replace it with the "
         "approved project-relative STEP to judge the envelope)"
     )
@@ -1023,18 +1075,19 @@ def check_package_envelopes(pcb_path: Path | str) -> PackageEnvelopeReport:
 
             # Then the measurement: project-relative models become findings; a
             # host-library model is measured for a stderr note and nothing else.
-            bodies, paths, missing, unreadable, host_bodies, host_models = _measure_models(fp)
-            if unreadable:
+            measured = _measure_models(fp)
+            bodies, paths = measured.bodies, measured.paths
+            if measured.unreadable:
                 finding = group(RULE_MODEL_UNREADABLE)
-                finding.detail.extend(f"{where}: {u}" for u in unreadable)
+                finding.detail.extend(f"{where}: {u}" for u in measured.unreadable)
                 finding.references.append(fp["reference"])
-            if missing:
+            if measured.missing:
                 finding = group(RULE_MODEL_MISSING)
-                finding.detail.extend(f"{where}: {u}" for u in missing)
+                finding.detail.extend(f"{where}: {u}" for u in measured.missing)
                 finding.references.append(fp["reference"])
-            if host_models:
+            if measured.host_models:
                 report.host_library_refs += 1
-                report.notes.append(_host_note(fp, host_bodies, host_models, record))
+                report.notes.append(_host_note(fp, measured, record))
             if not bodies:
                 continue
 
@@ -1059,7 +1112,18 @@ def check_package_envelopes(pcb_path: Path | str) -> PackageEnvelopeReport:
                 finding.paths.extend(paths)
                 continue
 
-            transform = fp["models"][0]["transform"]
+            datum_model = _datum_model(measured.models, approved_real)
+            if datum_model is None:
+                finding = group(RULE_DATUM_MISSING)
+                finding.detail.append(
+                    f"{where}: envelope cannot be judged, the seating datum is declared in "
+                    f"the approved model's frame but {len(measured.models)} models are "
+                    "measured and none is the approved model"
+                )
+                finding.references.append(fp["reference"])
+                finding.paths.extend(paths)
+                continue
+            transform = datum_model["transform"]
             datum_z = transform.placed_z((0.0, 0.0, record.seating_datum_mm))
             body = z_max - datum_z
             tail = datum_z - z_min

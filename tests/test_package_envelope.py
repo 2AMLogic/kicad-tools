@@ -716,6 +716,69 @@ def test_an_absolute_model_path_is_treated_as_host_library(
     assert report.host_library_refs == 1
 
 
+def test_a_solid_no_product_references_does_not_move_the_measurement(tmp_path: Path):
+    write_radial_step(tmp_path / "orphan.step", height=16.1)
+    path = tmp_path / "orphan.step"
+    text = path.read_text()
+    extra = (
+        "#900=CARTESIAN_POINT('',(0.,0.,32.));\n#901=VERTEX_POINT('',#900);\n"
+        "#902=CARTESIAN_POINT('',(0.,0.,40.));\n#903=VERTEX_POINT('',#902);\n"
+        "#904=EDGE_CURVE('',#901,#903,#900,.T.);\n#905=ORIENTED_EDGE('',*,*,#904,.T.);\n"
+        "#906=EDGE_LOOP('',(#905));\n#907=FACE_OUTER_BOUND('',#906,.T.);\n"
+        "#908=ADVANCED_FACE('',(#907),#900,.T.);\n#909=CLOSED_SHELL('',(#908));\n"
+        "#910=MANIFOLD_SOLID_BREP('construction',#909);\n"
+    )
+    path.write_text(text.replace("ENDSEC;\nEND-ISO", extra + "ENDSEC;\nEND-ISO"))
+
+    body = place_solid(path.read_text(), ModelTransform())
+
+    assert (body.z_min, body.z_max) == (-3.0, 16.1)
+
+
+def test_model_order_does_not_change_the_datum(radial: Path):
+    write_box_step(radial / "insert.step")
+    results = {}
+    for name, models in (
+        ("ab", ("radial_short.step", "insert.step")),
+        ("ba", ("insert.step", "radial_short.step")),
+    ):
+        fp = (
+            f'(footprint "{LIB_ID}" (layer "F.Cu") (at 100 100)\n'
+            '  (property "Reference" "C1")\n'
+            + "".join(
+                f'  (model "{m}" (offset (xyz 0 0 {"5" if m == "insert.step" else "0"})) '
+                "(scale (xyz 1 1 1)) (rotate (xyz 0 0 0)))\n"
+                for m in models
+            )
+            + ")\n"
+        )
+        pcb = _write_board(radial, fp, name=name)
+        _write_sidecar(pcb, _record(approved_model="radial_short.step"))
+        finding = _by_rule(pcb)[RULE_SHORT_BODY][0]
+        results[name] = (finding["items"], finding["actual_value"])
+
+    assert results["ab"] == results["ba"] == (["C1"], 16.1)
+
+
+def test_a_host_library_file_being_unreadable_does_not_change_portable_evidence(
+    radial: Path, monkeypatch: pytest.MonkeyPatch
+):
+    stock = radial / "stock"
+    stock.mkdir()
+    _library_env(monkeypatch, stock)
+    pcb = _write_board(radial, _model("C1", "${KICAD10_3DMODEL_DIR}/library.step"))
+    _write_sidecar(pcb, _record())
+    absent = check_package_envelopes(pcb)
+    (stock / "library.step").write_text("hello\n", encoding="utf-8")
+    present = check_package_envelopes(pcb)
+
+    assert [v.to_dict() for v in present.results.violations] == [
+        v.to_dict() for v in absent.results.violations
+    ]
+    assert present.host_library_refs == absent.host_library_refs == 1
+    assert any("no ISO-10303 header" in note for note in present.notes)
+
+
 # ------------------------------------------------------- malformed sidecar
 
 
