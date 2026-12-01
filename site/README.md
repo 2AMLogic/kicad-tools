@@ -69,6 +69,10 @@ cannot make committed readiness evidence stale (Issue #7678).
   time. Do not hand-write these numbers or lists into page copy; a fact that
   cannot be parsed fails the build. `src/data/projectFactSources.ts` lists the
   inputs, and fixture tests copy exactly those files.
+  `tests/fixtureSite.ts` creates those temporary sites: it shares the installed
+  `node_modules` and gives each fixture its own Astro `cacheDir`. Build fixtures
+  must use it rather than symlinking `node_modules` themselves, which made
+  parallel builds race on one Vite cache (Issue #11309).
   `tests/readme-anchors.test.ts` fails when a homepage or header link names a
   README anchor or a `blob/main/` path that no longer exists.
 - `src/components/Header.astro` and `src/styles/global.css`: shared navigation,

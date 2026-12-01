@@ -2864,8 +2864,12 @@ waveform.
   section with the pads the current enters and leaves at, where the return
   divides and into which branches, and a screening record per PCB section
   carries the same figures (`loop_current_a`, `loop_basis`, `pulse_duration_s`,
-  `entry`, `exit`) for `--format json`. A loop with a pulse but no
-  `pulse_duration_s` adds a `warning` that fusing was not checked.
+  `entry`, `exit`) for `--format json`. Its `pulse_fusing` entry is the
+  loop's own judgement of the section, in a path record's shape (issue
+  #11204): a span the path's declared pulse already reported is listed
+  with `duplicate_of_path: true` and adds no second error (issue #11329).
+  A loop with a pulse but no `pulse_duration_s` adds a `warning` that
+  fusing was not checked.
 - **Strict records.** A loop record carrying a key it does not define, a
   section with both `path` and `conductor` (or neither), a `path` section
   without a valid `direction`, a conductor whose `from` and `to` are the same

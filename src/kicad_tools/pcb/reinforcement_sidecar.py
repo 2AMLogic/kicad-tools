@@ -21,10 +21,13 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kicad_tools.pcb.reinforce import LEG_COPY, STRATEGY_PARALLEL, STRATEGY_WIRE
 from kicad_tools.physics.wire_gauge import bare_copper_diameter_mm
+
+if TYPE_CHECKING:
+    from kicad_tools.manufacturers import DesignRules
 
 SIDECAR_VERSION = 1
 SIDECAR_SUFFIX = ".reinforcement.json"
@@ -1215,6 +1218,7 @@ def fitted_centerline_export(
     specs: Sequence[Any],
     wires: Sequence[dict[str, Any]],
     net: str | None = None,
+    design_rules: DesignRules | None = None,
 ) -> dict[str, Any]:
     """The fitted centreline of every recorded wire, recovered from the board (Issue #11192).
 
@@ -1225,7 +1229,10 @@ def fitted_centerline_export(
     consumer never re-parses the mask artwork and never reads a span ``kct check``
     does not. ``specs`` are the board's declared current paths (the recovery is
     active only with a ``reinforcement_eligible`` one), ``wires`` the sidecar
-    records and ``net`` an optional net filter. Nothing is written.
+    records and ``net`` an optional net filter. ``design_rules`` judges a declared
+    anchor (Issue #11290); ``None`` applies the completeness rule's fallback floor
+    (Issue #11341), which is what ``kct pcb reinforce --fitted-centerline`` -- no
+    profile in hand -- does. Nothing is written.
 
     Per wire ``status`` is one of:
 
@@ -1262,7 +1269,7 @@ def fitted_centerline_export(
     common = {"units": "mm", "datum": FITTED_CENTERLINE_DATUM}
     out: list[dict[str, Any]] = []
     matched: set[int] = set()
-    for leg in rule.fully_wired_legs(pcb):
+    for leg in rule.fully_wired_legs(pcb, design_rules):
         if net is not None and leg.net != net:
             continue
         span = fitted_span(leg)

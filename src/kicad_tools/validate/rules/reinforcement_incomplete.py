@@ -376,9 +376,15 @@ class ReinforcementIncompleteRule(DRCRule):
         solder mask, nothing to solder). Reuses the existing verdict instead
         of re-deriving one, so this can never disagree with :meth:`check`.
         A declared anchor (Issue #11290) that fails a physical check keeps
-        its leg out of the result. ``design_rules`` ``None`` judges a
-        declared anchor's annulus and web against
-        ``kicad_tools.pcb.reinforce._FALLBACK_DESIGN_RULES``.
+        its leg out of the result. ``design_rules`` judges its annulus and
+        web; ``None`` applies ``kicad_tools.pcb.reinforce._FALLBACK_DESIGN_RULES``
+        -- a deliberate conservative floor, not the board's profile
+        (Issue #11341): ``min_annular_ring_mm`` 0.25 mm and
+        ``min_hole_to_hole_mm`` 0.5 mm. The floor only withholds -- a leg a
+        profile's looser ring credits may be absent here, never one a profile
+        rejects. A caller holding the profile's rules passes them, as
+        ``validate/checker.py`` and ``reinforcement_courtyard.py`` do; ``kct pcb
+        reinforce --fitted-centerline`` has none and stays on the floor.
         """
         collector: list[WiredLeg] = []
         self._run(pcb, design_rules, DRCResults(), collector=collector)
