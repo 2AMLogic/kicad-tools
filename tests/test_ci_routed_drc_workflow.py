@@ -133,6 +133,29 @@ class TestWorkflowYAML:
             "push pairs."
         )
 
+    @pytest.mark.parametrize("job_name", [JOB_NAME, "test", "test-extended"])
+    def test_full_history_jobs_are_blobless_not_shallow(
+        self, workflow: dict, job_name: str
+    ) -> None:
+        """Issue #11358: the jobs that need history fetch it as a blobless
+        partial clone (every commit, tree and tag; file contents only for
+        HEAD). ``filter`` must ride on ``fetch-depth: 0`` -- trading it for a
+        shallow depth would bring back 'unknown revision' here and turn the
+        release ``*_against_this_repo`` tests in the test jobs into skips."""
+        steps = workflow["jobs"][job_name]["steps"]
+        checkout = next(
+            s
+            for s in steps
+            if isinstance(s, dict) and s.get("uses", "").startswith("actions/checkout")
+        )
+        with_ = checkout.get("with", {})
+        assert with_.get("fetch-depth") == 0, f"{job_name} needs full history"
+        assert with_.get("filter") == "blob:none", (
+            f"{job_name} should not download the whole history's file contents"
+        )
+        if job_name != JOB_NAME:
+            assert with_.get("fetch-tags") is True, f"{job_name} needs v* tags"
+
     def test_job_invokes_selection_helper_script(self, workflow: dict) -> None:
         """The file-selection step must invoke
         scripts/ci/select_routed_pcbs.py -- pinning the call site prevents
