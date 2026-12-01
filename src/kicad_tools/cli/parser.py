@@ -10968,7 +10968,7 @@ def _add_export_parser(subparsers) -> None:
         "--no-spec",
         dest="export_no_spec",
         action="store_true",
-        help="Disable BOM enrichment from .kct project spec",
+        help="Ignore the .kct spec for the BOM, purchasing list and assembly variant",
     )
     export_parser.add_argument(
         "--project-root",
@@ -10982,8 +10982,9 @@ def _add_export_parser(subparsers) -> None:
         metavar="PATH",
         default=None,
         help=(
-            "Use this .kct project spec for BOM enrichment instead of walking up from the "
-            "PCB directory (--no-spec takes precedence; a missing PATH is still an error)"
+            "Use this .kct spec for BOM enrichment, the purchasing list and the assembly variant. "
+            "The default searches upward from the PCB directory. "
+            "--no-spec takes precedence. A missing PATH is an error."
         ),
     )
     export_parser.add_argument(
