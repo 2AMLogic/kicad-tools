@@ -69,13 +69,26 @@ class MemberEstimate:
     independent_worst: MemberCase | None = None
     width_scale_bounds: tuple[float, float] | None = None
 
-    def hottest_case(self) -> tuple[str, MemberCase]:
+    def _cases(self) -> dict[str, MemberCase]:
+        """Every evaluated case by name, in the order the surfaces print them."""
         available = {"nominal": self.nominal}
         if self.all_lower is not None:
             available["all_lower"] = self.all_lower
         if self.independent_worst is not None:
             available["independent_worst"] = self.independent_worst
-        return max(available.items(), key=lambda pair: pair[1].estimated_rise_c)
+        return available
+
+    def hottest_case(self) -> tuple[str, MemberCase]:
+        return max(self._cases().items(), key=lambda pair: pair[1].estimated_rise_c)
+
+    def largest_share_case(self) -> tuple[str, MemberCase]:
+        """The evaluated case in which this member carries the most of the path current.
+
+        A consumer judging a member at its share of the current for something
+        other than steady rise -- a pulse, whose split over the pulse is not
+        modelled here -- takes this case, so it never under-states the share.
+        """
+        return max(self._cases().items(), key=lambda pair: pair[1].current_fraction)
 
 
 @dataclass
