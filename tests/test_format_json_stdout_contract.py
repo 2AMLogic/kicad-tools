@@ -342,6 +342,14 @@ CONTRACT_ARGV: dict[str, list[str]] = {
         "--states",
         "{fixtures}/component_stress/states.yaml",
     ],
+    "analyze adjacent-overlap": [
+        "{fixtures}/adjacent_overlap/board.kicad_pcb",
+        "{fixtures}/adjacent_overlap/gerbers",
+        "--net",
+        "SENSE",
+        "--states",
+        "{fixtures}/adjacent_overlap/states.yaml",
+    ],
     "constraints check": ["{pcb}"],
     "estimate cost": ["{pcb}"],
     "audit": ["{pro}", "--skip-erc"],
@@ -735,6 +743,12 @@ def _check_zones_fill_doc(doc: dict) -> None:
     assert doc.get("filled") is True, doc
 
 
+def _check_adjacent_overlap_doc(doc: dict) -> None:
+    """Issue #11297: the exercised path is the review of the fixture's selected net."""
+    assert doc.get("check") == "adjacent_overlap" and doc.get("selected_net") == "SENSE", doc
+    assert doc["summary"] == {"overlaps": 4, "unknown_stress": 1, "max_stress_v": 307.0}, doc
+
+
 @pytest.mark.parametrize(
     ("command", "key"), [("extract-package", "packages"), ("suggest-footprint", "results")]
 )
@@ -760,6 +774,7 @@ def _check_footprint_suggestions_doc(doc: dict) -> None:
 # acceptance): an early error, a dry-run, or a narrowed argv that silently
 # stopped generating output would otherwise still parse as one document.
 _CONTENT_CHECKS: dict[str, Callable[[dict], None]] = {
+    "analyze adjacent-overlap": _check_adjacent_overlap_doc,
     "datasheet extract-package": _check_package_doc,
     "datasheet suggest-footprint": _check_footprint_suggestions_doc,
     "render": _check_render_doc,

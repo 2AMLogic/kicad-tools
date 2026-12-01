@@ -10,8 +10,10 @@ This module provides analysis tools for PCB designs:
 - Thermal analysis and hotspot detection
 - Analog component detection for layout-sensitive parts
 - Operating-state component electrical-stress checks (MOSFET VDS/VGS)
+- Projected copper overlap and voltage stress across adjacent dielectrics
 """
 
+from .adjacent_overlap import AdjacentOverlapReview, review_adjacent_overlaps
 from .analog_detect import (
     AnalogComponent,
     detect_analog_components,
@@ -94,6 +96,7 @@ __all__ = [
     "RULE_FRAGMENT_FRACTION",
     "RULE_STAIRCASE_FRACTION",
     "STAIRCASE_STEP_MM",
+    "AdjacentOverlapReview",
     "AnalogComponent",
     "Bottleneck",
     "ComplexityAnalyzer",
@@ -143,5 +146,6 @@ __all__ = [
     "infer_rail_voltage",
     "normalize_state_name",
     "reference_coverage",
+    "review_adjacent_overlaps",
     "routing_quality_gate_dict",
 ]
