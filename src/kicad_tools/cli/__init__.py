@@ -426,6 +426,11 @@ def _dispatch_command(args) -> int:
 
         return run_voltage_map_merge_command(args)
 
+    elif args.command == "transient-pair-stress":
+        from .commands.transient_pair_stress import run_transient_pair_stress_command
+
+        return run_transient_pair_stress_command(args)
+
     elif args.command == "sch":
         from .commands.schematic import run_sch_command
 
