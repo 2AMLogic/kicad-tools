@@ -50,7 +50,7 @@
     "stale_waivers": 0,
     "orphan_waivers": 0,
     "coverage_checked": 45,
-    "coverage_skipped": 8,
+    "coverage_skipped": 9,
     "coverage_unknown": [
       "mask_multi_segment",
       "mask_negative_expansion",
@@ -6257,6 +6257,12 @@
       "state": "checked",
       "reason": null,
       "blocking": false
+    },
+    "body_envelope": {
+      "status": "skipped:no_body_envelopes_declared",
+      "state": "skipped",
+      "reason": "no_body_envelopes_declared",
+      "blocking": true
     },
     "bypass_distance": {
       "status": "checked",
