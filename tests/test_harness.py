@@ -337,6 +337,7 @@ def test_rows_without_harness_terminals_resolve_to_nothing(tmp_path):
     assert resolution.document is None and resolution.board_ends == ()
 
 
+@pytest.mark.parametrize("series", [True, False], ids=["series", "no-series"])
 @pytest.mark.parametrize(
     ("broken", "fault"),
     [
@@ -348,14 +349,34 @@ def test_rows_without_harness_terminals_resolve_to_nothing(tmp_path):
             wire("chassis: protective-earth", "chassis: protective-earth"),
             "harness wire 5 (chassis point 'protective-earth' to chassis point 'protective-earth') joins a point to itself",
         ),
+        (
+            wire('item: cutout, terminal: "1"', 'item: cutout, terminal: "1"'),
+            "harness wire 5 (cutout terminal '1' to cutout terminal '1') joins a point to itself",
+        ),
     ],
-    ids=["same-pad", "same-chassis-point"],
+    ids=["same-pad", "same-chassis-point", "same-terminal"],
 )
-def test_wire_from_a_place_to_itself_is_refused(tmp_path, broken, fault):
-    resolution = resolve(tmp_path, wires=(TO_CUTOUT, MIDDLE, FROM_RESISTOR, EARTH_BOND, broken))
+def test_wire_from_a_place_to_itself_is_refused(tmp_path, broken, fault, series):
+    resolution = resolve(
+        tmp_path, wires=(TO_CUTOUT, MIDDLE, FROM_RESISTOR, EARTH_BOND, broken), series=series
+    )
 
     assert not resolution.resolved
     assert resolution.faults == (fault,)
+
+
+def test_wire_between_two_terminals_of_one_purchased_part_resolves(tmp_path):
+    """The exemption the self-wire check keeps: a purchased part may bridge its own terminals."""
+    bridge = wire('item: cutout, terminal: "1"', 'item: cutout, terminal: "2"')
+    resolution = resolve(
+        tmp_path, wires=(TO_CUTOUT, MIDDLE, FROM_RESISTOR, EARTH_BOND, bridge), series=False
+    )
+
+    assert resolution.resolved, resolution.faults
+    assert resolution.document["wires"][4]["ends"] == [
+        {"kind": "purchased", "item": "cutout", "terminal": "1"},
+        {"kind": "purchased", "item": "cutout", "terminal": "2"},
+    ]
 
 
 def test_series_path_points_are_resolved_like_wire_ends(tmp_path):
