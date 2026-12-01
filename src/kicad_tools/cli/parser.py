@@ -255,6 +255,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_creepage_coverage_parser(subparsers)
     _add_creepage_compare_parser(subparsers)
     _add_voltage_map_merge_parser(subparsers)
+    _add_transient_rearm_check_parser(subparsers)
     _add_transient_pair_stress_parser(subparsers)
     _add_sch_parser(subparsers)
     _add_pcb_parser(subparsers)
@@ -1317,6 +1318,58 @@ def _add_voltage_map_merge_parser(subparsers) -> None:
             "Output format (default: text).  json emits one JSON document on "
             "stdout with the merge summary and the route-understated pairs "
             '(errors surface as {"error": ...}, exit codes unchanged)'
+        ),
+    )
+
+
+def _add_transient_rearm_check_parser(subparsers) -> None:
+    """Add transient-rearm-check parser (per-channel re-arm edge ordering, #11278).
+
+    A read-only check over a time-aligned CSV capture and a JSON rule that
+    declares the fault, the arm (re-arm permit), the gated channels and the
+    timing tolerance, with no defaults. After every fault, each channel whose
+    output goes active must show a low-to-high transition on its *own* command
+    signal after the arm edge: a command that was already high at the arm is
+    ``stale_command``, and an ordering the capture cannot resolve to the
+    tolerance is ``indeterminate``. No electrical judgement is applied.
+    """
+    p = subparsers.add_parser(
+        "transient-rearm-check",
+        help=(
+            "Check a transient capture for a fresh command edge on each channel after "
+            "every fault re-arm (Issue #11278)"
+        ),
+        description=(
+            "Check that every channel enabled after a fault re-arm produced a fresh "
+            "low-to-high transition on its own command signal, from a CSV capture and a "
+            "declared JSON rule (fault, arm, channels[], timing_tolerance_s; no defaults). "
+            "Exit 0 when every enabled channel in every epoch passes, 1 on any fail or "
+            "refused input, 2 when nothing fails but an ordering is indeterminate."
+        ),
+    )
+    p.add_argument(
+        "capture",
+        metavar="CAPTURE.csv",
+        help=(
+            "Time-aligned CSV capture: a strictly increasing time_s column plus one "
+            "named column per signal (unreferenced columns are ignored)"
+        ),
+    )
+    p.add_argument(
+        "rule",
+        metavar="RULE.json",
+        help=(
+            "Re-arm rule declaring fault, arm, channels[] (name, command, output, "
+            "max_propagation_s) and timing_tolerance_s; each edge names a capture "
+            "column with a threshold and an active_high or active_low polarity"
+        ),
+    )
+    add_format_flag(
+        p,
+        help_text=(
+            "Output format (default: text).  json emits one JSON document on stdout "
+            "with the per-epoch, per-channel verdicts, crossing times and witness rows "
+            '(refusals surface as {"error": ...})'
         ),
     )
 
