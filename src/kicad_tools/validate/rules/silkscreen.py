@@ -2159,7 +2159,7 @@ def _positive_lead_mark(
     center: tuple[float, float],
     radius: float,
     *,
-    painted: bool,
+    require_minus: bool = False,
 ) -> Iterator[tuple[int, int]]:
     """Find the two strokes of a plus beside pad 1 of a marked radial body."""
     pads = sorted(footprint.pads, key=lambda pad: pad.number)
@@ -2180,12 +2180,7 @@ def _positive_lead_mark(
     # single horizontal and vertical with the same center and length.
     candidates = defaultdict(list)
     for index, line in enumerate(graphics):
-        if (
-            line.graphic_type != "line"
-            or line.layer != outline.layer
-            or line.stroke_width <= 0
-            or (painted and line.stroke_width != outline.stroke_width)
-        ):
+        if line.graphic_type != "line" or line.layer != outline.layer or line.stroke_width <= 0:
             continue
         x1, y1 = line.start
         x2, y2 = line.end
@@ -2207,8 +2202,8 @@ def _positive_lead_mark(
             continue
         if math.dist(positive, (x, y)) >= math.dist(negative, (x, y)):
             continue
-        if not painted:
-            # With a bare outline, require a matching minus on the other lead.
+        if require_minus or width != outline.stroke_width:
+            # A bare outline or a different stroke width needs an explicit minus.
             # Reflect the plus midpoint across the perpendicular pad bisector.
             dx, dy = negative[0] - positive[0], negative[1] - positive[1]
             scale = 2 * ((x - center[0]) * dx + (y - center[1]) * dy) / (dx * dx + dy * dy)
@@ -2336,7 +2331,7 @@ def _radial_polarity_strokes(
         painted = outline_index in marks
         if painted or outline.graphic_type == "circle":
             for first, second in _positive_lead_mark(
-                footprint, footprint.graphics, outline, center, radius, painted=painted
+                footprint, footprint.graphics, outline, center, radius, require_minus=not painted
             ):
                 # Its own mark: the plus can still collide with the body and other ink.
                 mark = object()
