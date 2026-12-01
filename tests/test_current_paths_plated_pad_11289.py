@@ -231,3 +231,19 @@ def test_conservative_branch_check_screens_pad_transfer_independent_of_order():
     assert change.plated_pad == "TP1.1"
     assert (change.from_layer, change.to_layer) == ("B.Cu", "F.Cu")
     assert outcomes[0][2] == (1,)
+
+
+def test_operating_case_transfer_names_the_plated_pad_not_a_via():
+    """Only the combined case fails; its message must name the pad carrier (#11289)."""
+    from tests.test_path_ampacity_check import _case
+
+    pcb, spec = fixture()
+    first = replace(spec, name="A", continuous_a=1.5)
+    second = replace(spec, name="B", continuous_a=1.5)
+    rule = PathAmpacityRule(specs=[first, second], cases=[_case("both", ("A", 1.5), ("B", 1.5))])
+    result = rule.check(pcb, _design_rules_2oz())
+    transfers = [v for v in result.violations if v.message.startswith("Operating case")]
+    assert transfers, [v.message for v in result.violations]
+    for finding in transfers:
+        assert "plated pad TP1.1" in finding.message
+        assert "via(s)" not in finding.message
