@@ -22,6 +22,7 @@ from .fixtures import (
     board_mains_named_source,
     board_no_hv_source,
     board_other_layer_board_gap_source,
+    board_routed_edge_source,
     board_same_footprint_fail_source,
     board_same_footprint_hides_board_source,
     board_same_footprint_only_source,
@@ -1383,3 +1384,203 @@ def test_scoped_exception_witness_preserves_net_order(tmp_path, capsys):
     assert row["net_a"] == "L_MAINS"
     assert row["witness"]["item_a"] == "R1.2"
     assert row["witness"]["item_b"] == "R1.1"
+
+
+# ---------------------------------------------------------------------------
+# Routed-edge tolerance: --outline-process / project.kct (Issue #10929)
+# ---------------------------------------------------------------------------
+
+_EDGE_PAIR = ["--pair", "SRC", "<board edge>"]
+
+
+def _edge_board(tmp_path, *, track_x=102.311, project=None):
+    pcb = _write(tmp_path, board_routed_edge_source(track_x=track_x))
+    if project is not None:
+        (tmp_path / "project.kct").write_text(project)
+    return pcb
+
+
+def _edge_pairs(output):
+    return json.loads(output)["pairs"]
+
+
+def test_outline_process_screens_the_contracted_perimeter_in_json(tmp_path, capsys):
+    pcb = _edge_board(tmp_path)
+    artwork_args = ["creepage", str(pcb), *_STD_ARGS, *_EDGE_PAIR, "--format", "json"]
+    assert _run(artwork_args) == 0
+    plain = json.loads(capsys.readouterr().out)
+    assert "outline" not in plain
+    (row,) = plain["pairs"]
+    assert (row["clearance_mm"], row["margin_mm"], row["pass"]) == (2.061, 0.061, True)
+    assert "contracted_perimeter" not in row and "artwork_margin_mm" not in row
+
+    assert _run([*artwork_args, "--outline-process", "cnc_regular"]) == 1
+    screened = json.loads(capsys.readouterr().out)
+    assert screened["outline"] == {
+        "process": "cnc_regular",
+        "dimensional_tolerance_mm": 0.2,
+        "displacement_assumption": "full_dimensional_tolerance_inward",
+        "inward_displacement_mm": 0.2,
+        "basis": "capability_page",
+        "source": "https://jlcpcb.com/capabilities/pcb-capabilities/",
+        "retrieved": "2026-11-30",
+    }
+    (row,) = screened["pairs"]
+    assert (row["clearance_mm"], row["artwork_margin_mm"], row["artwork_pass"]) == (
+        2.061,
+        0.061,
+        True,
+    )
+    contracted = row["contracted_perimeter"]
+    assert (contracted["clearance_mm"], contracted["margin_mm"], contracted["pass"]) == (
+        1.861,
+        -0.139,
+        False,
+    )
+    assert contracted["witness"]["item_b"] == "Edge.Cuts (contracted perimeter)"
+    assert (row["pass"], row["margin_mm"], screened["passed"], screened["gate_passed"]) == (
+        False,
+        -0.139,
+        False,
+        False,
+    )
+
+    assert _run([*artwork_args, "--outline-process", "cnc_precision"]) == 1
+    contracted = _edge_pairs(capsys.readouterr().out)[0]["contracted_perimeter"]
+    assert (contracted["clearance_mm"], contracted["margin_mm"]) == (1.961, -0.039)
+    assert _run([*artwork_args, "--outline-process", "vcut"]) == 1
+    assert _edge_pairs(capsys.readouterr().out)[0]["contracted_perimeter"]["clearance_mm"] == 1.661
+
+
+def test_outline_process_renders_contracted_perimeter_in_table(tmp_path, capsys):
+    pcb = _edge_board(tmp_path)
+    rc = _run(["creepage", str(pcb), *_STD_ARGS, *_EDGE_PAIR, "--outline-process", "cnc_regular"])
+    assert rc == 1
+    out = capsys.readouterr().out
+    assert "Edge-position uncertainty: cnc_regular: ±0.2 mm published, 0.2 mm inward" in out
+    assert "(full dimensional tolerance taken inward; capability page:" in out
+    lines = out.splitlines()
+    row = next(line for line in lines if line.startswith("SRC ") and "<board edge>" in line)
+    assert row.rstrip().endswith("FAIL")
+    following = lines[lines.index(row) + 1]
+    assert "contracted perimeter" in following and "1.861" in following and "-0.139" in following
+    assert "artwork 2.061" in following and "FAIL" in following
+
+
+def test_full_census_with_outline_process_carries_contracted_edge_rows(tmp_path, capsys):
+    pcb = _write(tmp_path, board_source(with_slot=False))
+    net_map = _hv_map_file(tmp_path)
+    rc = _run(
+        [
+            "creepage",
+            str(pcb),
+            "--min",
+            "8.5",
+            "--net-class-map",
+            str(net_map),
+            "--outline-process",
+            "cnc_regular",
+            "--format",
+            "json",
+        ]
+    )
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    (edge,) = [p for p in report["pairs"] if p["kind"] == "edge"]
+    assert (edge["clearance_mm"], edge["contracted_perimeter"]["clearance_mm"]) == (9.0, 8.8)
+    assert all("contracted_perimeter" not in p for p in report["pairs"] if p["kind"] != "edge")
+    rc = _run(
+        [
+            "creepage",
+            str(pcb),
+            "--min",
+            "8.9",
+            "--net-class-map",
+            str(net_map),
+            "--outline-process",
+            "cnc_regular",
+            "--format",
+            "json",
+        ]
+    )
+    assert rc == 1
+    assert json.loads(capsys.readouterr().out)["gate_passed"] is False
+
+
+_PROCESS_PROJECT = (
+    "requirements:\n  manufacturing:\n    target_fab: jlcpcb\n    outline_process: cnc_precision\n"
+)
+
+
+def test_project_outline_process_activates_the_screen_without_the_flag(tmp_path, capsys):
+    pcb = _edge_board(tmp_path, project=_PROCESS_PROJECT)
+    rc = _run(["creepage", str(pcb), *_STD_ARGS, *_EDGE_PAIR, "--format", "json"])
+    assert rc == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["outline"]["process"] == "cnc_precision"
+    assert report["outline"]["inward_displacement_mm"] == 0.1
+    assert report["pairs"][0]["contracted_perimeter"]["margin_mm"] == -0.039
+    # The explicit flag overrides the project for one run.
+    rc = _run(
+        ["creepage", str(pcb), *_STD_ARGS, *_EDGE_PAIR, "--format", "json", "--mfr", "jlcpcb-tier1"]
+    )
+    assert rc == 1
+    assert json.loads(capsys.readouterr().out)["outline"]["inward_displacement_mm"] == 0.1
+
+
+_REGISTRATION_PROJECT = (
+    "requirements:\n"
+    "  manufacturing:\n"
+    "    target_fab: jlcpcb\n"
+    "    copper_to_profile_registration_mm: 0.01\n"
+    "    copper_to_profile_registration_source: JLCPCB order 4815 registration note\n"
+)
+
+
+def test_project_registration_guarantee_alone_activates_and_passes(tmp_path, capsys):
+    pcb = _edge_board(tmp_path, project=_REGISTRATION_PROJECT)
+    rc = _run(["creepage", str(pcb), *_STD_ARGS, *_EDGE_PAIR, "--format", "json"])
+    assert rc == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["outline"]["displacement_assumption"] == "documented_registration_guarantee"
+    assert report["outline"]["basis"] == "project_declared"
+    assert report["pairs"][0]["contracted_perimeter"]["pass"] is True
+
+
+def test_target_fab_alone_does_not_activate_the_screen(tmp_path, capsys):
+    pcb = _edge_board(tmp_path, project="requirements:\n  manufacturing:\n    target_fab: jlcpcb\n")
+    rc = _run(["creepage", str(pcb), *_STD_ARGS, *_EDGE_PAIR, "--format", "json"])
+    assert rc == 0
+    assert "outline" not in json.loads(capsys.readouterr().out)
+
+
+def test_outline_process_without_profile_tolerance_fails_closed(tmp_path, capsys):
+    pcb = _edge_board(tmp_path)
+    rc = _run(
+        [
+            "creepage",
+            str(pcb),
+            *_STD_ARGS,
+            *_EDGE_PAIR,
+            "--mfr",
+            "oshpark",
+            "--outline-process",
+            "vcut",
+        ]
+    )
+    assert rc == 1
+    assert "No verified outline tolerance for oshpark process 'vcut'" in capsys.readouterr().err
+
+
+def test_invalid_outline_process_is_rejected_by_the_parser(tmp_path):
+    pcb = _edge_board(tmp_path)
+    with pytest.raises(SystemExit) as exc:
+        create_parser().parse_args(
+            ["creepage", str(pcb), "--min", "1", "--outline-process", "laser"]
+        )
+    assert exc.value.code == 2
+
+
+def test_mfr_defaults_to_none_so_the_project_target_fab_can_govern():
+    args = create_parser().parse_args(["creepage", "board.kicad_pcb", "--min", "1"])
+    assert args.mfr is None and args.outline_process is None

@@ -1884,6 +1884,25 @@ class TestPreflightLeadFit:
                 f"{bad_ref} pad 1: no matching plated through-hole pad on PCB"
             ]
 
+    def test_no_lead_does_not_expand_a_comma_separated_bom_selector(self, tmp_path):
+        selector = "TP01-TP02,TP01"
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {ref: [_tht_pad("1", 1.00)] for ref in ("TP1", "TP2", "TP01", "TP02")},
+        )
+        _write_lead_spec(
+            tmp_path,
+            "",
+            _LEAD_FIT_TOLERANCE_YAML,
+            no_lead=f"  - ref: '{selector}'\n    pad: 1\n    source: published test plan\n",
+        )
+        result = _run_lead_fit(pcb)
+        assert result.data["summary"]["no_lead"] == 0
+        assert result.data["summary"]["unassessed"] == 4
+        assert result.data["no_lead_pads_not_applied"] == [
+            f"{selector} pad 1: no matching plated through-hole pad on PCB"
+        ]
+
     def test_no_lead_range_preserves_literal_zero_padded_spelling(self, tmp_path):
         """TP01-TP02 covers TP01/TP02 only; a board with TP1/TP2 reports the declaration missing."""
         source = "test plan section 3"
@@ -3701,6 +3720,20 @@ def _run_smd_land_pattern(pcb_path: Path, *, manufacturer: str = "jlcpcb"):
 
 class TestPreflightSmdLandPattern:
     """MPN-specific two-terminal SMD land-pattern checks (Issue #10505)."""
+
+    @pytest.mark.parametrize("selector", ["R40,R42", "R40,R42,"])
+    def test_discrete_reference_group_assigns_only_the_listed_lands(self, tmp_path, selector):
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [{"ref": ref, "pads": _stackpole_rhc2512_pads()} for ref in ("R40", "R41", "R42")],
+        )
+        _write_lead_spec(tmp_path, _STACKPOLE_RHC2512_YAML.replace("R40-R41", selector))
+        result = _run_smd_land_pattern(pcb)
+        assert {c["reference"]: c["status"] for c in result.data["components"]} == {
+            "R40": "pass",
+            "R41": "unassessed",
+            "R42": "pass",
+        }
 
     def test_stock_2512_fails_and_is_invariant_to_rotation_and_back_flip(self, tmp_path):
         """Stock KiCad R_2512_6332Metric fails Stackpole RHC2512FT4K70 at 0, 90 and B.Cu."""
@@ -6045,10 +6078,13 @@ class TestPreflightSmdLandPatternNumberedPads:
         assert result.status == "OK"
         assert (
             result.message
-            == "SMD land pattern verified: all 2 SMD component(s) match declared drawings"
+            == "SMD land pattern verified: 2 assessed SMD component(s) match declared drawings. "
+            "2 multi-pad SMD component(s) had no applicable land-pattern declaration"
         )
 
-    def test_undeclared_multi_pad_footprints_keep_existing_manifests(self, tmp_path):
+        assert result.data["undeclared_multi_pad_references"] == ["J14", "Q1"]
+
+    def test_undeclared_multi_pad_footprints_report_coverage(self, tmp_path):
         """Without any drawing for its MPN a six-land connector creates no finding, as before."""
         pcb = _create_pcb_with_smd_footprints(
             tmp_path,
@@ -6064,9 +6100,11 @@ class TestPreflightSmdLandPatternNumberedPads:
         assert result.status == "OK"
         assert result.data["components"] == []
         assert (
-            result.message
-            == "No populated two-terminal SMD chips; SMD land-pattern check not applicable"
+            result.message == "No SMD land patterns assessed. "
+            "2 multi-pad SMD component(s) had no applicable land-pattern declaration"
         )
+
+        assert result.data["undeclared_multi_pad_references"] == ["J12", "J13"]
 
     def test_two_terminal_declaration_on_a_six_land_footprint_stays_unassessed(self, tmp_path):
         """A scalar two-terminal drawing never verifies a six-land part."""

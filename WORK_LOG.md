@@ -16,8 +16,59 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-01
+
+- **PR #11153**: fix: derive DRCViolationDetail.id from violation identity in MCP session delta
+- **PR #11221**: docs: document project.variant and the assembly_variant manifest key in the manufacturing-export guide
+- **PR #11173**: feat: check finished copper and adjacent-pad gaps on numbered SMD land patterns
+- **PR #11098**: Retain the screened upper-width PCB for Gerber inspection
+- **PR #11196**: fix(erc): preserve native text report warnings in preflight
+- **PR #11198**: fix: reject ambiguous duplicate current path declarations
+- **PR #11200**: feat(pcb): export the fitted wire centreline via reinforce --fitted-centerline
+- **PR #11193**: test(cost): cover supplier identity in partial availability results
+- **PR #11199**: feat(transplant): add bounded circuit mode to `kct pcb transplant --circuit`
+- **PR #11167**: feat(spec): identify the assembly variant in status and manufacturing exports
+- **PR #11169**: Report distinct measured and failing creepage net pairs
+- **PR #11191**: feat(creepage): evaluate declared four-terminal shunt fault polarities
+- **PR #11096**: fix(pour-slots): keep the pour clearance in the pad-run reroute search
+- **PR #11151**: fix(router): re-seat an entry joint parked inside its own pad's mask clearance
+- **PR #11186**: test: cover outside-land trace clearance validation and legacy reports
+- **PR #11148**: fix: round the profile preset key half-up so half-oz weights select one preset
+- **PR #11180**: docs: list check-fit in the footprint subcommand reference
+- **PR #11120**: feat: add kct repair-plane-split to rejoin pours split by signal tracks
+- **PR #11161**: fix: compare root-local net identities in fleet status
+- **PR #11135**: Retain nested list spans on position-tracked S-expressions
+- **Issue #11142** (closed): MCP apply_move / query_move crash with AttributeError when a move creates a real DRC violation (`_convert_drc_delta` reads .id off kicad_tools.drc.Violation)
+- **Issue #11216** (closed): Document project.variant and manifest assembly_variant in the manufacturing-export guide
+- **Issue #11162** (closed): Check finished copper width and adjacent-pad gaps on numbered SMD land patterns
+- **Issue #11097** (closed): Let finished-width retain the exact upper-width board for Gerber inspection
+- **Issue #11195** (closed): ERC text report reader promotes native KiCad warnings to errors in manufacturing preflight
+- **Issue #11197** (closed): Reject duplicate current path names before auditing routes and applying operating cases
+- **Issue #11192** (closed): Export the fitted centerline of a bent reinforcement wire for assembly and enclosure checks
+- **Issue #11187** (closed): Pin the remaining availability catalog-identity cases from #11145's test plan
+- **Issue #11166** (closed): Support transferring a routed circuit between revisions with local net remapping
+- **Issue #11157** (closed): Identify the working assembly and comparison variants that share a KiCad revision
+- **Issue #11168** (closed): Report distinct measured and failing net pairs in creepage JSON
+- **Issue #11172** (closed): Support declared open-element voltage states for four-terminal shunts in spacing checks
+- **Issue #11171** (closed): Cover the outside-land trace clearance validation paths in MaskCopperMeasurement.__post_init__
+- **Issue #11138** (closed): Profile design-rule key selection flips at the half-oz boundary (`f"{copper_oz:.0f}"`)
+- **Issue #11175** (closed): docs: `kct footprint` subcommand table in cli.md omits `check-fit`
+- **Issue #11100** (closed): Repair an existing ground-plane split by transferring an eligible signal between layers
+- **Issue #11158** (closed): Fleet status mistakes KiCad root-local net names for schematic drift
+- **Issue #11133** (closed): Expose exact source spans for nested schematic symbols when position tracking is enabled
+
 ### 2026-11-30
 
+- **PR #11137**: test: throttle the xdist guard's per-report idle_report and correct its total-stall docs
+- **PR #11146**: Expose matched catalog identity in BOM availability JSON
+- **PR #11139**: test: gate the via-mask cross-engine cases on requires_router_cpp
+- **PR #11134**: fix(export): flag a targetless single-object face as incomplete in the exposed space screen
+- **PR #11112**: feat: check assembly fit for a quoted fabrication order
+- **Issue #11132** (closed): Throttle the xdist guard's per-report idle_report (quadratic on the controller) and correct its total-stall claim
+- **Issue #11145** (closed): Include the matched catalog manufacturer and MPN in BOM availability JSON
+- **Issue #11040** (closed): test_via_own_pad_mask_9424: two cases need router_cpp without the requires_router_cpp marker
+- **Issue #11064** (closed): exposed_space_screen reports OK/complete when a sub-two-feature face has no resolvable target
+- **Issue #11110** (closed): Expose assembly fit checks for project-specific fabrication quotes
 - **PR #11131**: fix: strip surrounding whitespace from the ManufacturingPackage manufacturer id
 - **PR #11129**: feat: measure mask clearance to trace copper outside its land
 - **PR #11155**: Count only executed project specification comparisons

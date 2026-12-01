@@ -27,6 +27,7 @@ from kicad_tools.cli.format_options import (
     emit_json,
     stdout_to_stderr_when,
 )
+from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.manufacturers import get_all_manufacturer_names, get_profile
 
 
@@ -106,6 +107,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default="jlcpcb",
         help="Target manufacturer for DRC rules (default: jlcpcb)",

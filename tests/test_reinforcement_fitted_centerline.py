@@ -184,6 +184,20 @@ def test_net_filter_applies_to_recovered_and_recorded_wires():
     ]
 
 
+@pytest.mark.parametrize(
+    ("status", "installed"),
+    [("full", True), ("adopted", True), ("partial", False), ("unanchored", False)],
+)
+def test_courtyard_match_and_unmatched_export_accept_the_same_statuses(status, installed):
+    pcb, plan = _dogleg_board()
+    (record,) = _records(pcb, plan)
+    record["status"] = status
+    (matched,) = fitted_centerline_export(pcb, [_spec()], [record])["wires"]
+    assert matched["status"] == ("verified" if installed else "proposed")
+    unmatched = fitted_centerline_export(pcb, [], [record])["wires"]
+    assert [wire["status"] for wire in unmatched] == (["unknown"] if installed else [])
+
+
 def test_records_that_are_not_wires_are_not_listed():
     pcb, plan = _dogleg_board()
     others = [

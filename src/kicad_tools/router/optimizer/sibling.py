@@ -40,7 +40,8 @@ from kicad_tools.pcb_prune import COVERED_TOL_MM
 
 from ..acute_foldback import wedge_is_open
 from ..primitives import Route, Segment, Via
-from .algorithms import _overlaps_own_copper
+from .algorithms import _overlaps_own_copper, _parallel, _unit
+from .geometry import project_point_onto_line
 from .trace import apply_route_transform_grid_synced
 
 if TYPE_CHECKING:
@@ -218,9 +219,10 @@ class _Copper:
         self._Point = Point
         self._shapes: list[tuple[Any, float, str]] = []
         for leg in legs:
-            half = leg.current.width / 2
-            outline = LineString([leg.current.start, leg.current.end]).buffer(half, quad_segs=16)
-            self._shapes.append((outline, half, "leg"))
+            for seg in leg.written():
+                half = seg.width / 2
+                outline = LineString([seg.start, seg.end]).buffer(half, quad_segs=16)
+                self._shapes.append((outline, half, "leg"))
         for via in vias:
             half = via.diameter / 2
             self._shapes.append((Point(via.x, via.y).buffer(half, quad_segs=16), half, "via"))
@@ -385,6 +387,51 @@ def _on_body(point: tuple[float, float], seg: Segment) -> bool:
     return min(math.dist(point, seg.start), math.dist(point, seg.end)) > ON_LINE_TOL_MM
 
 
+def _entry_at_trunk_bend(
+    branch: Segment, via: Via, trunk: _Leg, others: Sequence[_Leg]
+) -> Segment | None:
+    """Join a via directly to the keeper's next leg when the tap runs alongside it.
+
+    The via land must already cover the continuation's centreline. A full-width
+    link to that line keeps the connection through the bend and removes the
+    parallel copper slit that a squared tap would leave.
+    """
+    direction = _unit(branch, ON_LINE_TOL_MM)
+    keeper = trunk.current
+    if direction is None or keeper.width < branch.width or keeper.tuning_pattern is not None:
+        return None
+    centre = (via.x, via.y)
+    for sibling in others:
+        seg = sibling.current
+        if (
+            sibling is trunk
+            or sibling.route != trunk.route
+            or seg.width < branch.width
+            or seg.tuning_pattern is not None
+            or not (
+                seg.start in (keeper.start, keeper.end) or seg.end in (keeper.start, keeper.end)
+            )
+        ):
+            continue
+        axis = _unit(seg, ON_LINE_TOL_MM)
+        if axis is None or not _parallel(axis, direction):
+            continue
+        foot = project_point_onto_line(*centre, *seg.start, *seg.end)
+        offset = math.dist(centre, foot)
+        if not (branch.width / 2 + seg.width / 2 < offset <= via.diameter / 2):
+            continue
+        if (
+            not _on_body(foot, seg)
+            or min(math.dist(foot, p) for p in (seg.start, seg.end)) <= seg.width / 2
+        ):
+            continue
+        a, b = (
+            (centre, foot) if math.dist(centre, branch.start) <= ON_LINE_TOL_MM else (foot, centre)
+        )
+        return Segment(*a, *b, branch.width, branch.layer, branch.net, branch.net_name)
+    return None
+
+
 def _square_acute_entries(
     group: Sequence[_Leg],
     vias: Sequence[Via],
@@ -437,13 +484,17 @@ def _square_acute_entries(
                     squared = _squared_tap(branch, on, trunk.current)
                     if squared is None:
                         continue
+                    if via is not None:
+                        entry = _entry_at_trunk_bend(branch, via, trunk, others)
+                        if entry is not None:
+                            proposals.append((trunk, [entry], branch))
                     corner = (squared[0].x2, squared[0].y2)  # the stub ends there
                     removed = Segment(
                         *on, *corner, branch.width, branch.layer, branch.net, branch.net_name
                     )
                     proposals.append((trunk, list(squared), removed))
             for trunk, new, removed in proposals:
-                kept = [item.current for item in others]
+                kept = [seg for item in others for seg in item.written()]
                 if _overlaps_own_copper(new, kept):
                     continue
                 # A third branch or another via joined to the removed copper
@@ -472,7 +523,7 @@ def _square_acute_entries(
                     else:
                         leg.stub, leg.new, leg.stub_first = new[0], new[1], index == 0
                     plan.squared += 1
-                break
+                    break
 
 
 def _cut_dead_tips(

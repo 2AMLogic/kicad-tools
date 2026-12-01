@@ -3092,6 +3092,31 @@ class ManufacturingPackage:
         )
         return checker.run_all()
 
+    def _named_construction(self) -> str | None:
+        """The factory construction this board's stackup recognises as (Issue #10925).
+
+        ``None`` for any manufacturer but JLCPCB and for a board whose explicit
+        stackup is not a published construction, so the generated rules keep
+        resolving through the weight-keyed preset exactly as before.  A
+        recognised construction's DFM entry then tightens the ``.kicad_dru``
+        the same way ``kct check`` tightens its floors.  Best-effort: a board
+        that cannot be parsed recognises nothing.
+        """
+        from ..manufacturers import canonical_manufacturer_id
+
+        # Registered aliases (``jlc``, ``lcsc``) are the same fab: gate on the
+        # canonical id so every spelling binds the same construction.
+        if canonical_manufacturer_id(self.manufacturer) not in ("jlcpcb", "jlcpcb-tier1"):
+            return None
+        try:
+            from ..schema.pcb import PCB
+            from .stackup import recognize_named_construction
+
+            return recognize_named_construction(PCB.load(str(self.pcb_path)))
+        except Exception as e:  # noqa: BLE001 - never block the export on a stackup quirk
+            logger.debug("Could not recognise a named construction: %s", e)
+            return None
+
     def _detect_layer_config(self) -> tuple[int, float]:
         """Determine (copper-layer count, copper weight) for the board.
 
@@ -3173,7 +3198,9 @@ class ManufacturingPackage:
             return
 
         layers, copper_oz = self._detect_layer_config()
-        rules = profile.get_design_rules(layers=layers, copper_oz=copper_oz)
+        rules = profile.get_design_rules(
+            layers=layers, copper_oz=copper_oz, construction=self._named_construction()
+        )
 
         # Issue #5006: retain (or reject) a validated, cited per-board
         # fabrication-floor override the same way `kct check

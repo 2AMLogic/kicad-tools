@@ -2176,6 +2176,22 @@ def _positive_lead_mark(
     if math.dist(midpoint, center) > 1e-5:
         return
 
+    # Some hand-fitted cans reserve more room than the painted body. A sign
+    # may sit just outside the single concentric courtyard on the same face.
+    rims = [radius]
+    courtyard_layer = f"{_silk_side(outline.layer)}.CrtYd"
+    courtyard = [g for g in graphics if g.layer == courtyard_layer]
+    if len(courtyard) == 1:
+        rim = courtyard[0]
+        if (
+            rim.graphic_type == "circle"
+            and rim.center is not None
+            and math.dist(rim.center, center) <= 1e-5
+            and rim.radius is not None
+            and rim.radius > radius
+        ):
+            rims.append(rim.radius)
+
     # The library draws the sign in footprint-local axes. Match only a
     # single horizontal and vertical with the same center and length.
     candidates = defaultdict(list)
@@ -2189,10 +2205,15 @@ def _positive_lead_mark(
             continue
         length = math.dist(line.start, line.end)
         middle = ((x1 + x2) / 2, (y1 + y2) / 2)
-        if (
-            length <= 2 * line.stroke_width
-            or not radius < math.dist(center, middle) <= radius + length
-            or min(math.dist(center, p) for p in (line.start, line.end)) <= radius
+        center_distance = math.dist(center, middle)
+        nearest_end = min(math.dist(center, p) for p in (line.start, line.end))
+        # The courtyard is a second rim for the painted body's own stroke.
+        # An explicit plus/minus pair is checked against the drawn body.
+        eligible_rims = (
+            rims if not require_minus and line.stroke_width == outline.stroke_width else (radius,)
+        )
+        if length <= 2 * line.stroke_width or not any(
+            rim < center_distance <= rim + length and nearest_end > rim for rim in eligible_rims
         ):
             continue
         key = tuple(round(n, 6) for n in (*middle, length, line.stroke_width))

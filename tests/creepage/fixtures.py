@@ -846,3 +846,83 @@ def board_coverage_revisions_source(*, new_drops: str = "") -> tuple[str, str]:
         parts.append(")\n")
         revisions.append("".join(parts))
     return revisions[0], revisions[1]
+
+
+# ---------------------------------------------------------------------------
+# Routed-edge tolerance fixtures (Issue #10929)
+# ---------------------------------------------------------------------------
+
+_OUTLINE_HEADER = """\
+(kicad_pcb
+  (version 20240108)
+  (generator "test_creepage")
+  (general (thickness 1.6))
+  (paper "A4")
+  (layers
+    (0 "F.Cu" signal)
+    (1 "In1.Cu" signal)
+    (2 "In2.Cu" signal)
+    (31 "B.Cu" signal)
+    (44 "Edge.Cuts" user)
+  )
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+  (net 1 "SRC")
+"""
+
+
+def _rect_lines(x0: float, y0: float, x1: float, y1: float) -> str:
+    """Four closed ``gr_line`` edges of a rectangle on Edge.Cuts."""
+    pts = [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+    return "\n".join(
+        f'  (gr_line (start {x} {y}) (end {u} {v}) (layer "Edge.Cuts") (width 0.1))'
+        for (x, y), (u, v) in zip(pts, pts[1:], strict=False)
+    )
+
+
+def board_routed_edge_source(*, track_x: float, slot_left_x: float | None = None) -> str:
+    """A 0.500 mm F.Cu ``SRC`` track inside a square (100,100)-(160,160) board.
+
+    The track runs vertically from y=117 to y=123 at ``track_x`` on a
+    four-layer 1.6 mm board.  Its copper edge sits ``track_x - 100 - 0.25`` mm
+    from the outer profile at the artwork width (``0.05`` more at a finished
+    0.600 mm).  With ``slot_left_x`` a 3 mm wide milled slot spans
+    x in [slot_left_x, slot_left_x + 3], y in [113, 127]: an interior contour
+    that must stay at artwork geometry while only the outer profile contracts.
+    """
+    parts = [_OUTLINE_HEADER, _rect_lines(100, 100, 160, 160)]
+    if slot_left_x is not None:
+        parts.append(_rect_lines(slot_left_x, 113, slot_left_x + 3, 127))
+    # A top-level F.Cu segment in the exact syntax kicad-cli parses (``net`` by
+    # number only), so the finished-width screen can stage it through native DRC.
+    parts.append(
+        f'  (segment (start {track_x} 117) (end {track_x} 123) (width 0.5) (layer "F.Cu") '
+        '(net 1) (uuid "00000000-0000-0000-0000-0000000011a1"))\n'
+    )
+    parts.append(")\n")
+    return "".join(parts)
+
+
+def board_open_outline_source(*, missing_edge: bool = False) -> str:
+    """``board_routed_edge_source`` whose Edge.Cuts does not close into simple rings.
+
+    ``missing_edge`` drops one perimeter segment; otherwise three open strokes
+    are added inside the closed square, so ``_classified_rings`` returns
+    ``None`` either way and a contracted perimeter cannot be derived.
+    """
+    square = _rect_lines(100, 100, 160, 160)
+    if missing_edge:
+        square = square.rsplit("\n", 1)[0]
+    extra = ""
+    if not missing_edge:
+        extra = "\n".join(
+            f'  (gr_line (start {x} 105) (end {x + 2} 105) (layer "Edge.Cuts") (width 0.1))'
+            for x in (130, 135, 140)
+        )
+    parts = [_OUTLINE_HEADER, square, extra]
+    parts.append(
+        '  (segment (start 102.311 117) (end 102.311 123) (width 0.5) (layer "F.Cu") '
+        '(net 1) (uuid "00000000-0000-0000-0000-0000000011a1"))\n'
+    )
+    parts.append(")\n")
+    return "".join(parts)
