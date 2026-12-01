@@ -379,8 +379,8 @@ land, in the sidecar's sheet-absolute coordinates like `anchors`:
 `ref`/`pad` name the native pad (an optional `side`, `"F"` or `"B"`, must agree
 with the record's `layer`, which with the record's `net` fixes the face and
 net); `contact` is the bounded surface the owner means to expose; `tail` is
-the physical wire that terminates on it — a polyline, swept to the record's
-`bare_diameter_mm` (else its gauge's bare diameter, else `tail.width_mm`). A
+the physical wire that terminates on it — a polyline, swept to `tail.width_mm`
+(else the record's `bare_diameter_mm`, else its gauge's bare diameter). A
 track continuing beyond the land is not the tail.
 
 The declaration is an inspection request, not an exemption on its word. It is
