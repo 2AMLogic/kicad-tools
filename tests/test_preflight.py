@@ -6045,10 +6045,13 @@ class TestPreflightSmdLandPatternNumberedPads:
         assert result.status == "OK"
         assert (
             result.message
-            == "SMD land pattern verified: all 2 SMD component(s) match declared drawings"
+            == "SMD land pattern verified: 2 assessed SMD component(s) match declared drawings. "
+            "2 multi-pad SMD component(s) had no applicable land-pattern declaration"
         )
 
-    def test_undeclared_multi_pad_footprints_keep_existing_manifests(self, tmp_path):
+        assert result.data["undeclared_multi_pad_references"] == ["J14", "Q1"]
+
+    def test_undeclared_multi_pad_footprints_report_coverage(self, tmp_path):
         """Without any drawing for its MPN a six-land connector creates no finding, as before."""
         pcb = _create_pcb_with_smd_footprints(
             tmp_path,
@@ -6064,9 +6067,11 @@ class TestPreflightSmdLandPatternNumberedPads:
         assert result.status == "OK"
         assert result.data["components"] == []
         assert (
-            result.message
-            == "No populated two-terminal SMD chips; SMD land-pattern check not applicable"
+            result.message == "No SMD land patterns assessed. "
+            "2 multi-pad SMD component(s) had no applicable land-pattern declaration"
         )
+
+        assert result.data["undeclared_multi_pad_references"] == ["J12", "J13"]
 
     def test_two_terminal_declaration_on_a_six_land_footprint_stays_unassessed(self, tmp_path):
         """A scalar two-terminal drawing never verifies a six-land part."""

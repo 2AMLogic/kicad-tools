@@ -4237,7 +4237,7 @@ class PreflightChecker:
         Issue #11021 extends the declaration to numbered multi-pad lands.
         Such a footprint is assessed only when its own row declares a pattern
         or its exact MPN has one on another row, so multi-pad parts with no
-        drawing stay out of existing manifests.  A declared paste aperture
+        drawing stay out of the dimensional findings and appear in coverage.  A declared paste aperture
         adds a ``stencil`` check that records whether the supplied evidence
         (board paste layer, target preset) covers it.
 
@@ -4293,6 +4293,7 @@ class PreflightChecker:
 
         preset_plots_paste = _smd_preset_plots_paste(self.manufacturer)
         findings: list[dict] = []
+        undeclared_multi_pad: list[str] = []
         for fp in self._pcb.footprints:
             if (
                 fp.dnp
@@ -4310,6 +4311,8 @@ class PreflightChecker:
                 or entry_pair[1].part.strip() in patterns_by_mpn
             )
             if len(copper_pads) != 2 and not has_applicable_pattern:
+                if len(copper_pads) > 2:
+                    undeclared_multi_pad.append(fp.reference)
                 continue
 
             mpn: str | None = None
@@ -4367,11 +4370,23 @@ class PreflightChecker:
             },
         }
 
+        coverage_note = ""
+        if undeclared_multi_pad:
+            data["undeclared_multi_pad_references"] = sorted(undeclared_multi_pad)
+            coverage_note = (
+                f"{len(undeclared_multi_pad)} multi-pad SMD component(s) "
+                "had no applicable land-pattern declaration"
+            )
+
         if not findings:
             return PreflightResult(
                 name=name,
                 status="OK",
-                message="No populated two-terminal SMD chips; SMD land-pattern check not applicable",
+                message=(
+                    f"No SMD land patterns assessed. {coverage_note}"
+                    if coverage_note
+                    else "No populated two-terminal SMD chips; SMD land-pattern check not applicable"
+                ),
                 data=data,
             )
 
@@ -4396,11 +4411,14 @@ class PreflightChecker:
             )
             status = "WARN"
         else:
+            scope = f"{len(findings)} assessed" if coverage_note else f"all {len(findings)}"
             message = (
-                f"SMD land pattern verified: all {len(findings)} {kind} "
-                "component(s) match declared drawings"
+                f"SMD land pattern verified: {scope} {kind} component(s) match declared drawings"
             )
             status = "OK"
+
+        if coverage_note:
+            message += f". {coverage_note}"
 
         lines = [
             _format_smd_land_pattern_finding(f) for f in sorted(findings, key=_smd_finding_sort_key)
