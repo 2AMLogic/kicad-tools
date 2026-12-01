@@ -746,9 +746,23 @@ class FinishedSlotTolerance(SpecModel):
     source: str = Field(pattern=r"\S", description="Fabricator specification or order guarantee.")
 
 
+class HolePositionTolerance(SpecModel):
+    """Source and interpretation of the position limit for each finished PTH centre."""
+
+    geometry: Literal["per_axis", "radial"]
+    maximum_mm: float = Field(ge=0, strict=True, allow_inf_nan=False)
+    source: str = Field(
+        pattern=r"\S", description="Fabricator drawing or published position limit."
+    )
+
+
 class ManufacturingRequirements(SpecModel):
     """Manufacturing requirements and constraints."""
 
+    hole_position_tolerance: HolePositionTolerance | None = Field(
+        default=None,
+        description="Optional independent per-hole position bound for modeling straight-lead pair fit.",
+    )
     finished_slot_tolerance: FinishedSlotTolerance | None = Field(
         default=None, description="Finished plated-slot tolerance on both axes for this order."
     )
