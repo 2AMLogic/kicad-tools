@@ -2022,9 +2022,16 @@ def _solder_lands(geometry, policy, uncertainty, wires: Any) -> list[SolderLand]
             band = _clearance_band(clearance, policy, uncertainty)
             land.foreign_copper_band = band
             if band in ("violation", "uncertain"):
+                if band == "violation":
+                    relation = f"under the {policy.clearance_mm:.6g} mm clearance"
+                else:
+                    relation = (
+                        f"within the construction budget of the {policy.clearance_mm:.6g} mm "
+                        "clearance, which the measurement cannot separate from a violation"
+                    )
                 fail(
                     f"wire envelope of {label} is {clearance:.6g} mm from copper not on net "
-                    f"{net}, under the {policy.clearance_mm:.6g} mm clearance",
+                    f"{net}, {relation}",
                     True,
                 )
                 continue

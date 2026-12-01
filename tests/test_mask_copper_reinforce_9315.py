@@ -820,6 +820,34 @@ def test_foreign_copper_in_the_warning_band_verifies_with_a_warning():
     assert "(within the warning clearance)" in finding.message
 
 
+def test_foreign_copper_inside_the_construction_budget_refutes_without_calling_it_under():
+    geometry = land_geometry()
+    # Envelope reaches x = 26.645; 2 nm above the 0.1 mm clearance is inside
+    # the 4 nm construction budget (zero native error here), so ``uncertain``.
+    geometry.objects["00000000-0000-0000-0000-0000000000ff"] = {
+        "kind": "segment",
+        "net": "OTHER",
+        "layers_geometry": {"F.Cu": box(26.745002, 14.0, 26.9, 18.0)},
+        "margin_mm": {},
+    }
+    geometry.exported.layers["F.Cu"] = geometry.exported.layers["F.Cu"].union(
+        box(26.745002, 14.0, 26.9, 18.0)
+    )
+    result = assess_attributed_geometry(geometry, POLICY, (), [land_record()])
+    audit = _land_audit(result)
+    assert audit["accepted"] is False
+    assert audit["physical_defect"] is True
+    assert audit["foreign_copper_band"] == "uncertain"
+    assert audit["foreign_copper_clearance_mm"] > POLICY.clearance_mm
+    assert audit["foreign_copper_clearance_mm"] == pytest.approx(0.100002, abs=1e-9)
+    assert "0.100002 mm from copper not on net PGND" in audit["reason"]
+    assert "within the construction budget of the 0.1 mm clearance" in audit["reason"]
+    assert "under the 0.1 mm clearance" not in audit["reason"]
+    (finding,) = _land_findings(result)
+    assert finding.severity == "error"
+    assert not result.passed
+
+
 def test_land_audit_round_trips_with_the_assessment():
     geometry = land_geometry()
     assessment = assess_attributed_geometry(geometry, POLICY, (), [land_record()])
