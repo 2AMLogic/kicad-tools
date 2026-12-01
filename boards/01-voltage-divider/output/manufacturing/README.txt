@@ -2,7 +2,7 @@ Manufacturing package for voltage_divider_routed.kicad_pcb
 
 Fabrication tier : jlcpcb
 Mode             : assembly
-Generated        : 2026-11-30T09:25:00Z
+Generated        : 2026-12-01T20:40:33Z
 
 Assembly package: BOM and CPL are included.
 CPL rotations combine the KiCad angle with a catalog-part or footprint table offset.
@@ -39,7 +39,7 @@ Hand-solder / through-hole items
 
 Warning review (per rule)
 -------------------------
-  mask_to_copper: 3
+  no warnings reported
   All assembly-affecting warning counts are zero.
 
 Copper cleanup
@@ -48,7 +48,7 @@ Copper cleanup
   step dedupe: applied (segments=0, vias=0)
   step redundant_copper: not-needed (findings=0)
   step prune: applied (segments_removed=0, ends_snapped=0)
-  step optimize_traces: applied (segments_before=9, segments_after=9, corners_before=4, corners_after=4, layers=2, copper_oz=1.0)
+  step optimize_traces: applied (segments_before=12, segments_after=12, corners_before=9, corners_after=9, layers=2, copper_oz=1.0)
 
 LCSC stock order
 ----------------
