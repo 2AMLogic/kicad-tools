@@ -301,6 +301,56 @@ def test_moving_a_part_to_the_other_side_is_reported_even_at_the_same_angle(tmp_
     assert (row.previous.angle, row.proposed.angle) == (180.0, 180.0)
     assert row.layer == "bottom" and row.pin_frame_rotation is None
     assert comparison.unchanged == 3
+    assert not comparison.needs_review
+
+
+@pytest.mark.parametrize(
+    ("layer", "expected_status"),
+    [("F.Cu", STATUS_PIN_FRAME_CHANGED), ("B.Cu", STATUS_SIDE_CHANGED)],
+)
+def test_lost_correction_on_a_redrawn_footprint_requires_review(
+    tmp_path, capsys, layer, expected_status
+):
+    stock = _device_board(tmp_path, "stock")
+    previous = _export(stock, tmp_path / "previous")
+    _add_provenance(previous, stock)
+    repitched = tuple((x * 1.05, y) for x, y in SOT_PADS)
+    proposed = _device_board(tmp_path, "proposed", footprint=CUSTOM, pads=repitched, layer=layer)
+
+    args = [str(proposed), "--previous", str(previous), "--previous-pcb", str(stock)]
+    assert cpl_compare_main([*args, "--format", "json"]) == 1
+    report = json.loads(capsys.readouterr().out)
+    assert report["needs_review"]
+    rows = report["same_part"]
+    assert {row["reference"] for row in rows} == {"U8", "U26", "U27"}
+    assert all(row["status"] == expected_status and row["needs_review"] for row in rows)
+    assert all(row["angle_change"] == 180 for row in rows)
+    assert all(row["previous"]["correction"]["degrees"] == 180 for row in rows)
+    assert all(row["proposed"]["correction"]["degrees"] == 0 for row in rows)
+    assert cpl_compare_main(args) == 1
+    assert "Review needed" in capsys.readouterr().out
+
+    # The project override restores the earlier CPL angles on both faces.
+    (proposed.parent / "cpl_rotations.yaml").write_text("by_lcsc:\n  C116490: 180\n")
+    assert cpl_compare_main([*args, "--format", "json"]) == 0
+    restored = json.loads(capsys.readouterr().out)
+    assert not restored["needs_review"]
+    assert all(row["source_changed"] and not row["needs_review"] for row in restored["same_part"])
+
+
+def test_flip_with_the_same_correction_from_a_new_source_is_informational(tmp_path):
+    stock = _device_board(tmp_path, "stock")
+    previous = _export(stock, tmp_path / "previous")
+    _add_provenance(previous, stock)
+    flipped = _device_board(tmp_path, "flipped", footprint=CUSTOM, layer="B.Cu", turn=90)
+    (flipped.parent / "cpl_rotations.yaml").write_text("by_lcsc:\n  C116490: 180\n")
+
+    result = compare_cpl_rotations(flipped, previous, previous_pcb=stock)
+
+    flipped_rows = [row for row in result.same_part if row.status == STATUS_SIDE_CHANGED]
+    assert len(flipped_rows) == 3
+    assert all(row.angle_change and row.source_changed for row in flipped_rows)
+    assert not result.needs_review
 
 
 def test_shifted_footprint_origin_keeps_the_pin_frame_comparable(tmp_path):
@@ -416,6 +466,18 @@ def test_csv_only_shows_the_shipped_values_and_names_what_is_unknown(tmp_path):
         "Previous numbered-pad frames are unknown",
     ]
     assert "CSV only" in "\n".join(comparison.summary_lines())
+
+
+def test_previous_bom_with_no_usable_catalog_parts_is_named(tmp_path):
+    stock = _device_board(tmp_path, "stock")
+    previous = _export(stock, tmp_path / "previous")
+    (previous / "bom_jlcpcb.csv").write_text("Designator,Description\nU8,Amplifier\n")
+    custom = _device_board(tmp_path, "custom", footprint=CUSTOM)
+
+    result = compare_cpl_rotations(custom, previous, previous_pcb=stock)
+
+    assert {r.reference for r in result.unknown_part} == {"U8", "U26", "U27"}
+    assert any("previous BOM supplied no LCSC numbers" in note for note in result.limitations)
 
 
 def test_record_whose_rederivation_was_skipped_is_named(tmp_path):

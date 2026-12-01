@@ -4002,6 +4002,12 @@ when an exported angle moved without an established orientation change, `2`
 on an input error. An unavailable prior value stays unknown and is listed
 under *Limitations*.
 
+A change in pad pitch can prevent the comparison from establishing a rigid
+rotation. If the exported angle moved, that placement requires review. When a
+part crosses board faces, the report identifies the flip and flags a moved
+angle if the recorded correction also changed in degrees. The JSON includes
+`needs_review` on each reported placement.
+
 This detects cross-revision drift in the exported numbers; the physical
 assembly orientation of a part is still only established by the assembler's
 own placement preview for that part (#10198, #9322).

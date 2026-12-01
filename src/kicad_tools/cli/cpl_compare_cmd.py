@@ -77,7 +77,7 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
     p.add_argument(
         "--include-tht",
         action="store_true",
-        help="Compare through-hole placements too (only needed for fabs whose CPL excludes them)",
+        help="Include through-hole placements (the current manufacturer formatters already do this)",
     )
     add_format_flag(p, help_text="Output format; json emits the full comparison document")
     return p

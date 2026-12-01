@@ -87,7 +87,7 @@ STATUS_PIN_FRAME_CHANGED = "pin_frame_changed"
 STATUS_ANGLE_CHANGED = "angle_changed"
 STATUS_SIDE_CHANGED = "side_changed"
 
-REVIEW_STATUSES = frozenset({STATUS_ANGLE_DRIFT, STATUS_ANGLE_CHANGED})
+REVIEW_STATUSES = frozenset({STATUS_ANGLE_DRIFT, STATUS_ANGLE_CHANGED, STATUS_PIN_FRAME_CHANGED})
 """An exported angle moved without an established orientation change."""
 
 SOURCE_LABELS = {
@@ -185,6 +185,19 @@ class RotationChange:
 
     @property
     def needs_review(self) -> bool:
+        if (
+            self.status == STATUS_SIDE_CHANGED
+            and self.source_changed
+            and _tenths(self.angle_change)
+        ):
+            # A flip prevents comparing pin frames, but both correction values are
+            # still in the same CPL convention. A usable sparse record omits zeroes.
+            previous = self.previous.correction.degrees if self.previous.correction else 0.0
+            proposed = self.proposed.correction
+            return (
+                proposed is not None
+                and _tenths(normalise_degrees(proposed.degrees - previous)) != 0
+            )
         return self.status in REVIEW_STATUSES
 
     def to_dict(self) -> dict[str, Any]:
@@ -196,6 +209,7 @@ class RotationChange:
             "proposed": self.proposed.to_dict(),
             "angle_change": self.angle_change,
             "status": self.status,
+            "needs_review": self.needs_review,
             "source_changed": self.source_changed,
             "footprint_changed": self.footprint_changed,
             "pin_frame_rotation": self.pin_frame_rotation,
@@ -796,6 +810,11 @@ def compare_cpl_rotations(
             "Previous catalog parts are unknown (no BOM CSV beside the previous CPL): a part "
             "replacement cannot be told from the same device."
         )
+    elif previous_rows and not any(row.lcsc for row in previous_rows.values()):
+        comparison.limitations.append(
+            "Previous catalog parts are unknown (the previous BOM supplied no LCSC numbers "
+            "for the designators in the previous CPL)."
+        )
     if record is None:
         reason = f" ({record_skipped})" if record_skipped else ""
         comparison.limitations.append(
@@ -934,6 +953,11 @@ def _compare_placement(
         notes.append(
             f"the numbered pads turned {_signed(pin_turn)} deg on the board and the "
             "exported angle followed"
+        )
+    elif status == STATUS_PIN_FRAME_CHANGED:
+        notes.append(
+            "the numbered-pad geometry changed, so it cannot establish the reason "
+            f"for the {_signed(relative)} deg change in the exported angle"
         )
     elif status == STATUS_SIDE_CHANGED:
         notes.append(
