@@ -133,6 +133,35 @@ def _footprint_reference(parent_node):
     return None
 
 
+def _uuid_source_locations(tree, value):
+    """Locate refused identities, including nonplotted footprint children."""
+    locations = []
+    stack = [(tree, None)]
+    while stack:
+        node, reference = stack.pop()
+        if node.name in ("footprint", "module"):
+            reference = _footprint_reference(node) or node.get_string(0)
+        for child in node.iter_children():
+            if child.name != "uuid":
+                stack.append((child, reference))
+                continue
+            if child.get_string(0) != value:
+                continue
+            description = node.name
+            if node.name == "pad":
+                description += f" {node.get_string(0)}"
+            layer = node.find_child("layer")
+            if layer is not None:
+                description += f" on {layer.get_string(0)}"
+            if reference:
+                description += f" in footprint {reference}"
+            position = node.find_child("at")
+            if position is not None:
+                description += f" at ({position.get_string(0)}, {position.get_string(1)})"
+            locations.append(description)
+    return sorted(locations)
+
+
 def _source_descriptions(inventory, parents):
     """Map each inventoried source uuid to ``kind`` plus parent footprint (#9234).
 
@@ -258,8 +287,12 @@ def inspect_attributed_mask_geometry(
             canonical = str(uuid.UUID(value))
         except (ValueError, TypeError, AttributeError) as exc:
             raise ValueError("Malformed source UUID") from exc
-        if canonical != value or canonical in seen_identities:
-            raise ValueError("Noncanonical or duplicate source UUID: " + value)
+        if canonical != value:
+            locations = ", ".join(_uuid_source_locations(tree, value))
+            raise ValueError(f"Noncanonical source UUID: {value} ({locations})")
+        if canonical in seen_identities:
+            locations = " and ".join(_uuid_source_locations(tree, value))
+            raise ValueError(f"Duplicate source UUID: {value} ({locations})")
         seen_identities.add(canonical)
     for feature in inventory:
         if not feature["source_uuid"]:
