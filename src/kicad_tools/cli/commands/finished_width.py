@@ -18,6 +18,14 @@ def add_parser(subparsers) -> None:
         default="json",
         help="Output format; the receipt is machine output only (default: json)",
     )
+    parser.add_argument(
+        "--upper-board",
+        type=Path,
+        metavar="PATH",
+        help="Save the screened upper-width PCB for inspection, including on a failing screen. "
+        "Choose a new file. Plot it with its saved fills to reproduce the modeled geometry. "
+        "Diagnostic artwork for inspection and comparison, not a fabrication artifact.",
+    )
     parser.add_argument("--mfr", default="jlcpcb", help="Manufacturer profile (default: jlcpcb)")
     parser.add_argument(
         "--order",
@@ -104,6 +112,7 @@ def run(args) -> int:
             states,
             pairs,
             project=args.project,
+            upper_board=args.upper_board,
             allow_default_rules=args.allow_default_rules,
             standard=args.standard,
             pollution_degree=args.pollution_degree,

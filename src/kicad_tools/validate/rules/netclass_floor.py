@@ -128,6 +128,27 @@ def _patterns_for_class(patterns: list[dict[str, str]], class_name: str) -> tupl
     return tuple(sorted(set(matched)))
 
 
+def _class_clearance_floor(pcb_path: Path, rules: DesignRules, copper_layers: int) -> float:
+    """A class can use the inner floor if board rules still protect both outer faces."""
+    outer = rules.min_clearance_mm
+    inner = rules.min_inner_clearance_mm
+    if copper_layers <= 2 or inner is None or inner == outer:
+        return outer
+
+    from kicad_tools.router.board_clearance_rules import CLEARANCE, BoardClearanceRules, ItemProps
+
+    board = BoardClearanceRules.from_board(pcb_path)
+    # Test what the board guarantees even for a netclass set at the inner floor.
+    # Unknown owners include every possible later conditional exemption.
+    board.class_clearance = {"Default": inner}
+    unknown = ItemProps(type=None, net_name=None)
+    for layer in ("F.Cu", "B.Cu"):
+        floor = board.explain_required(CLEARANCE, unknown, unknown, layer).lower_bound
+        if floor + DRC_TOLERANCE < outer:
+            return outer
+    return inner
+
+
 def check_netclass_floor(
     pcb_path: Path | None,
     design_rules: DesignRules,
@@ -178,6 +199,7 @@ def check_netclass_floor(
         via_severity = "error"
         via_note = ""
 
+    clearance_floor = _class_clearance_floor(pcb_path, design_rules, copper_layers)
     findings: list[tuple[tuple[str, str], DRCViolation]] = []
     for netclass in classes:
         if not isinstance(netclass, dict):
@@ -213,7 +235,7 @@ def check_netclass_floor(
                 RULE_CLEARANCE,
                 "clearance",
                 clearance,
-                design_rules.min_clearance_mm,
+                clearance_floor,
                 "error",
             ),
             (

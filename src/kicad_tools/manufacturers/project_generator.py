@@ -144,6 +144,14 @@ _MICRO_VIA_FLOOR_HOLE_MM = 0.1
 PROJECT_MIN_SILK_CLEARANCE_MM = 0.05
 
 
+def _default_class_clearance(rules: DesignRules) -> float:
+    # A netclass applies on every copper layer. The generated DRU supplies
+    # the higher outer-layer floor when the construction has split floors.
+    if rules.min_inner_clearance_mm is not None:
+        return rules.min_inner_clearance_mm
+    return rules.min_clearance_mm
+
+
 def build_default_netclass(rules: DesignRules) -> dict:
     """Build the ``Default`` netclass entry for ``net_settings.classes``.
 
@@ -163,7 +171,7 @@ def build_default_netclass(rules: DesignRules) -> dict:
     """
     return {
         "bus_width": 12,
-        "clearance": rules.min_clearance_mm,
+        "clearance": _default_class_clearance(rules),
         "diff_pair_gap": 0.25,
         "diff_pair_via_gap": 0.25,
         "diff_pair_width": rules.min_trace_width_mm,
@@ -551,7 +559,7 @@ def merge_project_rules(
         apply_minima(
             default_cls,
             {
-                "clearance": rules.min_clearance_mm,
+                "clearance": _default_class_clearance(rules),
                 "track_width": rules.min_trace_width_mm,
                 "via_diameter": rules.min_via_diameter_mm,
                 "via_drill": rules.min_via_drill_mm,

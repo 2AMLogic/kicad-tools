@@ -273,6 +273,8 @@ def inspect_attributed_mask_geometry(
     from dataclasses import replace
 
     options = replace(options, standalone_sources=False)
+    if scratch_dir is not None:
+        Path(scratch_dir).mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="kct-mask-objects-", dir=scratch_dir) as temp:
         stage = Path(temp)
         board = stage / path.name

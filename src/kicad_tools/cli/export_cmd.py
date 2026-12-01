@@ -14,6 +14,7 @@ import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.manufacturers import get_all_manufacturer_names
 
 if TYPE_CHECKING:
@@ -99,9 +100,8 @@ EXPOSED_SPACE_EDGE_SOURCE_HELP = (
 )
 
 
-def export_manufacturer_name(value: str) -> str:
-    """Trim and lowercase the manufacturer spelling used in export packages."""
-    return value.strip().lower()
+# Keep the existing import available to callers of the standalone export module.
+export_manufacturer_name = normalize_manufacturer_name
 
 
 def _boards_arg(value: str) -> int:
@@ -168,7 +168,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--mfr",
         "-m",
         default="jlcpcb",
-        type=export_manufacturer_name,
+        type=normalize_manufacturer_name,
         choices=[*get_all_manufacturer_names(), "generic"],
         help="Target manufacturer (default: jlcpcb)",
     )
@@ -258,7 +258,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-spec",
         action="store_true",
-        help="Disable BOM enrichment from .kct project spec",
+        help="Ignore the .kct spec for the BOM, purchasing list and assembly variant",
     )
     parser.add_argument(
         "--project-root",
@@ -270,9 +270,9 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         default=None,
         help=(
-            "Use this .kct project spec for BOM enrichment instead of walking up "
-            "from the PCB directory (needed when exporting outside the project tree). "
-            "--no-spec takes precedence; a missing PATH is still an error"
+            "Use this .kct spec for BOM enrichment, the purchasing list and the assembly variant. "
+            "The default searches upward from the PCB directory. "
+            "--no-spec takes precedence. A missing PATH is an error."
         ),
     )
     parser.add_argument(

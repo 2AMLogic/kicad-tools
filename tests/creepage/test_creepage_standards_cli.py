@@ -343,6 +343,8 @@ def test_min_only_json_schema_unchanged(tmp_path, capsys):
         "min_mm",
         "hv_nets",
         "pair_count",
+        "measured_net_pair_count",
+        "failing_measured_net_pair_count",
         "pairs",
         "passed",
         "gate_passed",
@@ -350,6 +352,9 @@ def test_min_only_json_schema_unchanged(tmp_path, capsys):
         "netless_items",  # additive floating-island coverage keys (#8548)
         "netless_treatment",
     }
+    # The ground and edge comparisons both clear the 1.5 mm minimum.
+    assert payload["measured_net_pair_count"] == 2
+    assert payload["failing_measured_net_pair_count"] == 0
     for pair in payload["pairs"]:
         # Drift-guard: ``relationship`` is now an always-on additive key (#4403);
         # ``waived`` appears only on waived rows (none here).

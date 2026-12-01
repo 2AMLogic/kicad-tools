@@ -636,6 +636,61 @@ def test_finished_pitch_tolerance_requires_finite_width_and_source(width, source
         )
 
 
+class TestOutlineProcess:
+    """Ordered outline process and copper-to-profile registration (Issue #10929)."""
+
+    def test_outline_process_accepts_the_three_processes(self):
+        from kicad_tools.spec.schema import ManufacturingRequirements
+
+        for process in ("cnc_regular", "cnc_precision", "vcut"):
+            assert ManufacturingRequirements(outline_process=process).outline_process == process
+        assert ManufacturingRequirements().outline_process is None
+
+    @pytest.mark.parametrize("process", ["laser", "CNC_REGULAR", "cnc", 1, True])
+    def test_outline_process_rejects_unknown_processes(self, process):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import ManufacturingRequirements
+
+        with pytest.raises(ValidationError):
+            ManufacturingRequirements(outline_process=process)
+
+    def test_registration_requires_a_citation(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import ManufacturingRequirements
+
+        declared = ManufacturingRequirements(
+            copper_to_profile_registration_mm=0.01,
+            copper_to_profile_registration_source="JLCPCB order 4815 registration note",
+        )
+        assert declared.copper_to_profile_registration_mm == 0.01
+        zero = ManufacturingRequirements(
+            copper_to_profile_registration_mm=0, copper_to_profile_registration_source="order note"
+        )
+        assert zero.copper_to_profile_registration_mm == 0
+        for source in (None, "", "   "):
+            with pytest.raises(ValidationError, match="copper_to_profile_registration_source"):
+                ManufacturingRequirements(
+                    copper_to_profile_registration_mm=0.01,
+                    copper_to_profile_registration_source=source,
+                )
+
+    @pytest.mark.parametrize(
+        "registration", [-0.01, float("nan"), float("inf"), True, "0.01", False]
+    )
+    def test_registration_must_be_a_finite_nonnegative_number(self, registration):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import ManufacturingRequirements
+
+        with pytest.raises(ValidationError):
+            ManufacturingRequirements(
+                copper_to_profile_registration_mm=registration,
+                copper_to_profile_registration_source="order note",
+            )
+
+
 class TestFinishedHoleTolerance:
     """Fabricator lower finished-hole tolerance (Issue #10299)."""
 
@@ -1617,17 +1672,34 @@ class TestSmdLandPatternDrawingLimits:
         with pytest.raises(pydantic.ValidationError, match="pad_width"):
             self._pattern(drawing_limits={"pad_width": {"min_mm": 0.0, "max_mm": 2.70}})
 
-    def test_drawing_limits_rejected_on_numbered_pads(self):
+    def test_two_terminal_drawing_limits_rejected_on_numbered_pads(self):
+        """Issue #11122 rejected any ``drawing_limits`` on a numbered pattern; #11162 takes the numbered form."""
         import pydantic
 
-        from kicad_tools.spec.schema import SmdLandPattern
+        from kicad_tools.spec.schema import SmdLandPattern, SmdNumberedLimits
 
         with pytest.raises(
-            pydantic.ValidationError, match="two-terminal fields must be omitted: drawing_limits"
+            pydantic.ValidationError,
+            match=(
+                r"drawing_limits may only declare land_width, land_length and adjacent_gap, "
+                r"not the two-terminal dimensions \(pad_depth, pad_width, inner_gap, outer_span\)"
+            ),
         ):
             SmdLandPattern(
                 source=self.SOURCE, pads=_type_a_header_pads(), drawing_limits=self._limits()
             )
+        pattern = SmdLandPattern(
+            source=self.SOURCE,
+            pads=_type_a_header_pads(),
+            drawing_limits={"land_width": {"min_mm": 0.90, "max_mm": 1.14}},
+        )
+        assert isinstance(pattern.drawing_limits, SmdNumberedLimits)
+        assert pattern.drawing_limits.land_width is not None
+        assert (
+            pattern.drawing_limits.land_length is None
+            and pattern.drawing_limits.adjacent_gap is None
+        )
+        assert pattern.project_limits is None
 
     def test_allowance_requires_a_source(self):
         import pydantic
@@ -1662,14 +1734,15 @@ class TestSmdLandPatternDrawingLimits:
                 fab_edge_allowance_source="Engineer assumption pending the board quotation",
             )
 
-    def test_allowance_rejected_on_numbered_pads(self):
+    def test_numbered_allowance_requires_a_limit_block(self):
+        """An allowance alone has no window to test finished copper against on a numbered pattern."""
         import pydantic
 
         from kicad_tools.spec.schema import SmdLandPattern
 
         with pytest.raises(
             pydantic.ValidationError,
-            match="two-terminal fields must be omitted: fab_edge_allowance_mm",
+            match=r"fab_edge_allowance_mm requires drawing_limits or project_limits",
         ):
             SmdLandPattern(
                 source=self.SOURCE,
@@ -1677,6 +1750,17 @@ class TestSmdLandPatternDrawingLimits:
                 fab_edge_allowance_mm=0.0254,
                 fab_edge_allowance_source="Engineer assumption pending the board quotation",
             )
+        pattern = SmdLandPattern(
+            source=self.SOURCE,
+            pads=_type_a_header_pads(),
+            project_limits={"land_width": {"min_mm": 0.90, "max_mm": 1.14}},
+            project_limits_source="Design review note 7",
+            fab_edge_allowance_mm=0.0254,
+            fab_edge_allowance_source="Engineer assumption pending the board quotation",
+        )
+        assert pattern.fab_edge_allowance_mm == 0.0254
+        assert pattern.drawing_limits is None
+        assert pattern.project_limits is not None and pattern.project_limits.land_width is not None
 
     def test_allowance_without_drawing_limits_rejected(self):
         """Finished copper has no window to be tested against when no dimension declares a limit."""
@@ -1700,6 +1784,254 @@ class TestSmdLandPatternDrawingLimits:
         assert pattern.fab_edge_allowance_mm == 0.0254
         assert pattern.drawing_limits is not None
         assert pattern.drawing_limits.pad_width is not None
+
+
+def _sot23_5_pads() -> dict:
+    """MCP6001T-I/OT lands: 1.10 x 0.53 mm, pins 1-3 at x=-1.40 and 4-5 at x=+1.40 on 0.95 mm pitch."""
+    return {
+        number: {
+            "shape": "rect",
+            "x_mm": -1.40 if int(number) <= 3 else 1.40,
+            "y_mm": {"1": -0.95, "2": 0.0, "3": 0.95, "4": 0.95, "5": -0.95}[number],
+            "width_mm": 1.10,
+            "height_mm": 0.53,
+        }
+        for number in ("1", "2", "3", "4", "5")
+    }
+
+
+SOT23_5_DRAWING_LIMITS = {
+    "land_width": {"min_mm": 0.30, "max_mm": 0.60},
+    "adjacent_gap": {"min_mm": 0.35, "max_mm": 2.00},
+}
+SOT23_5_PROJECT_LIMITS = {
+    "land_width": {"min_mm": 0.51, "max_mm": 0.60},
+    "adjacent_gap": {"min_mm": 0.40, "max_mm": 2.00},
+}
+SOT23_5_SOURCE = "Synthetic two-sided limits for the SOT-23-5 control"
+SOT23_5_PROJECT_SOURCE = "Design review: 0.51 mm finished width and 0.40 mm gap"
+SOT23_5_ALLOWANCE_SOURCE = "Engineer assumption pending the board quotation"
+
+
+class TestSmdLandPatternNumberedLimits:
+    """Numbered land-pattern drawing limits, project limits and allowance (Issue #11162)."""
+
+    def _pattern(self, **overrides):
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        fields = {"source": SOT23_5_SOURCE, "pads": _sot23_5_pads()}
+        fields.update(overrides)
+        return SmdLandPattern(**fields)
+
+    def test_drawing_and_project_limits_stay_separate_blocks(self):
+        from kicad_tools.spec.schema import SmdNumberedLimits
+
+        pattern = self._pattern(
+            drawing_limits=SOT23_5_DRAWING_LIMITS,
+            project_limits=SOT23_5_PROJECT_LIMITS,
+            project_limits_source=SOT23_5_PROJECT_SOURCE,
+            fab_edge_allowance_mm=0.02,
+            fab_edge_allowance_source=SOT23_5_ALLOWANCE_SOURCE,
+        )
+        assert pattern.mode == "pads"
+        assert isinstance(pattern.drawing_limits, SmdNumberedLimits)
+        assert isinstance(pattern.project_limits, SmdNumberedLimits)
+        # A manufacturer window (0.30-0.60) and a project minimum (0.51) coexist on one dimension.
+        assert pattern.drawing_limits.land_width.min_mm == 0.30
+        assert pattern.project_limits.land_width.min_mm == 0.51
+        assert pattern.project_limits_source == SOT23_5_PROJECT_SOURCE
+
+    def test_numbered_limits_yaml_round_trip(self, tmp_path):
+        from kicad_tools.spec.parser import collect_unknown_keys, load_spec, save_spec
+        from kicad_tools.spec.schema import (
+            BOMEntry,
+            ProjectMetadata,
+            ProjectSpec,
+            SmdNumberedLimits,
+        )
+
+        spec = ProjectSpec(
+            project=ProjectMetadata(name="T"),
+            bom_entries=[
+                BOMEntry(
+                    ref="U3",
+                    part="MCP6001T-I/OT",
+                    land_pattern=self._pattern(
+                        drawing_limits=SOT23_5_DRAWING_LIMITS,
+                        project_limits=SOT23_5_PROJECT_LIMITS,
+                        project_limits_source=SOT23_5_PROJECT_SOURCE,
+                        fab_edge_allowance_mm=0.02,
+                        fab_edge_allowance_source=SOT23_5_ALLOWANCE_SOURCE,
+                    ),
+                )
+            ],
+        )
+        path = tmp_path / "project.kct"
+        save_spec(spec, path)
+        text = path.read_text()
+        assert "project_limits:" in text and "project_limits_source:" in text
+
+        loaded = load_spec(path)
+
+        assert loaded.bom_entries[0].land_pattern == spec.bom_entries[0].land_pattern
+        assert isinstance(loaded.bom_entries[0].land_pattern.drawing_limits, SmdNumberedLimits)
+        assert collect_unknown_keys(loaded) == []
+
+    @pytest.mark.parametrize("source", [None, "", "   "])
+    def test_project_limits_require_a_non_blank_source(self, source):
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match="project_limits requires a non-empty project_limits_source",
+        ):
+            self._pattern(project_limits=SOT23_5_PROJECT_LIMITS, project_limits_source=source)
+
+    def test_allowance_on_numbered_pads_requires_a_source(self):
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match="fab_edge_allowance_mm requires a non-empty fab_edge_allowance_source",
+        ):
+            self._pattern(drawing_limits=SOT23_5_DRAWING_LIMITS, fab_edge_allowance_mm=0.02)
+
+    @pytest.mark.parametrize("field", ["drawing_limits", "project_limits"])
+    def test_numbered_limits_declare_at_least_one_dimension(self, field):
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match="numbered limits must declare at least one of land_width, land_length and adjacent_gap",
+        ):
+            self._pattern(**{field: {}, "project_limits_source": "Design review note 7"})
+
+    @pytest.mark.parametrize("field", ["drawing_limits", "project_limits"])
+    @pytest.mark.parametrize(
+        ("name", "limit", "label", "nominal"),
+        [
+            ("land_width", {"min_mm": 0.60, "max_mm": 0.70}, "pad 1", 0.53),
+            ("land_length", {"min_mm": 0.50, "max_mm": 1.00}, "pad 1", 1.1),
+            ("adjacent_gap", {"min_mm": 0.45, "max_mm": 1.00}, "gap 1-2", 0.42),
+        ],
+    )
+    def test_numbered_nominal_outside_its_limit_names_the_land(
+        self, field, name, limit, label, nominal
+    ):
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match=rf"{field}\.{name} \({limit['min_mm']}-{limit['max_mm']} mm\) must contain "
+            rf"the declared nominal of {label} \({nominal:g} mm\)",
+        ):
+            self._pattern(**{field: {name: limit}, "project_limits_source": "Design review note 7"})
+
+    def test_adjacent_gap_nominal_counts_every_facing_pair(self):
+        """The facing pairs 1-5 and 3-4 across the package are 1.70 mm apart: a 1.50 mm ceiling fails."""
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match=r"adjacent_gap .* must contain the declared nominal of gap 1-5 \(1\.7 mm\)",
+        ):
+            self._pattern(
+                project_limits={"adjacent_gap": {"min_mm": 0.40, "max_mm": 1.50}},
+                project_limits_source="Design review note 7",
+            )
+
+    def test_inverted_numbered_limit_rejected(self):
+        import pydantic
+
+        with pytest.raises(pydantic.ValidationError, match="limits require min_mm <= max_mm"):
+            self._pattern(
+                project_limits={"land_length": {"min_mm": 1.20, "max_mm": 1.10}},
+                project_limits_source="Design review note 7",
+            )
+
+    def test_empty_numbered_bound_rejected(self):
+        import pydantic
+
+        with pytest.raises(pydantic.ValidationError, match="requires min_mm or max_mm"):
+            self._pattern(drawing_limits={"land_width": {}})
+
+    def test_numbered_drawing_limits_rejected_on_a_two_terminal_pattern(self):
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match="land_width, land_length and adjacent_gap require a numbered pads declaration",
+        ):
+            TestSmdLandPatternDrawingLimits()._pattern(
+                drawing_limits={"land_width": {"min_mm": 0.30, "max_mm": 0.60}}
+            )
+
+    def test_project_limits_rejected_on_a_two_terminal_pattern(self):
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError, match="project_limits requires a numbered pads declaration"
+        ):
+            TestSmdLandPatternDrawingLimits()._pattern(
+                project_limits={"land_width": {"min_mm": 0.30, "max_mm": 0.60}},
+                project_limits_source="Design review note 7",
+            )
+
+
+class TestAdjacentLandGap:
+    """The adjacent-pair rule shared by nominal validation and placed-copper measurement."""
+
+    @staticmethod
+    def _box(x, y, w, h):
+        from decimal import Decimal
+
+        from kicad_tools.spec.schema import land_box
+
+        return land_box(*(Decimal(str(v)) for v in (x, y, w, h)))
+
+    def test_facing_pairs_measure_the_axis_they_are_separated_on(self):
+        from decimal import Decimal
+
+        from kicad_tools.spec.schema import adjacent_land_gap
+
+        a = self._box(-1.40, 0.0, 1.10, 0.53)
+        # Stacked along Y: the gap is 0.95 - 0.53.
+        assert adjacent_land_gap(a, self._box(-1.40, 0.95, 1.10, 0.53)) == Decimal("0.420")
+        # Facing along X: the gap is 2.80 - 1.10.
+        assert adjacent_land_gap(a, self._box(1.40, 0.0, 1.10, 0.53)) == Decimal("1.70")
+
+    def test_overlapping_lands_report_a_negative_gap(self):
+        from decimal import Decimal
+
+        from kicad_tools.spec.schema import adjacent_land_gap
+
+        a = self._box(0.0, 0.0, 1.0, 1.0)
+        assert adjacent_land_gap(a, self._box(0.0, 0.8, 1.0, 1.0)) == Decimal("-0.2")
+        assert adjacent_land_gap(a, self._box(0.3, 0.8, 1.0, 1.0)) == Decimal("-0.2")
+
+    def test_corner_diagonal_and_corner_touching_pairs_are_not_adjacent(self):
+        from kicad_tools.spec.schema import adjacent_land_gap
+
+        a = self._box(-1.40, 0.0, 1.10, 0.53)
+        assert adjacent_land_gap(a, self._box(1.40, 0.95, 1.10, 0.53)) is None
+        # Projections touching at a single point are a corner contact, not a facing pair.
+        assert adjacent_land_gap(a, self._box(1.40, 0.53, 1.10, 0.53)) is None
+        # ... but a real 0.10 mm overlap of the projections faces.
+        assert adjacent_land_gap(a, self._box(1.40, 0.43, 1.10, 0.53)) is not None
+
+    @pytest.mark.parametrize("transpose", [False, True])
+    def test_staggered_lands_can_partly_or_fully_screen_a_facing_edge(self, transpose):
+        from kicad_tools.spec.schema import adjacent_land_gaps
+
+        def box(x, y, w, h):
+            return self._box(y, x, h, w) if transpose else self._box(x, y, w, h)
+
+        # Two wide end lands see one another past a half-height middle land.
+        pads = [("A", box(0, 0, 1, 2)), ("B", box(4, 0, 1, 2)), ("C", box(1.5, 0.5, 1, 1))]
+        assert ("A", "B", 3) in adjacent_land_gaps(pads)
+        # A second middle land covers the other half of the same corridor.
+        pads.append(("D", box(2.5, -0.5, 1, 1)))
+        assert ("A", "B", 3) not in adjacent_land_gaps(pads)
 
 
 def _type_a_header_pads() -> dict:
