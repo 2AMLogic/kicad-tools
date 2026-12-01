@@ -431,6 +431,19 @@ incomplete assessment, which verifies nothing). Either way the pad keeps its
 ordinary findings above. An undeclared pad of the same shape on the same board
 is unchanged.
 
+`lands` and `formed_tails` describe two different ends of a wire, not one land
+declared twice. A `lands` entry is a land on the recorded wire's own face,
+which is why its optional `side` must agree with the record's `layer`; a
+`formed_tails` entry (see `pcb reinforce` in the
+[CLI reference](../reference/cli.md#pcb)) is a tail that passes through the
+board and emerges on the *opposite* copper face, ending on a land there. One
+pad is therefore never named by both keys in one record: `mask_to_copper`
+resolves a land on the record's face, while the courtyard rule resolves a
+tail's terminal and land on `tail.layer`. Both are drawing-sourced, and a
+`reinforce` re-scan that regenerates a record from board copper carries both
+over from the record it replaces, unless the new record supplies its own
+(Issue #11340).
+
 ## Declare a particular connected escape
 
 The owning pad is excluded only by its source UUID. Other copper remains eligible
