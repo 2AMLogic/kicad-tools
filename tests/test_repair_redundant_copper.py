@@ -187,6 +187,27 @@ def test_staircase_is_replaced_by_the_rules_path(tmp_path):
     assert _findings(_repairer(out)) == []
 
 
+def test_scoped_plan_preserves_a_second_repairable_staircase(tmp_path):
+    first = _staircase()
+    other = [
+        Board._Seg(
+            (seg.start[0] + 30, seg.start[1]),
+            (seg.end[0] + 30, seg.end[1]),
+            net_number=2,
+            net_name="OTHER",
+        )
+        for seg in first
+    ]
+    repairer = RedundantCopperRepairer(
+        _write(tmp_path, first + other), rule=RedundantCopperRule(), only_reported=True
+    )
+    findings = [v for v in _findings(repairer) if v.rule_id == "redundant_copper_staircase"]
+    assert {v.nets[0] for v in findings} == {"SIG", "OTHER"}
+    (edit,) = repairer.plan([v for v in findings if "SIG" in v.nets]).edits
+    assert edit.net_name == "SIG"
+    assert [v.nets[0] for v in _findings(repairer) if v.rule_id == edit.rule_id] == ["OTHER"]
+
+
 def test_staircase_reuses_a_junction_leg_without_moving_the_sharp_corner(tmp_path):
     chain = [(0, 0), (3, 0), (4, 1), (6, 1), (7, 2), (8, 2), (9, 3), (10, 3)]
     retained = [((0, 0), (2, 2)), ((2, 2), (5, 2)), ((0, 0), (-2, -2))]

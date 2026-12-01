@@ -155,4 +155,24 @@ def test_sibling_revision_is_not_held_to_the_named_boards_spec(board: Path, tmp_
     shutil.copy(board, pcb_b)
     cov = coverage_for("spec_conformance", pcb_b)
     assert cov.status == "skipped:board_not_spec_artifact"
-    assert _run(pcb_b, "jlcpcb").violations == []
+    skipped = _run(pcb_b, "jlcpcb")
+    assert skipped.violations == []
+    assert skipped.rules_checked == 0
+    assert skipped.rules_checked_by_rule == {}
+
+
+def test_counts_only_comparisons_with_requirements_and_measurements(board: Path) -> None:
+    """A passing check counts even when other declared rules lack inputs."""
+    results = _run(board)
+    assert results.rules_checked_by_rule["spec_conformance_dimensions"] == 1
+    assert results.rules_checked_by_rule["spec_conformance_layers"] == 1
+    assert results.rules_checked_by_rule["spec_conformance_min_trace"] == 1
+    assert "spec_conformance_target_fab" not in results.rules_checked_by_rule
+    assert results.rules_checked == sum(results.rules_checked_by_rule.values())
+
+    no_spec_board = board.parent / "unrelated" / "copy" / board.name
+    no_spec_board.parent.mkdir(parents=True)
+    shutil.copy(board, no_spec_board)
+    missing = _run(no_spec_board)
+    assert missing.rules_checked == 0
+    assert missing.rules_checked_by_rule == {}

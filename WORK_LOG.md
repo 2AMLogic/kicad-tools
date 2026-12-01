@@ -18,6 +18,66 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-11-30
 
+- **PR #11131**: fix: strip surrounding whitespace from the ManufacturingPackage manufacturer id
+- **PR #11129**: feat: measure mask clearance to trace copper outside its land
+- **PR #11155**: Count only executed project specification comparisons
+- **PR #11143**: fix(mcp): hold the session lock across the undo, commit, rollback and status tools
+- **PR #11152**: Expose schematic pin functions and electrical types in pcb padmap
+- **PR #11119**: fix: preserve KiCad native netlist component properties
+- **PR #11144**: Use supplier minimums when checking BOM stock
+- **Issue #11125** (closed): Export manifest records the raw --mfr spelling, including whitespace padding
+- **Issue #11127** (closed): Report mask-opening clearance to trace copper outside its owning land
+- **Issue #11154** (closed): Spec conformance counts six checks even when the board is skipped
+- **Issue #11130** (closed): MCP undo_move / commit_session / rollback_session / session_status read PlacementSession state outside the session lock
+- **Issue #11150** (closed): Expose native pad pin functions and electrical types in kct pcb padmap
+- **Issue #11118** (closed): Native netlist JSON export loses component properties from KiCad 10
+- **Issue #11141** (closed): Availability reports sufficient stock when catalog inventory is below the minimum order
+- **PR #11140**: fix: resolve add_symbol auto-footprint MPN through purchasing_field aliases
+- **PR #11128**: feat: add SMD land drawing limits and conditional etch allowance
+- **PR #11126**: fix: refuse colliding flat-link film keys; an empty declaration is OK
+- **PR #11107**: fix: preserve ordered board thickness in staged manufacturing reports
+- **PR #11105**: fix(router): round a host-end junction goal onto its route grid
+- **PR #11091**: fix(creepage): distinguish concentric contours and show the governing wall point
+- **PR #11121**: fix: name the fallback preset by key in the finished-width unmatched-stack warning
+- **PR #10997**: fix(router): keep via rings off own-pad mask openings and clear board 05's last warnings
+- **PR #11116**: fix: report sourced package conflicts during footprint selection
+- **PR #11114**: fix(pour-slots): refuse edits whose refilled pour loses area or leaves the gap empty
+- **PR #11073**: ci: keep the bulk Test job finishing after an xdist worker crash
+- **PR #11104**: fix(fix-drc): repair overlapping pass-through chamfers on connected tracks
+- **PR #11113**: fix: serialize predictive analysis and MCP move responses on the placement session lock
+- **PR #11050**: feat: screen exposed copper against an absolute edge allowance and net-class targets
+- **PR #10813**: feat(export): support no_lead_pads in assembly lead-fit preflight
+- **PR #11109**: fix: accept JLCPCB manufacturer aliases for named-stackup export
+- **PR #11101**: feat: measure declared flat links against the shipped films
+- **PR #11087**: chore(boards): refresh Board 01 ordered-copper manifest
+- **PR #11089**: chore(boards): refresh Board 05 ordered-copper manifest
+- **PR #11090**: chore(boards): refresh Board 00 ordered-copper manifest
+- **PR #11088**: chore(boards): refresh Board 02 ordered-copper manifest
+- **PR #11015**: Use the native copper stack for finished-width path proofs
+- **PR #11106**: docs: document creepage outer-face keys, fix default-output claim
+- **Issue #11136** (closed): Sourced-footprint MPN guard misses the repo's other MPN property spellings
+- **Issue #11124** (closed): flat_link_clearance: a second record naming the same film key with a different path is silently dropped
+- **Issue #11122** (closed): Check two-terminal SMD lands against manufacturer drawing intervals and quoted etch tolerance
+- **Issue #11117** (closed): finished-width: unmatched-stack warning under-identifies the fallback preset on an off-layer-count stack, and the new provenance fields are undocumented
+- **Issue #11115** (closed): Report auto-selected passive footprints that conflict with the specified MPN during schematic generation
+- **Issue #11108** (closed): PredictiveAnalyzer reads live component positions outside the PlacementSession lock
+- **Issue #11103** (closed): Accept registered JLCPCB manufacturer aliases when exporting an explicitly named stackup
+- **Issue #11102** (closed): Preserve the source board’s order thickness in the reviewed-export isolation audit
+- **Issue #11099** (closed): machine-output.md does not document the creepage outer-face copper gap keys, and its 'table output is unchanged by default' claim is now false
+- **Issue #11095** (closed): fix(route-link): a host-end junction goal misses the route grid on boards with a sheet offset
+- **Issue #11094** (closed): pour-slot reroute: gate acceptance on the refilled pour, not the slot census alone
+- **Issue #11092** (closed): Repair overlapping pass-through chamfers on the existing perpendicular runs
+- **Issue #11086** (closed): Disambiguate concentric creepage contours and show the governing wall point
+- **Issue #11083** (closed): Regenerate Board 05 ordered-copper manifest via its package producer
+- **Issue #11082** (closed): Regenerate Board 02 ordered-copper manifest via its package producer
+- **Issue #11081** (closed): Regenerate Board 01 ordered-copper manifest via its package producer
+- **Issue #11080** (closed): Regenerate Board 00 ordered-copper manifest via its package producer
+- **Issue #11078** (closed): Measure installed flat bus-link clearance against PCB films, holes and finished edge
+- **Issue #11065** (closed): Diagnose the 99% bulk Test job timeout after an xdist worker crash
+- **Issue #11014** (closed): Use declared copper weights for current-path proofs in finished-width
+- **Issue #10914** (closed): creepage edge contour: open Edge.Cuts linework around a closed board reports "outline does not close"
+- **Issue #10891** (closed): Distinguish perimeter and internal cutout in creepage edge witnesses
+- **Issue #10812** (closed): Distinguish bare plated probe points from unverified component leads in assembly preflight
 - **PR #11077**: fix: serialise PlacementSession and SpatialIndex against concurrent callers
 - **PR #11067**: fix(spec): reject a pattern-level paste with unequal axes inherited by a circular pad
 - **PR #11075**: chore(deps): bump the uv-minor-patch group across 1 directory with 3 updates

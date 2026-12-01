@@ -46,6 +46,7 @@ from pathlib import Path, PurePosixPath
 
 from kicad_tools.analysis.net_status import NetStatusAnalyzer
 from kicad_tools.cli.known_issues import KnownIssueError, defects, validate_known_issues
+from kicad_tools.schema.label import label_net_name
 from kicad_tools.schema.pcb import canonicalize_power_nets
 
 SCHEMA_VERSION = "1.1"
@@ -865,11 +866,11 @@ def _erc_report_schematic(report_path: Path, data: object, board_dir: Path) -> P
     return None
 
 
-_SCH_LABEL_RE = re.compile(r'\(\s*(?:label|global_label|hierarchical_label)\s+"([^"]+)"')
+_SCH_LABEL_RE = re.compile(r'\(\s*(label|global_label|hierarchical_label)\s+"([^"]+)"')
 _SCH_POWER_SYMBOL_RE = re.compile(r'\(\s*lib_id\s+"power:([^"]+)"')
 
 
-def _extract_schematic_nets(sch_path: Path) -> set[str] | None:
+def _extract_schematic_nets(sch_path: Path, *, pcb_nets: set[str] | None = None) -> set[str] | None:
     """Return the set of named labels declared in a KiCad schematic.
 
     The detection is intentionally lightweight: we only collect text from
@@ -888,6 +889,11 @@ def _extract_schematic_nets(sch_path: Path) -> set[str] | None:
     drift comparison symmetric with ``_extract_pcb_named_nets``,
     which sees the same globals as bare ``(net N "name")`` entries.
 
+    When comparing to PCB nets, use the native root-qualified spelling for
+    a local label if the PCB carries it. Older generated boards use bare
+    names. A global label or power symbol takes precedence over a local
+    label of the same name on the sheet.
+
     Returns ``None`` if the file cannot be read so callers can treat
     that as "unknown source state" and skip drift gating.
     """
@@ -895,14 +901,15 @@ def _extract_schematic_nets(sch_path: Path) -> set[str] | None:
         text = sch_path.read_text()
     except OSError:
         return None
-    labels: set[str] = set()
-    for m in _SCH_LABEL_RE.finditer(text):
-        name = m.group(1)
-        if not name:
-            continue
+    global_names: set[str] = set()
+    local_names: set[str] = set()
+    for kind, name in _SCH_LABEL_RE.findall(text):
         if name.startswith("Net-("):
             continue
-        labels.add(name)
+        if kind == "global_label":
+            global_names.add(name)
+        else:
+            local_names.add(name)
     # Power symbols (``power:+24V``, ``power:GND``, ``power:+3V3``, ...)
     # publish an implicit global label whose name is the part after
     # the colon.  Include them so the drift comparison treats power
@@ -916,8 +923,15 @@ def _extract_schematic_nets(sch_path: Path) -> set[str] | None:
     for m in _SCH_POWER_SYMBOL_RE.finditer(text):
         name = m.group(1)
         if name and name != "PWR_FLAG":
-            labels.add(name)
-    return labels
+            global_names.add(name)
+    if pcb_nets is None:
+        return local_names | global_names
+
+    names = {label_net_name(name) for name in global_names}
+    for name in local_names - global_names:
+        qualified = label_net_name(name, sheet_path="")
+        names.add(qualified if qualified in pcb_nets else label_net_name(name))
+    return names
 
 
 def _extract_pcb_named_nets(pcb_path: Path) -> set[str] | None:
@@ -969,21 +983,25 @@ def _extract_pcb_named_nets(pcb_path: Path) -> set[str] | None:
     }
 
 
-def _find_source_schematic(board_dir: Path) -> Path | None:
-    """Locate the source ``.kicad_sch`` for a board.
+def _find_source_schematic(board_dir: Path, routed_pcb: Path) -> tuple[Path | None, bool]:
+    """Find the schematic and indicate whether its labels can be treated as root-local.
 
-    Looks in ``board_dir/output/`` first (where generators emit) and
-    falls back to ``board_dir/`` (legacy layout). Returns the first
-    matching schematic by sort order, or ``None`` if none exists.
+    With several schematics, use the project's root when identifiable. An
+    ambiguous project retains the historical first-file, raw-label comparison.
     """
+    from kicad_tools.sync.discover import resolve_schematic_for_pcb
+
+    root = resolve_schematic_for_pcb(routed_pcb)
+    if root is not None:
+        return root, True
     for candidate_dir in (board_dir / "output", board_dir):
         try:
             matches = sorted(candidate_dir.glob("*.kicad_sch"))
         except OSError:
             continue
         if matches:
-            return matches[0]
-    return None
+            return matches[0], len(matches) == 1
+    return None, False
 
 
 def _detect_source_drift(
@@ -1039,13 +1057,13 @@ def _detect_source_drift(
         sizes so the JSON ``schematic_net_count`` /
         ``pcb_net_count`` keys keep their previous meaning.
     """
-    sch_path = _find_source_schematic(board_dir)
+    sch_path, root_known = _find_source_schematic(board_dir, routed_pcb)
     if sch_path is None:
         return (False, None, None, [], [])
-    sch_nets = _extract_schematic_nets(sch_path)
+    pcb_nets = _extract_pcb_named_nets(routed_pcb)
+    sch_nets = _extract_schematic_nets(sch_path, pcb_nets=pcb_nets if root_known else None)
     if sch_nets is None:
         return (False, None, None, [], [])
-    pcb_nets = _extract_pcb_named_nets(routed_pcb)
     if pcb_nets is None:
         return (False, len(sch_nets), None, [], [])
 

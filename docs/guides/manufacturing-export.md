@@ -79,6 +79,33 @@ hole-to-hole pitch tolerance for the selected fabrication process to assess the
 finished pair. An individual hole's position tolerance needs a separate
 engineering interpretation. Check insertion and solder fill on the physical assembly.
 
+## SMD Land Pattern Drawing Limits and Etch Allowance
+
+A two-terminal `bom_entries[].land_pattern` compares the placed copper with the drawing's nominal land depth, width, pitch and outer span within `+/-0.001 mm`. When the drawing instead gives a permitted interval, declare it in `drawing_limits` and cite the drawing in `source`. Each declared nominal must sit inside its own limit. Preflight then checks both placed lands, the inner gap between them and the outer copper span against the limits, and keeps the nominal comparison for every dimension without one.
+
+```yaml
+bom_entries:
+  - ref: R23
+    part: 201007F6802T4E
+    land_pattern:
+      pad_shape: rect
+      pad_depth_mm: 1.30
+      pad_width_mm: 2.60
+      pitch_mm: 4.90
+      source: "UNI-ROYAL 2010 land pattern, section 8"
+      drawing_limits:
+        pad_depth: {min_mm: 1.20, max_mm: 1.40}
+        pad_width: {min_mm: 2.50, max_mm: 2.70}
+        inner_gap: {min_mm: 3.50, max_mm: 3.70}
+        outer_span: {min_mm: 6.10, max_mm: 6.30}
+      fab_edge_allowance_mm: 0.0254
+      fab_edge_allowance_source: "<the quotation, fabricator capability or engineer's assumption>"
+```
+
+The `assembly_smd_land_pattern` result then reports three distinct things per component: the nominal drawing fit (the manufacturer's recommended CAD geometry), the artwork against the drawing limits, and, when `fab_edge_allowance_mm` is set, the finished copper. A limit is compared exactly and inclusively, and each failure names the limiting feature, which bound applies, that drawing limit and the signed margin. For the 1.30 x 2.55 mm lands of the R23 control on 4.90 mm centres the artwork clears the 2.50 mm lower bound by 0.0500 mm while the nominal fit still reports the 0.05 mm width deviation.
+
+`fab_edge_allowance_mm` is the most each copper edge may move, inward or outward, during fabrication. It is the engineer's board-order assumption until the supplier accepts it, so the finished-copper result is labelled conditional and never replaces the artwork result. With 0.0254 mm per edge the R23 width finishes between 2.4992 and 2.6008 mm and misses the 2.50 mm limit by 0.0008 mm; corrected 2.60 mm artwork finishes between 2.5492 and 2.6508 mm with 0.0492 mm to spare. Verify finished copper on the physical boards according to the order's inspection requirements. [UNI-ROYAL 2010 land pattern, section 8](https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf#page=5)
+
 
 ## The Editable Project: One Basename, One Working Revision
 
@@ -1071,7 +1098,9 @@ output is unchanged.
 - `coverage.status` is `complete` only when both faces' copper members were
   read, no copper without an X2 net attribute lies within the reach, and no
   named net of a measured pair resolves to no class while classes are in use.
-  Otherwise `reasons` names `<Layer>:missing_artwork`,
+  A face that plots a named net but too few objects for a pair is held to the
+  same rule: with no target to judge against, it is `incomplete` too (Issue
+  #11064). Otherwise `reasons` names `<Layer>:missing_artwork`,
   `<Layer>:unattributed_copper` or `<Layer>:unresolved_class`, and the
   findings of the measured faces are kept; a zero is only a measured zero
   under complete coverage.

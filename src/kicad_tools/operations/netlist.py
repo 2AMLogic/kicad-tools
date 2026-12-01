@@ -21,6 +21,31 @@ from kicad_tools.sexp import SExp, parse_string
 logger = logging.getLogger(__name__)
 
 
+def component_properties(component: SExp) -> dict[str, str]:
+    """Read named native netlist properties and older positional properties."""
+    result: dict[str, str] = {}
+    for prop in component.find_all("property"):
+        name_node = prop.find("name")
+        if name_node is not None:
+            name = name_node.get_string(0)
+            value_node = prop.find("value")
+            value = value_node.get_string(0) if value_node is not None else ""
+        elif len(prop.children) >= 2 and all(child.is_atom for child in prop.children[:2]):
+            name, value = prop.get_string(0), prop.get_string(1)
+        else:
+            continue
+        if name:
+            result[name] = value or ""
+    # KiCad serializes custom symbol fields as (field (name "LCSC") "C123");
+    # applied after properties so a field overrides a same-named property.
+    if (fields := component.find("fields")) is not None:
+        for item in fields.find_all("field"):
+            field_name_node = item.find("name")
+            if field_name_node is not None and (field_name := field_name_node.get_string(0)):
+                result[field_name] = item.get_string(1) or ""
+    return result
+
+
 @dataclass
 class ComponentPin:
     """A pin on a component."""
@@ -52,7 +77,6 @@ class NetlistComponent:
         lib_id = ""
         sheet_path = ""
         symbol_path = ""
-        properties: dict[str, str] = {}
 
         if ref_node := sexp.find("ref"):
             ref = ref_node.get_string(0) or ""
@@ -82,31 +106,13 @@ class NetlistComponent:
                 if prefix.startswith("/") and units:
                     symbol_path = f"{prefix.rstrip('/')}/{units[0]}"
 
-        # Parse properties
-        for prop in sexp.find_all("property"):
-            if name := prop.find("name"):
-                prop_name = name.get_string(0)
-                value_node = prop.find("value")
-                prop_value = value_node.get_string(0) if value_node else None
-            else:
-                prop_name = prop.get_string(0)
-                prop_value = prop.get_string(1)
-            if prop_name and prop_value is not None:
-                properties[prop_name] = prop_value
-
-        # KiCad serializes custom symbol fields as (field (name "LCSC") "C123").
-        if fields := sexp.find("fields"):
-            for item in fields.find_all("field"):
-                if (name := item.find("name")) and (field_name := name.get_string(0)):
-                    properties[field_name] = item.get_string(1) or ""
-
         return cls(
             reference=ref,
             value=value,
             footprint=footprint,
             lib_id=lib_id,
             sheet_path=sheet_path,
-            properties=properties,
+            properties=component_properties(sexp),
             symbol_path=symbol_path,
         )
 
