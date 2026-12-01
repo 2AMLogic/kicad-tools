@@ -160,6 +160,7 @@ def _run_spec_validate(args) -> int:
 def _run_spec_status(args) -> int:
     """Show status and progress from a .kct specification file."""
     from rich.console import Console
+    from rich.markup import escape
     from rich.panel import Panel
     from rich.progress import BarColumn, Progress, TextColumn
     from rich.table import Table
@@ -183,11 +184,17 @@ def _run_spec_status(args) -> int:
         emit_json(_status_payload(spec_file, spec))
         return 0
 
-    # Project info
+    project_info = (
+        f"[bold]{spec.project.name}[/bold] v{spec.project.revision}\n"
+        f"{spec.intent.summary if spec.intent else 'No description'}"
+    )
+    if variant := spec.project.variant:
+        project_info += f"\nAssembly variant: {variant.role}"
+        if variant.label is not None:
+            project_info += f" ({escape(variant.label)})"
     console.print(
         Panel(
-            f"[bold]{spec.project.name}[/bold] v{spec.project.revision}\n"
-            f"{spec.intent.summary if spec.intent else 'No description'}",
+            project_info,
             title="Project Specification",
         )
     )
@@ -300,6 +307,8 @@ def _status_payload(spec_file: Path, spec) -> dict:
         "decisions": [],
         "validation": None,
     }
+    if spec.project.variant is not None:
+        payload["project"]["variant"] = spec.project.variant.designation()
 
     if spec.progress:
         payload["phase"] = _enum_value(spec.progress.phase)
