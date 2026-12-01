@@ -48,6 +48,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `place-silk-refs` | Move readable reference designators to clear silk/pad/drill/edge collisions; `--over-holes` moves only those over a drilled hole |
 | | `fix-footprints` | Fix footprint pad spacing issues |
 | | `repair-clearance` | Repair clearance violations by nudging traces |
+| | `repair-plane-split` | Rejoin a pour that signal tracks cut into several pieces by moving a span to the other outer layer |
 | | `pipeline` | End-to-end repair pipeline for existing PCBs |
 | | `sync` | Reconcile schematic and PCB references |
 | **Manufacturing** | `bom` | Generate bill of materials |
@@ -1275,6 +1276,58 @@ in its place; what remains is reported with its last reason and makes the exit
 
 ---
 
+### `repair-plane-split`
+
+Repairs the `plane_split` advisory (Issue #11100): a copper pour that other
+nets' tracks cut into several pad-bearing pieces is rejoined by moving the
+shortest eligible span of a signal track to the other outer layer between two
+vias placed exactly on the span's own endpoints -- the via-centre contact
+`kct route-link` between hand-chosen vias used to miss by 0.25 mm. Nothing is
+hand-picked: the pieces are counted with the check's own machinery at the
+clearance the fill will keep (the zone's, or the project's rule for the pair
+when it is larger, so a neck under the zone's `min_thickness` is never
+planned), and the spans that cross between two pieces are tried shortest
+first. A span is refused when its track is locked, generator-owned or in a
+group, when the net is a differential pair, when a via would land on a pad or
+in a rule area, or when the via, its hole or the replacement path would crowd
+foreign copper, a hole or the board edge; the split pour must lose a piece and
+no other pour may gain one. Every transfer the geometry allows is then scored
+on a saved, refilled copy -- native DRC (violations and opens) and `kct
+check`'s own rule set with `--mfr` -- and put back when any count rises.
+If a transfer exposes a track staircase at one of its endpoints, the command
+can repair that staircase and recheck both edits together. The action's
+`staircase_cleanup` field lists the tracks removed, trimmed and added.
+
+```bash
+kct repair-plane-split board.kicad_pcb --dry-run
+kct repair-plane-split board.kicad_pcb -o board-repaired.kicad_pcb
+kct repair-plane-split board.kicad_pcb --exclude-net VBUS --format json
+```
+
+| Option | Meaning |
+|--------|---------|
+| `-o`, `--output` | Output file (default: overwrite the input). The output is refilled under the input's project rules; copy its `.kicad_pro` / `.kicad_dru` beside it to keep them |
+| `--dry-run` | Plan and report with the geometric gates only; nothing is written and no referee runs |
+| `--format` | `text` (default) or `json` |
+| `--mfr` | Manufacturer whose rules score `kct check`'s findings and size a via when the board shows none (default: `jlcpcb`) |
+| `--layers` | Copper layers for the manufacturer rules (default: the board's) |
+| `--max-transfers` | Transfers to keep at most (default: 8) |
+| `--max-span-mm` | Longest span of track one transfer moves (default: 15) |
+| `--net` | Only this signal net may be transferred (repeatable) |
+| `--exclude-net` | Never transfer this signal net (repeatable) |
+| `--no-rule-set` | Referee with native DRC only |
+| `--quiet` | Suppress the text report |
+
+The report lists every split, each transfer kept, each split left alone with
+the binding reason, the contacts of every piece before and after, and -- when
+kicad-cli ran -- the contacts of every plotted (refilled) region before and
+after plus the referee's scores, so the remaining strict findings are read
+off the same run. Without a working kicad-cli nothing is edited. Exit status
+is 0 when every split is repaired (or there was none) and 2 when splits
+remain or the board could not be refereed.
+
+---
+
 ## Manufacturing Commands
 
 ### `bom`
@@ -1809,6 +1862,7 @@ kct footprint <subcommand> [options]
 |------------|-------------|
 | `generate` | Generate parametric footprints |
 | `promote` | Promote repeated, edited footprint instances into a project-local library (#10903) |
+| `check-fit` | Check footprint dimensions against component drawings and fabrication-order tolerances |
 
 Pad-spacing validation and repair live in the top-level
 `kct validate-footprints` and `kct fix-footprints` commands.

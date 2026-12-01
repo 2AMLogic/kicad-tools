@@ -85,6 +85,8 @@ class PartAvailabilityResult:
     lcsc_source: str = ""
     # A row keeps its own cost allocation even when other rows buy the same code.
     order_quantity_needed: int | None = None
+    catalog_manufacturer: str | None = None
+    catalog_mpn: str | None = None
 
     @property
     def stock_demand(self) -> int:
@@ -128,6 +130,8 @@ class PartAvailabilityResult:
             "value": self.value,
             "footprint": self.footprint,
             "mpn": self.mpn,
+            "catalog_manufacturer": self.catalog_manufacturer,
+            "catalog_mpn": self.catalog_mpn,
             "lcsc_part": self.lcsc_part,
             "lcsc_source": self.lcsc_source,
             "quantity_needed": self.quantity_needed,
@@ -536,6 +540,8 @@ class LCSCAvailabilityChecker:
             value=value,
             footprint=footprint,
             mpn=mpn or part.mfr_part,
+            catalog_manufacturer=part.manufacturer or None,
+            catalog_mpn=part.mfr_part or None,
             lcsc_part=lcsc,
             quantity_needed=quantity_needed,
             order_quantity_needed=purchase_quantity,

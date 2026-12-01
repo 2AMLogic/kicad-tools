@@ -6,8 +6,15 @@ killed mid-test after it has completed other units. Without the guard xdist
 those empty units with a single test left and never starts it, and the session
 never finishes. With the guard every test is reported and pytest's own failure
 status (the crashed test) is preserved.
+
+The unit controls drive ``pytest_runtest_logreport`` directly against a fake
+clock. Every report brings ``_State.seen`` up to date, but ``idle_report`` —
+whose walk over every scope a node was ever assigned grows with the run
+(Issue #11132) — is evaluated once per throttle window, and a node that stops
+reporting is still named once it has been silent for the threshold.
 """
 
+import functools
 import os
 import subprocess
 import sys
@@ -149,16 +156,16 @@ class _Scheduler:
                 self._assign_work_unit(node)
 
 
-def _config():
+def _config(timeout=None):
     return SimpleNamespace(
-        getoption=lambda name, default=None: default,
+        getoption=lambda name, default=None: timeout if name == "timeout" else default,
         pluginmanager=SimpleNamespace(getplugin=lambda name: None),
     )
 
 
-def _wrapped(queue=(), assigned=None):
+def _wrapped(queue=(), assigned=None, timeout=None):
     sched = _Scheduler(queue, assigned)
-    assert guard.wrap_scheduler(sched, _config()) is True
+    assert guard.wrap_scheduler(sched, _config(timeout)) is True
     return sched
 
 
@@ -249,6 +256,189 @@ def test_idle_report_names_a_node_holding_work_without_reporting():
     assert guard.idle_report(sched, seen, now=251.0, threshold_s=120.0) == [
         "gw4 holds 2 pending test(s) and has not reported for 121s (Issue #11065)"
     ]
+
+
+class _Clock:
+    """A stand-in for ``time.monotonic`` that a test advances by hand."""
+
+    def __init__(self, now=1000.0):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+def _report(node):
+    return SimpleNamespace(node=node)
+
+
+def _stalled_pair(timeout=None):
+    """A wrapped scheduler: ``gw4`` holds a test, ``gw0`` has nothing pending."""
+    quiet, busy = _Node("gw4"), _Node("gw0")
+    _wrapped(assigned={quiet: {"u": {"t": False}}, busy: {}}, timeout=timeout)
+    return quiet, busy
+
+
+def _count_idle_report_work(monkeypatch):
+    """Count ``idle_report`` evaluations and the ``_pending`` walks each one makes."""
+    evaluations, walks = [], []
+    real_report, real_pending = guard.idle_report, guard._pending
+
+    def counting_report(sched, seen, now, threshold_s):
+        evaluations.append(now)
+        return real_report(sched, seen, now, threshold_s)
+
+    def counting_pending(sched, node):
+        walks.append(node)
+        return real_pending(sched, node)
+
+    monkeypatch.setattr(guard, "idle_report", counting_report)
+    monkeypatch.setattr(guard, "_pending", counting_pending)
+    return evaluations, walks
+
+
+_STATE_FIELDS = ("config", "sched", "initial", "seen", "announce", "last_idle_check")
+
+
+def _restores_state(test):
+    """Put ``_State`` back inside the call phase, before the test's own report lands.
+
+    This session registers the guard too (``tests/conftest.py``), so its live
+    ``pytest_runtest_logreport`` runs on the test's call report after the body
+    has returned and before any fixture is torn down; with the fakes still in
+    ``_State`` it would print a line against the real clock.
+    """
+
+    @functools.wraps(test)
+    def wrapped(*args, **kwargs):
+        state = vars(guard._State)
+        saved = {name: state[name] for name in _STATE_FIELDS if name in state}
+        try:
+            return test(*args, **kwargs)
+        finally:
+            for name in _STATE_FIELDS:
+                if name in saved:
+                    setattr(guard._State, name, saved[name])
+                elif name in state:
+                    delattr(guard._State, name)
+
+    return wrapped
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    clock = _Clock()
+    monkeypatch.setattr(guard, "time", SimpleNamespace(monotonic=clock))
+    return clock
+
+
+@_restores_state
+def test_logreport_keeps_seen_current_and_walks_work_once_per_window(clock, monkeypatch):
+    quiet, busy = _stalled_pair()
+    evaluations, walks = _count_idle_report_work(monkeypatch)
+    for index in range(50):
+        clock.now = 1000.0 + 0.1 * index
+        guard.pytest_runtest_logreport(_report(busy))
+    assert evaluations == [1000.0] and walks == [quiet, busy]
+    assert guard._State.seen[busy] == clock.now
+    clock.now = 1009.99
+    guard.pytest_runtest_logreport(_report(busy))
+    assert evaluations == [1000.0] and guard._State.seen[busy] == 1009.99
+    clock.now = 1010.0
+    guard.pytest_runtest_logreport(_report(busy))
+    assert evaluations == [1000.0, 1010.0] and walks == [quiet, busy, quiet, busy]
+
+
+@_restores_state
+def test_logreport_names_a_silent_node_from_the_next_report_past_the_threshold(clock, capsys):
+    quiet, busy = _stalled_pair()
+    guard.pytest_runtest_logreport(_report(quiet))
+    for step in range(1, 241):
+        clock.now = 1000.0 + 0.5 * step
+        guard.pytest_runtest_logreport(_report(busy))
+    assert capsys.readouterr().out.splitlines() == [
+        "gw4 holds 1 pending test(s) and has not reported for 120s (Issue #11065)"
+    ]
+
+
+@pytest.mark.parametrize(
+    "timeout,window", [(None, 10.0), (0, 10.0), (60, 10.0), (20, 10.0), (8, 4.0), (2, 1.0)]
+)
+@_restores_state
+def test_logreport_window_is_a_quarter_of_the_threshold_capped_at_ten_seconds(
+    clock, monkeypatch, timeout, window
+):
+    _stalled_pair(timeout)
+    evaluations, _ = _count_idle_report_work(monkeypatch)
+    reporter = _Node("gw1")
+    guard.pytest_runtest_logreport(_report(reporter))
+    clock.now = 1000.0 + window - 0.01
+    guard.pytest_runtest_logreport(_report(reporter))
+    assert evaluations == [1000.0]
+    clock.now = 1000.0 + window
+    guard.pytest_runtest_logreport(_report(reporter))
+    assert evaluations == [1000.0, 1000.0 + window]
+
+
+@_restores_state
+def test_logreport_does_not_throttle_when_the_threshold_is_not_positive(clock, monkeypatch, capsys):
+    _stalled_pair(timeout=-5)
+    assert guard._State.threshold_s() == -10.0
+    assert guard.idle_interval_s(-10.0) == 0.0 and guard.idle_interval_s(0.0) == 0.0
+    evaluations, _ = _count_idle_report_work(monkeypatch)
+    for _ in range(3):
+        guard.pytest_runtest_logreport(_report(_Node("gw1")))
+    line = "gw4 holds 1 pending test(s) and has not reported for 0s (Issue #11065)"
+    assert evaluations == [1000.0, 1000.0, 1000.0] and capsys.readouterr().out.splitlines() == [
+        line,
+        line,
+        line,
+    ]
+
+
+@_restores_state
+def test_logreport_evaluates_on_the_first_report_of_a_clock_that_starts_at_zero(clock, monkeypatch):
+    clock.now = 0.0
+    _stalled_pair()
+    evaluations, _ = _count_idle_report_work(monkeypatch)
+    guard.pytest_runtest_logreport(_report(_Node("gw1")))
+    assert evaluations == [0.0] and guard._State.last_idle_check == 0.0
+    clock.now = 0.5
+    guard.pytest_runtest_logreport(_report(_Node("gw1")))
+    assert evaluations == [0.0]
+
+
+@_restores_state
+def test_logreport_without_a_node_evaluates_and_leaves_seen_alone(clock, monkeypatch):
+    quiet, _ = _stalled_pair()
+    guard._State.seen[quiet] = 999.0
+    evaluations, _ = _count_idle_report_work(monkeypatch)
+    guard.pytest_runtest_logreport(SimpleNamespace())
+    guard.pytest_runtest_logreport(SimpleNamespace(node=None))
+    assert evaluations == [1000.0] and guard._State.seen == {quiet: 999.0}
+    clock.now = 1010.0
+    guard.pytest_runtest_logreport(SimpleNamespace(node=None))
+    assert evaluations == [1000.0, 1010.0] and guard._State.seen == {quiet: 999.0}
+
+
+@_restores_state
+def test_wrap_scheduler_resets_the_throttle_window_and_the_threshold_for_the_next_session(
+    clock, monkeypatch
+):
+    _stalled_pair()
+    guard.pytest_runtest_logreport(_report(_Node("gw1")))
+    assert guard._State.last_idle_check == 1000.0
+    clock.now = 1000.5
+    evaluations, _ = _count_idle_report_work(monkeypatch)
+    _stalled_pair(timeout=8)
+    assert guard._State.last_idle_check is None
+    assert guard._State.threshold_s() == 16.0
+    guard.pytest_runtest_logreport(_report(_Node("gw1")))
+    clock.now = 1004.49
+    guard.pytest_runtest_logreport(_report(_Node("gw1")))
+    clock.now = 1004.5
+    guard.pytest_runtest_logreport(_report(_Node("gw1")))
+    assert evaluations == [1000.5, 1004.5]
 
 
 def test_conftest_registers_the_guard_with_the_controller():
