@@ -84,6 +84,18 @@ CONTRACT_ARGV: dict[str, list[str]] = {
     # Issue #9582: deliberately-absent inputs walk the JSON error path
     # ({"error": ..., "success": false}); no fixture files needed.
     "voltage-map-merge": ["{dir}/missing_a.json", "{dir}/missing_b.json", "-o", "{dir}/env.json"],
+    # Issue #11273: a deliberately-absent capture walks the JSON error path
+    # ({"error": ..., "success": false}); the real document is exercised in
+    # tests/test_transient_pair_stress.py.
+    "transient-pair-stress": [
+        "{dir}/missing_capture.csv",
+        "--channel",
+        "outer=BANK_OUTER",
+        "--reference-note",
+        "neutral",
+        "--class",
+        "switching_transient",
+    ],
     # -- sch family ---------------------------------------------------------
     "sch summary": ["{sch}"],
     "sch hierarchy": ["{sch}"],

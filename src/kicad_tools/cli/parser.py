@@ -253,6 +253,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_creepage_export_rules_parser(subparsers)
     _add_creepage_coverage_parser(subparsers)
     _add_voltage_map_merge_parser(subparsers)
+    _add_transient_pair_stress_parser(subparsers)
     _add_sch_parser(subparsers)
     _add_pcb_parser(subparsers)
     _add_lib_parser(subparsers)
@@ -1264,6 +1265,112 @@ def _add_voltage_map_merge_parser(subparsers) -> None:
             "Output format (default: text).  json emits one JSON document on "
             "stdout with the merge summary and the route-understated pairs "
             '(errors surface as {"error": ...}, exit codes unchanged)'
+        ),
+    )
+
+
+def _add_transient_pair_stress_parser(subparsers) -> None:
+    """Add transient-pair-stress parser (time-aligned pair stress, #11273).
+
+    A read-only sibling of ``voltage-map-merge``: per net pair, the largest
+    *simultaneous* |dV| over a time-aligned CSV transient capture with its
+    witness row, beside the independent range bound the per-net ``{min, max}``
+    maps of #4411 imply.  The caller labels the capture class; no insulation
+    rule is applied and the ``--voltage-map`` workflow is untouched.
+    """
+    from kicad_tools.creepage.transient_stress import (
+        CAPTURE_CLASSES,
+        DEFAULT_CASE_COLUMNS,
+        DEFAULT_TIME_COLUMN,
+    )
+
+    p = subparsers.add_parser(
+        "transient-pair-stress",
+        help=(
+            "Report the time-aligned max |dV| per net pair from a CSV transient "
+            "capture, with its witness row beside the independent range bound "
+            "(Issue #11273)"
+        ),
+        description=(
+            "For every mapped net pair, the largest simultaneous |V(a) - V(b)| "
+            "over a time-aligned CSV capture with the actual witness row, next to "
+            "the range bound (max(a)-min(b), max(b)-min(a)) that per-net {min, max} "
+            "voltage maps imply.  Descriptive only: the capture class is recorded, "
+            "no insulation rule is applied (Issue #11273)."
+        ),
+    )
+    p.add_argument(
+        "captures",
+        nargs="+",
+        metavar="CAPTURE.csv",
+        help=(
+            "CSV capture: one row per sample, one column per channel, values in "
+            "volts; several captures must carry the same sample set"
+        ),
+    )
+    p.add_argument(
+        "--channel",
+        dest="channels",
+        action="append",
+        required=True,
+        metavar="CHANNEL=NET",
+        help="Map a capture column to a KiCad net (repeatable; each net once)",
+    )
+    reference = p.add_argument_group("reference")
+    group = reference.add_mutually_exclusive_group(required=True)
+    group.add_argument(
+        "--reference",
+        metavar="NAME",
+        help=(
+            "Common reference every value is measured against: a capture column "
+            "or a mapped net name"
+        ),
+    )
+    group.add_argument(
+        "--reference-note",
+        metavar="TEXT",
+        help="The common reference as a free-form label, recorded verbatim",
+    )
+    p.add_argument(
+        "--class",
+        dest="capture_class",
+        required=True,
+        choices=CAPTURE_CLASSES,
+        help="Caller-supplied capture class; recorded only, no rule is applied",
+    )
+    p.add_argument(
+        "--time-column",
+        default=DEFAULT_TIME_COLUMN,
+        metavar="NAME",
+        help="Shared time column in seconds (default: %(default)s); strictly increasing",
+    )
+    p.add_argument(
+        "--case-column",
+        default=None,
+        metavar="NAME",
+        help=(
+            "Run/case id column: it must hold one value per capture, and captures "
+            "must agree (default: a column named "
+            f"{' / '.join(DEFAULT_CASE_COLUMNS)}, if any)"
+        ),
+    )
+    p.add_argument(
+        "--pair",
+        action="append",
+        metavar="A,B",
+        help="Restrict to net pair A,B (repeatable; default: every mapped pair)",
+    )
+    p.add_argument(
+        "-o",
+        "--output",
+        metavar="PATH",
+        help="Also write the JSON report to PATH (a refusal writes nothing)",
+    )
+    add_format_flag(
+        p,
+        help_text=(
+            "Output format (default: text).  json emits the report as one JSON "
+            'document on stdout (refusals surface as {"error": ...}, exit 1)'
         ),
     )
 
