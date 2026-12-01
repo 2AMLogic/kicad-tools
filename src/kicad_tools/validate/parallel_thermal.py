@@ -160,7 +160,17 @@ def _topology_limit(pcb: PCB, resolution: PathResolution, group: ParallelGroup) 
     # is a shortcut even if its centreline is mathematically simple.
     if any(len(contacts) != 2 for contacts in neighbours.values()):
         return "An intermediate contact can redistribute the branch current."
-    if len(terminals) != 2 or {graph.items[i].center for i in terminals} != endpoints:
+
+    # A rotated footprint and a track in the board frame can differ by a few
+    # float steps at the same position on KiCad's 1 nm coordinate grid.
+    def nm(point: tuple[float, float] | None) -> tuple[int, int] | None:
+        if point is None:
+            return None
+        return round(point[0] * 1_000_000), round(point[1] * 1_000_000)
+
+    if len(terminals) != 2 or {nm(graph.items[i].center) for i in terminals} != {
+        nm(p) for p in endpoints
+    }:
         return "The members need two common, centre-connected plated terminal pads."
     layers = {branch[0].layer for branch in group.branches}
     for index, touching in terminals.items():

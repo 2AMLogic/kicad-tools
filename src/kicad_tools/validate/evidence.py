@@ -512,6 +512,8 @@ def evidence_payload(
         "actual": _round(violation.actual_value, _VALUE_DIGITS),
         "required": _round(violation.required_value, _VALUE_DIGITS),
     }
+    if violation.measurement_kind is not None:
+        payload["measurement_kind"] = violation.measurement_kind
     if multiplicity > 1:
         payload["multiplicity"] = multiplicity
     if ctx.has_board:

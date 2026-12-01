@@ -94,6 +94,7 @@ if TYPE_CHECKING:
     from kicad_tools.router.clearance_resolver import DeclaredClearanceRules
     from kicad_tools.router.current_paths import (
         CurrentPathSpec,
+        MeasurementSpec,
         OperatingCase,
         OperatingLoop,
         TraceWidthToleranceOverrides,
@@ -6270,6 +6271,7 @@ def _write_current_paths_sidecar(
     current_path_cases: "Sequence[OperatingCase]" = (),
     trace_width_tolerances: "TraceWidthToleranceOverrides | None" = None,
     current_loops: "Sequence[OperatingLoop]" = (),
+    measurements: "Sequence[MeasurementSpec]" = (),
 ) -> None:
     """Persist the declared current-path intent next to the routed PCB (#4980).
 
@@ -6310,6 +6312,9 @@ def _write_current_paths_sidecar(
         trace_width_tolerances: The sidecar's finished-width tolerance
             section (Issue #10803), re-emitted verbatim so the later
             ``kct check`` screens at the same order-confirmed data.
+        measurements: The sidecar's declared shunt measurements (Issue
+            #11165), re-emitted so the later ``kct check`` judges the same
+            claims the route step did.
     """
     import json
 
@@ -6323,6 +6328,7 @@ def _write_current_paths_sidecar(
         and not current_path_cases
         and not current_loops
         and not trace_width_tolerances
+        and not measurements
     ):
         return
 
@@ -6335,7 +6341,11 @@ def _write_current_paths_sidecar(
 
     try:
         payload = dump_current_path_specs(
-            current_path_specs or (), current_path_cases, trace_width_tolerances, current_loops
+            current_path_specs or (),
+            current_path_cases,
+            trace_width_tolerances,
+            loops=current_loops,
+            measurements=measurements,
         )
         sidecar_path.write_text(json.dumps(payload, indent=2))
     except (OSError, TypeError, ValueError) as e:
@@ -6362,9 +6372,8 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
 
     * ``--current-paths FILE`` is **strict** -- a missing file or malformed
       JSON returns exit 1 before any routing work happens.
-    * An **auto-discovered** sidecar degrades to a stderr warning when it
-      is malformed: a board that merely sits next to someone else's broken
-      file must still route.
+    * Invalid measurement declarations return exit 1 even on discovery.
+      Other malformed auto-discovered sidecars produce a stderr warning.
     * ``--no-current-paths`` suppresses discovery entirely, and pairing it
       with an explicit ``--current-paths`` is a usage error.
 
@@ -6383,6 +6392,7 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
         reported on stderr).
     """
     from kicad_tools.router.current_paths import (
+        MeasurementDeclarationError,
         discover_current_paths_sidecar,
         load_current_path_sidecar,
     )
@@ -6394,6 +6404,9 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
     # Issue #10803: the sidecar's finished-width tolerance section, so the
     # post-route DRC screens at it and the re-emitted sidecar keeps it.
     args._loaded_trace_width_tolerances = None
+    # Issue #11165: the sidecar's declared shunt measurements, judged in the
+    # post-route DRC and kept by the re-emitted sidecar.
+    args._loaded_current_path_measurements = []
     # The file the specs actually came from (explicit OR auto-discovered).
     # Threaded to the sidecar writer so the derived ``current_paths.json``
     # never rewrites the source file in place -- an auto-discovered sidecar
@@ -6447,8 +6460,9 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
         args._loaded_current_path_cases = sidecar.cases
         args._loaded_current_loops = sidecar.loops
         args._loaded_trace_width_tolerances = sidecar.trace_width_tolerances
+        args._loaded_current_path_measurements = sidecar.measurements
     except (OSError, ValueError) as e:
-        if explicit is not None:
+        if explicit is not None or isinstance(e, MeasurementDeclarationError):
             print(f"Error: parsing current-paths JSON: {e}", file=sys.stderr)
             return 1
         print(
@@ -6977,6 +6991,7 @@ def run_post_route_drc(
     current_path_cases: "Sequence[OperatingCase]" = (),
     trace_width_tolerances: "TraceWidthToleranceOverrides | None" = None,
     current_loops: "Sequence[OperatingLoop]" = (),
+    measurements: "Sequence[MeasurementSpec]" = (),
 ) -> tuple[int, int]:
     """Run DRC validation on the routed PCB.
 
@@ -7028,6 +7043,9 @@ def run_post_route_drc(
         trace_width_tolerances: The sidecar's finished-width tolerance
             section (Issue #10803): screened by the post-route
             ``path_ampacity`` check and re-emitted with the specs.
+        measurements: The sidecar's declared shunt measurements (Issue
+            #11165): judged by the post-route ``path_ampacity`` check and
+            re-emitted with the specs.
         preserve_filled_copper: Judge saved fills without refilling fixed
             placement-excluded copper in memory before checking it.
         current_paths_input_path: The resolved ``--current-paths`` INPUT
@@ -7111,6 +7129,7 @@ def run_post_route_drc(
         current_path_cases=current_path_cases,
         trace_width_tolerances=trace_width_tolerances,
         current_loops=current_loops,
+        measurements=measurements,
     )
 
     # Issue #5519 (Epic #5510, Phase 1): persist the report-only
@@ -7224,6 +7243,8 @@ def run_post_route_drc(
             # Issue #10803: screen the declared paths at the sidecar's
             # finished-width tolerances too.
             trace_width_tolerances=trace_width_tolerances,
+            # Issue #11165: judge the sidecar's declared shunt measurements.
+            current_path_measurements=measurements,
         )
         results = checker.check_all()
         # Recorded even with no declared paths (an empty set): the entry is
@@ -15571,6 +15592,7 @@ def route_with_layer_escalation(
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
             current_loops=getattr(args, "_loaded_current_loops", ()),
             trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
+            measurements=getattr(args, "_loaded_current_path_measurements", ()),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
             # RoutingPlan so it is serialized to
@@ -16636,6 +16658,7 @@ def route_with_rule_relaxation(
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
             current_loops=getattr(args, "_loaded_current_loops", ()),
             trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
+            measurements=getattr(args, "_loaded_current_path_measurements", ()),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
             # RoutingPlan so it is serialized to
@@ -19262,6 +19285,7 @@ def route_with_combined_escalation(
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
             current_loops=getattr(args, "_loaded_current_loops", ()),
             trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
+            measurements=getattr(args, "_loaded_current_path_measurements", ()),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
             # RoutingPlan so it is serialized to
@@ -28891,6 +28915,7 @@ def _run_main_impl(args, parser, argv) -> int:
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
             current_loops=getattr(args, "_loaded_current_loops", ()),
             trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
+            measurements=getattr(args, "_loaded_current_path_measurements", ()),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
             # RoutingPlan so it is serialized to
