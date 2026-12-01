@@ -194,6 +194,7 @@ if TYPE_CHECKING:
         CurrentPathAudit,
         CurrentPathSpec,
         LayerChange,
+        MeasurementSpec,
         OperatingCase,
         ParallelGroup,
         PathResolution,
@@ -633,6 +634,7 @@ class PathAmpacityRule(DRCRule):
         trace_width_tolerances: TraceWidthToleranceOverrides | None = None,
         manufacturer_id: str | None = None,
         apply_trace_width_tolerance: bool = True,
+        measurements: Sequence[MeasurementSpec] | None = None,
     ) -> None:
         """Initialize the rule.
 
@@ -668,6 +670,13 @@ class PathAmpacityRule(DRCRule):
                 nominal artwork width, with no tolerance warning -- for
                 callers that size copper nominally themselves
                 (``route-link``'s commit gate).
+            measurements: Declared shunt measurements (Issue #11165): what
+                a shunt and its sense amplifier are claimed to measure.
+                Judged by :func:`~kicad_tools.router.current_paths
+                .analyze_measurements` on which declared paths name the
+                force pad, and reported as ``path_ampacity`` findings
+                labelled by ``measurement_kind`` -- never as width
+                findings. ``None``/empty adds nothing.
         """
         self.cases: list[OperatingCase] = list(cases) if cases else []
         self.specs: list[CurrentPathSpec] = list(specs) if specs else []
@@ -675,6 +684,7 @@ class PathAmpacityRule(DRCRule):
         self.trace_width_tolerances = trace_width_tolerances
         self.manufacturer_id = manufacturer_id
         self.apply_trace_width_tolerance = apply_trace_width_tolerance
+        self.measurements: list[MeasurementSpec] = list(measurements) if measurements else []
         # Issue #10803: one structured screening record per resolved path
         # (and per path of an operating-case element that fails), carrying
         # the artwork width, tolerance + provenance, copper weight, derated
@@ -729,12 +739,18 @@ class PathAmpacityRule(DRCRule):
             :attr:`screenings` holds one structured record per
             resolved path afterwards, and :attr:`segment_memberships` one
             record per authored track any resolved path or operating case
-            judges (Issue #11194).
+            judges (Issue #11194). Declared shunt measurements (Issue
+            #11165) add findings labelled by ``measurement_kind``: an
+            ``error`` per ambiguity, missing evidence or unevaluable
+            declaration, an ``info`` per passing ``total`` or
+            exclusivity-justified ``branch`` claim, a ``warning`` for a
+            ``total`` no declared path reaches. They change no width
+            record.
         """
         results = DRCResults(rules_checked=1)
         self.screenings = []
         self.segment_memberships = {}
-        if not self.specs and not self.cases:
+        if not self.specs and not self.cases and not self.measurements:
             return results
 
         from kicad_tools.router.current_paths import (
@@ -976,6 +992,9 @@ class PathAmpacityRule(DRCRule):
             self._check_cases(
                 pcb, design_rules, audit, wire_areas, results, tolerance_by_spec, memberships
             )
+
+        if self.measurements:
+            self._check_measurements(pcb, results)
 
         for net_name, segments in audit.uncovered.items():
             for segment in segments:
@@ -2657,6 +2676,36 @@ class PathAmpacityRule(DRCRule):
         except ValueError:
             return None
         return sharing
+
+    # ------------------------------------------------------------------
+    # Shunt measurements (Issue #11165)
+    # ------------------------------------------------------------------
+
+    def _check_measurements(self, pcb: PCB, results: DRCResults) -> None:
+        """Judge each declared shunt measurement on the declared paths.
+
+        Every verdict of :func:`~kicad_tools.router.current_paths
+        .analyze_measurements` becomes a ``path_ampacity`` finding carrying
+        its ``measurement_kind``. The shunt pad's board-relative position is
+        the finding's location (``None`` when the pad did not resolve), so
+        a viewer can highlight the pad the claim is about. No actual or
+        required value is set: a measurement finding is about topology and
+        evidence, and is never an ampacity finding.
+        """
+        from kicad_tools.router.current_paths import analyze_measurements
+
+        for found in analyze_measurements(pcb, self.measurements, self.specs):
+            results.add(
+                DRCViolation(
+                    rule_id=self.rule_id,
+                    severity=found.severity,
+                    message=found.message,
+                    location=found.location,
+                    layer="",
+                    items=found.items,
+                    measurement_kind=found.kind,
+                )
+            )
 
     def _unresolved_violation(
         self, resolution: PathResolution, origin: tuple[float, float] = (0.0, 0.0)
