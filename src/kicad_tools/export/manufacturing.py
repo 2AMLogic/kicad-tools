@@ -1136,6 +1136,10 @@ def _build_manifest(
     if result.assembly_variant is not None:
         manifest["assembly_variant"] = result.assembly_variant
 
+    assembly = result.assembly_result
+    if assembly and assembly.rotation_review and assembly.rotation_review.uncalibrated_centers:
+        manifest["uncalibrated_placement_centers"] = assembly.rotation_review.uncalibrated_centers
+
     # Include preflight results if available
     if result.preflight_results:
         manifest["preflight"] = [pr.to_dict() for pr in result.preflight_results]
