@@ -2158,8 +2158,10 @@ def _positive_lead_mark(
     outline: FootprintGraphic,
     center: tuple[float, float],
     radius: float,
+    *,
+    painted: bool,
 ) -> Iterator[tuple[int, int]]:
-    """Find the two strokes of a plus beside pad 1 of a painted radial body."""
+    """Find the two strokes of a plus beside pad 1 of a marked radial body."""
     pads = sorted(footprint.pads, key=lambda pad: pad.number)
     if (
         len(pads) != 2
@@ -2181,7 +2183,8 @@ def _positive_lead_mark(
         if (
             line.graphic_type != "line"
             or line.layer != outline.layer
-            or line.stroke_width != outline.stroke_width
+            or line.stroke_width <= 0
+            or (painted and line.stroke_width != outline.stroke_width)
         ):
             continue
         x1, y1 = line.start
@@ -2195,14 +2198,25 @@ def _positive_lead_mark(
             length <= 2 * line.stroke_width
             or not radius < math.dist(center, middle) <= radius + length
             or min(math.dist(center, p) for p in (line.start, line.end)) <= radius
-            or math.dist(positive, middle) >= math.dist(negative, middle)
         ):
             continue
-        key = tuple(round(n, 6) for n in (*middle, length))
+        key = tuple(round(n, 6) for n in (*middle, length, line.stroke_width))
         candidates[key].append((index, horizontal))
-    for pair in candidates.values():
-        if len(pair) == 2 and pair[0][1] != pair[1][1]:
-            yield pair[0][0], pair[1][0]
+    for (x, y, length, width), pair in candidates.items():
+        if len(pair) != 2 or pair[0][1] == pair[1][1]:
+            continue
+        if math.dist(positive, (x, y)) >= math.dist(negative, (x, y)):
+            continue
+        if not painted:
+            # With a bare outline, require a matching minus on the other lead.
+            # Reflect the plus midpoint across the perpendicular pad bisector.
+            dx, dy = negative[0] - positive[0], negative[1] - positive[1]
+            scale = 2 * ((x - center[0]) * dx + (y - center[1]) * dy) / (dx * dx + dy * dy)
+            opposite = (round(x - scale * dx, 6), round(y - scale * dy, 6), length, width)
+            minus = candidates.get(opposite, ())
+            if len(minus) != 1 or not minus[0][1]:
+                continue
+        yield pair[0][0], pair[1][0]
 
 
 # Largest silk-to-pad repair clearance (mm) a clipped round cutout may reflect.
@@ -2319,9 +2333,10 @@ def _radial_polarity_strokes(
                 for offset in run:
                     for index in members[offset]:
                         marks[index].add(mark)
-        if outline_index in marks:
+        painted = outline_index in marks
+        if painted or outline.graphic_type == "circle":
             for first, second in _positive_lead_mark(
-                footprint, footprint.graphics, outline, center, radius
+                footprint, footprint.graphics, outline, center, radius, painted=painted
             ):
                 # Its own mark: the plus can still collide with the body and other ink.
                 mark = object()

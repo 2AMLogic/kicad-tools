@@ -272,3 +272,34 @@ def test_stock_radial_overlap_after_pad_clearance_repair(tmp_path, rules, name):
     assert result.total_fixed > 0
     repairer.save()
     assert check_silk_overlap(PCB.load(path), rules).violations == baseline
+
+
+@pytest.mark.parametrize("face", ["F", "B"])
+@pytest.mark.parametrize(
+    ("case", "overlaps"),
+    [("marked", 0), ("third", 2), ("absent", 1), ("shifted", 1), ("thin", 1), ("two_crosses", 2)],
+)
+def test_unhatched_radial_polarity_pair(tmp_path, rules, face, case, overlaps):
+    # The body datum is halfway between the leads, 3.75 mm from the footprint origin.
+    pad_geometry = """
+      (pad "1" thru_hole roundrect (at 0 0) (size 3 3) (drill 1.7) (layers "*.Cu" "*.Mask"))
+      (pad "2" thru_hole circle (at 7.5 0) (size 3 3) (drill 1.7) (layers "*.Cu" "*.Mask"))
+    """
+    ink = line((-6, -5.8), (-4.4, -5.8)) + line((-5.2, -6.6), (-5.2, -5.0))
+    ink = ink.replace("width 0.15", "width 0.18")
+    if case != "absent":
+        y = -5.7 if case == "shifted" else -5.8
+        minus = line((11.9, y), (13.5, y))
+        ink += minus if case == "thin" else minus.replace("width 0.15", "width 0.18")
+    if case == "two_crosses":
+        ink += line((12.7, -6.6), (12.7, -5)).replace("width 0.15", "width 0.18")
+    if case == "third":
+        ink += line((-5.4, -6), (-5, -5.6))
+    board(tmp_path, graphics=pad_geometry + ink, offsets=(), rotation=38)
+    path = tmp_path / "sector.kicad_pcb"
+    path.write_text(
+        path.read_text()
+        .replace("(center 0 0) (end 2 0)", "(center 3.75 0) (end 13.12 0)")
+        .replace('"F.', f'"{face}.')
+    )
+    assert len(check_silk_overlap(PCB.load(path), rules).violations) == overlaps
