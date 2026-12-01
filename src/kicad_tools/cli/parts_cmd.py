@@ -1047,7 +1047,7 @@ def _availability_summary(result, schematic_path: Path) -> None:
     print()
 
     if summary["total_cost"] is not None:
-        print(f"Est. cost:     ${summary['total_cost']:.2f}")
+        print(f"Est. fitted cost: ${summary['total_cost']:.2f}")
 
     if summary["all_available"]:
         print("\n✓ All parts available")
@@ -1504,7 +1504,7 @@ def _availability_table(result, items, schematic_path: Path, quantity: int) -> N
         print(f"  • {len(auto)} parts LCSC auto-matched (not in schematic)")
 
     if summary["total_cost"] is not None:
-        print(f"  • Estimated component cost: ${summary['total_cost']:.2f}")
+        print(f"  • Estimated fitted component cost: ${summary['total_cost']:.2f}")
 
     print()
     if summary["all_available"]:

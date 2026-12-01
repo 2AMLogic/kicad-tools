@@ -28,7 +28,11 @@ from kicad_tools.creepage.standards import CreepageStandard, get_standard
 from kicad_tools.geometry.channel_deficit import channel_deficit_groups
 from kicad_tools.geometry.copper import segment_centerline_distance
 from kicad_tools.manufacturers import get_profile
-from kicad_tools.manufacturers.base import TraceWidthTolerance, load_trace_width_tolerance
+from kicad_tools.manufacturers.base import (
+    TraceWidthTolerance,
+    load_trace_width_tolerance,
+    preset_copper_oz,
+)
 from kicad_tools.physics.stackup import stackup_copper_oz
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.sexp import parse_string, source_span
@@ -567,7 +571,7 @@ def _declared_paths(pcb_path: Path, source: str, manufacturer: str) -> dict | No
         design_rules = profile.get_design_rules(layers, 1.0, inner_copper_oz=inner_oz)
         profile_tolerance = design_rules.trace_width_tolerance
     else:
-        exact = profile.design_rules.get(f"{layers}layer_{outer_oz:.0f}oz")
+        exact = profile.design_rules.get(f"{layers}layer_{preset_copper_oz(outer_oz)}oz")
         if exact is not None and abs(float(exact.outer_copper_oz) - outer_oz) < 1e-6:
             stack_resolution = "declared"
             design_rules = profile.get_design_rules(layers, outer_oz, inner_copper_oz=inner_oz)

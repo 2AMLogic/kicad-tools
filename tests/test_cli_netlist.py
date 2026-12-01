@@ -11,6 +11,33 @@ from kicad_tools.operations.netlist import Netlist, NetlistComponent, NetlistNet
 from kicad_tools.sexp import parse_string
 
 
+def test_component_properties_in_native_and_legacy_netlists():
+    from kicad_tools.cli.export_netlist import Component
+    from kicad_tools.operations.netlist import NetlistComponent
+    from kicad_tools.sexp import parse_string
+
+    component = parse_string("""(comp (ref R55)
+        (property (name "LCSC") (value "C865470"))
+        (property (value "RT0805BRD073K92L") (name "MPN"))
+        (property (name "exclude_from_pos_files"))
+        (property "Flat field" "old format")
+        (property (value "no name"))
+        (fields (field (name "Mfr") "Yageo")
+                (field (name "Datasheet"))
+                (field (name "LCSC") "C999999")))""")
+    expected = {
+        # (fields (field ...)) is applied after (property ...) and overrides it.
+        "LCSC": "C999999",
+        "MPN": "RT0805BRD073K92L",
+        "exclude_from_pos_files": "",
+        "Flat field": "old format",
+        "Mfr": "Yageo",
+        "Datasheet": "",
+    }
+    assert NetlistComponent.from_sexp(component).properties == expected
+    assert Component.from_sexp(component).properties == expected
+
+
 class TestNetNodeFromSexp:
     """Tests for NetNode.from_sexp() parsing."""
 

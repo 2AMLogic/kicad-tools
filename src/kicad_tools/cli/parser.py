@@ -34,6 +34,7 @@ from kicad_tools.cli.export_cmd import (
     STACKUP_ID_HELP,
     USE_PROJECT_RULES_HELP,
     VERIFY_REVIEWED_COPPER_HELP,
+    export_manufacturer_name,
 )
 from kicad_tools.cli.format_options import add_format_flag
 from kicad_tools.cli.placement_options import add_decoupling_radius_argument
@@ -274,6 +275,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_place_silk_refs_parser(subparsers)
     _add_repair_clearance_parser(subparsers)
     _add_repair_creepage_parser(subparsers)
+    _add_repair_plane_split_parser(subparsers)
     _add_fix_drc_parser(subparsers)
     _add_fix_erc_parser(subparsers)
     _add_parts_parser(subparsers)
@@ -849,6 +851,13 @@ def _add_creepage_parser(subparsers) -> None:
             "instead of hand-writing ranges + _pair_bounds (issue #9582).  "
             "Requires --standard (and --pollution-degree)."
         ),
+    )
+    creepage_parser.add_argument(
+        "--open-shunt-faults",
+        metavar="FILE",
+        help="Check declared open-element polarities of four-terminal shunts against their "
+        "schematic, routed copper and comparison nets. Requires --standard and "
+        "--pollution-degree. The creepage CLI reference documents the JSON format.",
     )
     # Voltage-derived census membership (issue #4401): a high-|V| net whose
     # routing class is not HV must still enter the census.
@@ -2778,6 +2787,11 @@ def _add_pcb_parser(subparsers) -> None:
     pcb_padmap.add_argument("pcb", help="Path to .kicad_pcb file")
     pcb_padmap.add_argument("--format", choices=["text", "json"], default="text")
     pcb_padmap.add_argument("--ref", help="Scope to a single footprint reference")
+    pcb_padmap.add_argument(
+        "--pin-info",
+        action="store_true",
+        help="Include stored schematic pin functions and electrical types",
+    )
     pcb_padmap.add_argument("--net", help="Invert to net-owning-pads mode for this net")
 
     # pcb traces
@@ -4555,6 +4569,16 @@ def _add_footprint_parser(subparsers) -> None:
 
     add_promote_parser(footprint_subparsers)
 
+    fit = footprint_subparsers.add_parser(
+        "check-fit", help="Check assembly fit against a selected fabrication order"
+    )
+    fit.add_argument("pcb", help="Path to the board")
+    fit.add_argument("--mfr", required=True, help="Fabricator identifier on the order or quotation")
+    fit.add_argument(
+        "--spec", help="Project .kct file (default: discover from the board directory)"
+    )
+    fit.add_argument("--format", choices=("text", "json"), default="text")
+
 
 def _add_mfr_parser(subparsers) -> None:
     """Add manufacturer subcommand parser with its subcommands."""
@@ -5942,6 +5966,27 @@ def _add_repair_creepage_parser(subparsers) -> None:
         ),
     )
     add_repair_creepage_args(parser)
+
+
+def _add_repair_plane_split_parser(subparsers) -> None:
+    """Add repair-plane-split subcommand parser (Issue #11100)."""
+    from .repair_plane_split_cmd import add_repair_plane_split_args
+
+    parser = subparsers.add_parser(
+        "repair-plane-split",
+        help="Join a split copper pour by moving a signal span to the other outer layer",
+        description=(
+            "Repair the `plane_split` advisory: a pour that other nets' tracks cut into "
+            "several pad-bearing pieces is rejoined by moving the shortest eligible span "
+            "of a signal track to the other outer layer between two vias placed on the "
+            "span's own endpoints. Every transfer is checked on the saved, refilled board "
+            "(native DRC and `kct check`'s rule set) and put back if it raises any "
+            "finding. Without kicad-cli nothing is edited. Without -o the input board is "
+            "overwritten, with its zones refilled (exit 0 when every split is repaired, "
+            "2 when splits remain)."
+        ),
+    )
+    add_repair_plane_split_args(parser)
 
 
 def _add_fix_drc_parser(subparsers) -> None:
@@ -10865,6 +10910,7 @@ def _add_export_parser(subparsers) -> None:
         "-m",
         dest="export_mfr",
         default=None,
+        type=export_manufacturer_name,
         choices=[*get_all_manufacturer_names(), "generic"],
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
     )

@@ -29,6 +29,7 @@ from kicad_tools.mcp.tools.session import (
     start_session,
     undo_move,
 )
+from kicad_tools.optim.session import PlacementSession
 from kicad_tools.schema.pcb import PCB
 from tests.test_predictive_drc import PCB_THERMAL
 
@@ -1129,6 +1130,235 @@ class TestSessionLockHeldAcrossPredictions:
         else:
             assert (held_result.move_id, held_result.pending_moves) == (1, 1)
 
+        rollback_session(session_id)
+
+
+def _park_held_thread_inside(
+    monkeypatch: pytest.MonkeyPatch,
+    method: str,
+    in_flight: threading.Event,
+    release: threading.Event,
+) -> None:
+    """Gate ``PlacementSession.<method>`` so the thread named "held" parks before it runs.
+
+    The held thread is parked after the calling MCP tool took its pre-read and
+    before its operation, which is the window issue #11130 describes.
+    """
+    real = getattr(PlacementSession, method)
+
+    def gated(self, *args, **kwargs):
+        if threading.current_thread().name == "held":
+            in_flight.set()
+            release.wait(timeout=10)
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(PlacementSession, method, gated)
+
+
+def _run_with_held_call(held, other, in_flight: threading.Event, release: threading.Event):
+    """Park ``held`` in its gate, give ``other`` 250 ms to land, then release.
+
+    Returns ``(outcomes, other_blocked, errors)``; ``other_blocked`` is True when
+    ``other`` could not complete while ``held`` was parked.
+    """
+    outcomes: dict[str, object] = {}
+    errors: list[BaseException] = []
+
+    def run(name: str, fn) -> None:
+        try:
+            outcomes[name] = fn()
+        except BaseException as e:  # noqa: BLE001
+            errors.append(e)
+
+    held_thread = threading.Thread(target=run, args=("held", held), name="held")
+    other_thread = threading.Thread(target=run, args=("other", other), name="other")
+    held_thread.start()
+    try:
+        assert in_flight.wait(timeout=10)
+        other_thread.start()
+        other_thread.join(timeout=0.25)
+        other_blocked = other_thread.is_alive()
+    finally:
+        release.set()
+        held_thread.join(timeout=10)
+        other_thread.join(timeout=10)
+    return outcomes, other_blocked, errors
+
+
+def _lock_is_free(session: PlacementSession) -> bool:
+    """True when another thread can take the session lock within 2 s."""
+    acquired = threading.Event()
+
+    def probe() -> None:
+        if session._lock.acquire(timeout=2):
+            acquired.set()
+            session._lock.release()
+
+    probe_thread = threading.Thread(target=probe)
+    probe_thread.start()
+    probe_thread.join(timeout=5)
+    return acquired.is_set()
+
+
+class TestSessionLockHeldAcrossSessionTools:
+    """Issue #11130: undo_move / commit_session / rollback_session / session_status read session state under the lock."""
+
+    @pytest.fixture
+    def thermal_pcb_path(self, tmp_path: Path) -> str:
+        pcb_file = tmp_path / "thermal_board.kicad_pcb"
+        pcb_file.write_text(PCB_THERMAL)
+        return str(pcb_file)
+
+    def test_undo_move_reports_the_move_it_actually_undid(
+        self, thermal_pcb_path: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        session_id = start_session(thermal_pcb_path).session_id
+        session = get_session_manager().get(session_id).session
+        original_u2 = session.get_component_position("U2")
+        apply_move(session_id, "U2", 75.0, 90.0)
+        in_flight = threading.Event()
+        release = threading.Event()
+        _park_held_thread_inside(monkeypatch, "undo", in_flight, release)
+
+        outcomes, other_blocked, errors = _run_with_held_call(
+            held=lambda: undo_move(session_id),
+            other=lambda: apply_move(session_id, "U3", 10.0, 50.0),
+            in_flight=in_flight,
+            release=release,
+        )
+
+        assert errors == []
+        held = outcomes["held"]
+        assert held.success
+        assert (held.restored_component.x, held.restored_component.y) == (
+            original_u2["x"],
+            original_u2["y"],
+        )
+        assert held.pending_moves == 0
+        assert other_blocked, (
+            "a competing call landed between the pending_moves[-1] read and undo()"
+        )
+        rollback_session(session_id)
+
+    def test_commit_session_lists_every_component_written_to_disk(
+        self, thermal_pcb_path: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        session_id = start_session(thermal_pcb_path).session_id
+        apply_move(session_id, "U2", 75.0, 90.0)
+        output_path = str(tmp_path / "committed.kicad_pcb")
+        in_flight = threading.Event()
+        release = threading.Event()
+        _park_held_thread_inside(monkeypatch, "commit", in_flight, release)
+
+        outcomes, other_blocked, errors = _run_with_held_call(
+            held=lambda: commit_session(session_id, output_path),
+            other=lambda: apply_move(session_id, "U3", 10.0, 50.0),
+            in_flight=in_flight,
+            release=release,
+        )
+
+        assert errors == []
+        held = outcomes["held"]
+        assert held.success
+        assert held.components_moved == ["U2"]
+        before = {fp.reference: fp.position for fp in PCB.load(thermal_pcb_path).footprints}
+        after = {fp.reference: fp.position for fp in PCB.load(output_path).footprints}
+        assert after["U2"] != before["U2"]
+        assert after["U3"] == before["U3"], (
+            "commit wrote a move that components_moved does not list"
+        )
+        assert other_blocked, (
+            "a competing call landed between the components_moved read and commit()"
+        )
+
+    def test_rollback_session_counts_every_move_it_discards(
+        self, thermal_pcb_path: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        session_id = start_session(thermal_pcb_path).session_id
+        session = get_session_manager().get(session_id).session
+        apply_move(session_id, "U2", 75.0, 90.0)
+        in_flight = threading.Event()
+        release = threading.Event()
+        _park_held_thread_inside(monkeypatch, "rollback", in_flight, release)
+
+        outcomes, other_blocked, errors = _run_with_held_call(
+            held=lambda: rollback_session(session_id),
+            other=lambda: apply_move(session_id, "U3", 10.0, 50.0),
+            in_flight=in_flight,
+            release=release,
+        )
+
+        assert errors == []
+        assert outcomes["other"].success
+        held = outcomes["held"]
+        assert held.success
+        still_pending = session.get_status()["pending_moves"]
+        assert held.moves_discarded + still_pending == 2, (
+            "the rollback discarded a move it did not count"
+        )
+        assert other_blocked, "a competing call landed between the moves_count read and rollback()"
+
+    def test_session_status_reads_both_halves_from_one_instant(
+        self, thermal_pcb_path: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The setup move goes through PlacementSession directly: it creates real DRC
+        violations (R1 on top of R2), and the MCP apply_move wrapper cannot carry
+        such a move yet, so the DRC half of the response is coupled to the move."""
+        session_id = start_session(thermal_pcb_path).session_id
+        session = get_session_manager().get(session_id).session
+        assert session.apply_move("R1", 25.0, 20.0).success
+        expected = session_status(session_id)
+        assert expected.pending_moves == 1
+        assert expected.drc_summary.total_violations > 0
+        in_flight = threading.Event()
+        release = threading.Event()
+        _park_held_thread_inside(monkeypatch, "get_drc_summary", in_flight, release)
+
+        outcomes, other_blocked, errors = _run_with_held_call(
+            held=lambda: session_status(session_id),
+            other=lambda: undo_move(session_id),
+            in_flight=in_flight,
+            release=release,
+        )
+
+        assert errors == []
+        held = outcomes["held"]
+        assert held.success
+        assert held.pending_moves == 1
+        assert held.drc_summary == expected.drc_summary
+        assert other_blocked, "a competing call landed between get_status() and get_drc_summary()"
+        rollback_session(session_id)
+
+    @pytest.mark.parametrize("clear_history", [False, True], ids=["no-moves", "undo-refused"])
+    def test_undo_move_error_paths_release_the_lock(
+        self, thermal_pcb_path: str, clear_history: bool
+    ) -> None:
+        session_id = start_session(thermal_pcb_path).session_id
+        session = get_session_manager().get(session_id).session
+        expected_error = "No moves to undo"
+        if clear_history:
+            apply_move(session_id, "U2", 75.0, 90.0)
+            session.history.clear()
+            expected_error = "Failed to undo move"
+
+        result = undo_move(session_id)
+
+        assert (result.success, result.error_message) == (False, expected_error)
+        assert _lock_is_free(session)
+        rollback_session(session_id)
+
+    def test_commit_session_error_path_releases_the_lock(
+        self, thermal_pcb_path: str, tmp_path: Path
+    ) -> None:
+        session_id = start_session(thermal_pcb_path).session_id
+        session = get_session_manager().get(session_id).session
+        apply_move(session_id, "U2", 75.0, 90.0)
+
+        result = commit_session(session_id, str(tmp_path))
+
+        assert not result.success
+        assert result.error_message.startswith("Failed to commit session")
+        assert _lock_is_free(session)
         rollback_session(session_id)
 
 

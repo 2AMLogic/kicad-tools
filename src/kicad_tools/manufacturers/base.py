@@ -1099,6 +1099,23 @@ class CopperOrder:
         return (self.outer_oz, self.inner_oz)
 
 
+# A stackup-derived weight comes from a division (0.0525 mm / 0.035 mm-per-oz
+# is 1.4999999999999998), and ``f"{oz:.0f}"`` rounds half to even, so the two
+# representations of one 1.5 oz build selected 4layer_1oz and 4layer_2oz.
+PRESET_OZ_ROUND_TOLERANCE = 1e-6
+
+
+def preset_copper_oz(copper_oz: float) -> int:
+    """Integer copper weight of the profile preset key for ``copper_oz``.
+
+    Rounds half-up within :data:`PRESET_OZ_ROUND_TOLERANCE`, so every float
+    representation of a half-oz weight selects the heavier preset: 1.5 oz is
+    ``2`` whether it arrived as ``1.5`` or as ``0.0525 / 0.035``. ``0.5`` is
+    ``1``, since profiles carry no ``0oz`` entry (Issue #11138).
+    """
+    return int(copper_oz + 0.5 + PRESET_OZ_ROUND_TOLERANCE)
+
+
 @dataclass
 class ManufacturerProfile:
     """Complete manufacturer profile with all capabilities."""
@@ -1186,12 +1203,14 @@ class ManufacturerProfile:
         stood in for a stack reads the key from here, so it can never name a
         different entry than the one whose floors it applied (Issue #11117).
 
-        With ``strict=True`` (used by ``kct check`` / ``kct readiness``), a
-        heavier-than-1oz outer weight with no profile entry raises
-        :class:`UnsupportedCopperWeightError` instead of silently falling back
-        to the 1 oz floors (Issue #8836).
+        The preset is selected by :func:`preset_copper_oz` (half-up), so a
+        1.5 oz stack takes the 2 oz preset whichever float represents it
+        (Issue #11138). With ``strict=True`` (used by ``kct check`` /
+        ``kct readiness``), a heavier-than-1oz outer weight with no profile
+        entry raises :class:`UnsupportedCopperWeightError` instead of silently
+        falling back to the 1 oz floors (Issue #8836).
         """
-        key = f"{layers}layer_{copper_oz:.0f}oz"
+        key = f"{layers}layer_{preset_copper_oz(copper_oz)}oz"
         if key in self.design_rules:
             return key
 
