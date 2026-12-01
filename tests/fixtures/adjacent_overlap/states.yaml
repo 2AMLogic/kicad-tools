@@ -1,0 +1,19 @@
+version: 1
+states:
+  mains_negative:
+    description: negative crest, sense trace at +120 V
+    source: synthetic fixture of issue #11297
+    nets:
+      SENSE: 120
+      HV_NEG: -187
+      DRV_NEG: -120
+      GND: 0
+      AUX: 5
+  startup:
+    description: drives off
+    source: synthetic fixture of issue #11297
+    nets:
+      SENSE: 0
+      HV_NEG: -17
+      GND: 0
+      AUX: 0

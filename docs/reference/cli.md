@@ -3886,6 +3886,36 @@ kct analyze signal-integrity <pcb_file> [options]
 
 ---
 
+### `analyze adjacent-overlap`
+
+Review a selected net's projected copper overlap and voltage stress across
+adjacent dielectrics (Issue #11297). The finished, X2-attributed copper of
+`--net` on a copper layer is intersected with foreign-net copper on each
+adjacent copper layer of the Gerber plots; each connected overlap reports its
+layer, net, area in mm², an interior point in mm and the potential difference
+in every operating state of the manifest. The dielectric between neighbours is
+read from the board stackup's explicit plies and reported as unknown when the
+board declares none. Same-net crossings, copper on non-adjacent layers and
+copper removed by a clear-polarity object contribute no overlap; missing
+potentials, unreadable plots and unattributed copper are listed explicitly.
+A design input for stackup review: it is not a same-face spacing check and not
+an insulation verdict -- the CAD stack gives nominal dimensions only.
+
+```bash
+kct analyze adjacent-overlap <pcb_file> <gerbers> --net NET --states MANIFEST [options]
+```
+
+`<gerbers>` is a directory of Gerber files or a ZIP of them.
+
+| Option | Description |
+|--------|-------------|
+| `--net NET` | Net whose finished copper is reviewed (required) |
+| `--layer LAYER` | Copper layer of the net to review (default: every layer carrying it) |
+| `--states MANIFEST` | Operating-state manifest declaring per-net node potentials (required) |
+| `--format {text,json}` | Output format |
+
+---
+
 ### `erc explain`
 
 ERC root cause analysis with fix suggestions.
