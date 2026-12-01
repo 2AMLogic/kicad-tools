@@ -135,6 +135,7 @@ at the combined current the same way.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass, field
 from itertools import chain
 from typing import TYPE_CHECKING, NamedTuple, cast
 
@@ -150,7 +151,7 @@ from kicad_tools.physics.constants import copper_thickness_from_oz
 from kicad_tools.physics.wire_gauge import bare_copper_diameter_mm
 
 from ..parallel_thermal import estimate_parallel_members
-from ..violations import DRCResults, DRCViolation
+from ..violations import BranchVerdict, DRCResults, DRCViolation
 from .base import DRCRule
 from .reinforcement_incomplete import ANCHOR_ON_LEG_SLACK_MM, WiredLeg
 
@@ -185,7 +186,7 @@ if TYPE_CHECKING:
     )
     from kicad_tools.schema.pcb import PCB, Segment
 
-    from .path_operating_cases import ElementResult
+    from .path_operating_cases import Cover, ElementResult
 
 # Matches AmpacityRule / manufacturers/dru_generator.py's external/internal
 # copper-layer split exactly, so all three producers of an IPC-2221 width
@@ -326,6 +327,73 @@ class _WidthRow(NamedTuple):
         if self.members:
             data["members"] = [dict(m) for m in self.members]
         return data
+
+
+@dataclass(frozen=True)
+class SegmentMembership:
+    """Which declared current paths and operating cases judge one authored track.
+
+    Issue #11194: the net-level ``ampacity`` rule judges every track of a
+    net at the net scalar on its own, so a reader of one report could not
+    tell which branch-level verdicts concern the same copper. This record
+    is what joins them; the net-level finding is annotated from it after
+    both rules have run (:meth:`kicad_tools.validate.checker.DRCChecker
+    .reconcile_ampacity`) and never waives anything.
+
+    Attributes:
+        segment_uuid: The track's UUID, the join key of the screening
+            elements.
+        net: The board net the paths were declared on.
+        paths: Names of the resolved paths whose copper includes the track,
+            in declaration order.
+        cases: Names of the operating cases with an element on the track.
+        parallel_groups: Names of the paths whose parallel group counts the
+            track as a member -- judged on the group's summed section, not
+            the track's own width.
+        verdicts: One screening verdict per path that judged the track:
+            its own track row, or the group row of a group it belongs to.
+    """
+
+    segment_uuid: str
+    net: str
+    paths: tuple[str, ...]
+    cases: tuple[str, ...]
+    parallel_groups: tuple[str, ...]
+    verdicts: tuple[BranchVerdict, ...]
+
+
+@dataclass
+class _MembershipBuilder:
+    """The growing :class:`SegmentMembership` of one track, while the check runs."""
+
+    net: str
+    paths: list[str] = field(default_factory=list)
+    cases: list[str] = field(default_factory=list)
+    parallel_groups: list[str] = field(default_factory=list)
+    verdicts: list[BranchVerdict] = field(default_factory=list)
+
+
+def _membership(
+    memberships: dict[str, _MembershipBuilder], uuid: object, net_name: str
+) -> _MembershipBuilder | None:
+    """The growing membership record of track ``uuid``, or ``None`` without one."""
+    if not uuid:
+        return None
+    record = memberships.get(str(uuid))
+    if record is None:
+        record = _MembershipBuilder(net=net_name)
+        memberships[str(uuid)] = record
+    return record
+
+
+def _cover_tracks(cover: Cover) -> Iterator[Segment]:
+    """The authored tracks one operating-case cover is about."""
+    if cover.kind == "track":
+        yield cast("Segment", cover.ref)
+    elif cover.kind == "group":
+        yield from cast("ParallelGroup", cover.ref).segments
+    elif cover.kind == "joint":
+        yield cast("_CapJoint", cover.ref).span
 
 
 def _dist_to_polyline(points: Sequence[tuple[float, float]], p: tuple[float, float]) -> float:
@@ -538,6 +606,11 @@ class PathAmpacityRule(DRCRule):
         # the artwork width, tolerance + provenance, copper weight, derated
         # width and required width together. Filled by :meth:`check`.
         self.screenings: list[dict[str, object]] = []
+        # Issue #11194: which declared paths and operating cases judge each
+        # authored track, keyed by segment UUID, so the net-level
+        # ``ampacity`` findings on the same copper can be annotated. Filled
+        # by :meth:`check`.
+        self.segment_memberships: dict[str, SegmentMembership] = {}
 
     @staticmethod
     def _is_external_layer(layer: str) -> bool:
@@ -580,10 +653,13 @@ class PathAmpacityRule(DRCRule):
             barrel rating adds a finding for a barrel above its own limit,
             or a note that sharing was not estimated (Issue #10958).
             :attr:`screenings` holds one structured record per
-            resolved path afterwards.
+            resolved path afterwards, and :attr:`segment_memberships` one
+            record per authored track any resolved path or operating case
+            judges (Issue #11194).
         """
         results = DRCResults(rules_checked=1)
         self.screenings = []
+        self.segment_memberships = {}
         if not self.specs and not self.cases:
             return results
 
@@ -597,6 +673,7 @@ class PathAmpacityRule(DRCRule):
         # follows the placer's own spacing rule (#8992) on this audit path.
         audit = audit_current_paths(pcb, self.specs, design_rules=design_rules)
         origin: tuple[float, float] = getattr(pcb, "board_origin", None) or (0.0, 0.0)
+        memberships: dict[str, _MembershipBuilder] = {}
 
         # Buttress-wire credit (Issue #9648): a fully wired leg's wire
         # contributes its copper cross-section as extra trace width at the
@@ -685,6 +762,7 @@ class PathAmpacityRule(DRCRule):
             net_has_wired_leg = any(leg.net == spec.net_name for leg, _ in wire_areas)
             pulse_failures: list[dict[str, object]] = []
             elements: list[_WidthRow] = []
+            group_rows: list[tuple[ParallelGroup, _WidthRow]] = []
             # A proved branch check never consults a group's summed section.
             for group in resolution.parallel_groups if branch is None else ():
                 violation, row = self._parallel_group_violation(
@@ -696,6 +774,7 @@ class PathAmpacityRule(DRCRule):
                     bindings=[binding],
                 )
                 elements.append(row)
+                group_rows.append((group, row))
                 if violation is not None:
                     results.add(violation)
             # The minimum at a cap-only joint is the common chord of the two
@@ -807,9 +886,12 @@ class PathAmpacityRule(DRCRule):
                 screening["pulse_fusing_failures"] = pulse_failures
                 if screening["status"] == "pass":
                     screening["status"] = "pulse_fusing_failure"
+            self._record_membership(memberships, resolution, thermal, elements, group_rows)
 
         if self.cases:
-            self._check_cases(pcb, design_rules, audit, wire_areas, results, tolerance_by_spec)
+            self._check_cases(
+                pcb, design_rules, audit, wire_areas, results, tolerance_by_spec, memberships
+            )
 
         for net_name, segments in audit.uncovered.items():
             for segment in segments:
@@ -819,7 +901,72 @@ class PathAmpacityRule(DRCRule):
             for item in unmodeled_items:
                 results.add(self._unmodeled_copper_violation(net_name, item))
 
+        self.segment_memberships = {
+            uuid: SegmentMembership(
+                segment_uuid=uuid,
+                net=record.net,
+                paths=tuple(record.paths),
+                cases=tuple(record.cases),
+                parallel_groups=tuple(record.parallel_groups),
+                verdicts=tuple(record.verdicts),
+            )
+            for uuid, record in memberships.items()
+        }
         return results
+
+    @classmethod
+    def _record_membership(
+        cls,
+        memberships: dict[str, _MembershipBuilder],
+        resolution: PathResolution,
+        thermal: ThermalDesignCurrent,
+        elements: Sequence[_WidthRow],
+        group_rows: Sequence[tuple[ParallelGroup, _WidthRow]],
+    ) -> None:
+        """Note every authored track one resolved path judges, and how (Issue #11194).
+
+        A track the path covers without its own screening row (a piece
+        buried in a wider arm, an overlaid trace accounted for by the
+        measured copper) is listed as covered with no verdict; a parallel
+        group's summed-section row stands for each of its members.
+        """
+        spec = resolution.spec
+        for segment in (*resolution.covered_segments, *resolution.buried_segments):
+            record = _membership(memberships, getattr(segment, "uuid", None), spec.net_name)
+            if record is not None and spec.name not in record.paths:
+                record.paths.append(spec.name)
+        for group, row in group_rows:
+            verdict = cls._verdict(spec, thermal, row)
+            for segment in group.segments:
+                record = _membership(memberships, getattr(segment, "uuid", None), spec.net_name)
+                if record is None:
+                    continue
+                if spec.name not in record.parallel_groups:
+                    record.parallel_groups.append(spec.name)
+                record.verdicts.append(verdict)
+        for row in elements:
+            record = _membership(memberships, row.segment_uuid, spec.net_name)
+            if record is not None:
+                record.verdicts.append(cls._verdict(spec, thermal, row))
+
+    @staticmethod
+    def _verdict(
+        spec: CurrentPathSpec, thermal: ThermalDesignCurrent, row: _WidthRow
+    ) -> BranchVerdict:
+        """One screening row as the branch-level verdict on a track (Issue #11194)."""
+        return BranchVerdict(
+            path=spec.name,
+            source=spec.source.label(),
+            sink=spec.sink.label(),
+            current_a=thermal.current_a,
+            basis=thermal.description,
+            kind=row.kind,
+            layer=row.layer,
+            artwork_width_mm=row.artwork_width_mm,
+            derated_width_mm=row.derated_width_mm,
+            required_width_mm=row.required_width_mm,
+            status=row.status,
+        )
 
     # ------------------------------------------------------------------
     # Finished-width screening (Issue #10803)
@@ -1245,6 +1392,7 @@ class PathAmpacityRule(DRCRule):
         wire_areas: Sequence[tuple[WiredLeg, float]],
         results: DRCResults,
         tolerance_by_spec: dict[int, _ToleranceBinding],
+        memberships: dict[str, _MembershipBuilder] | None = None,
     ) -> None:
         """Judge each operating case on the combined current of shared copper.
 
@@ -1254,9 +1402,11 @@ class PathAmpacityRule(DRCRule):
         exceed what the independent per-path checks already judged it at is
         not re-reported. Shared copper is screened at the finished-width
         lower bound too (Issue #10803), at the strictest tolerance of the
-        paths crossing it.
+        paths crossing it. Every track a case has an element on is noted in
+        ``memberships`` (Issue #11194), passing ones included: its current
+        there is the case's, which no single declaration states.
         """
-        from .path_operating_cases import Cover, Member, build_covers, evaluate_case
+        from .path_operating_cases import Member, build_covers, evaluate_case
 
         by_name: dict[str, list[PathResolution]] = {}
         for resolution in audit.resolutions:
@@ -1328,6 +1478,16 @@ class PathAmpacityRule(DRCRule):
             currents = {m.spec.name: m.current_a for m in members}
             reported_pulses: set[tuple] = set()
             for element in evaluate_case(members, covers_by_path, independent, case.pulse_overlap):
+                if memberships is not None:
+                    for cover in element.covers:
+                        for segment in _cover_tracks(cover):
+                            record = _membership(
+                                memberships,
+                                getattr(segment, "uuid", None),
+                                cover.spec.net_name,
+                            )
+                            if record is not None and case.name not in record.cases:
+                                record.cases.append(case.name)
                 self._judge_case_element(
                     case,
                     element,
