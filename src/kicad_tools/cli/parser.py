@@ -5870,6 +5870,17 @@ def _add_place_silk_refs_parser(subparsers) -> None:
         help="Move readable silkscreen reference designators to clear collisions",
     )
     place_refs_parser.add_argument("pcb", help="Path to .kicad_pcb file")
+    positions = place_refs_parser.add_mutually_exclusive_group()
+    positions.add_argument(
+        "--record-positions",
+        metavar="OUT.json",
+        help="Record the reviewed reference text positions",
+    )
+    positions.add_argument(
+        "--restore-positions",
+        metavar="IN.json",
+        help="Restore reviewed positions that clear the current artwork",
+    )
     place_refs_parser.add_argument(
         "--mfr",
         type=normalize_manufacturer_name,
