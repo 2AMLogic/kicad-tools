@@ -877,6 +877,11 @@ def _export_rc(pcb, out, *flags):
     )
 
 
+def _via_entry(exported):
+    """The opt-in's via result; ``footprint_hole_land_overlap`` (Issue #11271) rides along."""
+    return [entry for entry in exported["preflight"] if entry["name"] == CHECK_NAME]
+
+
 class TestExportEntryPoint:
     @staticmethod
     def _run(pcb, monkeypatch, capsys, out, *flags, assembly_export):
@@ -900,7 +905,7 @@ class TestExportEntryPoint:
             assembly_export=fake_export,
         )
 
-        (entry,) = exported["preflight"]
+        (entry,) = _via_entry(exported)
         manifest = json.loads((out / "manifest.json").read_text())
         assert manifest["preflight"] == exported["preflight"]
 
@@ -953,7 +958,7 @@ class TestExportEntryPoint:
             assembly_export=no_gerbers,
         )
 
-        (entry,) = exported["preflight"]
+        (entry,) = _via_entry(exported)
         assert entry["name"] == CHECK_NAME
         assert entry["status"] == "WARN"
         assert entry["data"]["coverage"] == {"status": "partial", "reasons": ["archive_missing"]}
@@ -979,7 +984,7 @@ class TestExportEntryPoint:
             assembly_export=corrupt,
         )
 
-        (entry,) = exported["preflight"]
+        (entry,) = _via_entry(exported)
         assert entry["status"] == "WARN"
         assert entry["data"]["coverage"] == {
             "status": "partial",
@@ -1005,7 +1010,7 @@ class TestExportEntryPoint:
         )
 
         assert exported["success"] is True
-        (entry,) = exported["preflight"]
+        (entry,) = _via_entry(exported)
         assert entry["status"] == "WARN"
         assert entry["data"]["coverage"] == {
             "status": "partial",
