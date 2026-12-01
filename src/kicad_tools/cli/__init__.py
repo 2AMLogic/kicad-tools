@@ -1247,6 +1247,9 @@ def _run_export_command(args) -> int:
         )
     if getattr(args, "export_exposed_space_edge_source", None) is not None:
         sub_argv.extend(["--exposed-space-edge-source", args.export_exposed_space_edge_source])
+    # Issue #11280: forwarded as the text given; the standalone parser validates it.
+    for pair in getattr(args, "export_pad_pair", None) or []:
+        sub_argv.extend(["--pad-pair", pair])
     if hasattr(args, "export_format") and args.export_format != "text":
         sub_argv.extend(["--format", args.export_format])
 

@@ -30,6 +30,7 @@ from kicad_tools.cli.export_cmd import (
     EXPOSED_SPACE_SCREEN_HELP,
     EXPOSED_SPACE_TARGET_HELP,
     EXPOSED_SPACE_TARGET_SOURCE_HELP,
+    PAD_PAIR_HELP,
     STACKUP_ID_CHOICES,
     STACKUP_ID_HELP,
     USE_PROJECT_RULES_HELP,
@@ -11317,6 +11318,14 @@ def _add_export_parser(subparsers) -> None:
         default=None,
         metavar="TEXT",
         help=EXPOSED_SPACE_EDGE_SOURCE_HELP,
+    )
+    export_parser.add_argument(
+        "--pad-pair",
+        dest="export_pad_pair",
+        action="append",
+        default=None,
+        metavar="REF.PIN:REF.PIN[:MIN_MM]",
+        help=PAD_PAIR_HELP,
     )
     export_parser.add_argument(
         "--format",

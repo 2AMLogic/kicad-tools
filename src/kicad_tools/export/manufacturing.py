@@ -55,6 +55,7 @@ if TYPE_CHECKING:
     from ..spec.schema import PurchasingEntry
     from .exposed_space_screen import Tolerance
     from .harness import HarnessResolution
+    from .pad_pair_gap import PadPair
 
 logger = logging.getLogger(__name__)
 
@@ -185,6 +186,11 @@ class ManufacturingConfig(AssemblyConfig):
     # floor (:class:`~kicad_tools.export.exposed_space_screen.Tolerance`), or
     # ``None`` when the exposed space screen was not asked for.
     exposed_space: Tolerance | None = None
+
+    # Issue #11280: the named pad pairs (``kct export --pad-pair``, repeatable)
+    # to measure on the shipped Gerbers, or empty when none was asked for.
+    # Appended last to preserve positional constructor order.
+    pad_pairs: tuple[PadPair, ...] = ()
 
 
 @dataclass
@@ -2300,6 +2306,8 @@ class ManufacturingPackage:
             self._measure_via_land_overlap(result)
         if self.config.exposed_space is not None:
             self._measure_exposed_space_screen(result)
+        if self.config.pad_pairs:
+            self._measure_pad_pair_gap(result)
 
         # Step 2: Report (optional)
         if self.config.include_report:
@@ -3095,6 +3103,69 @@ class ManufacturingPackage:
             measurement = unmeasured("archive_unreadable")
         except Exception as exc:
             logger.exception("Exposed space screen measurement failed")
+            measurement = unmeasured(f"measurement_failed:{type(exc).__name__}")
+        result.preflight_results.append(measurement)
+
+    def _measure_pad_pair_gap(self, result: ManufacturingResult) -> None:
+        """Measure the requested named pad pairs on the shipped archive's copper.
+
+        Opt-in through ``ManufacturingConfig.pad_pairs`` (Issue #11280). Each
+        pair without its own limit is held to the active profile's
+        ``tht_smd_warning_mm``, read from the rules the board's layer count,
+        copper weight and recognised construction select. Runs once the
+        archive exists and before the report and the manifest read
+        ``preflight_results``. A missing or unreadable archive, or a failure
+        of the measurement itself, is recorded as incomplete coverage and
+        never blocks the export: a spacing band is not an export error.
+        """
+        from .pad_pair_gap import (
+            CALIBRATED_SOURCE,
+            Limit,
+            measure_pad_pair_gap,
+            profile_limit,
+            unmeasured_pad_pair_gap,
+        )
+
+        pairs = tuple(self.config.pad_pairs)
+        if not pairs:
+            return
+        assembly = result.assembly_result
+        archive = Path(assembly.gerber_path) if assembly and assembly.gerber_path else None
+        name = result.bundle_relpath(archive) if archive is not None else None
+        origin = self._gerber_plot_origin()
+        try:
+            layers, copper_oz = self._detect_layer_config()
+            default = profile_limit(
+                self.manufacturer,
+                layers=layers,
+                copper_oz=copper_oz,
+                construction=self._named_construction(),
+            )
+        except Exception as exc:  # noqa: BLE001 - the limit is recorded, never assumed
+            logger.exception("Pad pair gap: profile limit not resolved")
+            from ..validate.rules.tht_smd_spacing import WARNING_MM
+
+            default = Limit(
+                WARNING_MM, f"limit not resolved ({type(exc).__name__}); {CALIBRATED_SOURCE}"
+            )
+
+        def unmeasured(reason: str) -> PreflightResult:
+            return unmeasured_pad_pair_gap(
+                [reason], pairs, default, archive_name=name, plot_origin_mm=origin
+            )
+
+        if archive is None or not archive.is_file():
+            result.preflight_results.append(unmeasured("archive_missing"))
+            return
+        try:
+            measurement = measure_pad_pair_gap(
+                archive, pairs, default, plot_origin_mm=origin, archive_name=name
+            )
+        except (zipfile.BadZipFile, OSError) as exc:
+            logger.warning("Pad pair gap: archive %s is unreadable: %s", archive, exc)
+            measurement = unmeasured("archive_unreadable")
+        except Exception as exc:
+            logger.exception("Pad pair gap measurement failed")
             measurement = unmeasured(f"measurement_failed:{type(exc).__name__}")
         result.preflight_results.append(measurement)
 
