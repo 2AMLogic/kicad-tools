@@ -36,6 +36,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `finished-width` | Screen nominal and maximum finished track widths for physical and voltage-dependent spacing, and re-resolve declared current paths across finished widths |
 | | `creepage-export-rules` | Export voltage-domain netclasses + pairwise HV clearance rules so kicad-cli DRC enforces creepage |
 | | `creepage-coverage` | Coverage preflight for a grouped creepage review of a board revision: changed-copper nets and the changed-net/peer pairs a `--pair-groups` selection never requests |
+| | `transient-pair-stress` | Time-aligned max \|dV\| per net pair from a CSV transient capture, with the witness row beside the independent range bound |
 | | `creepage-compare` | Diff two saved `kct creepage --format json` reports of a board revision: resolved, newly failing and worsened pairs per metric, with before/after layers and witness items |
 | | `validate` | Validation tools (schematic-to-PCB sync) |
 | | `validate-footprints` | Validate footprints for pad spacing issues |
@@ -472,7 +473,12 @@ owner wants no wire there, so it is not on the cut list, #8915). A leg
 reinforced by `--strategy parallel` is recorded whatever its length, with
 `strategy: "parallel"`, `copy_status`, `copy_layer`, `polyline`,
 `copy_segments`, `stitch_vias` and the via size; a record without `strategy`
-is a wire, so older sidecars read unchanged. `--clear` / `--replace` remove
+is a wire, so older sidecars read unchanged. An owner may add `lands` to a wire
+record: its hand-soldered contact lands (`ref`, `pad`, a bounded `contact`
+polygon and the physical `tail` polyline that terminates on it,
+sheet-absolute), which `kct check`'s `mask_to_copper` verifies against the
+native design and measures as their own contact (Issue #11294; see the
+mask-to-copper guide). `--clear` / `--replace` remove
 exactly the recorded copy tracks and stitching vias (under the same
 connectivity guard as anchors) and the record, and `reinforcement_incomplete`
 does not ask such a leg -- nor its copy -- for anchors or a mask opening, once
@@ -624,6 +630,108 @@ one that does not is stated as unproven. The measurements carry no verdict:
 they never fail the export, apply no threshold, earn the outline no ampacity,
 thermal or electrical credit, and leave `reinforcement_clearance`, the
 path-ampacity results and the wire sidecar unchanged. An unreadable sidecar is
+reported, never skipped.
+
+**Formed leads (#11181).** A formed lead is a round conductor whose stripped end
+enters a plated bore, is bent on the installed face and laid along the board's
+own reinforcement copper, where it is lap-soldered over a contact span. It is
+declared in a `<board>.formed-leads.json` sidecar next to the board and measured
+the same way, as one `formed_lead_clearance` preflight entry. The sidecar is
+`{"version": 1, "formed_leads": [...]}`, one record per lead, in sheet-absolute
+millimetres like the wire and flat-link sidecars:
+
+```json
+{"label": "J1-LOAD", "face": "B", "net": "LOAD_OUT",
+ "centerline_mm": [[10.0, 10.0, -2.6], [10.0, 10.0, 0.2], [11.0, 10.0, 1.2], [18.0, 10.0, 1.2]],
+ "prepared_mm": {"diameter_mm": 2.40, "tolerance_mm": 0.05},
+ "bore": {"x": 10.0, "y": 10.0, "finished_diameter_mm": 2.92, "depth_mm": 1.6},
+ "envelope_mm": {"height_mm": 3.0},
+ "min_bend_radius_mm": 5.0,
+ "contact_span": {"from_index": 2, "to_index": 3},
+ "bond": "closed",
+ "protrusions": [{"label": "C110", "x": 14.0, "y": 13.2, "height_mm": 2.5, "diameter_mm": 2.0, "net": "PGND"}],
+ "current": {"rms_load_a": 24.24, "foil_screen_a": 12.99},
+ "allowances_mm": {"solder": 0.3, "placement": 0.1, "board_edge": 1.0},
+ "films": {"max_width": "films/max-width.zip"}}
+```
+
+`centerline_mm` is the conductor's centreline as fitted, at least two
+`[x, y, z]` points. `x` and `y` are sheet-absolute; `z` is the centreline's
+height above the installed face's copper surface, positive away from the board:
+a bundle of radius `r` lying on the face has `z = r`, and the portion that
+passes through the bore is negative, so the centreline runs from beyond the far
+face, up the bore, to the lap's end. `prepared_mm` is the stripped bundle's
+gauge with its tolerance; `bore` is the plated hole it enters, with the owner's
+finished diameter and usable depth (the board thickness); `envelope_mm.height_mm`
+is the assembly envelope's height above the face, bounding the fitted lead and
+its solder together; `min_bend_radius_mm` is the gauge's minimum;
+`contact_span` names the two `centerline_mm` indices between which the lap is
+intended; `bond` is `closed` (the default) or `open`; `protrusions` lists the
+counter-conductor and any other body standing on the installed face near the
+lead, each with its position, height, plan diameter and optional net (an empty
+list declares none); `current` carries the unreinforced result beside the load;
+and `allowances_mm` holds the solder reach, the placement tolerance and the
+board-edge allowance, all required, a zero allowed. Optional
+`contact_resistance` and `terminations` objects record a measured or explicitly
+modelled contact resistance and conductor terminations; they are echoed as
+declared and never evaluated.
+
+The bore is placed exactly as a flat link's eye -- on a plated drill centre of
+the shipped Excellon members, on its net's plotted copper and on a plotted mask
+opening of the installed face -- and then measured for fit: the finished bore
+against the prepared bundle at tolerance (`fit_margin_mm`, on the diameter), the
+finished bore against the drill that made it (`drill_margin_mm`), the length of
+lead inside the bore's usable depth, its greatest plan offset from the bore
+centre and the radial room left (`bore_fit_margin_mm`), and whether it passes
+through to the far face. Engagement is read from the bore's own bounds: only the
+part of the centreline within the finished radius and the usable depth counts as
+in the bore, and `bore_fit_margin_mm` is stated at the maximum prepared diameter
+(`bore_fit_margin_nominal_mm` beside it). The lap keeps two lengths apart.
+`exposed_length_mm` is the contact span's centreline that is seated (at or below
+the seating height `r` plus the placement tolerance, and not past the far face)
+and lies on exposed copper of the common net on the installed face, less the
+finished hole. `wettable_length_mm` is the part of that within solder reach of a
+declared protrusion on the same net (the counter-conductor), by the fitted
+three-dimensional positions; with no such protrusion the lap is `incomplete`
+(`counter_conductor_missing`, or `protrusions_undeclared`) and the exposed figures
+are kept. A mask opening that stops short shortens the exposed length. The depth block sets the lead's rise (its greatest centreline
+height plus the prepared radius, with the vertex that reaches it) against the
+envelope height and reports what remains, negative when the lead rises beyond
+it. The bend block reports the tightest circumscribed radius over the
+centreline's interior vertices, the vertex that has it and any shortfall against
+the declared minimum; a vertex where the path doubles back on itself or repeats
+a point has no circle, and is reported `bend_not_measurable`, never straight.
+Each declared protrusion is measured from the lead's footprint -- plan distance
+and overlap -- and every centreline segment is tested against the protrusion's
+volume: the segment that comes nearest (its vertices, the `gap_mm`, negative when
+the lead enters the body, and the lead's height there) establishes the contact
+or the clearance, and the nearest protrusion is named, foreign to the lead's net
+or not. On both faces of each film the footprint (the plan projection of the
+lead's portion on that face, grown by the prepared radius, the solder reach and
+the placement tolerance) gets the flat link's two edge-to-edge minima. The far
+face stands at the bore's usable depth (the board thickness): only the part of
+the lead past it is on that face, and a lead that never reaches it has the
+installed face's footprint projected there. The distance to the finished edge,
+with the allowance's margin, is taken over the installed, in-board and far
+portions and names the one that sets the minimum (`set_by`). A record whose bore
+is not registered is `incomplete` with its reason and no face or edge minimum is
+taken. A bore refused only for `bore_not_open`, `bore_exceeds_drill` or
+`lead_not_in_bore` (no part of the centreline within the bore's finished radius
+and usable depth) is `incomplete` too, but its drill, copper and mask stand on
+the position, so its lap, faces and edge are still measured and kept. A record
+with no `protrusions` list or no `current` figures is
+`incomplete` with `protrusions_undeclared` or `current_undeclared`, never
+assumed; and a record missing its prepared gauge, bore, envelope, bend radius,
+allowances or a valid span is refused by name. The measurements carry no
+verdict: they never fail the export, apply no threshold, and leave
+`reinforcement_clearance`, `flat_link_clearance` and the path-ampacity results
+unchanged. The declared `current` figures are carried as written;
+`lead_minimum_a` is the declared load less the unreinforced foil screen, bounded
+at zero, when the bond is `closed` and null when it is `open`
+(`load_less_foil_screen_a` keeps the signed difference), and no current-sharing figure
+is derived: `current.sharing` is `not_established` (`bond_declared_open`, or
+`no_contact_model`) until a `contact_resistance` and a `terminations` object
+are both declared, and then `declared`, not evaluated. An unreadable sidecar is
 reported, never skipped.
 
 Declared current paths that do not resolve (moved/removed pad, ambiguous
@@ -3894,6 +4002,53 @@ machine consumers need not scrape stderr; failure paths emit
 > each scenario) and use the merged envelope for the `kct creepage` /
 > `kct audit` gate. Teaching the route consumers to difference intervals is
 > #4411 follow-up work.
+
+### `transient-pair-stress`
+
+Time-aligned pair voltage stress from a transient capture (Issue #11273). The
+per-net `{min, max}` voltage maps that `--voltage-map` consumes bound every
+net pair by independent interval differencing, which assumes each net hits its
+extreme at the same instant; nets that move together (common mode) are
+therefore overstated — a 120 V supercapacitor bank whose two connector pins'
+ranges allow 578.71 V while the largest simultaneous differential is
+120.03 V. This command reads a time-aligned CSV capture and reports, per net
+pair, the largest **simultaneous** |V(a) − V(b)| with the actual witness row,
+beside the range bound. It is descriptive only: no insulation rule is applied,
+and the `voltage-map-merge` / `--voltage-map` workflow is unchanged.
+
+```bash
+kct transient-pair-stress capture.csv \
+  --channel outer=BANK_OUTER --channel return=BANK_RETURN \
+  --reference-note "neutral (floating bank)" \
+  --class switching_transient --format json
+```
+
+| Option | Description |
+|--------|-------------|
+| `CAPTURE.csv` | One or more CSV captures: one row per sample, one column per channel, values in volts relative to the common reference. Several captures (channels split across files) must carry the same sample set; they are never resampled. |
+| `--channel` `CHANNEL=NET` | Map a capture column to a KiCad net (repeatable; each net from exactly one channel). |
+| `--reference` `NAME` | The common reference every value is measured against, as a capture column or a mapped net name. |
+| `--reference-note` `TEXT` | The common reference as a free-form label, recorded verbatim (when it is neither a column nor a net). Exactly one of `--reference` / `--reference-note` is required. |
+| `--class` `{fault,switching_transient,working_voltage}` | Required, caller-supplied capture class; recorded only. |
+| `--time-column` `NAME` | The shared time column, in seconds, strictly increasing (default `time_s`). |
+| `--case-column` `NAME` | The run/case id column: it must hold one value per capture and the captures must agree (default: a column named `run` / `case` / `case_id` / `run_id`, if any). |
+| `--pair` `A,B` | Restrict to the named net pair (repeatable; default: every pair of mapped nets, in sorted net order). The first spec's order fixes the sign of `dv_signed`. |
+| `-o`, `--output` `PATH` | Also write the JSON report to `PATH`. A refusal writes nothing. |
+| `--format` `{text,json}` | `json` emits the report as one document on stdout; text prints a per-pair table. |
+
+Per pair the report carries `max_abs_dv`, the `witness` (the first row
+attaining it: `row_index`, `time_s`, `dv_signed`, `tie_count`, `case_id` and
+the signed value, channel and source capture of each node), the `range_bound`
+(`max_a_minus_min_b`, `max_b_minus_min_a` and their largest magnitude, plus
+each net's min/max), and `range_bound_excess` (how far the range bound
+overstates the simultaneous peak). The document also states the units, the
+event coverage (first/last time, sample count, min/max step), the input
+provenance (each capture's path and sha256, the mapping, the reference) and the
+tie rule. Refused with exit 1 and nothing written: a mapped channel missing
+from every capture or present in more than one, a net mapped from two channels,
+mixed runs, differing sample sets between captures, non-numeric or non-finite
+samples, non-monotonic or duplicate time, fewer than two samples, and a
+missing or unknown reference.
 
 ### `creepage-coverage`
 

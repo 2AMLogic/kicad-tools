@@ -426,6 +426,11 @@ def _dispatch_command(args) -> int:
 
         return run_voltage_map_merge_command(args)
 
+    elif args.command == "transient-pair-stress":
+        from .commands.transient_pair_stress import run_transient_pair_stress_command
+
+        return run_transient_pair_stress_command(args)
+
     elif args.command == "sch":
         from .commands.schematic import run_sch_command
 
@@ -1252,6 +1257,9 @@ def _run_export_command(args) -> int:
         )
     if getattr(args, "export_exposed_space_edge_source", None) is not None:
         sub_argv.extend(["--exposed-space-edge-source", args.export_exposed_space_edge_source])
+    # Issue #11280: forwarded as the text given; the standalone parser validates it.
+    for pair in getattr(args, "export_pad_pair", None) or []:
+        sub_argv.extend(["--pad-pair", pair])
     if hasattr(args, "export_format") and args.export_format != "text":
         sub_argv.extend(["--format", args.export_format])
 
