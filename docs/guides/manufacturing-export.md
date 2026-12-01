@@ -79,6 +79,24 @@ hole-to-hole pitch tolerance for the selected fabrication process to assess the
 finished pair. An individual hole's position tolerance needs a separate
 engineering interpretation. Check insertion and solder fill on the physical assembly.
 
+For a radial part with a declared straight-lead pitch, an order can instead
+supply a sourced positional bound for each hole under
+`requirements.manufacturing.hole_position_tolerance`:
+
+```yaml
+hole_position_tolerance:
+  geometry: per_axis
+  maximum_mm: 0.075
+  source: "Selected fabricator's drilling-position specification, page and revision"
+```
+
+Use `per_axis` for an independent ± bound on each board axis, or `radial` for
+maximum displacement in any direction. When only that bound and the minimum
+finished diameter are available, the manifest reports the calculated interval and
+straight-lead fit in `position_model`. A passing model leaves the order's
+verified pair-pitch status unassessed. The export flags a modeled corner that
+cannot fit. A sourced relative-pitch tolerance takes precedence.
+
 ## SMD Land Pattern Drawing Limits and Etch Allowance
 
 A two-terminal `bom_entries[].land_pattern` compares the placed copper with the drawing's nominal land depth, width, pitch and outer span within `+/-0.001 mm`. When the drawing instead gives a permitted interval, declare it in `drawing_limits` and cite the drawing in `source`. Each declared nominal must sit inside its own limit. Preflight then checks both placed lands, the inner gap between them and the outer copper span against the limits, and keeps the nominal comparison for every dimension without one.
@@ -808,6 +826,131 @@ Invalid project spec; the purchasing list cannot be read from project.kct: purch
 
 The part stays out of the fabricator BOM and CPL, and adding or changing a map
 leaves both byte-identical to the export without it.
+
+### Harness wires: between two purchased parts
+
+A terminal map can only land a terminal on the board or leave it unused. A
+chassis harness also wires purchased parts to each other: a controller's
+`R6.1` goes to a normally closed manual-reset thermal cutout, the cutout's
+other tab to a chassis resistor's lug, the resistor's other lug back to `R6.2`,
+and the heatsink is bonded separately to protective earth. The cutout-to-
+resistor wire has two populated off-board ends, so neither terminal is unused
+and neither lands on a pad; calling it either would give assembly the wrong
+instructions.
+
+Declare such wires in an opt-in `harness` section. Give each purchased part
+the harness wires a stable `id` on its `purchasing` row, mark the terminals the
+harness reaches with `harness: true`, and name the chassis points a wire may
+end at:
+
+```yaml
+purchasing:
+  - id: cutout
+    description: Normally closed manual-reset thermal cutout
+    quantity: 1
+    manufacturer: Example Thermal Co
+    mpn: "SYN-THERMO-1"
+    terminals:
+      - {terminal: "1", harness: true}
+      - {terminal: "2", harness: true}
+  - id: resistor
+    description: Chassis resistor, wire wound
+    quantity: 1
+    manufacturer: Example Resistor Co
+    mpn: "SYN-CHASSIS-R-1"
+    terminals:
+      - {terminal: "1", harness: true}
+      - {terminal: "2", harness: true}
+  - id: heatsink
+    description: Heatsink for the controller
+    quantity: 1
+    manufacturer: Example Thermal Co
+    mpn: "SYN-HS-1"
+    terminals:
+      - {terminal: earth, harness: true}
+
+harness:
+  chassis:
+    - name: protective-earth
+      description: M4 earth stud on the chassis
+  wires:
+    - ends:
+        - {ref: R6, pad: "1", net: FUSED_LINE}
+        - {item: cutout, terminal: "1"}
+    - ends:
+        - {item: cutout, terminal: "2"}
+        - {item: resistor, terminal: "1"}
+    - ends:
+        - {item: resistor, terminal: "2"}
+        - {ref: R6, pad: "2", net: CHG}
+    - ends:
+        - {item: heatsink, terminal: earth}
+        - {chassis: protective-earth}
+  series:
+    - name: Fused line through the cutout and the resistor
+      path:
+        - {ref: R6, pad: "1"}
+        - {item: cutout}
+        - {item: resistor}
+        - {ref: R6, pad: "2"}
+```
+
+Each wire has exactly two `ends`, and each end names one of three things:
+
+- a copper pad on the board being exported, by `ref`, `pad` and the `net` it is
+  expected to carry -- checked against the PCB exactly as a terminal map's
+  landing is;
+- a purchased part, by the `item` id of its purchasing row and the `terminal`
+  that row declares with `harness: true`;
+- a `chassis` point the section declares by name.
+
+A `harness: true` terminal is a third disposition beside a landed and an
+unused one; a terminal cannot be more than one of the three, and every harness
+terminal must have a wire ending at it. A part may land one terminal on the
+board and wire another by the harness: the landed one keeps its board check
+and stays in `purchasing.json`, the harness one travels in the wire list.
+
+`kct export` resolves every end before anything is written and refuses the
+export, naming the wire, when an end names an `item` no purchasing row
+declares, an `id` two rows share, a terminal the row does not declare as
+`harness: true`, or a chassis point the section does not declare:
+
+```text
+Invalid project spec; the harness wire list cannot be read from project.kct: harness wire 2 ends at terminal '3' of item 'cutout' (purchasing row 1, Normally closed manual-reset thermal cutout), which declares no such terminal
+```
+
+A `series` path is a requirement the wires must establish, named so its
+diagnostic can cite it. Consecutive points must be joined by a wire, a
+purchased part in the middle of the path must be entered and left at different
+terminals, and no wire may join two of the path's points that are not
+consecutive. Removing the middle wire, or adding a wire that jumps across the
+cutout, each identifies the broken requirement:
+
+```text
+Invalid project spec; the harness wire list cannot be read from project.kct: series path 'Fused line through the cutout and the resistor' is broken between cutout and resistor: no harness wire joins them; purchasing row 1 (Normally closed manual-reset thermal cutout) terminal '2' is declared for the harness but no wire ends there; …
+Invalid project spec; the harness wire list cannot be read from project.kct: harness wire 5 (R6 pad 1 (FUSED_LINE) to R6 pad 2 (CHG)) bypasses cutout, resistor in series path 'Fused line through the cutout and the resistor'
+```
+
+The protective-earth bond is a separate connection: it is neither part of the
+series path nor a bypass of it, and it may have a two-point path of its own.
+
+The resolved list is written as `harness.json` beside `purchasing.json`, with
+its SHA-256 and size in `manifest.json`. It reads on its own: every purchased
+part a wire ends at is spelled out once with what to buy and the terminals the
+harness wires, and each wire names both of its ends.
+
+```text
+  [ok] Purchasing list: purchasing.json
+  [ok] Harness wire list: harness.json
+  4 wire(s) to assemble by hand
+```
+
+The fabricator BOM and CPL are byte-for-byte what they would be without the
+declaration. As with the purchasing list, removing the `harness` section
+withdraws `harness.json` on the next export, and a hand-edited list is refused
+rather than overwritten. A `harness.json` the exporter did not write is never
+touched: a declared harness that would overwrite it is reported as a conflict
+before anything is written.
 
 ### For the buyer
 

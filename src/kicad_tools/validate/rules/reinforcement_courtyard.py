@@ -30,6 +30,8 @@ import math
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
+from kicad_tools.pcb.reinforcement_sidecar import INSTALLED_WIRE_STATUSES
+
 from ..violations import DRCResults, DRCViolation
 from .reinforcement_incomplete import (
     ANCHOR_ON_LEG_SLACK_MM,
@@ -363,7 +365,7 @@ class ReinforcementCourtyardRule(ReinforcementIncompleteRule):
         for record in self.wires:
             if record.get("strategy", "wire") != "wire":
                 continue
-            if record.get("status") not in ("full", "adopted"):
+            if record.get("status") not in INSTALLED_WIRE_STATUSES:
                 continue
             if (record.get("net"), record.get("layer")) != (leg.net, leg.layer):
                 continue
