@@ -54,6 +54,22 @@ class BranchVerdict(NamedTuple):
     derated_width_mm: float
     required_width_mm: float | None
     status: str
+    width_status: str | None = None
+    pulse_case: str | None = None
+    pulse_layer: str | None = None
+    pulse_finished_width_mm: float | None = None
+    pulse_a: float | None = None
+    duration_s: float | None = None
+    fusing_limit_a: float | None = None
+    pulse_location: tuple[float, float] | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        """Keep the width verdict's original fields for spans without a pulse failure."""
+        return {
+            key: value
+            for key, value in self._asdict().items()
+            if value is not None or key == "required_width_mm"
+        }
 
 
 @dataclass(frozen=True)
@@ -349,7 +365,7 @@ class DRCViolation:
             data["operating_cases"] = list(self.operating_cases)
             data["path_coverage"] = self.path_coverage
             data["coverage_reasons"] = list(self.coverage_reasons)
-            data["branch_verdicts"] = [verdict._asdict() for verdict in self.branch_verdicts]
+            data["branch_verdicts"] = [verdict.to_dict() for verdict in self.branch_verdicts]
         if self.waived:
             data["waiver_reason"] = self.waiver_reason
             data["waiver_issue"] = self.waiver_issue
