@@ -1476,6 +1476,85 @@ The result is `OK` only with complete coverage and no finding, and `WARN`
 otherwise; it never blocks the export. A standard export does not run the
 screen.
 
+## Named Pad Pair Gaps on the Shipped Gerbers (`--pad-pair`)
+
+The board-wide `tht_smd_spacing` rule reports only the pairs *below* the
+profile's warning band, and it measures the board file. Once a layout clears
+the band those pairs disappear from the report, and there is no way to confirm
+the copper the package will actually ship without writing a Gerber parser.
+The opt-in `pad_pair_gap` result measures *named* physical lands on the
+exported Gerbers and reports them whether they pass or fail (Issue #11280):
+
+```bash
+kct export board.kicad_pcb --mfr jlcpcb --format json \
+  --pad-pair J2.1:R53.2 --pad-pair J2.1:R64.2:3.2
+```
+
+- `--pad-pair REF.PIN:REF.PIN[:MIN_MM]` is repeatable. Each land is selected
+  strictly by its X2 `%TO.P` reference and pin -- never by net -- so two
+  earth pins of one connector on the same net are measured independently and
+  the nearer one is never substituted for the one you named.
+- `MIN_MM` is the limit that pair is held to. Without it the limit is the
+  manufacturer profile's `tht_smd_warning_mm` (the band `kct check` grades
+  `tht_smd_spacing` against; JLCPCB's is 3.05 mm), or the rule's calibrated
+  3.05 mm where the profile sets none. Every pair records its limit and what
+  supplied it.
+- A land is measured on each copper face that plots both lands: a
+  through-hole land is on every face, an SMD land on one. A face that plots
+  only one of them is where the pair does not meet, not a finding.
+- A land that is missing from every face, or that matches more than one
+  plotted object on a face, is never guessed at: that pair is `unmeasured`
+  with a reason naming the requested pair and the side (`J9.1 not_found`,
+  `R53.2 ambiguous:2`), and `coverage.status` is `incomplete`. An unmeasured
+  pair is never reported as a pass.
+- A malformed pair, or a limit that is not positive and finite, is a usage
+  error (exit 2) before any output is written, never a silent default.
+
+```json
+{
+  "name": "pad_pair_gap",
+  "status": "WARN",
+  "data": {
+    "schema_version": 1,
+    "archive": "gerbers/gerbers.zip", "archive_sha256": "...",
+    "plot_origin_mm": [0.0, 0.0],
+    "default_limit_mm": 3.05, "default_limit_source": "jlcpcb profile tht_smd_warning_mm",
+    "pairs": [
+      {"request": "J2.1:R53.2",
+       "a": {"component": "J2", "pad": "1"}, "b": {"component": "R53", "pad": "2"},
+       "limit_mm": 3.05, "limit_source": "jlcpcb profile tht_smd_warning_mm",
+       "status": "pass", "reason": null,
+       "measurements": [
+         {"face": "F", "layer": "F.Cu", "member": "board-F_Cu.gtl", "sha256": "...",
+          "status": "pass", "reason": null,
+          "distance_mm": 3.275, "margin_mm": 0.225,
+          "closest_points_mm": [[110.0, 60.85], [110.0, 64.125]]}
+       ]}
+    ],
+    "summary": {"requested": 1, "pass": 1, "fail": 0, "unmeasured": 0},
+    "coverage": {"status": "complete", "reasons": []}
+  }
+}
+```
+
+- Each measurement records the face, the layer, the archive member and its
+  SHA-256, the edge-to-edge `distance_mm`, the signed `margin_mm`
+  (`distance_mm − limit_mm`; negative is below) and the closest points of
+  the two copper boundaries in the board's sheet frame. A margin within a
+  nanometre of zero is at the limit, the reading `tht_smd_spacing` gives
+  exactly 3.05 mm.
+- A pair's `status` is `fail` when any face fails, `unmeasured` when a face
+  could not be measured or none plots both lands, else `pass`. A failing pair
+  is measured, not incomplete.
+- The limit is a fabrication spacing band: not creepage, insulation
+  certification or order acceptance, and no voltage-based threshold is
+  applied.
+
+The result is `OK` only with complete coverage and no failing pair, and
+`WARN` otherwise; it never blocks the export. A standard export does not run
+it, and its output is unchanged. Pair files and config keys are deliberately
+out of scope: the flag is the whole interface.
+
 ## Publish Only Reviewed Copper (`--verify-reviewed-copper`)
 
 `kct export` regenerates the manufacturer `.kicad_dru` and refills the zones,
