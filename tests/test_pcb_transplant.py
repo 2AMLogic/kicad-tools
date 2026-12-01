@@ -482,6 +482,91 @@ def test_circuit_allows_nested_selections_with_the_same_destination_net(tmp_path
     assert all(s.added_tracks for s in plan.report.selections)
 
 
+def _adjacent_selections():
+    return [
+        replace(SELECTIONS[0], boundary=(98, 96, 112, 112)),
+        replace(SELECTIONS[1], boundary=(98, 112, 112, 124)),
+    ]
+
+
+@pytest.mark.parametrize(
+    "copper",
+    [
+        [_seg((109.49, 100), (100, 112), 2, 301), _seg((100, 112), (109.49, 120), 2, 302)],
+        [
+            _arc((109.49, 100), (104, 105), (100, 112), 2, 301),
+            _seg((100, 112), (109.49, 120), 2, 302),
+        ],
+        [
+            _seg((109.49, 100), (100, 111.9), 2, 300),
+            _via((100, 111.9), 2, 301),
+            _seg((100, 112.05), (105, 120), 2, 302, "B.Cu"),
+            _via((105, 120), 2, 303),
+            _seg((105, 120), (109.49, 120), 2, 304),
+        ],
+    ],
+    ids=["joined-tracks", "arc-to-track", "through-via-to-back-track"],
+)
+def test_cli_refuses_contact_between_distinct_source_items(tmp_path, capsys, copper):
+    _, _, dst = _pair(tmp_path, _src_board(copper), _dst_board(copper=[]))
+    src = tmp_path / "src.kicad_pcb"
+    spec = _spec(tmp_path, _adjacent_selections())
+    output = tmp_path / "existing.kicad_pcb"
+    output.write_bytes(b"previous output")
+    before = [p.read_bytes() for p in (src, dst, output)]
+    args = ["pcb", "transplant", str(src), str(dst), "--circuit", str(spec)]
+
+    for mode in (["--dry-run"], ["-o", str(output)], ["--force", "-o", str(output)]):
+        assert kct_main([*args, *mode, "--format", "json"]) == 1
+        error = json.loads(capsys.readouterr().out)["error"]
+        assert all(word in error for word in ("'A'", "'B'", "BIAS_A", "BIAS_B"))
+        assert [p.read_bytes() for p in (src, dst, output)] == before
+
+
+@pytest.mark.parametrize("gap", [0, 0.000001], ids=["tangent", "one-nm-gap"])
+@pytest.mark.parametrize("second_arc", [False, True], ids=["arc-to-line", "arc-to-arc"])
+def test_circuit_contact_at_the_swept_copper_edge(tmp_path, second_arc, gap):
+    # The 0.25 mm copper touches at the apex, between vertices of the arc
+    # polyline used elsewhere for clearance reporting.
+    first = _arc((101.875, 110), (100, 111.875), (98.125, 110), 2, 301)
+    if second_arc:
+        second = _arc((98.125, 114 + gap), (100, 112.125 + gap), (101.875, 114 + gap), 2, 302)
+    else:
+        second = _seg((99, 112.125 + gap), (101, 112.125 + gap), 2, 302)
+    src, dst, _ = _pair(tmp_path, _src_board([first, second]), _dst_board(copper=[]))
+    selections = _adjacent_selections()
+    for order in (selections, selections[::-1]):
+        if gap == 0:
+            with pytest.raises(TransplantError, match="overlap"):
+                plan_circuit(src, dst, order)
+        else:
+            assert [s.added_tracks for s in plan_circuit(src, dst, order).report.selections] == [
+                1,
+                1,
+            ]
+
+
+@pytest.mark.parametrize(
+    ("layer", "second_y", "target"),
+    [("B.Cu", 112, "BIAS_B"), ("F.Cu", 112.250001, "BIAS_B"), ("F.Cu", 112, "BIAS_A")],
+    ids=["isolated-layers", "copper-gap", "shared-net"],
+)
+def test_circuit_allows_distinct_source_items_without_cross_net_contact(
+    tmp_path, layer, second_y, target
+):
+    copper = [
+        _seg((100, 104), (100, 112), 2, 301),
+        _seg((100, second_y), (100, 120), 2, 302, layer),
+    ]
+    src, dst, _ = _pair(
+        tmp_path, _src_board(copper), _dst_board(copper=[], q2=(2 if target == "BIAS_A" else 3, 4))
+    )
+    a, b = _adjacent_selections()
+    result = transplant_circuit(src, dst, [a, replace(b, net_map={"BIAS": target})])
+    assert [selection.added_tracks for selection in result.selections] == [1, 1]
+    assert not result.conflicts
+
+
 def test_cli_refuses_overlapping_remaps_in_preview_and_before_writing(tmp_path, capsys):
     boards, dst, _ = _cli_pair(tmp_path)
     spec = _spec(

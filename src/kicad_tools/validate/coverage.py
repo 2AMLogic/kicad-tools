@@ -68,6 +68,7 @@ BLOCKING_CATEGORIES: frozenset[str] = frozenset(
         "via_zone",
         "copper_sliver",
         "courtyard_overlap",
+        "body_envelope",
         "diffpair_clearance_intra",
         "diffpair_length_skew",
         "diffpair_routing_continuity",
@@ -311,6 +312,10 @@ def precheck(
         unevaluated, total = _unevaluated_courtyards(checker)
         if unevaluated:
             return unknown(category, f"no_courtyard_geometry ({unevaluated} of {total} footprints)")
+    if category == "body_envelope" and not getattr(checker, "body_envelopes", None):
+        # Issue #11232: the body-envelope sidecar is optional, so a board
+        # with none declared was never judged -- nothing to verify, not a pass.
+        return skipped(category, "no_body_envelopes_declared")
     if category in ("mask_negative_expansion", "mask_multi_segment"):
         # Issue #8847: an unsaved board or unmodelled mask feature means the
         # opening geometry is partial, so zero findings is not a pass.

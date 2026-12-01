@@ -591,6 +591,7 @@ full list (every command and subcommand) lives in
 | `kct creepage <pcb>` | HV surface-path (creepage) audit vs IEC 60664-1 / 62368-1 |
 | `kct creepage-export-rules <project>` | Export voltage-domain netclasses + pairwise HV clearance rules so kicad-cli DRC enforces creepage |
 | `kct creepage-coverage <old> <new>` | Coverage preflight for a grouped creepage review: changed-copper nets and the changed-net/peer pairs a `--pair-groups` selection never requests |
+| `kct creepage-compare <before> <after>` | Diff two saved `kct creepage --format json` reports of a board revision: resolved, newly failing and worsened pairs per metric, with before/after layers and witness items |
 | `kct analyze <pcb>` | Signal-integrity, current-sense, electrical-rating, and operating-state component-stress lint |
 | `kct audit <project>` | Manufacturing readiness audit (ERC, DRC, connectivity, compatibility) |
 | `kct impedance <subcommand>` | Transmission line impedance calculations |
