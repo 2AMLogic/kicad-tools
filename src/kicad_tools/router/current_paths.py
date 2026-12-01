@@ -3656,14 +3656,14 @@ def _outer_buffer(geometry: BaseGeometry, radius: float) -> BaseGeometry:
     return geometry.buffer(radius * _BUFFER_SCALE, quad_segs=16)
 
 
-def _array_tracks_modeled(
+def _unmodeled_array_track(
     pcb: PCB,
     net_name: str,
     members: list[Segment],
     pieces: list[tuple[str, BaseGeometry, float]],
     exits: list[tuple[_Node, _Node, _GraphEdge]],
-) -> bool:
-    """Every nonmember track touching local copper must meet it at a modeled exit."""
+) -> Segment | None:
+    """Return a nonmember track touching the local copper outside a modeled exit."""
     from shapely.geometry import LineString, Point, Polygon  # type: ignore[import-untyped]
 
     member_ids = {id(s) for s in members}
@@ -3691,8 +3691,8 @@ def _array_tracks_modeled(
                             )
                         )
             if not overlap.is_empty:
-                return False
-    return True
+                return segment
+    return None
 
 
 def _array_contacts_modeled(
@@ -3767,7 +3767,7 @@ def _array_contacts_modeled(
                         via.size / 2,
                     )
                 )
-    if not _array_tracks_modeled(pcb, net_name, members, pieces, exits):
+    if _unmodeled_array_track(pcb, net_name, members, pieces, exits) is not None:
         return False
     for footprint in pcb.footprints:
         for candidate in footprint.pads:
@@ -4079,7 +4079,7 @@ def _mid_path_via_groups(
     net_name: str,
     taken: set[_Node],
     physical_contacts: Callable[[], CopperContactGraph],
-) -> tuple[list[_ViaArray], set[_GraphEdge]]:
+) -> tuple[list[_ViaArray], dict[_GraphEdge, str | None]]:
     """Prove mid-path layer changes carried by several barrels (Issue #9725).
 
     A group is two or more same-net two-layer-spec vias, not in a pad and not
@@ -4106,7 +4106,7 @@ def _mid_path_via_groups(
     Contracting a group treats its barrels as sharing the transfer, so the
     layer change it yields has the summed barrel capacity. Every bar segment
     is still evidence checked at the full declared current. Return the edges
-    of groups with unmodeled physical contacts as well: a centerline-only
+    of groups with unmodeled physical contacts and any blocking track UUID: a centerline-only
     parallel-track reduction cannot establish their current split either.
     """
     net = pcb.get_net_by_name(net_name)
@@ -4153,7 +4153,7 @@ def _mid_path_via_groups(
             claimed[pos] = claimed.get(pos, 0) + 1
 
     result: list[_ViaArray] = []
-    unmodeled_edges: set[_GraphEdge] = set()
+    unmodeled_edges: dict[_GraphEdge, str | None] = {}
     for la, lb, group, group_pairs in candidates:
         if any(claimed[pos] > 1 for pos in group):
             continue
@@ -4204,9 +4204,10 @@ def _mid_path_via_groups(
         if len(ports[la]) >= 2 and len(ports[lb]) >= 2:
             continue
         rings = [(pos, layer, vias[pos].size / 2.0) for pos in group for layer in spans[pos]]
-        if not _via_group_contacts_modeled(
+        modeled, unmodeled_track = _via_group_contacts_modeled(
             pcb, net_name, group, bar_spans, rings, exits
-        ) or not _via_group_separates_bars(pcb, physical_contacts(), group, bar_spans):
+        )
+        if not modeled or not _via_group_separates_bars(pcb, physical_contacts(), group, bar_spans):
             # A modeled bypass still has its real path and loop-free feeders.
             # A width-only contact is absent from that graph, so its remaining
             # edges cannot prove the row equivalent to ordinary parallel tracks.
@@ -4217,7 +4218,9 @@ def _mid_path_via_groups(
                 if edge.segment is None:
                     ends.pop(edge, None)
             if _edge_route(ends, first, second) is None:
-                unmodeled_edges.update(edges)
+                unmodeled_edges.update(
+                    dict.fromkeys(edges, unmodeled_track.uuid if unmodeled_track else None)
+                )
             continue
         track_contacts = {
             pos: {
@@ -4302,7 +4305,7 @@ def _via_group_contacts_modeled(
     bar_spans: list[tuple[frozenset[tuple[float, float]], Segment]],
     rings: list[tuple[tuple[float, float], str, float]],
     exits: list[tuple[_Node, _Node, _GraphEdge]],
-) -> bool:
+) -> tuple[bool, Segment | None]:
     """Reject unmodeled contacts with bar copper or barrel rings (#9725).
 
     The bar span between two linked barrels follows the actual joining
@@ -4364,8 +4367,11 @@ def _via_group_contacts_modeled(
                 ):
                     bar_tracks[id(neighbour)] = neighbour
                     pending.append(neighbour)
-    if not _array_tracks_modeled(pcb, net_name, list(bar_tracks.values()), pieces, track_exits):
-        return False
+    unmodeled = _unmodeled_array_track(
+        pcb, net_name, list(bar_tracks.values()), pieces, track_exits
+    )
+    if unmodeled is not None:
+        return False, unmodeled
     for via in pcb.vias:
         if not _matches_net(via, net, net_name) or _node_key(via.position) in group:
             continue
@@ -4374,20 +4380,20 @@ def _via_group_contacts_modeled(
             via_spans_layer(via.layers, layer) and copper.intersects(region)
             for layer, region, _ in pieces
         ):
-            return False
+            return False, None
     for footprint in pcb.footprints:
         for pad in footprint.pads:
             if not _matches_net(pad, net, net_name) or pad.type == "np_thru_hole":
                 continue
             polygon = _pad_polygon(pad, footprint)
             if polygon is None:
-                return False
+                return False, None
             if any(
                 _pad_on_layer(pad, layer) and polygon.intersects(region)
                 for layer, region, _ in pieces
             ):
-                return False
-    return True
+                return False, None
+    return True, None
 
 
 def _path_changes_layer_through(path_segments: Sequence[Segment], group: _ViaArray) -> bool:
@@ -5446,6 +5452,9 @@ def describe_witness(witness: dict[str, object], origin: tuple[float, float] = (
                     span = "/".join(cast("list[str]", barrel["layers"]))
                     parts[-1] += f" [barrel {_witness_point(barrel['position'], origin)} {span}]"
         out += f" [loop branches: {'; '.join(parts)}]"
+    tracks = cast("list[str]", witness.get("unmodeled_via_row_track_uuids") or [])
+    if tracks:
+        out += f" [unmodeled via-row track contact: {', '.join(tracks)}]"
     return out
 
 
@@ -5991,7 +6000,7 @@ def resolve_current_path(
         if unmodeled_edges or unproved_barrels
         else {}
     )
-    unmodeled_group = not unmodeled_edges.isdisjoint(component_edges)
+    unmodeled_group_edges = unmodeled_edges.keys() & component_edges.keys()
     unproved_row = bool(unproved_barrels) and not unproved_barrels.isdisjoint(
         node for ends in component_edges.values() for node in ends
     )
@@ -6001,7 +6010,7 @@ def resolve_current_path(
     has_cycle = _component_has_cycle(adjacency, start, contracted)
     cycle_graph = adjacency
     off_path_loops: tuple[Segment, ...] = ()
-    if has_cycle and not (unmodeled_group or unproved_row):
+    if has_cycle and not (unmodeled_group_edges or unproved_row):
         from kicad_tools.physics.ampacity import required_widths_for
 
         required = required_widths_for(pcb, spec.thermal_design_current().current_a, design_rules)
@@ -6028,7 +6037,7 @@ def resolve_current_path(
     if (
         has_cycle
         and spec.branch_check == BRANCH_CHECK_CONSERVATIVE
-        and not (unmodeled_group or unproved_row)
+        and not (unmodeled_group_edges or unproved_row)
     ):
         # The opt-in is honoured even when the ordinary parallel reduction
         # already resolved the path: the per-arm check is what was asked for.
@@ -6048,6 +6057,12 @@ def resolve_current_path(
             parallel_groups = []
     if has_cycle and not parallel_groups:
         witness = _component_cycle_witness(cycle_graph, start, contracted, goal)
+        if witness and unmodeled_group_edges:
+            blocking_track_ids = sorted(
+                {uid for edge in unmodeled_group_edges if (uid := unmodeled_edges[edge])}
+            )
+            if blocking_track_ids:
+                witness["unmodeled_via_row_track_uuids"] = blocking_track_ids
         if witness and blockers:
             witness["blocking_branches"] = _blocking_branches_witness(blockers)
         reason = (
@@ -6073,7 +6088,7 @@ def resolve_current_path(
         # makes that centerline proof incomplete.
         loop_free: tuple[Segment, ...] = ()
         loop_free_spans: dict[int, tuple[Segment, ...]] = {}
-        if not unmodeled_group and not unmodeled_copper(pcb, spec.net_name):
+        if not unmodeled_group_edges and not unmodeled_copper(pcb, spec.net_name):
             loop_free, loop_free_spans = proved_series_segments(physical_spans())
         return PathResolution(
             spec=spec,

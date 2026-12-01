@@ -856,6 +856,36 @@ def test_barrel_missing_a_bar_contact_stays_ambiguous():
     assert result.status == "ambiguous"
 
 
+@pytest.mark.parametrize("start_x,expected", [(31.7, "ambiguous"), (33.0, "resolved")])
+def test_rejected_row_names_the_track_touching_its_bar(start_x, expected):
+    pcb = tripled(count=2, pitch=4.0)
+    pcb.add_trace((start_x, 42), (37, 42), width=1, layer="F.Cu", net="P")
+    track = pcb.segments[-1]
+    result = resolve_current_path(pcb, _spec())
+    assert result.status == expected
+    if expected == "ambiguous":
+        assert result.witness["loop_branches"]
+        assert result.witness["unmodeled_via_row_track_uuids"] == [track.uuid]
+        assert track.uuid in describe_witness(result.witness)
+    else:
+        assert result.witness == {}
+        assert result.layer_changes[0].count == 2
+
+
+def test_rejected_row_witness_stays_on_its_connected_component():
+    pcb = tripled(count=2, pitch=4.0)
+    pcb.add_trace((31.7, 42), (37, 42), width=1, layer="F.Cu", net="P")
+    _add_pad_footprint(pcb, ref="J3", x=260, y=80, net="P")
+    _add_pad_footprint(pcb, ref="J4", x=280, y=80, net="P")
+    pcb.add_trace((260, 80), (280, 80), width=1, layer="F.Cu", net="P")
+    for a, b in [((260, 80), (260, 90)), ((260, 90), (280, 90)), ((280, 90), (280, 80))]:
+        pcb.add_trace(a, b, width=1, layer="F.Cu", net="P")
+    other = resolve_current_path(pcb, _spec(source="J3", sink="J4"))
+    assert other.status == "ambiguous"
+    assert other.witness["loop_branches"]
+    assert "unmodeled_via_row_track_uuids" not in other.witness
+
+
 def test_unmodeled_via_pad_on_the_bar_rejects_the_group():
     """A same-net barrel whose pad touches the bar without a modeled contact."""
     pcb = tripled(count=2, pitch=4.0)
