@@ -120,6 +120,69 @@ def test_changed_effective_check_profile_requires_review(reviewed, field, value)
     assert _gate(options, report) == "failed"
 
 
+def _rebind_packaged_report(options, saved: dict) -> None:
+    """Make ``saved`` the packaged report, bound into the manifest and the receipt."""
+    packaged = options.output_dir / "kct-check.json"
+    packaged.write_text(json.dumps(saved))
+    manifest_path = options.output_dir / "manifest.json"
+    manifest = json.loads(manifest_path.read_bytes())
+    raw = packaged.read_bytes()
+    manifest["files"]["kct-check.json"] = {
+        "sha256": hashlib.sha256(raw).hexdigest(),
+        "size": len(raw),
+    }
+    manifest_path.write_text(json.dumps(manifest))
+    receipt_path = options.board_dir / "output" / "readiness.json"
+    receipt = json.loads(receipt_path.read_bytes())
+    for path in (packaged, manifest_path):
+        rel = path.relative_to(options.board_dir).as_posix()
+        receipt["inputs"][rel] = readiness_input_hash(rel, path.read_bytes())
+    receipt_path.write_text(json.dumps(receipt))
+
+
+#: The ``dfm_table`` receipt of a check report, as two table versions serialize
+#: it (v4 before Issue #10925, v5 after) over the same thresholds.
+_DFM_TABLE_V4 = {
+    "version": 4,
+    "stackup": "2-layer, 1oz outer / 0oz inner (assumed: no stackup/--copper weight declared)",
+    "entry": "2layer_1oz",
+    "thresholds": {"tht_smd_spacing": {"danger_mm": 2.032, "warning_mm": 3.05}},
+}
+_DFM_TABLE_V5 = {
+    **_DFM_TABLE_V4,
+    "version": 5,
+    "construction": None,
+    "resolved_by": "weight",
+    "unsourced": [],
+    "thresholds": {
+        "tht_smd_spacing": {
+            **_DFM_TABLE_V4["thresholds"]["tht_smd_spacing"],
+            "scope": {"layers": "outer", "nets": "unlike_net"},
+        }
+    },
+    "same_net_distinction": "unsourced",
+}
+
+
+def test_dfm_table_receipt_drift_does_not_invalidate_the_review(reviewed):
+    """Issue #11373: the receipt's shape follows the DFM table schema, not the board.
+
+    A package issued under one table version keeps its reviewed spacing findings
+    when the verifier's receipt serializes the same thresholds under a newer
+    one; the thresholds themselves are bound into each measured row.
+    """
+    options, report = reviewed
+    saved = json.loads((options.output_dir / "kct-check.json").read_bytes())
+    saved["copper_weights"]["dfm_table"] = _DFM_TABLE_V4
+    _rebind_packaged_report(options, saved)
+    report["copper_weights"]["dfm_table"] = _DFM_TABLE_V5
+    assert _gate(options, report) == "passed"
+    # The weights that select the entry still have to agree.
+    saved["copper_weights"]["outer"] = {"oz": 2.0, "source": "stackup"}
+    _rebind_packaged_report(options, saved)
+    assert _gate(options, report) == "failed"
+
+
 def test_missing_generated_receipt_requires_review(reviewed):
     options, report = reviewed
     (options.pcb.parent / "readiness.json").unlink()

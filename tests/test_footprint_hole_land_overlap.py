@@ -176,6 +176,47 @@ IDENTIFIED = {
     "hole_pad": "19",
 }
 
+# Issue #11275: the four dispositions a footprint result counts, all zero.
+DISPOSITIONS_ZERO = {"undeclared": 0, "filled_capped": 0, "exposed_thermal": 0, "pin_in_paste": 0}
+GEOMETRY = (
+    "face",
+    "reference",
+    "pad",
+    "hole_reference",
+    "hole_pad",
+    "drill_file",
+    "drill_center_mm",
+    "drill_diameter_mm",
+    "overlap_area_mm2",
+    "stencil_clearance_mm",
+)
+PIP_SOURCE = "assembly drawing note 4, pin-in-paste reflow"
+PIP = {
+    "source": "project_spec",
+    "name": "pin_in_paste_pads",
+    "ref": "U3",
+    "pad": "19",
+    "declaration_source": PIP_SOURCE,
+}
+
+
+def _pip(ref="U3", pad="19", source=PIP_SOURCE):
+    """The project's pin-in-paste pad list, naming one drilled pad."""
+    from kicad_tools.spec.schema import PinInPastePad
+
+    return [PinInPastePad(ref=ref, pad=pad, source=source)]
+
+
+def _land_with_hole(reference, number, at, prop=None):
+    """An exposed land with one plated hole of the same number at its centre."""
+    return _footprint(
+        reference,
+        "F.Cu",
+        at,
+        _pad(number, (0, 0), (2.9, 2.9), ("F.Cu", "F.Mask"), prop),
+        _hole(number, (0, 0), prop=prop),
+    )
+
 
 def test_a_hole_centred_in_one_stencil_aperture_overlaps_wholly(tmp_path):
     """The 0.30 mm centre hole lies wholly inside a front stencil opening."""
@@ -200,7 +241,7 @@ def test_a_hole_centred_in_one_stencil_aperture_overlaps_wholly(tmp_path):
     assert row["stencil_clearance_mm"] == 0.0
     assert row["process_disposition"] == "exposed_thermal"
     assert row["declarations"] == [HEATSINK]
-    assert data["dispositions"] == {"undeclared": 0, "filled_capped": 0, "exposed_thermal": 1}
+    assert data["dispositions"] == DISPOSITIONS_ZERO | {"exposed_thermal": 1}
     assert data["faces"] == {
         "F": {
             "measured": True,
@@ -239,11 +280,7 @@ def test_the_same_hole_between_four_windows_reports_zero_overlap_and_the_clearan
     assert row["overlap_area_mm2"] == 0.0
     assert row["stencil_clearance_mm"] == pytest.approx(0.2036, abs=1e-3)
     assert (result.data["distinct_holes"], result.data["overlapping_holes"]) == (1, 0)
-    assert result.data["dispositions"] == {
-        "undeclared": 0,
-        "filled_capped": 0,
-        "exposed_thermal": 0,
-    }
+    assert result.data["dispositions"] == DISPOSITIONS_ZERO
     assert result.data["faces"]["F"]["overlapping_holes"] == 0
     assert result.data["coverage"] == COMPLETE
     assert result.status == "OK"
@@ -351,6 +388,280 @@ def test_each_observation_carries_its_process_disposition(
     assert result.data["dispositions"][disposition] == 1
     assert result.status == ("WARN" if disposition == "undeclared" else "OK")
     assert ("1 undeclared" in result.message) == (disposition == "undeclared")
+
+
+def test_declaring_the_one_undeclared_overlap_turns_warn_into_ok_and_changes_nothing_measured(
+    tmp_path,
+):
+    """The same archive measured twice: only the disposition, its declarations
+    and the status differ; the drill geometry, overlap, clearance, counts and
+    coverage agree across the two runs."""
+    board = _board(tmp_path, _thermal(CENTRE, prop=None))
+    members = _members(board, mask_f=MASK, paste_f=ONE_WINDOW)
+
+    undeclared = measure_footprint_hole_land_overlap(board, members, use_aux_origin=True)
+    declared = measure_footprint_hole_land_overlap(
+        board, members, use_aux_origin=True, pin_in_paste_pads=_pip()
+    )
+
+    assert undeclared.status == "WARN"
+    assert declared.status == "OK"
+    before, after = _one(undeclared), _one(declared)
+    assert {key: before[key] for key in GEOMETRY} == {key: after[key] for key in GEOMETRY}
+    assert after["overlap_area_mm2"] == pytest.approx(DISK_AREA, abs=1e-5)
+    assert before["process_disposition"] == "undeclared"
+    assert before["declarations"] == []
+    assert after["process_disposition"] == "pin_in_paste"
+    assert after["declarations"] == [PIP]
+    for key in ("expected_holes", "matched_holes", "distinct_holes", "overlapping_holes"):
+        assert undeclared.data[key] == declared.data[key]
+    assert declared.data["faces"] == undeclared.data["faces"]
+    assert declared.data["coverage"] == COMPLETE == undeclared.data["coverage"]
+    assert undeclared.data["dispositions"] == DISPOSITIONS_ZERO | {"undeclared": 1}
+    assert declared.data["dispositions"] == DISPOSITIONS_ZERO | {"pin_in_paste": 1}
+    assert "1 undeclared" in undeclared.message
+    assert "1 pin_in_paste" in declared.message
+    assert "undeclared" not in declared.message
+    assert declared.details == undeclared.details.replace("undeclared", "pin_in_paste")
+    json.dumps(declared.to_dict())
+
+
+def test_every_overlapping_listed_hole_is_counted_under_pin_in_paste(tmp_path):
+    """The five holes share one pad number, so one declaration covers them all;
+    a listed hole with zero overlap carries the declaration but is not counted."""
+    board = _board(tmp_path, _thermal(prop=None))
+    windows = tuple(
+        (MODULE[0] + 0.5 * sx, MODULE[1] + 0.5 * sy, 1.2, 1.2) for sx in (-1, 1) for sy in (-1, 1)
+    )
+
+    result = measure_footprint_hole_land_overlap(
+        board,
+        _members(board, mask_f=MASK, paste_f=windows),
+        use_aux_origin=True,
+        pin_in_paste_pads=_pip(),
+    )
+
+    rows = _rows(result)
+    assert [_identified(row) for row in rows] == [IDENTIFIED] * 5
+    assert [row["overlap_area_mm2"] for row in rows] == pytest.approx([DISK_AREA] * 5, abs=1e-4)
+    assert [row["process_disposition"] for row in rows] == ["pin_in_paste"] * 5
+    assert [row["declarations"] for row in rows] == [[PIP]] * 5
+    assert result.data["dispositions"] == DISPOSITIONS_ZERO | {"pin_in_paste": 5}
+    assert result.data["overlapping_holes"] == 5
+    assert result.status == "OK"
+    assert "5 pin_in_paste" in result.message
+
+    centre = tmp_path / "centre"
+    centre.mkdir()
+    single = _board(centre, _thermal(CENTRE, prop=None))
+    between = _one(
+        measure_footprint_hole_land_overlap(
+            single,
+            _members(single, mask_f=MASK, paste_f=FOUR_WINDOWS),
+            use_aux_origin=True,
+            pin_in_paste_pads=_pip(),
+        )
+    )
+    assert _identified(between) == IDENTIFIED
+    assert between["overlap_area_mm2"] == 0.0
+    assert between["process_disposition"] == "pin_in_paste"
+    assert between["declarations"] == [PIP]
+
+
+@pytest.mark.parametrize(
+    ("process", "prop", "declarations"),
+    [
+        (None, None, [PIP]),
+        (None, HEATSINK_PROPERTY, [PIP, HEATSINK]),
+        (POFV, None, [PIP, PROCESS]),
+        (POFV, HEATSINK_PROPERTY, [PIP, PROCESS, HEATSINK]),
+    ],
+)
+def test_the_explicit_pad_selection_leads_the_declarations_and_outranks_them(
+    tmp_path, process, prop, declarations
+):
+    """A listed hole reads ``pin_in_paste`` whatever else declares it; the other
+    applicable declarations stay in the row beside the project's one."""
+    board = _board(tmp_path, _thermal(CENTRE, prop=prop))
+
+    result = measure_footprint_hole_land_overlap(
+        board,
+        _members(board, mask_f=MASK, paste_f=ONE_WINDOW),
+        use_aux_origin=True,
+        fabrication_process=process,
+        pin_in_paste_pads=_pip(),
+    )
+
+    row = _one(result)
+    assert row["process_disposition"] == "pin_in_paste"
+    assert row["declarations"] == declarations
+    assert result.data["dispositions"] == DISPOSITIONS_ZERO | {"pin_in_paste": 1}
+    assert result.status == "OK"
+    assert "1 pin_in_paste" in result.message
+
+
+def test_another_undeclared_overlap_or_partial_coverage_still_warns(tmp_path):
+    """A second land drills an unlisted hole; one of two listed holes lacks its hit."""
+    second_at = (110.0, 60.0)
+    board = _board(tmp_path, _thermal(CENTRE, prop=None), _land_with_hole("J1", "1", second_at))
+    members = _members(
+        board,
+        mask_f=(*MASK, (*second_at, 2.9, 2.9)),
+        paste_f=(*ONE_WINDOW, (*second_at, 1.0, 1.0)),
+    )
+    both = [*_pip(), *_pip("J1", "1", "order remark")]
+
+    partial_list = measure_footprint_hole_land_overlap(
+        board, members, use_aux_origin=True, pin_in_paste_pads=_pip()
+    )
+
+    assert partial_list.data["coverage"] == COMPLETE
+    assert partial_list.data["dispositions"] == DISPOSITIONS_ZERO | {
+        "undeclared": 1,
+        "pin_in_paste": 1,
+    }
+    assert partial_list.status == "WARN"
+    assert "1 undeclared" in partial_list.message
+    assert "1 pin_in_paste" in partial_list.message
+
+    both_declared = measure_footprint_hole_land_overlap(
+        board, members, use_aux_origin=True, pin_in_paste_pads=both
+    )
+    assert both_declared.data["dispositions"] == DISPOSITIONS_ZERO | {"pin_in_paste": 2}
+    assert both_declared.status == "OK"
+
+    members[f"{BOARD}-PTH.drl"] = _drills(board, drop=[_sheet(CENTRE[0])])[f"{BOARD}-PTH.drl"]
+    missing_hit = measure_footprint_hole_land_overlap(
+        board, members, use_aux_origin=True, pin_in_paste_pads=both
+    )
+    assert missing_hit.data["coverage"] == {"status": "partial", "reasons": ["unmatched_hole"]}
+    assert missing_hit.data["dispositions"] == DISPOSITIONS_ZERO | {"pin_in_paste": 1}
+    assert missing_hit.status == "WARN"
+    assert "unmatched_hole" in missing_hit.message
+
+
+def test_only_the_named_component_and_pad_are_declared(tmp_path):
+    """The pair ``(hole_reference, hole_pad)`` is matched exactly: another
+    component with the same pad number, another drilled pad under the listed
+    land and an unnumbered hole keep their classification, and the routed via
+    is untouched."""
+    listed_at = MODULE
+    same_number_at, unnumbered_at, via_land = (
+        (110.0, 60.0),
+        (120.0, 60.0),
+        ("U1", "F.Cu", (115.0, 65.0)),
+    )
+    listed = _footprint(
+        "U3",
+        "F.Cu",
+        listed_at,
+        _pad("19", (0, 0), (2.9, 2.9), ("F.Cu", "F.Mask")),
+        _hole("19", (-0.3, 0), prop=None),
+        _hole("20", (0.3, 0), prop=None),
+    )
+    board = _board(
+        tmp_path,
+        listed,
+        _land_with_hole("U4", "19", same_number_at, prop=HEATSINK_PROPERTY),
+        _land_with_hole("U5", "", unnumbered_at),
+        _land(via_land),
+        _via((115.6, 65.0), 1),
+    )
+    members = _members(
+        board,
+        mask_f=(
+            *MASK,
+            (*same_number_at, 2.9, 2.9),
+            (*unnumbered_at, 2.9, 2.9),
+            *_window(via_land)["mask"],
+        ),
+        paste_f=(
+            *ONE_WINDOW,
+            (*same_number_at, 1.0, 1.0),
+            (*unnumbered_at, 1.0, 1.0),
+            *_window(via_land)["paste"],
+        ),
+    )
+
+    plain = measure_footprint_hole_land_overlap(board, members, use_aux_origin=True)
+    declared = measure_footprint_hole_land_overlap(
+        board, members, use_aux_origin=True, pin_in_paste_pads=_pip()
+    )
+
+    assert declared.data["coverage"] == COMPLETE
+    by_hole = {(row["hole_reference"], row["hole_pad"]): row for row in _rows(declared)}
+    assert set(by_hole) == {("U3", "19"), ("U3", "20"), ("U4", "19"), ("U5", "")}
+    assert all(row["overlap_area_mm2"] > 0.0 for row in by_hole.values())
+    assert by_hole["U3", "19"]["process_disposition"] == "pin_in_paste"
+    assert by_hole["U3", "19"]["declarations"] == [PIP]
+    assert by_hole["U4", "19"]["process_disposition"] == "exposed_thermal"
+    assert by_hole["U4", "19"]["declarations"] == [HEATSINK]
+    for key in (("U3", "20"), ("U5", "")):
+        assert by_hole[key]["process_disposition"] == "undeclared"
+        assert by_hole[key]["declarations"] == []
+    assert declared.data["dispositions"] == DISPOSITIONS_ZERO | {
+        "undeclared": 2,
+        "exposed_thermal": 1,
+        "pin_in_paste": 1,
+    }
+    assert declared.status == "WARN"
+    assert plain.data["dispositions"] == DISPOSITIONS_ZERO | {"undeclared": 3, "exposed_thermal": 1}
+    changed = [
+        before["process_disposition"] != after["process_disposition"]
+        for before, after in zip(_rows(plain), _rows(declared), strict=True)
+    ]
+    assert changed == [True, False, False, False]
+
+    vias = measure_via_land_overlap(board, members, use_aux_origin=True)
+    assert vias.data["dispositions"] == {"undeclared": 1, "filled_capped": 0, "exposed_thermal": 0}
+    assert vias.status == "WARN"
+
+
+def test_a_declaration_dropped_as_malformed_leaves_its_pad_undeclared(tmp_path):
+    """One malformed row is dropped alone; the valid row beside it still declares."""
+    from kicad_tools.export.bom_spec_overlay import load_assembly_spec
+
+    spec_file = tmp_path / "project.kct"
+    spec_file.write_text(
+        "kct_version: '1.0'\n"
+        "project:\n"
+        "  name: probe\n"
+        "requirements:\n"
+        "  manufacturing:\n"
+        "    pin_in_paste_pads:\n"
+        "      - ref: J1\n"
+        '        pad: ""\n'
+        "        source: order remark\n"
+        "      - ref: U3\n"
+        '        pad: "19"\n'
+        f"        source: {PIP_SOURCE}\n"
+    )
+    spec, errors = load_assembly_spec(spec_file)
+    assert spec.requirements is not None
+    assert spec.requirements.manufacturing is not None
+    pads = spec.requirements.manufacturing.pin_in_paste_pads
+    assert pads is not None
+    assert [(pad.ref, pad.pad) for pad in pads] == [("U3", "19")]
+    (fault,) = errors.pin_in_paste
+    assert fault.startswith("pin_in_paste_pads[0]: pad: ")
+    assert "pad number" in fault
+
+    board = _board(tmp_path, _thermal(CENTRE, prop=None), _land_with_hole("J1", "1", (110.0, 60.0)))
+    result = measure_footprint_hole_land_overlap(
+        board,
+        _members(
+            board,
+            mask_f=(*MASK, (110.0, 60.0, 2.9, 2.9)),
+            paste_f=(*ONE_WINDOW, (110.0, 60.0, 1.0, 1.0)),
+        ),
+        use_aux_origin=True,
+        pin_in_paste_pads=pads,
+    )
+
+    by_hole = {(row["hole_reference"], row["hole_pad"]): row for row in _rows(result)}
+    assert by_hole["U3", "19"]["process_disposition"] == "pin_in_paste"
+    assert by_hole["J1", "1"]["process_disposition"] == "undeclared"
+    assert result.status == "WARN"
 
 
 def test_a_hole_under_a_land_without_any_stencil_window_has_no_clearance_to_measure(
@@ -548,19 +859,19 @@ def test_an_unreadable_archive_is_a_coverage_reason(tmp_path, monkeypatch):
     assert "footprint hole land overlap not measured" in result.message
 
 
-def _export_fixture(tmp_path, holes=QUINCUNX):
+def _export_fixture(tmp_path, holes=QUINCUNX, prop=HEATSINK_PROPERTY):
     """A project whose mocked assembly stage ships the synthetic thermal archive."""
     from kicad_tools.export import assembly
 
     project = tmp_path / "project"
     project.mkdir()
     pcb = project / f"{BOARD}.kicad_pcb"
-    pcb.write_text(_board_text(_thermal(holes)))
+    pcb.write_text(_board_text(_thermal(holes, prop=prop)))
     (project / f"{BOARD}.kicad_sch").write_text("(kicad_sch)")
     (project / f"{BOARD}.kicad_pro").write_text("{}")
     scratch = tmp_path / "scratch"
     scratch.mkdir()
-    board = _board(scratch, _thermal(holes))
+    board = _board(scratch, _thermal(holes, prop=prop))
     members = _members(board, mask_f=MASK, paste_f=ONE_WINDOW)
 
     def fake_export(self, output_dir=None):
@@ -704,6 +1015,150 @@ class TestExportEntryPoint:
             "status": "partial",
             "reasons": ["measurement_failed:RuntimeError"],
         }
+        assert (out / "manifest.json").exists()
+
+
+def _pip_spec(source):
+    """A project spec whose only declaration names U3 pad 19 for pin-in-paste."""
+    return (
+        "kct_version: '1.0'\n"
+        "project:\n"
+        "  name: probe\n"
+        "requirements:\n"
+        "  manufacturing:\n"
+        "    pin_in_paste_pads:\n"
+        "      - ref: U3\n"
+        '        pad: "19"\n'
+        f"        source: {source}\n"
+    )
+
+
+def _without_digest(entry):
+    """A preflight entry minus the archive hash, which each fresh archive re-randomizes."""
+    return {**entry, "data": {k: v for k, v in entry["data"].items() if k != "archive_sha256"}}
+
+
+class TestPinInPasteDeclarationThroughExport:
+    """Issue #11275: the selected project spec's declaration reaches the shipped result."""
+
+    @staticmethod
+    def _holes(exported):
+        via, holes = exported["preflight"]
+        assert via["name"] == "via_land_overlap"
+        assert holes["name"] == CHECK_NAME
+        return via, holes
+
+    def test_the_discovered_spec_declares_the_hole_in_json_and_manifest(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        pcb, fake_export = _export_fixture(tmp_path, CENTRE, prop=None)
+        (pcb.parent / "project.kct").write_text(_pip_spec(PIP_SOURCE))
+        out, exported = _run(
+            pcb, monkeypatch, capsys, tmp_path / "manufacturing", fake_export, "--via-land-overlap"
+        )
+
+        via, holes = self._holes(exported)
+        assert holes["status"] == "OK"
+        (row,) = holes["data"]["observations"]
+        assert row["process_disposition"] == "pin_in_paste"
+        assert row["declarations"] == [PIP]
+        assert holes["data"]["dispositions"] == DISPOSITIONS_ZERO | {"pin_in_paste": 1}
+        assert holes["data"]["coverage"] == COMPLETE
+        assert via["data"]["dispositions"] == {
+            "undeclared": 0,
+            "filled_capped": 0,
+            "exposed_thermal": 0,
+        }
+        assert json.loads((out / "manifest.json").read_text())["preflight"] == exported["preflight"]
+
+    def test_an_explicitly_selected_spec_outranks_the_discovered_one(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        pcb, fake_export = _export_fixture(tmp_path, CENTRE, prop=None)
+        (pcb.parent / "project.kct").write_text(_pip_spec("discovered spec"))
+        explicit = tmp_path / "explicit.kct"
+        explicit.write_text(_pip_spec("explicit spec"))
+
+        _out, discovered = _run(
+            pcb, monkeypatch, capsys, tmp_path / "a", fake_export, "--via-land-overlap"
+        )
+        _out, selected = _run(
+            pcb,
+            monkeypatch,
+            capsys,
+            tmp_path / "b",
+            fake_export,
+            "--via-land-overlap",
+            "--spec",
+            str(explicit),
+        )
+
+        (_, discovered_holes), (_, selected_holes) = self._holes(discovered), self._holes(selected)
+        (discovered_row,) = discovered_holes["data"]["observations"]
+        (selected_row,) = selected_holes["data"]["observations"]
+        assert discovered_row["declarations"] == [PIP | {"declaration_source": "discovered spec"}]
+        assert selected_row["declarations"] == [PIP | {"declaration_source": "explicit spec"}]
+        assert selected_holes["status"] == "OK"
+
+    def test_no_spec_suppresses_the_declaration_and_leaves_the_via_result_identical(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        pcb, fake_export = _export_fixture(tmp_path, CENTRE, prop=None)
+        (pcb.parent / "project.kct").write_text(_pip_spec(PIP_SOURCE))
+
+        _out, declared = _run(
+            pcb, monkeypatch, capsys, tmp_path / "a", fake_export, "--via-land-overlap"
+        )
+        _out, plain = _run(
+            pcb,
+            monkeypatch,
+            capsys,
+            tmp_path / "b",
+            fake_export,
+            "--via-land-overlap",
+            "--no-spec",
+        )
+
+        declared_via, declared_holes = self._holes(declared)
+        plain_via, plain_holes = self._holes(plain)
+        assert _without_digest(declared_via) == _without_digest(plain_via)
+        assert declared_holes["status"] == "OK"
+        assert plain_holes["status"] == "WARN"
+        for key in (
+            "archive",
+            "expected_holes",
+            "matched_holes",
+            "distinct_holes",
+            "overlapping_holes",
+            "faces",
+            "coverage",
+        ):
+            assert declared_holes["data"][key] == plain_holes["data"][key]
+        declared_row, plain_row = (
+            declared_holes["data"]["observations"][0],
+            plain_holes["data"]["observations"][0],
+        )
+        assert {k: declared_row[k] for k in GEOMETRY} == {k: plain_row[k] for k in GEOMETRY}
+        assert plain_row["process_disposition"] == "undeclared"
+        assert plain_row["declarations"] == []
+        assert plain_holes["data"]["dispositions"] == DISPOSITIONS_ZERO | {"undeclared": 1}
+
+    def test_an_unreadable_spec_declares_nothing_and_never_blocks(
+        self, tmp_path, monkeypatch, capsys
+    ):
+        pcb, fake_export = _export_fixture(tmp_path, CENTRE, prop=None)
+        (pcb.parent / "project.kct").write_text("requirements: [unclosed\n")
+
+        out, exported = _run(
+            pcb, monkeypatch, capsys, tmp_path / "manufacturing", fake_export, "--via-land-overlap"
+        )
+
+        assert exported["success"] is True
+        _via, holes = self._holes(exported)
+        assert holes["status"] == "WARN"
+        (row,) = holes["data"]["observations"]
+        assert row["process_disposition"] == "undeclared"
+        assert row["declarations"] == []
         assert (out / "manifest.json").exists()
 
 
