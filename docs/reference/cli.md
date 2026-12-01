@@ -2241,6 +2241,19 @@ half-declared waveform reads like modeled intent while leaving the checker
 to guess. Omitting all three leaves a purely continuous declaration whose
 results are unchanged.
 
+A fusing failure is also written to the path's screening record (issue
+#11204): its `status` becomes `pulse_fusing_failure` instead of `pass`, and
+its `pulse_fusing` entry lists each failed span with the layer, the current
+assumed on it, the Onderdonk limit and the pulse duration. For a parallel
+group each failed member is reported in two labelled cases:
+`conservative_single_remaining_layer` (the whole peak on that member, the
+figure the error uses) and, when the parallel member screen bounds the
+split, `intact_division` (the member's largest modelled DC share of the
+peak). The intact case is reported, never a verdict — pulse-duration heating
+of the split is not modelled — and when the member screen is `partial` or
+`indeterminate` the record names the missing evidence in
+`intact_division_limitation` and the conservative finding stands alone.
+
 ##### Finished trace-width tolerance (`trace_class`, `trace_width_tolerance`)
 
 The IPC-2221 check runs on the width drawn in the artwork, but the fab
