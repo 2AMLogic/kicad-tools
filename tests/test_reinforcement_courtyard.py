@@ -729,3 +729,27 @@ def test_recorded_anchor_also_serves_as_layer_change():
     assert any("[run]" in m and "F.Cu" in m and "WIRE" in m for m in messages)
     assert any("[end hole]" in m and "opposite" in m and "FILLET" in m for m in messages)
     assert not any("[run]" in m and "B.Cu" in m for m in messages)
+
+
+def test_recorded_wire_through_two_taps_still_reports_run_courtyard_overlap():
+    """Issue #11301: a recorded wire on a tree with two taps keeps the body gate."""
+
+    def build(taps: bool):
+        pcb = _straight_run_pcb(length=100.0)
+        _add_th_pad_footprint(pcb, ref="J1", x=20.0, y=50.0, net=NET, drill=1.0, size=2.0)
+        _add_th_pad_footprint(pcb, ref="J2", x=120.0, y=50.0, net=NET, drill=1.0, size=2.0)
+        plan = reinforce_net(pcb, NET, current_paths=[_spec()])
+        records = build_wire_records(plan, 0.0, 0.0)
+        specs = [_spec()]
+        if taps:
+            for ref, x in (("Q1", 45.0), ("Q2", 95.0)):
+                _add_th_pad_footprint(pcb, ref=ref, x=x, y=70, net=NET, drill=1, size=2)
+                pcb.add_trace((x, 50), (x, 70), width=2, layer="F.Cu", net=NET)
+                specs.append(replace(_spec(), name=ref, source=PathEndpoint(ref, "1")))
+        _body(pcb, "R1", 70.0, 50.0)
+        checker = DRCChecker(pcb, current_path_specs=specs, reinforcement_wires=records)
+        return [m for m in _msgs(checker.check_wire_run_courtyard_overlap()) if "[run]" in m]
+
+    unsplit, split = build(False), build(True)
+    assert unsplit and all("R1" in m for m in unsplit)
+    assert split and all("R1" in m for m in split)

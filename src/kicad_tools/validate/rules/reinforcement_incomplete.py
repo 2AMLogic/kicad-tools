@@ -756,6 +756,27 @@ class ReinforcementIncompleteRule(DRCRule):
                     return awg
         return fallback if fallback is not None else self._net_gauge(net)
 
+    def _recorded_run_ends(self, net: str, layer: str) -> tuple[_Point, _Point] | None:
+        """Identify one installed wire for this layer. Its mask and anchors are checked on the board."""
+        from kicad_tools.pcb.reinforcement_sidecar import is_parallel
+
+        records = [w for w in self.wires if w.get("net") == net and w.get("layer") == layer]
+        if (
+            len(records) != 1
+            or is_parallel(records[0])
+            or records[0].get("kind") not in ("run", "trunk")
+        ):
+            return None
+        wire = records[0]
+        try:
+            start, end = wire["leg_start"], wire["leg_end"]
+            return (
+                (float(start["x"]) - self._ox, float(start["y"]) - self._oy),
+                (float(end["x"]) - self._ox, float(end["y"]) - self._oy),
+            )
+        except (KeyError, ValueError, TypeError):
+            return None
+
     def _net_gauge(self, net: str) -> int:
         """Use the recorded gauge for a net when there is no matching leg."""
         for w in self.wires:
@@ -825,7 +846,9 @@ class ReinforcementIncompleteRule(DRCRule):
             if resolutions:
                 spans = rf._declared_leg_spans(spans, resolutions, {})
             unhandled: dict[str, _Point] = {}
-            for cand in rf._derive_legs(spans, layer, original_ids):
+            for cand in rf._derive_legs(
+                spans, layer, original_ids, recorded_ends=self._recorded_run_ends(net, layer)
+            ):
                 if cand.status is not None:
                     unhandled.setdefault(cand.reason, cand.run[0].start)
                     continue
