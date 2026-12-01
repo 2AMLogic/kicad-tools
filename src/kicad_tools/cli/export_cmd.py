@@ -400,10 +400,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--via-land-overlap",
         action="store_true",
         help=(
-            "Measure the shipped PCBA archive for plated via drills that overlap the "
-            "solder-mask opening, stencil opening and an SMD land on the same face; adds "
-            "the via_land_overlap preflight result to the JSON output and manifest "
-            "(Issue #10357)"
+            "Measure the shipped PCBA archive for plated drills that overlap the solder-mask "
+            "opening, stencil opening and an SMD land on the same face, routed vias and the "
+            "footprints' own holes alike; adds the via_land_overlap and "
+            "footprint_hole_land_overlap preflight results to the JSON output and manifest "
+            "(Issues #10357, #11271)"
         ),
     )
     parser.add_argument(

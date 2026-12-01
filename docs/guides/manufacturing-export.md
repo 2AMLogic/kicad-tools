@@ -1224,6 +1224,68 @@ The result is `OK` when coverage is complete and every intersection is
 declared, and `WARN` otherwise; it never blocks the export. A standard export
 does not run the measurement.
 
+### Footprint Holes Against the Mask, Stencil and Land
+
+The same opt-in appends a second result, `footprint_hole_land_overlap`, for
+the footprints' own plated holes (Issue #11271). `via_land_overlap` only
+observes drills matched to routed vias, so a plated hole the footprint itself
+drills inside an exposed land -- the five thermal holes numbered like pad 19
+on an ESP32-C3-WROOM-02 -- could sit wholly inside a shipped stencil window and
+never be reported. Each hole is paired with its `thru_hole` pad by drill
+position, never by proximity to a land, so the stencil windows may be separate
+unnumbered apertures and the mask opening may be the land's own:
+
+```json
+{
+  "name": "footprint_hole_land_overlap",
+  "status": "OK",
+  "data": {
+    "expected_holes": 12, "matched_holes": 12,
+    "distinct_holes": 5, "overlapping_holes": 5,
+    "dispositions": {"undeclared": 0, "filled_capped": 0, "exposed_thermal": 5},
+    "coverage": {"status": "complete", "reasons": []},
+    "faces": {"F": {"measured": true, "distinct_holes": 5, "overlapping_holes": 5,
+                    "observations": 5, "reasons": []}},
+    "observations": [
+      {"face": "F", "reference": "U1", "pad": "19", "hole_reference": "U1",
+       "hole_pad": "19", "drill_file": "board-PTH.drl",
+       "drill_center_mm": [12.7, -3.4], "drill_diameter_mm": 0.3,
+       "overlap_area_mm2": 0.070014, "stencil_clearance_mm": 0.0,
+       "process_disposition": "exposed_thermal",
+       "declarations": [{"source": "pad_property", "name": "pad_prop_heatsink"}]}
+    ]
+  }
+}
+```
+
+- `reference` and `pad` name the SMD land the hole sits in; `hole_reference`
+  and `hole_pad` the drilled pad. `drill_center_mm` is the coordinate as
+  printed in `drill_file`.
+- Every hole in a same-face SMD land is one observation per face and land, with
+  zero area included. `overlap_area_mm2` is what the drill shares with the
+  mask opening, the stencil opening and the land together;
+  `stencil_clearance_mm` is the distance from the drill edge to the nearest
+  stencil window: `0` once the drill meets one, `null` when the face has no
+  window at all. A hole centred in one aperture reads its full disk area and a
+  zero clearance; the same hole between four windows reads `0.0` and the gap to
+  the nearest corner.
+- `process_disposition` follows `via_land_overlap` (`filled_capped`,
+  `exposed_thermal` on a land or hole pad carrying `pad_prop_heatsink`,
+  `undeclared`). The fabrication-process model declares no pin-in-paste
+  process yet (#11275), so such an overlap reads `undeclared`.
+- `expected_holes` counts the board's plated round `thru_hole` pads and
+  `matched_holes` those paired with exactly one plated drill hit. Routed vias,
+  non-plated holes and holes with no same-face SMD land around them are never
+  in this population, and the `via_land_overlap` counts are unchanged.
+- `coverage.status` is `complete` only when every hole matched and no declared
+  component hit was left over, every tool of a plated drill member is
+  classified, and the mask and paste plots of every reached face were read and
+  line up with the board. Otherwise `reasons` names `registration_unknown`,
+  `classification_unknown`, `unmatched_hole`, `unmatched_hit`, `ambiguous_hit`,
+  a plot's `<Layer>:missing` / `:unsupported` / `:duplicate` / `:unregistered`,
+  or `ambiguous_land`; the observations of measured faces are kept, and a zero
+  is not a complete one.
+
 ## Exposed Copper Spacing at a Sourced Conductor Tolerance (`--exposed-space-*`)
 
 Native DRC measures the nominal artwork, so a gap that a fabrication
