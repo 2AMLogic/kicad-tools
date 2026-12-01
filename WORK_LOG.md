@@ -18,6 +18,16 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-01
 
+- **PR #11407**: test: isolate find_spec_file no-spec tests from stray .kct files above tmp_path
+- **PR #11406**: fix: report staircase_cleanup detail points in sheet coordinates alongside added
+- **PR #11393**: fix(pcb): thread schematic_path through import_from_netlist so project fp-lib-table nicknames resolve
+- **PR #11371**: fix(pcb): preview footprint-add failures in sync-netlist --dry-run
+- **Issue #11414** (closed): pcb center-on-sheet moves wire anchors but loses registration of formed solder tails
+- **Issue #11404** (closed): TestFindSpecFile fails when any .kct sits above pytest's tmp dir (phantom local failure)
+- **Issue #11400** (closed): repair-plane-split: staircase_cleanup detail stays board-relative while its added coordinates are sheet
+- **Issue #11387** (closed): PCB.import_from_netlist omits schematic_path, so project fp-lib-table nicknames fail there too
+- **Issue #11366** (closed): pcb sync-netlist --dry-run reports no error for footprint adds that then fail
+- **Issue #11358** (closed): CI job setup: shallow checkouts, enable the uv cache, bake apt packages into the job image
 - **PR #11391**: perf(route): skip the plane-site replay while signal nets are still open
 - **PR #11380**: ci: sync jlcparts offline catalog in slow-tests job; pytest -rs -> -rfEs
 - **PR #11364**: ci: file one deduped issue when a kept nightly fails
