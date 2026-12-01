@@ -4161,6 +4161,24 @@ own placement preview for that part (#10198, #9322).
 
 ### Reference placement safety
 
+To reuse reviewed reference positions after regenerating a board, record the
+visible labels and preview them against the new artwork.
+
+```bash
+kct place-silk-refs reviewed.kicad_pcb --record-positions refs.json
+kct place-silk-refs rebuilt.kicad_pcb --restore-positions refs.json --dry-run
+kct place-silk-refs rebuilt.kicad_pcb --restore-positions refs.json -o checked.kicad_pcb
+```
+
+The record stores the reference, footprint library ID, silk layer, footprint-local
+offset and KiCad text angle. Restore checks matching labels at their reviewed
+positions together, so labels can exchange places. A blocked label stays at its
+current position and the report names the obstacle. Missing references and changed
+footprints also return exit code 1. New references and possible renames appear
+in the report. The planner can suggest positions for unresolved labels, and only
+the validated reviewed placements are saved. Use `--format json` for a recipe
+and `--verify-drc` for a native check of the written PCB.
+
 `kct place-silk-refs board.kicad_pcb --dry-run --render review.svg` previews
 reference moves without writing the board. Text envelopes must fit inside closed
 polygonal board material, outside cutouts and component courtyards, with the
