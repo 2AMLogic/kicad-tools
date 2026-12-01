@@ -253,6 +253,12 @@ class ManufacturingResult:
     # :class:`~kicad_tools.export.flat_link_clearance.FlatLinkClearanceReport`),
     # or ``None`` when the board has no flat-link sidecar.
     flat_link_clearance: dict | None = None
+    # Issue #11181: nominal geometry of the board's declared formed leads
+    # lap-soldered to the reinforcement, against the shipped films
+    # (``to_dict()`` of
+    # :class:`~kicad_tools.export.formed_lead_clearance.FormedLeadClearanceReport`),
+    # or ``None`` when the board has no formed-lead sidecar.
+    formed_lead_clearance: dict | None = None
 
     @property
     def success(self) -> bool:
@@ -2121,6 +2127,7 @@ class ManufacturingPackage:
         # before the report, README and manifest are written from it.
         self._measure_reinforcement_clearance(result)
         self._measure_flat_link_clearance(result)
+        self._measure_formed_lead_clearance(result)
         if self.config.preflight is None or not self.config.preflight.skip_all:
             self._check_gerber_job_clearance(result)
         # Supplementary purchasing list (Issue #10431).  Staged, or
@@ -2831,6 +2838,38 @@ class ManufacturingPackage:
             logger.warning("Flat-link clearance measurement skipped: %s", e)
             return
         result.flat_link_clearance = report.to_dict()
+        result.preflight_results.append(report.preflight_result())
+
+    def _measure_formed_lead_clearance(self, result: ManufacturingResult) -> None:
+        """Step 1.8: measure the shipped films against the formed-lead sidecar (Issue #11181).
+
+        Only a board with a ``<board>.formed-leads.json`` sidecar is measured;
+        without one nothing is recorded and the package is byte-for-byte what
+        it was. A sidecar that cannot be read is reported as such, never
+        skipped. The measurements are nominal geometry with no verdict: they
+        become one preflight entry, whose status says only whether every lead
+        could be measured, so they never turn into an export error, a
+        clearance verdict, an ampacity credit or a current-sharing figure.
+        """
+        from .formed_lead_clearance import (
+            measure_formed_lead_clearance,
+            read_formed_lead_sidecar,
+        )
+
+        sidecar = read_formed_lead_sidecar(self._lookup_pcb_path)
+        if sidecar is None:
+            return
+        try:
+            assembly = result.assembly_result
+            report = measure_formed_lead_clearance(
+                assembly.gerber_path if assembly is not None else None,
+                sidecar,
+                plot_origin_mm=self._gerber_plot_origin(),
+            )
+        except Exception as e:  # noqa: BLE001 - a nominal measurement must never fail an export
+            logger.warning("Formed-lead clearance measurement skipped: %s", e)
+            return
+        result.formed_lead_clearance = report.to_dict()
         result.preflight_results.append(report.preflight_result())
 
     def _measure_via_land_overlap(self, result: ManufacturingResult) -> None:
@@ -4614,6 +4653,21 @@ class ManufacturingPackage:
             lines.append(
                 "  Nominal geometry for engineering review, with no verdict: distances and "
                 "artwork digests are in manifest.json, preflight entry flat_link_clearance."
+            )
+            lines.append("")
+
+        if result.formed_lead_clearance:
+            from .formed_lead_clearance import summary_lines as formed_lead_lines
+
+            clearance = result.formed_lead_clearance
+            title = "Formed-lead clearance (nominal, measured on the shipped films):"
+            lines.append(title)
+            lines.append("-" * len(title))
+            lines.extend(formed_lead_lines(clearance))
+            lines.append(
+                "  Nominal geometry for engineering review, with no verdict and no "
+                "current-sharing figure: distances and artwork digests are in manifest.json, "
+                "preflight entry formed_lead_clearance."
             )
             lines.append("")
 
