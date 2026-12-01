@@ -454,6 +454,7 @@ def sync_netlist(
                         x=place_x,
                         y=place_y,
                         value=action.value,
+                        schematic_path=schematic_path,
                     )
                     x_offset += 5.0  # Space footprints horizontally
                 except Exception as e:

@@ -34,7 +34,7 @@ from typing import TYPE_CHECKING, Any
 from kicad_tools.pcb.reinforcement_sidecar import INSTALLED_WIRE_STATUSES, check_tail_points
 
 from ..violations import DRCResults, DRCViolation
-from .formed_wire_tail import COORD_TOL, FormedWireTail, verify_tail
+from .formed_wire_tail import FormedWireTail, verify_tail
 from .reinforcement_incomplete import (
     ANCHOR_ON_LEG_SLACK_MM,
     DRILL_TOLERANCE_MM,
@@ -491,6 +491,7 @@ class ReinforcementCourtyardRule(ReinforcementIncompleteRule):
 
         from kicad_tools.core.geometry import rotate_pad_offset
         from kicad_tools.physics.wire_gauge import anchor_drill_for_awg, bare_copper_diameter_mm
+        from kicad_tools.router.current_paths import _physical_pad_covers
 
         records = [r for r in self.wires if r.get("net") == net]
         seen: set[int] = set()
@@ -606,7 +607,10 @@ class ReinforcementCourtyardRule(ReinforcementIncompleteRule):
                     self._emit_hole(results, net, layer, pos, fp, hside, side)
 
         # A verified tail bounds only the otherwise inferred continuation at
-        # its own terminal. Ambiguous branches retain the legacy checks.
+        # its own terminal. Ambiguous branches retain the legacy checks. The
+        # leg is routed copper, so it terminates on the terminal pad wherever
+        # its end lies on that pad's copper (Issue #11339), not only at the
+        # pad centre the declaration pins the tail itself to.
         bounded: set[int] = set()
         for tail in tails:
             tail_side = tail.layer[0]
@@ -631,7 +635,7 @@ class ReinforcementCourtyardRule(ReinforcementIncompleteRule):
                 for leg in legs
                 if leg.layer == tail.layer
                 and any(
-                    math.dist(end, tail.points[0]) <= COORD_TOL
+                    _physical_pad_covers(tail.terminal, tail.anchor_pad, end)
                     for end in (leg.points[0], leg.points[-1])
                 )
             ]

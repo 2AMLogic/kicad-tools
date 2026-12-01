@@ -284,23 +284,43 @@ because the two callers need different confidence:
 
 | Tier | Sources | Who may act on it |
 |---|---|---|
-| **Strong** (containment) | (a) `loom:epic-phase` children carrying the phase marker, (b) native GitHub sub-issues, (c) `- [ ] #N` task-list entries in the epic body, (e) issues carrying `<!-- loom:parent #N -->` (`create-issue.sh --parent`), (f) same-repo `#N` refs in a `<!-- loom:park Blocked by: #N … -->` record in the epic body, (g) issues titled `[Epic #N] Phase ` | Step 2's classification, and `champion-epic.md` → "Step 0" **including its autonomous close** |
-| **Weak** (prose reference) | (d) issues whose body merely names `Epic #N`; `#N` cells in an epic-body table are deliberately **not** read at all (too loose to promote, #10935) | Never on its own — it may only downgrade `champion-epic.md`'s Step 0 to an operator ask, and it never affects Step 2 |
+| **Strong** (containment) | (a) `loom:epic-phase` children carrying the phase marker **or** an anchored `[Epic #N] Phase M` title (#15856), (b) native GitHub sub-issues, (c) `- [ ] #N` task-list entries in the epic body, (e) issues carrying `<!-- loom:parent #N -->` (`create-issue.sh --parent`), (f) same-repo `#N` refs in a `<!-- loom:park Blocked by: #N … -->` record in the epic body | Step 2's classification, and `champion-epic.md` → "Step 0" **including its autonomous close** |
+| **Weak** (reference, not containment) | (d) issues whose title or body merely names `Epic #N` — including a `[Epic #N] Phase M`-titled child without the `loom:epic-phase` label, which the label listing of (a) can never return (#15861); `#N` cells in an epic-body table are deliberately **not** read at all (too loose to promote, #10935) | Never on its own — it may only route `champion-epic.md`'s Step 0 to an operator ask (a closed weak child makes a candidate low-confidence; any open one `WEAK_OPEN > 0` with `STRONG_OPEN == 0` routes Step 0 to that same ask, whether containment children are closed or absent), and it never affects Step 2 |
 
-Source (g) exists because an epic's phase children are sometimes filed
-directly — by the operator or another role — using only the title convention
-`champion-epic.md`'s own Step 3 template emits (`[Epic #N] Phase M: ...`)
-plus a `Part of #N (Phase M)` body back-reference, never the phase marker, a
-native sub-issue link, a body task-list entry, or the literal `Epic #N`
-phrase source (d) requires. Sources (a)-(d) all missed this shape for two
-real epics before this source was added — #5774's children (#5775-#5777)
-and #5784's children (#5785-#5787) — see #5791.
+**Source (a) reads a title as well as a marker (#15856).** A phase issue
+filed directly — by the operator or another role — commonly carries the
+`loom:epic-phase` label and the title convention `[Epic #N] Phase M: …` but
+was never given the body marker. Marker-only discovery returned 0 closed
+children for kicad-tools#5784, whose four phase children carry the label and
+the title and no marker, so the finished epic read as `blocked-not-started`.
+The title match is **containment only because the label is required too**:
+source (a) lists `loom:epic-phase` issues, so a matching title without the
+label is never read *there*, and a title anyone can type never promotes
+itself. Such a child is not invisible, though: its title names `Epic #N`, so
+source (d) returns it as a **weak** reference (#15861), where an open one
+downgrades Step 0 to an operator ask and never lets the epic close.
+The match is anchored — the title must *start* with `[Epic #<full epic
+number>] Phase <digits>`, so `#12` never matches epic `#1`, a mid-title prose
+mention never matches, and `Phase 1A` / `Phase B` stay marker-only. Source (a)
+is reported as `phase-marker` in `EPIC_CHILD_SOURCES` whichever form matched;
+`champion-epic-standdown.md` carves on that token so "Phase Progression" keeps
+owning an epic whose phase children are identified by title.
+
+**Source (d) searches titles as well as bodies (#15861).** `in:title,body` is
+a union, so it costs no extra read: the same `gh issue list --search` that
+already returned prose references now also returns a `[Epic #N] Phase M`
+child with no label. It is a phrase match on GitHub's own tokenizer, not the
+anchored rule of source (a) — a body's `**Epic**: #N` matches it too, and
+`Epic #12` does not match `Epic #123` — and its rows are not re-checked
+locally: a stray match can only add a weak child, never a strong one.
 
 ```bash
 # Sets EPIC_CHILD_STRONG_{OPEN,CLOSED}, EPIC_CHILD_WEAK_{OPEN,CLOSED},
-# EPIC_CHILD_SOURCES (comma list of the sources that actually contributed),
-# EPIC_CHILD_DISCOVERY_COMPLETE (yes|no — "no" when any source read failed or a
-# list was truncated; the counts are then a lower bound, #10935).
+# EPIC_CHILD_WEAK_OPEN_NUMS (sorted comma-separated "#N" list of open weak
+# references, empty when none), EPIC_CHILD_SOURCES (comma list of the sources
+# that actually contributed), EPIC_CHILD_DISCOVERY_COMPLETE (yes|no — "no" when
+# any source read failed or a list was truncated; the counts are then a lower
+# bound, #10935).
 # $1 = "owner/repo", $2 = epic number.
 discover_epic_children() {
   local repo="$1" num="$2" marker="loom:epic:$2:phase:" srcs=""
@@ -308,17 +328,28 @@ discover_epic_children() {
 
   page_full() { [ "$(printf '%s' "$1" | jq 'length' 2>/dev/null || echo 0)" -ge "$2" ]; }
   local a a_raw
-  # (a) phase-marker children — the historical source (champion-epic.md Step 3).
+  # (a) phase children — the historical source (champion-epic.md Step 3):
+  # `loom:epic-phase` issues carrying the phase marker OR an anchored
+  # `[Epic #N] Phase M` title (#15856; the "Source (a) reads a title as well
+  # as a marker" note above the function says why the label is required).
   # Every `gh issue list` below is fetched UNFILTERED and filtered locally with
   # jq: the truncation check must see the raw page, because a full page whose
   # marker matches are few would otherwise look short (#10935). Includes
   # loom:frozen children (discovery, not work).
   a_raw=$(${GH_READ:-gh} issue list --repo "$repo" --label="loom:epic-phase" --state=all --limit=500 \
-    --json number,state,body 2>/dev/null) \
+    --json number,state,body,title 2>/dev/null) \
     || { a_raw='[]'; EPIC_CHILD_DISCOVERY_COMPLETE=no; }
   # A full page means the list was cut at --limit: more children may exist.
   page_full "$a_raw" 500 && EPIC_CHILD_DISCOVERY_COMPLETE=no
-  a=$(printf '%s' "$a_raw" | jq --arg m "$marker" '[.[] | select(.body | contains($m)) | {number, state}]')
+  # The title test rides the same page — no second API call. `^` anchors the
+  # match to the start of the title and `\]` closes the parent number, so
+  # `[Epic #12] …` never matches epic #1; `\b` ends the phase at a non-word
+  # character, so `Phase 1A` is not a digits-only phase. A missing title key
+  # reads as "" rather than aborting the filter (an aborted filter would drop
+  # every marker child after it too). One issue is selected at most once, so a
+  # child carrying both forms counts once.
+  a=$(printf '%s' "$a_raw" | jq --arg m "$marker" --arg t "^\\[Epic #$num\\] Phase [0-9]+\\b" \
+    '[.[] | select((.body | contains($m)) or ((.title // "") | test($t))) | {number, state}]')
 
   # (b) native sub-issues. 404s (→ `[]`) on forges/repos without the API, which
   # is a legitimate "no evidence", never "no children". Any OTHER failure (rate
@@ -369,36 +400,20 @@ discover_epic_children() {
   page_full "$e_raw" 200 && EPIC_CHILD_DISCOVERY_COMPLETE=no
   e=$(printf '%s' "$e_raw" | jq --arg m "<!-- loom:parent #$num -->" '[.[] | select(.body | contains($m)) | {number, state}]')
 
-  # (g) title-prefix children: issues titled "[Epic #$num] Phase " — the
-  # literal prefix champion-epic.md's own Step 3 template emits — regardless
-  # of who filed them and regardless of phase marker, sub-issue link, or a
-  # body task-list entry (#5791). This recognizes phase issues filed directly
-  # (operator, another role) whose body says "Part of #$num (Phase M)"
-  # instead of the exact "Epic #$num" phrase source (d) requires. The `gh
-  # search` phrase match is a superset (GitHub's tokenizer strips brackets),
-  # so the jq `startswith` guards against a title that merely contains the
-  # phrase mid-string rather than genuinely starting with it. Fetched
-  # unfiltered and narrowed locally like every other source, so a failed read
-  # or a full page marks discovery incomplete rather than "no children"
-  # (#10935).
-  local g g_raw
-  g_raw=$(${GH_READ:-gh} issue list --repo "$repo" --state=all --limit=200 \
-    --search "\"[Epic #$num] Phase\" in:title" --json number,state,title 2>/dev/null) \
-    || { g_raw='[]'; EPIC_CHILD_DISCOVERY_COMPLETE=no; }
-  page_full "$g_raw" 200 && EPIC_CHILD_DISCOVERY_COMPLETE=no
-  g=$(printf '%s' "$g_raw" | jq --arg p "[Epic #$num] Phase " \
-    '[.[] | select(.title | startswith($p)) | {number, state}]')
-
-  # (d) weak: prose references to this epic, no containment claimed.
+  # (d) weak: references to this epic in a title or a body, no containment
+  # claimed. `in:title,body` is a union (#15861): it also returns a
+  # `[Epic #N] Phase M` child that carries no `loom:epic-phase` label, which
+  # the label listing of source (a) can never see. The rows are not re-checked
+  # locally — a stray match can only add a weak child.
   local d
   d=$(${GH_READ:-gh} issue list --repo "$repo" --state=all --limit=200 \
-    --search "\"Epic #$num\" in:body" --json number,state 2>/dev/null) \
+    --search "\"Epic #$num\" in:title,body" --json number,state 2>/dev/null) \
     || { d='[]'; EPIC_CHILD_DISCOVERY_COMPLETE=no; }
   page_full "$d" 200 && EPIC_CHILD_DISCOVERY_COMPLETE=no
 
   local strong weak
   strong=$(jq -s --argjson e "$num" 'add | map(select(.number != $e)) | unique_by(.number)' \
-    <(printf '%s' "$a") <(printf '%s' "$b") <(printf '%s' "$c") <(printf '%s' "$e") <(printf '%s' "$g"))
+    <(printf '%s' "$a") <(printf '%s' "$b") <(printf '%s' "$c") <(printf '%s' "$e"))
   weak=$(jq -s --argjson e "$num" '(.[0] | map(.number)) as $s
     | .[1] | map(select(.number != $e and (.number | IN($s[]) | not))) | unique_by(.number)' \
     <(printf '%s' "$strong") <(printf '%s' "$d"))
@@ -407,11 +422,11 @@ discover_epic_children() {
   EPIC_CHILD_STRONG_CLOSED=$(printf '%s' "$strong" | jq '[.[] | select(.state=="CLOSED")] | length')
   EPIC_CHILD_WEAK_OPEN=$(printf '%s' "$weak" | jq '[.[] | select(.state=="OPEN")] | length')
   EPIC_CHILD_WEAK_CLOSED=$(printf '%s' "$weak" | jq '[.[] | select(.state=="CLOSED")] | length')
+  EPIC_CHILD_WEAK_OPEN_NUMS=$(printf '%s' "$weak" | jq -r '[.[] | select(.state=="OPEN") | .number] | sort | map("#\(.)") | join(", ")')
   [ "$(printf '%s' "$a" | jq 'length')" -gt 0 ] && srcs="$srcs,phase-marker"
   [ "$(printf '%s' "$b" | jq 'length')" -gt 0 ] && srcs="$srcs,sub-issues"
   [ "$(printf '%s' "$c" | jq 'length')" -gt 0 ] && srcs="$srcs,task-list"
   [ "$(printf '%s' "$e" | jq 'length')" -gt 0 ] && srcs="$srcs,parent-marker"
-  [ "$(printf '%s' "$g" | jq 'length')" -gt 0 ] && srcs="$srcs,title-prefix"
   [ "$(printf '%s' "$weak" | jq 'length')" -gt 0 ] && srcs="$srcs,prose-reference"
   EPIC_CHILD_SOURCES="${srcs#,}"
 }

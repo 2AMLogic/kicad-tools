@@ -12,6 +12,7 @@ workflows are:
 | --- | --- | --- |
 | `ci.yml` (`CI`) | `branches: [main]` | **No** |
 | `changelog.yml` (`Changelog`) | `branches: [main]` | **No** |
+| `codeql.yml` (`CodeQL`) | `branches: [main]` | **No** |
 | `ecosystem-drift.yml` (`Ecosystem Drift`) | `paths:` only (no `branches:`) | Only if it touches `src/kicad_tools/ecosystem/**`, `scripts/ecosystem_refresh.py`, `scripts/ecosystem_render.py` or the workflow itself |
 
 (`release-pr.yml` has no `pull_request` trigger; it opens PRs into `main`.)
