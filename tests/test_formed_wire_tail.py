@@ -21,13 +21,21 @@ def point(x, y):
     return {"x": x, "y": y}
 
 
+# The bent front tail runs 6 mm east of its terminal, then turns 8 mm north.
+# The drop is deep enough that a straight line between the tail's endpoints
+# misses a courtyard centred on the elbow by more than a millimetre.
+BEND = (6, 8)
+
+
 def board_and_wire(
     tmp_path,
     *,
+    obstacle_x=125,
     obstacle_y=95,
     mask_strip=False,
     land_layers='"F.Cu" "F.Mask"',
     bore=2,
+    bend=None,
     contact_shape="circle",
     contact_size="3.2 3.2",
 ):
@@ -39,25 +47,46 @@ def board_and_wire(
     def contact(n, x, net=NET):
         return f'(pad "{n}" thru_hole {contact_shape} (at {x} 0) (size {contact_size}) (drill {bore}) (layers "*.Cu" "*.Mask") (net 1 "{net}"))'
 
-    def land(n, x):
-        return (
-            f'(pad "{n}" smd rect (at {x} 0) (size 4.4 2.2) (layers {land_layers}) (net 1 "{NET}"))'
-        )
+    def land(n, x, y=0):
+        return f'(pad "{n}" smd rect (at {x} {y}) (size 4.4 2.2) (layers {land_layers}) (net 1 "{NET}"))'
 
     def trace(layer, x1, y1, x2, y2):
         return f'(segment (start {x1} {y1}) (end {x2} {y2}) (width 2) (layer "{layer}") (net 1))'
 
+    anchors = [point(125, 85), point(155, 85)]
+
+    def front_tail(i):
+        # The declared polyline of front tail i and its lap, relative to WR1.
+        # With bend=(reach, drop) the first tail turns north at reach and the
+        # lap is reseated across the vertical leg, the toe 0.3 mm past it.
+        p = anchors[i]
+        if i == 0 and bend:
+            reach, drop = bend
+            path = [p, point(p["x"] + reach, p["y"]), point(p["x"] + reach, p["y"] - drop)]
+            return path, (reach, -drop + 0.8)
+        return [p, point(p["x"] + 10.6, p["y"])], (p["x"] - 125 + 8.1, 0)
+
+    tails = [front_tail(i) for i in range(2)]
     outline = '(fp_rect (start -1 -1) (end 1 1) (stroke (width 0.05) (type default)) (fill none) (layer "F.CrtYd"))'
     items = [
-        fp("WR1", 125, 85, contact(1, 0) + contact(2, 30) + land(3, 8.1) + land(4, 38.1)),
+        fp(
+            "WR1",
+            125,
+            85,
+            contact(1, 0) + contact(2, 30) + land(3, *tails[0][1]) + land(4, *tails[1][1]),
+        ),
         fp("J1", 125, 100, contact(1, 0)),
         fp("J2", 155, 100, contact(1, 0)),
-        fp("C1", 125, obstacle_y, body=outline),
+        fp("C1", obstacle_x, obstacle_y, body=outline),
         fp("C2", 155, 95, body=outline),
         trace("B.Cu", 125, 85, 155, 85),
     ]
-    for x in (125, 155):
-        items.extend([trace("F.Cu", x, 85, x, 100), trace("F.Cu", x, 85, x + 10.6, 85)])
+    for x, (path, _) in zip((125, 155), tails, strict=True):
+        items.append(trace("F.Cu", x, 85, x, 100))
+        items.extend(
+            trace("F.Cu", a["x"], a["y"], b["x"], b["y"])
+            for a, b in zip(path, path[1:], strict=False)
+        )
     if mask_strip:
         items.append(
             '(gr_line (start 125 86) (end 125 99) (stroke (width 1.6) (type solid)) (layer "F.Mask"))'
@@ -72,7 +101,6 @@ def board_and_wire(
         + "".join(items)
         + ")"
     )
-    anchors = [point(125, 85), point(155, 85)]
     wire = {
         "net": NET,
         "layer": "B.Cu",
@@ -86,9 +114,9 @@ def board_and_wire(
                 "layer": "F.Cu",
                 "terminal": {"ref": "WR1", "pad": str(i)},
                 "land": {"ref": "WR1", "pad": str(i + 2)},
-                "polyline": [p, point(p["x"] + 10.6, p["y"])],
+                "polyline": path,
             }
-            for i, p in enumerate(anchors, 1)
+            for i, (path, _) in enumerate(tails, 1)
         ],
     }
     return PCB.load(p), wire
@@ -158,6 +186,20 @@ def test_formed_wire_bounds_only_its_surface_tails(tmp_path):
     remaining = messages(pcb, wire)
     assert any("C2" in msg for msg in remaining)
     assert not any("C1" in msg for msg in remaining)
+
+
+def test_valid_bent_tail_is_verified_as_a_path(tmp_path):
+    pcb, wire = board_and_wire(tmp_path, bend=BEND)
+    assert wire["formed_tails"][0]["polyline"] == [point(125, 85), point(131, 85), point(131, 77)]
+    assert messages(pcb, wire) == []
+
+
+def test_bent_tail_elbow_crossing_a_courtyard_is_flagged(tmp_path):
+    # C1 sits on the elbow; neither endpoint of the tail is anywhere near it.
+    pcb, wire = board_and_wire(tmp_path, bend=BEND, obstacle_x=131, obstacle_y=85)
+    findings = messages(pcb, wire)
+    assert any("courtyard of C1" in msg and "[run]" in msg for msg in findings)
+    assert not any("[end hole]" in msg for msg in findings)
 
 
 @pytest.mark.parametrize("offset", [0.001, 0.02, 0.5])
@@ -262,6 +304,54 @@ def test_translate_moves_all_tail_vertices(tmp_path):
     wire["formed_tails"][0]["polyline"][1]["x"] = False
     with pytest.raises(ValueError, match=r"wires\[0\].formed_tails\[0\].polyline\[1\]"):
         check_wire_records(tmp_path / "wire.json", [wire])
+
+
+def test_merge_wires_keeps_declared_lands_and_tails():
+    # `lands` are as drawing-sourced as `formed_tails`, so a regenerating
+    # copper scan must carry both over (Issue #11340).
+    anchors = [point(125, 85), point(155, 85)]
+    declared = {
+        "net": NET,
+        "layer": "B.Cu",
+        "leg_start": anchors[0],
+        "leg_end": anchors[1],
+        "anchors": anchors,
+        "formed_tails": [
+            {
+                "layer": "F.Cu",
+                "terminal": {"ref": "WR1", "pad": "1"},
+                "land": {"ref": "WR1", "pad": "3"},
+                "polyline": [point(125, 85), point(135.6, 85)],
+            }
+        ],
+        "lands": [
+            {
+                "ref": "J1",
+                "pad": "1",
+                "contact": [point(123, 99), point(127, 99), point(127, 101), point(123, 101)],
+                "tail": {"points": [point(125, 100), point(125, 95)]},
+            }
+        ],
+    }
+    scanned = {k: v for k, v in declared.items() if k not in ("formed_tails", "lands")}
+
+    # A record with both keys keeps both across a re-scan that supplies neither.
+    (merged,) = merge_wires([declared], [scanned])
+    assert merged == declared
+
+    # A new record that supplies its own declaration wins, per key.
+    own_land = {**declared["lands"][0], "ref": "J2"}
+    (merged,) = merge_wires([declared], [{**scanned, "lands": [own_land]}])
+    assert merged["lands"] == [own_land]
+    assert merged["formed_tails"] == declared["formed_tails"]
+    own_tail = {**declared["formed_tails"][0], "polyline": [point(125, 85), point(131, 85)]}
+    (merged,) = merge_wires([declared], [{**scanned, "formed_tails": [own_tail]}])
+    assert merged["formed_tails"] == [own_tail]
+    assert merged["lands"] == declared["lands"]
+
+    # Neither key on the previous record: the merged record is unchanged.
+    (merged,) = merge_wires([scanned], [dict(scanned)])
+    assert merged == scanned
 
 
 def test_separate_installed_front_wire_keeps_its_own_path(tmp_path):

@@ -547,6 +547,17 @@ still receive their own checks. The declaration supplies courtyard geometry.
 Wire current capacity and recovery of the main fitted span use their existing
 board evidence.
 
+`formed_tails` and `lands` describe two different ends of a wire, not one tail
+declared twice. A `formed_tails` entry is the tail that emerges on the
+opposite copper face from the recorded wire and ends on a land there; a
+`lands` entry is a land on the recorded wire's own face. One pad is therefore
+never named by both: the courtyard rule resolves a tail's terminal and land on
+`tail.layer`, while `mask_to_copper` resolves a land on the record's `layer`
+and rejects one whose `side` differs. Both are drawing-sourced, and a
+`reinforce` re-scan that regenerates a record from board copper carries both
+over from the record it replaces, unless the new record supplies its own
+(Issue #11340).
+
 `kct pcb reinforce BOARD --fitted-centerline [--net NET] [--format json]`
 (Issue #11192) exports the as-installed centreline of every wire instead of
 only the sidecar's leg ends and anchors: it recovers each wire from the board's
@@ -1510,7 +1521,9 @@ where the via stood and no second via is needed. The via is never moved when
 it is locked, generator-owned or in a group, nor when either side is a
 junction. When the node it would land on is too tight, it slides on along
 its own track to the first point where it fits and that segment is cut
-there, its far part staying as the stub. Such an action reports
+there, its far part staying as the stub. Where the span ends at a node that
+already carries a same-net through via, the move lands on that via and adds
+none (Issue #11330). Such an action reports
 `action: relocate_via` and the via it removed in `removed_vias`.
 
 ```bash

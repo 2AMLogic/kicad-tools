@@ -29,6 +29,7 @@ from kicad_tools.physics.wire_gauge import bare_copper_diameter_mm
 SIDECAR_VERSION = 1
 SIDECAR_SUFFIX = ".reinforcement.json"
 INSTALLED_WIRE_STATUSES = ("full", "adopted")
+DRAWING_SOURCED_FIELDS = ("formed_tails", "lands")
 
 
 def sidecar_path(board: Path) -> Path:
@@ -563,10 +564,12 @@ def merge_wires(existing: list[dict[str, Any]], new: list[dict[str, Any]]) -> li
     for w in new:
         key = wire_key(w)
         previous = merged.get(key, {})
-        # Tail coordinates come from the assembly drawing. A fresh scan of
-        # board copper cannot regenerate them. Keep them for revalidation.
-        if "formed_tails" in previous and "formed_tails" not in w:
-            w = {**w, "formed_tails": previous["formed_tails"]}
+        # Tail and land coordinates come from the assembly drawing. A fresh
+        # scan of board copper cannot regenerate them. Keep them for
+        # revalidation.
+        for field in DRAWING_SOURCED_FIELDS:
+            if field in previous and field not in w:
+                w = {**w, field: previous[field]}
         merged[key] = w
     return sort_wires(list(merged.values()))
 
