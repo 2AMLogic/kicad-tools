@@ -2089,7 +2089,11 @@ def _optimize_traces(router: "Autorouter", args: argparse.Namespace, *, quiet: b
     _provide_via_connection_context(router, optimizer)
     mask_guard = getattr(args, "_mfr_mask_guard", None)
     if mask_guard is not None:
-        optimizer.set_mask_opening_guard(*mask_guard)
+        optimizer.set_mask_opening_guard(
+            mask_guard[0],
+            mask_guard[1],
+            advisory_clearance=getattr(args, "_mfr_mask_via_clearance", None),
+        )
 
     # Issue #2596: snapshot per-net connectivity before optimize so any net
     # whose pad-to-pad connectivity regresses can be reverted.
