@@ -48,6 +48,8 @@ from kicad_tools.drc.geometric import GeometricDRCResult
 from kicad_tools.manufacturers import TraceWidthTolerance
 from kicad_tools.router.current_paths import (
     CurrentPathSpec,
+    LoopSection,
+    OperatingLoop,
     PathEndpoint,
     TraceWidthToleranceOverrides,
     dump_current_path_specs,
@@ -903,6 +905,41 @@ class TestCurrentPathsSidecarEmission:
         assert payload["trace_width_tolerance"]["trace_classes"]["power_bar"]["basis"] == (
             "order_confirmed"
         )
+
+    def test_operating_loops_reach_the_gate_and_survive_the_emitted_sidecar(
+        self, tmp_path, monkeypatch
+    ):
+        """Issue #11176: ``loops`` are judged by the route gate and re-emitted.
+
+        Dropping them on re-emission would leave a later bare ``kct
+        check`` reading a sidecar that never saw the loop -- the exact
+        silent pass the issue reports.
+        """
+        _patch_geometric_absent(monkeypatch)
+        captured = _capture_drc_results(monkeypatch)
+        out_dir = tmp_path / "output"
+        out_dir.mkdir()
+        board = _write_t_network_pcb(out_dir / "routed.kicad_pcb", trunk_width=13.0)
+        loop = OperatingLoop(
+            name="LOOP",
+            continuous_a=15.0,
+            forward=(LoopSection(path="TRUNK", direction="forward"),),
+            return_sections=(LoopSection(path="SENSE", direction="reverse"),),
+        )
+
+        route_cmd.run_post_route_drc(
+            output_path=board,
+            manufacturer="jlcpcb",
+            layers=2,
+            quiet=True,
+            current_path_specs=[_trunk_spec(), _sense_spec()],
+            current_loops=[loop],
+        )
+
+        assert captured["kwargs"]["current_loops"] == [loop]
+        assert any("Operating loop 'LOOP'" in v.message for v in captured["results"].errors)
+        reloaded = load_current_path_sidecar(out_dir / "current_paths.json")
+        assert reloaded.loops == [loop]
 
     def test_no_sidecar_written_when_nothing_declared(self, tmp_path, monkeypatch):
         """An empty sidecar would read as 'declared and clean' -- never write one."""

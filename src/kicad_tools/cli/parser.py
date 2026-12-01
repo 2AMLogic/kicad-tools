@@ -30,6 +30,7 @@ from kicad_tools.cli.export_cmd import (
     EXPOSED_SPACE_SCREEN_HELP,
     EXPOSED_SPACE_TARGET_HELP,
     EXPOSED_SPACE_TARGET_SOURCE_HELP,
+    PAD_PAIR_HELP,
     STACKUP_ID_CHOICES,
     STACKUP_ID_HELP,
     USE_PROJECT_RULES_HELP,
@@ -254,6 +255,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_creepage_coverage_parser(subparsers)
     _add_creepage_compare_parser(subparsers)
     _add_voltage_map_merge_parser(subparsers)
+    _add_transient_pair_stress_parser(subparsers)
     _add_sch_parser(subparsers)
     _add_pcb_parser(subparsers)
     _add_lib_parser(subparsers)
@@ -1315,6 +1317,112 @@ def _add_voltage_map_merge_parser(subparsers) -> None:
             "Output format (default: text).  json emits one JSON document on "
             "stdout with the merge summary and the route-understated pairs "
             '(errors surface as {"error": ...}, exit codes unchanged)'
+        ),
+    )
+
+
+def _add_transient_pair_stress_parser(subparsers) -> None:
+    """Add transient-pair-stress parser (time-aligned pair stress, #11273).
+
+    A read-only sibling of ``voltage-map-merge``: per net pair, the largest
+    *simultaneous* |dV| over a time-aligned CSV transient capture with its
+    witness row, beside the independent range bound the per-net ``{min, max}``
+    maps of #4411 imply.  The caller labels the capture class; no insulation
+    rule is applied and the ``--voltage-map`` workflow is untouched.
+    """
+    from kicad_tools.creepage.transient_stress import (
+        CAPTURE_CLASSES,
+        DEFAULT_CASE_COLUMNS,
+        DEFAULT_TIME_COLUMN,
+    )
+
+    p = subparsers.add_parser(
+        "transient-pair-stress",
+        help=(
+            "Report the time-aligned max |dV| per net pair from a CSV transient "
+            "capture, with its witness row beside the independent range bound "
+            "(Issue #11273)"
+        ),
+        description=(
+            "For every mapped net pair, the largest simultaneous |V(a) - V(b)| "
+            "over a time-aligned CSV capture with the actual witness row, next to "
+            "the range bound (max(a)-min(b), max(b)-min(a)) that per-net {min, max} "
+            "voltage maps imply.  Descriptive only: the capture class is recorded, "
+            "no insulation rule is applied (Issue #11273)."
+        ),
+    )
+    p.add_argument(
+        "captures",
+        nargs="+",
+        metavar="CAPTURE.csv",
+        help=(
+            "CSV capture: one row per sample, one column per channel, values in "
+            "volts; several captures must carry the same sample set"
+        ),
+    )
+    p.add_argument(
+        "--channel",
+        dest="channels",
+        action="append",
+        required=True,
+        metavar="CHANNEL=NET",
+        help="Map a capture column to a KiCad net (repeatable; each net once)",
+    )
+    reference = p.add_argument_group("reference")
+    group = reference.add_mutually_exclusive_group(required=True)
+    group.add_argument(
+        "--reference",
+        metavar="NAME",
+        help=(
+            "Common reference every value is measured against: a capture column "
+            "or a mapped net name"
+        ),
+    )
+    group.add_argument(
+        "--reference-note",
+        metavar="TEXT",
+        help="The common reference as a free-form label, recorded verbatim",
+    )
+    p.add_argument(
+        "--class",
+        dest="capture_class",
+        required=True,
+        choices=CAPTURE_CLASSES,
+        help="Caller-supplied capture class; recorded only, no rule is applied",
+    )
+    p.add_argument(
+        "--time-column",
+        default=DEFAULT_TIME_COLUMN,
+        metavar="NAME",
+        help="Shared time column in seconds (default: %(default)s); strictly increasing",
+    )
+    p.add_argument(
+        "--case-column",
+        default=None,
+        metavar="NAME",
+        help=(
+            "Run/case id column: it must hold one value per capture, and captures "
+            "must agree (default: a column named "
+            f"{' / '.join(DEFAULT_CASE_COLUMNS)}, if any)"
+        ),
+    )
+    p.add_argument(
+        "--pair",
+        action="append",
+        metavar="A,B",
+        help="Restrict to net pair A,B (repeatable; default: every mapped pair)",
+    )
+    p.add_argument(
+        "-o",
+        "--output",
+        metavar="PATH",
+        help="Also write the JSON report to PATH (a refusal writes nothing)",
+    )
+    add_format_flag(
+        p,
+        help_text=(
+            "Output format (default: text).  json emits the report as one JSON "
+            'document on stdout (refusals surface as {"error": ...}, exit 1)'
         ),
     )
 
@@ -6100,12 +6208,14 @@ def _add_repair_plane_split_parser(subparsers) -> None:
 
     parser = subparsers.add_parser(
         "repair-plane-split",
-        help="Join a split copper pour by moving a signal span to the other outer layer",
+        help="Join a split copper pour by moving a signal span or a layer-change via to the other outer layer",
         description=(
             "Repair the `plane_split` advisory: a pour that other nets' tracks cut into "
             "several pad-bearing pieces is rejoined by moving the shortest eligible span "
             "of a signal track to the other outer layer between two vias placed on the "
-            "span's own endpoints. Every transfer is checked on the saved, refilled board "
+            "span's own endpoints, or by relocating a layer-change via that has one track "
+            "on each outer layer along its own track and re-routing its back track from "
+            "where it is anchored. Every transfer is checked on the saved, refilled board "
             "(native DRC and `kct check`'s rule set) and put back if it raises any "
             "finding. Without kicad-cli nothing is edited. Without -o the input board is "
             "overwritten, with its zones refilled (exit 0 when every split is repaired, "
@@ -11379,10 +11489,11 @@ def _add_export_parser(subparsers) -> None:
         dest="export_via_land_overlap",
         action="store_true",
         help=(
-            "Measure the shipped PCBA archive for plated via drills that overlap the "
-            "solder-mask opening, stencil opening and an SMD land on the same face; adds "
-            "the via_land_overlap preflight result to the JSON output and manifest "
-            "(Issue #10357)"
+            "Measure the shipped PCBA archive for plated drills that overlap the solder-mask "
+            "opening, stencil opening and an SMD land on the same face, routed vias and the "
+            "footprints' own holes alike; adds the via_land_overlap and "
+            "footprint_hole_land_overlap preflight results to the JSON output and manifest "
+            "(Issues #10357, #11271)"
         ),
     )
     export_parser.add_argument(
@@ -11442,6 +11553,14 @@ def _add_export_parser(subparsers) -> None:
         default=None,
         metavar="TEXT",
         help=EXPOSED_SPACE_EDGE_SOURCE_HELP,
+    )
+    export_parser.add_argument(
+        "--pad-pair",
+        dest="export_pad_pair",
+        action="append",
+        default=None,
+        metavar="REF.PIN:REF.PIN[:MIN_MM]",
+        help=PAD_PAIR_HELP,
     )
     export_parser.add_argument(
         "--format",
