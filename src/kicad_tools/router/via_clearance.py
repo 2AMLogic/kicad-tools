@@ -1148,6 +1148,8 @@ def same_net_band_edges(
     from kicad_tools.manufacturers import get_profile
     from kicad_tools.validate.rules.physical_gap import fab_gap_policy_from_entry
 
+    # This routing API receives weights only. They cannot identify a named
+    # factory construction, whose finished weights may differ from the order.
     entry = get_profile(profile).get_dfm_entry(layers, outer_oz, inner_oz)
     policy = fab_gap_policy_from_entry(entry) if entry else None
     if policy is None:

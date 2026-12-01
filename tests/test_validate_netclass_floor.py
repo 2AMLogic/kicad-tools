@@ -64,6 +64,7 @@ class MockDesignRules:
     ):
         self.min_trace_width_mm = min_trace_width_mm
         self.min_clearance_mm = min_clearance_mm
+        self.min_inner_clearance_mm = None
         self.min_via_drill_mm = min_via_drill_mm
         self.min_via_diameter_mm = min_via_diameter_mm
         self.min_annular_ring_mm = min_annular_ring_mm
@@ -267,6 +268,30 @@ class TestViaSeverityBranch:
         assert list(check_netclass_floor(pcb_path, reviewed, copper_layers=2).violations) == []
         # The stock floors still reject it.
         assert check_netclass_floor(pcb_path, MockDesignRules(), 2).error_count == 3
+
+
+@pytest.mark.parametrize(
+    ("sides", "later", "floor"),
+    [
+        ((), "", 0.15),
+        (("F.Cu",), "", 0.15),
+        (("F.Cu", "B.Cu"), "", 0.1016),
+        (("outer",), "", 0.1016),
+        (("outer",), '(rule "Exception" (layer B.Cu) (constraint clearance (min 0.08mm)))', 0.15),
+    ],
+)
+def test_split_floor_needs_protection_on_both_faces(tmp_path, sides, later, floor):
+    from kicad_tools.manufacturers import get_profile
+
+    rules = get_profile("jlcpcb").get_design_rules(layers=4, copper_oz=2.0)
+    path = _write_project(tmp_path, [{"name": "Default", "clearance": 0.08}])
+    entries = [
+        f'(rule "Floor {side}" (layer {side}) (constraint clearance (min 0.15mm)))'
+        for side in sides
+    ]
+    path.with_suffix(".kicad_dru").write_text("\n".join(["(version 1)", *entries, later]))
+    findings = check_netclass_floor(path, rules, copper_layers=4).violations
+    assert [(v.rule_id, v.required_value) for v in findings] == [(RULE_CLEARANCE, floor)]
 
 
 class TestProfileFloorsAreTheProfilesOwn:

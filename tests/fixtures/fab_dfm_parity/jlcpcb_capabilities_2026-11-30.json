@@ -1,0 +1,67 @@
+{
+  "source": "https://jlcpcb.com/capabilities/pcb-capabilities",
+  "fetched_url": "https://jlcpcb.com/capabilities/pcb-capabilities/",
+  "retrieved": "2026-11-30",
+  "what": "Rigid PCB capability page. The rows below are the verbatim cell text (whitespace-normalised) that the JLCPCB heavy-inner DFM entries cite (Issue #10925). This is the fab's published capability, not a JLCDFM observation.",
+  "not_on_page": {
+    "via_annular_ring": "The page states the via as a hole/diameter pair (min_via_hole_size_diameter), never as an annular ring; annular_ring_via is therefore left unsourced on the construction entries.",
+    "tht_to_smd": "No THT-to-SMD row; that band is the JLCDFM observation recorded in Issue #9421."
+  },
+  "rows": {
+    "finished_outer_layer_copper": {
+      "capability": "2-layer: 1 oz / 2 oz / 2.5 oz / 3.5 oz / 4.5oz Multi-layer: 1 oz / 2 oz"
+    },
+    "finished_inner_layer_copper": {
+      "capability": "0.5 oz / 1 oz / 2 oz",
+      "description": "Finished copper weight of inner layer is 0.5oz by default."
+    },
+    "min_track_width_and_spacing_1oz": {
+      "capability": "0.10 / 0.10 mm (4 / 4 mil)",
+      "description": "1- and 2-layer: 0.10 / 0.10 mm (4 / 4 mil) Multilayer: 0.09 / 0.09 mm (3.5 / 3.5 mil). 3 mil is acceptable in BGA fan-outs."
+    },
+    "min_track_width_and_spacing_2oz": {
+      "capability": "0.16 / 0.16 mm (6.5 / 6.5 mil)",
+      "description": "2-layer: 0.16 / 0.16 mm (6.5 / 6.5 mil) Multilayer: 0.15 / 0.15 mm (6 / 6 mil)"
+    },
+    "track_width_tolerance": {
+      "capability": "±20%",
+      "description": "e.g. For a 0.1 mm track, the finished track width ranges from 0.08 and 0.12 mm."
+    },
+    "pth_annular_ring": {
+      "capability": "≧0.20mm",
+      "description": "2-layer: 1 oz: Recommended 0.25 mm or above; absolute minimum 0.18 mm 2 oz: 0.254 mm or above Multilayer: 1 oz: Recommended 0.20 mm or above; absolute minimum 0.15 mm 2 oz: 0.254 mm or above"
+    },
+    "min_via_hole_size_diameter": {
+      "capability": "0.15/0.25mm (0.1mm/0.2mm only available for board thickness ≤1mm; ENIG/OSP surface finish required)",
+      "description": "2-layer: 0.15mm hole size / 0.25mm via diameter (0.1mm hole size / 0.2mm via diameter only available for board thickness ≤1mm; ENIG/OSP surface finish required) Multilayer: 0.15 mm hole size / 0.25 mm via diameter (0.1mm hole size / 0.2mm via diameter only available for board thickness ≤1mm; ENIG/OSP surface finish required) ① Via diameter should be 0.1mm(0.15mm preferred) larger than Via hole size. ② Preferred Min. Via hole size: 0.2mm ③ 0.1mm or 0.15mm hole size with any size via diameter, and 0.2mm or 0.25mm hole size with via diameter less than 0.45mm, will cost more. Please select corresponding via size option when placing order."
+    },
+    "same_net_track_spacing": {
+      "capability": "0.25mm"
+    },
+    "inner_layer_via_hole_to_copper_clearance": {
+      "capability": "0.2mm"
+    },
+    "inner_layer_pth_pad_hole_to_copper_clearance": {
+      "capability": "0.3mm"
+    },
+    "pad_to_track_clearance_1oz": {
+      "capability": "0.1mm",
+      "description": "Min. 0.1 mm (stay well above if possible). Min. 0.09 mm locally for BGA pads"
+    },
+    "smd_pad_to_pad_clearance_different_nets": {
+      "capability": "0.15mm",
+      "description": "More details of SMD pad spacing: SMD Components Minimum Spacing Minimum SMD pad: 0.25mm × 0.25mm"
+    },
+    "via_hole_to_track": {
+      "capability": "0.2mm"
+    },
+    "pth_to_track": {
+      "capability": "0.28mm",
+      "description": "0.35mm is recommended, minimum 0.28mm"
+    },
+    "soldermask_bridge": {
+      "capability": "0.10mm",
+      "description": "1oz: Min. pad spacing: 0.10 mm (green, red, yellow, blue, purple) Min. pad spacing: 0.13 mm (black, white) 2oz: Min. pad spacing: 0.20 mm (any color)"
+    }
+  }
+}

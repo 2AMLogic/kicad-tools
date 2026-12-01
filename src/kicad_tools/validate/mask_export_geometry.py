@@ -278,6 +278,10 @@ def inspect_exported_mask_geometry(
     options = options or MaskExportOptions()
     if not math.isfinite(options.timeout_seconds) or options.timeout_seconds <= 0:
         raise ValueError("timeout_seconds must be positive")
+    # Create the scratch root before any native command: a Docker bind mount of
+    # a missing path is created by the daemon as root, which then blocks staging.
+    if scratch_dir is not None:
+        Path(scratch_dir).mkdir(parents=True, exist_ok=True)
     if native_command is None:
         native_command = _resolve_native_kicad_cli_command(scratch_dir)
     if native_command is None:

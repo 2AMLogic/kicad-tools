@@ -1276,7 +1276,15 @@ def parse_current_path_specs(data: object) -> list[CurrentPathSpec]:
         )
     if not isinstance(raw, list):
         raise ValueError("current-paths sidecar 'paths' key must be a list")
-    return [CurrentPathSpec.from_dict(entry) for entry in raw]
+    specs = []
+    names: set[str] = set()
+    for entry in raw:
+        spec = CurrentPathSpec.from_dict(entry)
+        if spec.name in names:
+            raise ValueError(f"current-paths sidecar declares path {spec.name!r} more than once")
+        names.add(spec.name)
+        specs.append(spec)
+    return specs
 
 
 def parse_current_path_sidecar(data: object) -> CurrentPathSidecar:

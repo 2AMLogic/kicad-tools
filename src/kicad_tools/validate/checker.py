@@ -26,7 +26,7 @@ from .rules.diffpair_uncoupled_length import DiffPairUncoupledLengthRule
 from .rules.edge import EdgeClearanceRule
 from .rules.impedance import ImpedanceRule
 from .rules.match_group_length_skew import MatchGroupLengthSkewRule
-from .rules.path_ampacity import PathAmpacityRule
+from .rules.path_ampacity import PathAmpacityRule, SegmentMembership
 from .rules.placement import FootprintOutsideBoardRule
 from .rules.plane_split import PlaneSplitRule
 from .rules.pour_slot import PourSlotClearances, PourSlotRule
@@ -36,7 +36,18 @@ from .rules.reinforcement_incomplete import ReinforcementIncompleteRule
 from .rules.silkscreen import check_all_silkscreen
 from .rules.via_in_pad import ViaInPadRule
 from .rules.zone_fill import IsolatedCopperRule, ZoneFillRule
-from .violations import DRCResults, DRCViolation
+from .violations import (
+    COVERAGE_REASON_OPERATING_CASE,
+    COVERAGE_REASON_PARALLEL_MEMBER,
+    COVERAGE_REASON_SHARED_PATHS,
+    COVERAGE_REASON_TRUNK_CURRENT,
+    COVERAGE_REASON_UNCOVERED,
+    PATH_COVERAGE_AMBIGUOUS,
+    PATH_COVERAGE_BRANCH_CONSTRAINED,
+    PATH_COVERAGE_NONE_DECLARED,
+    DRCResults,
+    DRCViolation,
+)
 
 if TYPE_CHECKING:
     from .rules.physical_gap import FabGapPolicy
@@ -48,6 +59,7 @@ if TYPE_CHECKING:
         CurrentPathSpec,
         OperatingCase,
         OperatingLoop,
+        ThermalDesignCurrent,
         TraceWidthToleranceOverrides,
     )
     from kicad_tools.router.diffpair_detection import DetectedPair
@@ -372,6 +384,16 @@ class DRCChecker:
         # passing run still exposes artwork width, tolerance + provenance,
         # copper weight, derated width and required width together.
         self.path_ampacity_screenings: list[dict] = []
+        # Issue #11194: set by :meth:`check_path_ampacity` (``None`` until it
+        # has run) -- which declared paths and operating cases judge each
+        # authored track, by segment UUID. Read by :meth:`reconcile_ampacity`
+        # to annotate the net-level ``ampacity`` findings on the same copper.
+        self.path_ampacity_memberships: dict[str, SegmentMembership] | None = None
+        # Issue #11194: set by :meth:`reconcile_ampacity`; the report-level
+        # view of that annotation (both assumptions, and the net-level
+        # findings grouped per membership with a per-group count). ``None``
+        # when nothing was reconciled against a declared path.
+        self.ampacity_reconciliation: dict | None = None
         # Issue #8746: wire records (gauge source) and nets whose ampacity
         # waiver cites reinforcement, for ``reinforcement_incomplete``.
         self.reinforcement_wires: list[dict] = list(reinforcement_wires or [])
@@ -961,6 +983,10 @@ class DRCChecker:
                 results.merge(method(pour_slot_clearances))
             else:
                 results.merge(method())
+
+        # Issue #11194: both ampacity rules have run; state the branch-level
+        # view on the net-level findings of the same copper.
+        self.reconcile_ampacity(results)
 
         # Apply filters if provided
         if filters:
@@ -1662,6 +1688,7 @@ class DRCChecker:
         )
         results = self._absolutize(rule.check(self.pcb, self.design_rules))
         self.path_ampacity_screenings = self._absolutize_screenings(rule.screenings)
+        self.path_ampacity_memberships = dict(rule.segment_memberships)
         return results
 
     def _absolutize_screenings(self, screenings: list[dict]) -> list[dict]:
@@ -1712,6 +1739,183 @@ class DRCChecker:
             copy["via_rows"] = [shifted_row(row) for row in record.get("via_rows", ())]
             shifted_records.append(copy)
         return shifted_records
+
+    #: Issue #11194: the assumption behind every net-level ``ampacity``
+    #: finding, stated once in the report next to the branch-level one.
+    AMPACITY_NET_LEVEL_ASSUMPTION = (
+        "ampacity (net level): the net-class target_ampacity scalar is applied to every "
+        "segment of the net as a continuous current (IPC-2221, 10 C rise); each under-width "
+        "segment is one error, whatever any declared current path says about it."
+    )
+    #: Issue #11194: the assumption behind every ``path_ampacity`` verdict.
+    AMPACITY_BRANCH_LEVEL_ASSUMPTION = (
+        "path_ampacity (branch level): each declared current path in the current-paths sidecar "
+        "(name, source and sink pads) is judged at its own declared current -- continuous_a, "
+        "the pulsed peak reduced to its RMS at the declared duty cycle, or else the peak as "
+        "continuous -- and at the finished-width lower bound of the trace-width tolerance; an "
+        "operating case judges shared copper at the paths' combined current."
+    )
+
+    def reconcile_ampacity(self, results: DRCResults) -> DRCResults:
+        """Annotate net-level ampacity findings with the branch-level view (Issue #11194).
+
+        :class:`~kicad_tools.validate.rules.ampacity.AmpacityRule` applies the
+        net-class ``target_ampacity`` scalar to every segment of a net on its
+        own, while :class:`~kicad_tools.validate.rules.path_ampacity
+        .PathAmpacityRule` judges each declared current path at its own
+        declared current -- so one report could show a net-level error on
+        copper the branch-level check had passed, with nothing to join the
+        two. This runs after both rules (``check_all`` and the ``kct check``
+        dispatcher both call it) and gives every ``ampacity`` finding its
+        ``segment_uuid``, the names of the resolved paths and operating cases
+        whose elements include that track, and a ``path_coverage`` class:
+
+        * :data:`~kicad_tools.validate.violations.PATH_COVERAGE_BRANCH_CONSTRAINED`
+          -- only paths below the net scalar cover the track; their
+          verdicts are attached. The finding keeps its severity: the two
+          assumptions are stated side by side, nothing is waived.
+        * :data:`~kicad_tools.validate.violations.PATH_COVERAGE_AMBIGUOUS`
+          -- a covering path carries the net's full current, an operating
+          case judges the copper, several paths share it with no case saying
+          how their currents combine, the track is a parallel-group member,
+          or no resolved path covers it (uncovered copper, or the net's
+          declared paths did not resolve). Coverage is never inferred.
+        * :data:`~kicad_tools.validate.violations.PATH_COVERAGE_NONE_DECLARED`
+          -- the net declares no current path, so there is no branch-level
+          verdict to reconcile against.
+
+        Nothing is inferred from connectivity: the classification reads only
+        what :meth:`check_path_ampacity` recorded. When that has not run
+        (:attr:`path_ampacity_memberships` is ``None``) the findings are
+        left untouched. :attr:`ampacity_reconciliation` receives the
+        report-level view -- both assumptions, and the findings grouped per
+        net, layer, width and coverage with a per-group count, so a trunk
+        split at a junction does not multiply what the reader sees -- or
+        ``None`` when no finding had a declared path to reconcile against.
+
+        Returns:
+            The same ``results`` with the ``ampacity`` findings replaced by
+            their annotated copies; severities and counts are unchanged.
+        """
+        self.ampacity_reconciliation = None
+        memberships = self.path_ampacity_memberships
+        if memberships is None or not any(
+            isinstance(v, DRCViolation) and v.rule_id == AmpacityRule.rule_id
+            for v in results.violations
+        ):
+            return results
+
+        from .ampacity_specs import derive_ampacity_specs
+
+        net_targets = derive_ampacity_specs(self.net_class_map)
+        thermal_by_path = {
+            spec.name: spec.thermal_design_current() for spec in self.current_path_specs
+        }
+        declared_nets = {spec.net_name for spec in self.current_path_specs}
+
+        annotated: list[DRCViolation] = []
+        groups: dict[tuple, dict] = {}
+        group_order: list[tuple] = []
+        for v in results.violations:
+            # Only the dataclass is annotated: a foreign finding model (a
+            # test double, the native report model) is left untouched.
+            if not isinstance(v, DRCViolation) or v.rule_id != AmpacityRule.rule_id:
+                annotated.append(v)
+                continue
+            net = v.items[0] if v.items else ""
+            membership = memberships.get(v.segment_uuid or "")
+            paths = membership.paths if membership is not None else ()
+            cases = membership.cases if membership is not None else ()
+            verdicts = membership.verdicts if membership is not None else ()
+            if net in declared_nets:
+                reasons = self._coverage_reasons(net_targets.get(net), membership, thermal_by_path)
+                coverage = PATH_COVERAGE_AMBIGUOUS if reasons else PATH_COVERAGE_BRANCH_CONSTRAINED
+            else:
+                coverage, reasons = PATH_COVERAGE_NONE_DECLARED, ()
+            annotated.append(
+                replace(
+                    v,
+                    current_paths=paths,
+                    operating_cases=cases,
+                    path_coverage=coverage,
+                    coverage_reasons=reasons,
+                    branch_verdicts=verdicts,
+                )
+            )
+            key = (
+                net,
+                v.layer or "",
+                round(v.actual_value or 0.0, 6),
+                round(v.required_value or 0.0, 6),
+                paths,
+                cases,
+                coverage,
+                reasons,
+            )
+            group = groups.get(key)
+            if group is None:
+                group = {
+                    "net": net,
+                    "layer": v.layer,
+                    "width_mm": v.actual_value,
+                    "required_mm": v.required_value,
+                    "net_current_a": net_targets.get(net),
+                    "path_coverage": coverage,
+                    "coverage_reasons": list(reasons),
+                    "current_paths": list(paths),
+                    "operating_cases": list(cases),
+                    "branch_verdicts": [verdict._asdict() for verdict in verdicts],
+                    "count": 0,
+                    "segment_uuids": [],
+                    "locations": [],
+                }
+                groups[key] = group
+                group_order.append(key)
+            group["count"] += 1
+            if v.segment_uuid:
+                group["segment_uuids"].append(v.segment_uuid)
+            group["locations"].append(list(v.location) if v.location else None)
+
+        results.violations = annotated
+        ordered_groups = [groups[key] for key in group_order]
+        if any(g["path_coverage"] != PATH_COVERAGE_NONE_DECLARED for g in ordered_groups):
+            self.ampacity_reconciliation = {
+                "net_level_assumption": self.AMPACITY_NET_LEVEL_ASSUMPTION,
+                "branch_level_assumption": self.AMPACITY_BRANCH_LEVEL_ASSUMPTION,
+                "groups": ordered_groups,
+            }
+        return results
+
+    @staticmethod
+    def _coverage_reasons(
+        net_target_a: float | None,
+        membership: SegmentMembership | None,
+        thermal_by_path: dict[str, ThermalDesignCurrent],
+    ) -> tuple[str, ...]:
+        """Why a net-level finding on a declared net is not branch-constrained.
+
+        Empty -- the finding *is* branch-constrained -- only when exactly one
+        resolved path below the net scalar covers the track, no operating
+        case judges it and it is not a parallel-group member. Every other
+        case names every reason that applies, so the uncertainty the board
+        leaves (a trunk current, an additive load, an unresolved path) is
+        preserved rather than read as a reconciliation.
+        """
+        if membership is None:
+            return (COVERAGE_REASON_UNCOVERED,)
+        reasons: list[str] = []
+        if net_target_a is not None and any(
+            name in thermal_by_path and thermal_by_path[name].current_a >= net_target_a - 1e-9
+            for name in membership.paths
+        ):
+            reasons.append(COVERAGE_REASON_TRUNK_CURRENT)
+        if membership.cases:
+            reasons.append(COVERAGE_REASON_OPERATING_CASE)
+        if len(set(membership.paths)) > 1:
+            reasons.append(COVERAGE_REASON_SHARED_PATHS)
+        if membership.parallel_groups:
+            reasons.append(COVERAGE_REASON_PARALLEL_MEMBER)
+        return tuple(reasons)
 
     def check_reinforcement_incomplete(self) -> DRCResults:
         """Verify reinforced runs are buildable (Issue #8746, #8741 slice 4b).
