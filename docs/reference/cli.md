@@ -2411,6 +2411,30 @@ The tolerance in force for a path is resolved in this order:
   floor-governed bar and a fallback-governed neck reports each width with
   the data that produced it.
   `kct check --verbose` prints the same figures as a table.
+- **Net-level findings name their copper too.** The net-level `ampacity`
+  rule still applies the net class's `target_ampacity` to every segment of
+  the net, so a narrow sense leg that only a low-current declared path
+  traverses is still one `ampacity` error. Since issue #11194 each
+  `ampacity` entry carries the track's `segment_uuid` (the join key of the
+  `track` elements above), the resolved `current_paths` and
+  `operating_cases` whose elements include it, and a `path_coverage` class:
+  `branch_constrained` when only paths below the net current cover it (their
+  `branch_verdicts` are attached: declared current and basis, endpoints,
+  artwork / finished width, required width and status);
+  `coverage_ambiguous` when a covering path carries the net's full current,
+  an operating case judges the copper, several paths share it with no case
+  saying how their currents combine, the track is a parallel-group member,
+  or no resolved path covers it (`coverage_reasons` names each that
+  applies); or `none_declared` when the net declares no path. Nothing is
+  waived: the finding keeps its severity, and the report states both rules'
+  assumptions once. `--format json` and the `--output` file add a top-level
+  `ampacity_reconciliation` object (omitted when no declared path judged
+  flagged copper) with `net_level_assumption`, `branch_level_assumption`
+  and `groups` -- the findings grouped by net, layer, width and coverage,
+  each with `count`, `segment_uuids`, `locations` and `branch_verdicts`, so
+  a trunk split at a junction does not multiply what a reader sees. The
+  default table prints the same as a `NET-LEVEL vs BRANCH AMPACITY` stanza
+  and a `Coverage:` line on each such finding.
 
 ##### Operating cases: paths active at the same time (`cases`)
 
