@@ -34,9 +34,9 @@ from kicad_tools.cli.export_cmd import (
     STACKUP_ID_HELP,
     USE_PROJECT_RULES_HELP,
     VERIFY_REVIEWED_COPPER_HELP,
-    export_manufacturer_name,
 )
 from kicad_tools.cli.format_options import add_format_flag
+from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.cli.placement_options import add_decoupling_radius_argument
 from kicad_tools.manufacturers import get_all_manufacturer_names
 
@@ -616,6 +616,7 @@ def _add_drc_parser(subparsers) -> None:
     drc_parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         help="Check against manufacturer design rules",
     )
@@ -1363,6 +1364,7 @@ def _add_check_parser(subparsers) -> None:
     check_parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -5430,6 +5432,7 @@ def _add_reason_parser(subparsers) -> None:
     reason_parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -5686,6 +5689,7 @@ def _add_fix_vias_parser(subparsers) -> None:
     )
     fix_vias_parser.add_argument(
         "--mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Manufacturer to use for design rules (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -5765,6 +5769,7 @@ def _add_fix_silkscreen_parser(subparsers) -> None:
     fix_silk_parser.add_argument("pcb", help="Path to .kicad_pcb file")
     fix_silk_parser.add_argument(
         "--mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Manufacturer to use for design rules (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -5867,6 +5872,7 @@ def _add_place_silk_refs_parser(subparsers) -> None:
     place_refs_parser.add_argument("pcb", help="Path to .kicad_pcb file")
     place_refs_parser.add_argument(
         "--mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Manufacturer to source solder-mask clearance from (default: built-in 0.05mm)",
@@ -5955,6 +5961,7 @@ def _add_repair_clearance_parser(subparsers) -> None:
     )
     repair_parser.add_argument(
         "--mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         help="Target manufacturer (for context)",
     )
@@ -6049,6 +6056,7 @@ def _add_fix_drc_parser(subparsers) -> None:
     fix_drc_parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -7697,6 +7705,7 @@ def _add_estimate_parser(subparsers) -> None:
     estimate_cost.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -7765,6 +7774,7 @@ def _add_audit_parser(subparsers) -> None:
         "--mfr",
         "-m",
         dest="audit_mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -9259,6 +9269,7 @@ def _add_panel_parser(subparsers) -> None:
         "--mfr",
         "--manufacturer",
         dest="panel_mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -9377,6 +9388,7 @@ def _add_pipeline_parser(subparsers) -> None:
         "--mfr",
         "-m",
         dest="pipeline_mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -9690,6 +9702,7 @@ def _add_build_parser(subparsers) -> None:
         "--mfr",
         "-m",
         dest="build_mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -10350,6 +10363,7 @@ def _add_bench_parser(subparsers) -> None:
         "--mfr",
         "--manufacturer",
         dest="manufacturer",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default="jlcpcb",
         help="Target manufacturer for the kct check gate (default: jlcpcb)",
@@ -10972,7 +10986,7 @@ def _add_export_parser(subparsers) -> None:
         "-m",
         dest="export_mfr",
         default=None,
-        type=export_manufacturer_name,
+        type=normalize_manufacturer_name,
         choices=[*get_all_manufacturer_names(), "generic"],
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
     )

@@ -48,6 +48,7 @@ from kicad_tools.cli.check_categories import (
     DEFERRED_OPT_IN_CATEGORIES,
 )
 from kicad_tools.cli.copper_weight import add_check_copper_argument, parse_copper_weight_arg
+from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.findings import findings_payload, from_violation_dict
 from kicad_tools.manufacturers import (
     get_all_manufacturer_names,
@@ -1758,6 +1759,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
