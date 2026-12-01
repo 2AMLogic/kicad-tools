@@ -10170,11 +10170,10 @@ class PCB:
             placement_spacing: Spacing between footprints in mm
             columns: Number of footprints per row in the grid
             schematic_path: Optional path to the ``.kicad_sch``/``.kicad_pro``
-                the netlist was exported from. When given, it is handed to
-                ``add_footprint`` so the project's ``fp-lib-table`` is consulted
-                before the standard KiCad library search, letting project-local
-                library nicknames (``${KIPRJMOD}/X.pretty``) resolve. Omit it
-                and only the standard library search runs (Issue #11387).
+                the netlist was exported from. With this path, footprint lookup
+                tries the schematic's project table, then the table beside the
+                loaded or saved PCB, then the standard KiCad libraries. Omitting
+                the path keeps the standard-library lookup (Issue #11387).
 
         Returns:
             Dictionary with statistics:
@@ -10204,6 +10203,7 @@ class PCB:
         col = 0
 
         # Add footprints from netlist components
+        board_path = self.source_path if schematic_path is not None else None
         for comp in netlist.components:
             ref = comp.reference
             value = comp.value
@@ -10229,6 +10229,7 @@ class PCB:
                     layer="F.Cu",
                     value=value,
                     schematic_path=schematic_path,
+                    board_path=board_path,
                 )
                 stats["footprints_added"].append(ref)
 
