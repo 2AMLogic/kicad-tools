@@ -726,6 +726,41 @@ def test_a_via_beside_the_far_end_holds_it(tmp_path: Path, monkeypatch, variant,
         assert not new and _geometry(pcb) == _geometry(_load(tmp_path, variant(board03.BOARD)))
 
 
+@pytest.mark.parametrize(
+    ("at", "rerouted"),
+    [
+        ((10.4998, 7.0), 1),  # 0.2998 mm along X: inside the 0.30 mm radius
+        ((9.900561, 6.985290), 1),  # same distance off-axis: a polygon buffer misses it
+        ((10.412, 7.212), 1),  # 45 degrees, 0.2998 mm out
+        ((10.52, 7.0), 0),  # 0.32 mm: beyond both radii, a genuinely floating end
+    ],
+)
+def test_a_via_holds_the_far_end_by_distance_not_a_polygon(
+    tmp_path: Path, monkeypatch, at, rerouted
+):
+    """The contact test is a distance, so it does not change with the angle."""
+    _first_junction_only(monkeypatch)
+    _, result, _, _ = _reroute(tmp_path, _ok, text=board03.via_held_at(*at))
+    assert result.rerouted == rerouted
+    if not rerouted:
+        assert "dangling" in result.left_alone_reasons[0]
+
+
+def test_a_through_via_holds_the_far_end_on_an_inner_layer(tmp_path: Path, monkeypatch):
+    """A via naming F.Cu/B.Cu is copper on In1.Cu too; a bare end there is still refused."""
+    _first_junction_only(monkeypatch)
+    text = board03.on_inner()
+    _, result, _, _ = _reroute(tmp_path, _ok, text=text)
+    assert result.rerouted == 1
+    bare = text.replace(
+        '(layers "F.Cu" "B.Cu") (net 1) (uuid "00000000-0000-0000-0000-000000000032")',
+        '(layers "F.Cu" "B.Cu") (net 2) (uuid "00000000-0000-0000-0000-000000000032")',
+    )
+    assert bare != text
+    _, result, _, _ = _reroute(tmp_path, _ok, text=bare)
+    assert result.rerouted == 0 and "dangling" in result.left_alone_reasons[0]
+
+
 def test_an_approach_the_detector_refuses_names_its_track(tmp_path: Path):
     """Board 03: the only departure slots ISP_MOSI, too briefly for the alongside check."""
     pcb, result, old, new = _reroute(tmp_path, _ok, text=board03.short_run(board03.BOARD))

@@ -73,6 +73,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from kicad_tools.core.layers import via_spans_layer
 from kicad_tools.router.link_router import LinkRouteRules
 from kicad_tools.router.quantize import (
     ANGLE_TOL_DEG,
@@ -1137,14 +1138,14 @@ def _reroute_pad_run(
         # and so is one a same-net via meets: KiCad joins a track end and a via
         # when either one's anchor lies in the other's copper, so a via beside
         # the end holds it as well as one centred on it (Board 03, #11071).
-        end_cap = Point(far).buffer(orphan.width / 2)
+        # Distances, not polygon buffers: a buffer's chords undershoot its radius
+        # by an angle-dependent amount.  A through via's barrel is copper on every
+        # layer between its endpoints, so the span test is not membership in
+        # ``v.layers``.
         if (own_land is not None and own_land.covers(Point(far))) or any(
             v.net_number == net_number
-            and layer in v.layers
-            and (
-                Point(v.position).buffer(v.size / 2).covers(Point(far))
-                or end_cap.covers(Point(v.position))
-            )
+            and via_spans_layer(v.layers, layer)
+            and math.dist(v.position, far) <= max(v.size, orphan.width) / 2 + 1e-9
             for v in trial.vias
         ):
             orphan = None

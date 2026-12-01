@@ -182,6 +182,38 @@ def via_held(text: str = BOARD) -> str:
     return _swap(text, "\n)\n", extra + "\n)\n")
 
 
+def via_held_at(x: float, y: float, text: str = BOARD) -> str:
+    """``via_held`` with the far-end via centred at ``(x, y)`` (its radius is 0.30 mm)."""
+    return _swap(via_held(text), "10.25 6.95", f"{x} {y}")
+
+
+def on_inner(text: str = BOARD) -> str:
+    """``via_held`` on a four-layer board with every copper object moved to ``In1.Cu``.
+
+    Pads become through-hole, so the same run is cut and the same departure approached, and the
+    far-end via is an ordinary ``F.Cu``/``B.Cu`` through via: its barrel is copper on ``In1.Cu``
+    though that layer is not among the two it names.
+    """
+    text = via_held(text)
+    text = _swap(
+        text,
+        '\t\t(31 "B.Cu" signal)',
+        '\t\t(4 "In1.Cu" signal)\n\t\t(6 "In2.Cu" signal)\n\t\t(2 "B.Cu" signal)',
+    )
+    text = text.replace('(31 "B.Cu" signal)', '(2 "B.Cu" signal)')
+    text = text.replace(" smd rect ", " thru_hole rect ").replace(
+        '(layers "F.Cu" "F.Mask")', '(drill 0.3) (layers "*.Cu" "F.Mask")'
+    )
+    for tail in ("(width 0.5) (layer", "(width 0.25) (layer", "(width 0.2) (layer"):
+        text = text.replace(tail + ' "F.Cu")', tail + ' "In1.Cu")')
+    text = _swap(
+        text,
+        '(zone\n\t\t(net 3)\n\t\t(net_name "GND")\n\t\t(layer "F.Cu")',
+        '(zone\n\t\t(net 3)\n\t\t(net_name "GND")\n\t\t(layer "In1.Cu")',
+    )
+    return text.replace('(layer "B.Cu") (net 1)', '(layer "In2.Cu") (net 1)')
+
+
 def bare_end(text: str = BOARD) -> str:
     """``via_held`` without the far-end via: ``H``'s end is the approach's alone to hold."""
     return _swap(via_held(text), _HELD, "")
