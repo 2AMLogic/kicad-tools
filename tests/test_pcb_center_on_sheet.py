@@ -1387,11 +1387,6 @@ class TestFootprintZoneTranslates:
         assert translate_pcb_text(there, 6.5, 60.0) == KEEPOUT_MULTI
 
 
-needs_kicad = pytest.mark.skipif(
-    not shutil.which("kicad-cli"), reason="native DRC requires kicad-cli"
-)
-
-
 def _items_not_allowed(board: Path, report: Path) -> list[str]:
     """Descriptions of the items native DRC reports inside a rule area."""
     from kicad_tools.cli.runner import run_drc
@@ -1405,7 +1400,6 @@ def _items_not_allowed(board: Path, report: Path) -> list[str]:
     ]
 
 
-@needs_kicad
 @pytest.mark.parametrize(
     "board_text",
     [KEEPOUT_REPRO, KEEPOUT_REPRO.replace("(at 27 39)", "(at 27 39 90)")],
@@ -1413,6 +1407,10 @@ def _items_not_allowed(board: Path, report: Path) -> list[str]:
 )
 def test_native_drc_keeps_the_keepout_finding_across_centering(tmp_path: Path, board_text: str):
     """The issue's three commands: centering must not change what the keepout prohibits."""
+    # The session fixture puts the pinned Docker shim on PATH after collection.
+    if shutil.which("kicad-cli") is None:
+        pytest.skip("native DRC requires kicad-cli")
+
     before = tmp_path / "before.kicad_pcb"
     before.write_text(board_text)
     after = tmp_path / "after.kicad_pcb"
