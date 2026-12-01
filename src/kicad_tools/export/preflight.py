@@ -2494,6 +2494,7 @@ def _smd_land_pattern_finding(
     pcb: PCB | None = None,
     preset_plots_paste: bool = True,
     preset_name: str = "",
+    declares_limits: bool = False,
 ) -> dict:
     """Build one per-component SMD land-pattern finding (Issues #10505, #11021, #11122).
 
@@ -2546,7 +2547,7 @@ def _smd_land_pattern_finding(
             "status": "unassessed",
             "reason": "; ".join(reasons) if reasons else "unassessed",
         }
-        if pattern is not None and pattern.drawing_limits is not None:
+        if declares_limits or (pattern is not None and pattern.drawing_limits is not None):
             unassessed["edge_budget"] = _smd_edge_budget(
                 {"status": "unassessed", "reason": unassessed["reason"], "features": []}
             )
@@ -2866,6 +2867,20 @@ def _format_smd_edge_budget_mm(value: float) -> str:
     return f"{value:.{_SMD_LIMIT_DECIMALS}f}"
 
 
+def _smd_governing_first(findings: list[dict], board: dict | None) -> list[dict]:
+    """*findings* with the sites that set the board edge budget (or withhold it) first, order kept."""
+    if not isinstance(board, dict):
+        return findings
+    governing = {
+        *board.get("limiting_references", ()),
+        *board.get("failed_references", ()),
+        *board.get("unassessed_references", ()),
+    }
+    return [f for f in findings if f["reference"] in governing] + [
+        f for f in findings if f["reference"] not in governing
+    ]
+
+
 def smd_edge_budget_report_lines(data: dict | None, *, sites: bool = True) -> list[str]:
     """Human-readable lines for the Issue #11274 edge budget of an ``assembly_smd_land_pattern`` result.
 
@@ -2899,6 +2914,8 @@ def smd_edge_budget_report_lines(data: dict | None, *, sites: bool = True) -> li
         return lines
     limited = [f for f in (data or {}).get("components", []) if "edge_budget" in f]
     limited.sort(key=_smd_finding_sort_key)
+    # Abbreviation never hides the sites that set (or withhold) the board figure.
+    limited = _smd_governing_first(limited, board)
     for f in limited[:_SMD_EDGE_BUDGET_SITE_LINES]:
         lines.append(f"{_smd_finding_tag(f)}: {_format_smd_edge_budget(f)}")
     if len(limited) > _SMD_EDGE_BUDGET_SITE_LINES:
@@ -4651,6 +4668,7 @@ class PreflightChecker:
             pcb_mpn: str | None = None
             pattern: SmdLandPattern | None = None
             pattern_error: str | None = None
+            declares_limits = False
             if entry_pair is None:
                 pcb_mpn = footprint_mpn(fp.properties) or None
                 pattern_error = (
@@ -4664,6 +4682,7 @@ class PreflightChecker:
                     pattern_error = f"missing MPN on bom_entries assignment for {fp.reference}"
                 elif row in spec_errors.land_patterns:
                     pattern_error = spec_errors.land_patterns[row]
+                    declares_limits = row in spec_errors.limited_land_patterns
                 elif entry.land_pattern is not None:
                     pattern = entry.land_pattern
                 else:
@@ -4685,6 +4704,7 @@ class PreflightChecker:
                     pcb=self._pcb,
                     preset_plots_paste=preset_plots_paste,
                     preset_name=self.manufacturer,
+                    declares_limits=declares_limits,
                 )
             )
 
@@ -4755,9 +4775,11 @@ class PreflightChecker:
         if coverage_note:
             message += f". {coverage_note}"
 
-        lines = [
-            _format_smd_land_pattern_finding(f) for f in sorted(findings, key=_smd_finding_sort_key)
-        ]
+        ordered = sorted(findings, key=_smd_finding_sort_key)
+        if len(ordered) > 40:
+            # Truncation keeps the sites that govern the board edge budget visible.
+            ordered = _smd_governing_first(ordered, data.get("edge_budget"))
+        lines = [_format_smd_land_pattern_finding(f) for f in ordered]
         if len(lines) > 40:  # pragma: no cover - large boards
             lines = lines[:40] + [f"(and {len(lines) - 40} more components in data.components)"]
         lines.append(

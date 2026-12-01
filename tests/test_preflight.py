@@ -6126,6 +6126,62 @@ class TestPreflightSmdEdgeBudget:
             "board edge budget: none (nominal artwork outside its declared limits: R2)"
         ]
 
+    def test_a_site_whose_limited_pattern_was_dropped_withholds_the_board_budget(self, tmp_path):
+        """R2 declares limits but its drawing source is missing: unassessed, never an overstated board budget."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500)},
+                {"ref": "R2", "pads": _chip_pads(0.625, 0.800, 1.500)},
+            ],
+        )
+        r2 = _boundary_yaml("R2").replace(f'      source: "{_BOUNDARY_SOURCE}"\n', "")
+        assert r2 != _boundary_yaml("R2")
+        _write_lead_spec(tmp_path, _boundary_yaml("R1") + r2)
+
+        result = _run_smd_land_pattern(pcb)
+
+        by_ref = _by_reference(result)
+        assert by_ref["R2"]["status"] == "unassessed"
+        assert by_ref["R2"]["edge_budget"]["status"] == "unassessed"
+        assert result.data["edge_budget"]["max_edge_allowance_mm"] is None
+        assert result.data["edge_budget"]["unassessed_references"] == ["R2"]
+
+    def test_abbreviated_site_lines_keep_the_governing_site_visible(self):
+        """With more sites than the line cap, the site that sets the board budget is still listed."""
+
+        def site(ref, budget):
+            return {
+                "reference": ref,
+                "mpn": "M",
+                "status": "pass",
+                "edge_budget": {
+                    "basis": "derived_design_budget",
+                    "status": "pass",
+                    "max_edge_allowance_mm": budget,
+                    "limiting": [{"feature": "pad 1 width_mm", "bound": "max", "limit_mm": 0.8}],
+                    "failed": [],
+                    "reason": None,
+                },
+            }
+
+        components = [site(f"R{n}", 0.01) for n in range(1, 41)] + [site("R41", 0.005)]
+        data = {
+            "components": components,
+            "edge_budget": {
+                "basis": "derived_design_budget",
+                "max_edge_allowance_mm": 0.005,
+                "limiting_references": ["R41"],
+                "failed_references": [],
+                "unassessed_references": [],
+            },
+        }
+
+        report = smd_edge_budget_report_lines(data)
+
+        assert any(line.startswith("R41 ") for line in report)
+        assert report[-1] == "(and 1 more sites in data.components)"
+
     @pytest.mark.parametrize("limited", [True, False])
     def test_kct_export_text_prints_the_budget_on_a_passing_board(
         self, tmp_path, monkeypatch, capsys, limited
