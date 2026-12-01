@@ -38114,10 +38114,10 @@
             }
           },
           "gerber_sha256": {
-            "F.Mask": "ca0940f0dffe0dc9b1e82679c727e0afeedb4e1301f421cc98e4b74768740a0b",
-            "B.Mask": "f5e4509d63b4201644a8d8135ad24944cf40a3746edb6ffb71068b32c23e0683",
-            "F.Cu": "47dafb9ca6c878882a30c5bdef18aa5903ec5bd70aebe167acf48e856285e018",
-            "B.Cu": "8a455f1efd2fd275677fecdd1a229a9f7698078934588d66bda6461f72cb48bb"
+            "F.Mask": "c978d1389da8db3b3abaf6df56e3443c2d195a243d986c1d670894b84ea160c2",
+            "B.Mask": "17c748608820a1580c721bd6e32eefb499cbd40f9005e8bef0a0ca7bb47c7483",
+            "F.Cu": "0d21f17d4e165cb119ee1be6e912845c68c4842976b5bfa9598507c18057d7f7",
+            "B.Cu": "121e8fc72d9ccc5bd4b847520b7a6dd5061f14fb424c6e7d2fca92940a6b5b40"
           },
           "unsupported": [],
           "source_geometries": {}
@@ -49772,8 +49772,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "F.Mask": "ca0940f0dffe0dc9b1e82679c727e0afeedb4e1301f421cc98e4b74768740a0b",
-              "F.Cu": "47dafb9ca6c878882a30c5bdef18aa5903ec5bd70aebe167acf48e856285e018"
+              "F.Mask": "c978d1389da8db3b3abaf6df56e3443c2d195a243d986c1d670894b84ea160c2",
+              "F.Cu": "0d21f17d4e165cb119ee1be6e912845c68c4842976b5bfa9598507c18057d7f7"
             },
             "openings": [
               {
@@ -53706,8 +53706,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "B.Mask": "f5e4509d63b4201644a8d8135ad24944cf40a3746edb6ffb71068b32c23e0683",
-              "B.Cu": "8a455f1efd2fd275677fecdd1a229a9f7698078934588d66bda6461f72cb48bb"
+              "B.Mask": "17c748608820a1580c721bd6e32eefb499cbd40f9005e8bef0a0ca7bb47c7483",
+              "B.Cu": "121e8fc72d9ccc5bd4b847520b7a6dd5061f14fb424c6e7d2fca92940a6b5b40"
             },
             "openings": [
               {
