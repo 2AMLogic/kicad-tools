@@ -11541,6 +11541,9 @@ def _run_pour_oracle_stage(output_path: Path, *, args, quiet: bool = False, rout
             mask_entry_clearance=mask_request.policy.clearance_mm
             if mask_request and mask_request.policy
             else 0.0,
+            # Issue #9424: a weld via's ring keeps the checker's reach off its
+            # served pad's opening, by the least written move of the site.
+            own_pad_mask_clearance=_resolve_weld_mask_ring(args),
             refill=refill,
             # Issue #6374: new pour copper keeps each net's class clearance.
             net_class_map=_pour_closer_net_class_map(router, args),
@@ -12615,6 +12618,26 @@ def _resolve_route_mask_via_clearance(manufacturer, mask_guard) -> float | None:
         return None
     policy = request.policy
     return max(policy.clearance_mm, policy.warning_clearance_mm or 0.0)
+
+
+def _resolve_weld_mask_ring(args) -> float:
+    """The distance a weld via's annulus keeps from its served pad's opening.
+
+    Issue #9424.  ``kct check --mfr`` examines every conductor within the
+    cited policy's advisory tier (:func:`_resolve_route_mask_via_clearance`)
+    *plus the plot's construction budget* of an opening, so a weld seated at
+    a reserved site whose ring sits at the bare tier -- board 05's ``+5V``
+    via, 0.150 mm from U2/16's opening -- is a ``mask_to_copper`` warning.
+    The weld steps such a site outward by the least written move
+    (:func:`~kicad_tools.router.via_clearance.own_pad_ring_seats`) instead of
+    moving the reservation, which re-negotiates the whole board.  ``0`` keeps
+    the rule off (no manufacturer, no cited policy, or a board without one
+    margin).
+    """
+    from kicad_tools.router.via_clearance import same_net_pad_mask_ring_clearance
+
+    advisory = getattr(args, "_mfr_mask_via_clearance", None)
+    return 0.0 if advisory is None else same_net_pad_mask_ring_clearance(advisory)
 
 
 def _apply_manufacturer_trace_width_floor(args, pcb_path, *, quiet: bool = False) -> int:
