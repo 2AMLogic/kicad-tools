@@ -38,6 +38,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, TypeGuard
 
+from kicad_tools.schema.label import label_net_name
 from kicad_tools.schema.pcb import _find_all_footprints
 from kicad_tools.schematic.models.netlist_mixin import _component_root
 from kicad_tools.sexp import SExp, parse_file
@@ -462,12 +463,6 @@ def _iter_instance_symbols(sch_path: Path) -> Iterator[tuple[str, SymbolInstance
             yield renames.get(ref, ref), sym, visit
 
 
-def _label_net_name(text: str, sheet_path: str | None = None) -> str:
-    """Only the sheet hierarchy supplies path separators in a PCB net name."""
-    leaf = text.replace("/", "{slash}")
-    return leaf if sheet_path is None else f"{sheet_path}/{leaf}"
-
-
 def _sheet_net_identities(
     visit: _SheetVisit, priorities: dict[str, tuple[int, int, str]]
 ) -> dict[str, str]:
@@ -480,7 +475,7 @@ def _sheet_net_identities(
 
     def record(text: str, path: str | None, kind: int) -> None:
         if text:
-            name = _label_net_name(text, path)
+            name = label_net_name(text, path)
             identities[text] = name
             rank = (kind, depth, name)
             priorities[name] = min(priorities.get(name, rank), rank)
@@ -581,12 +576,12 @@ def _schematic_pin_to_net(sch_path: Path) -> dict[tuple[str, str], str | None]:
                 active.add(label.text)
                 point = (round(label.x, 2), round(label.y, 2))
                 ports.setdefault(visit, []).append(
-                    (point, _label_net_name(label.text, visit.sheet_path))
+                    (point, label_net_name(label.text, visit.sheet_path))
                 )
         for name, point in visit.parent_pins:
             if name in active:
                 ports.setdefault(visit.parent, []).append(
-                    (point, _label_net_name(name, visit.sheet_path))
+                    (point, label_net_name(name, visit.sheet_path))
                 )
 
     aliases: dict[str, str] = {}
@@ -725,6 +720,13 @@ def compare_netlists(sch_path: str | Path, pcb_path: str | Path) -> LVSResult:
 
     sch_map = _schematic_pin_to_net(sch_path)
     pcb_map = _pcb_pin_to_net(pcb_path)
+    return compare_pin_bindings(sch_map, pcb_map)
+
+
+def compare_pin_bindings(
+    sch_map: dict[tuple[str, str], str | None], pcb_map: dict[tuple[str, str], str | None]
+) -> LVSResult:
+    """Compare extracted per-pin net identities using the board LVS alias and partition rules."""
 
     # --- Vacuity guard (issue #4681, mirroring the copper leg's #4005
     #     guard): when the PCB side supplies **zero** net bindings — every

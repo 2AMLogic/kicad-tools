@@ -265,6 +265,7 @@ class ManufacturingResult:
     # the positional layout above is pinned by ``ManufacturingResult`` callers.
     harness_path: Path | None = None
     harness_wires: int = 0
+    assembly_variant: dict[str, str] | None = None
 
     @property
     def success(self) -> bool:
@@ -1132,6 +1133,9 @@ def _build_manifest(
         },
     }
 
+    if result.assembly_variant is not None:
+        manifest["assembly_variant"] = result.assembly_variant
+
     # Include preflight results if available
     if result.preflight_results:
         manifest["preflight"] = [pr.to_dict() for pr in result.preflight_results]
@@ -1886,7 +1890,7 @@ class ManufacturingPackage:
         self.manufacturer = manufacturer.strip().lower()
         self.config = config or ManufacturingConfig()
         # Issue #10431: the project's supplementary purchasing rows, resolved
-        # once per export by :meth:`_load_purchasing`.
+        # once per export by :meth:`_load_assembly_inputs`.
         self._purchasing: list[PurchasingEntry] | None = None
         self._prior_purchasing_digest: str | None = None
         # Issue #11188: the resolved harness wire list, frozen once per export
@@ -1961,8 +1965,8 @@ class ManufacturingPackage:
             self._prior_purchasing_digest = _previous_purchasing_digest(
                 out_dir, self.config.manifest_name
             )
-            self._load_purchasing(result)
             self._prior_harness_digest = _previous_harness_digest(out_dir)
+            self._load_assembly_inputs(result)
             self._prior_simulation_files = _previous_simulation_files(
                 out_dir, self.config.manifest_name
             )
@@ -3867,8 +3871,8 @@ class ManufacturingPackage:
 
         return True
 
-    def _load_purchasing(self, result: ManufacturingResult) -> None:
-        """Resolve the project's supplementary purchasing rows (Issue #10431).
+    def _load_assembly_inputs(self, result: ManufacturingResult) -> None:
+        """Read the assembly designation and supplementary purchasing rows from the selected spec.
 
         The rows come from the ``.kct`` spec the BOM overlay reads.  A row
         that fails validation refuses the export: a list that cannot be
@@ -3883,6 +3887,7 @@ class ManufacturingPackage:
         from pydantic import ValidationError
 
         from ..spec.parser import load_spec_data
+        from ..spec.schema import ProjectMetadata
         from .bom_spec_overlay import find_spec_file, load_assembly_spec
         from .harness import resolve_harness
 
@@ -3904,6 +3909,21 @@ class ManufacturingPackage:
                 declared = load_spec_data(spec_path)
             except (OSError, ValueError):
                 declared = {}
+            # An unrelated invalid section can prevent loading the full spec.
+            # Preserve the identity of a declared variant on that warning path.
+            project = declared.get("project")
+            if isinstance(project, dict) and project.get("variant") is not None:
+                identity = {
+                    key: project[key] for key in ("name", "revision", "variant") if key in project
+                }
+                try:
+                    result.assembly_variant = ProjectMetadata.model_validate(
+                        identity
+                    ).assembly_variant_record()
+                except ValidationError as variant_error:
+                    result.errors.append(
+                        f"Invalid assembly variant in {spec_path}: {variant_error}"
+                    )
             errors = exc.errors()
             if (
                 self._prior_purchasing_digest is None
@@ -3931,6 +3951,7 @@ class ManufacturingPackage:
                 exc,
             )
             return
+        result.assembly_variant = spec.project.assembly_variant_record()
         rows = spec.purchasing or []
         # The legacy trigger for the terminal map's board read, unchanged: a
         # row that lands or insulates a terminal.  A harness terminal (Issue

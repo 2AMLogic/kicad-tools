@@ -38,6 +38,7 @@ __all__ = [
     "SpecModel",
     "ProjectSpec",
     "ProjectMetadata",
+    "ProjectVariant",
     "ProjectArtifacts",
     "BuildConfig",
     "DesignIntent",
@@ -170,6 +171,17 @@ class BuildConfig(SpecModel):
     )
 
 
+class ProjectVariant(SpecModel):
+    """Designate an assembly independently of its design phase or release status."""
+
+    role: Literal["working", "comparison", "archived"]
+    label: str | None = Field(default=None, description="Display name for this assembly")
+
+    def designation(self) -> dict[str, str]:
+        """Fields shared by the status display and the portable manufacturing record."""
+        return self.model_dump(include={"role", "label"}, exclude_none=True)
+
+
 class ProjectMetadata(SpecModel):
     """Project metadata and identification."""
 
@@ -179,6 +191,13 @@ class ProjectMetadata(SpecModel):
     author: str | None = Field(default=None, description="Author name or email")
     description: str | None = Field(default=None, description="Brief project description")
     artifacts: ProjectArtifacts | None = Field(default=None, description="Project file paths")
+    variant: ProjectVariant | None = Field(default=None, description="Assembly designation")
+
+    def assembly_variant_record(self) -> dict[str, str] | None:
+        """Identify the assembly after its bundle leaves the project directory."""
+        if self.variant is None:
+            return None
+        return {"name": self.name, "revision": self.revision, **self.variant.designation()}
 
 
 class Interface(SpecModel):
