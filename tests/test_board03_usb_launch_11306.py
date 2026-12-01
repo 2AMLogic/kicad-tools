@@ -326,3 +326,21 @@ def test_record_names_the_derived_moves_and_the_controls():
         control = controls[name]
         assert control["gerber"]["regions_with_contacts"] == [47, 2]
         assert control["native_refilled"]["violations"] == 0
+
+
+def test_record_staircase_cleanup_names_its_points_in_sheet_coordinates():
+    """Issue #11400: ``detail`` and ``added`` of one record share a coordinate system.
+
+    The staged board's origin is (108.5, 57.5) mm; the cleanup record used to
+    list its added legs in sheet coordinates and the same points in ``detail``
+    board-relative.
+    """
+    record = json.loads(RECORD.read_bytes())
+    (cleanup,) = record["stages"]["repaired"]["actions"][1]["staircase_cleanup"]
+    first, second = cleanup["added"]
+    assert (first["start"], first["end"]) == ([138.5, 67.325], [139.3129, 66.5121])
+    assert (second["start"], second["end"]) == ([139.3129, 66.5121], [140.2879, 66.5121])
+    assert cleanup["detail"] == (
+        "replaced 7 segment(s) with 2: (138.500, 67.325) -> (139.313, 66.512) -> (140.288, 66.512)"
+    )
+    assert len(cleanup["removed"]) == 7 and cleanup["trimmed"] == []

@@ -1641,6 +1641,15 @@ class PourLinkCloser:
 
     #: Manufacturer mask-to-copper clearance for wide pour-pad entries (mm).
     mask_entry_clearance: float = 0.0
+    #: Issue #9424: the distance (mm) a weld via's annulus keeps from its
+    #: served pad's solder-mask opening (``run_stitch``'s
+    #: ``own_pad_mask_clearance``): the cited mask policy's advisory tier
+    #: plus the plot's construction budget and the writer's rounding guard
+    #: (:func:`~kicad_tools.router.via_clearance.same_net_pad_mask_ring_clearance`),
+    #: the reach ``kct check --mfr`` examines.  A reserved site whose ring is
+    #: short is seated at its least written outward step at the weld, so the
+    #: keep-out the route negotiated against does not move.  ``0`` disables.
+    own_pad_mask_clearance: float = 0.0
 
     # -- net-class clearance (Issue #6374) ----------------------------------------
 
@@ -2168,9 +2177,12 @@ class PourLinkCloser:
         only = frozenset(k for keys in pads_by_net.values() for k in keys)
         clearance = self.weld_clearance(pcb_path, pads_by_net)
 
+        # Issue #9424: the wide-entry guard and the own-pad ring both read the
+        # served pads' openings through the checker's own resolver.
+        wide_entry = trace_width > self.trace_width and self.mask_entry_clearance > 0
         lands = (
             _weld_pad_openings(pcb_path, only)
-            if trace_width > self.trace_width and self.mask_entry_clearance
+            if wide_entry or self.own_pad_mask_clearance > 0
             else {}
         )
 
@@ -2191,7 +2203,7 @@ class PourLinkCloser:
                 offset=self.weld_offset,
                 escape_distance=self.weld_escape_distance,
                 trace_width=width,
-                entry_lands=lands,
+                entry_lands=lands if wide_entry else {},
                 mask_entry_clearance=self.mask_entry_clearance,
                 avoid_pad_overlap=self.avoid_via_in_pad,
                 only_pads=pads,
@@ -2207,6 +2219,8 @@ class PourLinkCloser:
                 same_net_pad_gap_mm=self.same_net_pad_gap_mm,
                 same_net_trace_gap_mm=self.same_net_trace_gap_mm,
                 pad_escape_class=pad_escape_class,
+                own_pad_mask_clearance=self.own_pad_mask_clearance,
+                own_pad_openings=lands if self.own_pad_mask_clearance > 0 else None,
             )
 
         force: frozenset[str] = frozenset()
@@ -2346,6 +2360,16 @@ class PourLinkCloser:
         a path the net-class agreement audit judges a pad escape
         (:func:`~kicad_tools.validate.rules.netclass_agreement.pad_escape_lands`).
         Nothing is written below the class width beyond that reach.
+
+        Issue #11374: a pad wider than the neck can also leave along an
+        off-centre exit line, so once every centre ray is dead the same probe
+        runs from origins sampled across the pad's width (nearest the centre
+        first).  Board 04's C11.2 (1.0 mm land) has no centre exit at all --
+        C15.1 sits 0.10 mm left of its axis and the OSC_IN escape 0.30 mm
+        right -- and only the line 0.30 mm off centre reaches the back-side
+        plane.  The probed leg is judged outside the pad's own land only: the
+        copper inside it is the pad's, and a neighbour that already clears the
+        pad cannot be crowded by it.
         """
         from shapely.geometry import LineString, Point
         from shapely.ops import unary_union
@@ -2373,9 +2397,6 @@ class PourLinkCloser:
         centre = Point(cx, cy)
         if not land.covers(centre):
             return None
-        start = LinkTerminal(
-            pad_terminal.label, pad_terminal.point, {pad_layer: centre.buffer(0.01)}
-        )
         targets = {
             layer: geom
             for layer, geom in target.layers.items()
@@ -2407,48 +2428,82 @@ class PourLinkCloser:
                 return None
             return route
 
-        dead: set[int] = set()  # rays the neck-width leg can no longer leave along
-        for k in range(1, int(reach / g) + 2):
-            step = round(k * g, 2)
-            for r, (dx, dy) in enumerate(
-                ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
-            ):
-                if r in dead:
-                    continue
-                cand = (round(cx + dx * step, 2), round(cy + dy * step, 2))
-                if math.hypot(cand[0] - cx, cand[1] - cy) > reach:
-                    dead.add(r)
-                    continue
-                leg = LineString([(cx, cy), cand])
-                if any(mask.intersects(leg) for mask in leg_masks):
-                    dead.add(r)
-                    continue
-                point = Point(cand)
-                if own is not None and own.covers(point):
-                    landing = LinkTerminal("neck:land", cand, {pad_layer: point.buffer(0.01)})
-                    route = accepted(
-                        route_link(
-                            pcb,
-                            net_number,
-                            net,
-                            start,
-                            landing,
-                            neck_rules,
-                            model=model,
-                            allowed_layers=(pad_layer,),
-                        )
-                    )
-                    if route is not None:
-                        return route
-                if any(mask.covers(point) for mask in via_masks):
-                    continue
-                for layer, geom in other.items():
-                    if not geom.covers(point):
+        rays = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
+
+        def probe(origin: tuple[float, float]) -> Any | None:
+            """The nearest legal landing on a ray from ``origin``, or ``None``."""
+            ox, oy = origin
+            start = LinkTerminal(
+                pad_terminal.label, origin, {pad_layer: Point(origin).buffer(0.01)}
+            )
+            dead: set[int] = set()  # rays the neck-width leg can no longer leave along
+            for k in range(1, int(reach / g) + 2):
+                step = round(k * g, 2)
+                for r, (dx, dy) in enumerate(rays):
+                    if r in dead:
                         continue
-                    landing = LinkTerminal("neck:via", cand, {layer: point.buffer(0.01)})
-                    route = accepted(
-                        route_link(pcb, net_number, net, start, landing, neck_rules, model=model)
-                    )
+                    cand = (round(ox + dx * step, 2), round(oy + dy * step, 2))
+                    if math.hypot(cand[0] - ox, cand[1] - oy) > reach:
+                        dead.add(r)
+                        continue
+                    leg = LineString([origin, cand]).difference(land)
+                    if not leg.is_empty and any(mask.intersects(leg) for mask in leg_masks):
+                        dead.add(r)
+                        continue
+                    point = Point(cand)
+                    if own is not None and own.covers(point):
+                        landing = LinkTerminal("neck:land", cand, {pad_layer: point.buffer(0.01)})
+                        route = accepted(
+                            route_link(
+                                pcb,
+                                net_number,
+                                net,
+                                start,
+                                landing,
+                                neck_rules,
+                                model=model,
+                                allowed_layers=(pad_layer,),
+                            )
+                        )
+                        if route is not None:
+                            return route
+                    if any(mask.covers(point) for mask in via_masks):
+                        continue
+                    for layer, geom in other.items():
+                        if not geom.covers(point):
+                            continue
+                        landing = LinkTerminal("neck:via", cand, {layer: point.buffer(0.01)})
+                        route = accepted(
+                            route_link(
+                                pcb, net_number, net, start, landing, neck_rules, model=model
+                            )
+                        )
+                        if route is not None:
+                            return route
+            return None
+
+        route = probe((cx, cy))
+        if route is not None:
+            return route
+        # Issue #11374: the pad's other exit lines, at the writer's pitch, as
+        # far out as a neck-wide leg still lies within the land's extent.
+        bounds = land.bounds
+        spans = (
+            (bounds[2] - bounds[0]) / 2 - neck / 2,
+            (bounds[3] - bounds[1]) / 2 - neck / 2,
+        )
+        for k in range(1, int(max(spans) / g) + 1):
+            offset = round(k * g, 2)
+            for axis in (0, 1):
+                if offset > spans[axis]:
+                    continue
+                for sign in (1, -1):
+                    shifted = [cx, cy]
+                    shifted[axis] = round(shifted[axis] + sign * offset, 2)
+                    origin = (shifted[0], shifted[1])
+                    if not land.covers(Point(origin)):
+                        continue
+                    route = probe(origin)
                     if route is not None:
                         return route
         return None

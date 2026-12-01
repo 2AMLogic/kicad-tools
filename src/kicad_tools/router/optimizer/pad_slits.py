@@ -9,6 +9,7 @@ from itertools import pairwise
 from typing import TYPE_CHECKING
 
 from ..primitives import Pad, Route, Segment
+from ..via_clearance import MASK_CONSTRUCTION_BUDGET_MM
 
 if TYPE_CHECKING:
     from shapely.geometry.base import BaseGeometry  # type: ignore[import-untyped]
@@ -524,7 +525,7 @@ def adds_trace_gap(
     return worst(candidate) < edge
 
 
-_MASK_UNCERTAINTY_MM = 0.0101
+_MASK_UNCERTAINTY_MM = MASK_CONSTRUCTION_BUDGET_MM
 
 _MASK_ENTRY_PAD_KINDS = frozenset({"pad:rect", "pad:roundrect", "pad:circle", "pad:oval"})
 

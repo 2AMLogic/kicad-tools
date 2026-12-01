@@ -33,7 +33,7 @@
       },
       "gerber": {
         "contacts": 49,
-        "film_sha256": "9a71627f4e8b953734b711ae86a8492d8fe850b9d1fd068122d7b79922cd8ea7",
+        "film_sha256": "4a30645cf4cb460cc53a65248428db1ffb7b2ca6d7ac84d21567797c6fcddcbd",
         "ran": true,
         "regions_with_contacts": [
           47,
@@ -68,7 +68,7 @@
       },
       "gerber": {
         "contacts": 49,
-        "film_sha256": "78f7c24f0c6dce22006c767df3e682761ed60cd674ec64c708de8bb650a132da",
+        "film_sha256": "5f27c77051e81cdcf46397928c0c37079b7fcfc260cc1e6086a652e0aa2be405",
         "ran": true,
         "regions_with_contacts": [
           47,
@@ -86,21 +86,21 @@
       "sha256": "e6f64a30e062cd01b18dd3839c963b9e225c1229bdb9e23234fd4a3617db4903"
     }
   },
-  "elapsed_s": 294,
+  "elapsed_s": 214,
   "input": {
     "path": "staged/usb_joystick_routed.kicad_pcb",
     "sha256": "f697147bfb440fdd728eb7929ef08b5db811ef7c8aa11c360276fafcfe4060f9"
   },
   "issue": 11306,
-  "measured_at": "2026-12-01T12:23:48Z",
+  "measured_at": "2026-12-01T19:21:01Z",
   "producer": {
-    "dirty": true,
-    "head": "9f84c09ee407f48aa27bf7976f0c7c1d88731c56",
+    "dirty": false,
+    "head": "f36f6daebd6585e9b1b208531f7ba350064451c7",
     "script_sha256": "a9adc4c16cdb80615ac394891588e5b486f339d6ed993c7b2e9ef245488d15c9"
   },
   "routing_plan": {
     "path": "staged/rail-width-plan.json",
-    "sha256": "e87ca6d1670fd6e0595f8f46e8cb312b7ea584f76aa59688881648d36b479ccc"
+    "sha256": "915692636b2367188561eb1fbc785e83dd68c15eba403ca60ffc7d15ccd80220"
   },
   "schema": "board03-usb-launch-measurement/1",
   "stages": {
@@ -152,7 +152,7 @@
               "uuid": "ba99c74c-00bb-5495-92cc-402a838e54d5"
             }
           ],
-          "detail": "slid [USB_D+] via from (146.100, 64.700) to (145.550, 65.250) along its own track, its F.Cu track onto B.Cu from (146.925, 63.300); net length unchanged; 3 segment(s) / 2.520 mm off, (145.550, 65.250) via(s) on, 2.520 mm on; zone [GND] on F.Cu: 2 -> 2 pad-bearing pieces; 48 length-neutral slide(s) offered, the split replanned on 1 staged board(s) before one let a transfer join",
+          "detail": "slid [USB_D+] via from (146.100, 64.700) to (145.550, 65.250) along its own track, its F.Cu track onto B.Cu from (146.925, 63.300); net length unchanged; 3 segment(s) / 2.520 mm off, 1 via(s) at (145.550, 65.250), 2.520 mm on; zone [GND] on F.Cu: 2 -> 2 pad-bearing pieces; 48 length-neutral slide(s) offered, the split replanned on 1 staged board(s) before one let a transfer join",
           "layer": "F.Cu",
           "net": "USB_D+",
           "pieces_after": 2,
@@ -242,7 +242,7 @@
               "uuid": "49003928-cbc9-57c0-bfe4-3fb896912f96"
             }
           ],
-          "detail": "transferred [USB_CC1] from F.Cu to B.Cu, anchored on through-hole pad J1.A5: 12 segment(s) / 8.689 mm off, the far part of the cut one back on, (140.288, 66.512) via(s) on, 9.291 mm on; zone [GND] on F.Cu: 2 -> 1 pad-bearing pieces",
+          "detail": "transferred [USB_CC1] from F.Cu to B.Cu, anchored on through-hole pad J1.A5: 12 segment(s) / 8.689 mm off, the far part of the cut one back on, 1 via(s) at (140.288, 66.512), 9.291 mm on; zone [GND] on F.Cu: 2 -> 1 pad-bearing pieces",
           "layer": "F.Cu",
           "net": "USB_CC1",
           "pieces_after": 1,
@@ -413,7 +413,7 @@
       },
       "gerber": {
         "contacts": 49,
-        "film_sha256": "27fecbf412cea27c7385b97a2bb0969d6a4114f38ecfb1d52e3825293b8f3947",
+        "film_sha256": "a31d17b89244c277ed8b74cc32d964ed27c02d4366deddc1f40b8ffd1e9605d3",
         "ran": true,
         "regions_with_contacts": [
           47,
@@ -562,7 +562,7 @@
               "uuid": "ba99c74c-00bb-5495-92cc-402a838e54d5"
             }
           ],
-          "detail": "slid [USB_D+] via from (146.100, 64.700) to (145.550, 65.250) along its own track, its F.Cu track onto B.Cu from (146.925, 63.300); net length unchanged; 3 segment(s) / 2.520 mm off, (145.550, 65.250) via(s) on, 2.520 mm on; zone [GND] on F.Cu: 2 -> 2 pad-bearing pieces; 48 length-neutral slide(s) offered, the split replanned on 1 staged board(s) before one let a transfer join",
+          "detail": "slid [USB_D+] via from (146.100, 64.700) to (145.550, 65.250) along its own track, its F.Cu track onto B.Cu from (146.925, 63.300); net length unchanged; 3 segment(s) / 2.520 mm off, 1 via(s) at (145.550, 65.250), 2.520 mm on; zone [GND] on F.Cu: 2 -> 2 pad-bearing pieces; 48 length-neutral slide(s) offered, the split replanned on 1 staged board(s) before one let a transfer join",
           "layer": "F.Cu",
           "net": "USB_D+",
           "pieces_after": 2,
@@ -652,7 +652,7 @@
               "uuid": "49003928-cbc9-57c0-bfe4-3fb896912f96"
             }
           ],
-          "detail": "transferred [USB_CC1] from F.Cu to B.Cu, anchored on through-hole pad J1.A5: 12 segment(s) / 8.689 mm off, the far part of the cut one back on, (140.288, 66.512) via(s) on, 9.291 mm on; zone [GND] on F.Cu: 2 -> 1 pad-bearing pieces",
+          "detail": "transferred [USB_CC1] from F.Cu to B.Cu, anchored on through-hole pad J1.A5: 12 segment(s) / 8.689 mm off, the far part of the cut one back on, 1 via(s) at (140.288, 66.512), 9.291 mm on; zone [GND] on F.Cu: 2 -> 1 pad-bearing pieces",
           "layer": "F.Cu",
           "net": "USB_CC1",
           "pieces_after": 1,
@@ -701,7 +701,7 @@
                   "width": 0.2
                 }
               ],
-              "detail": "replaced 7 segment(s) with 2: (30.000, 9.825) -> (30.813, 9.012) -> (31.788, 9.012)",
+              "detail": "replaced 7 segment(s) with 2: (138.500, 67.325) -> (139.313, 66.512) -> (140.288, 66.512)",
               "kind": "rewrite_chain",
               "layer": "F.Cu",
               "net": "USB_CC1",
@@ -739,7 +739,7 @@
       },
       "gerber": {
         "contacts": 49,
-        "film_sha256": "af3a21aa407a3c98784f75f9c47048d2fcbf7f408f6499186a8453427e78c964",
+        "film_sha256": "d1ea0653c317bb880d2a4d735d5a1f83700e1ac2f011158658822e8cef5dad21",
         "ran": true,
         "regions_with_contacts": [
           49
