@@ -716,6 +716,17 @@ Shapes:
 |---|---|
 | `voltage-map-merge` | Success: `{"command": "voltage-map-merge", "inputs": [path, …], "output", "nets", "pair_bounds", "route_understated_pairs": [{nets, census_dv, route_dv}], "success": true}` — `nets` / `pair_bounds` count the written envelope's non-reserved net keys and generated `_pair_bounds` entries; `route_understated_pairs` carries the pairs the stderr warning names (the #4411 signed-collapse route-consumer gap), so machine consumers need not scrape stderr. Failure: `{"command": "voltage-map-merge", "error", "success": false}` with unchanged exit codes — including a scenario that spells one net two ways normalising together (`/VCC` and `VCC`), which is refused naming both spellings instead of silently dropping one potential (issue #9665) |
 
+### `kct transient-rearm-check` document
+
+`kct transient-rearm-check CAPTURE.csv RULE.json [--format text|json]`
+(Issue #11278) checks a time-aligned CSV capture for a fresh command edge on
+each channel's own command signal after every fault re-arm, against a rule
+file that declares the fault, arm, channels and timing tolerance. Shapes:
+
+| Command | Document |
+|---|---|
+| `transient-rearm-check` | Success: `{"command": "transient-rearm-check", "capture": {path, sha256, rows, signals}, "rule": {path, sha256, fault, arm, channels, timing_tolerance_s}, "conventions": {crossing_time, rows}, "epochs": [{epoch, fault_time_s, fault_row, arm_time_s, arm_row, end_time_s, end_row, channels: [{channel, verdict, reason, detail, fault_time_s, arm_time_s, command_time_s, command_row, output_time_s, output_row, command_in_epoch, command_held_from_capture_start, indeterminate_edge, sample_interval_s: {arm, command}, crossing_rows: {fault, arm, command, output}, witness: [{row, time_s, fault, arm, command, output}]}]}], "summary": {epochs, channels, pass, fail, indeterminate, not_enabled}, "verdict", "exit_code", "success": true}` — `verdict` is `fail` | `indeterminate` | `pass` (a fail outranks an indeterminate) and `exit_code` equals the process exit code: 0 when every enabled channel passes, 1 on any `fail`, 2 when nothing fails but a channel is `indeterminate`. Row indices are 0-based data rows; crossing times are the later sample of the inactive→active pair. Failure: `{"command": "transient-rearm-check", "error", "success": false}` with exit 1 — a refused rule or capture produces no report |
+
 ### `kct creepage-coverage` document
 
 `kct creepage-coverage OLD NEW --peers peers.json [--pair-groups G]

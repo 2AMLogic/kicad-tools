@@ -421,6 +421,11 @@ def _dispatch_command(args) -> int:
 
         return run_voltage_map_merge_command(args)
 
+    elif args.command == "transient-rearm-check":
+        from .commands.transient_rearm_check import run_transient_rearm_check_command
+
+        return run_transient_rearm_check_command(args)
+
     elif args.command == "sch":
         from .commands.schematic import run_sch_command
 

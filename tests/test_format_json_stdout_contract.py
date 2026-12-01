@@ -84,6 +84,11 @@ CONTRACT_ARGV: dict[str, list[str]] = {
     # Issue #9582: deliberately-absent inputs walk the JSON error path
     # ({"error": ..., "success": false}); no fixture files needed.
     "voltage-map-merge": ["{dir}/missing_a.json", "{dir}/missing_b.json", "-o", "{dir}/env.json"],
+    # Issue #11278: the real report (one stale channel, one fresh), not the error path.
+    "transient-rearm-check": [
+        "{fixtures}/rearm_edges/two_channel.csv",
+        "{fixtures}/rearm_edges/two_channel.json",
+    ],
     # -- sch family ---------------------------------------------------------
     "sch summary": ["{sch}"],
     "sch hierarchy": ["{sch}"],
@@ -731,6 +736,14 @@ def _check_zones_fill_doc(doc: dict) -> None:
     assert doc.get("filled") is True, doc
 
 
+def _check_transient_rearm_doc(doc: dict) -> None:
+    """Issue #11278: the real per-channel report, not the refusal document."""
+    assert doc.get("success") is True, doc
+    assert doc.get("verdict") == "fail" and doc.get("exit_code") == 1, doc
+    reasons = {c["channel"]: c["reason"] for c in doc["epochs"][0]["channels"]}
+    assert reasons == {"A": "fresh_command", "B": "stale_command"}, doc
+
+
 @pytest.mark.parametrize(
     ("command", "key"), [("extract-package", "packages"), ("suggest-footprint", "results")]
 )
@@ -760,6 +773,7 @@ _CONTENT_CHECKS: dict[str, Callable[[dict], None]] = {
     "datasheet suggest-footprint": _check_footprint_suggestions_doc,
     "render": _check_render_doc,
     "zones fill": _check_zones_fill_doc,
+    "transient-rearm-check": _check_transient_rearm_doc,
 }
 
 

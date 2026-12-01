@@ -36,6 +36,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `finished-width` | Screen nominal and maximum finished track widths for physical and voltage-dependent spacing, and re-resolve declared current paths across finished widths |
 | | `creepage-export-rules` | Export voltage-domain netclasses + pairwise HV clearance rules so kicad-cli DRC enforces creepage |
 | | `creepage-coverage` | Coverage preflight for a grouped creepage review of a board revision: changed-copper nets and the changed-net/peer pairs a `--pair-groups` selection never requests |
+| | `transient-rearm-check` | Check a time-aligned transient capture for a fresh command edge on each channel after every fault re-arm (edge ordering, not level sampling) |
 | | `validate` | Validation tools (schematic-to-PCB sync) |
 | | `validate-footprints` | Validate footprints for pad spacing issues |
 | | `net-status` | Report net connectivity status for a PCB |
@@ -3903,6 +3904,91 @@ Every required pair the selection leaves without a measurement is reported with 
 Repeat `--state NAME=FILE` to name each operating state (`kct creepage --voltage-map` format); a `missing_voltage` pair lists the states it applies to, the other reasons apply to every selected state. Without `--state` no potential is checked.
 
 Exit 0 means the check ran, also when pairs are missing, so an intentional partial screen keeps working; the text report says `COMPLETE` or `INCOMPLETE` either way. `--fail-on-missing` exits 2 instead when any pair is missing, for CI. Exit 1 means an input could not be read. `--format json` carries `changed_nets`, `required_pairs` and `missing_pairs` (see [Machine output](machine-output.md)).
+
+---
+
+### `transient-rearm-check`
+
+Check a time-aligned transient capture for a **fresh command edge on each
+channel after every fault re-arm** (Issue #11278). Level checks at fixed
+offsets pass a capture in which a gate command was already high *before* the
+re-arm: the permit rises, both driver inputs reach 3.3 V, and nothing shows
+that one channel never produced its own edge. This command applies a declared
+rule to the order of transitions instead. It is read-only and applies no
+electrical judgement: thresholds, polarity, propagation budget and timing
+tolerance come only from the rule file, and the report records the sha256 of
+both inputs.
+
+```bash
+kct transient-rearm-check capture.csv rearm.json
+kct transient-rearm-check capture.csv rearm.json --format json
+```
+
+The capture is a CSV with a strictly increasing `time_s` column and one named
+column per signal (unreferenced columns are ignored). The rule has no optional
+fields:
+
+```json
+{
+  "fault": {"signal": "TRIP", "threshold": 1.5, "polarity": "active_high"},
+  "arm": {"signal": "PERMIT", "threshold": 1.5, "polarity": "active_high"},
+  "channels": [
+    {"name": "A",
+     "command": {"signal": "CMD_A", "threshold": 1.6, "polarity": "active_high"},
+     "output":  {"signal": "DRV_A", "threshold": 2.0, "polarity": "active_high"},
+     "max_propagation_s": 2e-07}
+  ],
+  "timing_tolerance_s": 2e-08
+}
+```
+
+Semantics:
+
+- A **crossing** is the sample pair across which a signal moves from the
+  inactive to the active side of its threshold (`>` for `active_high`, `<` for
+  `active_low`; a sample exactly at the threshold is inactive). The crossing
+  time is the **later** sample of the pair; nothing is interpolated. A signal
+  already active at the first sample has no crossing and is reported as held
+  from capture start.
+- An **epoch** begins at each arm crossing that follows a fault assertion (or
+  at the first arm crossing when the capture holds no fault). The next fault
+  assertion closes it, so a command seen in one epoch never counts for a
+  later one.
+- A channel is **enabled** in an epoch when its output crosses at or after the
+  arm inside the epoch. An output that never does is `not_enabled`, which is
+  not a failure.
+- An enabled channel needs a command crossing on its **own** command signal
+  inside the epoch, and its output must follow that crossing within
+  `max_propagation_s`.
+
+Per epoch and channel the report gives `fault_time_s`, `arm_time_s`,
+`command_time_s` and `output_time_s` (with row indices), a `verdict` in
+`pass` | `fail` | `indeterminate` | `not_enabled`, a `reason`, and a
+`witness`: the actual capture rows bracketing each crossing.
+
+| Verdict | Reason | Meaning |
+|---|---|---|
+| `pass` | `fresh_command` | The channel's own command crossed after the arm, outside the tolerance, and the output followed within `max_propagation_s` |
+| `fail` | `stale_command` | The command was already active at the arm (it crossed before the arm, or was high from capture start) and never rose again in the epoch; an edge on another channel does not clear it |
+| `fail` | `output_before_command` | The output went active with no command transition in the epoch, or before the fresh command edge |
+| `fail` | `output_late` | The output followed the command later than `max_propagation_s` |
+| `indeterminate` | `within_tolerance` | The command crossing is within `timing_tolerance_s` of the arm crossing, so their order cannot be resolved |
+| `indeterminate` | `sample_interval_exceeds_tolerance` | The median sample interval around the arm (`indeterminate_edge: "arm"`) or the command edge (`"command"`) is wider than `timing_tolerance_s`; capture finer or widen the tolerance |
+| `not_enabled` | `output_never_active` | The output never went active in the epoch; it does not count toward the exit code |
+
+`indeterminate` is never a pass. Because a declared tolerance is a demand on
+resolution, a capture sampled coarser than the tolerance around either edge is
+reported `indeterminate` even when the command is obviously late; a tolerance
+of 0 therefore cannot be resolved by any sampled capture.
+
+Refusals -- an unknown or duplicate signal name, a non-numeric or non-finite
+value, a non-monotonic or duplicate `time_s`, fewer than two rows, any missing
+rule field, a negative tolerance or propagation budget, or a duplicate channel
+name -- exit 1 with `{"error": ..., "success": false}` and no report. Exit 0
+only when every enabled channel in every epoch passes; 1 on any `fail`;
+2 when nothing fails but a verdict is `indeterminate`. `--format json` emits
+the whole report as one document (see
+[Machine output](machine-output.md)).
 
 ---
 
