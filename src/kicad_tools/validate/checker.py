@@ -34,7 +34,7 @@ from .rules.pour_slot import PourSlotClearances, PourSlotRule
 from .rules.redundant_copper import RedundantCopperRule
 from .rules.reinforcement_courtyard import ReinforcementCourtyardRule
 from .rules.reinforcement_incomplete import ReinforcementIncompleteRule
-from .rules.silkscreen import check_all_silkscreen
+from .rules.silkscreen import check_all_silkscreen, check_silk_body_visibility
 from .rules.via_in_pad import ViaInPadRule
 from .rules.zone_fill import IsolatedCopperRule, ZoneFillRule
 from .violations import (
@@ -2263,8 +2263,40 @@ class DRCChecker:
         """
         return self._absolutize(
             check_all_silkscreen(
-                self.pcb, self.design_rules, suppress_library=self.suppress_library
+                self.pcb,
+                self.design_rules,
+                suppress_library=self.suppress_library,
+                envelopes=self.body_envelopes,
             )
+        )
+
+    def check_silk_body_visibility(self) -> DRCResults:
+        """Check that polarity marks, references and legends clear each declared body.
+
+        Issue #11237.  For every entry of the loaded ``.body_envelopes.json``
+        sidecar (the ``body_envelopes`` constructor kwarg), resolves the
+        declared maximum body circle into the board frame with #11232's
+        resolver (rotation and back-side mirror included) and measures how
+        far the required silk on that side -- reference text, the radial
+        ``+`` beside pad 1 and any ``legends`` text -- reaches inside it,
+        after the entry's ``play_mm`` of hole play (``silk_body_visibility``;
+        ``actual_value`` is the covered depth in mm, error under
+        ``silk_under_body_is_error`` and a warning elsewhere).  A body with no
+        required silk on its side is ``silk_body_visibility_unverifiable``,
+        never a pass, and one ``silk_body_visibility_summary`` info finding
+        states ``N declared / M evaluated / K required inks checked``.  With
+        no sidecar the rule evaluates nothing.
+
+        This also runs inside :meth:`check_silkscreen`, which is the
+        ``CHECK_ALL_METHODS`` entry; the method exists for a targeted run
+        and is deliberately not a second entry there.
+
+        Returns:
+            DRCResults containing hidden-ink findings, unverifiable warnings
+            and one summary info finding.
+        """
+        return self._absolutize(
+            check_silk_body_visibility(self.pcb, self.design_rules, envelopes=self.body_envelopes)
         )
 
     def check_pin1_markers(self) -> DRCResults:
