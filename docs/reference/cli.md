@@ -2901,12 +2901,74 @@ the wire gauge (`anchor_drill_for_awg`; 16 AWG when absent). Per single-layer le
 |---|---|
 | `a` | the leg does not have exactly two anchors (holes of the anchor drill on the leg), one within the end window of each leg end (distance to the edge of the end copper + end offset 1.0 mm + 2.0 mm nudge + anchor radius) |
 | `b` | the leg between the anchors is not covered by a continuous mask opening on its side (collinear pieces are unioned; 0.05 mm tolerance) |
-| `c` | an anchor via is tented on either side |
+| `c` | an anchor via is tented on either side, or a declared anchor pad's annulus is mask-covered on either side |
 | `d` | the path changes layer through a via whose drill is smaller than the anchor drill (layer-change record of `current-paths-audit`) |
 | `stray` | an anchor-sized via on the net is at no leg end |
+| `hole` | a declared anchor does not resolve to exactly one plated hole of its path's net, is at no leg end, or fails a physical check of its declared finished interval (#11290) |
 
 Inner-layer legs have no solder mask, so `b`/`c` are skipped for them. Each
 finding names the net, layer, leg and sub-check, with sheet-absolute coordinates.
+
+**Declared finished-hole anchors (#11290).** The anchor drill is the one
+slip-fit value `kct pcb reinforce` generates, so a wire terminating on native
+plated component pads -- whose finished diameter the fabricator controls by a
+pad-hole tolerance instead -- reported no anchors. A path may declare those
+holes as its anchors with `reinforcement_anchors`, each naming a component pad
+(`ref`/`pad`) or a via (`at`, a sheet `[x, y]` as the sidecar's `anchors`
+record it) and the `finished_hole_mm: [min, max]` interval the supplier holds
+it to:
+
+```json
+{
+  "paths": [
+    {
+      "name": "BATT_TRUNK",
+      "net": "/BATT",
+      "source": {"ref": "J1", "pad": "1"},
+      "sink": {"ref": "J2", "pad": "1"},
+      "continuous_a": 20.0,
+      "reinforcement_eligible": true,
+      "reinforcement_anchors": [
+        {"ref": "J1", "pad": "1", "finished_hole_mm": [1.52, 1.73],
+         "max_hole_gap_mm": 0.45},
+        {"ref": "J2", "pad": "1", "finished_hole_mm": [1.52, 1.73],
+         "max_hole_gap_mm": 0.45}
+      ]
+    }
+  ]
+}
+```
+
+The rule resolves each declaration against the board and, for one at a leg
+end, judges that interval instead of the generated drill -- the hole is
+matched by identity and position, never by drill, and never excluded for
+being the copper the leg ends on:
+
+* **gauge fit**: the interval's minimum must admit the bare wire;
+* **maximum allowed clearance**: its maximum must not exceed the wire by more
+  than `max_hole_gap_mm` (diametral); absent, the generated anchor's slip-fit
+  gap (0.125 mm) stands, so an oversized hole does not pass unless the
+  project allows it;
+* **exposed annulus**: the copper left around the maximum finished hole must
+  meet `min_annular_ring_mm`, and the pad must be mask-open on both faces
+  (sub-check `c`);
+* **remaining web**: the web to every other drill on the board, measured at
+  the maximum finished hole (the neighbour at its nominal drill), must meet
+  `min_hole_to_hole_mm`;
+* the board's nominal drill must lie inside the interval (a declaration that
+  describes another hole is stale), and no other drilled feature may share the
+  anchor's centre: a component pad exports as `ComponentDrill` and a via as
+  `ViaDrill`, and a fabricator that controls pad-hole diameter may resize the
+  latter.
+
+`hole_control` names what holds the diameter: `"component_pad"` (the default,
+a fabricator's pad-hole tolerance) or `"supplier_agreement"` with the
+`agreement` that names it -- the only control a via may be declared with, and
+the parser rejects anything else. A declaration that names no pad, matches
+more than one, sits on another net or at no leg end is a `hole` finding, never
+a silent skip; a declared anchor at an end supersedes the generated-anchor
+search there. Every `hole` finding records the control and the values each
+comparison used. A sidecar without declarations is checked exactly as before.
 
 **Severity / waiver rule.** A finding is an **error** when its net carries an
 `ampacity` or `path_ampacity` waiver in `.kct_waivers.json` whose `reason`
