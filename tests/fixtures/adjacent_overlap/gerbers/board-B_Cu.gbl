@@ -1,0 +1,14 @@
+%TF.GenerationSoftware,KiCad,Pcbnew,10.0.6*%
+%TF.FileFunction,Copper,L4,Bot*%
+%TF.FilePolarity,Positive*%
+%FSLAX46Y46*%
+%MOMM*%
+%LPD*%
+G01*
+%ADD10C,0.300000*%
+%TO.N,HV_NEG*%
+D10*
+X2150000Y3000000D02*
+X2150000Y-1000000D01*
+%TD*%
+M02*
