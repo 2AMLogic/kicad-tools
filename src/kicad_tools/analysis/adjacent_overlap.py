@@ -438,17 +438,26 @@ def review_adjacent_overlaps(
     """
     from shapely.ops import unary_union  # type: ignore[import-untyped]
 
+    from ..core.layers import COPPER_LAYER_ORDER, is_declared_copper_layer
     from ..physics.stackup import Stackup
     from ..schema.pcb import PCB as Board
 
     board = Board.load(pcb) if isinstance(pcb, (str, Path)) else pcb
-    order = tuple(copper.name for copper in board.copper_layers)
+    stack = Stackup.from_pcb(board)
+    if stack.has_explicit_data and stack.copper_layers:
+        order = tuple(copper.name for copper in stack.copper_layers)
+    else:
+        enabled = {
+            copper.name
+            for copper in board.layers.values()
+            if is_declared_copper_layer(copper.name, copper.type)
+        }
+        order = tuple(name for name in COPPER_LAYER_ORDER if name in enabled)
     if layer is not None and layer not in order:
         raise ValueError(
             f"{layer!r} is not a copper layer of this board; "
             f"copper layers: {', '.join(order) or 'none'}"
         )
-    stack = Stackup.from_pcb(board)
     coppers = _load_copper(_members(gerbers), order)
     states = tuple(manifest.states.values())
     review = AdjacentOverlapReview(
@@ -614,7 +623,15 @@ def _dielectric(stack: Stackup, above: str, below: str) -> Dielectric:
     if absent:
         return Dielectric(None, (), UNKNOWN, f"{', '.join(absent)} is not in the board stackup")
     low, high = sorted((positions[above], positions[below]))
-    dielectric = [ply for ply in stack.layers[low + 1 : high] if ply.is_dielectric]
+    between = stack.layers[low + 1 : high]
+    if any(ply.is_copper for ply in between):
+        return Dielectric(
+            None,
+            (),
+            UNKNOWN,
+            f"{above} and {below} are not adjacent in the board stackup",
+        )
+    dielectric = [ply for ply in between if ply.is_dielectric]
     if not dielectric:
         return Dielectric(
             None,
@@ -710,12 +727,14 @@ def _claims(name: str, text: str, order: Sequence[str]) -> tuple[frozenset[str],
             elif parts[1] == "bot":
                 index = len(order) - 1
             elif inner := re.fullmatch(r"in(\d+)", parts[1]):
-                index = int(inner[1])
+                index = (
+                    order.index(f"In{int(inner[1])}.Cu") if f"In{int(inner[1])}.Cu" in order else -1
+                )
             else:
                 index = -1
             if 0 <= index < len(order):
                 declared.add(order[index])
-        if claimed and declared and claimed != declared:
+        if claimed and declared != claimed:
             # The member stays with the layer its name claims, which reports it.
             return frozenset(claimed), (
                 f"FileFunction is {function[1]}, not the layer its name claims"

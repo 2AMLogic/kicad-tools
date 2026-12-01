@@ -30,6 +30,7 @@ from kicad_tools.analysis.adjacent_overlap import (
     UNATTRIBUTED_COPPER,
     UNKNOWN,
     UNKNOWN_POTENTIAL,
+    _claims,
     review_adjacent_overlaps,
 )
 from kicad_tools.analysis.component_stress import OperatingStateManifest
@@ -717,3 +718,82 @@ def test_cli_refuses_input_the_review_cannot_run_on(tmp_path, capsys):
     assert "Expected .kicad_pcb file" in capsys.readouterr().err
     assert main([*base, "--net", NET, "--format", "json"]) == 0
     assert json.loads(capsys.readouterr().out)["selected_net"] == NET
+
+
+# --------------------------------------------------------------------------- layer order, In2.Cu
+
+
+def _in2_subject_members() -> dict[str, str]:
+    """The plots with the SENSE strip moved onto In2.Cu (B.Cu keeps its HV_NEG crossing)."""
+    members = plots()
+    gerber = Gerber("In2.Cu")
+    gerber.net(NET)
+    gerber.stroke((0.5, Y), (9.5, Y), STRIP)
+    gerber.reset()
+    members[member("In2.Cu")] = gerber.text()
+    return members
+
+
+def test_in2_cu_subject_is_measured_against_in1_cu_and_b_cu(tmp_path):
+    pcb, gerbers, _ = save(tmp_path, _in2_subject_members())
+    found = review(gerbers, pcb, layer="In2.Cu")
+
+    assert [n.layer for n in found.neighbors] == ["In1.Cu", "B.Cu"]
+    assert neighbor(found, "In1.Cu").dielectric.thickness_mm == 1.0
+    assert neighbor(found, "B.Cu").dielectric.thickness_mm == 0.2
+    (back,) = neighbor(found, "B.Cu").overlaps
+    assert back.net == "HV_NEG" and back.layer == "B.Cu"
+    assert back.area_mm2 == pytest.approx(0.072, abs=1e-9)
+
+
+@pytest.mark.parametrize("kind", ["mixed", "layer-ids"])
+@pytest.mark.parametrize("stackup", ["explicit", "none"])
+def test_copper_order_is_physical_for_mixed_layers_and_kicad_layer_id_order(
+    tmp_path, kind, stackup
+):
+    pcb, gerbers, _ = save(tmp_path, stackup=stackup)
+    text = pcb.read_text()
+    declared = """\
+		(0 "F.Cu" signal)
+		(1 "In1.Cu" signal)
+		(2 "In2.Cu" power)
+		(31 "B.Cu" signal)
+"""
+    if kind == "mixed":
+        replacement = declared.replace('(2 "In2.Cu" power)', '(2 "In2.Cu" mixed)')
+    else:
+        replacement = """\
+		(0 "F.Cu" signal)
+		(2 "B.Cu" signal)
+		(4 "In1.Cu" signal)
+		(6 "In2.Cu" power)
+"""
+    assert declared in text
+    pcb.write_text(text.replace(declared, replacement))
+
+    found = review(gerbers, pcb, layer="In2.Cu" if kind == "mixed" else "In1.Cu")
+    assert found.copper_order == ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")
+    subject = review(gerbers, pcb, layer="In1.Cu")
+    assert [n.layer for n in subject.neighbors] == ["F.Cu", "In2.Cu"]
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "%TF.FileFunction,Soldermask,Top*%\n",
+        "%TF.FileFunction,Copper,L5,Inr*%\n",
+    ],
+)
+def test_a_contradicting_file_function_is_a_mismatch(text):
+    order = ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")
+    claimed, why = _claims("board-In2_Cu.g2", text, order)
+    assert claimed == frozenset({"In2.Cu"}) and why is not None
+
+
+def test_inner_file_function_names_its_layer_not_a_position():
+    claimed, why = _claims("plot.gbr", "%TF.FileFunction,Copper,In1*%\n", ("F.Cu", "B.Cu"))
+    assert claimed == frozenset() and why is None
+    claimed, why = _claims(
+        "plot.gbr", "%TF.FileFunction,Copper,In2,Inr*%\n", ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu")
+    )
+    assert claimed == frozenset({"In2.Cu"}) and why is None
