@@ -1,0 +1,58 @@
+{
+  "source": "https://jlcpcb.com/help/article/jlcpcb-copper-weight",
+  "retrieved": "2026-11-30",
+  "page_updated": "Nov 10, 2026",
+  "what": "JLCPCB Copper Weight (Thickness) Guide, the second manufacturer copper reference named in Issue #10925. Cell text is verbatim (whitespace-normalised). Its 2 oz design-rule figure (0.16 mm, 'Any layer FR4') matches the capability page's 2-layer row; the capability page's Multilayer row (0.15 mm) governs the four-layer construction entries, as it did for the 2 oz profile floor in Issue #8865.",
+  "available_copper_weights": [
+    {
+      "pcb_type": "FR4 PCB",
+      "layer": "Outer layer",
+      "available_copper_weight": "1oz, 2oz (standard)",
+      "notes": "Heavier options for 2-layer only"
+    },
+    {
+      "pcb_type": "FR4 PCB",
+      "layer": "2-layer FR4 only",
+      "available_copper_weight": "2.5oz, 3.5oz, 4.5oz",
+      "notes": "Special high-current designs"
+    },
+    {
+      "pcb_type": "FR4 PCB",
+      "layer": "Inner layer",
+      "available_copper_weight": "0.5oz (default), 1oz, 2oz",
+      "notes": "Availability depends on total layers and overall thickness"
+    }
+  ],
+  "design_rules_min_trace_width_space": [
+    {
+      "copper_weight": "1oz",
+      "applicable_pcb_type": "1–2 layers FR4",
+      "min_trace_width_space": "0.10 mm (4 mil)"
+    },
+    {
+      "copper_weight": "0.5oz or 1oz",
+      "applicable_pcb_type": "≥ 4 layers FR4",
+      "min_trace_width_space": "0.09 mm (3.5 mil); 3 mil available with extra cost"
+    },
+    {
+      "copper_weight": "2oz",
+      "applicable_pcb_type": "Any layer FR4",
+      "min_trace_width_space": "0.16 mm (6.5 mil)"
+    },
+    {
+      "copper_weight": "2.5oz",
+      "applicable_pcb_type": "2-layer FR4",
+      "min_trace_width_space": "0.20 mm (8 mil)"
+    },
+    {
+      "copper_weight": "3.5oz",
+      "applicable_pcb_type": "2-layer FR4",
+      "min_trace_width_space": "0.25 mm (10 mil)"
+    },
+    {
+      "copper_weight": "4.5oz",
+      "applicable_pcb_type": "2-layer FR4",
+      "min_trace_width_space": "0.30 mm (12 mil)"
+    }
+  ]
+}

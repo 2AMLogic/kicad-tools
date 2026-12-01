@@ -230,6 +230,30 @@ def test_a_pass_through_track_is_not_an_entry(form):
 
 
 @pytest.mark.parametrize("form", FORMS)
+def test_trace_clearance_outside_the_land(form):
+    across = _track((TRACK_START, (-1.8125, 0.0)), 0.15, "GND")
+    measurement, finding = _track_measurement(form, track=across)
+    assert measurement.trace_entirely_on_land is False
+    assert measurement.outside_land_trace_clearance_mm == pytest.approx(0.15)
+    assert finding.severity == "error"
+    assert "outside-land trace clearance 0.15 mm" in finding.message
+
+    touching, _ = _track_measurement(form, land=APERTURE, track=across)
+    assert touching.trace_entirely_on_land is False
+    assert touching.outside_land_trace_clearance_mm == 0
+
+    inside = _track(((0, 0), (0.25, 0)), 0.15, "GND")
+    measurement, finding = _track_measurement(form, track=inside)
+    assert measurement.trace_entirely_on_land is True
+    assert measurement.outside_land_trace_clearance_mm is None
+    assert "trace entirely on owner land" in finding.message
+
+    measurement, _ = _track_measurement(form, track=dict(across, net="OTHER"))
+    assert measurement.trace_entirely_on_land is None
+    assert measurement.outside_land_trace_clearance_mm is None
+
+
+@pytest.mark.parametrize("form", FORMS)
 def test_a_track_running_along_the_opening_edge_is_not_a_clean_entry(form):
     """Its end is on the land but its run lies beside the opening: condition 4 fails."""
     m, finding = _track_measurement(form, track=_track(((0.5375, 2.3), (0.5375, 1.0)), 0.15, "GND"))

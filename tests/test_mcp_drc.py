@@ -168,14 +168,17 @@ class TestGetDRCViolations:
 
     def test_manufacturer_presets(self, drc_clean_pcb: Path):
         """Test that all manufacturer presets work."""
+        from kicad_tools.manufacturers import canonical_manufacturer_id
         from kicad_tools.mcp.tools.analysis import (
             MANUFACTURER_PRESETS,
             get_drc_violations,
         )
 
+        # ``DRCResult.manufacturer`` is the effective rule set used, so a
+        # registered alias reports its canonical id (Issue #10925).
         for mfr in MANUFACTURER_PRESETS:
             result = get_drc_violations(str(drc_clean_pcb), rules=mfr)
-            assert result.manufacturer == mfr
+            assert result.manufacturer == canonical_manufacturer_id(mfr)
 
     def test_default_manufacturer(self, drc_clean_pcb: Path):
         """Test that default manufacturer is jlcpcb."""

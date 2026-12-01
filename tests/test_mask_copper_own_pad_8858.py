@@ -13,6 +13,7 @@ included, because JLCDFM flags jogged exits as danger (#8914 items 1 and 5).
 """
 
 import math
+from dataclasses import replace
 
 import pytest
 from shapely.geometry import LineString, Point, box
@@ -796,8 +797,6 @@ def test_payload_without_the_failed_condition_still_loads():
 
 
 def test_invalid_failed_condition_value_is_rejected():
-    from dataclasses import replace
-
     _, m = _only(_segment((-1.0, 0.5), (2.0, 0.5)))
     with pytest.raises(ValueError):
         replace(m, within_own_pad_failed_condition=6)
@@ -805,6 +804,44 @@ def test_invalid_failed_condition_value_is_rejected():
         replace(m, within_own_pad_failed_condition=True)
     with pytest.raises(ValueError):
         replace(m, within_own_pad_failed_condition=0)
+
+
+def test_legacy_payload_without_outside_land_trace_fields_still_loads():
+    result, _ = _only(_segment((-1.0, 0.5), (2.0, 0.5)))
+    data = result.to_dict()
+    measurement = data["measurements"][0]
+    del measurement["trace_entirely_on_land"]
+    del measurement["outside_land_trace_clearance_mm"]
+
+    loaded = MaskCopperAssessment.from_dict(data).measurements[0]
+    assert loaded.trace_entirely_on_land is None
+    assert loaded.outside_land_trace_clearance_mm is None
+
+
+@pytest.mark.parametrize(
+    "on_land,clearance",
+    [(False, None), (True, 0.1), (None, 0.1), (False, True), (False, -1.0), (1, None)],
+)
+def test_invalid_outside_land_trace_clearance_is_rejected(on_land, clearance):
+    _, measurement = _only(_segment((-1.0, 0.5), (2.0, 0.5)))
+    with pytest.raises(ValueError):
+        replace(
+            measurement, trace_entirely_on_land=on_land, outside_land_trace_clearance_mm=clearance
+        )
+
+
+@pytest.mark.parametrize(
+    "on_land,clearance", [(True, None), (None, None), (False, 0.2), (False, 0.0)]
+)
+def test_valid_outside_land_trace_clearance_round_trips(on_land, clearance):
+    result, _ = _only(_segment((-1.0, 0.5), (2.0, 0.5)))
+    data = result.to_dict()
+    data["measurements"][0].update(
+        trace_entirely_on_land=on_land, outside_land_trace_clearance_mm=clearance
+    )
+    loaded = MaskCopperAssessment.from_dict(data).to_dict()["measurements"][0]
+    assert loaded["trace_entirely_on_land"] is on_land
+    assert loaded["outside_land_trace_clearance_mm"] == clearance
 
 
 # --- bookkeeping ----------------------------------------------------------------------

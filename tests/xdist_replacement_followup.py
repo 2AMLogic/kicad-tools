@@ -28,8 +28,15 @@ seven results never arrived before the job ran into its 120-minute cap.
 unit is assigned, gives a node added after the initial distribution one more
 unit (or ``shutdown``) so it starts, and treats a closed channel as the node
 being down instead of letting the send error abort the session.
-``idle_report`` names a node that holds pending work without reporting, so a
-stall of this shape reaches the job log while the job is still inside its cap.
+``idle_report`` names a node that holds pending work without reporting. It is
+evaluated from ``pytest_runtest_logreport``, at most once per throttle window
+(``idle_interval_s``), so it only speaks while some worker still reports: in a
+partial stall the ``gwN holds K pending test(s)`` line reaches the job log
+inside the job's cap, but in a total stall no report arrives and nothing is
+printed. The ``joined after the initial distribution`` line is written when
+the node joins, whatever the other workers are doing, and a worker stuck
+inside an open test phase is the opt-in ``scripts/ci/native_observer.py``
+sampler's to name (``--outstanding-after``).
 """
 
 from __future__ import annotations
@@ -48,6 +55,7 @@ if TYPE_CHECKING:
 
 PLUGIN_NAME = "xdist_replacement_followup"
 DEFAULT_TIMEOUT_S = 60.0
+MAX_IDLE_INTERVAL_S = 10.0
 
 
 def _pending(sched: LoadScopeScheduling, node: WorkerController) -> int:
@@ -109,6 +117,11 @@ def idle_report(
     return lines
 
 
+def idle_interval_s(threshold_s: float) -> float:
+    """Seconds between ``idle_report`` evaluations; ``0.0`` turns throttling off."""
+    return min(MAX_IDLE_INTERVAL_S, max(0.0, threshold_s / 4.0))
+
+
 def _is_load_scope(sched: Any) -> bool:
     return callable(getattr(sched, "_reschedule", None)) and callable(
         getattr(sched, "_assign_work_unit", None)
@@ -121,6 +134,7 @@ class _State:
     initial: set[Any] = set()
     seen: dict[Any, float] = {}
     announce: Callable[[str], None] | None = None
+    last_idle_check: float | None = None
 
     @classmethod
     def threshold_s(cls) -> float:
@@ -143,6 +157,7 @@ def wrap_scheduler(sched: Any, config: Any) -> bool:
     _State.config, _State.sched = config, sched
     _State.initial, _State.seen = set(), {}
     _State.announce = write_line
+    _State.last_idle_check = None
     original_assign, original_schedule = sched._assign_work_unit, sched.schedule
 
     def assign_work_unit(node: Any) -> None:
@@ -185,10 +200,16 @@ def pytest_xdist_make_scheduler(config: Any, log: Any) -> None:
 
 @pytest.hookimpl(trylast=True)
 def pytest_runtest_logreport(report: Any) -> None:
+    now = time.monotonic()
     node = getattr(report, "node", None)
     if node is not None:
-        _State.seen[node] = time.monotonic()
+        _State.seen[node] = now
     if _State.sched is None:
         return
-    for line in idle_report(_State.sched, _State.seen, time.monotonic(), _State.threshold_s()):
+    threshold_s = _State.threshold_s()
+    window = idle_interval_s(threshold_s)
+    if _State.last_idle_check is not None and now - _State.last_idle_check < window:
+        return
+    _State.last_idle_check = now
+    for line in idle_report(_State.sched, _State.seen, now, threshold_s):
         write_line(line)

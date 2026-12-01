@@ -1,5 +1,7 @@
 """Tests for the footprint selector module."""
 
+import warnings
+
 import pytest
 
 from kicad_tools.schematic.footprint_selector import (
@@ -320,3 +322,47 @@ class TestFootprintSelectorBoundaryValues:
 
         # Exactly 10k should be ≤10k
         assert selector.select_resistor_footprint("10k") == "Resistor_SMD:R_0805_2012Metric"
+
+
+@pytest.mark.parametrize(
+    ("properties", "footprint", "warned_mpn"),
+    [
+        ({"MPN": "RT0805BRD073K92L"}, "", "RT0805BRD073K92L"),
+        ({"mpn": "RT0805BRD073K92L"}, "", "RT0805BRD073K92L"),
+        ({"Mfr_PN": "RT0805BRD073K92L"}, "", "RT0805BRD073K92L"),
+        ({"Manufacturer_PN": "RT0805BRD073K92L"}, "", "RT0805BRD073K92L"),
+        ({"PN": "RT0805BRD073K92L"}, "", "RT0805BRD073K92L"),
+        ({"MPN": " ", "mpn": "RT0805BRD073K92L"}, "", "RT0805BRD073K92L"),
+        ({"mpn": "RT0603BRD073K92L", "MPN": "RT0805BRD073K92L"}, "", "RT0805BRD073K92L"),
+        ({"MPN": "RT0805BRD073K92L", "mpn": "RT0603BRD073K92L"}, "", ""),
+        ({"MPN": "RT0603BRD073K92L"}, "", ""),
+        ({"MPN": "UNKNOWN"}, "", ""),
+        ({}, "", ""),
+        ({"MPN": " "}, "", ""),
+        ({"Package": "0805"}, "", ""),
+        ({"MPN": "RT0805BRD073K92L"}, "Resistor_SMD:R_0805_2012Metric", ""),
+    ],
+)
+def test_add_symbol_reports_auto_footprint_mpn_conflict(properties, footprint, warned_mpn):
+    from kicad_tools.schematic.models.schematic import Schematic
+    from kicad_tools.schematic.models.symbol import SymbolDef
+
+    sch = Schematic(title="Sourced resistor")
+    sch._symbol_defs["Device:R"] = SymbolDef(lib_id="Device:R", name="R", raw_sexp="")
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        resistor = sch.add_symbol(
+            "Device:R",
+            x=50.8,
+            y=50.8,
+            ref="R55",
+            value="3.92k 0.1%",
+            auto_footprint=True,
+            footprint=footprint,
+            properties=properties,
+        )
+    assert resistor.footprint == (footprint or "Resistor_SMD:R_0603_1608Metric")
+    assert len(caught) == int(bool(warned_mpn))
+    if warned_mpn:
+        message = str(caught[0].message)
+        assert all(term in message for term in ("R55", warned_mpn, resistor.footprint, "0805"))

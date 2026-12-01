@@ -1208,6 +1208,25 @@ def test_relationship_serialized_always_and_waived_only_when_true(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def test_report_counts_distinct_measured_pairs_and_raw_failures():
+    from kicad_tools.creepage.engine import CreepagePair, CreepageReport
+
+    report = CreepageReport(net_class="HV", min_mm=1.0)
+    assert report.to_dict()["measured_net_pair_count"] == 0
+    report.pairs = [
+        CreepagePair("A", "B", "conductor", "F.Cu", 0.5, 0.5, min_mm=1.0, waived=True),
+        CreepagePair("B", "A", "conductor", "B.Cu", 2.0, 2.0, min_mm=1.0),
+        CreepagePair("A", BOARD_EDGE_LABEL, "edge", "*", 2.0, 2.0, min_mm=1.0),
+    ]
+    report.selected_pairs = [("A", "B"), ("A", BOARD_EDGE_LABEL), ("A", "MISSING")]
+    report.unresolved_pairs = [{"net_a": "A", "net_b": "MISSING"}]
+    result = report.to_dict()
+    assert result["pair_count"] == 3
+    assert result["measured_net_pair_count"] == 2
+    assert result["failing_measured_net_pair_count"] == 1
+    assert result["unresolved_pairs"] == report.unresolved_pairs
+
+
 def test_to_dict_phase1_serializes_gate_passed_and_waived_count(tmp_path):
     # The phase-1 (no standard) schema always carries BOTH verdicts plus the
     # waived count -- gate_passed is what the CLI exit code follows.
@@ -1711,6 +1730,31 @@ def test_classified_rings_assign_stable_contour_ids():
     )
     roles = sorted(cid.split("@")[0] for _r, cid, _ in _classified_rings(nested))
     assert roles == ["cutout", "exterior", "exterior"]
+
+
+def test_concentric_contour_ids_survive_outline_reordering():
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    from kicad_tools.creepage.engine import _classified_rings
+
+    # Two nested board bodies, each with a hole. All four centres are (30, 30).
+    rings = [box(lo, lo, 60 - lo, 60 - lo).exterior for lo in (0, 5, 15, 25)]
+
+    def identities(outline):
+        return {
+            ring.bounds[0]: (role, cid)
+            for role, cid, ring in _classified_rings(unary_union(outline))
+        }
+
+    expected = {
+        0: ("external_perimeter", "exterior@(30.0,30.0)#1"),
+        5: ("interior_contour", "cutout@(30.0,30.0)#1"),
+        15: ("external_perimeter", "exterior@(30.0,30.0)#2"),
+        25: ("interior_contour", "cutout@(30.0,30.0)#2"),
+    }
+    assert identities(rings) == expected
+    assert identities([ring.reverse() for ring in reversed(rings)]) == expected
 
 
 @pytest.mark.parametrize("second", [(20, 15, 28, 20)])

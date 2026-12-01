@@ -549,6 +549,11 @@ def _dispatch_command(args) -> int:
 
         return run_repair_creepage_command(args)
 
+    elif args.command == "repair-plane-split":
+        from .repair_plane_split_cmd import run_repair_plane_split_command
+
+        return run_repair_plane_split_command(args)
+
     elif args.command == "fix-drc":
         from .commands.validation import run_fix_drc_command
 
@@ -635,6 +640,11 @@ def _dispatch_command(args) -> int:
         from .export_formats_cmd import run as run_export_formats
 
         return run_export_formats(args)
+
+    elif args.command == "cpl-compare":
+        from .cpl_compare_cmd import run as run_cpl_compare
+
+        return run_cpl_compare(args)
 
     elif args.command == "board-metrics":
         from .commands.board_metrics import run_board_metrics_command

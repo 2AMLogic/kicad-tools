@@ -48,12 +48,14 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `place-silk-refs` | Move readable reference designators to clear silk/pad/drill/edge collisions; `--over-holes` moves only those over a drilled hole |
 | | `fix-footprints` | Fix footprint pad spacing issues |
 | | `repair-clearance` | Repair clearance violations by nudging traces |
+| | `repair-plane-split` | Rejoin a pour that signal tracks cut into several pieces by moving a span to the other outer layer |
 | | `pipeline` | End-to-end repair pipeline for existing PCBs |
 | | `sync` | Reconcile schematic and PCB references |
 | **Manufacturing** | `bom` | Generate bill of materials |
 | | `mfr` | Manufacturer tools and rules |
 | | `audit` | Manufacturing readiness audit (ERC, DRC, connectivity) |
 | | `export` | Generate a complete manufacturing package (BOM, CPL, Gerbers) |
+| | `cpl-compare` | Compare a board's CPL rotations with a previous assembly package: which retained placements changed, and whether the part or only its correction moved (#11163) |
 | | `panel` | Create manufacturing panels from board PCBs |
 | | `estimate` | Manufacturing cost estimation |
 | | `impedance` | Transmission line impedance calculations |
@@ -68,6 +70,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `clean` | Clean up old/orphaned files from KiCad projects |
 | **Libraries** | `lib` | Symbol and footprint library tools |
 | | `footprint` | Footprint generation and tools |
+| | `footprint check-fit` | Check through-hole leads, mounting holes, pitch and SMD lands against a selected fabrication order |
 | | `footprint promote` | Promote repeated edited footprint instances into a project-local library and rebind schematic + PCB (#10903) |
 | | `parts` | LCSC parts lookup and search |
 | | `datasheet` | Datasheet search and PDF parsing |
@@ -505,6 +508,27 @@ both mask sides. Wires the sidecar already records are kept, so a re-run changes
 nothing; strips that cannot be resolved (branched, or an end with no anchor hole)
 are reported, never guessed.
 
+`kct pcb reinforce BOARD --fitted-centerline [--net NET] [--format json]`
+(Issue #11192) exports the as-installed centreline of every wire instead of
+only the sidecar's leg ends and anchors: it recovers each wire from the board's
+own solder-mask artwork exactly as `kct check`'s `wire_run_courtyard_overlap`
+rule does, and prints the fitted span between the two anchor holes -- bends
+included, hole-to-pad stubs excluded -- through the same `fitted_span()` the
+component-bore check measures, so the two cannot disagree. The JSON document is
+`{board, sidecar, current_paths, units: "mm", datum: "sheet-absolute",
+board_origin_mm, wires: [...]}` (sheet-absolute, the sidecar's frame;
+`board_origin_mm` shifts back to board-relative). Each wire carries `net`,
+`layer`, `side`, `gauge`, `diameter_mm`, `length_mm`, `anchors` (the exact hole
+centres), an ordered `centerline` of `{x, y}` points whose ends are the anchor
+holes' centres projected onto the copper centreline, and a `status`: `verified`
+(artwork recovered AND a full/adopted record matches both holes), `proposed`
+(recovered, but no record matches), or `unknown` (a record with nothing
+recovered), where `centerline`, `length_mm` and `anchors` are `null` rather
+than a straight line guessed through the recorded anchors. Nothing is written;
+`--current-paths` overrides the discovered `current_paths.json`, without a
+reinforcement-eligible path nothing is recovered and every full/adopted record
+is `unknown`.
+
 **Export preflight measurement (#10422).** `kct export` reads the Gerber archive
 it has just written back and, for a board with a wire list sidecar, adds a
 `reinforcement_clearance` entry to the package's preflight report
@@ -906,9 +930,38 @@ In `isolation.json`, each group names board nets. Each comparison expands to all
 {"groups":{"supply":["LINE","NEUTRAL"],"control":["GND"]},"comparisons":[["supply","control"]]}
 ```
 
+For an open four-terminal shunt, use `--open-shunt-faults FILE` with the routed PCB, `--standard` and `--pollution-degree`. Declare the two polarities independently. For each polarity, give the force pin and its Kelvin sense pin, their common fault potential, and the reference nets to measure. Include `<board edge>` to measure the edge at its stated reference voltage. A potential is a number in volts or an object with `min` and `max` in volts. The board edge takes a fixed potential.
+
+This example uses **synthetic 307 V fault inputs** to exercise RSH1 on the public Board 09. Save the declaration beside its schematic, or set `schematic` to a path relative to the declaration.
+
+```json
+{
+  "schematic": "usbc_pd_power.kicad_sch",
+  "shunts": [{
+    "ref": "RSH1",
+    "polarities": [
+      {"name": "input-side open", "force_pin": "1", "sense_pin": "2",
+       "sense_net": "/KELVIN_P", "fault_voltage_v": {"min": 0, "max": 307},
+       "compare_to_v": {"GND": 0, "<board edge>": 0}},
+      {"name": "output-side open", "force_pin": "4", "sense_pin": "3",
+       "sense_net": "/KELVIN_N", "fault_voltage_v": 307,
+       "compare_to_v": {"GND": 0, "<board edge>": 0}}
+    ]
+  }]
+}
+```
+
+```bash
+kct creepage usbc_pd_power.kicad_pcb --standard iec60664 --pollution-degree 2 \
+  --open-shunt-faults faults.json --format json
+```
+
+The report gives the schematic and PCB net for each pin. Optional `force_net` and `sense_net` check the caller's intended assignment. For each polarity, the checker verifies routed pad connectivity and reports gaps, governing voltages, requirements and copper or edge witnesses. An unresolved terminal or comparison makes that case return a failing gate. The other verified comparisons remain in the report. Ordinary current-path declarations supply no fault voltage.
+
 | Option | Effect |
 | --- | --- |
 | `--pair`, `--pair-groups` | Repeat either option. Explicit pairs come first, followed by group files in command-line order. Each unordered pair is measured once. The receipt names unresolved pairs and the command exits nonzero. |
+| `--open-shunt-faults` | Read the fault declaration from a JSON file. Evaluate each declared force/sense polarity against its comparison nets and optional board edge. The report includes both terminal bindings and a spacing census per polarity. |
 | `--net-class`, `--net-class-map` | Set the high-voltage class for the census (default `HV`) and optionally supply net-to-class assignments. |
 | `--min` | Set a creepage minimum in mm. When combined with a standard, the higher creepage requirement governs each pair. |
 | `--standard`, `--pollution-degree` | Select `iec60664` or `iec62368` and pollution degree 1, 2 or 3 for table-derived requirements. |
@@ -930,6 +983,8 @@ Compare the submitted copper with an upper finished trace-width model. KiCad che
 kct finished-width board.kicad_pcb --mfr jlcpcb \
   --pair RAIL RETURN --state operating=operating.json --state idle=idle.json
 ```
+
+For a Gerber cross-check, add `--upper-board` with a new path, e.g. `--upper-board inspection.kicad_pcb`, and plot the saved board with its existing zone fills. The command writes a new file even when the screen reports a spacing or branch failure. The SHA-256 of that file is recorded in `cases.upper.sha256`. The file is diagnostic artwork for inspection and comparison, not a fabrication artifact. Use the original project rules if you run additional native checks.
 
 Each voltage map uses the `kct creepage --voltage-map` format. To use one checked-in selection across states, repeat `--state` and pass `--pair-groups isolation.json` using the `groups` and `comparisons` format above. You can repeat and combine `--pair` and `--pair-groups`. Explicit pairs come first, followed by the group files in command-line order. Omit the states and both pair selectors for a physical-only screen.
 
@@ -960,7 +1015,9 @@ Each case then carries a `copper_gap` block: a net-independent census of open sl
 
 The screen widens straight and curved track copper equally on both sides of each centerline on its own layer. It copies the board and project rules to temporary directories. Pads, vias, copper artwork, saved zone fills and mask apertures retain their submitted sizes. Mask bridges and opens are reported separately. Pad etch, mask registration, plating and lower-width ampacity require separate checks.
 
-With a `current_paths.json` sidecar, the screen stages one lower geometry for each distinct finished-width tolerance and fallback. It uses the same order as `path_ampacity`. A path's declared trace class takes precedence over the sidecar default, followed by the manufacturer profile. Each lower geometry starts from the authored track widths and rounds down to KiCad's 1 nm grid. If a modeled track reaches zero on that grid, the command exits 2 before running native DRC. If the fabricator supplies no lower tolerance and the sidecar has none, the receipt identifies the paths for which only nominal and upper geometry were screened.
+With a `current_paths.json` sidecar, the screen stages one lower geometry for each distinct finished-width tolerance and fallback. It uses the same order as `path_ampacity`. A path's declared trace class takes precedence over the sidecar default, followed by the manufacturer profile, unless the board's declared stack is `unmatched` (see `current_paths.design_rules` below), in which case the profile tolerance is withheld and only a sidecar tolerance applies. Each lower geometry starts from the authored track widths and rounds down to KiCad's 1 nm grid. If a modeled track reaches zero on that grid, the command exits 2 before running native DRC. If the fabricator supplies no lower tolerance and the sidecar has none, the receipt identifies the paths for which only nominal and upper geometry were screened.
+
+`current_paths.design_rules` records which profile entry the screen judged against. `layers` describes the board. `stack_resolution` is `declared` when the profile has an entry for the board's declared stack, `fallback` when the board declares no stackup and the 1 oz preset stands in, and `unmatched` when the board declares a stack the profile has no entry for. `copper_oz` is the outer weight of the selected preset. `stackup_outer_oz` and `stackup_inner_oz` are the weights derived from the board's own stackup, each `null` when that copper class is absent or declares no usable thickness: a two-layer board has no `stackup_inner_oz`, and a `fallback` board has neither. `min_clearance_mm` and `min_hole_to_hole_mm` are the selected preset's floors. On an `unmatched` stack the screen applies the preset the profile lookup selects for that layer count and weight, which may not share the board's layer count: JLCPCB has no 8-layer entry, so an 8-layer 1 oz board is judged against `2layer_1oz`. `current_paths.notes` carries a warning that names that preset by its profile key, with the clearance the receipt applied, so the note identifies the selection on every stack. That preset's `trace_width_tolerance` describes another stack's order, so the receipt inherits none of it: only a current-paths sidecar `trace_width_tolerance` can supply a lower bound for the declared stack, and without one its paths are screened at nominal and upper geometry only.
 
 `current_paths.paths` records each path's status, reason, witness and implicated track UUIDs. Its `lower_case` field names the staged lower geometry for that path. A status of `ambiguous` means the screen could not prove a single branch. A status of `unresolved` means it found no continuous copper path. A proof change appears in `differing_proofs` and fails the affected geometry. Determining actual current sharing requires separate analysis. Native DRC and the voltage census run on the nominal and upper geometries. `kct check` evaluates connection and ampacity findings that persist at every width.
 
@@ -1269,6 +1326,58 @@ board -- no error, and no new `redundant_copper` / `track_dangling` /
 failed edit is put back copper-for-copper and the tap's next landing is planned
 in its place; what remains is reported with its last reason and makes the exit
 2.
+
+---
+
+### `repair-plane-split`
+
+Repairs the `plane_split` advisory (Issue #11100): a copper pour that other
+nets' tracks cut into several pad-bearing pieces is rejoined by moving the
+shortest eligible span of a signal track to the other outer layer between two
+vias placed exactly on the span's own endpoints -- the via-centre contact
+`kct route-link` between hand-chosen vias used to miss by 0.25 mm. Nothing is
+hand-picked: the pieces are counted with the check's own machinery at the
+clearance the fill will keep (the zone's, or the project's rule for the pair
+when it is larger, so a neck under the zone's `min_thickness` is never
+planned), and the spans that cross between two pieces are tried shortest
+first. A span is refused when its track is locked, generator-owned or in a
+group, when the net is a differential pair, when a via would land on a pad or
+in a rule area, or when the via, its hole or the replacement path would crowd
+foreign copper, a hole or the board edge; the split pour must lose a piece and
+no other pour may gain one. Every transfer the geometry allows is then scored
+on a saved, refilled copy -- native DRC (violations and opens) and `kct
+check`'s own rule set with `--mfr` -- and put back when any count rises.
+If a transfer exposes a track staircase at one of its endpoints, the command
+can repair that staircase and recheck both edits together. The action's
+`staircase_cleanup` field lists the tracks removed, trimmed and added.
+
+```bash
+kct repair-plane-split board.kicad_pcb --dry-run
+kct repair-plane-split board.kicad_pcb -o board-repaired.kicad_pcb
+kct repair-plane-split board.kicad_pcb --exclude-net VBUS --format json
+```
+
+| Option | Meaning |
+|--------|---------|
+| `-o`, `--output` | Output file (default: overwrite the input). The output is refilled under the input's project rules; copy its `.kicad_pro` / `.kicad_dru` beside it to keep them |
+| `--dry-run` | Plan and report with the geometric gates only; nothing is written and no referee runs |
+| `--format` | `text` (default) or `json` |
+| `--mfr` | Manufacturer whose rules score `kct check`'s findings and size a via when the board shows none (default: `jlcpcb`) |
+| `--layers` | Copper layers for the manufacturer rules (default: the board's) |
+| `--max-transfers` | Transfers to keep at most (default: 8) |
+| `--max-span-mm` | Longest span of track one transfer moves (default: 15) |
+| `--net` | Only this signal net may be transferred (repeatable) |
+| `--exclude-net` | Never transfer this signal net (repeatable) |
+| `--no-rule-set` | Referee with native DRC only |
+| `--quiet` | Suppress the text report |
+
+The report lists every split, each transfer kept, each split left alone with
+the binding reason, the contacts of every piece before and after, and -- when
+kicad-cli ran -- the contacts of every plotted (refilled) region before and
+after plus the referee's scores, so the remaining strict findings are read
+off the same run. Without a working kicad-cli nothing is edited. Exit status
+is 0 when every split is repaired (or there was none) and 2 when splits
+remain or the board could not be refereed.
 
 ---
 
@@ -1806,9 +1915,16 @@ kct footprint <subcommand> [options]
 |------------|-------------|
 | `generate` | Generate parametric footprints |
 | `promote` | Promote repeated, edited footprint instances into a project-local library (#10903) |
+| `check-fit` | Check footprint dimensions against component drawings and fabrication-order tolerances |
 
 Pad-spacing validation and repair live in the top-level
 `kct validate-footprints` and `kct fix-footprints` commands.
+
+**`footprint check-fit`** compares the board dimensions with the component drawings and the proposed order in the project spec. Supply the fabricator identifier on the quotation. A custom fabricator can supply order tolerances through the spec. Unassessed dimensions appear in the report. The command returns exit status 0 when the checks complete without a failure, 1 for a failed measurement or an unreadable board, and 2 for a missing or unreadable project spec. The command reads the board and spec without generating an export.
+
+```sh
+kct footprint check-fit board.kicad_pcb --mfr custom-shop --spec project.kct --format json
+```
 
 **`footprint promote`** -- when a finisher has edited every instance of a
 footprint on the board, `kicad-cli pcb drc` reports one `lib_footprint_mismatch`
@@ -2295,6 +2411,30 @@ The tolerance in force for a path is resolved in this order:
   floor-governed bar and a fallback-governed neck reports each width with
   the data that produced it.
   `kct check --verbose` prints the same figures as a table.
+- **Net-level findings name their copper too.** The net-level `ampacity`
+  rule still applies the net class's `target_ampacity` to every segment of
+  the net, so a narrow sense leg that only a low-current declared path
+  traverses is still one `ampacity` error. Since issue #11194 each
+  `ampacity` entry carries the track's `segment_uuid` (the join key of the
+  `track` elements above), the resolved `current_paths` and
+  `operating_cases` whose elements include it, and a `path_coverage` class:
+  `branch_constrained` when only paths below the net current cover it (their
+  `branch_verdicts` are attached: declared current and basis, endpoints,
+  artwork / finished width, required width and status);
+  `coverage_ambiguous` when a covering path carries the net's full current,
+  an operating case judges the copper, several paths share it with no case
+  saying how their currents combine, the track is a parallel-group member,
+  or no resolved path covers it (`coverage_reasons` names each that
+  applies); or `none_declared` when the net declares no path. Nothing is
+  waived: the finding keeps its severity, and the report states both rules'
+  assumptions once. `--format json` and the `--output` file add a top-level
+  `ampacity_reconciliation` object (omitted when no declared path judged
+  flagged copper) with `net_level_assumption`, `branch_level_assumption`
+  and `groups` -- the findings grouped by net, layer, width and coverage,
+  each with `count`, `segment_uuids`, `locations` and `branch_verdicts`, so
+  a trunk split at a junction does not multiply what a reader sees. The
+  default table prints the same as a `NET-LEVEL vs BRANCH AMPACITY` stanza
+  and a `Coverage:` line on each such finding.
 
 ##### Operating cases: paths active at the same time (`cases`)
 
@@ -3135,7 +3275,7 @@ kct optimize-traces <pcb_file> [options]
 | `--chamfer-size` | 45-degree chamfer size in mm (default: 0.5) |
 | `--verbose`, `-v` | Print a per-net table (segments and length before/after, `(rolled back)` marker) after the summary |
 | `--dry-run` | Show results without writing |
-| `--pour-slots` | Spread parallel tracks on different nets to clear `pour_slot` advisories. Requires `kicad-cli` and is skipped during a dry run. After each proposed edit, KiCad refills the zones and runs DRC. The optimizer rolls back the edit if any violation count or the number of unconnected items increases. With `--drc-aware`, it also rolls back an edit that would expose copper through a mask opening (the manufacturer's `mask_to_copper` rule), and the `pour_slots` summary reports whether that screen ran (`mask_to_copper`: `screened`, `partial` with `mask_to_copper_gaps`, or `not_evaluated`). |
+| `--pour-slots` | Spread parallel tracks on different nets to clear `pour_slot` advisories. Requires `kicad-cli` and is skipped during a dry run. After each proposed edit, KiCad refills the zones and runs DRC. The optimizer rolls back the edit if any violation count or the number of unconnected items increases, or if the refilled pour is worse than the unedited board's: pour area lost (whole mm^2, rounded up) or a gap the edit opened that did not fill again, reported as `pour_fill` in the `left alone` reason. With `--drc-aware`, it also rolls back an edit that would expose copper through a mask opening (the manufacturer's `mask_to_copper` rule), and the `pour_slots` summary reports whether that screen ran (`mask_to_copper`: `screened`, `partial` with `mask_to_copper_gaps`, or `not_evaluated`). |
 | `--pour-slots-pack` | With `--pour-slots`, try moving a pair closer together when spreading it fails. Packing closes the gap to the clearance limit and removes the intervening strip of ground copper, so no fillable strip (and no pour slot) remains. |
 | `--quiet`, `-q` | Suppress progress output |
 | `--drc-aware` | Roll back per-net optimizations that increase DRC violations (requires `--mfr`) |
@@ -3950,6 +4090,64 @@ defaults (#4109).
 
 See [KiCad lock-marker advisories](kicad-lock-policy.md) for the covered write
 paths and `KCT_KICAD_LOCK_POLICY=warn|error|ignore` configuration.
+
+### CPL rotation comparison (`kct cpl-compare`)
+
+A CPL angle is `(KiCad angle + correction) % 360`, so between two revisions the
+exported angle can move either because the part was rotated on the board or
+because the correction that resolved for it changed -- a renamed footprint no
+longer matching the shipped `SOT-23*` glob, a `cpl_rotations.yaml` override
+added, a catalog calibration removed. `kct export` alone lists such placements
+only as *unreviewed*; it cannot show that the angle moved against the package
+that was ordered (Issue #11163).
+
+```bash
+kct cpl-compare board.kicad_pcb --previous output/manufacturing/
+kct cpl-compare board.kicad_pcb --previous old/cpl_jlcpcb.csv --previous-pcb old.kicad_pcb
+kct cpl-compare board.kicad_pcb --previous old/ --format json
+```
+
+The proposed side is re-derived from the board with its `cpl_rotations.yaml`
+and the shipped tables, exactly as `kct export` writes it. The previous side is
+read from the package and never modified; each file found beside its
+`cpl_<mfr>.csv` adds a conclusion the comparison can draw:
+
+| Previous input | What it establishes |
+|----------------|---------------------|
+| `cpl_<mfr>.csv` | angles, footprint names, sides, positions of the previous export |
+| `bom_<mfr>.csv` | the catalog part per designator, so a part replacement is kept apart from the same device |
+| `readiness.json` (`cpl_rotations` block) | the previous correction source and degrees |
+| `--previous-pcb` | the previous numbered-pad frame, so an angle change is attributed to the part's orientation or to the correction |
+
+Per retained designator with the same catalog part the report names both
+angles, both footprints and both corrections, and one status: `unchanged`,
+`orientation_changed` (the numbered pads turned on the board and the export
+followed), `angle_drift` (the exported angle moved without the pads turning --
+compare the corrections), `pin_frame_changed` (the pads moved relative to each
+other), `angle_changed` (moved, but no previous PCB to attribute it) or
+`side_changed`. Pad centres, not land sizes, define the frame, so narrower
+lands that keep their centres stay comparable; a footprint whose pads are
+redrawn rotated inside its library is reported as such, and a rigid rotation
+or translation of the whole placement set is removed before any angle is
+judged. Angles compare across `0` and `360`.
+
+Options: `--mfr` (default `jlcpcb`), `--bom` (the proposed package's BOM, so
+the proposed LCSC numbers come from the same source as the export),
+`--rotation-overrides PATH` / `--no-rotation-overrides` for the proposed
+sidecar, `--include-tht`. Exit status is `0` when nothing needs review, `1`
+when an exported angle moved without an established orientation change, `2`
+on an input error. An unavailable prior value stays unknown and is listed
+under *Limitations*.
+
+A change in pad pitch can prevent the comparison from establishing a rigid
+rotation. If the exported angle moved, that placement requires review. When a
+part crosses board faces, the report identifies the flip and flags a moved
+angle if the recorded correction also changed in degrees. The JSON includes
+`needs_review` on each reported placement.
+
+This detects cross-revision drift in the exported numbers; the physical
+assembly orientation of a part is still only established by the assembler's
+own placement preview for that part (#10198, #9322).
 
 
 ### Reference placement safety
