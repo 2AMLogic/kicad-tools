@@ -246,11 +246,14 @@ class TestImportFromSchematic:
                     columns=5,
                 )
 
+                # ``schematic_path`` must ride along so ``import_from_netlist``
+                # can resolve project-local fp-lib-table nicknames (#11387).
                 mock_import.assert_called_once_with(
                     mock_netlist,
                     placement_start=(20.0, 30.0),
                     placement_spacing=20.0,
                     columns=5,
+                    schematic_path="test.kicad_sch",
                 )
 
 
@@ -575,3 +578,192 @@ class TestNetlistByproductLocation:
         assert seen, "export_netlist was never called"
         assert not seen[0].parent.exists(), f"temp dir survived the failure: {seen[0].parent}"
         assert not list(schematic.parent.glob("*-netlist.kicad_net"))
+
+
+# kicad-cli-shaped netlist whose only component lives in the project-local
+# "local" library rather than a stock KiCad one.  Must list exactly the same
+# components as LOCAL_ONLY_SCHEMATIC: ``export_netlist`` compares the two and
+# silently falls back to the pure-Python extractor on any mismatch.
+LOCAL_ONLY_EXPORTED_NETLIST = """(export (version "E")
+  (components
+    (comp (ref "R1") (value "10k") (footprint "local:OnlyHere")))
+  (nets
+    (net (code "1") (name "/N1")
+      (node (ref "R1") (pin "1")))))
+"""
+
+# Single-component schematic matching LOCAL_ONLY_EXPORTED_NETLIST, with R1's
+# footprint in the project-local "local" library.
+LOCAL_ONLY_SCHEMATIC = """(kicad_sch
+  (version 20231120)
+  (generator "test")
+  (uuid "00000000-0000-0000-0000-000000000011")
+  (paper "A4")
+  (symbol
+    (lib_id "Device:R")
+    (at 100 100 0)
+    (uuid "00000000-0000-0000-0000-000000000012")
+    (property "Reference" "R1" (at 100 97 0) (effects (font (size 1.27 1.27))))
+    (property "Value" "10k" (at 100 103 0) (effects (font (size 1.27 1.27))))
+    (property "Footprint" "local:OnlyHere" (at 100 100 0) (effects (hide yes)))
+  )
+)
+"""
+
+
+class TestImportFromSchematicProjectLibraryResolution:
+    """``import_from_schematic`` resolves project ``fp-lib-table`` nicknames (issue #11387).
+
+    A footprint whose library nickname exists only in the project's
+    ``fp-lib-table`` (a ``${KIPRJMOD}/X.pretty`` URI beside the schematic) must
+    be imported by ``PCB.import_from_schematic`` / ``PCB.from_schematic``. Both
+    reach ``PCB.add_footprint`` through ``import_from_netlist``, so the
+    ``schematic_path`` they already hold must be handed on: only then does
+    ``add_footprint``'s project-table branch run before the stock KiCad library
+    search -- the same threading ``sync_netlist`` got in #11354.
+    """
+
+    _TWO_PAD_FOOTPRINT = (
+        '(footprint "OnlyHere"\n'
+        "    (version 20240108)\n"
+        '    (generator "kicadtools_test")\n'
+        '    (layer "F.Cu")\n'
+        "    (attr smd)\n"
+        '    (pad "1" smd roundrect (at -1 0) (size 1 1) (layers "F.Cu"))\n'
+        '    (pad "2" smd roundrect (at 1 0) (size 1 1) (layers "F.Cu"))\n'
+        ")\n"
+    )
+
+    _FP_LIB_TABLE = (
+        "(fp_lib_table\n"
+        "  (version 7)\n"
+        '  (lib (name "local") (type "KiCad") (uri "${KIPRJMOD}/local.pretty")'
+        '       (options "") (descr "project-local"))\n'
+        ")"
+    )
+
+    @staticmethod
+    def _write_project(tmp_path: Path, *, write_fp_lib_table: bool = True) -> Path:
+        """Build a project root (``.kicad_pro`` + ``local.pretty`` + schematic) and return the schematic path."""
+        (tmp_path / "proj.kicad_pro").write_text("{}", encoding="utf-8")
+        if write_fp_lib_table:
+            (tmp_path / "fp-lib-table").write_text(
+                TestImportFromSchematicProjectLibraryResolution._FP_LIB_TABLE, encoding="utf-8"
+            )
+        lib_dir = tmp_path / "local.pretty"
+        lib_dir.mkdir()
+        (lib_dir / "OnlyHere.kicad_mod").write_text(
+            TestImportFromSchematicProjectLibraryResolution._TWO_PAD_FOOTPRINT, encoding="utf-8"
+        )
+        sch = tmp_path / "proj.kicad_sch"
+        sch.write_text(LOCAL_ONLY_SCHEMATIC, encoding="utf-8")
+        return sch
+
+    @pytest.fixture
+    def fake_kicad_cli(self, monkeypatch) -> list[Path]:
+        """Force the kicad-cli export path, emitting the project-local netlist.
+
+        Returns the captured ``--output`` paths so a test can assert the stub
+        (not the pure-Python fallback) really produced the netlist.
+        """
+        import subprocess as _subprocess
+
+        captured_outputs: list[Path] = []
+
+        monkeypatch.setattr(
+            "kicad_tools.operations.netlist.find_kicad_cli",
+            lambda: Path("/fake/kicad-cli"),
+        )
+
+        def fake_run(cmd, *args, **kwargs):
+            out = Path(cmd[cmd.index("--output") + 1])
+            captured_outputs.append(out)
+            out.write_text(LOCAL_ONLY_EXPORTED_NETLIST)
+            return _subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+        monkeypatch.setattr("kicad_tools.operations.netlist.subprocess.run", fake_run)
+        return captured_outputs
+
+    @staticmethod
+    def _local_only_netlist() -> Netlist:
+        """An in-memory netlist whose only component uses the project-only nickname."""
+        netlist = Netlist()
+        netlist.components = [
+            NetlistComponent(
+                reference="R1",
+                value="10k",
+                footprint="local:OnlyHere",
+                lib_id="Device:R",
+            ),
+        ]
+        return netlist
+
+    def test_import_from_schematic_resolves_project_local_footprint(
+        self, tmp_path: Path, fake_kicad_cli
+    ):
+        """R1 (``local:OnlyHere``, project-only nickname) is imported, not failed."""
+        sch = self._write_project(tmp_path)
+        pcb = PCB.create(width=100, height=100)
+
+        result = pcb.import_from_schematic(sch)
+
+        assert fake_kicad_cli, "kicad-cli export path was never taken"
+        assert result["footprints_added"] == ["R1"]
+        assert result["footprints_failed"] == []
+        assert [fp.reference for fp in pcb.footprints] == ["R1"]
+
+    def test_from_schematic_resolves_project_local_footprint(self, tmp_path: Path, fake_kicad_cli):
+        """``PCB.from_schematic`` delegates to the fixed code path."""
+        sch = self._write_project(tmp_path)
+
+        pcb, stats = PCB.from_schematic(sch, width=100, height=80, layers=2)
+
+        assert fake_kicad_cli, "kicad-cli export path was never taken"
+        assert stats["footprints_added"] == ["R1"]
+        assert stats["footprints_failed"] == []
+        assert [fp.reference for fp in pcb.footprints] == ["R1"]
+
+    def test_schematic_path_may_be_a_str(self, tmp_path: Path, fake_kicad_cli):
+        """``import_from_netlist`` accepts the ``str`` form ``import_from_schematic`` is typed for."""
+        sch = self._write_project(tmp_path)
+        pcb = PCB.create(width=100, height=100)
+
+        result = pcb.import_from_schematic(str(sch))
+
+        assert fake_kicad_cli, "kicad-cli export path was never taken"
+        assert result["footprints_added"] == ["R1"]
+        assert result["footprints_failed"] == []
+
+    def test_import_from_netlist_forwards_schematic_path(self, tmp_path: Path):
+        """Direct callers may hand ``schematic_path`` to ``import_from_netlist`` themselves."""
+        sch = self._write_project(tmp_path)
+        pcb = PCB.create(width=100, height=100)
+
+        result = pcb.import_from_netlist(self._local_only_netlist(), schematic_path=sch)
+
+        assert result["footprints_added"] == ["R1"]
+        assert result["footprints_failed"] == []
+
+    def test_import_from_netlist_without_schematic_path_is_unchanged(self, tmp_path: Path):
+        """Omitting the argument keeps the stock-only lookup (project nickname unresolved)."""
+        self._write_project(tmp_path)
+        pcb = PCB.create(width=100, height=100)
+
+        result = pcb.import_from_netlist(self._local_only_netlist())
+
+        assert result["footprints_added"] == []
+        assert len(result["footprints_failed"]) == 1
+        assert result["footprints_failed"][0].startswith("R1:")
+        assert pcb.footprints == []
+
+    def test_no_project_table_still_falls_through_to_stock_search(self, tmp_path: Path):
+        """No ``fp-lib-table`` beside the schematic -- ``schematic_path`` adds no resolution path."""
+        sch = self._write_project(tmp_path, write_fp_lib_table=False)
+        pcb = PCB.create(width=100, height=100)
+
+        result = pcb.import_from_netlist(self._local_only_netlist(), schematic_path=sch)
+
+        assert result["footprints_added"] == []
+        assert len(result["footprints_failed"]) == 1
+        assert result["footprints_failed"][0].startswith("R1:")
+        assert pcb.footprints == []
