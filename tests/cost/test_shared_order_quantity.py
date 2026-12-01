@@ -16,6 +16,7 @@ from kicad_tools.cost.availability import (
     LCSCAvailabilityChecker,
     PartAvailabilityResult,
 )
+from kicad_tools.parts.lcsc import LCSCUnavailableError
 from kicad_tools.parts.models import Part, PartPrice, SearchResult
 from kicad_tools.schema.bom import BOM, BOMItem
 
@@ -34,7 +35,14 @@ def checker_for(stock, find_alternatives=False, **part_fields):
     checker._client = Mock()
     checker._client.lookup_many.return_value = {
         "C123": Part(lcsc_part="C123", stock=stock, **fields),
-        "C456": Part(lcsc_part="C456", stock=20, fetched_at=datetime.now(), stock_source="live"),
+        "C456": Part(
+            lcsc_part="C456",
+            manufacturer="",
+            mfr_part="",
+            stock=20,
+            fetched_at=datetime.now(),
+            stock_source="live",
+        ),
     }
     return checker
 
@@ -214,3 +222,41 @@ def test_alternative_uses_its_own_minimum_and_price_tier():
     )
     [row] = checker.check_bom(BOM([holder("D3", "red", mpn="LAMP")]), quantity=2).items
     assert [(a.lcsc_part, a.price_diff) for a in row.alternatives] == [("C900", 0.50)]
+
+
+@pytest.mark.parametrize("api", ["check_bom", "check_items"])
+@pytest.mark.parametrize(
+    "stock,source,expected_status",
+    [(200, "live", "available"), (0, "live", "out_of_stock"), (200, "offline", "unknown")],
+)
+def test_availability_serializes_exact_catalog_identity_separately_from_bom(
+    api, stock, source, expected_status
+):
+    checker = checker_for(stock, stock_source=source, manufacturer="MDD", mfr_part="BZT52C16")
+    # C123 and C456 were found, C999 was absent, and C404 could not be checked.
+    lookup = checker._client.lookup_many
+    lookup.side_effect = LCSCUnavailableError(
+        "partial batch", partial_results=lookup.return_value, unavailable_parts={"C404"}
+    )
+    items = [
+        holder("D1", "16V", mpn="reviewed BOM MPN"),
+        holder("D2", "16V", code="C999", mpn="unresolved BOM MPN"),
+        holder("D3", "16V", code="", mpn="uncoded BOM MPN"),
+        holder("D4", "16V", code="C404", mpn="unavailable BOM MPN"),
+        holder("D5", "16V", code="C456", mpn="BOM MPN for empty catalog identity"),
+    ]
+    result = getattr(checker, api)(BOM(items) if api == "check_bom" else items)
+    records = {row.reference: row.to_dict() for row in result.items}
+
+    assert records["D1"]["mpn"] == "reviewed BOM MPN"
+    assert records["D2"]["mpn"] == "unresolved BOM MPN"
+    assert {
+        ref: (row["status"], row["catalog_manufacturer"], row["catalog_mpn"])
+        for ref, row in records.items()
+    } == {
+        "D1": (expected_status, "MDD", "BZT52C16"),
+        "D2": ("not_found", None, None),
+        "D3": ("no_lcsc", None, None),
+        "D4": ("unavailable", None, None),
+        "D5": ("low_stock", None, None),
+    }

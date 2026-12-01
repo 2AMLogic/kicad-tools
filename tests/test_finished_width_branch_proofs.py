@@ -582,6 +582,29 @@ def test_cli_exit_codes_follow_the_differing_proofs(tmp_path, native_screen, cap
     assert data["differing_proofs"] == [] and data["passed"] is True
 
 
+@pytest.mark.parametrize(("pitch", "exit_code"), [(WIDE_PITCH_MM, 0), (FAIL_PITCH_MM, 1)])
+def test_cli_retains_exact_upper_board(tmp_path, native_screen, capsys, pitch, exit_code):
+    from hashlib import sha256
+
+    from kicad_tools.cli import main
+
+    board = tmp_path / "clamp.kicad_pcb"
+    source = clamp_board(pitch).encode()
+    board.write_bytes(source)
+    write_sidecar(tmp_path)
+    output = tmp_path / "upper.kicad_pcb"
+    cmd = ["finished-width", str(board), "--allow-default-rules", "--upper-board"]
+    assert main([*cmd, str(output)]) == exit_code
+    upper = json.loads(capsys.readouterr().out)["cases"]["upper"]
+    assert sha256(output.read_bytes()).hexdigest() == upper["sha256"]
+    assert output.read_bytes() != source
+    output.write_bytes(b"existing board")
+    assert main([*cmd, str(output)]) == 2
+    assert output.read_bytes() == b"existing board"
+    assert main([*cmd, str(board)]) == 2
+    assert board.read_bytes() == source
+
+
 @pytest.mark.parametrize(
     "trace_class,default,classes,process,source,fallback_source",
     [
@@ -657,8 +680,12 @@ def _stacked_board(inner_layers: int, outer_mm: float) -> str:
     ("inner_layers", "outer_mm", "expected_preset", "expected_copper_oz", "expected_clearance_mm"),
     [
         (2, 0.105, "4layer_1oz", 1.0, 0.1016),
+        # 0.0175 mm / 0.035 is an exact 0.5 oz: rounded half-up to the 1 oz
+        # preset, which a 0.5 oz stack does not match (Issue #11138).
         (2, 0.0175, "4layer_1oz", 1.0, 0.1016),
-        (2, 0.0525, "4layer_1oz", 1.0, 0.1016),
+        # 0.0525 mm / 0.035 is 1.4999999999999998 oz: rounded half-up to the
+        # 2 oz preset's floors, as an exact 1.5 oz already was (Issue #11138).
+        (2, 0.0525, "4layer_2oz", 2.0, 0.15),
         (6, 0.035, "2layer_1oz", 1.0, 0.127),
     ],
     ids=["3oz", "half_oz", "one_and_half_oz", "8layer"],
@@ -739,7 +766,8 @@ def test_cli_unmatched_stack_receipt_names_selected_preset_and_clearance(
     )
     assert {p["tolerance_source"] for p in three_oz_current["paths"]} == {None}
 
-    # 4-layer 1.5 oz with a sidecar override: keeps the order override and names the 1 oz fallback.
+    # 4-layer 1.5 oz with a sidecar override: keeps the order override and names
+    # the 2 oz fallback (0.0525 mm / 0.035 rounds half-up, Issue #11138).
     override_dir = tmp_path / "one_and_half_oz_override"
     override_dir.mkdir()
     override_board = override_dir / "clamp.kicad_pcb"
@@ -755,12 +783,12 @@ def test_cli_unmatched_stack_receipt_names_selected_preset_and_clearance(
     )
     override_current = json.loads(capsys.readouterr().out)["current_paths"]
     assert override_current["design_rules"]["stack_resolution"] == "unmatched"
-    assert override_current["design_rules"]["copper_oz"] == pytest.approx(1.0)
-    assert override_current["design_rules"]["min_clearance_mm"] == pytest.approx(0.1016)
+    assert override_current["design_rules"]["copper_oz"] == pytest.approx(2.0)
+    assert override_current["design_rules"]["min_clearance_mm"] == pytest.approx(0.15)
     assert len(override_current["notes"]) == 1
     assert "nearest" not in override_current["notes"][0]["message"].lower()
     assert (
-        "fallback '4layer_1oz' preset (0.1016 mm min clearance)"
+        "fallback '4layer_2oz' preset (0.1500 mm min clearance)"
         in override_current["notes"][0]["message"]
     )
     assert {p["tolerance_source"] for p in override_current["paths"]} == {"order_default"}

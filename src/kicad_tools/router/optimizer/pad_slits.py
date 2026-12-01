@@ -530,9 +530,17 @@ _MASK_ENTRY_PAD_KINDS = frozenset({"pad:rect", "pad:roundrect", "pad:circle", "p
 
 
 def mask_opening_check(
-    grid: RoutingGrid | None, clearance: float, mask_margin: float = 0.0
-) -> ReplacementCheck | None:
+    grid: RoutingGrid | None,
+    clearance: float,
+    mask_margin: float = 0.0,
+    advisory_clearance: float | None = None,
+) -> MaskOpeningGuard | None:
     """Decline a rewrite that adds same-net copper beside a pad's mask opening.
+
+    Returns a :class:`MaskOpeningGuard`: callable as the replacement check
+    below, and the defect model :func:`~.mask_entry.pad_entry_stubs` re-seats
+    an entry joint by.  *advisory_clearance* is the cited policy's warning
+    tier, the distance a re-seated joint keeps from the opening it enters.
 
     ``kct check --mfr`` judges every track segment against each mask opening of
     its own net (Issue #9424): copper clear of the opening but nearer than the
@@ -574,15 +582,11 @@ def mask_opening_check(
     ):
         return None
 
-    from shapely.geometry import LineString
-    from shapely.strtree import STRtree
-
-    from kicad_tools.validate.mask_copper import LandPad, clean_own_pad_entry, resolve_mask_land
+    from kicad_tools.validate.mask_copper import LandPad, resolve_mask_land
 
     from ..layers import Layer
     from ..terminal_connectivity import _contact_outline
 
-    reach = clearance + _MASK_UNCERTAINTY_MM
     sides = (("F.Mask", Layer.F_CU), ("B.Mask", Layer.B_CU))
 
     def copper_layers(pad, authored) -> list[Layer]:
@@ -671,40 +675,118 @@ def mask_opening_check(
             )
     if not openings:
         return None
-    trees = {key: STRtree([item[0] for item in items]) for key, items in openings.items()}
+    return MaskOpeningGuard(openings, clearance, mask_margin, advisory_clearance)
 
-    def defects(segments: list[Segment]) -> int:
+
+class MaskOpeningGuard:
+    """``kct check --mfr``'s same-net mask defects over one routing grid (Issue #9424).
+
+    Called as a replacement check, ``guard(original, candidate, kept)`` declines a
+    rewrite whose chain carries more defects than the one it replaces.  The same
+    model answers the two questions :func:`~.mask_entry.pad_entry_stubs` asks
+    when it re-seats an entry joint -- which same-net opening a chain end lies
+    in, and whether a leg is a defect against it -- so the repair and the veto
+    cannot disagree about what a defect is.
+    """
+
+    def __init__(
+        self,
+        openings: dict[tuple[int, Layer], list[tuple[BaseGeometry, BaseGeometry, str]]],
+        clearance: float,
+        mask_margin: float,
+        advisory_clearance: float | None = None,
+    ) -> None:
+        from shapely.strtree import STRtree
+
+        self.clearance = clearance
+        self.mask_margin = mask_margin
+        #: A leg within this of an opening is in the rule's danger band.
+        self.reach = clearance + _MASK_UNCERTAINTY_MM
+        #: The distance a re-seated entry joint keeps from the opening it
+        #: enters: the policy's advisory tier when it cites one, so the joint
+        #: is neither an error nor a warning, else the danger clearance.
+        self.seat_clearance = max(clearance, advisory_clearance or 0.0) + _MASK_UNCERTAINTY_MM
+        self._openings = openings
+        self._trees = {key: STRtree([item[0] for item in items]) for key, items in openings.items()}
+
+    @staticmethod
+    def copper(seg: Segment) -> BaseGeometry:
+        from shapely.geometry import LineString
+
+        return LineString([(seg.x1, seg.y1), (seg.x2, seg.y2)]).buffer(seg.width / 2, quad_segs=64)
+
+    def is_defect(
+        self, seg: Segment, copper: BaseGeometry, opening: BaseGeometry, land, kind: str
+    ) -> bool:
+        """Whether *seg*'s *copper* against one opening is a defect the mask rule reports."""
+        from kicad_tools.validate.mask_copper import clean_own_pad_entry
+
+        if copper.distance(opening) >= self.reach:
+            return False
+        return not bool(
+            clean_own_pad_entry(
+                opening,
+                copper,
+                land,
+                kind,
+                seg.width,
+                ((seg.x1, seg.y1), (seg.x2, seg.y2)),
+                clearance_mm=self.clearance,
+                uncertainty_mm=_MASK_UNCERTAINTY_MM,
+                margin_mm=self.mask_margin,
+            )
+        )
+
+    def defects(self, segments: list[Segment]) -> int:
+        """The ``(segment, opening)`` defects a chain carries against its own net's openings."""
         count = 0
         for seg in segments:
-            items = openings.get((seg.net, seg.layer))
+            items = self._openings.get((seg.net, seg.layer))
             if not items:
                 continue
-            copper = LineString([(seg.x1, seg.y1), (seg.x2, seg.y2)]).buffer(
-                seg.width / 2, quad_segs=64
+            copper = self.copper(seg)
+            near = self._trees[seg.net, seg.layer].query(
+                copper, predicate="dwithin", distance=self.reach
             )
-            near = trees[seg.net, seg.layer].query(copper, predicate="dwithin", distance=reach)
             for index in near:
                 opening, land, kind = items[int(index)]
-                if copper.distance(opening) >= reach:
-                    continue
-                count += not clean_own_pad_entry(
-                    opening,
-                    copper,
-                    land,
-                    kind,
-                    seg.width,
-                    ((seg.x1, seg.y1), (seg.x2, seg.y2)),
-                    clearance_mm=clearance,
-                    uncertainty_mm=_MASK_UNCERTAINTY_MM,
-                    margin_mm=mask_margin,
-                )
+                count += self.is_defect(seg, copper, opening, land, kind)
         return count
 
-    def replacement_is_mask_clean(
-        original: list[Segment], candidate: list[Segment], kept: list[Segment]
+    def entry_opening(self, x: float, y: float, net: int, layer: Layer):
+        """The same-net opening on *layer* whose interior holds ``(x, y)``, else ``None``.
+
+        Returned as ``(opening, land, kind)``.  A point on or within the
+        construction budget of the boundary is not inside: the checker grants
+        the own-land allowance only to an authored end strictly inside the pad.
+        """
+        from shapely.geometry import Point
+
+        items = self._openings.get((net, layer))
+        if not items:
+            return None
+        point = Point(x, y)
+        for item in items:
+            exterior = getattr(item[0], "exterior", None)
+            if (
+                exterior is not None
+                and item[0].covers(point)
+                and exterior.distance(point) > _MASK_UNCERTAINTY_MM
+            ):
+                return item
+        return None
+
+    def clears(self, x: float, y: float, width: float, opening: BaseGeometry) -> bool:
+        """Whether a track end of *width* at ``(x, y)`` keeps ``seat_clearance`` from *opening*."""
+        from shapely.geometry import Point
+
+        return bool(
+            Point(x, y).buffer(width / 2, quad_segs=64).distance(opening) >= self.seat_clearance
+        )
+
+    def __call__(
+        self, original: list[Segment], candidate: list[Segment], kept: list[Segment]
     ) -> bool:
         if not candidate or candidate == original:
             return True
-        return defects(candidate) <= defects(original)
-
-    return replacement_is_mask_clean
+        return self.defects(candidate) <= self.defects(original)

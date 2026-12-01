@@ -1304,3 +1304,94 @@ main commits between the two revisions) is not isolated. Issue #9424's
 zero-error, zero-warning criterion remains open and needs a reproducing run
 at the revision under review. The two 0.0899 mm `physical_copper_gap` errors
 are a finding class this branch does not address.
+
+### Entry joints inside their own pad's mask clearance, 2026-11-30 UTC (issue #9424)
+
+Host `loom-crew-8` (shared, 1-minute load 9 to 13 across the three routes),
+pinned kicad-cli 10.0.6 through `KCT_KICAD_DOCKER=1`, C++ router build 81
+built in the measured checkout, `origin/main` @ `0bc1e923f` plus the change
+below. The baseline is the same host and toolchain on `0bc1e923f` itself.
+
+The baseline reproduces the Linux face the maintainer recorded at the branch
+head: the mask-skipped gate exits 0 on seed 42 with 0 errors / 0 warnings
+(46/46 nets, 143/143 connections, native DRC 0 / 0 / 0, ERC 0, copper and
+label LVS clean, 120 vias, wall 291.7 s), the prepared board is byte for byte
+the `1906ff52…` board of the seam-staircase section, no wall-clock bound fired,
+and the full JLCPCB check reports **5 errors, 1 warning and 257 infos** with
+complete coverage. All five errors are F.Cu track segments against openings of
+their own net, and the commit journal dates every one of them to the trace
+optimizer's `post` rewrite of a chain whose router path already carried one:
+SENSE_IN (records 15 to 683; U2/13 and R4/2), PG_DELAY (16 to 685; U3/7),
+HALL_A (41 to 757; J3/3) and SPEED (50 to 771; RV1/2).
+
+Why the optimizer's mask-opening veto let them through. The veto declines a
+rewrite only when the chain's `(segment, opening)` defect count *grows*
+(`mask_opening_check`: `defects(candidate) <= defects(original)`), and each
+router path already carried one at the pad it enters. HALL_A's router path
+ended its horizontal leg 0.046 mm from the J3/3 opening and the shortcut moved
+the defect to the long diagonal's end (0.0575 mm); SPEED's, SENSE_IN's and
+PG_DELAY's paths parked the joint between the straight leg and the 45 degree
+entry leg on or just outside the pad edge, and the optimizer kept the count.
+The A* search has no mask term, so the shape is its own.
+
+The five split by the two legs that close the chain:
+
+* **`straight, 45 degrees, pad centre`** -- SPEED at RV1/2 (the vertical leg
+  ends 0.834 mm from the wiper's centre, 0.0144 mm from the opening) and
+  SENSE_IN at R4/2 (the vertical leg ends inside the roundrect's rounded
+  corner, outside the true opening). The 45 degree leg is the entry; the
+  straight leg's rounded end is copper beside the opening it does not enter.
+* **`45 degrees, axis stub out of the pad`** -- PG_DELAY at U3/7 (the stub runs
+  the pin's axis to its end face and the diagonal starts on the boundary, an
+  own-pad entry that is not strictly inside), SENSE_IN at U2/13 (the same
+  shape, the diagonal starting 0.04 mm past the end face) and HALL_A at J3/3
+  (the diagonal ends 0.1575 mm short of the circle, a disjoint pass-through).
+
+The change repairs the first arrangement only. For the closing legs the
+optimizer backs the joint off along the straight leg by whole grid steps until
+the 45 degree leg's end keeps the cited policy's warning tier (0.15 mm, plus
+the construction budget) from the opening, translates the 45 degree leg with
+it, and lays an axis-aligned stub of that length into the pad: a straight
+entry at 90 degrees with an authored end strictly inside, which the rule
+reports as `within_own_pad` info. Every turn stays 45 degrees and the chain is
+no longer (the 45 degree leg is translated, not resized). The rewrite goes
+through the same gates as any pass -- the chain's anchors, the net's own
+copper, the clearance model and the mask veto -- and is kept only when the
+chain carries strictly fewer defects than it does now. The veto's defect model
+is now a `MaskOpeningGuard` the repair reads, so the two cannot disagree about
+what a defect is. On this board the SPEED chain becomes (170.55, 126.0) to
+(170.55, 129.37), (170.55, 129.37) to (169.96, 129.96) and (169.96, 129.96) to
+(169.96, 131.0): a 1.04 mm stub (16 grid steps), the diagonal ending 0.22 mm
+from the opening. The SENSE_IN chain becomes (132.92, 105.465) to (132.92,
+112.5175), (132.92, 112.5175) to (132.4125, 113.025) and (132.4125, 113.025) to
+(132.4125, 114.0): a 0.975 mm stub (15 steps), the diagonal ending 0.175 mm
+from the opening. No other segment differs from the baseline board (361 to 363
+segments).
+
+| Revision | Seed | Route exit | Nets | Connections | Native DRC err / warn / open | ERC | Nightly errors / warnings | Vias | Gate exit | Wall (s) | Full JLCPCB err / warn / info |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `0bc1e923f` (base) | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 291.7 | 5 / 1 / 257 |
+| + entry stub | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 299.0 | 3 / 1 / 257 |
+| + entry stub | 7 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 283.3 | 3 / 1 / 257 |
+| + entry stub | 1337 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 302.0 | 3 / 1 / 257 |
+
+Whole public-gate runs (`scripts/ci/board_05_unattended.py --seeds 42`, then
+`--seeds 7,1337`); the full JLCPCB column is `kct check --mfr jlcpcb` with the
+mask pass on, run on each prepared seed-42 and seed-7 board (the three prepared
+boards are byte-identical, SHA-256 `61f7670d…`, so seed 1337's is the same
+bytes). No route log carries a wall-clock bound. Copper and label LVS are
+clean on every seed. The SPEED at RV1/2 and SENSE_IN at R4/2 errors are gone;
+no finding was added. The three that remain are the other arrangement -- the
+track entries at U2/13, J3/3 and U3/7 -- with their measurements unchanged,
+and the `+5V` weld-via warning at U2/16 stays. The skip stays and no allowance
+was added (operator ruling, option a).
+
+The other arrangement is not addressed here, and the obvious repair for it
+does not fit the 45 degree discipline: lengthening the axis stub out of a
+roundrect's end face moves the 45 degree leg's start with it, and reconnecting
+that leg to its far end leaves a leg shorter than the track width (U2/13 needs
+0.16 mm, HALL_A's connector would be 0.09 to 0.1 mm). That repair has to move
+the leg's far end too, which is the router's own path.
+
+Board 02 (`tests/router/test_board02_manufacturable_baseline.py`) is unchanged
+by it: seeds 42, 43 and 44 still pin (22, 16, 317.94) with the repair on.
