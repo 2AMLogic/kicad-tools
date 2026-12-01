@@ -1255,7 +1255,7 @@ class LcscVerdict:
 
 @dataclass(frozen=True)
 class StockShortfall:
-    """A part whose recorded stock cannot cover ``qty x boards`` (issue #8121)."""
+    """A part whose recorded stock cannot cover the purchasable quantity."""
 
     needed: int
     available: int
@@ -1276,12 +1276,13 @@ class StockShortfall:
 
 
 def stock_shortfall(part: Part, qty_per_board: int, boards: int) -> StockShortfall | None:
-    """Return the shortfall of ``part`` against ``qty_per_board x boards``, else ``None``.
+    """Return a shortfall if stock falls below fitted demand or the catalog minimum.
 
-    Pure: reads only ``part.stock`` and its provenance.  Stock exactly equal
-    to the requirement is sufficient.
+    Stock exactly equal to the required order quantity is sufficient.
     """
-    needed = max(0, qty_per_board) * max(1, boards)
+    if qty_per_board <= 0:
+        return None
+    needed = max(qty_per_board * max(1, boards), part.min_order)
     if part.stock >= needed:
         return None
     return StockShortfall(
