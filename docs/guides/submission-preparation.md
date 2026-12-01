@@ -163,9 +163,23 @@ IDs across different rows are aggregated by distinct references first:
 ```text
 per_board[id] = number of included references assigned to id
 required[id]  = per_board[id] * board_quantity
+min_order[id] = catalog order minimum recorded for id in the bundle manifest, or null
 ```
 
 There is no extra allowance and no second quantity multiplication.
+
+`required` always means fitted demand; it is never raised to a purchasable
+quantity. When the bundle manifest carries the `bom_lcsc_stock` preflight entry
+(`kct export` records it from its parts cache or offline catalog, Issue #11206),
+each demand row also carries that part's catalog order minimum as `min_order`,
+read from that record and never looked up again on the submitting host
+(Issue #11236). The stock gate in `submission_workflow.stock_gate` judges stock
+against `max(required, min_order or 1)`, the same quantity
+`kct readiness --verify` re-judges, so a part fitted 2 with stock 2 and a
+minimum of 4 is short on both paths. A bundle without that record, or a plan
+prepared before the field existed, records no minimum and is judged on the
+fitted demand alone. `refresh_inventory` refuses a plan whose `min_order`
+disagrees with its hash-bound manifest.
 
 ## Published layout and identity
 

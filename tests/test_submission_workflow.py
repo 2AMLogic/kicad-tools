@@ -66,7 +66,7 @@ def env(tmp_path):
     return {"bundle": bundle, "src": src, "out": tmp_path / "out"}
 
 
-def write_manifest(env, signoff=True, board_sha=None):
+def write_manifest(env, signoff=True, board_sha=None, preflight=None):
     files = {
         p.name: {"sha256": sha(p.read_bytes()), "size": p.stat().st_size}
         for p in env["bundle"].iterdir()
@@ -78,7 +78,26 @@ def write_manifest(env, signoff=True, board_sha=None):
     }
     if signoff:
         tapeout["human_signoff"] = {"reviewer": "Ann", "signed_at": "2026-11-01T00:00:00Z"}
-    (env["bundle"] / "manifest.json").write_text(json.dumps({"files": files, "tapeout": tapeout}))
+    document = {"files": files, "tapeout": tapeout}
+    if preflight is not None:
+        document["preflight"] = preflight
+    (env["bundle"] / "manifest.json").write_text(json.dumps(document))
+
+
+def stock_check(parts):
+    """A ``bom_lcsc_stock`` entry in the shape ``kct export`` records (Issue #11206)."""
+    return {
+        "name": "bom_lcsc_stock",
+        "status": "OK",
+        "message": "recorded",
+        "data": {
+            "order_boards": 1,
+            "inventory_covered": [],
+            "strict": False,
+            "parts": parts,
+            "unresolved": [],
+        },
+    }
 
 
 def run(env, source=None, **kw):
@@ -1007,3 +1026,114 @@ def test_terminal_map_flows_from_the_project_to_the_review_page(env, tmp_path, m
     with pytest.raises(sp.SubmissionError, match="requires the export checksum"):
         submit("unmarked")
     assert not (tmp_path / "out-unmarked" / "handoff").exists()
+
+
+# --- Issue #11236: the stock gate honors recorded catalog order minimums ----------
+
+
+def test_stock_gate_applies_the_recorded_catalog_minimum(env):
+    # Issue #11206's example shape: C1 fitted 2, stock 2, catalog minimum 4, one board.
+    write_manifest(env, preflight=[stock_check([{"lcsc": "C1", "min_order": 4}])])
+    result = run(env, Source({"C1": 2, "C2": 100}), quantity=1, dry_run=True)
+    assert result.stock.blocked
+    line = next(line for line in result.stock.lines if line.catalog_id == "C1")
+    assert (line.need, line.stock, line.status) == (4, 2, "short")
+    assert wf.format_stock_failures(result.stock) == [
+        "C1: need 4, stock 2 (short): catalog minimum 4, 2 fitted"
+    ]
+    assert result.states["stock_check"] == "blocked"
+    assert "- C1: need 4, stock 2, short" in (result.page.directory / "index.md").read_text()
+    # ``required`` stays the fitted demand on the plan and on the snapshot.
+    demand = json.loads(result.plan.plan_bytes)["demand"]
+    assert demand[0] == {"catalog_id": "C1", "per_board": 2, "required": 2, "min_order": 4}
+    snapshot = json.loads((env["out"] / "inventory-snapshot.json").read_bytes())
+    assert snapshot["demand"] == demand
+
+
+def test_catalog_minimum_below_fitted_demand_changes_nothing(env):
+    write_manifest(
+        env,
+        preflight=[stock_check([{"lcsc": "C1", "min_order": 4}, {"lcsc": "C2", "min_order": 30}])],
+    )
+    result = run(env, Source({"C1": 100, "C2": 29}), dry_run=True)  # quantity 10
+    lines = {line.catalog_id: line for line in result.stock.lines}
+    assert (lines["C1"].need, lines["C1"].status, lines["C1"].reason) == (20, "ok", "")
+    assert (lines["C2"].need, lines["C2"].stock, lines["C2"].status) == (30, 29, "short")
+    assert wf.format_stock_failures(result.stock) == [
+        "C2: need 30, stock 29 (short): catalog minimum 30, 10 fitted"
+    ]
+
+
+def test_inventory_covered_stays_covered_above_the_catalog_minimum(env):
+    write_manifest(env, preflight=[stock_check([{"lcsc": "C1", "min_order": 4}])])
+    result = run(
+        env, Source({"C1": 2, "C2": 100}), quantity=1, dry_run=True, inventory_covered=["C1"]
+    )
+    assert not result.stock.blocked
+    assert {line.catalog_id: line.status for line in result.stock.lines} == {
+        "C1": "covered",
+        "C2": "ok",
+    }
+
+
+def test_bundle_without_a_recorded_stock_check_gates_on_fitted_demand(env):
+    write_manifest(env)
+    result = run(env, Source({"C1": 2, "C2": 100}), quantity=1, dry_run=True)
+    assert not result.stock.blocked
+    assert {line.catalog_id: line.need for line in result.stock.lines} == {"C1": 2, "C2": 1}
+    assert all(item["min_order"] is None for item in json.loads(result.plan.plan_bytes)["demand"])
+
+
+def test_legacy_plan_without_minimums_still_gates_on_fitted_demand(env):
+    from tests.test_submission_plan import republish
+
+    write_manifest(env, preflight=[stock_check([{"lcsc": "C1", "min_order": 4}])])
+    plan = run(env, Source({"C1": 100, "C2": 100}), quantity=1, dry_run=True).plan
+
+    def strip(core):
+        for item in core["demand"]:
+            del item["min_order"]
+
+    legacy = republish(plan, strip, env["out"] / "legacy")
+    report = wf.stock_gate(
+        legacy,
+        source=Source({"C1": 2, "C2": 100}),
+        snapshot_path=env["out"] / "legacy-snapshot.json",
+        observed_at="2026-01-01T00:00:00Z",
+    )
+    assert {line.catalog_id: (line.need, line.status) for line in report.lines} == {
+        "C1": (2, "ok"),
+        "C2": (1, "ok"),
+    }
+
+
+@pytest.mark.parametrize(
+    ("boards", "minimum", "stock"),
+    [
+        (1, 4, 2),  # Issue #11206's example: the minimum sets the order size
+        (1, 4, 4),
+        (3, 4, 6),  # fitted demand (6) is at or above the minimum
+        (3, 4, 5),
+        (2, 10, 4),
+        (1, None, 2),  # a record from before #11206 carries no minimum
+    ],
+)
+def test_stock_gate_agrees_with_the_readiness_stock_evaluator(env, boards, minimum, stock):
+    from kicad_tools.export.preflight import evaluate_lcsc_stock
+
+    def record(code, refs, per_board, minimum, stock):
+        row = {"lcsc": code, "refs": refs, "per_board": per_board, "stock": stock, "verified": True}
+        if minimum is not None:
+            row["min_order"] = minimum
+        return row
+
+    entry = stock_check(
+        [record("C1", ["R1", "R2"], 2, minimum, stock), record("C2", ["C1"], 1, 1, 100)]
+    )
+    write_manifest(env, preflight=[entry])
+    readiness = evaluate_lcsc_stock(entry["data"], boards, frozenset(), False)
+    result = run(env, Source({"C1": stock, "C2": 100}), quantity=boards, dry_run=True)
+    line = next(line for line in result.stock.lines if line.catalog_id == "C1")
+    assert ("-> C1:" in readiness.details) == (line.status == "short")
+    assert ("-> C2:" in readiness.details) is False
+    assert result.stock.blocked == (line.status == "short")
