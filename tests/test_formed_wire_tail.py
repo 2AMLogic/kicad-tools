@@ -11,6 +11,7 @@ from kicad_tools.pcb.reinforcement_sidecar import (
     merge_wires,
     translate_sidecar_wires,
 )
+from kicad_tools.router.current_paths import CurrentPathSpec, PathEndpoint
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.validate.rules.reinforcement_courtyard import ReinforcementCourtyardRule
 from tests.test_reinforcement_courtyard import NET, _rules, _spec
@@ -21,7 +22,14 @@ def point(x, y):
 
 
 def board_and_wire(
-    tmp_path, *, obstacle_y=95, mask_strip=False, land_layers='"F.Cu" "F.Mask"', bore=2
+    tmp_path,
+    *,
+    obstacle_y=95,
+    mask_strip=False,
+    land_layers='"F.Cu" "F.Mask"',
+    bore=2,
+    contact_shape="circle",
+    contact_size="3.2 3.2",
 ):
     # A continuous back run joins two plated posts. On the front, routed
     # copper runs south to the loads and the formed wire ends extend east.
@@ -29,7 +37,7 @@ def board_and_wire(
         return f'(footprint "test:{ref}" (layer "F.Cu") (at {x} {y}) (property "Reference" "{ref}") {pads} {body})'
 
     def contact(n, x, net=NET):
-        return f'(pad "{n}" thru_hole circle (at {x} 0) (size 3.2 3.2) (drill {bore}) (layers "*.Cu" "*.Mask") (net 1 "{net}"))'
+        return f'(pad "{n}" thru_hole {contact_shape} (at {x} 0) (size {contact_size}) (drill {bore}) (layers "*.Cu" "*.Mask") (net 1 "{net}"))'
 
     def land(n, x):
         return (
@@ -87,8 +95,57 @@ def board_and_wire(
 
 
 def messages(pcb, wire, specs=True):
-    rule = ReinforcementCourtyardRule(specs=[_spec()] if specs else [], wires=[wire])
+    if isinstance(specs, bool):
+        specs = [_spec()] if specs else []
+    rule = ReinforcementCourtyardRule(specs=list(specs), wires=[wire])
     return [v.message for v in rule.check(pcb, _rules())]
+
+
+def _leg_start_offset(tmp_path, dy):
+    # Move only the southward F.Cu trace start off the WR1.1 pad centre.
+    path = tmp_path / "formed.kicad_pcb"
+    path.write_text(
+        path.read_text().replace(
+            "(segment (start 125 85) (end 125 100)",
+            f"(segment (start 125 {85 + dy}) (end 125 100)",
+        )
+    )
+    return PCB.load(path)
+
+
+def _extend_board(tmp_path, *items):
+    path = tmp_path / "formed.kicad_pcb"
+    path.write_text(path.read_text().rstrip()[:-1] + "".join(items) + ")")
+    return PCB.load(path)
+
+
+def _post(ref, x, y):
+    return (
+        f'(footprint "test:{ref}" (layer "F.Cu") (at {x} {y}) (property "Reference" "{ref}") '
+        f'(pad "1" thru_hole circle (at 0 0) (size 0.4 0.4) (drill 0.2) (layers "*.Cu" "*.Mask") (net 1 "{NET}")))'
+    )
+
+
+def _obstacle(ref, x, y):
+    return (
+        f'(footprint "test:{ref}" (layer "F.Cu") (at {x} {y}) (property "Reference" "{ref}") '
+        '(fp_rect (start -1 -1) (end 1 1) (stroke (width 0.05) (type default)) (fill none) (layer "F.CrtYd")))'
+    )
+
+
+def _trace(x1, y1, x2, y2):
+    return f'(segment (start {x1} {y1}) (end {x2} {y2}) (width 1) (layer "F.Cu") (net 1))'
+
+
+def _spec_between(source, sink):
+    return CurrentPathSpec(
+        name="SECOND",
+        net_name=NET,
+        source=PathEndpoint(*source),
+        sink=PathEndpoint(*sink),
+        continuous_a=10.0,
+        reinforcement_eligible=True,
+    )
 
 
 def test_formed_wire_bounds_only_its_surface_tails(tmp_path):
@@ -101,6 +158,56 @@ def test_formed_wire_bounds_only_its_surface_tails(tmp_path):
     remaining = messages(pcb, wire)
     assert any("C2" in msg for msg in remaining)
     assert not any("C1" in msg for msg in remaining)
+
+
+@pytest.mark.parametrize("offset", [0.001, 0.02, 0.5])
+def test_leg_ending_inside_the_terminal_pad_is_bounded_by_its_tail(tmp_path, offset):
+    pcb, wire = board_and_wire(tmp_path)
+    pcb = _leg_start_offset(tmp_path, offset)
+    legacy = {k: v for k, v in wire.items() if k != "formed_tails"}
+    assert any("courtyard of C1" in msg for msg in messages(pcb, legacy))
+    assert messages(pcb, wire) == []
+
+
+def test_leg_outside_the_terminal_pad_copper_keeps_its_courtyard_check(tmp_path):
+    pcb, wire = board_and_wire(tmp_path)
+    # J3.1 sits 1.9 mm from the WR1.1 centre, 0.3 mm outside its 1.6 mm copper.
+    pcb = _extend_board(
+        tmp_path,
+        _post("J3", 125, 83.1),
+        _post("J4", 125, 78),
+        _obstacle("C3", 125, 80.5),
+        _trace(125, 83.1, 125, 78),
+    )
+    found = messages(pcb, wire, [_spec(), _spec_between(("J3", "1"), ("J4", "1"))])
+    assert not any("C1" in msg for msg in found)
+    assert found and all("courtyard of C3" in msg for msg in found)
+
+
+def test_leg_beyond_a_rect_terminal_pad_narrow_axis_keeps_its_courtyard_check(tmp_path):
+    # WR1.1 is 4 x 3 mm: J3.1 is 1.8 mm from its centre -- inside the 2 mm
+    # circumscribed radius, outside the pad's own 1.5 mm half-height.
+    pcb, wire = board_and_wire(tmp_path, contact_shape="rect", contact_size="4 3")
+    pcb = _extend_board(
+        tmp_path,
+        _post("J3", 125, 83.2),
+        _post("J4", 125, 78),
+        _obstacle("C3", 125, 80.6),
+        _trace(125, 83.2, 125, 78),
+    )
+    found = messages(pcb, wire, [_spec(), _spec_between(("J3", "1"), ("J4", "1"))])
+    assert not any("C1" in msg for msg in found)
+    assert found and all("courtyard of C3" in msg for msg in found)
+
+
+@pytest.mark.parametrize("offset", [0.0, 0.5])
+def test_two_legs_inside_the_terminal_pad_are_not_bounded(tmp_path, offset):
+    pcb, wire = board_and_wire(tmp_path)
+    pcb = _leg_start_offset(tmp_path, offset)
+    pcb = _extend_board(tmp_path, _post("J3", 125, 78), _trace(125, 84.5, 125, 78))
+    found = messages(pcb, wire, [_spec(), _spec_between(("J3", "1"), ("J2", "1"))])
+    assert any("courtyard of C1" in msg for msg in found)
+    assert not any("C2" in msg for msg in found)
 
 
 def test_real_courtyard_and_mask_strip_still_block(tmp_path):
@@ -122,6 +229,7 @@ def test_real_courtyard_and_mask_strip_still_block(tmp_path):
         ("polyline", [point(125, 85), point(135.6, 89)]),
         ("polyline", [point(125, 85), point(126, 92), point(133.1, 85), point(135.6, 85)]),
         ("polyline", [point(124, 85), point(135.6, 85)]),
+        ("polyline", [point(125, 85.001), point(135.6, 85)]),
         ("polyline", [point(125, 85), point(float("nan"), 85)]),
     ],
 )
