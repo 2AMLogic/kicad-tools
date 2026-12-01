@@ -55,6 +55,7 @@ from kicad_tools.manufacturers import (
     get_profile,
     resolve_pcb_fabrication_overrides,
 )
+from kicad_tools.manufacturers.base import DFM_SPACING_SCOPES, DfmEntry
 from kicad_tools.manufacturers.fabrication_process import describe_selection
 from kicad_tools.manufacturers.resolve import (  # noqa: F401  (re-exported; shared resolver, #6169)
     MfrResolutionSource,
@@ -81,6 +82,17 @@ from kicad_tools.validate.rules.bypass_distance import (
 )
 from kicad_tools.validate.rules.reinforcement_incomplete import reinforcement_waived_nets
 from kicad_tools.validate.rules.schematic_fields import DEFAULT_SCH_FIELD_THRESHOLD_MM
+from kicad_tools.validate.violations import (
+    COVERAGE_REASON_OPERATING_CASE,
+    COVERAGE_REASON_PARALLEL_MEMBER,
+    COVERAGE_REASON_SHARED_PATHS,
+    COVERAGE_REASON_TRUNK_CURRENT,
+    COVERAGE_REASON_UNCOVERED,
+    PATH_COVERAGE_AMBIGUOUS,
+    PATH_COVERAGE_BRANCH_CONSTRAINED,
+    PATH_COVERAGE_NONE_DECLARED,
+    BranchVerdict,
+)
 
 if TYPE_CHECKING:
     from kicad_tools.erc import ERCReport
@@ -2636,6 +2648,11 @@ def main(argv: list[str] | None = None) -> int:
     # declared stackup.
     # Tier 1: derive copper weights from the board's declared stackup.
     stackup_outer, stackup_inner = stackup_copper_oz(pcb)
+    # Issue #10925: a board whose explicit stackup IS a published factory
+    # construction binds that construction's DFM entry.  The ampacity weights
+    # above stay the finished copper (0.061 mm inner = 1.74 oz); only the DFM
+    # receipt carries the nominal order weights and the construction name.
+    construction = _named_construction(pcb, effective_mfr)
 
     # Issue #8836: the manufacturer floors (clearance, width) scale with outer
     # copper weight, so an undeclared ``--copper`` follows the declared stackup
@@ -2781,6 +2798,7 @@ def main(argv: list[str] | None = None) -> int:
                 resolved_copper_inner,
                 preset_copper_oz,
                 len(pcb.copper_layers),
+                construction=construction,
             )
         checker = DRCChecker(
             pcb,
@@ -2859,6 +2877,7 @@ def main(argv: list[str] | None = None) -> int:
         resolved_copper_inner,
         preset_copper_oz,
         copper_weights,
+        construction=construction,
     )
 
     # NOTE (#8839): the #5006 per-board override below runs AFTER the table, so
@@ -3282,6 +3301,7 @@ def main(argv: list[str] | None = None) -> int:
             fab_dfm_parity=fab_dfm_parity,
             declared_deviations=declared_deviations,
             path_ampacity_screenings=checker.path_ampacity_screenings,
+            ampacity_reconciliation=checker.ampacity_reconciliation,
         )
     elif args.format == "summary":
         output_summary(violations, results, pcb_path)
@@ -3301,6 +3321,7 @@ def main(argv: list[str] | None = None) -> int:
             args.verbose,
             copper_weights=copper_weights,
             declared_deviations=declared_deviations,
+            ampacity_reconciliation=checker.ampacity_reconciliation,
         )
         if meta is not None:
             print_meta_check_stanza(meta, args.verbose)
@@ -3342,6 +3363,7 @@ def main(argv: list[str] | None = None) -> int:
             fab_dfm_parity=fab_dfm_parity,
             declared_deviations=declared_deviations,
             path_ampacity_screenings=checker.path_ampacity_screenings,
+            ampacity_reconciliation=checker.ampacity_reconciliation,
         )
 
     # Issue #4375: optionally emit DRC-constraint sidecars from the SAME
@@ -3812,6 +3834,12 @@ def build_check_rule_set(
     effective_mfr, _mfr_notices, _mfr_source = _resolve_effective_check_mfr(
         manufacturer, project_pcb_path
     )
+    # Registered aliases (``jlc``, ``lcsc``) are the same fab as ``jlcpcb``:
+    # canonicalize like ``kct check`` does so the construction floors and the
+    # fab-view gate below do not depend on the spelling (Issue #10925).
+    from kicad_tools.manufacturers import canonical_manufacturer_id
+
+    effective_mfr = canonical_manufacturer_id(effective_mfr)
     if layers is None:
         detected = len(pcb.copper_layers)
         layers = detected if detected > 0 else 2
@@ -3865,6 +3893,7 @@ def build_check_rule_set(
     # tht_smd_spacing, pad mask bridge) exactly like the CLI's flag-free
     # default path, so a rule set built here agrees with ``kct check``
     # instead of silently skipping them.
+    construction = _named_construction(pcb, effective_mfr)
     fab_view_gap_policy = None
     if effective_mfr == "jlcpcb":
         fab_view_gap_policy = _resolve_fab_gap_policy(
@@ -3874,6 +3903,7 @@ def build_check_rule_set(
             copper_inner,
             copper_outer if copper_outer is not None else 1.0,
             len(pcb.copper_layers),
+            construction=construction,
         )
     checker = DRCChecker(
         pcb,
@@ -3897,6 +3927,22 @@ def build_check_rule_set(
         reinforcement_wires=load_wires_if_present(project_pcb_path),
         declared_spec_currents=resolve_declared_currents_for_pcb(project_pcb_path),
     )
+    if construction is not None:
+        # Issue #10925: the checker resolved the weight-keyed entry; a
+        # recognised construction's own entry tightens it (inner floor), the
+        # same way ``kct check`` applies it before the per-board override.
+        profile = get_profile(effective_mfr)
+        n_layers, eff_outer, eff_inner, _assumed = _dfm_stackup_args(
+            layers,
+            copper_outer,
+            copper_inner,
+            copper_outer if copper_outer is not None else 1.0,
+            len(pcb.copper_layers),
+            profile,
+        )
+        entry = profile.get_dfm_entry(n_layers, eff_outer, eff_inner, construction=construction)
+        if entry is not None and entry.construction:
+            checker.design_rules = profile.apply_dfm_floors(checker.design_rules, entry)
     checker.design_rules, override_msg = resolve_pcb_fabrication_overrides(
         project_pcb_path, checker.design_rules, manufacturer_id=effective_mfr
     )
@@ -4417,6 +4463,9 @@ def run_selected_checks(
                     "per-host detail: kct pcb model-audit)",
                 )
 
+    # Issue #11194: with both ampacity categories selected, state the
+    # branch-level view on the net-level findings of the same copper.
+    checker.reconcile_ampacity(results)
     return results
 
 
@@ -4664,6 +4713,27 @@ def _dfm_stackup_args(
     return n_layers, eff_outer, eff_inner, assumed
 
 
+def _named_construction(pcb: PCB, mfr: str) -> str | None:
+    """The factory construction ``pcb`` recognises as, for a JLCPCB ``mfr``.
+
+    Issue #10925: a board whose explicit stackup IS a published construction
+    (``Stackup.jlcpcb_named``, 1.6 mm) binds that construction's DFM entry.
+    Recognition is exact (see ``recognize_named_construction``); any other
+    board, or any other manufacturer, gets ``None`` and stays on the weight
+    path.
+    """
+    # Registered aliases (``jlc``, ``lcsc``) are the same fab as ``jlcpcb``;
+    # ``--mfr`` reaches here verbatim, so canonicalize at the gate that owns
+    # the guard and no caller can reintroduce the spelling gap (Issue #10925).
+    from kicad_tools.manufacturers import canonical_manufacturer_id
+
+    if canonical_manufacturer_id(mfr) not in ("jlcpcb", "jlcpcb-tier1"):
+        return None
+    from kicad_tools.export.stackup import recognize_named_construction
+
+    return recognize_named_construction(pcb)
+
+
 def _resolve_fab_gap_policy(
     mfr: str,
     layers: int | None,
@@ -4671,6 +4741,7 @@ def _resolve_fab_gap_policy(
     inner: float | None,
     preset_oz: float,
     n_layers_fallback: int,
+    construction: str | None = None,
 ):
     """The stackup's fab-view gap bands for ``DRCChecker(fab_view_gap_policy=...)``.
 
@@ -4687,10 +4758,72 @@ def _resolve_fab_gap_policy(
     n_layers, eff_outer, eff_inner, _assumed = _dfm_stackup_args(
         layers, outer, inner, preset_oz, n_layers_fallback, profile
     )
-    entry = profile.get_dfm_entry(n_layers, eff_outer, eff_inner)
+    entry = profile.get_dfm_entry(n_layers, eff_outer, eff_inner, construction=construction)
     if entry is None:
         return None
     return fab_gap_policy_from_entry(entry)
+
+
+def _dfm_table_receipt(
+    entry: DfmEntry | None,
+    table_version: int,
+    stackup: str,
+    construction: str | None,
+) -> dict:
+    """The ``copper_weights["dfm_table"]`` block of the check receipt.
+
+    Names the resolved entry, the construction it was resolved for and how
+    (``construction`` = exact factory id, ``weight`` = the oz snap), which
+    required numbers the entry leaves unsourced, and the scope of every
+    spacing threshold (Issue #10925): outer vs inner layers, and same-net vs
+    unlike-net copper, so the two are never read as one number.  When the
+    entry has no same-net figure the receipt says the distinction is unsourced.
+    """
+    if entry is None:
+        receipt: dict = {
+            "version": table_version,
+            "stackup": stackup,
+            "construction": construction,
+            "entry": None,
+        }
+        if construction is not None:
+            receipt["resolved_by"] = "weight"
+            receipt["reason"] = f"no DFM threshold entry for construction {construction}"
+        return receipt
+    scopes = {
+        name: {"layers": layer, "nets": nets} for name, (layer, nets) in DFM_SPACING_SCOPES.items()
+    }
+    same_net = entry.thresholds.get("same_net_spacing")
+    return {
+        "version": table_version,
+        "stackup": stackup,
+        "construction": construction,
+        "resolved_by": "construction"
+        if construction is not None and entry.construction
+        else "weight",
+        "entry": entry.key,
+        "unsourced": list(entry.unsourced_thresholds),
+        "thresholds": {
+            name: {
+                "danger_mm": th.danger_mm,
+                "warning_mm": th.warning_mm,
+                "warning_basis": (th.warning_basis or th.basis)
+                if th.warning_mm is not None
+                else None,
+                "basis": th.basis,
+                "source_url": th.source_url,
+                "retrieved": th.retrieved,
+                **({"scope": scopes[name]} if name in scopes else {}),
+            }
+            for name, th in entry.thresholds.items()
+        },
+        "same_net_distinction": (
+            f"sourced: same_net_spacing {same_net.danger_mm:g} mm ({same_net.basis})"
+            if same_net is not None
+            else "unsourced: this entry has no same-net spacing figure; its spacing floors are "
+            "the fab's general minimums and say nothing about same-net copper"
+        ),
+    }
 
 
 def _apply_dfm_table(
@@ -4701,12 +4834,17 @@ def _apply_dfm_table(
     inner: float | None,
     preset_oz: float,
     copper_weights: dict,
+    construction: str | None = None,
 ) -> bool:
     """Apply the DFM threshold table's floors to ``checker`` (Issue #8839).
 
     Returns True when the manufacturer HAS a table but the board's stackup
     (layers, outer oz, inner oz) has no entry -- the caller turns that into an
     ``incomplete`` verdict.  Floors only tighten the profile's rules.
+
+    ``construction`` (Issue #10925) is the factory construction the board
+    recognises as; its entry is looked up first and exactly, so a heavy inner
+    build binds to its own process table instead of rounding 1.74 oz to 2 oz.
     """
     profile = get_profile(mfr)
     if profile.dfm_thresholds is None:
@@ -4720,18 +4858,16 @@ def _apply_dfm_table(
     n_layers, eff_outer, eff_inner, assumed = _dfm_stackup_args(
         layers, outer, inner, preset_oz, len(checker.pcb.copper_layers), profile
     )
-    entry = profile.get_dfm_entry(n_layers, eff_outer, eff_inner)
+    entry = profile.get_dfm_entry(n_layers, eff_outer, eff_inner, construction=construction)
     stackup = f"{n_layers}-layer, {eff_outer:g}oz outer / {eff_inner:g}oz inner"
+    if construction is not None:
+        stackup += f", construction {construction}"
     if assumed:
         stackup += " (assumed: no stackup/--copper weight declared)"
     table_version = profile.dfm_thresholds.version
     checker.design_rules = profile.apply_dfm_floors(checker.design_rules, entry)
+    copper_weights["dfm_table"] = _dfm_table_receipt(entry, table_version, stackup, construction)
     if entry is None:
-        copper_weights["dfm_table"] = {
-            "version": table_version,
-            "stackup": stackup,
-            "entry": None,
-        }
         print(
             f"INCOMPLETE: no {mfr} DFM threshold entry for {stackup} "
             f"(table v{table_version}); fab floors for this stackup are unknown. "
@@ -4739,25 +4875,13 @@ def _apply_dfm_table(
             file=sys.stderr,
         )
         return True
-    t = entry.thresholds
-    copper_weights["dfm_table"] = {
-        "version": table_version,
-        "stackup": stackup,
-        "entry": entry.key,
-        "thresholds": {
-            name: {
-                "danger_mm": th.danger_mm,
-                "warning_mm": th.warning_mm,
-                "warning_basis": (th.warning_basis or th.basis)
-                if th.warning_mm is not None
-                else None,
-                "basis": th.basis,
-                "source_url": th.source_url,
-                "retrieved": th.retrieved,
-            }
-            for name, th in t.items()
-        },
-    }
+    unsourced = entry.unsourced_thresholds
+    if unsourced:
+        print(
+            f"Note: {mfr} DFM entry {entry.key} carries no sourced number for "
+            f"{', '.join(unsourced)}; the profile floor stands for those.",
+            file=sys.stderr,
+        )
     return False
 
 
@@ -4794,8 +4918,15 @@ def output_table(
     verbose: bool = False,
     copper_weights: dict | None = None,
     declared_deviations: list[dict] | None = None,
+    ampacity_reconciliation: dict | None = None,
 ) -> None:
-    """Output violations as a formatted table."""
+    """Output violations as a formatted table.
+
+    Issue #11194: ``ampacity_reconciliation`` (``DRCChecker
+    .reconcile_ampacity``) adds the net-level-vs-branch stanza under the
+    headline counts whenever a net-level ampacity finding sits on copper a
+    declared current path also judges.
+    """
     error_count = sum(1 for v in violations if v.is_error)
     warning_count = sum(1 for v in violations if v.is_warning)
     info_count = sum(1 for v in violations if v.is_info)
@@ -4817,6 +4948,9 @@ def output_table(
                 print(f"DFM thresholds: {dfm['reason']}")
             else:
                 used = dfm["entry"] or "NO ENTRY (incomplete)"
+                unsourced = dfm.get("unsourced")
+                if unsourced:
+                    used += f" (unsourced: {', '.join(unsourced)})"
                 print(f"DFM thresholds: table v{dfm['version']}, {dfm['stackup']} -> {used}")
     print(f"Rules checked: {results.rules_checked}")
 
@@ -4854,6 +4988,12 @@ def output_table(
     # even on the default (non-``--verbose``) path.  No-op when the board
     # has no measurement findings (e.g. no net-class-map sidecar -- AC5).
     _print_measurement_summary(violations)
+
+    # Issue #11194: same copper, two assumptions -- the net-level findings
+    # grouped per coverage with a per-group count, before the per-segment
+    # rows. No-op unless a declared current path judges copper the
+    # net-level rule flagged.
+    print_ampacity_reconciliation_stanza(ampacity_reconciliation)
 
     # Group by rule_id summary.
     #
@@ -5034,6 +5174,13 @@ def _print_violation(v: DRCViolation, verbose: bool, indent: str = "  ") -> None
         print(f"{indent}    Nets: {' / '.join(net_labels)}")
         net_shown = True
 
+    # Issue #11194: a net-level ampacity finding on copper a declared
+    # current path also judges says how the two verdicts relate, at every
+    # verbosity -- the finding keeps its severity either way.
+    coverage = _format_path_coverage(v)
+    if coverage is not None:
+        print(f"{indent}    Coverage: {coverage}")
+
     if verbose:
         if v.location:
             print(f"{indent}    -> ({v.location[0]:.2f}, {v.location[1]:.2f}) mm")
@@ -5049,6 +5196,124 @@ def _print_violation(v: DRCViolation, verbose: bool, indent: str = "  ") -> None
         if v.nets and not net_shown:
             net_labels = [n if n else "<no net>" for n in v.nets]
             print(f"{indent}    Nets: {', '.join(net_labels)}")
+
+
+_COVERAGE_REASON_TEXT = {
+    COVERAGE_REASON_TRUNK_CURRENT: "a covering path carries the net's full current",
+    COVERAGE_REASON_OPERATING_CASE: "an operating case judges this copper at a combined current",
+    COVERAGE_REASON_SHARED_PATHS: "several paths share it and no case says how their currents combine",
+    COVERAGE_REASON_PARALLEL_MEMBER: "a parallel-group member, judged on the group's summed section",
+    COVERAGE_REASON_UNCOVERED: "no resolved declared path covers it",
+}
+
+
+def _format_branch_verdict(verdict: BranchVerdict) -> str:
+    required = verdict.required_width_mm
+    required_clause = f"requires {required:.3f}mm" if required is not None else "judged per layer"
+    return (
+        f"{verdict.status} at {verdict.basis} ({verdict.artwork_width_mm:.3f}mm artwork, "
+        f"{verdict.derated_width_mm:.3f}mm finished, {required_clause})"
+    )
+
+
+def _paths_verdicts_clause(verdicts: Sequence[BranchVerdict], names: Sequence[str]) -> str:
+    """``path 'X' (A.1 -> B.2): <verdicts>`` per declared path (Issue #11194)."""
+    by_path: dict[str, list[BranchVerdict]] = {}
+    for verdict in verdicts:
+        by_path.setdefault(verdict.path, []).append(verdict)
+    parts = []
+    for name in names:
+        rows = by_path.get(name)
+        if rows:
+            parts.append(
+                f"path {name!r} ({rows[0].source} -> {rows[0].sink}): "
+                + "; ".join(_format_branch_verdict(row) for row in rows)
+            )
+        else:
+            parts.append(
+                f"path {name!r} (accounts for this copper; it has no screening row of its own)"
+            )
+    return "; ".join(parts)
+
+
+def _format_path_coverage(v: DRCViolation) -> str | None:
+    """How a net-level ampacity finding relates to the branch-level check (Issue #11194).
+
+    ``None`` unless :meth:`DRCChecker.reconcile_ampacity` classified the
+    finding against at least one declared current path. Reads the
+    reconciliation fields defensively: a foreign finding model (a test
+    double, the native report model) can reach the listing without them.
+    """
+    coverage = getattr(v, "path_coverage", None)
+    names = tuple(getattr(v, "current_paths", ()))
+    verdicts = tuple(getattr(v, "branch_verdicts", ()))
+    if coverage == PATH_COVERAGE_BRANCH_CONSTRAINED:
+        return (
+            f"branch-constrained -- only {_paths_verdicts_clause(verdicts, names)} "
+            "covers this segment; the net-level finding stands, nothing is waived"
+        )
+    if coverage != PATH_COVERAGE_AMBIGUOUS:
+        return None
+    reasons = "; ".join(_COVERAGE_REASON_TEXT.get(r, r) for r in getattr(v, "coverage_reasons", ()))
+    parts = [f"coverage ambiguous ({reasons})"]
+    if names:
+        parts.append(_paths_verdicts_clause(verdicts, names))
+    cases = tuple(getattr(v, "operating_cases", ()))
+    if cases:
+        parts.append(
+            "operating case(s) " + ", ".join(repr(c) for c in cases) + " judge this copper"
+        )
+    return " -- ".join(parts)
+
+
+def print_ampacity_reconciliation_stanza(reconciliation: dict | None) -> None:
+    """Print the net-level-vs-branch ampacity view (Issue #11194).
+
+    ``reconciliation`` is ``DRCChecker.ampacity_reconciliation``: both rules'
+    assumptions stated once, then the net-level findings grouped per net,
+    layer, width and coverage with a per-group count -- so a trunk split at
+    a junction to locate it does not multiply what the reader sees -- each
+    group naming the declared paths that judge its copper and their
+    verdicts. Descriptive only: the findings above are what the verdict is
+    built from, and nothing here waives or downgrades one.
+    """
+    if not reconciliation:
+        return
+    print(f"\n{'-' * 60}")
+    print("NET-LEVEL vs BRANCH AMPACITY (same copper, two assumptions; nothing is waived):")
+    print(f"  {reconciliation['net_level_assumption']}")
+    print(f"  {reconciliation['branch_level_assumption']}")
+    for group in reconciliation["groups"]:
+        count = group["count"]
+        net_current = group.get("net_current_a")
+        at = f" at {net_current:g}A" if net_current is not None else ""
+        head = (
+            f"  {group['net']} {group['layer']} {group['width_mm']:.3f}mm "
+            f"(net level: requires {group['required_mm']:.3f}mm{at}): "
+        )
+        count_clause = (
+            f"{count} segment"
+            if count == 1
+            else f"{count} segments (one group: same net, layer, width and coverage)"
+        )
+        coverage = group["path_coverage"]
+        if coverage == PATH_COVERAGE_NONE_DECLARED:
+            print(f"{head}{count_clause}; no declared current path on this net")
+            continue
+        names = group["current_paths"]
+        verdicts = [BranchVerdict(**row) for row in group["branch_verdicts"]]
+        if coverage == PATH_COVERAGE_BRANCH_CONSTRAINED:
+            print(
+                f"{head}{count_clause}, branch-constrained by {_paths_verdicts_clause(verdicts, names)}"
+            )
+            continue
+        reasons = "; ".join(_COVERAGE_REASON_TEXT.get(r, r) for r in group["coverage_reasons"])
+        tail = f"coverage ambiguous ({reasons})"
+        if names:
+            tail += f" -- {_paths_verdicts_clause(verdicts, names)}"
+        if group["operating_cases"]:
+            tail += " -- operating case(s) " + ", ".join(repr(c) for c in group["operating_cases"])
+        print(f"{head}{count_clause}, {tail}")
 
 
 def _coverage_summary(coverage: dict) -> dict:
@@ -5326,6 +5591,7 @@ def output_json(
     copper_weights: dict | None = None,
     fab_dfm_parity: dict | None = None,
     path_ampacity_screenings: list[dict] | None = None,
+    ampacity_reconciliation: dict | None = None,
 ) -> None:
     """Output violations as JSON.
 
@@ -5354,6 +5620,12 @@ def output_json(
     (the common case: no via_in_pad_process_id declared) omits the key
     entirely, same OMIT-when-absent convention as the other optional
     fields.
+
+    Issue #11194: ``ampacity_reconciliation`` (``DRCChecker
+    .reconcile_ampacity``) is emitted as a top-level object -- both rules'
+    assumptions and the net-level findings grouped per coverage with a
+    per-group count -- and omitted when no declared path judged flagged
+    copper.
     """
     error_count = sum(1 for v in violations if v.is_error)
     warning_count = sum(1 for v in violations if v.is_warning)
@@ -5437,6 +5709,9 @@ def output_json(
     # Issue #10803: additive; omitted when no declared path was screened.
     if path_ampacity_screenings:
         data["path_ampacity_screenings"] = path_ampacity_screenings
+    # Issue #11194: additive; omitted when no declared path judged flagged copper.
+    if ampacity_reconciliation:
+        data["ampacity_reconciliation"] = ampacity_reconciliation
     print(json.dumps(data, indent=2))
 
 
@@ -5493,6 +5768,7 @@ def write_json_report(
     fab_dfm_parity: dict | None = None,
     declared_deviations: list[dict] | None = None,
     path_ampacity_screenings: list[dict] | None = None,
+    ampacity_reconciliation: dict | None = None,
 ) -> None:
     """Write DRC results as a JSON report file.
 
@@ -5507,6 +5783,8 @@ def write_json_report(
 
     Issue #5009: ``fabrication_process`` follows the same
     OMIT-when-absent convention -- see :func:`output_json` for details.
+
+    Issue #11194: ``ampacity_reconciliation`` follows it too.
     """
     error_count = sum(1 for v in violations if v.is_error)
     warning_count = sum(1 for v in violations if v.is_warning)
@@ -5585,6 +5863,9 @@ def write_json_report(
     # ``--output`` file see the screening records too.
     if path_ampacity_screenings:
         data["path_ampacity_screenings"] = path_ampacity_screenings
+    # Issue #11194: parity with ``output_json``.
+    if ampacity_reconciliation:
+        data["ampacity_reconciliation"] = ampacity_reconciliation
     output_path.write_text(json.dumps(data, indent=2) + "\n")
 
 

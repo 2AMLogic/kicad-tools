@@ -124,6 +124,38 @@ The `assembly_smd_land_pattern` result then reports three distinct things per co
 
 `fab_edge_allowance_mm` is the most each copper edge may move, inward or outward, during fabrication. It is the engineer's board-order assumption until the supplier accepts it, so the finished-copper result is labelled conditional and never replaces the artwork result. With 0.0254 mm per edge the R23 width finishes between 2.4992 and 2.6008 mm and misses the 2.50 mm limit by 0.0008 mm; corrected 2.60 mm artwork finishes between 2.5492 and 2.6508 mm with 0.0492 mm to spare. Verify finished copper on the physical boards according to the order's inspection requirements. [UNI-ROYAL 2010 land pattern, section 8](https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf#page=5)
 
+### Numbered lands and finished copper
+
+A numbered `pads` declaration can set a minimum, a maximum, or both for each dimension. `land_width` and `land_length` measure the shorter and longer extents of each land’s bounding box. `adjacent_gap` measures the distance between facing edges with an unobstructed stretch longer than 0.001 mm. A land can screen off all or part of an edge. The same rule applies to the nominal declaration and the placed copper.
+
+Use `drawing_limits` for the manufacturer’s dimensions and `project_limits` with `project_limits_source` for the design’s own requirements. In this MCP6001T-I/OT example the 0.53 mm lands at pins 1, 2 and 3 have a 0.95 mm pitch and two 0.42 mm gaps. Pin 2 occupies the space between pins 1 and 3. The drawing supplies the maximum land width and length and the minimum GX gap. The project supplies its own minimum finished width and gap. [Microchip drawing C04-2091-OT Rev F, page 26](https://ww1.microchip.com/downloads/en/DeviceDoc/MCP6001-1R-1U-2-4-1-MHz-Low-Power-Op-Amp-DS20001733L.pdf#page=26)
+
+```yaml
+bom_entries:
+  - ref: U3
+    part: MCP6001T-I/OT
+    land_pattern:
+      source: "Microchip drawing C04-2091-OT Rev F, page 26"
+      pads:
+        1: {shape: rect, x_mm: -1.40, y_mm: -0.95, width_mm: 1.10, height_mm: 0.53}
+        2: {shape: rect, x_mm: -1.40, y_mm: 0.00, width_mm: 1.10, height_mm: 0.53}
+        3: {shape: rect, x_mm: -1.40, y_mm: 0.95, width_mm: 1.10, height_mm: 0.53}
+        4: {shape: rect, x_mm: 1.40, y_mm: 0.95, width_mm: 1.10, height_mm: 0.53}
+        5: {shape: rect, x_mm: 1.40, y_mm: -0.95, width_mm: 1.10, height_mm: 0.53}
+      drawing_limits:
+        land_width: {max_mm: 0.60}
+        land_length: {max_mm: 1.10}
+        adjacent_gap: {min_mm: 0.35}
+      project_limits:
+        land_width: {min_mm: 0.51}
+        adjacent_gap: {min_mm: 0.40}
+      project_limits_source: "Design review: 0.51 mm finished width and 0.40 mm gap"
+      fab_edge_allowance_mm: 0.02
+      fab_edge_allowance_source: "<the quotation, fabricator capability or engineer's assumption>"
+```
+
+The `assembly_smd_land_pattern` finding reports the pin-by-pin `copper` comparison and the `artwork` results. Adding `fab_edge_allowance_mm` produces a conditional `finished` range for each measurement. Each row names its source, limiting bound and signed margin. The nominal artwork above meets all five bounds. With 0.01 mm per edge the projected width and gap reach the project minima of 0.51 mm and 0.40 mm. At 0.02 mm per edge they fall to 0.49 mm and 0.38 mm. The nominal 1.10 mm length is already at the drawing maximum, so expansion by either allowance also exceeds that separate limit. The allowance remains an assumption until the fabricator confirms it.
+
 
 ## The Editable Project: One Basename, One Working Revision
 
@@ -779,6 +811,92 @@ same assignments apply to every board.
 
 The list is for purchasing only. Nothing in it is placed, matched or
 stock-checked by the factory, and it never reaches the JLCPCB stock gate.
+
+## Working, Comparison and Archived Assemblies: the Variant Designation
+
+Two controllers can share one revision letter and one KiCad basename: the
+Rev D relay-free board you are taking forward and the Rev D relay board kept
+for comparison. The manifest's `board` entry records only the PCB file name,
+so once the bundles have left their project directories nothing in them says
+which assembly is which. Which one is the working assembly is also a separate
+fact from its release status: both candidates can be on hold at the same time.
+
+Declare it under `project` in the `.kct` spec. `role` is one of `working`,
+`comparison` or `archived`, and `label` is an optional display name:
+
+```yaml
+project:
+  name: Controller
+  revision: D
+  variant:
+    role: working          # working, comparison or archived
+    label: Relay-free      # optional display name
+```
+
+`kct spec validate` names `project.variant.role` when the role is missing or
+is anything else. `kct spec status` shows the designation in its project
+panel and leaves the revision letter, the phase and the blockers as they
+were:
+
+```text
+╭───────────────────────────────────── Project Specification ──────────────────────────────────────╮
+│ Controller vD                                                                                    │
+│ No description                                                                                   │
+│ Assembly variant: working (Relay-free)                                                           │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+Its JSON form (`--format json`) carries it as `project.variant` beside the
+name and revision:
+
+```json
+"project": {
+  "name": "Controller",
+  "revision": "D",
+  "variant": {
+    "label": "Relay-free",
+    "role": "working"
+  }
+},
+```
+
+`kct export` reads the designation from the same spec as the BOM enrichment
+and the purchasing list: the `.kct` found upward from the PCB directory, the
+one named by `--spec`, or none under `--no-spec`. It records the role and
+label together with the project name and revision under a top-level
+`assembly_variant` key in `manifest.json`:
+
+```json
+"assembly_variant": {
+  "name": "Controller",
+  "revision": "D",
+  "role": "working",
+  "label": "Relay-free"
+},
+```
+
+The record is self-contained: it carries the name, revision and designation
+rather than a path back to the project, so a bundle copied out of its
+project directory, the project since deleted, still verifies by checksum and
+still names its assembly. `label` is left out when none is declared, and a
+spec with no `variant` omits the key altogether, so bundles exported without
+the designation are unchanged.
+
+The designation never gates an export. A board selected by explicit path
+exports under every role exactly as it would without the designation, with
+the same preflight verdicts, and nothing in the bundle changes besides the
+manifest. The role states which assembly you are taking forward, not whether
+it is released: an `archived` board still exports, and a `working` one still
+has to pass the preflight. A role outside the three values fails
+`kct spec validate` and the export, naming the spec, before the previous
+package's manifest is replaced:
+
+```text
+1 error(s) during export:
+  - Invalid assembly variant in project.kct: 1 validation error for ProjectMetadata
+variant.role
+  Input should be 'working', 'comparison' or 'archived' [type=literal_error, input_value='released', input_type=str]
+```
 
 ## CLI Commands
 

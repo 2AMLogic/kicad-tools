@@ -758,6 +758,7 @@ def screen(
     pairs: list[tuple[str, str]],
     *,
     project: Path | None = None,
+    upper_board: Path | None = None,
     allow_default_rules: bool = False,
     **census_options: Any,
 ) -> dict:
@@ -765,6 +766,12 @@ def screen(
     from kicad_tools.cli.runner import run_drc
     from kicad_tools.router.current_paths import resolve_current_path
 
+    if upper_board is not None and (upper_board.exists() or upper_board.is_symlink()):
+        raise ValueError(f"--upper-board {upper_board} already exists; choose a new file")
+    if upper_board is not None and not upper_board.parent.is_dir():
+        raise ValueError(
+            f"--upper-board {upper_board}: directory {upper_board.parent} does not exist"
+        )
     _prepare_voltage_states(pcb_path, states, pairs, census_options.get("standard", "iec60664"))
     bound = upper_bound(manufacturer, order)
     raw = pcb_path.read_bytes()
@@ -995,4 +1002,10 @@ def screen(
         ]
     receipt["cases"] = audit
     receipt["passed"] = all(case["passed"] for case in audit.values())
+    if upper_board is not None:
+        # Publish complete bytes in one operation, preserving a racing writer or input alias.
+        with tempfile.TemporaryDirectory(dir=upper_board.parent) as output_stage:
+            artifact = Path(output_stage) / "upper.kicad_pcb"
+            artifact.write_bytes(upper.encode("utf-8"))
+            upper_board.hardlink_to(artifact)
     return receipt
