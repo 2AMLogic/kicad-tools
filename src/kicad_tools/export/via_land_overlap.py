@@ -104,7 +104,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from functools import reduce
 from operator import or_
-from typing import TYPE_CHECKING, Any, Literal
+from typing import TYPE_CHECKING, Any, Literal, Protocol
 from zipfile import BadZipFile, ZipFile
 
 from .drill_via_match import ViaMatch, match_drill_vias
@@ -459,7 +459,20 @@ def _registered(lands: list[_Land], mask: _Opening) -> bool | None:
     return 2 * open_area >= total
 
 
-def _certain_disk(match: ViaMatch, shift: tuple[float, float]) -> tuple[Any, Any] | None:
+class _Drilled(Protocol):
+    """The drill-frame facts of one matched hole, as either measurement carries them."""
+
+    @property
+    def center_mm(self) -> tuple[float, float]: ...
+
+    @property
+    def diameter_mm(self) -> float: ...
+
+    @property
+    def tolerance_mm(self) -> tuple[float, float]: ...
+
+
+def _certain_disk(match: _Drilled, shift: tuple[float, float]) -> tuple[Any, Any] | None:
     """The drill disk in the board frame, shrunk by the worst-case center error.
 
     Returns ``(disk, center_point)``, or ``None`` when no part of the exported

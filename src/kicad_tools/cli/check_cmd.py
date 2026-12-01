@@ -71,6 +71,7 @@ from kicad_tools.router.current_paths import (
     MeasurementDeclarationError,
     MeasurementSpec,
     OperatingCase,
+    OperatingLoop,
     TraceWidthToleranceOverrides,
     current_paths_sidecar_candidates,
     discover_current_paths_sidecar,
@@ -2592,6 +2593,8 @@ def main(argv: list[str] | None = None) -> int:
     # declarations block the audit even when the sidecar is auto-discovered.
     current_path_specs: list[CurrentPathSpec] = []
     current_path_cases: list[OperatingCase] = []
+    # Issue #11176: operating load loops whose return leaves the board.
+    current_loops: list[OperatingLoop] = []
     # Issue #11165: the sidecar's declared shunt measurements (empty when
     # the section is absent).
     current_path_measurements: list[MeasurementSpec] = []
@@ -2618,6 +2621,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             sidecar = load_current_path_sidecar(cp_path)
             current_path_specs, current_path_cases = sidecar.specs, sidecar.cases
+            current_loops = sidecar.loops
             current_path_measurements = sidecar.measurements
             trace_width_tolerances = sidecar.trace_width_tolerances
         except (OSError, ValueError) as e:
@@ -2630,6 +2634,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             current_path_specs = []
             current_path_cases = []
+            current_loops = []
             current_path_measurements = []
             trace_width_tolerances = None
         else:
@@ -2901,6 +2906,7 @@ def main(argv: list[str] | None = None) -> int:
             # intent (--current-paths sidecar, auto-discovered).
             current_path_specs=current_path_specs,
             current_path_cases=current_path_cases,
+            current_loops=current_loops,
             # Issue #10803: the sidecar's finished-width tolerance overrides.
             trace_width_tolerances=trace_width_tolerances,
             # Issue #11165: the sidecar's declared shunt measurements.
@@ -3954,6 +3960,7 @@ def build_check_rule_set(
 
     current_path_specs: list[CurrentPathSpec] = []
     current_path_cases: list[OperatingCase] = []
+    current_loops: list[OperatingLoop] = []
     current_path_measurements: list[MeasurementSpec] = []
     trace_width_tolerances: TraceWidthToleranceOverrides | None = None
     cp_path = discover_current_paths_sidecar(project_pcb_path)
@@ -3961,6 +3968,7 @@ def build_check_rule_set(
         try:
             sidecar = load_current_path_sidecar(cp_path)
             current_path_specs, current_path_cases = sidecar.specs, sidecar.cases
+            current_loops = sidecar.loops
             current_path_measurements = sidecar.measurements
             trace_width_tolerances = sidecar.trace_width_tolerances
         except MeasurementDeclarationError:
@@ -4009,6 +4017,7 @@ def build_check_rule_set(
         strict_connectivity=True,
         current_path_specs=current_path_specs,
         current_path_cases=current_path_cases,
+        current_loops=current_loops,
         trace_width_tolerances=trace_width_tolerances,
         current_path_measurements=current_path_measurements,
         reinforcement_wires=load_wires_if_present(project_pcb_path),

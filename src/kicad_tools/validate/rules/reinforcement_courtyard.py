@@ -477,7 +477,9 @@ class ReinforcementCourtyardRule(ReinforcementIncompleteRule):
             spans = by_layer[layer]
             if records and resolutions:
                 spans = rf._declared_leg_spans(spans, resolutions, {})
-            for cand in rf._derive_legs(spans, layer, original_ids):
+            for cand in rf._derive_legs(
+                spans, layer, original_ids, recorded_ends=self._recorded_run_ends(net, layer)
+            ):
                 if cand.status is not None:
                     continue
                 pts = rf._run_points(cand.run)

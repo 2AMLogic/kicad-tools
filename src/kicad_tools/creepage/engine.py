@@ -3609,6 +3609,13 @@ def compute_creepage_census(
             "delta_v_v": round(dv, 4),
             "same_potential": dv <= _ZERO_DV_EPS,
         }
+        missing = [
+            name
+            for name in (name_a, None if edge else name_b)
+            if name is not None and net_key(name) not in norm_vmap
+        ]
+        if missing:
+            voltage_prov["defaulted_to_zero_v"] = missing
         # Record the governing endpoints only when a genuine swing was involved,
         # so an all-scalar (degenerate) map serialises byte-identically to the
         # pre-#4411 provenance (the endpoint choice is arbitrary when lo == hi).

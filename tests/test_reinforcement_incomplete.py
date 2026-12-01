@@ -972,3 +972,31 @@ def test_two_taps_without_a_derivable_wire_leg_reports_skipped(gauge, tmp_path, 
     assert all(v["severity"] == "error" for v in ampacity)
     (dangling,) = [v for v in violations if v["rule_id"] == "track_dangling"]
     assert "DANGLING" in dangling["message"]
+
+
+def test_installed_wire_with_two_taps_requires_its_full_physical_run():
+    from kicad_tools.pcb.reinforcement_sidecar import build_wire_records
+
+    pcb = _board()
+    outcome = reinforce_net(pcb, NET, current_paths=[_spec()])
+    records = build_wire_records(outcome, 0.0, 0.0)
+    specs = [_spec()]
+    for ref, x in (("Q1", 45.0), ("Q2", 95.0)):
+        _add_th_pad_footprint(pcb, ref=ref, x=x, y=70, net=NET, drill=1, size=2)
+        pcb.add_trace((x, 50), (x, 70), width=2, layer="F.Cu", net=NET)
+        specs.append(dataclasses.replace(_spec(), name=ref, source=PathEndpoint(ref, "1")))
+    rule = ReinforcementIncompleteRule(specs=specs, wires=records)
+    (leg,) = rule.fully_wired_legs(pcb, _rules())
+    assert {leg.points[0], leg.points[-1]} == {(20, 50), (120, 50)}
+    assert all(y == 50 for x, y in leg.points)
+    assert {a.pos for a in leg.anchors} == {v.position for v in _anchors(pcb)}
+    assert not _subchecks(rule.check(pcb, _rules()))
+
+    stale = [{**records[0], "leg_end": {"x": 300, "y": 500}}]
+    assert not ReinforcementIncompleteRule(specs=specs, wires=stale).fully_wired_legs(pcb)
+    anchor = _anchors(pcb)[0]
+    pcb.vias.remove(anchor)
+    assert not rule.fully_wired_legs(pcb)
+    pcb.vias.append(anchor)
+    pcb.graphic_lines[:] = [g for g in pcb.graphic_lines if g.layer != "F.Mask"]
+    assert not rule.fully_wired_legs(pcb)
