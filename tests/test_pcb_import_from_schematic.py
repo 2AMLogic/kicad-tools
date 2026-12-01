@@ -744,6 +744,25 @@ class TestImportFromSchematicProjectLibraryResolution:
         assert result["footprints_added"] == ["R1"]
         assert result["footprints_failed"] == []
 
+    def test_loaded_board_resolves_its_own_table_after_chdir(self, tmp_path: Path, monkeypatch):
+        board_dir = tmp_path / "board"
+        board_dir.mkdir()
+        sch = self._write_project(board_dir)
+        schematic_dir = tmp_path / "schematic"
+        schematic_dir.mkdir()
+        (schematic_dir / "proj.kicad_pro").write_text("{}")
+        sch = sch.rename(schematic_dir / sch.name)
+        PCB.create(width=100, height=100).save(board_dir / "proj.kicad_pcb")
+        monkeypatch.chdir(tmp_path)
+        pcb = PCB.load(Path("board/proj.kicad_pcb"))
+        monkeypatch.chdir(schematic_dir)
+
+        netlist = self._local_only_netlist()
+        assert pcb.import_from_netlist(netlist)["footprints_added"] == []
+        result = pcb.import_from_netlist(netlist, schematic_path=sch)
+        assert result["footprints_failed"] == []
+        assert result["footprints_added"] == ["R1"]
+
     def test_import_from_netlist_without_schematic_path_is_unchanged(self, tmp_path: Path):
         """Omitting the argument keeps the stock-only lookup (project nickname unresolved)."""
         self._write_project(tmp_path)

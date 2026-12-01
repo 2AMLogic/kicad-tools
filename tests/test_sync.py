@@ -925,6 +925,7 @@ class TestReconcilerApplyAddFootprint:
             layer="F.Cu",
             value="100nF",
             schematic_path=reconciler._schematic_path,
+            board_path=reconciler._pcb_path,
         )
 
     def test_add_footprint_library_not_found(self):
@@ -1454,6 +1455,7 @@ class TestReconcilerApplyUpdateFootprint:
             layer="F.Cu",
             value="100nF",
             schematic_path=reconciler._schematic_path,
+            board_path=reconciler._pcb_path,
         )
 
         # Verify the temporary reference was renamed to the real one
@@ -3496,6 +3498,31 @@ class TestRemovedPadScanProjectLib:
         # ProjFP has only pad 1, so old pad 2 (on GND) is seeded.
         assert seeds == [{"reference": "R1", "pad": "2", "pcb_net": "GND"}]
         assert gaps == []
+
+    @pytest.mark.parametrize("change_type", ["add_footprint", "update_footprint"])
+    def test_split_project_resolves_the_board_library(self, tmp_path, change_type):
+        from kicad_tools.schema.pcb import PCB
+
+        board_dir = shutil.copytree(self.FIXTURE, tmp_path / "board")
+        schematic_dir = tmp_path / "schematic"
+        schematic_dir.mkdir()
+        (schematic_dir / "proj.kicad_pro").write_text("{}")
+        sch = (board_dir / "removed_pad_scan.kicad_sch").rename(schematic_dir / "proj.kicad_sch")
+        pcb = board_dir / "removed_pad_scan.kicad_pcb"
+        if change_type == "add_footprint":
+            board = PCB.load(pcb)
+            board.remove_footprint("R1")
+            board.save()
+
+        reconciler = Reconciler(schematic=sch, pcb=pcb)
+        plan = reconciler.analyze()
+        assert plan.scan_gaps == []
+        changes = reconciler.apply(plan, dry_run=False)
+        assert any(
+            c.reference == "R1" and c.change_type == change_type and c.applied for c in changes
+        )
+        placed = PCB.load(pcb).get_footprint("R1")
+        assert placed is not None and [pad.number for pad in placed.pads] == ["1"]
 
     def test_unresolvable_replacement_records_scan_gap(self):
         from kicad_tools.schema.pcb import PCB

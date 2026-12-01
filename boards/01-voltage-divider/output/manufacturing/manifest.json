@@ -23,11 +23,11 @@
       },
       "optimize_traces": {
         "copper_oz": 1.0,
-        "corners_after": 4,
-        "corners_before": 4,
+        "corners_after": 9,
+        "corners_before": 9,
         "layers": 2,
-        "segments_after": 9,
-        "segments_before": 9,
+        "segments_after": 12,
+        "segments_before": 12,
         "status": "applied"
       },
       "prune": {
@@ -47,67 +47,67 @@
   },
   "files": {
     "README.txt": {
-      "sha256": "562e2a9f62651974097c6b2210faaf8e1f6a5203d1e228264658704d0c405fc4",
-      "size": 2261
+      "sha256": "7f567b627721116d608f0604bc2d7015e4bfa01256a1c40a39d8a5527be6569b",
+      "size": 2266
     },
     "assembly-back.pdf": {
-      "sha256": "b430a64a79542fa474f3c2095ddf88654a3610bce52d12da02e785083afcf205",
-      "size": 8804
+      "sha256": "cb1d9623b9a75b00611c9836298ec1d2ceb69d47e001adc2ff45fb9aceb5c92a",
+      "size": 8826
     },
     "assembly-front.pdf": {
-      "sha256": "47161b3444571e3a8a3a58aa16681a83b87896e8b1fe3e5fcd8ffe9da7c25e7e",
-      "size": 18775
+      "sha256": "6c930da40bd54318283a2fa6e2c4167e0d936cd833a2279fe081ffd3466d589c",
+      "size": 19112
     },
     "bom_jlcpcb.csv": {
       "sha256": "e27d3eb62752fff2b81d590930c5034c38cef022b4bf458891f038622e6ee878",
       "size": 175
     },
     "check-report.json": {
-      "sha256": "01c90dd50bc1a41de2e7d5dfe2011e3326cd6091618a3633804fee53e54f878f",
-      "size": 118859
+      "sha256": "d01313c3d445c7d3a1a3dcbb6d8d00051b1bbf1e0dd218a4e22412f0321a3598",
+      "size": 115114
     },
     "cpl_jlcpcb.csv": {
       "sha256": "847457252c291c9086804931f5016de06f78dc1aa1020d4a0068bc98ddd89c36",
       "size": 377
     },
     "gerbers/gerbers.zip": {
-      "sha256": "395bc1258d3ab549ffe5e9ef37ee2bac8d14725fe17eb91c4966382034f38703",
-      "size": 15369
+      "sha256": "d16ad07349b7717ad66cb3c4fdd20f2e8848ccec4ce28a2cc8c399222c2d8dac",
+      "size": 15931
     },
     "images/assembly.png": {
-      "sha256": "f0c4de5a247b999348a7344d65ec81fd4bae5282cf8c9f8e47d78ae3ba0c1255",
-      "size": 139362
+      "sha256": "df2483c6e82f2989a70f2fe840d92400f41e2fe537aeeafcca7533d962c97e5a",
+      "size": 140251
     },
     "images/layer_B_Cu.png": {
-      "sha256": "f69304aa8bfbc00c89ed7418621fc7891872f7fff53446aabb7c4d8e412c6f85",
-      "size": 79795
+      "sha256": "40883006a0d7e4fa0bff19830978d712221137f4e3bf177a5f1684af78d7b8d7",
+      "size": 79144
     },
     "images/layer_F_Cu.png": {
-      "sha256": "39627a19860c2859f49cdf17aca664e8fc7797351eb95290732252e529635f03",
-      "size": 115666
+      "sha256": "16bb590453b7454d3e42d2e16d0242e28a6a19a9beb349da7400f69e4ec1b8d0",
+      "size": 128066
     },
     "images/pcb_back.png": {
-      "sha256": "296d6de707712c94c05bf991549953ac5944d67822df34d7379777e719da1e9d",
-      "size": 81552
+      "sha256": "411692c4b37cecb2090ddc66bcc4e43ebafbe59e8dc763ccf41a5891db133d17",
+      "size": 80999
     },
     "images/pcb_copper.png": {
-      "sha256": "5a2da88f31196faeb3993a23e6a5d064f592e5899631c675d7d098d47fc36651",
-      "size": 86201
+      "sha256": "79704fb60b5c0ae472405d322f0f65a78460aa79d70d115ba204395cdb9cfa43",
+      "size": 86505
     },
     "images/pcb_front.png": {
-      "sha256": "d103e665aeadc91f1cce58b8e0a400e219d2941cef4d5ec72bcf9b1aa5a96c22",
-      "size": 187057
+      "sha256": "dc8d35073e45e3aa6324b7ce962f9a3e7597acc740104a4d7e6187fcd7dc4321",
+      "size": 200521
     },
     "images/schematic_voltage_divider.png": {
-      "sha256": "02421af6d6d8fcfc31b5d5d4ddbb02bba24ae16635caccd9e9c90b4acb05e10b",
-      "size": 118121
+      "sha256": "27f0d0565c634d8f676c0d0b5e2edc214da86fdaa29c5f495a58dde423e213bf",
+      "size": 118129
     },
     "kicad_project.zip": {
-      "sha256": "1c47363d5dacdf776b6bf0e11fed89209584abd0cd1dc3131522d3913cc46657",
-      "size": 16876
+      "sha256": "33331b18a9b099af4520d2e056c224189d9c74b3e2a867d16afe6c466b1989ba",
+      "size": 17527
     },
     "native-drc.json": {
-      "sha256": "c2f690f878ac5005ac87651f4abbbf73331371de3adc1a8ac4257388415256a9",
+      "sha256": "f292dbe48390a8d78834cc80750fa19ef17b32fd8546776480d1e70930a3a3b3",
       "size": 252
     },
     "procurement-review.md": {
@@ -115,25 +115,33 @@
       "size": 13488
     },
     "report.md": {
-      "sha256": "2bc610740d0f8d0720065966883e39ca86ac5e4fd179ec7aabfc6b8f67dbd575",
-      "size": 2464
+      "sha256": "3a63d81ffc35b676797259c34fad5f2fcb5d433be71f49e006805d6dab5e463e",
+      "size": 2465
     },
     "report.pdf": {
-      "sha256": "511b4ed6a17d1e9a468b633c037947e21ee4dded1f59b6aaa08fc54ee022008e",
-      "size": 887299
+      "sha256": "3f0b1ba0dbe15d4f591e438b94d31f2aa1db07a6c292fb59d290a6cb8056f991",
+      "size": 932116
     },
     "schematic.pdf": {
-      "sha256": "6f46256ebca197723f3c22a58ebd584092405eebedf67e1b87a842ad93ae8df4",
+      "sha256": "fcc1bb17a15b7993c3df8b3b6e9ff07a0b44998ca6b3cb8f0925be90199c1c18",
       "size": 47852
     }
   },
-  "generated_at": "2026-11-30T09:25:00Z",
+  "generated_at": "2026-12-01T20:40:33Z",
   "kicad_tools_version": "0.29.0",
   "manufacturer": "jlcpcb",
   "mode": "assembly",
   "native_rule_source": "existing_project_files",
   "ordered_copper": {
     "board_thickness_mm": 1.6,
+    "construction": null,
+    "dfm_table": {
+      "construction": null,
+      "entry": "2layer_1oz",
+      "resolved_by": "weight",
+      "unsourced": [],
+      "version": 5
+    },
     "layers": 2,
     "ordered_inner_oz": 0.0,
     "ordered_outer_oz": 1.0,
@@ -190,6 +198,7 @@
     },
     {
       "data": {
+        "no_lead_pads_not_applied": [],
         "pads": [
           {
             "hole": {
@@ -198,6 +207,7 @@
             },
             "lead": null,
             "mpn": "ZX-PZ2.54-1-2PZZ",
+            "no_lead": null,
             "pad": "1",
             "reason": "no verified lead dimensions declared for pad 1 of ZX-PZ2.54-1-2PZZ",
             "reference": "J2",
@@ -211,6 +221,7 @@
             },
             "lead": null,
             "mpn": "ZX-PZ2.54-1-2PZZ",
+            "no_lead": null,
             "pad": "2",
             "reason": "no verified lead dimensions declared for pad 2 of ZX-PZ2.54-1-2PZZ",
             "reference": "J2",
@@ -224,6 +235,7 @@
             },
             "lead": null,
             "mpn": "ZX-PZ2.54-1-2PZZ",
+            "no_lead": null,
             "pad": "1",
             "reason": "no verified lead dimensions declared for pad 1 of ZX-PZ2.54-1-2PZZ",
             "reference": "J1",
@@ -237,6 +249,7 @@
             },
             "lead": null,
             "mpn": "ZX-PZ2.54-1-2PZZ",
+            "no_lead": null,
             "pad": "2",
             "reason": "no verified lead dimensions declared for pad 2 of ZX-PZ2.54-1-2PZZ",
             "reference": "J1",
@@ -248,6 +261,7 @@
           "failed": 0,
           "finished_hole_tolerance_mm": null,
           "finished_hole_tolerance_source": null,
+          "no_lead": 0,
           "pads": 4,
           "tolerance_unassessed": 0,
           "unassessed": 4
@@ -399,20 +413,22 @@
         "order_boards": 5,
         "parts": [
           {
-            "age_days": 1,
+            "age_days": 3,
             "lcsc": "C17414",
+            "min_order": 1,
             "per_board": 2,
             "refs": [
               "R1",
               "R2"
             ],
             "source": "live",
-            "stock": 43010792,
+            "stock": 43026975,
             "verified": false
           },
           {
             "age_days": null,
             "lcsc": "C7501260",
+            "min_order": 1,
             "per_board": 2,
             "refs": [
               "J1",
@@ -459,7 +475,5 @@
   ],
   "producer": "kct readiness",
   "version": "1.0",
-  "warning_counts_by_rule": {
-    "mask_to_copper": 3
-  }
+  "warning_counts_by_rule": {}
 }

@@ -155,6 +155,42 @@ def test_other_net_copper_in_the_way_keeps_the_original_route():
     assert sorted((s.start, s.end) for s in pcb.segments) == before
 
 
+# --- same-net via rim (Issue #11360) ------------------------------------------
+
+#: Board 02's D9.1 escape, shifted so the pad centre is (20, 20): the router's
+#: diagonal exit, a 0.0375 mm stub and the run along the via's own axis.
+D91_ROUTED = [(20.0, 20.0), (19.5375, 19.5375), (19.5375, 19.5), (19.0375, 19.5)]
+D91_CHAIN = tuple(
+    _segment(i, a, b) for i, (a, b) in enumerate(zip(D91_ROUTED, D91_ROUTED[1:], strict=False), 1)
+)
+D91_VIA = '(via (at 19.0375 19.5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1))'
+#: The one-bend exit every other rule accepts: it passes 0.1 mm over the rim.
+D91_OVER_RIM_L = [D91_ROUTED[0], (19.0375, 20.0), (19.0375, 19.5)]
+
+
+def _d91_board():
+    path = Path(tempfile.mkdtemp()) / "d91.kicad_pcb"
+    text = PCB_TEXT.replace("(size 1 1.4)", "(size 0.975 1.4)")
+    path.write_text(text.format(items="\n".join([*D91_CHAIN, D91_VIA])))
+    return PCB.load(path)
+
+
+def test_candidate_escape_passing_over_its_own_via_rim_opens_a_slit():
+    opens_own_via_slit = RECIPE["_opens_own_via_slit"]
+    pcb = _d91_board()
+    assert opens_own_via_slit(pcb, D91_OVER_RIM_L, 0.2, "F.Cu", 1)
+    assert not opens_own_via_slit(pcb, D91_ROUTED, 0.2, "F.Cu", 1)
+
+
+def test_escape_rewrite_keeps_the_routed_chain_when_every_exit_crosses_the_via_rim():
+    """The slit-forming L is the only bend-legal one-bend exit, so neither pass may take it."""
+    pcb = _d91_board()
+    before = sorted((s.start, s.end) for s in pcb.segments)
+    assert square_pad_escapes(pcb) == 0
+    assert RECIPE["_minimal_escapes"](pcb) == 0
+    assert sorted((s.start, s.end) for s in pcb.segments) == before
+
+
 def test_via_ring_overlapping_its_own_pad_slides_clear_and_takes_its_track():
     via = (
         '(via (at 20.6 20) (size 0.8) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1) '

@@ -726,6 +726,59 @@ def _snapshot_board_uuids(pcb_path: Path) -> set[str]:
     return {m.group(1).lower() for m in re.finditer(r'\(uuid "([^"]+)"\)', text)}
 
 
+def _set_fiducial_pour_clearance(pcb_path: Path) -> None:
+    """Hold the GND pour off each fiducial's mask opening (Issue #11381).
+
+    ``kct pcb add-fiducials`` inserts the stock ``Fiducial_1mm_Mask2mm`` pad:
+    1 mm copper, a 0.5 mm solder-mask margin and a 0.6 mm local clearance, so
+    the pour around it stopped 0.10 mm from the mask opening -- inside the
+    JLCPCB mask-to-copper warning band ``kct check`` applies (three
+    ``mask_to_copper`` warnings on the shipped board).  Each fiducial pad's
+    local clearance is set so the pour void reaches the copper-free radius
+    ``kct pcb add-fiducials`` itself keeps around a fiducial
+    (``DEFAULT_KEEPOUT_MM``), the same rule board 00 applies (#10448).  Runs
+    before the Step 5.65 native refill, which carves the pour to it.  Rewritten
+    in place; a pad already at that clearance is left alone.  Raises when the
+    board carries no fiducial.
+    """
+    from kicad_tools.cli.pcb_add_fiducials import DEFAULT_KEEPOUT_MM
+    from kicad_tools.sexp import SExp, parse_file
+
+    text = pcb_path.read_text()
+    doc = parse_file(pcb_path)
+    clearances: set[float] = set()
+    changed = False
+    for fp in doc.find_all("footprint"):
+        if not (fp.get_string(0) or "").rsplit(":", 1)[-1].startswith("Fiducial"):
+            continue
+        for pad in fp.find_all("pad"):
+            size = pad.find("size")
+            if size is None:
+                continue
+            radius = max(size.get_float(0) or 0.0, size.get_float(1) or 0.0) / 2
+            clearance = round(max(DEFAULT_KEEPOUT_MM - radius, 0.0), 3)
+            clearances.add(clearance)
+            node = SExp.list("clearance", clearance)
+            current = pad.find("clearance")
+            if current is not None:
+                if (current.get_float(0) or 0.0) != clearance:
+                    pad.children[pad.children.index(current)] = node
+                    changed = True
+            else:
+                uuid = pad.find("uuid")
+                at = pad.children.index(uuid) if uuid is not None else len(pad.children)
+                pad.children.insert(at, node)
+                changed = True
+    if not clearances:
+        raise ValueError("no fiducial footprint found to set the pour clearance on")
+    if changed:
+        pcb_path.write_text(doc.to_string() + ("\n" if text.endswith("\n") else ""))
+    print(
+        f"   Fiducial pour clearance: {len(clearances)} distinct value(s), "
+        f"void radius {DEFAULT_KEEPOUT_MM:g} mm"
+    )
+
+
 def refill_zones_native(routed_path: Path) -> bool:
     """Re-fill all zones with the native kicad-cli filler.
 
@@ -1238,6 +1291,12 @@ def main() -> int:
             raise RuntimeError("pcb add-fiducials failed")
         if run_add_board_info(routed_path, auto=True) != 0:
             raise RuntimeError("pcb add-board-info failed")
+
+        # Step 5.62 (Issue #11381): widen each fiducial pad's copper clearance
+        # so the refill below carves the GND pour outside the fiducial's
+        # mask-opening warning band (three ``mask_to_copper`` warnings on the
+        # shipped board otherwise).  Must precede the refill to take effect.
+        _set_fiducial_pour_clearance(routed_path)
 
         # Step 5.65: final native zone refill.  The fill ``kct route``
         # wrote pre-dates the fiducials above (added post-fill), so the
