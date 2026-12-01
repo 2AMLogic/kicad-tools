@@ -40,9 +40,14 @@ def board(
     paste_number="",
     unsupported=False,
     custom_rects=False,
+    lands=(),
 ):
     pads = []
-    for number, layer, shapes in (("2", "Cu", copper), (paste_number, "Paste", windows)):
+    for number, layer, shapes in (
+        ("2", "Cu", copper),
+        (paste_number, "Paste", windows),
+        *((number, "Cu", [land]) for number, land in lands),
+    ):
         for x, y, width, height in shapes:
             if side == "B":
                 y = -y
@@ -294,3 +299,103 @@ def test_compound_land_is_checked_against_numbered_limits(field):
     bad.update(extra, **{field: {"land_length": {"max_mm": 3.0}}})
     with pytest.raises(ValidationError, match="land_length"):
         SmdLandPattern.model_validate(bad)
+
+
+# The compound land's bounding frame is 2.0 x 4.0 mm; these limits contain it.
+LIMITS = {"land_width": {"max_mm": 2.1}, "land_length": {"max_mm": 4.1}}
+
+
+def limited(field="drawing_limits", limits=None):
+    declaration = pattern()
+    extra = {"project_limits_source": "Project note"} if field == "project_limits" else {}
+    declaration.update(extra, **{field: limits or LIMITS})
+    return declaration
+
+
+@pytest.mark.parametrize(
+    ("field", "origin"), [("drawing_limits", "drawing"), ("project_limits", "project")]
+)
+def test_compound_land_limits_are_measured_from_the_placed_artwork(tmp_path, field, origin):
+    """Issue #11314: a placed compound land is measured, not reported as unplaced."""
+    result = run(tmp_path, declaration=limited(field))
+    assert result.status == "OK", result.details
+    finding = result.data["components"][0]
+    assert finding["status"] == "pass"
+    assert finding["checks"]["copper"]["status"] == "pass"
+    artwork = finding["checks"]["artwork"]
+    assert artwork["status"] == "pass"
+    assert [
+        (r["feature"], r["origin"], r["value_mm"], r["status"]) for r in artwork["features"]
+    ] == [
+        ("pad 2 width", origin, 2.0, "pass"),
+        ("pad 2 length", origin, 4.0, "pass"),
+    ]
+
+
+@pytest.mark.parametrize(("angle", "side"), [(0, "F"), (90, "B"), (37, "B"), (270, "F")])
+def test_placed_compound_frame_is_invariant_to_rotation_and_back_flip(tmp_path, angle, side):
+    custom = angle % 90 != 0
+    result = run(tmp_path, declaration=limited(), angle=angle, side=side, custom_rects=custom)
+    assert result.status == "OK", result.details
+    artwork = result.data["components"][0]["checks"]["artwork"]
+    assert [(r["feature"], r["value_mm"], r["status"]) for r in artwork["features"]] == [
+        ("pad 2 width", 2.0, "pass"),
+        ("pad 2 length", 4.0, "pass"),
+    ]
+
+
+def test_a_placed_compound_frame_outside_a_limit_fails_the_limit_check(tmp_path):
+    """The limit sees the placed frame (2.4 mm), not the declared one (2.0 mm)."""
+    result = run(tmp_path, declaration=limited(), copper=[(0, 0, 2.4, 4.0)])
+    assert result.status == "FAIL"
+    finding = result.data["components"][0]
+    assert finding["checks"]["copper"]["status"] == "fail"
+    artwork = finding["checks"]["artwork"]
+    assert artwork["status"] == "fail"
+    assert [(r["feature"], r["value_mm"], r["status"]) for r in artwork["features"]] == [
+        ("pad 2 width", 2.4, "fail"),
+        ("pad 2 length", 4.0, "pass"),
+    ]
+    assert artwork["mismatched_fields"] == ["pad 2 width (artwork, drawing)"]
+
+
+def test_an_unmeasurable_compound_land_names_its_reason_in_the_limit_checks(tmp_path):
+    result = run(tmp_path, declaration=limited(), unsupported=True)
+    assert result.status == "WARN"
+    finding = result.data["components"][0]
+    assert finding["checks"]["copper"]["status"] == "unassessed"
+    artwork = finding["checks"]["artwork"]
+    assert artwork["status"] == "unassessed"
+    assert artwork["reason"] == (
+        "land limits cannot be fully measured: "
+        "pad 2 custom artwork is unassessed: unsupported primitive 'gr_arc'"
+    )
+    assert (
+        "artwork within declared limits unassessed: land limits cannot be fully measured: pad 2 custom artwork is unassessed"
+        in result.details
+    )
+
+
+def test_a_missing_compound_land_is_still_reported_as_not_placed(tmp_path):
+    result = run(tmp_path, declaration=limited(), copper=[])
+    assert result.status == "FAIL"
+    finding = result.data["components"][0]
+    assert finding["checks"]["copper"]["missing_pads"] == ["2"]
+    artwork = finding["checks"]["artwork"]
+    assert artwork["status"] == "unassessed"
+    assert artwork["reason"] == "land limits cannot be fully measured: pad 2 is not placed"
+
+
+def test_a_compound_land_bounds_are_measured_against_its_neighbour(tmp_path):
+    """The gap runs from the compound land's placed frame to the next land (0.7 mm)."""
+    declaration = pattern()
+    declaration["pads"]["1"] = {**rect(2.0, 0, 0.6, 1.0), "shape": "rect"}
+    declaration["project_limits"] = {"adjacent_gap": {"min_mm": 0.5, "max_mm": 1.0}}
+    declaration["project_limits_source"] = "Project note"
+    result = run(tmp_path, declaration=declaration, lands=[("1", (2.0, 0, 0.6, 1.0))])
+    assert result.status == "OK", result.details
+    artwork = result.data["components"][0]["checks"]["artwork"]
+    assert artwork["status"] == "pass"
+    assert [
+        (r["feature"], r["origin"], r["value_mm"], r["status"]) for r in artwork["features"]
+    ] == [("gap 1-2", "project", 0.7, "pass")]

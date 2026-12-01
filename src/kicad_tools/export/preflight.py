@@ -36,6 +36,8 @@ from .bom_spec_overlay import AssemblySpecErrors, expand_ref_range
 from .pnp import _ref_sort_key, is_through_hole_footprint
 
 if TYPE_CHECKING:
+    from shapely.geometry.base import BaseGeometry  # type: ignore[import-untyped]
+
     from ..drc.violation import DRCViolation
     from ..manufacturers.base import AssemblyCapabilities, ManufacturerProfile
     from ..parts.cache import PartsCache
@@ -1856,6 +1858,19 @@ def _smd_local_pad(pad: Pad, fp: Footprint) -> tuple[_SmdLocalPad | None, str | 
     ), None
 
 
+def _smd_compound_frame(number: str, artwork: BaseGeometry) -> _SmdLocalPad:
+    """The bounding frame of a compound land's placed artwork, as a numbered limit measures it.
+
+    The placed counterpart of ``SmdCompoundPadTarget.bounding_pad``: the same
+    frame the declared outline is validated against the limits with, so the
+    placed check measures what the declaration promised (Issue #11314).
+    """
+    left, bottom, right, top = artwork.bounds
+    return _SmdLocalPad(
+        number, "outline", (left + right) / 2, (bottom + top) / 2, right - left, top - bottom
+    )
+
+
 def _smd_compare_local(
     geometry: _SmdLocalPad,
     shape: str,
@@ -2360,15 +2375,18 @@ def _smd_numbered_pads_finding(
             from .smd_artwork import artwork_comparison, copper_artwork, declared_copper
 
             try:
+                artwork = copper_artwork(groups[number], fp)
                 record, mismatched = artwork_comparison(
                     number,
                     [declared_copper(target.outline)],
-                    copper_artwork(groups[number], fp),
+                    artwork,
                     stencil=False,
                     tolerance=_SMD_DIM_TOLERANCE_MM,
                 )
+                local[number] = _smd_compound_frame(number, artwork)
             except ValueError as error:
                 record, mismatched = _smd_artwork_unassessed(number, str(error))
+                copper_reasons[number] = str(error)
             copper_records.append(record)
             copper_mismatched.extend(mismatched)
             continue
