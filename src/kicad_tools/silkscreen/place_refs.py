@@ -354,7 +354,7 @@ def _inverse_fp_transform(footprint: Footprint):
     return inverse
 
 
-def _iter_static_silk_obstacles(pcb: PCB):
+def _iter_static_silk_obstacles(pcb: PCB, *, text_margin: float = 0.0):
     """Yield ``(side, geom, label)`` for every silk element that never moves.
 
     Sibling of ``validate.rules.silkscreen._iter_silk_geometries`` with
@@ -362,11 +362,11 @@ def _iter_static_silk_obstacles(pcb: PCB):
     this module places, tracked separately as "dynamic" obstacles by the
     caller so each already-decided reference still blocks the next one.
     """
-    for side, geom, label, _owner in _iter_owned_static_silk(pcb):
+    for side, geom, label, _owner in _iter_owned_static_silk(pcb, text_margin=text_margin):
         yield side, geom, label
 
 
-def _iter_owned_static_silk(pcb: PCB):
+def _iter_owned_static_silk(pcb: PCB, *, text_margin: float = 0.0):
     """:func:`_iter_static_silk_obstacles` plus the owning footprint reference.
 
     Yields ``(side, geom, label, owner)``; ``owner`` is ``None`` for
@@ -392,6 +392,8 @@ def _iter_owned_static_silk(pcb: PCB):
             )
             if geom is None:
                 continue
+            if text_margin:
+                geom = geom.buffer(text_margin)
             yield side, geom, f"{footprint.reference} ({fp_text.text_type})", footprint.reference
 
         for graphic in footprint.graphics:
@@ -429,6 +431,8 @@ def _iter_owned_static_silk(pcb: PCB):
         )
         if geom is None:
             continue
+        if text_margin:
+            geom = geom.buffer(text_margin)
         yield side, geom, (text.text[:20] if text.text else "gr_text"), None
 
     for board_graphic in pcb.graphics:
@@ -688,6 +692,7 @@ def _candidate_clear(
     outline_error: str,
     clearance_mm: float,
     edge_clearance_mm: float,
+    text_envelope: Any | None = None,
 ) -> tuple[bool, str]:
     """Return ``(True, "")`` if *geom* clears every obstacle, else ``(False, why)``.
 
@@ -700,7 +705,8 @@ def _candidate_clear(
     """
     if outline_error:
         return False, outline_error
-    if board_material is None or not board_material.covers(geom):
+    body = text_envelope if text_envelope is not None else geom
+    if board_material is None or not board_material.covers(body):
         return False, "outside board material or inside a cutout"
     expanded = geom.buffer(clearance_mm) if clearance_mm > 0 else geom
     for ap_geom, label in apertures:
@@ -710,10 +716,10 @@ def _candidate_clear(
         if expanded.intersects(silk_geom):
             return False, f"silkscreen {label}"
     for body_geom, label in courtyards:
-        if geom.intersects(body_geom):
+        if body.intersects(body_geom):
             return False, f"component body {label}"
     if outline is not None:
-        distance = geom.distance(outline)
+        distance = body.distance(outline)
         if distance < edge_clearance_mm - _EPSILON_MM:
             return False, "board edge"
     return True, ""
@@ -1238,8 +1244,16 @@ class SilkRefPlacer:
             step_mm=step_mm,
         )
 
+        reviewed_ink = {}
+        if reviewed_positions:
+            from .reviewed_refs import measured_reference_ink
+
+            reviewed_ink = measured_reference_ink(self, reviewed_positions)
+        # Unmeasured text keeps the existing extent allowance even when a
+        # neighbouring reference can be checked using its actual strokes.
+        text_margin = KICAD_TEXT_EXTENT_SLACK_MM if reviewed_ink else 0.0
         static_silk: dict[str, list[tuple[Any, str]]] = {"F": [], "B": []}
-        for static_side, geom, label in _iter_static_silk_obstacles(pcb):
+        for static_side, geom, label in _iter_static_silk_obstacles(pcb, text_margin=text_margin):
             static_silk[static_side].append((geom, label))
 
         courtyards: dict[str, list[tuple[Any, str]]] = {"F": [], "B": []}
@@ -1287,6 +1301,13 @@ class SilkRefPlacer:
                 continue
             ref_text, side, ref_node, original_center, geom0 = visible
 
+            envelope = None
+            if footprint.reference in reviewed_ink:
+                # Keep the whole label off the board edge and component bodies.
+                envelope = geom0.union(reviewed_ink[footprint.reference])
+                geom0 = reviewed_ink[footprint.reference]
+            elif text_margin:
+                geom0 = geom0.buffer(text_margin)
             self._ref_nodes[footprint.reference] = ref_node
             entries.append(
                 {
@@ -1299,6 +1320,7 @@ class SilkRefPlacer:
                     if reviewed is not None
                     else _read_text_angle(ref_node),
                     "geom0": geom0,
+                    "envelope": envelope,
                 }
             )
             dynamic[side].append((geom0, footprint.reference))
@@ -1331,7 +1353,10 @@ class SilkRefPlacer:
                     outline=outline,
                     board_material=board_material,
                     outline_error=outline_error,
-                    clearance_mm=clearance_mm + KICAD_TEXT_EXTENT_SLACK_MM,
+                    text_envelope=entry["envelope"],
+                    clearance_mm=clearance_mm
+                    if reviewed_ink
+                    else clearance_mm + KICAD_TEXT_EXTENT_SLACK_MM,
                     edge_clearance_mm=edge_clearance_mm
                     + getattr(outline_segments, "max_error_mm", 0.0),
                 )
