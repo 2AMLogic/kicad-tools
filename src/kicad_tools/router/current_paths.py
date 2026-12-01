@@ -2498,7 +2498,9 @@ class PathResolution:
     #: For a loop/parallel ambiguity (issue #8368): the closing edge that
     #: proves the cycle, as ``{"kind": "segment"|"via", "layer", "start",
     #: "end"}`` / ``{"kind": "via", "position"}``, board-relative, plus
-    #: ``"blocking_branches"`` when a doubled group failed to qualify.
+    #: ``"blocking_branches"`` when a doubled group failed to qualify, and
+    #: ``"unmodeled_via_row_tracks"`` (layer, start, end, and uuid when the
+    #: board has one) for a track that kept a via row a loop (Issue #11281).
     #: An unproved endpoint fanout reports its pad centre (kind "pad").
     #: Rendered by :func:`describe_witness`. Empty otherwise.
     witness: dict[str, object] = field(default_factory=dict)
@@ -4079,7 +4081,7 @@ def _mid_path_via_groups(
     net_name: str,
     taken: set[_Node],
     physical_contacts: Callable[[], CopperContactGraph],
-) -> tuple[list[_ViaArray], dict[_GraphEdge, str | None]]:
+) -> tuple[list[_ViaArray], dict[_GraphEdge, Segment | None]]:
     """Prove mid-path layer changes carried by several barrels (Issue #9725).
 
     A group is two or more same-net two-layer-spec vias, not in a pad and not
@@ -4106,8 +4108,10 @@ def _mid_path_via_groups(
     Contracting a group treats its barrels as sharing the transfer, so the
     layer change it yields has the summed barrel capacity. Every bar segment
     is still evidence checked at the full declared current. Return the edges
-    of groups with unmodeled physical contacts and any blocking track UUID: a centerline-only
-    parallel-track reduction cannot establish their current split either.
+    of groups with unmodeled physical contacts as well, each mapped to the
+    track that blocked its group when a track did (Issue #11281): a
+    centerline-only parallel-track reduction cannot establish their current
+    split either.
     """
     net = pcb.get_net_by_name(net_name)
     layer_names = {layer.name for layer in pcb.copper_layers}
@@ -4153,7 +4157,7 @@ def _mid_path_via_groups(
             claimed[pos] = claimed.get(pos, 0) + 1
 
     result: list[_ViaArray] = []
-    unmodeled_edges: dict[_GraphEdge, str | None] = {}
+    unmodeled_edges: dict[_GraphEdge, Segment | None] = {}
     for la, lb, group, group_pairs in candidates:
         if any(claimed[pos] > 1 for pos in group):
             continue
@@ -4218,9 +4222,7 @@ def _mid_path_via_groups(
                 if edge.segment is None:
                     ends.pop(edge, None)
             if _edge_route(ends, first, second) is None:
-                unmodeled_edges.update(
-                    dict.fromkeys(edges, unmodeled_track.uuid if unmodeled_track else None)
-                )
+                unmodeled_edges.update(dict.fromkeys(edges, unmodeled_track))
             continue
         track_contacts = {
             pos: {
@@ -5452,9 +5454,16 @@ def describe_witness(witness: dict[str, object], origin: tuple[float, float] = (
                     span = "/".join(cast("list[str]", barrel["layers"]))
                     parts[-1] += f" [barrel {_witness_point(barrel['position'], origin)} {span}]"
         out += f" [loop branches: {'; '.join(parts)}]"
-    tracks = cast("list[str]", witness.get("unmodeled_via_row_track_uuids") or [])
+    tracks = cast("list[dict[str, object]]", witness.get("unmodeled_via_row_tracks") or [])
     if tracks:
-        out += f" [unmodeled via-row track contact: {', '.join(tracks)}]"
+        # The copper that kept a via row a loop lies outside the loop drawn
+        # above, so it is located by its own geometry (Issue #11281).
+        parts = []
+        for track in tracks:
+            parts.append(witness_text(track, origin))
+            if track.get("uuid"):
+                parts[-1] += f" [track {track['uuid']}]"
+        out += f" [unmodeled via-row track contact: {'; '.join(parts)}]"
     return out
 
 
@@ -5486,6 +5495,24 @@ def _chain_branch_segments(branch: list[Segment]) -> list[Segment]:
             break
         remaining.pop(i)
     return chain
+
+
+def _unmodeled_track_witness(segment: Segment) -> dict[str, object]:
+    """One blocking track as a board-relative record (Issue #11281).
+
+    Shaped like a top-level segment witness so :func:`witness_text` renders
+    it. A saved segment need not carry a UUID, so the layer and endpoints
+    always identify it; ``uuid`` is present only when the board has one.
+    """
+    record: dict[str, object] = {
+        "kind": "segment",
+        "layer": segment.layer,
+        "start": [segment.start[0], segment.start[1]],
+        "end": [segment.end[0], segment.end[1]],
+    }
+    if segment.uuid:
+        record["uuid"] = segment.uuid
+    return record
 
 
 def _blocking_branches_witness(blockers: list[list[Segment]]) -> list[dict[str, object]]:
@@ -6058,11 +6085,19 @@ def resolve_current_path(
     if has_cycle and not parallel_groups:
         witness = _component_cycle_witness(cycle_graph, start, contracted, goal)
         if witness and unmodeled_group_edges:
-            blocking_track_ids = sorted(
-                {uid for edge in unmodeled_group_edges if (uid := unmodeled_edges[edge])}
-            )
-            if blocking_track_ids:
-                witness["unmodeled_via_row_track_uuids"] = blocking_track_ids
+            blocking_tracks = {
+                id(blocking): blocking
+                for blocking in (unmodeled_edges[edge] for edge in unmodeled_group_edges)
+                if blocking is not None
+            }
+            if blocking_tracks:
+                witness["unmodeled_via_row_tracks"] = [
+                    _unmodeled_track_witness(blocking)
+                    for blocking in sorted(
+                        blocking_tracks.values(),
+                        key=lambda t: (t.layer, t.start, t.end, t.uuid),
+                    )
+                ]
         if witness and blockers:
             witness["blocking_branches"] = _blocking_branches_witness(blockers)
         reason = (
