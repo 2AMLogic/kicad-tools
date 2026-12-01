@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from kicad_tools.validate.mask_copper import MaskCopperAssessment
 
@@ -44,6 +44,23 @@ def _parse_json_severity(raw: object, message: str) -> tuple[Severity, str]:
     logger.warning("Unrecognized DRC severity %r; treating finding as a warning", raw)
     note = f"[unrecognized severity {raw!r}; treated as warning]"
     return Severity.WARNING, f"{message} {note}".strip()
+
+
+def _text_severity(severity: str, excluded: str | None) -> Severity:
+    """Severity for a kicad-cli text-report severity line (Issue #11265).
+
+    kicad-cli keeps a finding the user excluded in its violations list and
+    appends the literal `` (excluded)`` to that finding's severity line, e.g.
+    ``Rule: <name>; error (excluded)`` or ``Local override; warning
+    (excluded)``.  Such a finding is informational -- the same non-gating value
+    ``_JSON_SEVERITIES`` gives KiCad's ``exclusion`` -- so it stays in the
+    report but adds nothing to ``error_count`` / ``warning_count`` / ``passed``.
+    """
+    if excluded:
+        return Severity.INFO
+    # ``SeverityMixin.from_string`` is annotated ``-> Any``; the token comes
+    # from an ``(error|warning)`` capture, so the narrowed type is exact.
+    return cast(Severity, Severity.from_string(severity))
 
 
 if TYPE_CHECKING:
@@ -465,18 +482,24 @@ def parse_text_report(content: str, source_file: str = "") -> DRCReport:
             continue
 
         # Rule line: Rule: ...; severity
-        rule_match = re.match(r"\s+Rule:\s*(.+);\s*(error|warning)", line, re.IGNORECASE)
+        rule_match = re.match(
+            r"\s+Rule:\s*(.+);\s*(error|warning)(\s*\(excluded\))?", line, re.IGNORECASE
+        )
         if rule_match:
             current_violation["rule"] = rule_match.group(1)
-            current_violation["severity"] = Severity.from_string(rule_match.group(2))
+            current_violation["severity"] = _text_severity(rule_match.group(2), rule_match.group(3))
             continue
 
         # Severity line without a rule: "Local override; warning" (kicad-cli 10
         # writes it for e.g. via_dangling).  Without this the violation kept
         # the default ERROR severity (Issue #7170).
-        override_match = re.match(r"\s+Local override;\s*(error|warning)", line, re.IGNORECASE)
+        override_match = re.match(
+            r"\s+Local override;\s*(error|warning)(\s*\(excluded\))?", line, re.IGNORECASE
+        )
         if override_match:
-            current_violation["severity"] = Severity.from_string(override_match.group(1))
+            current_violation["severity"] = _text_severity(
+                override_match.group(1), override_match.group(2)
+            )
             continue
 
         # Location line: @(x mm, y mm): description
