@@ -230,6 +230,44 @@ def test_radial_positive_lead_mark(tmp_path, rules, face, case):
         assert len(findings) == (0 if case == "plus" else 1)
 
 
+@pytest.mark.parametrize("face", ["F", "B"])
+@pytest.mark.parametrize(
+    ("case", "count"),
+    [
+        ("concentric", 0),
+        ("opposite", 1),
+        ("off_center", 1),
+        ("inside", 1),
+        ("far", 1),
+        ("third", 2),
+    ],
+)
+def test_radial_mark_outside_courtyard(tmp_path, rules, face, case, count):
+    # The + is beyond the 2 mm painted radius plus one sign length, but
+    # lies wholly outside the 3.2 mm courtyard and beside the positive pad.
+    x, y = -3.375, 1.65
+    ink = line((x - 0.35, y), (x + 0.35, y)) + line((x, y - 0.35), (x, y + 0.35))
+    if case == "third":
+        ink += line((x - 0.15, y - 0.15), (x + 0.15, y + 0.15))
+    cx = 0.1 if case == "off_center" else 0
+    radius = {"inside": 3.56, "far": 2.7}.get(case, 3.2)
+    side = "B" if case == "opposite" else "F"
+    ink += f"""
+        (fp_circle (center {cx} 0) (end {cx + radius} 0)
+            (stroke (width 0.05) (type solid)) (fill no) (layer "{side}.CrtYd"))
+        (pad "1" thru_hole rect (at -0.75 0) (size 0.6 0.6) (drill 0.3) (layers "*.Cu" "*.Mask"))
+        (pad "2" thru_hole circle (at 0.75 0) (size 0.6 0.6) (drill 0.3) (layers "*.Cu" "*.Mask"))
+    """
+    board(tmp_path, graphics=ink, rotation=38)
+    path = tmp_path / "sector.kicad_pcb"
+    if face == "B":
+        path.write_text(
+            path.read_text().replace('"B.', '"swap.').replace('"F.', '"B.').replace('"swap.', '"F.')
+        )
+    findings = check_silk_overlap(PCB.load(path), rules).violations
+    assert len(findings) == count
+
+
 def test_round_pad_cutout_with_repair_clearance_and_mask_margin(tmp_path, rules):
     """Stock-width (0.12 mm) ink clipped 0.255 mm off a pad stays a recognised cutout."""
     stroke = '(stroke (width 0.12) (type solid)) (layer "F.SilkS")'
