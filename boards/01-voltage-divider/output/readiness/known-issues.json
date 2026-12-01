@@ -1,0 +1,33 @@
+{
+  "known_issues": [
+    {
+      "issue": 11381,
+      "kind": "advisory",
+      "summary": "Reviewed mask_to_copper warnings (pad openings against the GND zone, zero exposed area); source fix tracked in the cited issue",
+      "recorded": "2026-11-30",
+      "warnings": [
+        {
+          "rule": "mask_to_copper",
+          "at": [
+            137.95,
+            78.19
+          ]
+        },
+        {
+          "rule": "mask_to_copper",
+          "at": [
+            137.95,
+            96.19
+          ]
+        },
+        {
+          "rule": "mask_to_copper",
+          "at": [
+            160.95,
+            96.19
+          ]
+        }
+      ]
+    }
+  ]
+}

@@ -508,6 +508,19 @@ def sync_netlist(
                 result.errors.append(f"Failed to save PCB: {e}")
 
     elif dry_run:
+        # Preview footprint-add failures (issue #11366).  The real run only
+        # surfaces an unresolvable footprint when ``pcb.add_footprint``
+        # raises, which a dry run never reaches; resolve each planned add
+        # through the same non-writing helper so the preview reports the
+        # identical ``Failed to add footprint`` lines (and exit code).
+        for action in result.added:
+            try:
+                pcb.resolve_footprint_file(
+                    action.footprint, schematic_path=schematic_path, board_path=pcb_path
+                )
+            except Exception as e:
+                result.errors.append(f"Failed to add footprint for {action.reference}: {e}")
+
         # Compute net diff for dry-run reporting (no PCB changes applied).
         # Note: this mutates the in-memory PCB to compute the diff but
         # never saves, so the file on disk is unchanged.

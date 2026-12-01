@@ -34,10 +34,12 @@ KnownWarningKey = tuple[str, str, str]
 #: ``plane_split`` likewise).
 NON_GATING_RULE_PREFIXES: tuple[str, ...] = ("redundant_copper", "pour_slot", "plane_split")
 
-#: Warning rules whose findings name no ref/pad (track copper), keyed by board
-#: location instead: ``(rule, "", "@x/y")`` with x/y in mm rounded to 0.01
+#: Warning rules whose findings name no ref/pad, keyed by board location
+#: instead: ``(rule, "", "@x/y")`` with x/y in mm rounded to 0.01
 #: (issue #8278).  Only these rules may carry a located ``{rule, at}``
-#: identity in a board's ``known_issues``.
+#: identity in a board's ``known_issues``.  Track copper (``redundant_copper_*``)
+#: carries no items; a THT/SMD gap, a mask opening against copper and a sharp
+#: track corner name what they measure only in their message (Issue #11373).
 LOCATED_WARNING_RULES: frozenset[str] = frozenset(
     {
         "redundant_copper_detour",
@@ -45,6 +47,9 @@ LOCATED_WARNING_RULES: frozenset[str] = frozenset(
         "redundant_copper_fragments",
         "redundant_copper_staircase",
         "redundant_copper_via_offcentre",
+        "mask_to_copper",
+        "sharp_trace_corner",
+        "tht_smd_spacing",
     }
 )
 
@@ -73,8 +78,9 @@ def warning_key(violation: Any) -> KnownWarningKey | None:
     * ``thermal_asymmetry``: ``items = (ref, solid_pad[, other_pad])``.
     * ``via_at_pad_edge``: ``items = (via_ident, pad)``; ref is the pad's
       ``<ref>-<number>`` prefix.
-    * :data:`LOCATED_WARNING_RULES` (track copper, no ref/pad): keyed by
-      location, ``(rule, "", "@x/y")`` (issue #8278).
+    * :data:`LOCATED_WARNING_RULES` (no ref/pad: track copper, and the
+      findings that name what they measure only in their message): keyed by
+      location, ``(rule, "", "@x/y")`` (issue #8278, #11373).
     """
     rule = str(_field(violation, "rule_id") or "")
     items = tuple(str(i) for i in (_field(violation, "items") or ()))

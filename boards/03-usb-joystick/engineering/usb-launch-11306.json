@@ -1,0 +1,905 @@
+{
+  "controls": {
+    "locked_via": {
+      "exit": 2,
+      "input_unchanged": true,
+      "output_written": false,
+      "saved": false,
+      "unrepaired": [
+        {
+          "detail": "zone [GND] on F.Cu: no foreign track span can carry a transfer; zone [GND] on F.Cu: 48 length-neutral pair-member via slide(s) tried, none kept (locked_via -- [USB_D+] via slide, 4 segment(s) / 4.120 mm, via (146.100, 64.700) to (145.550, 66.850), its F.Cu track onto B.Cu from (146.925, 63.300))",
+          "layer": "F.Cu",
+          "pieces": 2,
+          "reason": "no_eligible_signal",
+          "zone_net": "GND"
+        }
+      ]
+    },
+    "reroute_alone": {
+      "fill": {
+        "GND/B.Cu": [
+          13
+        ],
+        "GND/F.Cu": [
+          47,
+          2
+        ],
+        "GND/In1.Cu": [
+          13
+        ],
+        "VCC/In2.Cu": [
+          19
+        ]
+      },
+      "gerber": {
+        "contacts": 49,
+        "film_sha256": "9a71627f4e8b953734b711ae86a8492d8fe850b9d1fd068122d7b79922cd8ea7",
+        "ran": true,
+        "regions_with_contacts": [
+          47,
+          2
+        ]
+      },
+      "native_refilled": {
+        "all_by_type": {},
+        "by_type": {},
+        "opens": 0,
+        "ran": true,
+        "sha256": null,
+        "violations": 0
+      },
+      "sha256": "fb7ff2d0c5504111ab2de75ed58c518da4673f41faccea228376b0ca15e96cb1"
+    },
+    "slide_alone": {
+      "fill": {
+        "GND/B.Cu": [
+          13
+        ],
+        "GND/F.Cu": [
+          47,
+          2
+        ],
+        "GND/In1.Cu": [
+          13
+        ],
+        "VCC/In2.Cu": [
+          19
+        ]
+      },
+      "gerber": {
+        "contacts": 49,
+        "film_sha256": "78f7c24f0c6dce22006c767df3e682761ed60cd674ec64c708de8bb650a132da",
+        "ran": true,
+        "regions_with_contacts": [
+          47,
+          2
+        ]
+      },
+      "native_refilled": {
+        "all_by_type": {},
+        "by_type": {},
+        "opens": 0,
+        "ran": true,
+        "sha256": null,
+        "violations": 0
+      },
+      "sha256": "e6f64a30e062cd01b18dd3839c963b9e225c1229bdb9e23234fd4a3617db4903"
+    }
+  },
+  "elapsed_s": 294,
+  "input": {
+    "path": "staged/usb_joystick_routed.kicad_pcb",
+    "sha256": "f697147bfb440fdd728eb7929ef08b5db811ef7c8aa11c360276fafcfe4060f9"
+  },
+  "issue": 11306,
+  "measured_at": "2026-12-01T12:23:48Z",
+  "producer": {
+    "dirty": true,
+    "head": "9f84c09ee407f48aa27bf7976f0c7c1d88731c56",
+    "script_sha256": "a9adc4c16cdb80615ac394891588e5b486f339d6ed993c7b2e9ef245488d15c9"
+  },
+  "routing_plan": {
+    "path": "staged/rail-width-plan.json",
+    "sha256": "e87ca6d1670fd6e0595f8f46e8cb312b7ea584f76aa59688881648d36b479ccc"
+  },
+  "schema": "board03-usb-launch-measurement/1",
+  "stages": {
+    "dry_run": {
+      "actions": [
+        {
+          "action": "slide_via",
+          "added_mm": 2.5195,
+          "added_segments": [
+            {
+              "end": [
+                145.55,
+                64.675
+              ],
+              "layer": "B.Cu",
+              "start": [
+                146.925,
+                63.3
+              ],
+              "uuid": "92513f27-4416-55f9-a678-982bfc324b10",
+              "width": 0.2
+            },
+            {
+              "end": [
+                145.55,
+                65.25
+              ],
+              "layer": "B.Cu",
+              "start": [
+                145.55,
+                64.675
+              ],
+              "uuid": "f5b6409c-3c42-555a-a3bc-a4e5823d336f",
+              "width": 0.2
+            }
+          ],
+          "added_vias": [
+            {
+              "at": [
+                145.55,
+                65.25
+              ],
+              "drill": 0.3,
+              "layers": [
+                "F.Cu",
+                "B.Cu"
+              ],
+              "size": 0.6,
+              "uuid": "ba99c74c-00bb-5495-92cc-402a838e54d5"
+            }
+          ],
+          "detail": "slid [USB_D+] via from (146.100, 64.700) to (145.550, 65.250) along its own track, its F.Cu track onto B.Cu from (146.925, 63.300); net length unchanged; 3 segment(s) / 2.520 mm off, (145.550, 65.250) via(s) on, 2.520 mm on; zone [GND] on F.Cu: 2 -> 2 pad-bearing pieces; 48 length-neutral slide(s) offered, the split replanned on 1 staged board(s) before one let a transfer join",
+          "layer": "F.Cu",
+          "net": "USB_D+",
+          "pieces_after": 2,
+          "pieces_before": 2,
+          "removed": [
+            "19c95838-d977-5a38-89f2-e105d74ad40a",
+            "cc23c866-7896-52a1-a287-c14b1d008ca8",
+            "74fa85e4-7fa1-523e-878e-80785cbd53cf"
+          ],
+          "removed_mm": 2.5195,
+          "removed_vias": [
+            "b02c026e-7b00-56a6-8bd3-154b0f7e49ff"
+          ],
+          "staircase_cleanup": [],
+          "target_layer": "B.Cu",
+          "zone_net": "GND"
+        },
+        {
+          "action": "transfer_to_layer",
+          "added_mm": 9.2913,
+          "added_segments": [
+            {
+              "end": [
+                147.67,
+                64.8
+              ],
+              "layer": "B.Cu",
+              "start": [
+                147.67,
+                63.6
+              ],
+              "uuid": "291e26dd-75b8-542b-918c-cce4b43e80c4",
+              "width": 0.2
+            },
+            {
+              "end": [
+                145.957868,
+                66.512132
+              ],
+              "layer": "B.Cu",
+              "start": [
+                147.67,
+                64.8
+              ],
+              "uuid": "c5494767-be81-5520-9c28-11e6e5759e08",
+              "width": 0.2
+            },
+            {
+              "end": [
+                140.287868,
+                66.512132
+              ],
+              "layer": "B.Cu",
+              "start": [
+                145.957868,
+                66.512132
+              ],
+              "uuid": "93ef4f4b-408e-5ee8-a8bc-986a76c0f225",
+              "width": 0.2
+            },
+            {
+              "end": [
+                140.1,
+                66.7
+              ],
+              "layer": "F.Cu",
+              "start": [
+                140.287868,
+                66.512132
+              ],
+              "uuid": "64206b59-c7c6-5ecb-8674-a0ad6bf9132f",
+              "width": 0.2
+            }
+          ],
+          "added_vias": [
+            {
+              "at": [
+                140.287868,
+                66.512132
+              ],
+              "drill": 0.3,
+              "layers": [
+                "F.Cu",
+                "B.Cu"
+              ],
+              "size": 0.6,
+              "uuid": "49003928-cbc9-57c0-bfe4-3fb896912f96"
+            }
+          ],
+          "detail": "transferred [USB_CC1] from F.Cu to B.Cu, anchored on through-hole pad J1.A5: 12 segment(s) / 8.689 mm off, the far part of the cut one back on, (140.288, 66.512) via(s) on, 9.291 mm on; zone [GND] on F.Cu: 2 -> 1 pad-bearing pieces",
+          "layer": "F.Cu",
+          "net": "USB_CC1",
+          "pieces_after": 1,
+          "pieces_before": 2,
+          "removed": [
+            "b934327b-00ed-5c09-8fa8-cce804ff3fc9",
+            "2832f710-ae06-59d4-acfd-53066d41ad47",
+            "add68d9d-c51c-5bd5-b9ed-acf5e18d185f",
+            "aa2b5573-e3fd-5737-a9ef-9991839d2d7c",
+            "91bc1c9c-7ca2-5357-8b23-3b8da40a3aba",
+            "8ba0ea9e-e929-5ea7-8897-18546a26af11",
+            "7a41d931-f496-5b37-9051-d8fcde2ea88a",
+            "6e95c1f8-69e3-5c94-9c30-b00799ec3a60",
+            "6c7f8b57-c02a-516e-b20f-800efcd5a56d",
+            "6bc12cb4-0e47-50d1-8818-fffff226096d",
+            "6b81f0fb-17e1-5ebd-921f-6bb181c1f5c2",
+            "47a9f297-bf21-5551-9c0b-fd49b3ace916"
+          ],
+          "removed_mm": 8.6891,
+          "removed_vias": [],
+          "staircase_cleanup": [],
+          "target_layer": "B.Cu",
+          "zone_net": "GND"
+        }
+      ],
+      "exit": 0,
+      "input_unchanged": true,
+      "pieces": [
+        {
+          "after": 1,
+          "anchors_after": [
+            [
+              "C1.2",
+              "C10.2",
+              "C11.2",
+              "C12.2",
+              "C13.2",
+              "C2.2",
+              "C3.2",
+              "C4.2",
+              "C5.2",
+              "C6.2",
+              "C7.2",
+              "C8.2",
+              "C9.2",
+              "J1.A1",
+              "J1.A12",
+              "J1.B1",
+              "J1.B12",
+              "J1.SH",
+              "J1.SH",
+              "J1.SH",
+              "J1.SH",
+              "J2.2",
+              "J3.6",
+              "R1.2",
+              "R2.2",
+              "R6.2",
+              "SW1.2",
+              "SW1.2",
+              "SW2.2",
+              "SW2.2",
+              "SW3.2",
+              "SW3.2",
+              "SW4.2",
+              "SW4.2",
+              "SW5.2",
+              "SW5.2",
+              "U1.15",
+              "U1.23",
+              "U1.35",
+              "U1.43",
+              "U1.5",
+              "U2.2",
+              "Y1.2",
+              "Y1.4",
+              "via@(142.66, 95.33)",
+              "via@(142.67, 92.30)",
+              "via@(145.95, 76.37)",
+              "via@(146.49, 67.94)",
+              "via@(147.30, 78.57)"
+            ]
+          ],
+          "anchors_before": [
+            [
+              "C1.2",
+              "C10.2",
+              "C11.2",
+              "C12.2",
+              "C13.2",
+              "C2.2",
+              "C3.2",
+              "C4.2",
+              "C5.2",
+              "C6.2",
+              "C7.2",
+              "C8.2",
+              "C9.2",
+              "J1.A1",
+              "J1.A12",
+              "J1.B1",
+              "J1.B12",
+              "J1.SH",
+              "J1.SH",
+              "J1.SH",
+              "J1.SH",
+              "J2.2",
+              "J3.6",
+              "R1.2",
+              "R2.2",
+              "R6.2",
+              "SW1.2",
+              "SW1.2",
+              "SW2.2",
+              "SW2.2",
+              "SW3.2",
+              "SW3.2",
+              "SW4.2",
+              "SW4.2",
+              "SW5.2",
+              "SW5.2",
+              "U1.15",
+              "U1.23",
+              "U1.35",
+              "U1.43",
+              "U1.5",
+              "Y1.2",
+              "Y1.4",
+              "via@(142.66, 95.33)",
+              "via@(142.67, 92.30)",
+              "via@(145.95, 76.37)",
+              "via@(147.30, 78.57)"
+            ],
+            [
+              "U2.2",
+              "via@(146.49, 67.94)"
+            ]
+          ],
+          "before": 2,
+          "contacts_after": [
+            49
+          ],
+          "contacts_before": [
+            47,
+            2
+          ],
+          "layer": "F.Cu",
+          "zone_net": "GND"
+        }
+      ],
+      "unrepaired": []
+    },
+    "input": {
+      "fill": {
+        "GND/B.Cu": [
+          13
+        ],
+        "GND/F.Cu": [
+          47,
+          2
+        ],
+        "GND/In1.Cu": [
+          13
+        ],
+        "VCC/In2.Cu": [
+          19
+        ]
+      },
+      "gerber": {
+        "contacts": 49,
+        "film_sha256": "27fecbf412cea27c7385b97a2bb0969d6a4114f38ecfb1d52e3825293b8f3947",
+        "ran": true,
+        "regions_with_contacts": [
+          47,
+          2
+        ]
+      },
+      "kct_check": {
+        "by_rule": {
+          "bypass_distance_unassociated": 7,
+          "diffpair_routing_continuity": 1,
+          "mask_to_copper": 358,
+          "mask_to_copper_openings": 1,
+          "netclass_sidecar_mismatch": 4,
+          "plane_split": 1,
+          "silk_hole_overlap": 3,
+          "silk_pad_clearance": 21
+        },
+        "errors": 0,
+        "mask_assessment_coverage": [
+          "complete"
+        ],
+        "mask_findings": 359,
+        "warnings": 126
+      },
+      "lvs": {
+        "copper_bound_pad_count": 129,
+        "copper_clean": true,
+        "copper_mismatches": 0,
+        "label_clean": true,
+        "mismatches": 0
+      },
+      "native_refilled": {
+        "all_by_type": {},
+        "by_type": {},
+        "opens": 0,
+        "pad_groups": {
+          "groups": 27,
+          "membership_sha256": "c5e07810440c7e472a25861efa901c712554b06dc59bedc0f28919a405515a9b",
+          "pads": 142
+        },
+        "ran": true,
+        "sha256": "d9b52cb38ea8f900b001dbda31391e6d0cd0096cd5db35ed702897ffa2e4d9ad",
+        "violations": 0
+      },
+      "native_saved": {
+        "all_by_type": {},
+        "by_type": {},
+        "opens": 0,
+        "ran": true,
+        "sha256": null,
+        "violations": 0
+      },
+      "pad_groups": {
+        "groups": 27,
+        "membership_sha256": "c5e07810440c7e472a25861efa901c712554b06dc59bedc0f28919a405515a9b",
+        "pads": 142
+      },
+      "sha256": "f697147bfb440fdd728eb7929ef08b5db811ef7c8aa11c360276fafcfe4060f9",
+      "strict_manufacturing_check": {
+        "meta_checks": {
+          "drc": {
+            "detail": "0 errors, 26 warnings; reviewed 0.45 mm pad-hole floor",
+            "status": "FAILED"
+          },
+          "erc": {
+            "detail": "0 error(s), 0 warning(s)",
+            "status": "PASSED"
+          },
+          "lvs": {
+            "detail": "label + copper: 0 mismatch(es)",
+            "status": "PASSED"
+          },
+          "manifest": {
+            "detail": "no manufacturing bundle; run `kct export` first",
+            "status": "NOT RUN"
+          },
+          "schematic": {
+            "detail": null,
+            "status": null
+          }
+        },
+        "meta_overall": "FAILED",
+        "summary": {
+          "errors": 0,
+          "infos": 22,
+          "waived": 0,
+          "warnings": 26
+        }
+      },
+      "usb_geometry": {
+        "branch_skew_mm": 0.007652257917500904,
+        "common_coupled_mm": 4.070927124746197,
+        "lengths_mm": {
+          "USB_D+": 15.91719461611885,
+          "USB_D-": 15.924846874036351,
+          "USB_MCU_D+": 3.8015688147772657,
+          "USB_MCU_D-": 3.7320054962265274
+        }
+      }
+    },
+    "repaired": {
+      "actions": [
+        {
+          "action": "slide_via",
+          "added_mm": 2.5195,
+          "added_segments": [
+            {
+              "end": [
+                145.55,
+                64.675
+              ],
+              "layer": "B.Cu",
+              "start": [
+                146.925,
+                63.3
+              ],
+              "uuid": "92513f27-4416-55f9-a678-982bfc324b10",
+              "width": 0.2
+            },
+            {
+              "end": [
+                145.55,
+                65.25
+              ],
+              "layer": "B.Cu",
+              "start": [
+                145.55,
+                64.675
+              ],
+              "uuid": "f5b6409c-3c42-555a-a3bc-a4e5823d336f",
+              "width": 0.2
+            }
+          ],
+          "added_vias": [
+            {
+              "at": [
+                145.55,
+                65.25
+              ],
+              "drill": 0.3,
+              "layers": [
+                "F.Cu",
+                "B.Cu"
+              ],
+              "size": 0.6,
+              "uuid": "ba99c74c-00bb-5495-92cc-402a838e54d5"
+            }
+          ],
+          "detail": "slid [USB_D+] via from (146.100, 64.700) to (145.550, 65.250) along its own track, its F.Cu track onto B.Cu from (146.925, 63.300); net length unchanged; 3 segment(s) / 2.520 mm off, (145.550, 65.250) via(s) on, 2.520 mm on; zone [GND] on F.Cu: 2 -> 2 pad-bearing pieces; 48 length-neutral slide(s) offered, the split replanned on 1 staged board(s) before one let a transfer join",
+          "layer": "F.Cu",
+          "net": "USB_D+",
+          "pieces_after": 2,
+          "pieces_before": 2,
+          "removed": [
+            "19c95838-d977-5a38-89f2-e105d74ad40a",
+            "cc23c866-7896-52a1-a287-c14b1d008ca8",
+            "74fa85e4-7fa1-523e-878e-80785cbd53cf"
+          ],
+          "removed_mm": 2.5195,
+          "removed_vias": [
+            "b02c026e-7b00-56a6-8bd3-154b0f7e49ff"
+          ],
+          "staircase_cleanup": [],
+          "target_layer": "B.Cu",
+          "zone_net": "GND"
+        },
+        {
+          "action": "transfer_to_layer",
+          "added_mm": 9.2913,
+          "added_segments": [
+            {
+              "end": [
+                147.67,
+                64.8
+              ],
+              "layer": "B.Cu",
+              "start": [
+                147.67,
+                63.6
+              ],
+              "uuid": "291e26dd-75b8-542b-918c-cce4b43e80c4",
+              "width": 0.2
+            },
+            {
+              "end": [
+                145.957868,
+                66.512132
+              ],
+              "layer": "B.Cu",
+              "start": [
+                147.67,
+                64.8
+              ],
+              "uuid": "c5494767-be81-5520-9c28-11e6e5759e08",
+              "width": 0.2
+            },
+            {
+              "end": [
+                140.287868,
+                66.512132
+              ],
+              "layer": "B.Cu",
+              "start": [
+                145.957868,
+                66.512132
+              ],
+              "uuid": "93ef4f4b-408e-5ee8-a8bc-986a76c0f225",
+              "width": 0.2
+            },
+            {
+              "end": [
+                140.1,
+                66.7
+              ],
+              "layer": "F.Cu",
+              "start": [
+                140.287868,
+                66.512132
+              ],
+              "uuid": "64206b59-c7c6-5ecb-8674-a0ad6bf9132f",
+              "width": 0.2
+            }
+          ],
+          "added_vias": [
+            {
+              "at": [
+                140.287868,
+                66.512132
+              ],
+              "drill": 0.3,
+              "layers": [
+                "F.Cu",
+                "B.Cu"
+              ],
+              "size": 0.6,
+              "uuid": "49003928-cbc9-57c0-bfe4-3fb896912f96"
+            }
+          ],
+          "detail": "transferred [USB_CC1] from F.Cu to B.Cu, anchored on through-hole pad J1.A5: 12 segment(s) / 8.689 mm off, the far part of the cut one back on, (140.288, 66.512) via(s) on, 9.291 mm on; zone [GND] on F.Cu: 2 -> 1 pad-bearing pieces",
+          "layer": "F.Cu",
+          "net": "USB_CC1",
+          "pieces_after": 1,
+          "pieces_before": 2,
+          "removed": [
+            "b934327b-00ed-5c09-8fa8-cce804ff3fc9",
+            "2832f710-ae06-59d4-acfd-53066d41ad47",
+            "add68d9d-c51c-5bd5-b9ed-acf5e18d185f",
+            "aa2b5573-e3fd-5737-a9ef-9991839d2d7c",
+            "91bc1c9c-7ca2-5357-8b23-3b8da40a3aba",
+            "8ba0ea9e-e929-5ea7-8897-18546a26af11",
+            "7a41d931-f496-5b37-9051-d8fcde2ea88a",
+            "6e95c1f8-69e3-5c94-9c30-b00799ec3a60",
+            "6c7f8b57-c02a-516e-b20f-800efcd5a56d",
+            "6bc12cb4-0e47-50d1-8818-fffff226096d",
+            "6b81f0fb-17e1-5ebd-921f-6bb181c1f5c2",
+            "47a9f297-bf21-5551-9c0b-fd49b3ace916"
+          ],
+          "removed_mm": 8.6891,
+          "removed_vias": [],
+          "staircase_cleanup": [
+            {
+              "added": [
+                {
+                  "end": [
+                    139.3129,
+                    66.5121
+                  ],
+                  "start": [
+                    138.5,
+                    67.325
+                  ],
+                  "uuid": "847caf91-9015-5eac-b9cf-00324785a2a8",
+                  "width": 0.2
+                },
+                {
+                  "end": [
+                    140.2879,
+                    66.5121
+                  ],
+                  "start": [
+                    139.3129,
+                    66.5121
+                  ],
+                  "uuid": "a5946a84-944c-5439-b3a3-1f7a1e8b098c",
+                  "width": 0.2
+                }
+              ],
+              "detail": "replaced 7 segment(s) with 2: (30.000, 9.825) -> (30.813, 9.012) -> (31.788, 9.012)",
+              "kind": "rewrite_chain",
+              "layer": "F.Cu",
+              "net": "USB_CC1",
+              "removed": [
+                "1337e787-df40-5d70-bef5-bf9035d296d1",
+                "1a19329f-1deb-56ef-895b-4f569fa35ea7",
+                "1a8b79ce-0f3c-5992-b5c8-26a418ce8c72",
+                "237726fb-558c-5403-80f6-b32e52fc1e6c",
+                "44a0d263-ca72-5770-b8b6-51291861fa41",
+                "086d206c-0d69-5011-8811-a98976903af3",
+                "64206b59-c7c6-5ecb-8674-a0ad6bf9132f"
+              ],
+              "rule": "redundant_copper_staircase",
+              "trimmed": []
+            }
+          ],
+          "target_layer": "B.Cu",
+          "zone_net": "GND"
+        }
+      ],
+      "exit": 0,
+      "fill": {
+        "GND/B.Cu": [
+          13
+        ],
+        "GND/F.Cu": [
+          49
+        ],
+        "GND/In1.Cu": [
+          13
+        ],
+        "VCC/In2.Cu": [
+          19
+        ]
+      },
+      "gerber": {
+        "contacts": 49,
+        "film_sha256": "af3a21aa407a3c98784f75f9c47048d2fcbf7f408f6499186a8453427e78c964",
+        "ran": true,
+        "regions_with_contacts": [
+          49
+        ]
+      },
+      "input_unchanged": true,
+      "kct_check": {
+        "by_rule": {
+          "bypass_distance_unassociated": 7,
+          "diffpair_routing_continuity": 1,
+          "mask_to_copper": 352,
+          "mask_to_copper_openings": 1,
+          "netclass_sidecar_mismatch": 4,
+          "silk_hole_overlap": 3,
+          "silk_pad_clearance": 21
+        },
+        "errors": 0,
+        "mask_assessment_coverage": [
+          "complete"
+        ],
+        "mask_findings": 353,
+        "warnings": 122
+      },
+      "lvs": {
+        "copper_bound_pad_count": 129,
+        "copper_clean": true,
+        "copper_mismatches": 0,
+        "label_clean": true,
+        "mismatches": 0
+      },
+      "native_refilled": {
+        "all_by_type": {},
+        "by_type": {},
+        "opens": 0,
+        "pad_groups": {
+          "groups": 27,
+          "membership_sha256": "c5e07810440c7e472a25861efa901c712554b06dc59bedc0f28919a405515a9b",
+          "pads": 142
+        },
+        "ran": true,
+        "sha256": "813959a4504e137e137923fc120c082019bc2f613060d9db16970c6f2db27412",
+        "violations": 0
+      },
+      "native_saved": {
+        "all_by_type": {},
+        "by_type": {},
+        "opens": 0,
+        "ran": true,
+        "sha256": null,
+        "violations": 0
+      },
+      "pad_groups": {
+        "groups": 27,
+        "membership_sha256": "c5e07810440c7e472a25861efa901c712554b06dc59bedc0f28919a405515a9b",
+        "pads": 142
+      },
+      "plotted_contacts_after": {
+        "GND/B.Cu": [
+          13
+        ],
+        "GND/F.Cu": [
+          49
+        ],
+        "GND/In1.Cu": [
+          13
+        ],
+        "VCC/In2.Cu": [
+          19
+        ]
+      },
+      "plotted_contacts_before": {
+        "GND/B.Cu": [
+          13
+        ],
+        "GND/F.Cu": [
+          47,
+          2
+        ],
+        "GND/In1.Cu": [
+          13
+        ],
+        "VCC/In2.Cu": [
+          19
+        ]
+      },
+      "referee_after": {
+        "kct:bypass_distance_unassociated": 7,
+        "kct:diffpair_routing_continuity": 1,
+        "kct:dimension_trace_width": 37,
+        "kct:hole_to_hole_clearance": 14,
+        "kct:netclass_sidecar_mismatch": 4,
+        "kct:physical_copper_gap": 23,
+        "kct:silk_hole_overlap": 3,
+        "kct:silk_pad_clearance": 21,
+        "kct:tht_smd_spacing": 13,
+        "plotted_regions": 4,
+        "unconnected": 0
+      },
+      "referee_before": {
+        "kct:bypass_distance_unassociated": 7,
+        "kct:diffpair_routing_continuity": 1,
+        "kct:dimension_trace_width": 37,
+        "kct:hole_to_hole_clearance": 14,
+        "kct:netclass_sidecar_mismatch": 4,
+        "kct:physical_copper_gap": 23,
+        "kct:plane_split": 1,
+        "kct:silk_hole_overlap": 3,
+        "kct:silk_pad_clearance": 21,
+        "kct:tht_smd_spacing": 13,
+        "plotted_regions": 5,
+        "unconnected": 0
+      },
+      "saved": true,
+      "sha256": "813959a4504e137e137923fc120c082019bc2f613060d9db16970c6f2db27412",
+      "strict_manufacturing_check": {
+        "meta_checks": {
+          "drc": {
+            "detail": "0 errors, 25 warnings; reviewed 0.45 mm pad-hole floor",
+            "status": "FAILED"
+          },
+          "erc": {
+            "detail": "0 error(s), 0 warning(s)",
+            "status": "PASSED"
+          },
+          "lvs": {
+            "detail": "label + copper: 0 mismatch(es)",
+            "status": "PASSED"
+          },
+          "manifest": {
+            "detail": "no manufacturing bundle; run `kct export` first",
+            "status": "NOT RUN"
+          },
+          "schematic": {
+            "detail": null,
+            "status": null
+          }
+        },
+        "meta_overall": "FAILED",
+        "summary": {
+          "errors": 0,
+          "infos": 22,
+          "waived": 0,
+          "warnings": 25
+        }
+      },
+      "unrepaired": [],
+      "usb_geometry": {
+        "branch_skew_mm": 0.007652257917500904,
+        "common_coupled_mm": 4.070927124746197,
+        "lengths_mm": {
+          "USB_D+": 15.91719461611885,
+          "USB_D-": 15.924846874036351,
+          "USB_MCU_D+": 3.8015688147772657,
+          "USB_MCU_D-": 3.7320054962265274
+        }
+      }
+    }
+  },
+  "toolchain": {
+    "image": "kicad/kicad@sha256:18693567392b80da435f9fa952ce3a3e534c66eb5a6033f5b9c80aa3b19dd3ec",
+    "kicad_version": "10.0.6"
+  }
+}

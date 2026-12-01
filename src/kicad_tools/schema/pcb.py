@@ -7758,6 +7758,107 @@ class PCB:
 
         return footprint
 
+    def _resolve_footprint_source(
+        self,
+        library_id: str,
+        schematic_path: str | Path | None = None,
+        board_path: str | Path | None = None,
+    ) -> tuple[Path, str, str, bool]:
+        """Resolve ``library_id`` to a ``.kicad_mod`` file without touching the PCB.
+
+        Single source of truth for footprint resolution, shared by
+        :meth:`add_footprint` and :meth:`resolve_footprint_file` so a
+        dry-run preview and the real add cannot drift apart (Issue #11366).
+
+        Returns:
+            ``(path, library_name, footprint_name, from_project_table)``.
+
+        Raises:
+            FileNotFoundError: If the footprint cannot be found in the library
+            ValueError: If the library cannot be determined or the KiCad
+                library path cannot be detected
+        """
+        # Parse library_id to extract library name and footprint name
+        library_name, footprint_name = parse_library_id(library_id)
+
+        # If no library specified, try to guess it
+        if library_name is None:
+            library_name = guess_standard_library(footprint_name)
+            if library_name is None:
+                raise ValueError(
+                    f"Cannot determine library for footprint '{footprint_name}'. "
+                    "Please specify the library explicitly using 'Library:Footprint' format."
+                )
+
+        fp_filename = footprint_name
+        if not fp_filename.endswith(".kicad_mod"):
+            fp_filename = f"{fp_filename}.kicad_mod"
+
+        # Project fp-lib-table resolution first -- matches KiCad's own
+        # project-then-global nickname resolution order and the pattern
+        # already used by sch_suggest_footprint.py / sch_assign_footprints.py.
+        for start_path in (schematic_path, board_path):
+            if start_path is None:
+                continue
+            table_path = find_project_fp_lib_table(Path(start_path))
+            if table_path is None:
+                continue
+            for entry in parse_fp_lib_table(table_path):
+                if entry.name != library_name:
+                    continue
+                if entry.type != "KiCad" or entry.resolved_path is None:
+                    continue
+                candidate = entry.resolved_path / fp_filename
+                if candidate.is_file():
+                    return candidate, library_name, footprint_name, True
+                break
+
+        # Detect KiCad library path
+        lib_paths = detect_kicad_library_path()
+        if not lib_paths.found:
+            raise ValueError(
+                "KiCad footprint library path not found. "
+                "Set KICAD_FOOTPRINT_DIR environment variable or install KiCad."
+            )
+
+        # Get the footprint file path (with fallback search across all libraries)
+        fp_path = lib_paths.get_footprint_file(library_name, footprint_name)
+        if fp_path is None:
+            raise FileNotFoundError(
+                f"Footprint '{footprint_name}' not found in library '{library_name}'. "
+                f"Searched in: {lib_paths.footprints_path} "
+                f"(also searched all available libraries as fallback)"
+            )
+
+        return fp_path, library_name, footprint_name, False
+
+    def resolve_footprint_file(
+        self,
+        library_id: str,
+        schematic_path: str | Path | None = None,
+        board_path: str | Path | None = None,
+    ) -> Path:
+        """Resolve a footprint library id to its ``.kicad_mod`` path (read-only).
+
+        Uses the same lookup as :meth:`add_footprint`. It checks the schematic's
+        project table, the board's project table, and the standard KiCad
+        libraries in that order. Raises the same ``ValueError`` /
+        ``FileNotFoundError`` (same messages) that :meth:`add_footprint`
+        would, so callers can preview add failures without writing.
+
+        Args:
+            library_id: Footprint identifier in "Library:Footprint" format
+                (library may be omitted and will be guessed).
+            schematic_path: Optional ``.kicad_sch``/``.kicad_pro`` whose
+                project ``fp-lib-table`` is consulted first; see
+                :meth:`add_footprint`.
+            board_path: Optional input PCB whose project table is checked next.
+
+        Returns:
+            Path to the resolved ``.kicad_mod`` file.
+        """
+        return self._resolve_footprint_source(library_id, schematic_path, board_path)[0]
+
     def add_footprint(
         self,
         library_id: str,
@@ -7842,74 +7943,24 @@ class PCB:
             ...     value="10nF"
             ... )
         """
-        # Parse library_id to extract library name and footprint name
-        library_name, footprint_name = parse_library_id(library_id)
+        fp_path, library_name, footprint_name, from_project_table = self._resolve_footprint_source(
+            library_id, schematic_path, board_path
+        )
+        resolved_id = f"{library_name}:{footprint_name.removesuffix('.kicad_mod')}"
 
-        # If no library specified, try to guess it
-        if library_name is None:
-            library_name = guess_standard_library(footprint_name)
-            if library_name is None:
-                raise ValueError(
-                    f"Cannot determine library for footprint '{footprint_name}'. "
-                    "Please specify the library explicitly using 'Library:Footprint' format."
-                )
-
-        fp_filename = footprint_name
-        if not fp_filename.endswith(".kicad_mod"):
-            fp_filename = f"{fp_filename}.kicad_mod"
-
-        # Project fp-lib-table resolution first -- matches KiCad's own
-        # project-then-global nickname resolution order and the pattern
-        # already used by sch_suggest_footprint.py / sch_assign_footprints.py.
-        def _add_from_project_table(start: str | Path | None) -> Footprint | None:
-            if start is None:
-                return None
-            table_path = find_project_fp_lib_table(Path(start))
-            if table_path is None:
-                return None
-            for entry in parse_fp_lib_table(table_path):
-                if entry.name != library_name:
-                    continue
-                if entry.type != "KiCad" or entry.resolved_path is None:
-                    continue
-                candidate = entry.resolved_path / fp_filename
-                if candidate.is_file():
-                    # A project-table load is an explicit-path load: the
-                    # file is read as it stands, never a recorded
-                    # standard-library snapshot (Issue #9526 review).
-                    return self.add_footprint_from_file(
-                        kicad_mod_path=candidate,
-                        reference=reference,
-                        x=x,
-                        y=y,
-                        rotation=rotation,
-                        layer=layer,
-                        value=value,
-                        library_id=f"{library_name}:{footprint_name.removesuffix('.kicad_mod')}",
-                    )
-                break
-            return None
-
-        for table_start in (schematic_path, board_path):
-            placed = _add_from_project_table(table_start)
-            if placed is not None:
-                return placed
-
-        # Detect KiCad library path
-        lib_paths = detect_kicad_library_path()
-        if not lib_paths.found:
-            raise ValueError(
-                "KiCad footprint library path not found. "
-                "Set KICAD_FOOTPRINT_DIR environment variable or install KiCad."
-            )
-
-        # Get the footprint file path (with fallback search across all libraries)
-        fp_path = lib_paths.get_footprint_file(library_name, footprint_name)
-        if fp_path is None:
-            raise FileNotFoundError(
-                f"Footprint '{footprint_name}' not found in library '{library_name}'. "
-                f"Searched in: {lib_paths.footprints_path} "
-                f"(also searched all available libraries as fallback)"
+        if from_project_table:
+            # A project-table load is an explicit-path load: the file is
+            # read as it stands, never a recorded standard-library snapshot
+            # (Issue #9526 review).
+            return self.add_footprint_from_file(
+                kicad_mod_path=fp_path,
+                reference=reference,
+                x=x,
+                y=y,
+                rotation=rotation,
+                layer=layer,
+                value=value,
+                library_id=resolved_id,
             )
 
         # Delegate to add_footprint_from_file, handing it the bytes this
@@ -7925,7 +7976,7 @@ class PCB:
             rotation=rotation,
             layer=layer,
             value=value,
-            library_id=f"{library_name}:{footprint_name.removesuffix('.kicad_mod')}",
+            library_id=resolved_id,
             _recorded_bytes=recorded_footprint_bytes(fp_path),
         )
 
@@ -10096,6 +10147,8 @@ class PCB:
         placement_start: tuple[float, float] = (10.0, 10.0),
         placement_spacing: float = 15.0,
         columns: int = 10,
+        *,
+        schematic_path: str | Path | None = None,
     ) -> dict[str, list[str]]:
         """
         Import footprints and assign nets from a netlist.
@@ -10116,6 +10169,12 @@ class PCB:
                             relative to board origin
             placement_spacing: Spacing between footprints in mm
             columns: Number of footprints per row in the grid
+            schematic_path: Optional path to the ``.kicad_sch``/``.kicad_pro``
+                the netlist was exported from. When given, it is handed to
+                ``add_footprint`` so the project's ``fp-lib-table`` is consulted
+                before the standard KiCad library search, letting project-local
+                library nicknames (``${KIPRJMOD}/X.pretty``) resolve. Omit it
+                and only the standard library search runs (Issue #11387).
 
         Returns:
             Dictionary with statistics:
@@ -10169,6 +10228,7 @@ class PCB:
                     rotation=0.0,
                     layer="F.Cu",
                     value=value,
+                    schematic_path=schematic_path,
                 )
                 stats["footprints_added"].append(ref)
 
@@ -10250,12 +10310,14 @@ class PCB:
                 output_path=Path(tmpdir) / f"{sch.stem}-netlist.kicad_net",
             )
 
-        # Import using the netlist
+        # Import using the netlist, handing on the schematic path so
+        # project-local fp-lib-table nicknames resolve (Issue #11387).
         return self.import_from_netlist(
             netlist,
             placement_start=placement_start,
             placement_spacing=placement_spacing,
             columns=columns,
+            schematic_path=schematic_path,
         )
 
     @classmethod

@@ -79,6 +79,7 @@ __all__ = [
     "MountingHoleDeclaration",
     "DimensionLimits",
     "FinishedHoleGuarantee",
+    "PinInPastePad",
     "Decision",
     "Progress",
     "PhaseProgress",
@@ -760,6 +761,65 @@ class HolePositionTolerance(SpecModel):
     )
 
 
+class PinInPastePad(SpecModel):
+    """A plated through-hole pad ordered for pin-in-paste reflow (Issue #11275).
+
+    The assembler fills the hole with the paste of the stencil window it sits
+    in and solders the lead during reflow, so the overlap the footprint's own
+    hole shares with that window is intended. ``kct export --via-land-overlap``
+    reports such an overlap as ``pin_in_paste`` instead of ``undeclared``. The
+    designer names the drilled pad by its exact KiCad reference and non-empty
+    pad number, plus a ``source`` recording where the pin-in-paste intent is
+    documented. A pad name or number alone is never a declaration. The
+    declaration records intent only: no hole size, paste volume or
+    manufacturer limit is checked against it.
+    """
+
+    ref: str = Field(
+        ...,
+        description="Exact KiCad reference designator of the drilled footprint (e.g. 'J1').",
+    )
+    pad: str = Field(
+        ..., description="Exact KiCad pad number of the drilled pad (e.g. '1' or 'A1')"
+    )
+    source: str = Field(
+        ...,
+        description=(
+            "Where the pin-in-paste intent is documented (e.g. assembly drawing "
+            "note, order remark)."
+        ),
+    )
+
+    @field_validator("ref")
+    @classmethod
+    def validate_reference(cls, ref: str) -> str:
+        if not ref.strip():
+            raise ValueError("a pin-in-paste pad declaration requires a reference designator")
+        return ref.strip()
+
+    @field_validator("pad", mode="before")
+    @classmethod
+    def normalize_pad(cls, value: Any) -> Any:
+        """Accept the pad number as a string or integer, like ``WireTermination.pad``."""
+        if type(value) is int:
+            value = str(value)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(
+                "a pin-in-paste pad declaration requires a pad number (string or integer)"
+            )
+        return value.strip()
+
+    @field_validator("source")
+    @classmethod
+    def validate_source(cls, source: str) -> str:
+        if not source.strip():
+            raise ValueError(
+                "a pin-in-paste pad declaration requires a non-empty source "
+                "(assembly drawing note, order remark or design record)"
+            )
+        return source
+
+
 class ManufacturingRequirements(SpecModel):
     """Manufacturing requirements and constraints."""
 
@@ -974,6 +1034,18 @@ class ManufacturingRequirements(SpecModel):
             "general tolerance it applies only to the spec's target fab, "
             "and it is read by the ``assembly_mounting_hole_fit`` preflight "
             "check."
+        ),
+    )
+    pin_in_paste_pads: list[PinInPastePad] | None = Field(
+        default=None,
+        description=(
+            "Issue #11275: plated through-hole pads ordered for pin-in-paste "
+            "reflow, each named by its footprint's exact reference and pad "
+            "number. The ``footprint_hole_land_overlap`` result of "
+            "`kct export --via-land-overlap` reports a listed pad's stencil "
+            "overlap as `pin_in_paste` instead of `undeclared`. A listed pad "
+            "that matches nothing is ignored; the declaration checks no hole "
+            "size or paste volume."
         ),
     )
 

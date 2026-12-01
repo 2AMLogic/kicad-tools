@@ -375,9 +375,13 @@ class TestSyncNetlist:
         assert not result.orphaned
         assert not result.errors
 
-    def test_detects_missing_footprint(self, tmp_path):
+    def test_detects_missing_footprint(self, tmp_path, monkeypatch):
         """R1 missing from PCB is detected as needing to be added."""
         from kicad_tools.cli.pcb_sync_netlist import sync_netlist
+
+        # The dry run now resolves each planned add (issue #11366); stub the
+        # library so the plan is host-independent.
+        TestSyncNetlistDryRunFootprintResolution._stub_library(monkeypatch, tmp_path, resolves=True)
 
         sch = tmp_path / "test.kicad_sch"
         pcb = tmp_path / "test.kicad_pcb"
@@ -710,6 +714,12 @@ class TestSyncNetlistProjectLibraryResolution:
             board_footprint=self._TWO_PAD_FOOTPRINT,
         )
 
+        original = pcb.read_bytes()
+        preview = sync_netlist(sch, pcb, dry_run=True)
+        assert [a.reference for a in preview.added] == ["R1"]
+        assert not preview.errors
+        assert pcb.read_bytes() == original
+
         result = sync_netlist(sch, pcb, dry_run=False)
 
         assert [a.reference for a in result.added] == ["R1"]
@@ -785,6 +795,152 @@ class TestSyncNetlistProjectLibraryResolution:
         assert len(result.errors) == 1
         assert result.errors[0].startswith("Failed to add footprint for R1:")
         assert '(footprint "local:OnlyHere"' not in pcb.read_text()
+
+
+class TestSyncNetlistDryRunFootprintResolution:
+    """``--dry-run`` previews footprint-add failures (issue #11366).
+
+    The real run reports ``Failed to add footprint for <ref>: <e>`` when
+    ``PCB.add_footprint`` cannot resolve a library id.  A dry run used to
+    skip that loop, so the preview showed a clean plan the real run could
+    not execute.  Both paths now share ``PCB.resolve_footprint_file``.
+    """
+
+    _FIXTURE = (
+        Path(__file__).parent / "fixtures" / "Test_Library.pretty" / "C_0402_1005Metric.kicad_mod"
+    )
+
+    @staticmethod
+    def _stub_library(monkeypatch, tmp_path, *, resolves: bool, found: bool = True):
+        fixture = TestSyncNetlistDryRunFootprintResolution._FIXTURE
+
+        class _Paths:
+            footprints_path = tmp_path
+
+            @staticmethod
+            def get_footprint_file(library, name):
+                return fixture if resolves else None
+
+        _Paths.found = found
+        monkeypatch.setattr("kicad_tools.schema.pcb.detect_kicad_library_path", lambda: _Paths)
+
+    @staticmethod
+    def _board(tmp_path, name):
+        d = tmp_path / name
+        d.mkdir()
+        sch = d / "test.kicad_sch"
+        pcb = d / "test.kicad_pcb"
+        sch.write_text(MINIMAL_SCHEMATIC)
+        pcb.write_text(PCB_MISSING_R1)
+        return sch, pcb
+
+    @staticmethod
+    def _add_errors(result):
+        return [e for e in result.errors if e.startswith("Failed to add footprint")]
+
+    def test_unresolvable_footprint_reported_in_dry_run(self, tmp_path, monkeypatch):
+        from kicad_tools.cli.pcb_sync_netlist import sync_netlist
+
+        self._stub_library(monkeypatch, tmp_path, resolves=False)
+        sch, pcb = self._board(tmp_path, "b")
+
+        result = sync_netlist(sch, pcb, dry_run=True)
+
+        errors = self._add_errors(result)
+        assert len(errors) == 1
+        assert errors[0].startswith("Failed to add footprint for R1: Footprint 'R_0402' not found")
+
+    def test_dry_run_errors_match_real_run(self, tmp_path, monkeypatch):
+        from kicad_tools.cli.pcb_sync_netlist import sync_netlist
+
+        self._stub_library(monkeypatch, tmp_path, resolves=False)
+        dry_sch, dry_pcb = self._board(tmp_path, "dry")
+        real_sch, real_pcb = self._board(tmp_path, "real")
+
+        dry = sync_netlist(dry_sch, dry_pcb, dry_run=True)
+        real = sync_netlist(real_sch, real_pcb, dry_run=False)
+
+        assert self._add_errors(dry)
+        assert self._add_errors(dry) == self._add_errors(real)
+
+    def test_library_path_not_found_reported_in_dry_run(self, tmp_path, monkeypatch):
+        from kicad_tools.cli.pcb_sync_netlist import sync_netlist
+
+        self._stub_library(monkeypatch, tmp_path, resolves=True, found=False)
+        dry_sch, dry_pcb = self._board(tmp_path, "dry")
+        real_sch, real_pcb = self._board(tmp_path, "real")
+
+        dry = sync_netlist(dry_sch, dry_pcb, dry_run=True)
+        real = sync_netlist(real_sch, real_pcb, dry_run=False)
+
+        assert "KiCad footprint library path not found" in self._add_errors(dry)[0]
+        assert self._add_errors(dry) == self._add_errors(real)
+
+    def test_resolvable_footprint_has_no_dry_run_error(self, tmp_path, monkeypatch):
+        from kicad_tools.cli.pcb_sync_netlist import sync_netlist
+
+        self._stub_library(monkeypatch, tmp_path, resolves=True)
+        sch, pcb = self._board(tmp_path, "b")
+
+        result = sync_netlist(sch, pcb, dry_run=True)
+
+        assert [a.reference for a in result.added] == ["R1"]
+        assert not self._add_errors(result)
+
+    def test_dry_run_with_error_leaves_pcb_untouched(self, tmp_path, monkeypatch):
+        from kicad_tools.cli.pcb_sync_netlist import sync_netlist
+
+        self._stub_library(monkeypatch, tmp_path, resolves=False)
+        sch, pcb = self._board(tmp_path, "b")
+        original = pcb.read_text()
+
+        sync_netlist(sch, pcb, dry_run=True)
+
+        assert pcb.read_text() == original
+
+    def test_exit_code_and_json_match_real_run(self, tmp_path, monkeypatch, capsys):
+        from kicad_tools.cli.pcb_sync_netlist import _run_sync_netlist_impl
+
+        self._stub_library(monkeypatch, tmp_path, resolves=False)
+        dry_sch, dry_pcb = self._board(tmp_path, "dry")
+        real_sch, real_pcb = self._board(tmp_path, "real")
+
+        dry_code = _run_sync_netlist_impl(dry_sch, dry_pcb, dry_run=True, output_format="json")
+        dry_out = json.loads(capsys.readouterr().out)
+        real_code = _run_sync_netlist_impl(real_sch, real_pcb, dry_run=False, output_format="json")
+        real_out = json.loads(capsys.readouterr().out)
+
+        assert dry_code == real_code == 1
+        dry_add = [e for e in dry_out["errors"] if e.startswith("Failed to add footprint")]
+        real_add = [e for e in real_out["errors"] if e.startswith("Failed to add footprint")]
+        assert dry_add and dry_add == real_add
+
+    def test_project_local_footprint_resolves_in_dry_run(self, tmp_path):
+        """A project-table nickname resolves in the preview, as in the real run."""
+        from kicad_tools.cli.pcb_sync_netlist import sync_netlist
+
+        (tmp_path / "proj.kicad_pro").write_text("{}", encoding="utf-8")
+        (tmp_path / "fp-lib-table").write_text(
+            '(fp_lib_table (version 7) (lib (name "local") (type "KiCad") '
+            '(uri "${KIPRJMOD}/local.pretty") (options "") (descr "")))',
+            encoding="utf-8",
+        )
+        lib_dir = tmp_path / "local.pretty"
+        lib_dir.mkdir()
+        (lib_dir / "OnlyHere.kicad_mod").write_text(
+            '(footprint "OnlyHere" (version 20240108) (generator "t") (layer "F.Cu")'
+            ' (pad "1" smd roundrect (at 0 0) (size 1 1) (layers "F.Cu")))',
+            encoding="utf-8",
+        )
+        sch = tmp_path / "proj.kicad_sch"
+        sch.write_text(MINIMAL_SCHEMATIC.replace("Resistor_SMD:R_0402", "local:OnlyHere"))
+        pcb = tmp_path / "proj.kicad_pcb"
+        pcb.write_text(PCB_MISSING_R1)
+
+        result = sync_netlist(sch, pcb, dry_run=True)
+
+        assert [a.reference for a in result.added] == ["R1"]
+        assert not self._add_errors(result)
 
 
 class TestGetBoardEdgePosition:
