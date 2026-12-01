@@ -1804,3 +1804,320 @@ def test_replot_summary_matches_only_identical_zip_members(tmp_path):
                 != expected
             }
         assert mismatches == ({changed} if changed else set())
+
+
+# ---------------------------------------------------------------- solder lands (#11294)
+#
+# A hand-formed PGND wire ends on J1/2, a paste-free 4.411 x 2.000 mm land
+# (copper and mask) that a same-net trace passes through; J1/3 is the same
+# shape, undeclared. Explicit UUIDs: footprint a1, reference a2, pads a3-a5,
+# traces a6-a7, foreign trace a8, edge a9, strip b1, foreign-under pad b2.
+
+_LAND_FOOTPRINT = "00000000-0000-0000-0000-0000000000a1"
+_LAND_TERMINAL = "00000000-0000-0000-0000-0000000000a3"
+_LAND_PAD = "00000000-0000-0000-0000-0000000000a4"
+_LAND_CONTROL = "00000000-0000-0000-0000-0000000000a5"
+_LAND_THROUGH = "00000000-0000-0000-0000-0000000000a6"
+_CONTROL_THROUGH = "00000000-0000-0000-0000-0000000000a7"
+_LAND_FOREIGN = "00000000-0000-0000-0000-0000000000a8"
+_LAND_STRIP = "00000000-0000-0000-0000-0000000000b1"
+_LAND_FOREIGN_UNDER = "00000000-0000-0000-0000-0000000000b2"
+
+#: The declared contact: J1/2's own 4.411 x 2.000 mm land at (100, 106).
+_LAND_CONTACT = [
+    {"x": 97.7945, "y": 105.0},
+    {"x": 102.2055, "y": 105.0},
+    {"x": 102.2055, "y": 107.0},
+    {"x": 97.7945, "y": 107.0},
+]
+
+
+def _solder_land_board(land_layers='"F.Cu" "F.Mask"', land_net=1, margin="", extra=""):
+    """The land board. *extra* appends board-level objects (UUIDs b1, b2).
+
+    *land_net* is the land's net number with its board name; pcbnew resolves
+    a pad's net by number and name together, and connectivity re-homes a
+    track that lies on a pad to that pad's net, so foreign copper under the
+    land has to be a pad of another footprint.
+    """
+    land_net_name = {1: "PGND", 2: "OTHER"}[land_net]
+    return f"""(kicad_pcb (version 20241229) (generator "pcbnew")
+      (general (thickness 1.6))
+      (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (36 "B.SilkS" user) (37 "F.SilkS" user)
+        (38 "B.Mask" user) (39 "F.Mask" user) (44 "Edge.Cuts" user))
+      (setup (pad_to_mask_clearance 0))
+      (net 0 "") (net 1 "PGND") (net 2 "OTHER")
+      (footprint "Test:WireLand" (layer "F.Cu") (at 100 100)
+        (uuid "{_LAND_FOOTPRINT}")
+        (property "Reference" "J1" (at 0 -6) (layer "F.SilkS")
+          (uuid "00000000-0000-0000-0000-0000000000a2"))
+        (pad "1" thru_hole circle (at 0 -2) (size 2.2 2.2) (drill 1.4) (layers "*.Cu" "*.Mask")
+          (net 1 "PGND") (uuid "{_LAND_TERMINAL}"))
+        (pad "2" smd rect (at 0 6) (size 4.411 2) (layers {land_layers}) (net {land_net} "{land_net_name}")
+          {margin} (uuid "{_LAND_PAD}"))
+        (pad "3" smd rect (at 0 12) (size 4.411 2) (layers "F.Cu" "F.Mask") (net 1 "PGND")
+          (uuid "{_LAND_CONTROL}")))
+      (segment (start 100 102) (end 100 109) (width 0.5) (layer "F.Cu") (net 1)
+        (uuid "{_LAND_THROUGH}"))
+      (segment (start 100 110) (end 100 115) (width 0.5) (layer "F.Cu") (net 1)
+        (uuid "{_CONTROL_THROUGH}"))
+      (segment (start 94 104) (end 94 108) (width 0.4) (layer "F.Cu") (net 2)
+        (uuid "{_LAND_FOREIGN}"))
+      {extra}
+      (gr_rect (start 90 95) (end 110 120) (stroke (width 0.1) (type default)) (fill none)
+        (layer "Edge.Cuts") (uuid "00000000-0000-0000-0000-0000000000a9"))
+    )
+    """
+
+
+def _solder_land_record(lands="default", **overrides):
+    """One PGND wire record from the terminal hole, declaring J1/2 as its land."""
+    record = {
+        "net": "PGND",
+        "layer": "F.Cu",
+        "kind": "track",
+        "path": "PGND_BUS",
+        "paths": ["PGND_BUS"],
+        "leg_start": {"x": 100.0, "y": 98.0},
+        "leg_end": {"x": 100.0, "y": 106.0},
+        "anchors": [{"x": 100.0, "y": 98.0}],
+        "length_mm": 8.0,
+        "straight_line_mm": 8.0,
+        "wire_gauge_awg": 16,
+        "bare_diameter_mm": 1.291,
+        "mask_opening": None,
+        "status": "full",
+        "reason": "",
+    }
+    if lands == "default":
+        lands = [
+            {
+                "ref": "J1",
+                "pad": "2",
+                "contact": [dict(p) for p in _LAND_CONTACT],
+                "tail": {"points": [{"x": 100.0, "y": 106.0}, {"x": 106.0, "y": 106.0}]},
+            }
+        ]
+    if lands is not None:
+        record["lands"] = lands
+    record.update(overrides)
+    return record
+
+
+def _land_board(tmp_path, name="land", **board):
+    path = tmp_path / f"{name}.kicad_pcb"
+    path.write_text(_solder_land_board(**board))
+    return path
+
+
+def _solder_land_audit(result):
+    entries = [e for e in result.intent_audit if e.get("kind") == "solder_land"]
+    assert len(entries) == 1, result.intent_audit
+    return entries[0]
+
+
+def _solder_land_findings(result):
+    return [
+        v
+        for v in assessment_results(result).violations
+        if v.rule_id == "mask_to_copper_solder_land"
+    ]
+
+
+def _on_opening(result, uuid):
+    return [m for m in result.measurements if uuid in m.opening_uuids]
+
+
+@pytest.mark.parametrize("mfr", ["jlcpcb", "jlcpcb-tier1"])
+def test_native_declared_land_verifies_and_clears_only_its_routing(tmp_path, native_options, mfr):
+    """The land's opening is 8.822 mm², fully backed, and its trace is info (#11294).
+
+    Standard and Tier 1 policies read the same declaration: J1/2's pass-through
+    trace is measured and kept as info naming the land and run, while J3 -- the
+    same shape, undeclared -- keeps its ordinary error.
+    """
+    path = _land_board(tmp_path)
+    policy = default_request_for_manufacturer(mfr).policy
+    result = check_mask_to_copper(
+        path, policy, reinforce_wires=[_solder_land_record()], **native_options
+    )
+    assert result.coverage == "complete", result.reasons
+    audit = _solder_land_audit(result)
+    assert audit["accepted"] is True, audit
+    assert audit["land"] == "pad:J1/2"
+    assert audit["pad_uuid"] == _LAND_PAD
+    assert audit["opening_area_mm2"] == pytest.approx(8.822, abs=1e-6)
+    assert audit["unsupported_area_mm2"] == pytest.approx(0.0, abs=1e-6)
+    assert audit["foreign_copper_clearance_mm"] == pytest.approx(99.3545 - 94.2, abs=1e-6)
+    assert audit["mask_web_mm"] == pytest.approx(4.0, abs=1e-6)
+    assert audit["paste_free"] is True
+    assert audit["tail_on_land"] is True
+    (land,) = _on_opening(result, _LAND_PAD)
+    assert land.conductor_uuid == _LAND_THROUGH
+    assert land.disposition == "within_solder_land"
+    assert land.relation == "overlap"
+    assert land.exposed_area_mm2 == pytest.approx(1.0, abs=1e-6)
+    assert land.exposed_beyond_owner_mm2 == pytest.approx(0.0, abs=1e-6)
+    assert land.owner_land == "pad:J1/2"
+    assert land.owner_run == "PGND_BUS"
+    (control,) = _on_opening(result, _LAND_CONTROL)
+    assert control.conductor_uuid == _CONTROL_THROUGH
+    assert control.disposition == "violation"
+    assert control.owner_land is None
+    assert not result.passed
+    (finding,) = _solder_land_findings(result)
+    assert finding.severity == "info"
+    assert "Solder land pad:J1/2 (reinforce run PGND_BUS) verified" in finding.message
+    assert "opening 8.822 mm² within the declared contact" in finding.message
+    assert "unsupported 0 mm²" in finding.message
+    assert "paste-free" in finding.message and "tail on land" in finding.message
+
+
+def test_native_land_without_declaration_keeps_the_ordinary_error(tmp_path, native_options):
+    path = _land_board(tmp_path)
+    result = check_mask_to_copper(
+        path, POLICY, reinforce_wires=[_solder_land_record(None)], **native_options
+    )
+    assert result.coverage == "complete", result.reasons
+    (land,) = _on_opening(result, _LAND_PAD)
+    assert land.disposition == "violation"
+    assert land.exposed_beyond_owner_mm2 == pytest.approx(0.0, abs=1e-6)
+    assert land.beside_owner_excess_mm2 > 0
+    assert land.within_own_pad_failed_condition == 4
+    assert land.owner_land is None
+    assert not _solder_land_findings(result)
+    assert not any(e.get("kind") == "solder_land" for e in result.intent_audit)
+
+
+_LAND_DEFECTS = {
+    # (board kwargs, record lands, expected reason fragment)
+    "widen": (
+        {"margin": "(solder_mask_margin 0.2)"},
+        "default",
+        "exceeds its declared contact",
+    ),
+    "paste": ({"land_layers": '"F.Cu" "F.Paste" "F.Mask"'}, "default", "paste layer F.Paste"),
+    "foreign_under": (
+        {
+            "extra": (
+                '(footprint "Test:Foreign" (layer "F.Cu") (at 100 106)'
+                ' (uuid "00000000-0000-0000-0000-0000000000b3")'
+                ' (property "Reference" "J2" (at 0 0) (layer "F.SilkS")'
+                ' (uuid "00000000-0000-0000-0000-0000000000b4"))'
+                ' (pad "1" smd rect (at 0 0) (size 1 1.5) (layers "F.Cu" "F.Mask") (net 2 "OTHER")'
+                f' (uuid "{_LAND_FOREIGN_UNDER}")))'
+            )
+        },
+        "default",
+        "exposes copper not on net PGND",
+    ),
+    "bridge": (
+        {
+            "extra": (
+                f"(gr_line (start 102.2055 106) (end 110 106) (stroke (width 1) (type solid))"
+                f' (layer "F.Mask") (uuid "{_LAND_STRIP}"))'
+            )
+        },
+        "default",
+        "bridged to another opening",
+    ),
+    "net_mismatch": ({"land_net": 2}, "default", "is on net OTHER"),
+    "tail_off": (
+        {},
+        [
+            {
+                "ref": "J1",
+                "pad": "2",
+                "contact": [dict(p) for p in _LAND_CONTACT],
+                "tail": {"points": [{"x": 110.0, "y": 106.0}, {"x": 114.0, "y": 106.0}]},
+            }
+        ],
+        "does not terminate on the land",
+    ),
+    "stale": ({}, [{"ref": "J9", "pad": "2"}], "no native pad J9/2"),
+}
+
+
+@pytest.mark.parametrize("defect", sorted(_LAND_DEFECTS))
+def test_native_refuted_land_declaration_clears_nothing(tmp_path, native_options, defect):
+    """One property at a time: the declaration is refuted with its reason (#11294)."""
+    board, lands, reason = _LAND_DEFECTS[defect]
+    path = _land_board(tmp_path, defect, **board)
+    result = check_mask_to_copper(
+        path, POLICY, reinforce_wires=[_solder_land_record(lands)], **native_options
+    )
+    assert result.coverage == "complete", result.reasons
+    audit = _solder_land_audit(result)
+    assert audit["accepted"] is False, audit
+    assert reason in audit["reason"]
+    assert audit["physical_defect"] is (defect not in ("net_mismatch", "tail_off", "stale"))
+    on_land = _on_opening(result, _LAND_PAD)
+    assert on_land and all(m.disposition == "violation" for m in on_land)
+    assert all(m.owner_land is None for m in on_land)
+    assert not result.passed
+    (finding,) = _solder_land_findings(result)
+    assert finding.severity == ("error" if audit["physical_defect"] else "warning")
+    assert "its ordinary mask_to_copper findings stand" in finding.message
+
+
+def test_native_worker_reports_paste_layers_as_positive_evidence(tmp_path, native_options):
+    """``paste_layers`` is reported per pad, so an empty list is evidence (#11294)."""
+    from kicad_tools.validate.mask_copper_geometry import inspect_attributed_mask_geometry
+
+    path = _land_board(tmp_path, "paste", land_layers='"F.Cu" "F.Paste" "F.Mask"')
+    geometry = inspect_attributed_mask_geometry(path, **native_options)
+    assert not geometry.errors, geometry.errors
+    assert geometry.objects[_LAND_PAD]["paste_layers"] == ["F.Paste"]
+    assert geometry.objects[_LAND_CONTROL]["paste_layers"] == []
+    assert geometry.objects[_LAND_TERMINAL]["paste_layers"] == []
+    assert geometry.objects[_LAND_THROUGH]["paste_layers"] is None
+    # With paste on the contact the declaration is refuted, not excused.
+    result = check_mask_to_copper(
+        path, POLICY, reinforce_wires=[_solder_land_record()], **native_options
+    )
+    assert _solder_land_audit(result)["paste_free"] is False
+
+
+def test_native_land_cli_reports_the_land_under_jlcpcb(tmp_path, native_options, capsys):
+    """``kct check <board> --mfr jlcpcb --format json`` reads the sidecar's land."""
+    from kicad_tools.cli.check_cmd import main
+
+    path = _land_board(tmp_path, "cli")
+    path.with_name(path.name + ".reinforcement.json").write_text(
+        json.dumps({"version": 1, "wires": [_solder_land_record()]})
+    )
+    for mfr in ("jlcpcb", "jlcpcb-tier1"):
+        capsys.readouterr()
+        assert (
+            main(
+                [
+                    str(path),
+                    "--drc-only",
+                    "--only",
+                    "mask_to_copper",
+                    "--mfr",
+                    mfr,
+                    "--format",
+                    "json",
+                ]
+            )
+            == 2
+        )
+        data = json.loads(capsys.readouterr().out)
+        assessment = data["mask_copper_assessments"][0]
+        assert assessment["coverage"] == "complete", assessment["reasons"]
+        audit = [e for e in assessment["intent_audit"] if e.get("kind") == "solder_land"]
+        assert len(audit) == 1 and audit[0]["accepted"] is True
+        assert audit[0]["opening_area_mm2"] == pytest.approx(8.822, abs=1e-6)
+        assert audit[0]["unsupported_area_mm2"] == pytest.approx(0.0, abs=1e-6)
+        land = [m for m in assessment["measurements"] if m["opening_uuids"] == [_LAND_PAD]]
+        assert [m["disposition"] for m in land] == ["within_solder_land"]
+        assert land[0]["owner_land"] == "pad:J1/2"
+        assert land[0]["owner_run"] == "PGND_BUS"
+        control = [m for m in assessment["measurements"] if m["opening_uuids"] == [_LAND_CONTROL]]
+        assert [m["disposition"] for m in control] == ["violation"]
+        lands = [v for v in data["violations"] if v["rule_id"] == "mask_to_copper_solder_land"]
+        assert [v["severity"] for v in lands] == ["info"]
+        # Its own type, not the fuzzy fallback's solder-mask bridge (#11294).
+        assert [v["type"] for v in lands] == ["mask_to_copper_solder_land"]
+        assert not data["summary"]["passed"]

@@ -36,6 +36,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `finished-width` | Screen nominal and maximum finished track widths for physical and voltage-dependent spacing, and re-resolve declared current paths across finished widths |
 | | `creepage-export-rules` | Export voltage-domain netclasses + pairwise HV clearance rules so kicad-cli DRC enforces creepage |
 | | `creepage-coverage` | Coverage preflight for a grouped creepage review of a board revision: changed-copper nets and the changed-net/peer pairs a `--pair-groups` selection never requests |
+| | `transient-pair-stress` | Time-aligned max \|dV\| per net pair from a CSV transient capture, with the witness row beside the independent range bound |
 | | `creepage-compare` | Diff two saved `kct creepage --format json` reports of a board revision: resolved, newly failing and worsened pairs per metric, with before/after layers and witness items |
 | | `validate` | Validation tools (schematic-to-PCB sync) |
 | | `validate-footprints` | Validate footprints for pad spacing issues |
@@ -472,7 +473,12 @@ owner wants no wire there, so it is not on the cut list, #8915). A leg
 reinforced by `--strategy parallel` is recorded whatever its length, with
 `strategy: "parallel"`, `copy_status`, `copy_layer`, `polyline`,
 `copy_segments`, `stitch_vias` and the via size; a record without `strategy`
-is a wire, so older sidecars read unchanged. `--clear` / `--replace` remove
+is a wire, so older sidecars read unchanged. An owner may add `lands` to a wire
+record: its hand-soldered contact lands (`ref`, `pad`, a bounded `contact`
+polygon and the physical `tail` polyline that terminates on it,
+sheet-absolute), which `kct check`'s `mask_to_copper` verifies against the
+native design and measures as their own contact (Issue #11294; see the
+mask-to-copper guide). `--clear` / `--replace` remove
 exactly the recorded copy tracks and stitching vias (under the same
 connectivity guard as anchors) and the record, and `reinforcement_incomplete`
 does not ask such a leg -- nor its copy -- for anchors or a mask opening, once
@@ -3976,6 +3982,53 @@ machine consumers need not scrape stderr; failure paths emit
 > each scenario) and use the merged envelope for the `kct creepage` /
 > `kct audit` gate. Teaching the route consumers to difference intervals is
 > #4411 follow-up work.
+
+### `transient-pair-stress`
+
+Time-aligned pair voltage stress from a transient capture (Issue #11273). The
+per-net `{min, max}` voltage maps that `--voltage-map` consumes bound every
+net pair by independent interval differencing, which assumes each net hits its
+extreme at the same instant; nets that move together (common mode) are
+therefore overstated — a 120 V supercapacitor bank whose two connector pins'
+ranges allow 578.71 V while the largest simultaneous differential is
+120.03 V. This command reads a time-aligned CSV capture and reports, per net
+pair, the largest **simultaneous** |V(a) − V(b)| with the actual witness row,
+beside the range bound. It is descriptive only: no insulation rule is applied,
+and the `voltage-map-merge` / `--voltage-map` workflow is unchanged.
+
+```bash
+kct transient-pair-stress capture.csv \
+  --channel outer=BANK_OUTER --channel return=BANK_RETURN \
+  --reference-note "neutral (floating bank)" \
+  --class switching_transient --format json
+```
+
+| Option | Description |
+|--------|-------------|
+| `CAPTURE.csv` | One or more CSV captures: one row per sample, one column per channel, values in volts relative to the common reference. Several captures (channels split across files) must carry the same sample set; they are never resampled. |
+| `--channel` `CHANNEL=NET` | Map a capture column to a KiCad net (repeatable; each net from exactly one channel). |
+| `--reference` `NAME` | The common reference every value is measured against, as a capture column or a mapped net name. |
+| `--reference-note` `TEXT` | The common reference as a free-form label, recorded verbatim (when it is neither a column nor a net). Exactly one of `--reference` / `--reference-note` is required. |
+| `--class` `{fault,switching_transient,working_voltage}` | Required, caller-supplied capture class; recorded only. |
+| `--time-column` `NAME` | The shared time column, in seconds, strictly increasing (default `time_s`). |
+| `--case-column` `NAME` | The run/case id column: it must hold one value per capture and the captures must agree (default: a column named `run` / `case` / `case_id` / `run_id`, if any). |
+| `--pair` `A,B` | Restrict to the named net pair (repeatable; default: every pair of mapped nets, in sorted net order). The first spec's order fixes the sign of `dv_signed`. |
+| `-o`, `--output` `PATH` | Also write the JSON report to `PATH`. A refusal writes nothing. |
+| `--format` `{text,json}` | `json` emits the report as one document on stdout; text prints a per-pair table. |
+
+Per pair the report carries `max_abs_dv`, the `witness` (the first row
+attaining it: `row_index`, `time_s`, `dv_signed`, `tie_count`, `case_id` and
+the signed value, channel and source capture of each node), the `range_bound`
+(`max_a_minus_min_b`, `max_b_minus_min_a` and their largest magnitude, plus
+each net's min/max), and `range_bound_excess` (how far the range bound
+overstates the simultaneous peak). The document also states the units, the
+event coverage (first/last time, sample count, min/max step), the input
+provenance (each capture's path and sha256, the mapping, the reference) and the
+tie rule. Refused with exit 1 and nothing written: a mapped channel missing
+from every capture or present in more than one, a net mapped from two channels,
+mixed runs, differing sample sets between captures, non-numeric or non-finite
+samples, non-monotonic or duplicate time, fewer than two samples, and a
+missing or unknown reference.
 
 ### `creepage-coverage`
 
