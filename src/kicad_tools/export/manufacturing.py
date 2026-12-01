@@ -1894,7 +1894,7 @@ class ManufacturingPackage:
         self._purchasing: list[PurchasingEntry] | None = None
         self._prior_purchasing_digest: str | None = None
         # Issue #11188: the resolved harness wire list, frozen once per export
-        # by :meth:`_load_purchasing` beside the rows it wires, and the digest
+        # by :meth:`_load_assembly_inputs` beside the rows it wires, and the digest
         # of a previous export's list that this run replaces or withdraws.
         self._harness: dict[str, Any] | None = None
         self._prior_harness_digest: str | None = None
