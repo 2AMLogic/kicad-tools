@@ -190,9 +190,14 @@ class TestCategoryListMatchesDispatcher:
     # * ``model_coverage`` (Issue #7682): 3D model coverage audit.  It parses
     #   the PCB at its *path*; the bare call leaves ``pcb_path=None``, making
     #   the closure a silent no-op.  Not a checker method.
+    # * ``package_envelope`` (Issue #11189): declared package envelopes vs
+    #   the placed 3D body, read from a sidecar next to the PCB at its *path*.
+    #   The bare call leaves ``pcb_path=None``, making the closure a silent
+    #   no-op.  Not a checker method.
     NON_CHECKER_CATEGORIES = frozenset(
         {
             "model_coverage",
+            "package_envelope",
             "sch_fields",
             "doc_drift",
             "netclass_floor",
