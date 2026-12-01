@@ -24,8 +24,8 @@ from ..export.cpl_compare import CplCompareError, compare_cpl_rotations
 from ..export.pnp import PnPExportConfig
 from ..export.rotation_overrides import RotationOverridesError
 from ..manufacturers import get_all_manufacturer_names
-from .export_cmd import export_manufacturer_name
 from .format_options import add_format_flag, wants_json
+from .manufacturer_options import normalize_manufacturer_name
 
 
 def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.ArgumentParser:
@@ -53,7 +53,7 @@ def build_parser(parser: argparse.ArgumentParser | None = None) -> argparse.Argu
         "--mfr",
         "-m",
         default="jlcpcb",
-        type=export_manufacturer_name,
+        type=normalize_manufacturer_name,
         choices=[*get_all_manufacturer_names(), "generic"],
         help="Manufacturer of both packages (default: jlcpcb)",
     )
