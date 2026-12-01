@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Collection
+import subprocess
+from collections.abc import Collection, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
@@ -132,6 +133,57 @@ def _apply_position(fp: Footprint, pose: ReferencePosition) -> None:
     if text.layer != pose.layer:
         layer.set_atom(0, pose.layer)
         text.layer = pose.layer
+
+
+def measured_reference_ink(
+    placer: SilkRefPlacer, poses: Mapping[str, ReferencePosition]
+) -> dict[str, Any]:
+    """Read KiCad's printed fields at the proposed poses without changing the board."""
+    from uuid import NAMESPACE_URL, uuid5
+
+    from shapely.affinity import translate  # type: ignore[import-untyped]
+
+    from kicad_tools.sexp.parser import SExp, parse_string, serialize_sexp
+    from kicad_tools.validate.native_silk_text import _native_shapes
+
+    scratch = type(placer.pcb)(parse_string(serialize_sexp(placer.doc)), placer.path)
+    ids = {}
+    for footprint in scratch.footprints:
+        node = _find_reference_node(footprint)
+        if node is None:
+            continue
+        if pose := poses.get(footprint.reference):
+            _apply_position(footprint, pose)
+        if _position(footprint) is not None:
+            # A recipe may omit field UUIDs or copy one library field UUID
+            # into many instances. Give every field a unique scratch identity.
+            uid = str(uuid5(NAMESPACE_URL, f"kicad-tools/reviewed-field/{footprint.reference}"))
+            identity = node.find_child("uuid")
+            if identity is None:
+                node.append(SExp.list("uuid", uid))
+            else:
+                identity.set_atom(0, uid)
+            ids[uid] = footprint.reference
+    if not ids:
+        return {}
+    project = placer.path.with_suffix(".kicad_pro")
+    try:
+        shapes = _native_shapes(
+            serialize_sexp(scratch._sexp),
+            placer.path.name,
+            project.read_bytes() if project.exists() else None,
+            tuple((uid, ()) for uid in ids),
+        )
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return {}
+    ox, oy = scratch.board_origin
+    # The worker polygonizes to 100 nm on the inside. Carry that error
+    # outwards on each stroke, including strokes used as obstacles.
+    return {
+        ids[uid]: translate(shape.buffer(0.0002), -ox, -oy)
+        for uid, (shape, _xy) in shapes.items()
+        if not shape.is_empty and shape.is_valid and shape.area > 0
+    }
 
 
 def restore_positions(

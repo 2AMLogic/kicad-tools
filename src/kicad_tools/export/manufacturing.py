@@ -1127,7 +1127,7 @@ def _build_manifest(
                 "size": fpath.stat().st_size,
             }
 
-    manifest = {
+    manifest: dict[str, Any] = {
         "version": "1.0",
         "kicad_tools_version": kicad_tools.__version__,
         "generated_at": _now_utc().isoformat(),
@@ -1141,6 +1141,10 @@ def _build_manifest(
 
     if result.assembly_variant is not None:
         manifest["assembly_variant"] = result.assembly_variant
+
+    assembly = result.assembly_result
+    if assembly and assembly.rotation_review and assembly.rotation_review.uncalibrated_centers:
+        manifest["uncalibrated_placement_centers"] = assembly.rotation_review.uncalibrated_centers
 
     # Include preflight results if available
     if result.preflight_results:
