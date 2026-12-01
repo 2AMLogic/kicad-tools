@@ -888,6 +888,56 @@ class ManufacturingRequirements(SpecModel):
             raise ValueError("hole-to-hole pitch tolerance requires a non-empty process source")
         return source
 
+    outline_process: Literal["cnc_regular", "cnc_precision", "vcut"] | None = Field(
+        default=None,
+        description=(
+            "Issue #10929: the ordered board-outline process. Declaring it "
+            "activates contracted-perimeter screening in `kct creepage`: the "
+            "fabricator's published overall-dimension tolerance for that "
+            "process is applied as an inward displacement of the external "
+            "Edge.Cuts profile, and every conductor-to-edge row must clear its "
+            "requirement at both the artwork and the contracted outline. "
+            "Internal slots and cutouts stay at artwork geometry. `kct "
+            "finished-width` applies the screen whenever a `<board edge>` pair "
+            "is requested, defaulting to cnc_regular."
+        ),
+    )
+    copper_to_profile_registration_mm: float | None = Field(
+        default=None,
+        ge=0,
+        strict=True,
+        allow_inf_nan=False,
+        description=(
+            "Issue #10929: a documented copper-to-profile registration "
+            "guarantee, in millimetres -- the most the routed outside edge may "
+            "lie inward of the artwork copper. Replaces the process tolerance "
+            "as the contracted-perimeter displacement. Requires "
+            "``copper_to_profile_registration_source``."
+        ),
+    )
+    copper_to_profile_registration_source: str | None = Field(
+        default=None,
+        validate_default=True,
+        description=(
+            "Issue #10929: citation for ``copper_to_profile_registration_mm`` "
+            "-- the fabricator document, order or ticket that guarantees it. "
+            "Required (non-empty) whenever the guarantee is set."
+        ),
+    )
+
+    @field_validator("copper_to_profile_registration_source")
+    @classmethod
+    def validate_registration_source(cls, source: str | None, info: ValidationInfo) -> str | None:
+        if (
+            info.data.get("copper_to_profile_registration_mm") is not None
+            and not (source or "").strip()
+        ):
+            raise ValueError(
+                "a declared copper-to-profile registration requires a non-empty "
+                "copper_to_profile_registration_source"
+            )
+        return source
+
     finished_hole_guarantees: list[FinishedHoleGuarantee] | None = Field(
         default=None,
         description=(
