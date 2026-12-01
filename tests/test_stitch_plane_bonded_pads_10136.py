@@ -171,10 +171,9 @@ def bonded_pads(result) -> dict[str, str]:
 @pytest.mark.parametrize(
     "connect", ["connect_pads yes", "connect_pads"], ids=["solid", "thermal-spokes"]
 )
-def test_pour_bond_reaching_the_plane_needs_no_stitch(
-    tmp_path, native_cli, prefilled_board, connect
-):
+def test_pour_bond_reaching_the_plane_needs_no_stitch(tmp_path, native_cli, connect, request):
     if connect == "connect_pads yes":
+        prefilled_board = request.getfixturevalue("prefilled_board")
         board = prefilled_board.copy_to(tmp_path)
         report = prefilled_board.report
     else:
