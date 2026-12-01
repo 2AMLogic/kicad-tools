@@ -1862,6 +1862,7 @@ kct footprint <subcommand> [options]
 |------------|-------------|
 | `generate` | Generate parametric footprints |
 | `promote` | Promote repeated, edited footprint instances into a project-local library (#10903) |
+| `check-fit` | Check footprint dimensions against component drawings and fabrication-order tolerances |
 
 Pad-spacing validation and repair live in the top-level
 `kct validate-footprints` and `kct fix-footprints` commands.
