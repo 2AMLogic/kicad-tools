@@ -9,7 +9,11 @@ from typing import Any
 
 from kicad_tools.core.geometry import point_to_segment_distance, segment_to_segment_distance
 from kicad_tools.exceptions import KiCadToolsError
-from kicad_tools.pcb.reinforcement_sidecar import adopt_wire_records, load_wires_if_present
+from kicad_tools.pcb.reinforcement_sidecar import (
+    INSTALLED_WIRE_STATUSES,
+    adopt_wire_records,
+    load_wires_if_present,
+)
 from kicad_tools.router.current_paths import (
     CurrentPathSpec,
     discover_current_paths_sidecar,
@@ -121,7 +125,10 @@ def _wire_candidates(
         if len(matches) != 1:
             continue
         index, wire = matches[0]
-        if wire.get("wire_gauge_awg") != leg.gauge or wire.get("status") not in ("full", "adopted"):
+        if (
+            wire.get("wire_gauge_awg") != leg.gauge
+            or wire.get("status") not in INSTALLED_WIRE_STATUSES
+        ):
             continue
         reverse = wire.get("anchors") == anchors[::-1]
         if not reverse and wire.get("anchors") != anchors:
