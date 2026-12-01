@@ -2444,6 +2444,12 @@ def _plan_net(
     a segment the same plan removes is kept instead: the net is replanned with
     that segment protected, so the snap pass sees it present and queues nothing.
     """
+    # ``_plan_net_once`` mutates ``model`` in place (snaps, splits, anchored
+    # merges), so a replan must start from a fresh model built from the clean
+    # initial nodes -- never from the already-mutated one, which would drop the
+    # first pass's snaps or emit a ``remove`` without its ``extends``.
+    base_nodes = [replace(nd, layers=list(nd.layers)) for nd in model.nodes]
+    extra_protected: set[int] = set()
     while True:
         plan = _plan_net_once(
             model,
@@ -2459,13 +2465,17 @@ def _plan_net(
         clash = [
             k
             for k, node in enumerate(model.nodes)
-            if node.kind == "seg"
+            if k < len(base_nodes)
+            and node.kind == "seg"
             and node.index in removed
             and any(_node_is_stub(node, stub) for stub in plan.stubs)
         ]
-        if not clash:
+        new_clash = [k for k in clash if k not in extra_protected]
+        if not new_clash:
             return plan
-        for k in clash:
+        extra_protected.update(new_clash)
+        model = _NetModel([replace(nd, layers=list(nd.layers)) for nd in base_nodes])
+        for k in extra_protected:
             model.hard_protected[k] = model.protected[k] = True
 
 

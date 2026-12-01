@@ -2224,6 +2224,42 @@ def test_prune_keeps_the_pad_centre_stub_it_added_11360(tmp_path):
         pcb.save(p)
 
 
+def test_stub_clash_replan_keeps_the_nets_other_snaps_11360(tmp_path, monkeypatch):
+    """Issue #11360 review: the clash replan must start from a fresh model.
+    ``_plan_net_once`` snaps in place, so replanning the pass-1-mutated model
+    saw the off-centre end on pad C already centred and dropped its snap.  The
+    clash is forced on pass 1 (a stub equal to a segment that pass removes)."""
+    from kicad_tools import pcb_prune
+
+    pads = [("A", 110, 100, 0.975, 1.4), ("B", 116.85, 108.0), ("C", 120.0, 108.0)]
+    segs = [
+        ((109.0375, 99.5), (109.5375, 99.5)),
+        ((109.5375, 99.5), (116.85, 106.8125)),
+        ((116.85, 106.8125), (116.85, 108.0)),
+        ((116.85, 108.0), (119.85, 108.0)),
+    ]
+    p = _board(tmp_path, pads, segs, vias=[(109.0375, 99.5)])
+    real = pcb_prune._plan_net_once
+    calls = []
+
+    def forced(model, *args, **kwargs):
+        plan = real(model, *args, **kwargs)
+        calls.append(plan)
+        if len(calls) == 1:
+            seg = next(n for n in model.nodes if n.kind == "seg" and n.index == 0)
+            plan.remove.append(seg.index)
+            plan.stubs.append(("F.Cu", seg.a, seg.b, seg.radius * 2.0))
+        return plan
+
+    monkeypatch.setattr(pcb_prune, "_plan_net_once", forced)
+    plans = pcb_prune.plan_prune(PCB.load(p))
+    assert len(calls) == 2
+    snaps = [sn for pl in plans for sn in pl.snaps]
+    assert [(sn[0], sn[1], tuple(round(c, 4) for c in sn[2])) for sn in snaps] == [
+        (3, "end", (120.0, 108.0))
+    ]
+
+
 def test_only_the_missing_stub_piece_is_queued(tmp_path):
     from kicad_tools.pcb_prune import plan_prune
 
