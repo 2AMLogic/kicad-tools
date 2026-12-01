@@ -49,7 +49,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `place-silk-refs` | Move readable reference designators to clear silk/pad/drill/edge collisions; `--over-holes` moves only those over a drilled hole |
 | | `fix-footprints` | Fix footprint pad spacing issues |
 | | `repair-clearance` | Repair clearance violations by nudging traces |
-| | `repair-plane-split` | Rejoin a pour that signal tracks cut into several pieces by moving a span to the other outer layer |
+| | `repair-plane-split` | Rejoin a pour that signal tracks cut into several pieces by moving a span to the other outer layer, re-anchoring a run on its through-hole pad, or sliding a pair member's launch along its own track |
 | | `pipeline` | End-to-end repair pipeline for existing PCBs |
 | | `sync` | Reconcile schematic and PCB references |
 | **Manufacturing** | `bom` | Generate bill of materials |
@@ -1360,6 +1360,22 @@ check`'s own rule set with `--mfr` -- and put back when any count rises.
 If a transfer exposes a track staircase at one of its endpoints, the command
 can repair that staircase and recheck both edits together. The action's
 `staircase_cleanup` field lists the tracks removed, trimmed and added.
+
+Two more moves come from the board itself when no span rejoins the pieces
+(Issue #11306). A signal run that leaves a *through-hole* pad -- the pad is on
+both outer layers -- can move whole, anchored on the pad: the new path leaves
+the pad centre with a straight escape leg before its 45-degree leg, and the
+one new via goes on the first node of the run where it fits, so the stubs to
+the far pad stay. And a differential-pair member's *layer-change via* may
+slide along its own track when the slide keeps the net's copper length
+exactly (a monotone 45-degree staircase is as long as the shortest path that
+replaces it), so the pair's skew is untouched; pair members are still never
+transferred. A slide is kept only with the transfer it lets join: each
+length-neutral slide is staged, the split is planned again on the staged
+board, and the referee scores both edits together. The `slide_via` action
+names the via's old and new position and `removed_vias` the vias it took off;
+a dry run reports the same moves with the input untouched, and positions are
+sheet coordinates as KiCad shows them.
 
 ```bash
 kct repair-plane-split board.kicad_pcb --dry-run

@@ -906,8 +906,10 @@ def test_public_repair_rejoins_the_reported_board03_ground_region(tmp_path: Path
 @pytest.mark.skipif(not (BOARD03 / "usb_joystick_routed.kicad_pcb").exists(), reason="no Board 03")
 def test_board03_plan_transfers_the_shortest_spans_and_joins_the_u1_23_pocket(tmp_path: Path):
     """The committed Board 03 plan, planned geometrically (no referee): the U1.23
-    pocket the issue describes is joined by a BTN2 transfer, and the USB
-    connector regions by VBUS transfers.
+    pocket the issue describes is joined by a BTN2 transfer, the USB
+    connector regions by VBUS transfers, and -- once those are exhausted --
+    U2.2's pocket by a USB_D+ via slide with a USB_CC1 run re-anchored on its
+    through-hole pad (Issue #11306).
 
     The project's ``.kicad_dru`` keeps 0.3 mm around the GND pours (the zones
     say 0.2) and the planner carves at that, so the pour reads as seven pieces
@@ -924,11 +926,21 @@ def test_board03_plan_transfers_the_shortest_spans_and_joins_the_u1_23_pocket(tm
     assert front.before == 7
     assert sorted((len(a) for a in front.anchors_before), reverse=True) == [33, 4, 4, 2, 2, 2, 2]
     assert (front.after, sorted((len(a) for a in front.anchors_after), reverse=True)) == (
-        3,
-        [45, 2, 2],
+        2,
+        [47, 2],
     )
     joined = max(front.anchors_after, key=len)
-    assert {"U1.23", "via@(142.67, 92.30)", "J1.A12", "J1.B1"} <= set(joined)
+    assert {
+        "U1.23",
+        "via@(142.67, 92.30)",
+        "J1.A12",
+        "J1.B1",
+        "U2.2",
+        "via@(146.47, 67.85)",
+    } <= set(joined)
+    assert [sorted(a) for a in front.anchors_after if len(a) == 2] == [
+        ["U1.5", "via@(147.30, 78.57)"]
+    ]
     transfers = [a.net_name for a in result.actions]
     assert "BTN2" in transfers and transfers.count("VBUS") >= 2
     assert all((a.layer, a.target_layer) == OUTER_LAYERS for a in result.actions)
@@ -941,7 +953,12 @@ def test_board03_plan_transfers_the_shortest_spans_and_joins_the_u1_23_pocket(tm
         }
     # Every transfer lands on its vias: each path runs from one via centre to
     # the other, and its only other point is an elbow shared by its two legs.
-    for action in result.actions:
+    # The USB launch pair is the exception by design (Issue #11306): the slide
+    # moves one via, and the pad-anchored run starts on its through-hole pad.
+    spans = [
+        a for a in result.actions if a.action == "transfer_to_layer" and "anchored" not in a.detail
+    ]
+    for action in spans:
         centres = [tuple(v["at"]) for v in action.added_vias]
         assert len(centres) == 2
         legs = [(tuple(s["start"]), tuple(s["end"])) for s in action.added_segments]
@@ -949,6 +966,12 @@ def test_board03_plan_transfers_the_shortest_spans_and_joins_the_u1_23_pocket(tm
         assert legs[0][0] in centres and legs[-1][1] in centres and legs[0][0] != legs[-1][1]
         ends = [p for leg in legs for p in leg]
         assert all(ends.count(p) == (2 if p not in centres else 1) for p in ends)
+    slide, reroute = result.actions[-2:]
+    assert (slide.action, slide.net_name) == ("slide_via", "USB_D+")
+    assert (reroute.action, reroute.net_name) == ("transfer_to_layer", "USB_CC1")
+    assert "anchored on through-hole pad J1.A5" in reroute.detail
+    assert [round(c, 6) for c in slide.added_vias[0]["at"]] == [145.746447, 65.853553]
+    assert len(reroute.added_vias) == 1
 
 
 def test_plotted_contacts_unions_same_net_pads_into_the_fill(tmp_path: Path):
