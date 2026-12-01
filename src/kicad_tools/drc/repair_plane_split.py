@@ -147,9 +147,11 @@ class TransferSpan:
     ``removed_vias`` marks a relocation (Issue #11283): the span starts at a
     layer-change via with this one track on ``layer`` and one on
     ``target_layer``, and the via comes off together with the span and that
-    back track (also in ``removed``).  The via goes back on at ``via_b``;
-    ``path`` then runs on ``target_layer`` from ``via_a``, the via, pad or
-    branch the back track was anchored to, so ``via_a`` is only a path end.
+    back track (also in ``removed``).  The via goes back on at ``via_b``
+    unless that node already has a same-net through via, which then serves
+    (Issue #11330); ``path`` then runs on ``target_layer`` from ``via_a``, the
+    via, pad or branch the back track was anchored to, so ``via_a`` is only a
+    path end.
 
     ``cut`` is set when the via lands inside the span's last segment instead
     of on its end node (a crowded node the via slid past): the whole segment
@@ -1045,7 +1047,8 @@ class _Planner:
             segments += relocation.tail
             width = max(width, *(s.width for s in relocation.tail))
             removed_mm += sum(math.dist(s.start, s.end) for s in relocation.tail)
-            via_a, new_vias, removed_vias = relocation.anchor, (via_b,), (relocation.via,)
+            via_a, removed_vias = relocation.anchor, (relocation.via,)
+            new_vias = () if end in graph.vias_at else (via_b,)
         for route in self.path_options(via_a, via_b):
             yield TransferSpan(
                 net_number,
@@ -1420,13 +1423,18 @@ class _Planner:
         self.reload()
         zone_net = self.zone_key(zone, span.layer)[0]
         net = span.net_name or "unassigned"
-        # A relocation's path starts at its anchor, which is not a new via.
-        vias_at = span.new_vias if span.removed_vias else (span.via_a, span.via_b)
+        if span.removed_vias and not span.new_vias:
+            vias = f"onto the existing via at ({span.via_b[0]:.3f}, {span.via_b[1]:.3f})"
+        else:
+            # A relocation's path starts at its anchor, which is not a new via.
+            ends = span.new_vias if span.removed_vias else (span.via_a, span.via_b)
+            vias = f"{len(added_vias)} via(s) at " + (
+                " and ".join(f"({p[0]:.3f}, {p[1]:.3f})" for p in ends) or "none"
+            )
         counts = (
             f"{len(removed)} segment(s) / {span.removed_mm:.3f} mm off"
             + (", the far part of the cut one back on" if span.cut is not None else "")
-            + f", {len(added_vias)} via(s) at "
-            + (" and ".join(f"({p[0]:.3f}, {p[1]:.3f})" for p in vias_at) or "none")
+            + f", {vias}"
             + f", {span.new_mm:.3f} mm on; "
             f"zone [{zone_net}] on {span.layer}: {pieces_before} -> {pieces_after} "
             "pad-bearing pieces"

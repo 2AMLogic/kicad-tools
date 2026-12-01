@@ -15,7 +15,9 @@ splits between two through-hole GND pads (kept connected around the split by a
 B.Cu GND track), the same with a B.Cu rule area over the span, and the same
 with the span already on B.Cu.  A fourth (Issue #11283) reaches the pour
 through a layer-change via with one track on each outer layer, which the
-repair relocates along its own track with its back track.  The native
+repair relocates along its own track with its back track; its end-via variant
+(Issue #11330) has a same-net via at the chain's end already, which the
+relocation lands on without adding one.  The native
 controls run on whatever ``kicad-cli`` is installed and skip without one.
 """
 
@@ -34,8 +36,11 @@ import pytest
 
 from kicad_tools.cli import repair_plane_split_cmd
 from kicad_tools.drc.repair_plane_split import (
+    DEFAULT_MAX_SPAN_MM,
     OUTER_LAYERS,
     REFEREE_TRIES,
+    TransferSpan,
+    _Planner,
     repair_plane_splits,
 )
 from kicad_tools.schema.pcb import PCB
@@ -44,14 +49,20 @@ from tests.fixtures.plane_split_repair_11100 import (
     BACK_LINE,
     BACK_UUID,
     BACK_VIA,
+    BRANCH_END,
     CHAIN_UUID,
     CONTINUOUS,
+    END_VIA,
+    END_VIA_LINE,
+    END_VIA_UUID,
     KEEPOUT,
     SPAN,
     SPLIT,
     VIA_LINE,
     VIA_SPLIT,
+    VIA_SPLIT_END_VIA,
     VIA_SPLIT_STEPPED,
+    VIA_SPLIT_STEPPED_END_VIA,
     VIA_UUID,
 )
 
@@ -97,6 +108,18 @@ def _scores(*scores: dict[str, int] | None):
 
     referee.calls = calls  # type: ignore[attr-defined]
     return referee
+
+
+def _candidates(tmp_path: Path, text: str) -> list[TransferSpan]:
+    """The planner's candidates for the board's one split, in the order it tries them."""
+    planner = _Planner(
+        _load(tmp_path, text, "candidates.kicad_pcb"),
+        clearances=None,
+        design_rules=None,
+        max_span_mm=DEFAULT_MAX_SPAN_MM,
+    )
+    _index, zone, layer, cut, _base = next(iter(planner.splits()))
+    return planner.candidates(zone, layer, cut, None)
 
 
 # -- the controls reproduce the split ---------------------------------------
@@ -556,6 +579,96 @@ def test_a_relocation_goes_to_the_nearest_end_node_that_joins_a_piece(tmp_path: 
         ((15.0, 10.0), (15.0, 15.5)),
         ((15.0, 15.5), (15.0, 17.5)),
     ]
+
+
+# -- a relocation onto a node that already has a via (Issue #11330) ----------
+
+
+def test_a_relocation_onto_a_same_net_via_adds_none_and_saves_one_via_there(tmp_path: Path):
+    """The chain ends at a SIG through via that takes a branch on to B.Cu: the
+    relocation lands on it, the via it moved comes off for good and the saved
+    board carries one via there."""
+    seen: list[int] = []
+
+    def referee(candidate: PCB) -> dict[str, int]:
+        seen.append(len(candidate.vias))
+        return _ok(candidate)
+
+    pcb = _load(tmp_path, VIA_SPLIT_END_VIA)
+    assert len(_findings(pcb)) == 1  # the chain still cuts the pour
+    result = repair_plane_splits(pcb, referee=referee)
+
+    assert (result.total_splits, result.repaired, result.unrepaired) == (1, 1, [])
+    (action,) = result.actions
+    assert action.action == "relocate_via" and action.net_name == "SIG"
+    assert (action.pieces_before, action.pieces_after) == (2, 1)
+    assert action.removed_vias == [VIA_UUID]
+    assert sorted(action.removed) == sorted([CHAIN_UUID, BACK_UUID])
+    assert action.added_vias == []
+    assert "onto the existing via at (15.000, 15.500)" in action.detail
+    assert _net(pcb, "SIG", "F.Cu") == [((15.0, 1.5), BACK_VIA), (END_VIA, (15.0, 17.5))]
+    assert _net(pcb, "SIG", "B.Cu") == [(BACK_VIA, END_VIA), (END_VIA, BRANCH_END)]
+    # The referee saw the input, then the edited board: one via off, none on.
+    assert seen == [3, 2]
+    (record,) = result.pieces
+    assert (record.anchors_before, record.anchors_after) == (
+        [["J1.1"], ["J2.1"]],
+        [["J1.1", "J2.1"]],
+    )
+    saved = tmp_path / "saved.kicad_pcb"
+    pcb.save(saved)
+    reloaded = PCB.load(saved)
+    assert _vias(reloaded) == [
+        (BACK_VIA, 0.6, 0.3, OUTER_LAYERS, "SIG"),
+        (END_VIA, 0.6, 0.3, OUTER_LAYERS, "SIG"),
+    ]
+    assert [v.uuid for v in reloaded.vias if v.position == END_VIA] == [END_VIA_UUID]
+    assert _findings(reloaded) == []
+
+
+def test_a_relocation_onto_an_existing_via_ranks_ahead_of_one_that_adds_a_via(tmp_path: Path):
+    """The stepped chain offers the move to its halfway node, which needs a via,
+    and the move on to its end node, which has one.  Fewest new vias first, the
+    end node wins; without the end via the halfway node does."""
+    cands = _candidates(tmp_path, VIA_SPLIT_STEPPED_END_VIA)
+    (onto_via, *rest) = cands
+    assert (onto_via.removed_vias != (), onto_via.via_b, onto_via.new_vias) == (
+        True,
+        END_VIA,
+        (),
+    )
+    assert rest and all(len(c.new_vias) == 1 for c in rest)
+    (halfway,) = [c for c in rest if c.removed_vias]
+    assert (halfway.via_b, halfway.new_vias) == ((15.0, 10.0), ((15.0, 10.0),))
+
+    pcb = _load(tmp_path, VIA_SPLIT_STEPPED_END_VIA)
+    result = repair_plane_splits(pcb, referee=_scores(_ok(None)))
+    assert (result.repaired, result.pieces[0].after) == (1, 1)
+    (action,) = result.actions
+    assert action.action == "relocate_via" and action.added_vias == []
+    assert _vias(pcb) == [
+        (BACK_VIA, 0.6, 0.3, OUTER_LAYERS, "SIG"),
+        (END_VIA, 0.6, 0.3, OUTER_LAYERS, "SIG"),
+    ]
+    assert _net(pcb, "SIG", "B.Cu") == [(BACK_VIA, END_VIA), (END_VIA, BRANCH_END)]
+
+
+def test_a_via_of_another_net_at_the_destination_is_not_reused(tmp_path: Path):
+    """An OTHER through via sits at the chain's end node: it is not the landing
+    via, so the move still plans its own there, which the crowd at that node
+    refuses; the board keeps every via it had."""
+    text = VIA_SPLIT_END_VIA.replace('(net 2 "SIG")', '(net 2 "SIG")\n\t(net 3 "OTHER")').replace(
+        END_VIA_LINE, END_VIA_LINE.replace("(net 2)", "(net 3)")
+    )
+    assert text != VIA_SPLIT_END_VIA
+    (cand, *_) = _candidates(tmp_path, text)
+    assert (cand.removed_vias != (), cand.new_vias) == (True, (END_VIA,))
+    pcb = _load(tmp_path, text)
+    before, vias = _geometry(pcb), _vias(pcb)
+    result = repair_plane_splits(pcb, referee=_scores(_ok(None)))
+    assert result.repaired == 0 and _geometry(pcb) == before and _vias(pcb) == vias
+    (left,) = result.unrepaired
+    assert left.reason.startswith("via too close to via via@(15.00, 15.50) on net OTHER")
 
 
 def test_a_crowded_via_slides_along_its_own_track_to_where_it_fits(tmp_path: Path):
@@ -1056,11 +1169,14 @@ def test_controls_2_and_3_end_with_zero_native_violations_and_opens(tmp_path: Pa
 
 
 @needs_kicad
-def test_via_split_control_starts_and_ends_with_zero_native_violations_and_opens(tmp_path: Path):
+@pytest.mark.parametrize("text", [VIA_SPLIT, VIA_SPLIT_END_VIA])
+def test_via_split_control_starts_and_ends_with_zero_native_violations_and_opens(
+    tmp_path: Path, text: str
+):
     from kicad_tools.cli.runner import run_refill_zones
 
     board = tmp_path / "via-split.kicad_pcb"
-    board.write_text(VIA_SPLIT)
+    board.write_text(text)
     _assert_native_clean(_native(board, tmp_path))
     referee = repair_plane_split_cmd.make_referee(board, rule_set=False)
     pcb = PCB.load(board)

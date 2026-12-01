@@ -1521,7 +1521,9 @@ where the via stood and no second via is needed. The via is never moved when
 it is locked, generator-owned or in a group, nor when either side is a
 junction. When the node it would land on is too tight, it slides on along
 its own track to the first point where it fits and that segment is cut
-there, its far part staying as the stub. Such an action reports
+there, its far part staying as the stub. Where the span ends at a node that
+already carries a same-net through via, the move lands on that via and adds
+none (Issue #11330). Such an action reports
 `action: relocate_via` and the via it removed in `removed_vias`.
 
 ```bash
