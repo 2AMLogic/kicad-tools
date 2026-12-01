@@ -139,6 +139,33 @@ class TestKicad10ExcludedRuleCapture:
         assert report.passed
 
 
+def test_rule_like_exclusion_note_in_pinned_native_report():
+    # KiCad 10.0.6 capture. The exclusion note follows the track's location.
+    report = DRCReport.load(str(_FIXTURES / "kicad10_excluded_note_11265.rpt"))
+
+    assert [(v.type_str, v.severity, v.rule) for v in report.violations] == [
+        ("track_dangling", Severity.WARNING, ""),
+        ("track_width", Severity.INFO, "Width control"),
+    ]
+    assert report.passed
+
+
+@pytest.mark.parametrize(
+    ("severity_line", "note", "rule"),
+    [
+        ("Rule: Width control; error (excluded)", "Rule: Width control; error", "Width control"),
+        ("Local override; warning (excluded)", "Local override; warning", ""),
+        ("Local override; error (excluded)", "Rule: Other; error (excluded)", ""),
+    ],
+)
+def test_exclusion_note_cannot_replace_the_structural_severity(severity_line, note, rule):
+    content = _text_report(severity_line).replace(_FOOTER, f"    {note}\n{_FOOTER}")
+    (violation,) = parse_text_report(content).violations
+
+    assert violation.severity is Severity.INFO
+    assert violation.rule == rule
+
+
 # ---------------------------------------------------------------------------
 # Synthetic coverage of the suffix grammar (edge cases the captures cannot show)
 # ---------------------------------------------------------------------------

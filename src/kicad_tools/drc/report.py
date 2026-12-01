@@ -468,7 +468,6 @@ def parse_text_report(content: str, source_file: str = "") -> DRCReport:
                 "type_str": violation_match.group(1),
                 "message": violation_match.group(2),
                 "rule": "",
-                "severity": Severity.ERROR,
                 "locations": [],
                 "items": [],
                 "nets": [],
@@ -481,26 +480,19 @@ def parse_text_report(content: str, source_file: str = "") -> DRCReport:
         if current_violation is None:
             continue
 
-        # Rule line: Rule: ...; severity
-        rule_match = re.match(
-            r"\s+Rule:\s*(.+);\s*(error|warning)(\s*\(excluded\))?", line, re.IGNORECASE
-        )
-        if rule_match:
-            current_violation["rule"] = rule_match.group(1)
-            current_violation["severity"] = _text_severity(rule_match.group(2), rule_match.group(3))
-            continue
-
-        # Severity line without a rule: "Local override; warning" (kicad-cli 10
-        # writes it for e.g. via_dangling).  Without this the violation kept
-        # the default ERROR severity (Issue #7170).
-        override_match = re.match(
-            r"\s+Local override;\s*(error|warning)(\s*\(excluded\))?", line, re.IGNORECASE
-        )
-        if override_match:
-            current_violation["severity"] = _text_severity(
-                override_match.group(1), override_match.group(2)
+        # KiCad writes one severity line before the items. The free-text
+        # exclusion note after them can repeat exactly the same syntax.
+        if "severity" not in current_violation and not current_violation["locations"]:
+            severity_match = re.match(
+                r"\s+(?:Rule:\s*(.+)|Local override);\s*(error|warning)(\s*\(excluded\))?",
+                line,
+                re.IGNORECASE,
             )
-            continue
+            if severity_match:
+                rule, severity, excluded = severity_match.groups()
+                current_violation["rule"] = rule or ""
+                current_violation["severity"] = _text_severity(severity, excluded)
+                continue
 
         # Location line: @(x mm, y mm): description
         loc_match = re.match(r"\s+@\s*\(\s*([\d.]+)\s*mm\s*,\s*([\d.]+)\s*mm\s*\):\s*(.+)", line)
@@ -934,7 +926,7 @@ def _build_violation(data: dict) -> DRCViolation:
     violation = DRCViolation(
         type=refined_type,
         type_str=data["type_str"],
-        severity=data["severity"],
+        severity=data.get("severity", Severity.ERROR),
         message=data["message"],
         rule=data.get("rule", ""),
         locations=data.get("locations", []),
