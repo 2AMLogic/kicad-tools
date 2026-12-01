@@ -2182,8 +2182,51 @@ def _declared_leg_spans(
     return _physical_leg_spans([*segments, *cap_spans.values()], sources)
 
 
+def _recorded_tree_run(
+    runs: list[list[Segment]],
+    tree_indices: list[int],
+    record: tuple[tuple[float, float], tuple[float, float]],
+    original_ids: dict[int, int],
+) -> list[Segment]:
+    """Walk the unique chain between recorded leaf terminals on an acyclic copper tree."""
+    neighbors: dict[tuple[float, float], list[tuple[tuple[float, float], int]]] = {}
+    for i in tree_indices:
+        a, b = _vertex(runs[i][0].start), _vertex(runs[i][-1].end)
+        neighbors.setdefault(a, []).append((b, i))
+        neighbors.setdefault(b, []).append((a, i))
+
+    leaves = [p for p, edges in neighbors.items() if len(edges) == 1]
+    ends = [[p for p in leaves if math.dist(p, end) <= 0.05] for end in record]
+    if any(len(matches) != 1 for matches in ends) or ends[0] == ends[1]:
+        return []
+    start, finish = ends[0][0], ends[1][0]
+    parents: dict[tuple[float, float], tuple[tuple[float, float], int]] = {}
+    pending = [start]
+    while pending:
+        point = pending.pop()
+        if point == finish:
+            break
+        for other, i in neighbors[point]:
+            if other != start and other not in parents:
+                parents[other] = (point, i)
+                pending.append(other)
+
+    chain = []
+    point = finish
+    while point != start:
+        previous, i = parents[point]
+        run = runs[i]
+        chain.append(run if _vertex(run[0].start) == previous else _reverse_run(run, original_ids))
+        point = previous
+    return [segment for run in reversed(chain) for segment in run]
+
+
 def _derive_legs(
-    segments: list[Segment], layer: str, original_ids: dict[int, int]
+    segments: list[Segment],
+    layer: str,
+    original_ids: dict[int, int],
+    *,
+    recorded_ends: tuple[tuple[float, float], tuple[float, float]] | None = None,
 ) -> list[_LegCandidate]:
     """Split one layer's copper into wire legs (Issue #8742).
 
@@ -2199,7 +2242,8 @@ def _derive_legs(
     * a loop (a closed chain, or a component with as many chains as end
       vertices), a degree>=4 junction, or more than one junction is reported
       ``unhandled`` chain by chain: no single wire layout is implied, so none
-      is guessed.
+      is guessed. During verification, recorded endpoints can identify one through-run
+    on an acyclic tree. Its anchor holes and exposed copper are then checked by DRC.
     """
     runs = _chain_polylines(segments, original_ids=original_ids)
     if not runs:
@@ -2245,6 +2289,11 @@ def _derive_legs(
             )
         elif len(junctions) == 1 and len(idxs) != 3:
             reason = "unrecognised junction topology"
+        if reason and recorded_ends is not None and not closed and len(idxs) < len(degree):
+            run = _recorded_tree_run(runs, idxs, recorded_ends, original_ids)
+            if run:
+                legs.append(_LegCandidate(layer, LEG_KIND_RUN, run))
+                continue
         if reason:
             legs.extend(
                 _LegCandidate(layer, LEG_KIND_RUN, runs[i], status=LEG_UNHANDLED, reason=reason)
