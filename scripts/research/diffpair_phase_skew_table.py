@@ -127,7 +127,7 @@ BOARDS: tuple[BoardSpec, ...] = (
         "boards/03-usb-joystick/output/usb_joystick_routed.kicad_pcb",
         "boards/03-usb-joystick/output/net_class_map.json",
         None,
-        {"HighSpeed": USB2_FS},
+        {"USBConnector": USB2_FS, "USBMCU": USB2_FS},
     ),
     BoardSpec(
         "06",

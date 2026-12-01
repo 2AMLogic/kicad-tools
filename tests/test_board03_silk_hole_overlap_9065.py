@@ -6,20 +6,14 @@ recipe.  The #8900 reissue runs both (their library equivalents) after
 routing, then the shared legalisation pass every export runs (#9799), so the
 checks, the fill and the package all read finished artwork.
 
-The committed board had 5 ``silk_hole_overlap`` findings before the reissue.
-It now has no error or warning, and one informational finding the tools do
-not agree on (Issue #11429): the over-holes placer moves R4's reference off a
-VBUS via, and the shared pass moves it back.  That via is filled and capped, which is why
-the rule grades the overlap ``info`` (operator ruling #9795: silk over a via
-is acceptable).  These tests hold the count there and name the one finding,
-so a second one, or a worse grade, fails.
+The five original hole overlaps must remain cleared on both JLCPCB profiles.
+The final artwork must also be stable when the shared export pass runs again.
 """
 
 from __future__ import annotations
 
 import runpy
 import shutil
-from collections import Counter
 from pathlib import Path
 
 import pytest
@@ -33,26 +27,11 @@ BOARD = Path(__file__).resolve().parent.parent / "boards" / "03-usb-joystick"
 ROUTED = BOARD / "output" / "usb_joystick_routed.kicad_pcb"
 PROFILES = ("jlcpcb", "jlcpcb-tier1")
 
-#: The one finding left, as the rule words it.
-R4_OVER_CAPPED_VIA = "Silkscreen R4 (reference) overlaps drilled hole of via at (146.100, 73.900)"
-
-
-def _silk(profile: str, board: Path = ROUTED) -> list:
+@pytest.mark.parametrize("profile", PROFILES)
+def test_shipped_board_has_no_silkscreen_findings(profile: str):
     rules = get_profile(profile).get_design_rules(layers=4)
-    return check_all_silkscreen(PCB.load(board), rules).violations
-
-
-@pytest.mark.parametrize("profile", PROFILES)
-def test_no_silk_hole_overlap_is_an_error_or_a_warning(profile: str):
-    overlaps = [v for v in _silk(profile) if v.rule_id == "silk_hole_overlap"]
-    assert [(str(v.severity), v.message) for v in overlaps] == [("info", R4_OVER_CAPPED_VIA)]
-
-
-@pytest.mark.parametrize("profile", PROFILES)
-def test_the_silk_steps_leave_no_other_silk_finding(profile: str):
-    """The clip and the moves did not trade hole overlap for pad findings."""
-    counts = Counter(v.rule_id for v in _silk(profile))
-    assert counts == {"silk_hole_overlap": 1}
+    findings = check_all_silkscreen(PCB.load(ROUTED), rules).violations
+    assert [(violation.rule_id, violation.message) for violation in findings] == []
 
 
 @pytest.mark.parametrize("profile", PROFILES)
