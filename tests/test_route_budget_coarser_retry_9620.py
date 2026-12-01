@@ -258,6 +258,186 @@ def test_plane_retry_still_runs_when_no_signal_net_is_known_open(board, monkeypa
     assert calls == [frozenset({"R12.1"})]
 
 
+# --- kct route: a stranded pour pad re-routes only its blockers (Issue #11375)
+
+
+def _written_with_blocker(board: Path) -> str:
+    """The first pass's board: R1.1 with its sibling net's track hugging it.
+
+    Returns the blocker's net name.  R1.1 sits at (9.0875, 36) and the track
+    runs 1.2 mm above its centre -- inside the nearest reserved site's reach
+    (half-diagonal 0.87 + via 0.6 + clearance 0.2 = 1.67 mm), where it boxes
+    the pad in exactly as board 03's BTN1/BTN4 tracks box in R12.1.
+    """
+    from kicad_tools.schema.pcb import PCB
+
+    pcb = PCB.load(board)
+    pcb.add_trace((8.0, 34.8), (10.0, 34.8), width=0.25, layer="F.Cu", net="NODE_A")
+    # Far enough out to block no nearest site: must not be named.
+    pcb.add_trace((8.0, 30.0), (12.0, 30.0), width=0.25, layer="F.Cu", net="LINE_B")
+    pcb.save(board)
+    return "NODE_A"
+
+
+def _promoting_retry(monkeypatch, routed: Path, calls: list, *, local_fails: bool = False):
+    """Stand in for the inner runs, recording each argv.
+
+    The LOCAL retry (``--nets``) promotes the routed board, or -- with
+    ``local_fails`` -- exits 3 and writes nothing; the whole-board replay
+    always writes the routed board and exits 0.
+    """
+
+    def retry(argv, *, plane_pads):
+        calls.append(list(argv))
+        if "--nets" in argv and local_fails:
+            return 3
+        staged = Path(argv[argv.index("-o") + 1])
+        staged.write_bytes(routed.read_bytes())
+        return 0
+
+    monkeypatch.setattr(route_cmd, "_main_impl", retry)
+
+
+def test_stranded_pad_blockers_are_rerouted_locally_before_any_replay(board, monkeypatch):
+    """Board 03 arm C: the whole-board replay costs a second full route to move
+    one 0.8 mm jog on one net.  The nets whose copper boxes the pad in are
+    re-routed on the board just written, every other net a fixed obstacle, and
+    the replay never runs when that closes the pad."""
+    artifacts = Path(__file__).resolve().parents[1] / "boards/02-charlieplex-led/output"
+    initial = artifacts / "charlieplex_3x3.kicad_pcb"
+    routed = artifacts / "charlieplex_3x3_routed.kicad_pcb"
+    board.write_bytes(initial.read_bytes())
+    blocker = _written_with_blocker(board)
+    assert blocker == "NODE_A"
+    calls: list = []
+    _promoting_retry(monkeypatch, routed, calls)
+    _published(monkeypatch, board)
+    args = _args(board, route_engine="lattice", _exhausted_mixed_plane_pads=frozenset({"R1.1"}))
+    Path(args.pcb).write_bytes(initial.read_bytes())
+
+    status = route_cmd._chain_stranded_plane_pass(
+        args, [args.pcb, "--seed", "42"], 3, time.monotonic()
+    )
+
+    assert status == 0
+    assert len(calls) == 1, calls
+    (argv,) = calls
+    assert argv[argv.index("--nets") + 1] == "NODE_A"
+    assert argv[0] == str(board)  # the board the first pass wrote, not its input
+    staged = Path(argv[argv.index("-o") + 1])
+    assert staged.parent != board.parent and staged.name == board.name
+    assert argv[argv.index("--seed") + 1] == "42"  # the operator's recipe verbatim
+    assert board.read_bytes() == routed.read_bytes()
+    assert not list(board.parent.glob(f".{board.stem}.plane-local-*"))
+    assert not list(board.parent.glob(f".{board.stem}.plane-sites-*"))
+
+
+def test_local_retry_failure_falls_back_to_the_whole_board_replay(board, monkeypatch):
+    artifacts = Path(__file__).resolve().parents[1] / "boards/02-charlieplex-led/output"
+    initial = artifacts / "charlieplex_3x3.kicad_pcb"
+    routed = artifacts / "charlieplex_3x3_routed.kicad_pcb"
+    board.write_bytes(initial.read_bytes())
+    _written_with_blocker(board)
+    calls: list = []
+    _promoting_retry(monkeypatch, routed, calls, local_fails=True)
+    _published(monkeypatch, board)
+    args = _args(board, route_engine="lattice", _exhausted_mixed_plane_pads=frozenset({"R1.1"}))
+    Path(args.pcb).write_bytes(initial.read_bytes())
+
+    status = route_cmd._chain_stranded_plane_pass(
+        args, [args.pcb, "--seed", "42"], 3, time.monotonic()
+    )
+
+    assert status == 0
+    local, replay = calls
+    assert "--nets" in local and local[0] == str(board)
+    assert "--nets" not in replay and replay[0] == args.pcb  # the replay reads the input
+    assert board.read_bytes() == routed.read_bytes()
+    assert not list(board.parent.glob(f".{board.stem}.plane-local-*"))
+
+
+def test_local_retry_is_skipped_for_a_pair_governed_blocker(board, monkeypatch, capsys):
+    """``--nets`` re-routes one net alone; a pair net's copper must not be
+    re-routed without its partner, so the replay -- which re-routes the whole
+    board with its pairs -- handles it."""
+    from kicad_tools.router import plane_via_sites
+
+    artifacts = Path(__file__).resolve().parents[1] / "boards/02-charlieplex-led/output"
+    initial = artifacts / "charlieplex_3x3.kicad_pcb"
+    routed = artifacts / "charlieplex_3x3_routed.kicad_pcb"
+    board.write_bytes(initial.read_bytes())
+    monkeypatch.setattr(plane_via_sites, "plane_site_blockers", lambda *a, **k: {"USB_D+"})
+    calls: list = []
+    _promoting_retry(monkeypatch, routed, calls)
+    _published(monkeypatch, board)
+    args = _args(
+        board,
+        route_engine="lattice",
+        quiet=False,
+        differential_pairs=True,
+        _exhausted_mixed_plane_pads=frozenset({"R1.1"}),
+    )
+    Path(args.pcb).write_bytes(initial.read_bytes())
+
+    status = route_cmd._chain_stranded_plane_pass(
+        args, [args.pcb, "--seed", "42"], 3, time.monotonic()
+    )
+
+    assert status == 0
+    (replay,) = calls
+    assert "--nets" not in replay
+    out = capsys.readouterr().out
+    assert (
+        "Local plane-site retry skipped (--differential-pairs governs open net(s) USB_D+); "
+        "whole-board retry" in out
+    )
+
+
+def test_local_retry_needs_a_blocker_to_name(board, monkeypatch):
+    """Nothing routable in reach (a pad or plane copper blocks the sites): the
+    replay is the only tool that can help, and no ``--nets`` run is launched."""
+    artifacts = Path(__file__).resolve().parents[1] / "boards/02-charlieplex-led/output"
+    initial = artifacts / "charlieplex_3x3.kicad_pcb"
+    routed = artifacts / "charlieplex_3x3_routed.kicad_pcb"
+    board.write_bytes(initial.read_bytes())  # unrouted: no copper at all
+    calls: list = []
+    _promoting_retry(monkeypatch, routed, calls)
+    _published(monkeypatch, board)
+    args = _args(board, route_engine="lattice", _exhausted_mixed_plane_pads=frozenset({"R1.1"}))
+    Path(args.pcb).write_bytes(initial.read_bytes())
+
+    assert route_cmd._chain_stranded_plane_pass(args, [args.pcb], 3, time.monotonic()) == 0
+    (replay,) = calls
+    assert "--nets" not in replay
+
+
+def test_unreadable_written_board_names_no_blockers(board, monkeypatch):
+    """Advisory: a board the schema cannot parse is the replay's, never an error."""
+    from kicad_tools.cli.route_cmd import _stranded_plane_blockers
+
+    assert _stranded_plane_blockers(board, frozenset({"R1.1"}), _args(board)) == frozenset()
+
+
+def test_retry_argv_reads_the_written_board_and_keeps_extra_options_before_the_delimiter():
+    argv = _budget_retry_argv(
+        ["in.kicad_pcb", "-o", "out.kicad_pcb", "--seed", "42"],
+        None,
+        Path("staged.kicad_pcb"),
+        pcb=Path("written.kicad_pcb"),
+        extra=["--nets", "A,B"],
+    )
+    assert argv == ["written.kicad_pcb", "-o", "staged.kicad_pcb", "--seed", "42", "--nets", "A,B"]
+    argv = _budget_retry_argv(
+        ["in.kicad_pcb", "--", "tail"], None, Path("staged.kicad_pcb"), pcb=Path("w.kicad_pcb")
+    )
+    assert argv == ["w.kicad_pcb", "-o", "staged.kicad_pcb", "--", "tail"]
+    assert _budget_retry_argv(["in.kicad_pcb", "-o", "o.kicad_pcb"], None, Path("s.kicad_pcb")) == [
+        "in.kicad_pcb",
+        "-o",
+        "s.kicad_pcb",
+    ]
+
+
 def test_open_signal_nets_is_the_completion_pass_probe(monkeypatch, tmp_path, _no_open_signal_nets):
     """Unrouted nets included, ``--complete-exclude-nets`` and placement-invalid
     nets excluded, and an unreadable report is ``None`` (unknown), never a

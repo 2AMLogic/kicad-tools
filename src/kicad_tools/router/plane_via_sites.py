@@ -95,6 +95,7 @@ __all__ = [
     "pair_gateway_envelope_contains",
     "plane_fill_pullback",
     "plane_fills_from_pcb",
+    "plane_site_blockers",
     "plane_via_keepout_areas",
     "reserve_plane_via_sites",
     "select_plane_via_pads",
@@ -394,12 +395,23 @@ class _SitePlanner:
         rules: PlaneViaSiteRules,
         plane_nets: Iterable[str] = (),
         targets: Sequence[Pad] = (),
+        transient_nets: Iterable[int] = (),
     ) -> None:
         self.grid = grid
         self.rules = rules
         self.pads: list[Pad] = list(grid._pads)
         self.blocked = to_numpy(grid._blocked)
         self.net = to_numpy(grid._net)
+        # Issue #11375: copper already on the grid that belongs to a net this
+        # run routes is stale (``--nets`` re-routes it around the reserved
+        # site), so it is no obstacle for a site -- the same reading the
+        # lattice negotiation gives it (``Autorouter._is_fixed_copper_net``).
+        # Pads stay protected by the geometric checks in ``_via_ok`` /
+        # ``_stub_ok``.  Before a fresh route no routable net owns a cell.
+        transient = sorted({int(n) for n in transient_nets if n})
+        self.transient = (
+            np.isin(self.net, np.asarray(transient, dtype=self.net.dtype)) if transient else None
+        )
         # The grid encodes clearance by dilating obstacles by
         # ``trace_clearance + trace_width / 2`` (see ``_add_pad_unsafe``), so
         # a foreign trace CENTRELINE only needs to avoid blocked cells.  A
@@ -663,7 +675,9 @@ class _SitePlanner:
 
         Cells blocked with net 0 are the halos of *plane* pads and keepouts
         (``skip_nets`` rewrites plane pads to net 0); those are checked
-        geometrically instead, where the pad's real net name is known.
+        geometrically instead, where the pad's real net name is known.  Cells
+        owned by a transient net (Issue #11375) are stale copper this run
+        re-routes, and are not obstacles either.
         """
         grid = self.grid
         xs, ys = [], []
@@ -675,9 +689,10 @@ class _SitePlanner:
         if not xs:
             return True
         xa, ya = np.asarray(xs), np.asarray(ys)
-        blocked = self.blocked[layer, ya, xa]
-        owners = self.net[layer, ya, xa]
-        return not bool(np.any(blocked & (owners != 0)))
+        foreign = self.blocked[layer, ya, xa] & (self.net[layer, ya, xa] != 0)
+        if self.transient is not None:
+            foreign &= ~self.transient[layer, ya, xa]
+        return not bool(np.any(foreign))
 
     def _pad_gap(self, other: Pad, x: float, y: float) -> float:
         if self.rules.exact_pads:
@@ -928,6 +943,90 @@ def stranded_mixed_pair_pads(
         if len(plane) == 1 and _pad_name(plane[0]) in stranded:
             result.add(_pad_name(plane[0]))
     return frozenset(result)
+
+
+def plane_site_blockers(
+    pcb: Any,
+    pads: Iterable[str],
+    *,
+    plane_nets: Iterable[str] = (),
+    via_diameter: float = PlaneViaSiteRules.via_diameter,
+    clearance: float = PlaneViaSiteRules.clearance,
+    extra_reach: float = 0.0,
+) -> frozenset[str]:
+    """Signal nets whose copper can block the nearest reserved site of ``pads`` (#11375).
+
+    :meth:`_SitePlanner.find` tries sites nearest the pad's own copper first,
+    and the via there keeps ``clearance`` from foreign copper on every layer.
+    A via sitting against the pad has its centre at most ``via radius`` beyond
+    the pad's circumscribed radius, and its copper edge ``via radius`` again;
+    so any track or via whose copper edge comes within ``circumscribed radius
+    + via diameter + clearance`` (plus ``extra_reach``) of a stranded pad's
+    centre can block that nearest site.  Those are the tracks boxing the pad
+    in -- the nets worth ripping and re-routing around a reserved site, the
+    local form of the stranded-pad retry, which otherwise replays the whole
+    board to move them.  Plane nets (their copper is stitched, not routed)
+    and each pad's own net are never named.  Pads are left out on purpose:
+    placement is fixed, so a pad that blocks every nearest candidate is the
+    whole-board replay's job.
+
+    Args:
+        pcb: The routed board (:class:`kicad_tools.schema.pcb.PCB`).
+        pads: ``REF.PIN`` names of the stranded pads.
+        plane_nets: Pour-net names the router skipped.
+        via_diameter: Copper diameter of the site's via (mm).
+        clearance: Copper clearance the site's via needs (mm).
+        extra_reach: Added to the blocking radius (mm), to name the nets
+            behind farther candidate sites too.
+
+    Returns:
+        The blocking net names; empty when nothing routable is in reach.
+    """
+    from kicad_tools.core.geometry import rotate_pad_offset
+
+    wanted = set(pads)
+    if not wanted:
+        return frozenset()
+    skip = set(plane_nets)
+    sites: list[tuple[float, float, float]] = []
+    for fp in pcb.footprints:
+        ref = fp.reference
+        if not ref:
+            continue
+        for pad in fp.pads:
+            if f"{ref}.{pad.number}" not in wanted:
+                continue
+            px, py = pad.position
+            rx, ry = rotate_pad_offset(px, py, fp.rotation)
+            half_w, half_h = (float(v) for v in pad.size)
+            sites.append(
+                (
+                    fp.position[0] + rx,
+                    fp.position[1] + ry,
+                    math.hypot(half_w, half_h) + via_diameter + clearance + extra_reach,
+                )
+            )
+            if pad.net_name:
+                skip.add(pad.net_name)
+    blockers: set[str] = set()
+    for seg in pcb.segments:
+        net = seg.net_name
+        if not net or net in skip:
+            continue
+        (ax, ay), (bx, by) = tuple(seg.start), tuple(seg.end)
+        if any(
+            point_to_segment_distance(cx, cy, ax, ay, bx, by) - seg.width / 2.0 <= reach
+            for cx, cy, reach in sites
+        ):
+            blockers.add(net)
+    for via in pcb.vias:
+        net = via.net_name
+        if not net or net in skip:
+            continue
+        x, y = tuple(via.position)
+        if any(math.hypot(x - cx, y - cy) - via.size / 2.0 <= reach for cx, cy, reach in sites):
+            blockers.add(net)
+    return frozenset(blockers)
 
 
 def select_plane_via_pads(
@@ -1580,6 +1679,7 @@ def reserve_plane_via_sites(
     rules: PlaneViaSiteRules | None = None,
     *,
     pads: Sequence[Pad] | None = None,
+    transient_nets: Iterable[int] = (),
 ) -> PlaneViaReservation:
     """Reserve one legal via site (and stub) per plane-net SMD pad.
 
@@ -1597,13 +1697,17 @@ def reserve_plane_via_sites(
         pads: Issue #6401 -- serve exactly these pads (e.g. the output of
             :func:`select_plane_via_pads`) instead of every SMD pad of
             ``nets``.
+        transient_nets: Issue #11375 -- net ids this run (re)routed.  Grid
+            cells they already own are stale copper, not site obstacles.
 
     Returns:
         A :class:`PlaneViaReservation`.
     """
     rules = rules or PlaneViaSiteRules()
     targets = list(pads) if pads is not None else _plane_pads(grid, nets)
-    planner = _SitePlanner(grid, rules, set(nets) | {p.net_name for p in targets}, targets)
+    planner = _SitePlanner(
+        grid, rules, set(nets) | {p.net_name for p in targets}, targets, transient_nets
+    )
     result = PlaneViaReservation(rules=rules)
     served: list[tuple[Pad, PlaneViaSite]] = []
     for pad in targets:
@@ -1659,6 +1763,7 @@ def reserve_router_plane_via_sites(
     plane_fills: Mapping[str, Sequence[PlaneFill]] | None = None,
     min_pour_footprint_pads: int | None = None,
     stranded_pads: frozenset[str] = frozenset(),
+    only_stranded: bool = False,
 ) -> PlaneViaReservation:
     """Reserve pour-pad via sites on a loaded ``Autorouter`` (Issue #6401).
 
@@ -1702,6 +1807,11 @@ def reserve_router_plane_via_sites(
             rail/GND decoupling cap).  ``None`` keeps the #6401 selection.
         stranded_pads: Mixed two-terminal pour pads still open after KiCad
             checked a routed board and its stitcher exhausted all sites.
+        only_stranded: Issue #11375 -- serve ``stranded_pads`` alone.  The
+            local plane-site retry routes only the nets that blocked those
+            pads' sites, on a board whose other pour pads are already
+            stitched; a site reserved for one of those would only cost the
+            re-routed nets room.
 
     Returns:
         The reservation (no sites when there are no eligible pads).
@@ -1715,6 +1825,8 @@ def reserve_router_plane_via_sites(
         min_pour_footprint_pads=min_pour_footprint_pads,
         stranded_pads=stranded_pads,
     )
+    if only_stranded:
+        pads = [p for p in pads if _pad_name(p) in stranded_pads]
 
     drules = router.rules
     gap = max(float(drules.trace_clearance), float(clearance or 0.0))
@@ -1764,7 +1876,16 @@ def reserve_router_plane_via_sites(
             max_reach=defaults.max_reach,
             exact_pads=True,
         )
-        reservation = reserve_plane_via_sites(grid, nets, rules, pads=pads)
+        reservation = reserve_plane_via_sites(
+            grid,
+            nets,
+            rules,
+            pads=pads,
+            # The nets this run routes own whatever copper of theirs is
+            # already on the grid (``--nets`` re-routes it); it is replaced,
+            # so it must not cost a site (Issue #11375).
+            transient_nets=set(getattr(router, "nets", None) or ()),
+        )
         areas = plane_via_keepout_areas(
             reservation,
             clearance=gap,

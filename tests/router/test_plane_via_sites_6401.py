@@ -492,6 +492,159 @@ def test_router_entry_point_serves_pour_only_caps_only_when_opted_in() -> None:
     assert len(router._plane_via_keepout_areas) == 2 * len(on.sites)
 
 
+def _stranded_grid() -> RoutingGrid:
+    grid = _cap_beside_signal_grid()
+    grid.add_pad(_pad("D4", "A", 4, 3, 8, "LED"))
+    grid.add_pad(_pad("D4", "K", 4, 5, 0, PLANE))
+    grid.add_pad(_pad("R2", "1", 14, 4, 0, PLANE))
+    grid.add_pad(_pad("R2", "2", 16, 4, 7, "SIG"))
+    return grid
+
+
+def test_local_retry_reserves_the_stranded_pads_alone() -> None:
+    """Issue #11375: the local retry reads a board whose other pour pads are
+    already stitched; a site reserved for one of those would only cost the
+    re-routed nets room, so ``only_stranded`` serves exactly the stranded pads."""
+    nets = [PLANE, "+5V"]
+    stranded = frozenset({"D4.K", "R1.1"})
+    full = reserve_router_plane_via_sites(
+        _fake_router(_stranded_grid()), nets, min_pour_footprint_pads=2, stranded_pads=stranded
+    )
+    served_full = {pad for site in full.sites for pad in site.pads}
+    assert stranded <= served_full and served_full - stranded  # the cap too
+    router = _fake_router(_stranded_grid())
+    local = reserve_router_plane_via_sites(
+        router, nets, min_pour_footprint_pads=2, stranded_pads=stranded, only_stranded=True
+    )
+    assert {pad for site in local.sites for pad in site.pads} == stranded
+    assert {stub.pad for stub in local.stubs} == stranded
+    assert local.unreserved == []
+    assert len(router._plane_via_keepout_areas) == 2 * len(local.sites)
+
+
+def test_stale_copper_of_a_rerouted_net_does_not_block_a_site() -> None:
+    """Issue #11375: under ``--nets`` the listed nets' OLD tracks are on the
+    grid as obstacles they own, while the run replaces them.  The lattice
+    negotiation already reads that copper as transient; the site planner must
+    too, or the local plane-site retry finds no site exactly where the stale
+    track ran (board 03: BTN1's and BTN4's 1,300 cells around R12.1)."""
+    from kicad_tools.router.primitives import Route, Segment
+
+    def grid_with_stale_track() -> tuple[RoutingGrid, Pad]:
+        grid = RoutingGrid(
+            width=20, height=20, rules=_ROUTER_RULES, layer_stack=LayerStack.two_layer()
+        )
+        pour = _pad("R1", "1", 10.0, 10.0, 0, PLANE)
+        grid.add_pad(pour)
+        grid.add_pad(_pad("R1", "2", 12.0, 10.0, 7, "SIG"))
+        # SIG's old track hugging the pour pad's outward (left) side, where
+        # the planner would rather put the via.
+        grid.mark_route(
+            Route(
+                net=7,
+                net_name="SIG",
+                segments=[Segment(8.0, 10.0, 9.2, 10.0, 0.2, Layer.F_CU, net=7, net_name="SIG")],
+            )
+        )
+        return grid, pour
+
+    rules = PlaneViaSiteRules(clearance=0.2, exact_pads=True)
+
+    def outward(site) -> bool:
+        return site.x < 10.0 and abs(site.y - 10.0) < 0.1
+
+    grid, pour = grid_with_stale_track()
+    blind = reserve_plane_via_sites(grid, [PLANE], rules, pads=[pour])
+    # Premise: as an obstacle, the stale track costs the outward site.
+    assert not any(outward(site) for site in blind.sites)
+    grid, pour = grid_with_stale_track()
+    seen_through = reserve_plane_via_sites(grid, [PLANE], rules, pads=[pour], transient_nets={7})
+    (site,) = seen_through.sites
+    assert site.pads == ("R1.1",) and outward(site)
+    assert seen_through.stubs[0].pad == "R1.1"
+
+
+# ---------------------------------------------------------------------------
+# 6. The nets that box a stranded pad in (Issue #11375).
+# ---------------------------------------------------------------------------
+
+
+def _boxed_pad_board(rotation: float = 0.0, offset: tuple[float, float] = (-0.825, 0.0)):
+    """Board 03's R12.1 (VCC, 0.8 x 0.95) with the tracks that stranded it.
+
+    The pull-up's own net is ``VCC``; BTN1 wraps over the pad's top, BTN4
+    comes in from the left and runs under it, BTN3 passes 2.46 mm away on the
+    back layer, GND is a plane net and BTN2 is nowhere near.
+    """
+
+    def pad(number: str, net: str, x: float, y: float) -> SimpleNamespace:
+        return SimpleNamespace(number=number, net_name=net, position=(x, y), size=(0.8, 0.95))
+
+    def seg(net: str, a: tuple, b: tuple, layer: str = "F.Cu") -> SimpleNamespace:
+        return SimpleNamespace(net_name=net, start=a, end=b, width=0.2, layer=layer)
+
+    footprint = SimpleNamespace(
+        reference="R12",
+        position=(40.0, 46.0),
+        rotation=rotation,
+        pads=[pad("1", "VCC", *offset), pad("2", "BTN1", 0.825, 0.0)],
+    )
+    return SimpleNamespace(
+        footprints=[footprint],
+        segments=[
+            seg("BTN1", (38.8, 45.2), (39.6, 45.2)),
+            seg("BTN4", (32.0, 40.0), (38.4, 46.4)),
+            seg("BTN4", (38.4, 46.8), (41.2, 46.8)),
+            seg("BTN3", (35.2, 38.4), (45.8, 49.0), layer="B.Cu"),
+            seg("GND", (39.175, 44.6), (39.175, 44.0)),
+            seg("VCC", (39.175, 47.4), (39.175, 48.0)),
+            seg("BTN2", (50.0, 46.0), (52.0, 46.0)),
+        ],
+        vias=[
+            SimpleNamespace(net_name="BTN4", position=(38.4, 45.2), size=0.6),
+            SimpleNamespace(net_name="GND", position=(39.8, 45.4), size=0.6),
+        ],
+    )
+
+
+def test_blockers_are_the_tracks_boxing_the_pad_in_not_farther_copper() -> None:
+    from kicad_tools.router.plane_via_sites import plane_site_blockers
+
+    board = _boxed_pad_board()
+    assert plane_site_blockers(board, ["R12.1"], plane_nets=["GND", "VCC"]) == {"BTN1", "BTN4"}
+    # Plane copper is stitched, not routed; the pad's own net is never named;
+    # BTN3 only blocks a last-resort site, so it is left alone until asked.
+    assert plane_site_blockers(board, ["R12.1"]) == {"BTN1", "BTN4", "GND"}
+    assert plane_site_blockers(board, ["R12.1"], plane_nets=["VCC"], extra_reach=1.2) == {
+        "BTN1",
+        "BTN3",
+        "BTN4",
+        "GND",
+    }
+    assert plane_site_blockers(board, [], plane_nets=[]) == frozenset()
+    assert plane_site_blockers(board, ["R99.1"], plane_nets=[]) == frozenset()
+
+
+def test_blocker_reach_is_measured_from_the_rotated_pad_position() -> None:
+    from kicad_tools.core.geometry import rotate_pad_offset
+    from kicad_tools.router.plane_via_sites import plane_site_blockers
+
+    board = _boxed_pad_board(rotation=90.0, offset=(-3.0, 0.0))
+    rx, ry = rotate_pad_offset(-3.0, 0.0, 90.0)
+    assert (rx, ry) != (-3.0, 0.0)
+    board.segments.append(
+        SimpleNamespace(
+            net_name="X", start=(40.0 + rx, 45.0 + ry), end=(41.0 + rx, 45.0 + ry), width=0.2
+        )
+    )
+    assert "X" in plane_site_blockers(board, ["R12.1"], plane_nets=["VCC"])
+    unrotated = _boxed_pad_board(rotation=90.0, offset=(-3.0, 0.0))
+    unrotated.segments.append(
+        SimpleNamespace(net_name="X", start=(37.0, 45.0), end=(38.0, 45.0), width=0.2)
+    )
+    assert "X" not in plane_site_blockers(unrotated, ["R12.1"], plane_nets=["VCC"])
+
+
 @pytest.mark.parametrize(
     "stop_reason,expected", [("no_closer", {"R1.1"}), ("oracle_failed", set())]
 )

@@ -9758,6 +9758,18 @@ def _apply_plane_via_reservation(
     if getattr(args, "no_plane_via_reservation", False):
         return
     names = set(getattr(args, "_auto_skipped_net_names", None) or ())
+    # Issue #11375: the LOCAL plane-site retry routes only the nets that
+    # blocked the stranded pads' sites (``--nets``) on a board whose other
+    # pour pads are already stitched, so nothing was auto-skipped there -- a
+    # whole-board replay always has the pour nets in ``names``.  Serve the
+    # stranded pads' own nets, and (``only_stranded``) only those pads: a site
+    # reserved for an already-stitched pad would merely cost the re-routed
+    # nets room.
+    local = bool(requested) and not names
+    if local:
+        from kicad_tools.router.plane_via_sites import _pad_name
+
+        names |= {p.net_name for p in router.grid._pads if p.net_name and _pad_name(p) in requested}
     # Issue #7569 (opt-in ``--reserve-skipped-plane-vias``): a power pour named
     # in an explicit ``--skip-nets`` is not "auto-skipped"
     # (``auto_skip_pour_nets`` reports only nets it added), yet it is
@@ -9812,6 +9824,7 @@ def _apply_plane_via_reservation(
                 2 if getattr(args, "reserve_pour_only_passives", True) else None
             ),
             stranded_pads=requested,
+            only_stranded=local,
         )
     except Exception as exc:
         if requested:
@@ -25253,6 +25266,8 @@ def _budget_retry_argv(
     grid_mm: float | None,
     staged: Path,
     report_map: dict[str, Path] | None = None,
+    pcb: Path | None = None,
+    extra: list[str] | None = None,
 ) -> list[str]:
     """Argv for the one-shot coarser-grid retry (Issue #9620).
 
@@ -25267,6 +25282,10 @@ def _budget_retry_argv(
       retry can never chain another retry.
     * ``-o`` / ``--output`` is replaced with the staging path, so the first
       result stays untouched until the retry is judged better.
+    * ``pcb`` (Issue #11375): the positional input is replaced with the given
+      board, so a local retry reads the board the first pass just wrote.
+    * ``extra`` (Issue #11375): further options, inserted before any
+      end-of-options delimiter (``--nets`` for the local plane-site retry).
     * ``--lint-gate`` / ``--lint-gate-waivers`` / ``--lint-gate-strict`` are
       dropped: the OUTER run's gate (which finishes after this pass) judges
       whatever board ends up at ``--output``, promoted or not.
@@ -25330,12 +25349,19 @@ def _budget_retry_argv(
     out: list[str] = []
     grid_set = False
     output_set = False
+    pcb_set = False
     i = 0
     while i < len(head):
         tok = head[i]
         res = _resolve(tok)
         if res is None:
-            out.append(tok)
+            # ``pcb`` is the parser's only positional, so the first
+            # non-option token is the input board.
+            if pcb is not None and not pcb_set:
+                out.append(str(pcb))
+                pcb_set = True
+            else:
+                out.append(tok)
             i += 1
             continue
         dest, takes_value, inline, _ = res
@@ -25376,9 +25402,10 @@ def _budget_retry_argv(
         out.extend(["--grid", f"{grid_mm:g}"])
     if not output_set:
         out.extend(["-o", str(staged)])
-    # Appended BEFORE any end-of-options delimiter, which (with everything
-    # after it) is preserved verbatim.
-    return out + tail
+    # ``extra`` and anything after an end-of-options delimiter: the extra
+    # options go BEFORE the delimiter, which (with everything after it) is
+    # preserved verbatim.
+    return out + list(extra or ()) + tail
 
 
 def _chain_budget_coarser_pass(args, argv: list[str] | None, result: int) -> int:
@@ -25655,11 +25682,61 @@ def _chain_stranded_plane_pass(args, argv, result: int, started: float) -> int:
             *(net.net_name for net in (*checked.incomplete, *checked.unrouted, *checked.stranded)),
         ]
 
+    # Issue #11375: replaying the whole board costs a second full route (board
+    # 03 arm C: as long as the first pass) to move the few tracks that box the
+    # pad in -- there, one 0.8 mm jog on a single net.  Re-route only the nets
+    # whose copper can block a reserved site, on the board just written, with
+    # the site reserved; the replay stays as the fallback.
+    blockers = _stranded_plane_blockers(output, pads, args)
+    refusal = _chain_coupled_routing_refusal(args, sorted(blockers)) if blockers else None
+    if blockers and refusal is None:
+        if not getattr(args, "quiet", False):
+            print(
+                f"\n--- Re-routing the nets blocking the exhausted plane stitch "
+                f"site(s) of {', '.join(sorted(pads))}, site reserved: "
+                f"{', '.join(sorted(blockers))} ---"
+            )
+        local = _stage_route_retry(
+            args, argv, result, output, sorted(pads), remaining, plane_pads=pads, rip_nets=blockers
+        )
+        if local != result:
+            return local
+    elif refusal and not getattr(args, "quiet", False):
+        print(f"\n--- Local plane-site retry skipped ({refusal}); whole-board retry ---")
+
     if not getattr(args, "quiet", False):
         print(
             f"\n--- Reserving exhausted plane stitch sites before retry: {', '.join(sorted(pads))} ---"
         )
     return _stage_route_retry(args, argv, result, output, sorted(pads), remaining, plane_pads=pads)
+
+
+def _stranded_plane_blockers(board: Path, pads: frozenset[str], args) -> frozenset[str]:
+    """Signal nets whose copper can block a reserved site for ``pads`` (#11375).
+
+    :func:`kicad_tools.router.plane_via_sites.plane_site_blockers` over the
+    written board, at the reservation's own via and clearance.  Advisory: an
+    unreadable board names nothing, and the whole-board replay follows.
+    """
+    try:
+        from kicad_tools.cli.stitch_cmd import find_all_plane_nets
+        from kicad_tools.core.sexp_file import load_pcb
+        from kicad_tools.router.plane_via_sites import PlaneViaSiteRules, plane_site_blockers
+        from kicad_tools.schema.pcb import PCB
+
+        return plane_site_blockers(
+            PCB.load(board),
+            pads,
+            plane_nets=find_all_plane_nets(load_pcb(board)),
+            via_diameter=max(
+                float(getattr(args, "via_diameter", None) or 0.0), PlaneViaSiteRules.via_diameter
+            ),
+            clearance=max(
+                float(getattr(args, "clearance", None) or 0.0), PlaneViaSiteRules.clearance
+            ),
+        )
+    except Exception:
+        return frozenset()
 
 
 def _stage_route_retry(
@@ -25672,15 +25749,27 @@ def _stage_route_retry(
     *,
     retry_grid: float | None = None,
     plane_pads: frozenset[str] = frozenset(),
+    rip_nets: frozenset[str] = frozenset(),
 ) -> int:
-    """Run one candidate against fresh input and publish its board and reports atomically."""
+    """Run one candidate against fresh input and publish its board and reports atomically.
+
+    With ``rip_nets`` (Issue #11375) the candidate is LOCAL: the inner run reads
+    the board the first pass just wrote and re-routes only those nets
+    (``--nets``) around the reserved ``plane_pads`` sites, every other net
+    being retained as a fixed obstacle.  Without it the input is the
+    operator's original board.
+    """
     from kicad_tools.router.stuck_classifier import _search_failures_sidecar_path
 
     from .route_deadline import CONTROL_ENV
 
     quiet = bool(getattr(args, "quiet", False))
-    kind = "plane-sites" if plane_pads else "coarser"
-    label = "Plane-site retry" if plane_pads else "Coarser-grid retry"
+    kind = "plane-local" if rip_nets else ("plane-sites" if plane_pads else "coarser")
+    label = (
+        "Local plane-site retry"
+        if rip_nets
+        else ("Plane-site retry" if plane_pads else "Coarser-grid retry")
+    )
     # Issue #9620 review: staging lives in a private per-invocation directory
     # (unique, dot-prefixed) -- a ``<stem>.coarser*`` glob next to -o matched
     # unrelated files (an input named ``board.coarser.kicad_pcb`` was deleted
@@ -25688,7 +25777,22 @@ def _stage_route_retry(
     stage_dir = _fresh_staging_dir(output, kind)
     staged = stage_dir / output.name
     staged_reports: dict[str, Path] = {}
-    retry_argv = _budget_retry_argv(argv, retry_grid, staged, staged_reports)
+    if rip_nets and getattr(args, "_grid_selection", None) == "auto":
+        # The site planner quantizes its candidates to the grid, and the auto
+        # selector -- seeing only the re-routed nets -- picks a coarser pitch
+        # than the one the first pass planned on (board 03: 0.127 mm for two
+        # nets against 0.05 mm for the board), too coarse to seat the via.
+        # Plan on the first pass's own coarse grid.
+        with contextlib.suppress(TypeError, ValueError):
+            retry_grid = float(args.grid)
+    retry_argv = _budget_retry_argv(
+        argv,
+        retry_grid,
+        staged,
+        staged_reports,
+        pcb=output if rip_nets else None,
+        extra=["--nets", ",".join(sorted(rip_nets))] if rip_nets else None,
+    )
     # The effective report stages in its DESTINATION filesystem (Issue #9620
     # review), so the staging directory's removal does not own it.
     staged_report_paths = list(staged_reports.values())
