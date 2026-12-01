@@ -18,6 +18,13 @@ name: Nightly Board 05 Unattended Route
 # heaviest route in the fleet. Scheduled daily and dispatchable; not a
 # required check. Per-seed results and which outcomes depend on host load:
 # docs/research/board-05-unattended-route.md.
+#
+# A failed scheduled run files nothing by itself, so the only signal is a red
+# badge nobody reads: this route was red for 26 straight nights (2026-11-03..
+# 11-28 -- a deterministic `kct check --mfr jlcpcb` finding on the routed
+# board, every net complete, cleared by the router fixes merged 11-28/29)
+# with no tracked owner (Issue #11359). The file-failure-issue job below opens
+# or updates one deduped issue on failure; it is not auto-closed on recovery.
 
 on:
   schedule:
@@ -143,3 +150,55 @@ jobs:
             /tmp/board05-unattended/seed-*/evidence/
           retention-days: 30
           if-no-files-found: warn
+
+  # Issue #11359: a failed scheduled run otherwise has no reader. Open or
+  # update ONE deduped tracking issue -- ecosystem-drift.yml's open-or-comment
+  # recipe. The issues scope is granted to this job alone; the route job above
+  # stays contents: read. Not auto-closed on recovery.
+  file-failure-issue:
+    name: File or update the failure issue
+    needs: [unattended-route]
+    if: failure()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - name: Open or comment on the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TITLE="Nightly Board 05 unattended route failed"
+          BODY_FILE="$RUNNER_TEMP/failure-issue.md"
+          {
+            echo "The scheduled **Nightly Board 05 Unattended Route** run"
+            echo "[${GITHUB_RUN_ID}](${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID})"
+            echo "failed at \`${GITHUB_SHA}\`."
+            echo
+            echo "Read each seed's verdict table and the uploaded"
+            echo "\`board05-unattended-seed-*\` artifacts before assuming a"
+            echo "regression: a red run with every net complete and DRC/ERC/LVS"
+            echo "clean, failing only \`kct check --mfr jlcpcb\`, is a"
+            echo "manufacturing-rule finding, not a host-load signal. Which"
+            echo "outcomes depend on load:"
+            echo "\`docs/research/board-05-unattended-route.md\`."
+            echo
+            echo "Filed by \`nightly-board-05-unattended.yml\` (Issue #11359)."
+          } > "$BODY_FILE"
+
+          # Dedupe against OPEN issues only: a same-titled closed issue means
+          # an earlier failure was resolved, so a recurrence files fresh.
+          EXISTING=$(gh issue list --state open --search "$TITLE in:title" \
+            --json number --jq '.[0].number // empty')
+
+          if [ -n "$EXISTING" ]; then
+            # --body-file is correct here; `--body @path` would post the
+            # literal string "@path".
+            gh issue comment "$EXISTING" --body-file "$BODY_FILE"
+            echo "Updated existing issue #$EXISTING"
+          else
+            gh issue create --title "$TITLE" --body-file "$BODY_FILE" \
+              --label "loom:triage"
+          fi
