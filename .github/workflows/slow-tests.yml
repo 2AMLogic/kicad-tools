@@ -481,6 +481,11 @@ jobs:
       - name: Open or update the tracking issue
         env:
           GH_TOKEN: ${{ github.token }}
+          # This job has no checkout, so the step runs in an empty workspace.
+          # `gh issue create` / `gh issue comment` resolve the repository from
+          # the current directory's git remote and exit 1 there ("fatal: not a
+          # git repository") unless it is named; GH_REPO names it for both.
+          GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           HEAD_SHA: ${{ github.sha }}
           CRON: ${{ github.event.schedule }}

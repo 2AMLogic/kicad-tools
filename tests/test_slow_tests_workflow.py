@@ -25,6 +25,10 @@ than matching their text (same approach as ``test_ci_merge_group_invariants``):
 * The signal holds its grants (``actions: read`` for the run's job list,
   ``issues: write`` for the filing) job-locally only, dedups on an exact
   title and never posts a literal ``@path`` body.
+* The signal names the repository for ``gh``. The job has no checkout, so
+  its step runs in an empty workspace where ``gh issue create`` /
+  ``gh issue comment`` cannot resolve a repository from a git remote; both
+  branches are run from an empty directory against a stub ``gh``.
 
 Out of scope: the pytest invocation itself (``-m slow`` selection, timeouts,
 xdist) and the two board-07 ratchets' logic.
@@ -32,7 +36,10 @@ xdist) and the two board-07 ratchets' logic.
 
 from __future__ import annotations
 
+import os
 import re
+import shutil
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -305,3 +312,195 @@ def test_signal_lists_only_non_success_jobs_excluding_itself(
     # else -- `failure`, `cancelled` (timeout), `skipped` -- is listed.
     assert 'select(.conclusion != null and .conclusion != "success")' in step
     assert 'if [ -z "$failed" ]' in step
+
+
+# --- the signal step in an empty runner workspace ---------------------------
+
+REPOSITORY = "2AMLogic/kicad-tools"
+TRACKER_TITLE = "Slow Tests scheduled run is failing"
+FAILED_JOBS = "- **Slow / Benchmark Tests**: `failure`"
+
+#: A stand-in for ``gh`` on PATH. ``gh api`` answers the step's two reads
+#: (both name the repository in the URL, so they never needed a checkout) with
+#: the post-``--jq`` text. ``gh issue ...`` models the one rule under test, as
+#: observed with GitHub CLI 2.103.3 (PR #11370 review): with no ``GH_REPO`` and
+#: no ``-R``/``--repo`` the repository comes from the current directory's git
+#: remote, and outside a git repository the command exits 1.
+GH_STUB = r"""#!/usr/bin/env bash
+set -euo pipefail
+case "${1:-}" in
+  api)
+    for arg in "$@"; do
+      case "$arg" in
+        repos/"$STUB_EXPECT_REPO"/actions/runs/*/jobs*) printf '%s\n' "$STUB_FAILED_JOBS"; exit 0 ;;
+        repos/"$STUB_EXPECT_REPO"/issues\?*) printf '%s' "$STUB_OPEN_ISSUES"; exit 0 ;;
+      esac
+    done
+    echo "gh stub: unexpected api call: $*" >&2
+    exit 64
+    ;;
+  issue)
+    repo="${GH_REPO:-}"
+    body=""
+    prev=""
+    for arg in "$@"; do
+      case "$prev" in
+        -R|--repo) repo="$arg" ;;
+        --body-file) body="$arg" ;;
+      esac
+      case "$arg" in
+        --repo=*) repo="${arg#--repo=}" ;;
+      esac
+      prev="$arg"
+    done
+    if [ -z "$repo" ]; then
+      if ! git rev-parse --git-dir >/dev/null 2>&1; then
+        echo "failed to run git: fatal: not a git repository (or any of the parent directories): .git" >&2
+        exit 1
+      fi
+      repo="<from the git remote>"
+    fi
+    printf '%s\t%s\n' "$repo" "$*" >> "$STUB_LOG"
+    cp "$body" "$STUB_LOG.body"
+    ;;
+  *)
+    echo "gh stub: unexpected command: $*" >&2
+    exit 64
+    ;;
+esac
+"""
+
+
+def _signal_step(workflow: dict[str, Any]) -> dict[str, Any]:
+    steps = workflow["jobs"][SIGNAL_JOB]["steps"]
+    assert len(steps) == 1, "the signal job grew a step; revisit the empty-workspace tests"
+    step: dict[str, Any] = steps[0]
+    return step
+
+
+def _run_signal_step(
+    workflow: dict[str, Any],
+    tmp_path: Path,
+    open_issues: str,
+    *,
+    drop_env: tuple[str, ...] = (),
+) -> tuple[subprocess.CompletedProcess[str], list[list[str]], str]:
+    """Run the signal step's script as the runner does, from an empty directory.
+
+    Returns the completed process, the ``gh issue`` calls the stub accepted
+    (``[repository, argv]`` each) and the body file the last one posted.
+    """
+    bash = shutil.which("bash")
+    assert bash is not None, "bash is required to run the workflow step"
+    step = _signal_step(workflow)
+
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    stub = bin_dir / "gh"
+    stub.write_text(GH_STUB)
+    stub.chmod(0o755)
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    runner_temp = tmp_path / "runner-temp"
+    runner_temp.mkdir()
+    log = tmp_path / "gh-issue-calls.tsv"
+
+    context = {
+        "github": {
+            "token": "placeholder-token",
+            "repository": REPOSITORY,
+            "server_url": "https://github.com",
+            "run_id": "46668488737",
+            "sha": "0" * 40,
+            "event": {"schedule": "0 3 * * *"},
+        }
+    }
+    # Only what the runner provides plus the step's own `env:` -- never the
+    # host environment, which may carry a GH_REPO of its own.
+    env = {
+        "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}",
+        "HOME": str(tmp_path),
+        # Repository discovery must not climb out of the empty workspace.
+        "GIT_CEILING_DIRECTORIES": str(tmp_path),
+        "GITHUB_ACTIONS": "true",
+        "GITHUB_REPOSITORY": REPOSITORY,
+        "GITHUB_RUN_ID": "46668488737",
+        "RUNNER_TEMP": str(runner_temp),
+        "STUB_EXPECT_REPO": REPOSITORY,
+        "STUB_FAILED_JOBS": FAILED_JOBS,
+        "STUB_OPEN_ISSUES": open_issues,
+        "STUB_LOG": str(log),
+    }
+    env.update({name: _interpolate(str(value), context) for name, value in step["env"].items()})
+    for name in drop_env:
+        env.pop(name, None)
+
+    script = tmp_path / "step.sh"
+    script.write_text(step["run"])
+    # The runner's default `bash` shell for a `run:` step.
+    result = subprocess.run(
+        [bash, "--noprofile", "--norc", "-eo", "pipefail", str(script)],
+        cwd=workspace,
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    assert list(workspace.iterdir()) == [], "the step must not need or create workspace files"
+    calls = [line.split("\t", 1) for line in log.read_text().splitlines()] if log.exists() else []
+    body_file = Path(f"{log}.body")
+    return result, calls, body_file.read_text() if body_file.exists() else ""
+
+
+#: Open issues as the step's exact-title lookup receives them (post-``--jq``).
+NO_TRACKER = "11367\tSlow tests: 12 failing sections\n"
+OPEN_TRACKER = NO_TRACKER + f"11999\t{TRACKER_TITLE}\n"
+
+
+def test_signal_step_names_the_repository_for_gh(workflow: dict[str, Any]) -> None:
+    # No checkout in this job: without GH_REPO the two `gh issue` writes have
+    # no repository to act on and exit 1 after the reads already succeeded.
+    assert _signal_step(workflow)["env"]["GH_REPO"] == "${{ github.repository }}"
+
+
+def test_signal_creates_the_tracker_from_an_empty_workspace(
+    workflow: dict[str, Any], tmp_path: Path
+) -> None:
+    result, calls, body = _run_signal_step(workflow, tmp_path, NO_TRACKER)
+    assert result.returncode == 0, result.stderr
+    assert len(calls) == 1
+    repo, argv = calls[0]
+    assert repo == REPOSITORY
+    assert argv.startswith(f"issue create --title {TRACKER_TITLE} --body-file ")
+    assert argv.endswith("--label loom:triage")
+    assert FAILED_JOBS in body
+    assert "<!-- slow-tests-signal run=46668488737 -->" in body
+
+
+def test_signal_comments_on_the_open_tracker_from_an_empty_workspace(
+    workflow: dict[str, Any], tmp_path: Path
+) -> None:
+    result, calls, body = _run_signal_step(workflow, tmp_path, OPEN_TRACKER)
+    assert result.returncode == 0, result.stderr
+    assert len(calls) == 1
+    repo, argv = calls[0]
+    assert repo == REPOSITORY
+    assert argv.startswith("issue comment 11999 --body-file ")
+    assert FAILED_JOBS in body
+    assert "Updated tracking issue #11999" in result.stdout
+
+
+@pytest.mark.parametrize("open_issues", [NO_TRACKER, OPEN_TRACKER], ids=["create", "comment"])
+def test_without_a_named_repository_both_branches_fail_in_an_empty_workspace(
+    workflow: dict[str, Any], tmp_path: Path, open_issues: str
+) -> None:
+    """Control: the two tests above are not vacuous.
+
+    With ``GH_REPO`` removed (the step as first reviewed) the reads still
+    succeed and the write exits 1, in both branches, filing nothing.
+    """
+    result, calls, _ = _run_signal_step(workflow, tmp_path, open_issues, drop_env=("GH_REPO",))
+    assert result.returncode == 1
+    assert "not a git repository" in result.stderr
+    assert calls == []
