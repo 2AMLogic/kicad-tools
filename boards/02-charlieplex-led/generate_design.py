@@ -245,25 +245,75 @@ def _canonicalize_copper(routed_path: Path) -> None:
     """
     import uuid as uuidlib
 
-    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.sexp import SExp, parse_file, serialize_sexp
 
-    def key(seg):
+    doc = parse_file(routed_path)
+    segment_indices = [i for i, child in enumerate(doc.children) if child.name == "segment"]
+    if not segment_indices:
+        return
+
+    net_numbers: dict[str, int] = {}
+    for child in doc.children:
+        if child.name == "net":
+            num = child.get_int(0)
+            name = child.get_string(1)
+            if num is not None and name is not None:
+                net_numbers[name] = num
+
+    def key(node: SExp) -> tuple[str, int, float, float, float, float, float]:
+        layer_node = node.find_child("layer")
+        if layer_node is not None:
+            layer = layer_node.get_string(0) or ""
+        elif (layers_node := node.find_child("layers")) is not None:
+            layer = next(
+                (
+                    name
+                    for i in range(len(layers_node.values))
+                    if (name := layers_node.get_string(i)) and name.endswith(".Cu")
+                ),
+                "",
+            )
+        else:
+            layer = ""
+        net_node = node.find_child("net")
+        net_num = net_node.get_int(0) if net_node is not None else None
+        if net_num is None and net_node is not None:
+            net_num = net_numbers.get(net_node.get_string(0) or "", 0)
+        start_node = node.find_child("start")
+        start_x = (start_node.get_float(0) if start_node is not None else None) or 0.0
+        start_y = (start_node.get_float(1) if start_node is not None else None) or 0.0
+        end_node = node.find_child("end")
+        end_x = (end_node.get_float(0) if end_node is not None else None) or 0.0
+        end_y = (end_node.get_float(1) if end_node is not None else None) or 0.0
+        width_node = node.find_child("width")
+        width = (width_node.get_float(0) if width_node is not None else None) or 0.0
         return (
-            seg.layer,
-            seg.net_number,
-            round(seg.start[0], 6),
-            round(seg.start[1], 6),
-            round(seg.end[0], 6),
-            round(seg.end[1], 6),
-            seg.width,
+            layer,
+            net_num or 0,
+            round(start_x, 6),
+            round(start_y, 6),
+            round(end_x, 6),
+            round(end_y, 6),
+            width,
         )
 
-    pcb = PCB.load(str(routed_path))
-    ordered = sorted(pcb.segments, key=key)
-    pcb.segments[:] = ordered
-    for index, seg in enumerate(ordered):
-        seg.uuid = str(uuidlib.uuid5(uuidlib.NAMESPACE_OID, f"board02-copper:{index}:{key(seg)}"))
-    pcb.save(str(routed_path))
+    ordered = sorted((doc.children[i] for i in segment_indices), key=key)
+    for idx, seg_node in zip(segment_indices, ordered, strict=True):
+        doc.children[idx] = seg_node
+    for index, seg_node in enumerate(ordered):
+        canonical_uuid = str(
+            uuidlib.uuid5(uuidlib.NAMESPACE_OID, f"board02-copper:{index}:{key(seg_node)}")
+        )
+        uuid_node = seg_node.find_child("uuid")
+        if uuid_node is None:
+            uuid_node = seg_node.find_child("tstamp")
+        if uuid_node is not None and uuid_node.get_atoms():
+            uuid_node.set_atom(0, canonical_uuid)
+        elif uuid_node is not None:
+            uuid_node.append(SExp.quoted_atom(canonical_uuid))
+        else:
+            seg_node.append(SExp.list("uuid", SExp.quoted_atom(canonical_uuid)))
+    routed_path.write_text(serialize_sexp(doc))
 
 
 def _restamp_uuids(routed_path: Path) -> None:
