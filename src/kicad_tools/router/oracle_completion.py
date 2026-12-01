@@ -2346,6 +2346,16 @@ class PourLinkCloser:
         a path the net-class agreement audit judges a pad escape
         (:func:`~kicad_tools.validate.rules.netclass_agreement.pad_escape_lands`).
         Nothing is written below the class width beyond that reach.
+
+        Issue #11374: a pad wider than the neck can also leave along an
+        off-centre exit line, so once every centre ray is dead the same probe
+        runs from origins sampled across the pad's width (nearest the centre
+        first).  Board 04's C11.2 (1.0 mm land) has no centre exit at all --
+        C15.1 sits 0.10 mm left of its axis and the OSC_IN escape 0.30 mm
+        right -- and only the line 0.30 mm off centre reaches the back-side
+        plane.  The probed leg is judged outside the pad's own land only: the
+        copper inside it is the pad's, and a neighbour that already clears the
+        pad cannot be crowded by it.
         """
         from shapely.geometry import LineString, Point
         from shapely.ops import unary_union
@@ -2373,9 +2383,6 @@ class PourLinkCloser:
         centre = Point(cx, cy)
         if not land.covers(centre):
             return None
-        start = LinkTerminal(
-            pad_terminal.label, pad_terminal.point, {pad_layer: centre.buffer(0.01)}
-        )
         targets = {
             layer: geom
             for layer, geom in target.layers.items()
@@ -2407,48 +2414,82 @@ class PourLinkCloser:
                 return None
             return route
 
-        dead: set[int] = set()  # rays the neck-width leg can no longer leave along
-        for k in range(1, int(reach / g) + 2):
-            step = round(k * g, 2)
-            for r, (dx, dy) in enumerate(
-                ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
-            ):
-                if r in dead:
-                    continue
-                cand = (round(cx + dx * step, 2), round(cy + dy * step, 2))
-                if math.hypot(cand[0] - cx, cand[1] - cy) > reach:
-                    dead.add(r)
-                    continue
-                leg = LineString([(cx, cy), cand])
-                if any(mask.intersects(leg) for mask in leg_masks):
-                    dead.add(r)
-                    continue
-                point = Point(cand)
-                if own is not None and own.covers(point):
-                    landing = LinkTerminal("neck:land", cand, {pad_layer: point.buffer(0.01)})
-                    route = accepted(
-                        route_link(
-                            pcb,
-                            net_number,
-                            net,
-                            start,
-                            landing,
-                            neck_rules,
-                            model=model,
-                            allowed_layers=(pad_layer,),
-                        )
-                    )
-                    if route is not None:
-                        return route
-                if any(mask.covers(point) for mask in via_masks):
-                    continue
-                for layer, geom in other.items():
-                    if not geom.covers(point):
+        rays = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
+
+        def probe(origin: tuple[float, float]) -> Any | None:
+            """The nearest legal landing on a ray from ``origin``, or ``None``."""
+            ox, oy = origin
+            start = LinkTerminal(
+                pad_terminal.label, origin, {pad_layer: Point(origin).buffer(0.01)}
+            )
+            dead: set[int] = set()  # rays the neck-width leg can no longer leave along
+            for k in range(1, int(reach / g) + 2):
+                step = round(k * g, 2)
+                for r, (dx, dy) in enumerate(rays):
+                    if r in dead:
                         continue
-                    landing = LinkTerminal("neck:via", cand, {layer: point.buffer(0.01)})
-                    route = accepted(
-                        route_link(pcb, net_number, net, start, landing, neck_rules, model=model)
-                    )
+                    cand = (round(ox + dx * step, 2), round(oy + dy * step, 2))
+                    if math.hypot(cand[0] - ox, cand[1] - oy) > reach:
+                        dead.add(r)
+                        continue
+                    leg = LineString([origin, cand]).difference(land)
+                    if not leg.is_empty and any(mask.intersects(leg) for mask in leg_masks):
+                        dead.add(r)
+                        continue
+                    point = Point(cand)
+                    if own is not None and own.covers(point):
+                        landing = LinkTerminal("neck:land", cand, {pad_layer: point.buffer(0.01)})
+                        route = accepted(
+                            route_link(
+                                pcb,
+                                net_number,
+                                net,
+                                start,
+                                landing,
+                                neck_rules,
+                                model=model,
+                                allowed_layers=(pad_layer,),
+                            )
+                        )
+                        if route is not None:
+                            return route
+                    if any(mask.covers(point) for mask in via_masks):
+                        continue
+                    for layer, geom in other.items():
+                        if not geom.covers(point):
+                            continue
+                        landing = LinkTerminal("neck:via", cand, {layer: point.buffer(0.01)})
+                        route = accepted(
+                            route_link(
+                                pcb, net_number, net, start, landing, neck_rules, model=model
+                            )
+                        )
+                        if route is not None:
+                            return route
+            return None
+
+        route = probe((cx, cy))
+        if route is not None:
+            return route
+        # Issue #11374: the pad's other exit lines, at the writer's pitch, as
+        # far out as a neck-wide leg still lies within the land's extent.
+        bounds = land.bounds
+        spans = (
+            (bounds[2] - bounds[0]) / 2 - neck / 2,
+            (bounds[3] - bounds[1]) / 2 - neck / 2,
+        )
+        for k in range(1, int(max(spans) / g) + 1):
+            offset = round(k * g, 2)
+            for axis in (0, 1):
+                if offset > spans[axis]:
+                    continue
+                for sign in (1, -1):
+                    shifted = [cx, cy]
+                    shifted[axis] = round(shifted[axis] + sign * offset, 2)
+                    origin = (shifted[0], shifted[1])
+                    if not land.covers(Point(origin)):
+                        continue
+                    route = probe(origin)
                     if route is not None:
                         return route
         return None
