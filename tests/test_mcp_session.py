@@ -814,7 +814,7 @@ class TestDRCDeltaWithViolations:
         assert detail.severity == "error"
         assert "Clearance" in detail.message
         assert sorted(detail.components) == ["R1-1", "R2-1"]
-        assert detail.location == (24.49, 20.0)
+        assert detail.location == pytest.approx((24.49, 20.0), abs=1e-6, rel=0)
 
         rollback_session(session_id)
 
