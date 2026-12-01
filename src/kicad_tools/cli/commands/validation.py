@@ -146,6 +146,10 @@ def run_place_silk_refs_command(args) -> int:
     from ..place_silk_refs_cmd import main as place_silk_refs_main
 
     sub_argv = [args.pcb]
+    if getattr(args, "record_positions", None) is not None:
+        sub_argv.extend(["--record-positions", args.record_positions])
+    if getattr(args, "restore_positions", None) is not None:
+        sub_argv.extend(["--restore-positions", args.restore_positions])
     if getattr(args, "mfr", None):
         sub_argv.extend(["--mfr", args.mfr])
     if getattr(args, "layers", None) is not None:

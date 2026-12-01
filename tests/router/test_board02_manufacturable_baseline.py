@@ -11,9 +11,14 @@ Baseline measurement at HEAD (worst-of-3 across seeds 42/43/44 with
 - **Routed: 8/8 signal nets (100%)** -- LINE_A-D + NODE_A-D
 - **Connected pads: 34/34 (100%)** including GND/VCC via auto-pour
 - **DRC: 0 errors, 0 warnings** at ``jlcpcb-tier1`` profile
-- **Deterministic output**: 22 routes / 16 vias / 317.94mm total
+- **Deterministic output**: 22 routes / 16 vias / 319.01mm total
   length identical across seeds 42/43/44 -- this small 2-layer board
-  has fully converged.  (318.87mm / 20 vias before the Issue #9424
+  has fully converged.  (317.94mm / 81 segments before the Issue #9424
+  leaving-leg slide re-baseline: ``pad_exit_slides`` swaps the diagonal
+  and the axis stub of NODE_B's two-leg chain into D7 pad 2, so the
+  diagonal enters the pad at 45 degrees instead of ending on the
+  same-net trunk, +1.073 mm; see the 2026-12-01 #9424 note in
+  ``test_routing_output_deterministic_across_seeds``.)  (318.87mm / 20 vias before the Issue #9424
   via mask-opening guard re-baseline: with a manufacturer mask policy
   the A* via check refuses a seat whose ring crosses an own-net SMD
   pad's solder-mask opening, five of the eight signal nets re-route
@@ -1118,7 +1123,40 @@ def test_routing_output_deterministic_across_seeds(unrouted_pcb_path: Path) -> N
     # not a regression: via seats the old pin encoded are the defect the
     # #9424 guard exists to refuse, and every gate the old pin passed is
     # still clean.
-    EXPECTED_LENGTH = 317.94
+    #
+    # Re-baselined 2026-12-01 for Issue #9424 (the leaving-leg slide,
+    # ``optimizer.mask_entry.pad_exit_slides``; attributed by routing
+    # this command at the parent with only ``mask_entry.py`` and
+    # ``trace.py`` reverted, which measures (22, 81, 16, 317.94) exactly,
+    # and at the final tree, which measures (22, 82, 16, 319.01), with
+    # the one re-seat logged in the route's worker process).  The repair
+    # swaps the two legs of a chain whose axis stub enters its pad and
+    # whose 45 degree leg bends at the stub's end inside the mask rule's
+    # reach of the opening, so the diagonal enters the pad at 45 degrees.
+    # On this board that is NODE_B's two-leg chain from the (143.1, 86.9)
+    # junction to D7 pad 2: the 0.9 mm diagonal (143.1, 86.9) ->
+    # (142.2, 86.0) and the 0.7 mm stub (142.2, 86.0) -> (141.5, 86.0)
+    # become the 0.7 mm leg (143.1, 86.9) -> (142.4, 86.9) and the 0.9 mm
+    # diagonal (142.4, 86.9) -> (141.5, 86.0).  That diagonal used to end
+    # on the same-net trunk (141.5, 86.0) -> (147.5, 86.0), whose
+    # reconcile squared the acute T-entry into the vertical
+    # (143.1, 86.0) -> (143.1, 86.9); it now ends in the pad itself, so
+    # there is no T-entry to square and the copper is 1.073 mm longer
+    # (NODE_B 57.431 -> 58.504 mm, 22 -> 23 segments).  Measured
+    # 2026-12-01 on Linux-x86_64 (native ext 1.0.0 build 81, Python
+    # 3.12, pinned kicad-cli 10.0.6 image): seeds 42/43/44 all yield
+    # (22, 82, 16, 319.01); the 16 via positions and the other 21 routes
+    # are identical.  Physical acceptance on the final-tree seed-42
+    # board: native kicad-cli pcb drc --refill-zones on the pinned image
+    # reports 0 violations and 0 unconnected items (the 317.94 board
+    # too); ``test_drc_clean_at_jlcpcb_tier1`` passes on this output; and
+    # ``kct check --mfr jlcpcb-tier1`` on the same image reports
+    # mask_to_copper 0 errors / 0 warnings before and after, with one
+    # more own-pad-entry info (52 -> 53), 27 -> 27 warnings overall.  The
+    # new copper is the repair's intended shape, not a regression: the
+    # diagonal's end sat 0.100 mm from the pad's mask opening, inside
+    # the rule's 0.09 mm clearance plus its construction budget.
+    EXPECTED_LENGTH = 319.01
     # Re-baselined 2026-09-14 for Issue #5201: the escape router
     # (``EscapeRouter.via_in_pad_supported``) previously resolved
     # via-in-pad eligibility from the bare ``MfrLimits`` capability
@@ -1209,6 +1247,9 @@ def test_routing_output_deterministic_across_seeds(unrouted_pcb_path: Path) -> N
     # #9424 (the via mask-opening guard, native build 80): 90 -> 80 observed
     # on Linux-x86_64 (five signal nets re-route around refused via seats,
     # 20 -> 16 vias; see the #9424 note under EXPECTED_LENGTH), band unchanged.
+    # #9424 (the leaving-leg slide): 81 -> 82 observed on Linux-x86_64
+    # (NODE_B's two-leg chain into D7 pad 2 takes the 45 degree entry;
+    # see the 2026-12-01 #9424 note under EXPECTED_LENGTH), band unchanged.
     EXPECTED_SEGMENTS_RANGE = (60, 240)
     got_routes, got_segments, got_vias, got_length = ref
     exact = (got_routes, got_vias, got_length)

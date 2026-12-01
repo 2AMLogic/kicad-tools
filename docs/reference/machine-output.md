@@ -728,6 +728,18 @@ changed-net/peer pairs the selection leaves without a measurement. Shapes:
 |---|---|
 | `creepage-coverage` | Success: `{"command": "creepage-coverage", "old", "new", "fail_on_missing", "states": [name, …], "peer_groups": {group: [net, …]}, "changed_nets": [net, …], "required_pairs": [[changed net, peer], …], "required_pair_count", "requested_pair_count", "missing_pairs": [{nets: [changed net, peer], reason, states: [name, …], detail}], "missing_pair_count", "complete", "success": true}` — `reason` is exactly one of `not_requested`, `missing_voltage`, `absent_conductor`; `states` lists the selected states the reason applies to (every state for the first and last, the states lacking a potential for `missing_voltage`; `[]` when no `--state` was given). `success` reports that the check ran; the verdict is `complete`, and the exit code follows `fail_on_missing` (0 unless a pair is missing **and** the flag was given, then 2). Failure: `{"command": "creepage-coverage", "error", "success": false}` with exit 1 |
 
+### `kct creepage-compare` document
+
+`kct creepage-compare BEFORE AFTER [--fail-on-unavailable] [--format text|json]`
+(Issue #11268) diffs two saved `kct creepage --format json` reports of a board
+revision -- the pairs it resolved, made fail or pushed further under their
+requirement -- and measures nothing: no board is read, no census is re-run.
+Shapes:
+
+| Command | Document |
+|---|---|
+| `creepage-compare` | Success: `{"command": "creepage-compare", "before", "after", "fail_on_unavailable", "comparable", "comparable_reasons": [token, …], "assumption_diffs": [{key, reason, before, after}], "scope": {before: {mode, requested_pair_count}, after: {mode, requested_pair_count}, "differs"}, "before_summary": {pair_count, failing_net_pair_count}, "after_summary": {pair_count, failing_net_pair_count}, "creepage": block, "clearance": block, "regression", "unavailable_count", "success": true}` — a block is `{metric, scored, failing_before, failing_after, resolved: [entry, …], newly_failing: [entry, …], worsened: [entry, …], improved: [entry, …], unavailable: [entry, …], unchanged_failing}`, and `scored` is false when neither report carries that metric's requirement (a manual `--min` census never thresholds clearance). An entry is `{metric, net_a, net_b, kind, relationship, before: side, after: side}` with `side` = `{layer, measured_mm, required_mm, margin_mm, item_a, item_b, waived, [footprint, pads]}` or `null` on a side that did not measure the pair; an `unavailable` entry adds `reason` (exactly one of `requirement_differs`, `not_measured_before`, `not_measured_after`, `standard_differs`, `voltage_map_differs`) and `detail`. `scope.mode` is `full_census` or `selected_pairs`. `success` reports that the comparison ran; the verdict is `regression`, and the exit code is 2 when it is true, or when a comparison is unavailable **and** the flag was given, else 0. Failure: `{"command": "creepage-compare", "error", "success": false}` with exit 1 |
+
 
 ## Findings: the shared, versioned locator shape
 

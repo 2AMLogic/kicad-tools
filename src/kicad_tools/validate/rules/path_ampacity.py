@@ -986,7 +986,9 @@ class PathAmpacityRule(DRCRule):
             )
             if failed:
                 self._fold_status(screening, PULSE_FUSING_FAILURE)
-            self._record_membership(memberships, resolution, thermal, elements, group_rows)
+            self._record_membership(
+                memberships, resolution, thermal, elements, group_rows, pulse_failures
+            )
 
         if self.cases:
             self._check_cases(
@@ -1025,6 +1027,7 @@ class PathAmpacityRule(DRCRule):
         thermal: ThermalDesignCurrent,
         elements: Sequence[_WidthRow],
         group_rows: Sequence[tuple[ParallelGroup, _WidthRow]],
+        pulse_failures: Sequence[_PulseFailure],
     ) -> None:
         """Note every authored track one resolved path judges, and how (Issue #11194).
 
@@ -1038,6 +1041,11 @@ class PathAmpacityRule(DRCRule):
             record = _membership(memberships, getattr(segment, "uuid", None), spec.net_name)
             if record is not None and spec.name not in record.paths:
                 record.paths.append(spec.name)
+        failures_by_uuid: dict[str, list[_PulseFailure]] = {}
+        for failure in pulse_failures:
+            uuid = getattr(failure.segment, "uuid", None)
+            if uuid:
+                failures_by_uuid.setdefault(uuid, []).append(failure)
         for group, row in group_rows:
             verdict = cls._verdict(spec, thermal, row)
             for segment in group.segments:
@@ -1046,11 +1054,41 @@ class PathAmpacityRule(DRCRule):
                     continue
                 if spec.name not in record.parallel_groups:
                     record.parallel_groups.append(spec.name)
-                record.verdicts.append(verdict)
+                failures = failures_by_uuid.get(getattr(segment, "uuid", None) or "", [])
+                if failures:
+                    record.verdicts.extend(
+                        cls._with_pulse(verdict, spec, failure, CASE_SINGLE_REMAINING_LAYER)
+                        for failure in failures
+                    )
+                else:
+                    record.verdicts.append(verdict)
         for row in elements:
             record = _membership(memberships, row.segment_uuid, spec.net_name)
-            if record is not None:
-                record.verdicts.append(cls._verdict(spec, thermal, row))
+            if record is None:
+                continue
+            verdict = cls._verdict(spec, thermal, row)
+            # A wire can back only part of a track. Match the screened span.
+            for failure in failures_by_uuid.get(row.segment_uuid or "", []):
+                if failure.location == row.location:
+                    verdict = cls._with_pulse(verdict, spec, failure, CASE_WHOLE_PULSE)
+                    break
+            record.verdicts.append(verdict)
+
+    @staticmethod
+    def _with_pulse(
+        verdict: BranchVerdict, spec: CurrentPathSpec, failure: _PulseFailure, case: str
+    ) -> BranchVerdict:
+        return verdict._replace(
+            status=max((verdict.status, PULSE_FUSING_FAILURE), key=_STATUS_RANK.__getitem__),
+            width_status=verdict.status,
+            pulse_case=case,
+            pulse_layer=failure.layer,
+            pulse_finished_width_mm=failure.finished_width_mm,
+            pulse_a=spec.pulsed_a,
+            duration_s=spec.pulse_duration_s,
+            fusing_limit_a=failure.fusing_limit_a,
+            pulse_location=failure.location,
+        )
 
     @staticmethod
     def _verdict(

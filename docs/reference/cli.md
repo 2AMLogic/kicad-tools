@@ -36,6 +36,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `finished-width` | Screen nominal and maximum finished track widths for physical and voltage-dependent spacing, and re-resolve declared current paths across finished widths |
 | | `creepage-export-rules` | Export voltage-domain netclasses + pairwise HV clearance rules so kicad-cli DRC enforces creepage |
 | | `creepage-coverage` | Coverage preflight for a grouped creepage review of a board revision: changed-copper nets and the changed-net/peer pairs a `--pair-groups` selection never requests |
+| | `creepage-compare` | Diff two saved `kct creepage --format json` reports of a board revision: resolved, newly failing and worsened pairs per metric, with before/after layers and witness items |
 | | `validate` | Validation tools (schematic-to-PCB sync) |
 | | `validate-footprints` | Validate footprints for pad spacing issues |
 | | `net-status` | Report net connectivity status for a PCB |
@@ -3904,6 +3905,32 @@ Repeat `--state NAME=FILE` to name each operating state (`kct creepage --voltage
 
 Exit 0 means the check ran, also when pairs are missing, so an intentional partial screen keeps working; the text report says `COMPLETE` or `INCOMPLETE` either way. `--fail-on-missing` exits 2 instead when any pair is missing, for CI. Exit 1 means an input could not be read. `--format json` carries `changed_nets`, `required_pairs` and `missing_pairs` (see [Machine output](machine-output.md)).
 
+### `creepage-compare`
+
+Before/after comparison of two saved creepage reports (Issue #11268). `kct creepage --format json` is a per-run census, so a reviewer of a manual route edit who sees the same failing-pair count before and after has to diff the two documents pair by pair to learn that the edit resolved two failures and introduced two others. `kct creepage-compare BEFORE AFTER` is that diff: it reads the two reports of the same `kct creepage` invocation run on the two revisions and measures nothing. No board is read, no census is re-run (re-measuring would reintroduce the assumption drift the saved reports already pin), and nothing is written.
+
+```bash
+kct creepage board.kicad_pcb --voltage-map hv.json --standard iec60664 --pollution-degree 2 --format json > before.json
+kct creepage board.kicad_pcb --voltage-map hv.json --standard iec60664 --pollution-degree 2 --format json > after.json
+kct creepage-compare before.json after.json
+```
+
+Creepage and clearance are classified separately, because one pair can clear a slot-lengthened surface path and still fail its straight-line air gap. A pair is identified by its unordered net pair, its kind and its relationship; where several rows share that identity (per-pad-pair exception rows) the worst row per metric is compared. The binding copper layer is reported on each side rather than being part of the identity, because a revised pair often moves to another layer. `board` rows stay separate from `same_footprint` and `attach_zone` rows of the same nets: a component's own pin pitch is not a layout defect. Whole-row and per-metric waivers count exactly as the census exit code counts them, so a waived shortfall is never a failure.
+
+| List | Meaning |
+|---|---|
+| `resolved` | failed before, passes (or is no longer measured) after |
+| `newly_failing` | passed or was absent before, fails after |
+| `worsened` | fails on both sides and the shortfall grew |
+| `improved` | fails on both sides and the shortfall shrank; still failing |
+| `unavailable` | no verdict is possible; see below |
+
+Each entry names both sides' layer, measured and required distance, and witness items (the census `witness` `item_a` / `item_b`), so a new back-layer via or an internal sense trace can be located without re-reading the reports. Pairs that pass on both sides are not listed.
+
+Comparability is read from the reports. A differing standard context (standard, edition, pollution degree, material group, insulation, manual minimum, dimension X or routed-edge tolerance) or voltage map turns every failing pair `unavailable` with reason `standard_differs` or `voltage_map_differs` and sets the top-level `comparable` flag false: the same measured distance can pass one requirement and fail the other, so no verdict is guessed. With matching contexts, a pair whose governing requirement still differs between the reports is `requirement_differs`, and a pair present on one side only because the other report's pair selection (a --pair / --pair-groups diagnostic) never asked for it, or asked and could not measure it, is `not_measured_before` or `not_measured_after`. A pair absent on one side of two same-scope censuses has no copper left to fail, which is a resolution or a new failure.
+
+Exit 0 means no pair newly fails or worsened, also when comparisons are unavailable, so a partial comparison keeps working; `--fail-on-unavailable` exits 2 instead when any comparison is unavailable, for CI. Exit 2 on a regression lets a locally edited board use the same protection as an automated repair. Exit 1 means an input could not be read or is not a creepage report (a board file is refused: save its census first). `--format` with `json` carries `comparable`, `scope`, a `creepage` and a `clearance` block and `regression` (see [Machine output](machine-output.md)).
+
 ---
 
 ## Output Formats
@@ -4255,6 +4282,24 @@ own placement preview for that part (#10198, #9322).
 
 
 ### Reference placement safety
+
+To reuse reviewed reference positions after regenerating a board, record the
+visible labels and preview them against the new artwork.
+
+```bash
+kct place-silk-refs reviewed.kicad_pcb --record-positions refs.json
+kct place-silk-refs rebuilt.kicad_pcb --restore-positions refs.json --dry-run
+kct place-silk-refs rebuilt.kicad_pcb --restore-positions refs.json -o checked.kicad_pcb
+```
+
+The record stores the reference, footprint library ID, silk layer, footprint-local
+offset and KiCad text angle. Restore checks matching labels at their reviewed
+positions together, so labels can exchange places. A blocked label stays at its
+current position and the report names the obstacle. Missing references and changed
+footprints also return exit code 1. New references and possible renames appear
+in the report. The planner can suggest positions for unresolved labels, and only
+the validated reviewed placements are saved. Use `--format json` for a recipe
+and `--verify-drc` for a native check of the written PCB.
 
 `kct place-silk-refs board.kicad_pcb --dry-run --render review.svg` previews
 reference moves without writing the board. Text envelopes must fit inside closed

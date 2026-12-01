@@ -461,6 +461,20 @@ def _physical(report: dict, pcb: PCB, *, nominal_widths: dict[str, float] | None
         "findings": findings,
         "ignored_copper_checks": ignored,
         "unconnected_items": report["unconnected_items"],
+        "dangling_vias": {
+            "ignored": any(
+                row["key"] == "via_dangling" for row in report.get("ignored_checks", [])
+            ),
+            "included_severities": report.get("included_severities"),
+            "findings": [
+                {
+                    **row,
+                    "items": [{**item, **items.get(item.get("uuid"), {})} for item in row["items"]],
+                }
+                for row in report["violations"]
+                if row["type"] == "via_dangling"
+            ],
+        },
         "mask_bridge_findings": [
             v for v in report["violations"] if v["type"] == "solder_mask_bridge"
         ],
@@ -954,7 +968,7 @@ def screen(
     model: dict[str, Any] = {
         "varied": "Finished width of routed segments and arcs about their authored centerlines, rounded upward to 1 nm.",
         "fixed": "Pads, vias, copper graphics, saved zone fills and mask apertures retain their artwork geometry.",
-        "physical_scope": "Copper shorts and spacing under KiCad project rules and exclusions. Opens and mask bridges are reported separately. Negative signed track gaps measure straight-track overlap. Each case's copper_gap block censuses the open slits on the unioned per-layer copper with check_physical_copper_gap, net-independent and including zone fills, scanned below scan_threshold_mm, the larger of the two order thresholds. artwork_gap measures the nominal artwork against min_artwork_gap_mm, the fabricator's submitted-artwork minimum, and gates the nominal case only. finished_gap_observed lists upper-case same-net gaps below that artwork minimum and never gates. finished_gap_requirement measures the upper geometry against min_finished_gap_mm, an independently confirmed minimum finished gap, and gates the upper case only. Both thresholds are order fields sharing the order's provenance; without them copper_gap is not_supplied.",
+        "physical_scope": "Copper shorts and spacing under KiCad project rules and exclusions. Opens, mask bridges and native dangling-via observations are reported separately. The absence of a via warning alone does not establish a layer connection. Negative signed track gaps measure straight-track overlap. Each case's copper_gap block censuses the open slits on the unioned per-layer copper with check_physical_copper_gap, net-independent and including zone fills, scanned below scan_threshold_mm, the larger of the two order thresholds. artwork_gap measures the nominal artwork against min_artwork_gap_mm, the fabricator's submitted-artwork minimum, and gates the nominal case only. finished_gap_observed lists upper-case same-net gaps below that artwork minimum and never gates. finished_gap_requirement measures the upper geometry against min_finished_gap_mm, an independently confirmed minimum finished gap, and gates the upper case only. Both thresholds are order fields sharing the order's provenance; without them copper_gap is not_supplied.",
         "voltage_scope": "Selected conductor pairs in each declared state, using the creepage census surface and cross-face model.",
         "outside_scope": [
             "pad etch",
