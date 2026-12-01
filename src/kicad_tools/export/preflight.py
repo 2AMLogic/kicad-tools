@@ -2795,8 +2795,8 @@ class PreflightConfig:
     assembly_tier: str = "auto"
 
     # Boards ordered, for the ``bom_lcsc_stock`` check (Issue #8121): each
-    # assigned LCSC part needs ``placements per board x order_boards`` in
-    # stock.  Defaults to JLCPCB's minimum PCBA order.
+    # assigned part needs enough stock for the fitted quantity and the catalog
+    # purchase minimum. Defaults to JLCPCB's minimum PCBA order.
     order_boards: int = 5
 
     # LCSC catalog ids the operator holds in their own parts inventory
@@ -2816,8 +2816,7 @@ def parse_inventory_covered(raw: str | Iterable[str] | None) -> frozenset[str]:
     return frozenset(p.strip().upper() for p in parts if p.strip())
 
 
-def _describe_stock_record(rec: dict, boards: int) -> str:
-    needed = int(rec["per_board"]) * boards
+def _describe_stock_record(rec: dict, fitted: int, needed: int) -> str:
     if rec.get("verified"):
         when = "live"
     else:
@@ -2825,7 +2824,10 @@ def _describe_stock_record(rec: dict, boards: int) -> str:
         when = f"unverified {rec.get('source', 'unknown')}" + (
             f", {age}d old" if age is not None else ""
         )
-    return f"needs {needed}, stock {rec['stock']} ({when})"
+    demand = f"needs {needed}"
+    if needed > fitted:
+        demand += f" (catalog minimum, {fitted} fitted)"
+    return f"{demand}, stock {rec['stock']} ({when})"
 
 
 # Where the ``bom_lcsc_stock`` lookups reached on the generating host
@@ -2890,7 +2892,8 @@ def evaluate_lcsc_stock(
     (via ``_check_bom_lcsc_stock``) and ``readiness --verify`` (which re-runs it
     on the manifest's recorded ``data``), so a shortfall reads identically in
     both.  ``data`` holds ``parts`` (resolved LCSC ids with ``refs``,
-    ``per_board``, ``stock``, ``verified``, ``source``, ``age_days``) and
+    ``per_board``, ``min_order`` (absent in older manifests), ``stock``,
+    ``verified``, ``source``, ``age_days``) and
     ``unresolved`` (ids in neither the cache nor the catalog).  When it also
     holds ``sources`` (issue #10386), "Stock not verified" says what became
     of the lookups the producer made; without it the message is unchanged.
@@ -2907,7 +2910,9 @@ def evaluate_lcsc_stock(
     held: list[str] = []
     not_short: list[str] = []
     for rec in parts:
-        is_short = rec["stock"] < int(rec["per_board"]) * boards
+        fitted = int(rec["per_board"]) * boards
+        needed = max(fitted, rec.get("min_order") or 1)
+        is_short = rec["stock"] < needed
         if rec["lcsc"] in covered:
             if is_short:
                 held.append(rec["lcsc"])
@@ -2918,7 +2923,7 @@ def evaluate_lcsc_stock(
             continue
         refs = sorted(rec["refs"])
         shown = ",".join(refs[:3]) + ("..." if len(refs) > 3 else "")
-        entry = f"{shown} -> {rec['lcsc']}: {_describe_stock_record(rec, boards)}"
+        entry = f"{shown} -> {rec['lcsc']}: {_describe_stock_record(rec, fitted, needed)}"
         (live_short if rec.get("verified") else soft_short).append(entry)
     held.extend(u for u in unresolved if u in covered)
     unused = sorted(covered - in_bom)
@@ -5259,6 +5264,7 @@ class PreflightChecker:
                     "lcsc": lcsc,
                     "refs": sorted(refs),
                     "per_board": len(refs),
+                    "min_order": part.min_order,
                     "stock": part.stock,
                     "verified": bool(part.stock_verified),
                     "source": part.stock_source,
