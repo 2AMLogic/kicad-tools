@@ -130,6 +130,26 @@ wire over a rail whose bonded stretch is undocumented gets a ``warning``
 that the estimate is not supported. Either way the record lands in the
 path's screening under ``via_rows``. An operating case judges the barrels
 at the combined current the same way.
+
+Pulse-fusing findings on the screening record (Issue #11204)
+------------------------------------------------------------
+
+The Onderdonk check judges every credit span of a pulsed path at the *whole*
+declared peak, member of a parallel group or not: that is the copper left if
+every other layer of the group is lost, and it is the figure the ``error``
+reports. Those errors used to live only in :class:`DRCResults`, so a reader
+of the screening record alone saw ``"pass"`` beside a fusing hold. The record
+now carries a ``pulse_fusing`` entry per checked path whose ``findings`` name,
+per failed span, the case that produced them: ``whole_pulse`` on a track
+outside any group, ``conservative_single_remaining_layer`` on a member. A
+member's share of the intact group is reported beside it as
+``intact_division`` -- the parallel member screen's largest modelled DC
+fraction applied to the peak -- and the path's ``status`` becomes
+``pulse_fusing_failure``. The intact case never withdraws the error: the DC
+split is not evidence of the split during the pulse, and when the member
+screen is ``partial`` or ``indeterminate`` (or the net carries a wire) no
+split is available at all, so the record names the missing evidence and the
+conservative finding stands alone.
 """
 
 from __future__ import annotations
@@ -150,7 +170,7 @@ from kicad_tools.physics.ampacity import (
 from kicad_tools.physics.constants import copper_thickness_from_oz
 from kicad_tools.physics.wire_gauge import bare_copper_diameter_mm
 
-from ..parallel_thermal import estimate_parallel_members
+from ..parallel_thermal import ParallelEstimate, estimate_parallel_members
 from ..violations import BranchVerdict, DRCResults, DRCViolation
 from .base import DRCRule
 from .reinforcement_incomplete import ANCHOR_ON_LEG_SLACK_MM, WiredLeg
@@ -174,6 +194,7 @@ if TYPE_CHECKING:
         CurrentPathAudit,
         CurrentPathSpec,
         LayerChange,
+        MeasurementSpec,
         OperatingCase,
         ParallelGroup,
         PathResolution,
@@ -205,6 +226,45 @@ MARGIN_FINISHED_WIDTH_SHORTFALL = "finished_width_shortfall"
 TOLERANCE_SOURCE_TRACE_CLASS = "trace_class"
 TOLERANCE_SOURCE_ORDER_DEFAULT = "order_default"
 TOLERANCE_SOURCE_MANUFACTURER = "manufacturer_profile"
+
+#: Screening ``status`` of a path whose Onderdonk check failed a credit span
+#: (Issue #11204). A ``pass`` on the width screen never hides it again.
+PULSE_FUSING_FAILURE = "pulse_fusing_failure"
+
+#: ``case`` of a pulse-fusing finding on a track outside every parallel group:
+#: the declared peak undivided, the only current that section can carry.
+CASE_WHOLE_PULSE = "whole_pulse"
+#: ``case`` of a pulse-fusing finding on a parallel member judged, as the
+#: ``error`` is, at the whole declared peak -- the copper left if every other
+#: layer of its group were lost.
+CASE_SINGLE_REMAINING_LAYER = "conservative_single_remaining_layer"
+#: ``case`` of a pulse-fusing finding on a parallel member judged at its share
+#: of the peak under the intact group, from the parallel member screen.
+CASE_INTACT_DIVISION = "intact_division"
+
+#: Rank of every screening ``status`` token, worst last (Issue #11204). A
+#: width shortfall outranks the member and pulse screens, which judge copper
+#: the width screen already accepted; between those two the member screen,
+#: the fuller model, ranks first.
+_STATUS_RANK = {
+    "pass": 0,
+    PULSE_FUSING_FAILURE: 1,
+    "parallel_member_over_target": 2,
+    MARGIN_FINISHED_WIDTH_SHORTFALL: 3,
+    MARGIN_NOMINAL_SHORTFALL: 4,
+}
+
+#: What an ``intact_division`` finding assumes, and what it does not (Issue
+#: #11204). The member screen's split is a DC figure; nothing here models
+#: how it moves as the members heat through the pulse, so it is reported
+#: beside the conservative finding and never replaces it.
+_PULSE_SPLIT_MODEL = (
+    "Intact division applies each parallel member's largest modelled DC current fraction "
+    "(equipotential plated terminals, equal copper resistivity at 20 °C) to the declared "
+    "pulse peak. Pulse-duration heating of the shared split is not modelled: how each "
+    "member's share moves as it heats through the pulse is not known here, so the "
+    "conservative single-remaining-layer case remains the verdict."
+)
 
 
 class _ToleranceBinding(NamedTuple):
@@ -481,6 +541,21 @@ class _WireBond(NamedTuple):
     gauge: int
 
 
+class _PulseFailure(NamedTuple):
+    """One credit span the Onderdonk check failed, kept for the screening record (Issue #11204).
+
+    ``segment`` stays an object so the record can still look up which parallel
+    group, if any, the span belongs to once the member screen has run.
+    """
+
+    segment: Segment
+    layer: str
+    location: tuple[float, float]
+    finished_width_mm: float
+    copper_weight_oz: float
+    fusing_limit_a: float
+
+
 def _row_port(rail: ViaRowRail, row: ViaRowGeometry) -> dict[str, object]:
     """A row port as a screening-record entry: layer, station and board position."""
     return {
@@ -559,6 +634,7 @@ class PathAmpacityRule(DRCRule):
         trace_width_tolerances: TraceWidthToleranceOverrides | None = None,
         manufacturer_id: str | None = None,
         apply_trace_width_tolerance: bool = True,
+        measurements: Sequence[MeasurementSpec] | None = None,
     ) -> None:
         """Initialize the rule.
 
@@ -594,6 +670,13 @@ class PathAmpacityRule(DRCRule):
                 nominal artwork width, with no tolerance warning -- for
                 callers that size copper nominally themselves
                 (``route-link``'s commit gate).
+            measurements: Declared shunt measurements (Issue #11165): what
+                a shunt and its sense amplifier are claimed to measure.
+                Judged by :func:`~kicad_tools.router.current_paths
+                .analyze_measurements` on which declared paths name the
+                force pad, and reported as ``path_ampacity`` findings
+                labelled by ``measurement_kind`` -- never as width
+                findings. ``None``/empty adds nothing.
         """
         self.cases: list[OperatingCase] = list(cases) if cases else []
         self.specs: list[CurrentPathSpec] = list(specs) if specs else []
@@ -601,6 +684,7 @@ class PathAmpacityRule(DRCRule):
         self.trace_width_tolerances = trace_width_tolerances
         self.manufacturer_id = manufacturer_id
         self.apply_trace_width_tolerance = apply_trace_width_tolerance
+        self.measurements: list[MeasurementSpec] = list(measurements) if measurements else []
         # Issue #10803: one structured screening record per resolved path
         # (and per path of an operating-case element that fails), carrying
         # the artwork width, tolerance + provenance, copper weight, derated
@@ -655,12 +739,18 @@ class PathAmpacityRule(DRCRule):
             :attr:`screenings` holds one structured record per
             resolved path afterwards, and :attr:`segment_memberships` one
             record per authored track any resolved path or operating case
-            judges (Issue #11194).
+            judges (Issue #11194). Declared shunt measurements (Issue
+            #11165) add findings labelled by ``measurement_kind``: an
+            ``error`` per ambiguity, missing evidence or unevaluable
+            declaration, an ``info`` per passing ``total`` or
+            exclusivity-justified ``branch`` claim, a ``warning`` for a
+            ``total`` no declared path reaches. They change no width
+            record.
         """
         results = DRCResults(rules_checked=1)
         self.screenings = []
         self.segment_memberships = {}
-        if not self.specs and not self.cases:
+        if not self.specs and not self.cases and not self.measurements:
             return results
 
         from kicad_tools.router.current_paths import (
@@ -760,6 +850,14 @@ class PathAmpacityRule(DRCRule):
                 for spur_span in branch.spur_spans:
                     roles.setdefault(id(spur_span.segment), "spur ")
             net_has_wired_leg = any(leg.net == spec.net_name for leg, _ in wire_areas)
+            pulse_failures: list[_PulseFailure] = []
+            # The parallel group each segment belongs to, so a fusing failure
+            # can find its member's share once the member screen has run.
+            group_index_by_id = {
+                id(seg): index
+                for index, group in enumerate(resolution.parallel_groups)
+                for seg in group.segments
+            }
             elements: list[_WidthRow] = []
             group_rows: list[tuple[ParallelGroup, _WidthRow]] = []
             # A proved branch check never consults a group's summed section.
@@ -865,19 +963,38 @@ class PathAmpacityRule(DRCRule):
                     )
                     if fusing is not None:
                         results.add(fusing)
-            width_status = self._finish_screening(screening, elements)
+                        pulse_failures.append(
+                            _PulseFailure(
+                                segment,
+                                layer,
+                                location,
+                                derated_width_mm,
+                                self._copper_weight_oz(design_rules, external=external),
+                                cast(float, fusing.required_value),
+                            )
+                        )
+            self._finish_screening(screening, elements)
+            estimates: list[ParallelEstimate] = []
             if resolution.parallel_groups:
-                over_target = self._check_parallel_members(
+                over_target, estimates = self._check_parallel_members(
                     pcb, resolution, binding, thermal, screening, results
                 )
-                if over_target and width_status == "pass":
-                    screening["status"] = "parallel_member_over_target"
+                if over_target:
+                    self._fold_status(screening, "parallel_member_over_target")
+            failed = self._record_pulse_fusing(
+                screening, spec, pulse_failures, group_index_by_id, estimates
+            )
+            if failed:
+                self._fold_status(screening, PULSE_FUSING_FAILURE)
             self._record_membership(memberships, resolution, thermal, elements, group_rows)
 
         if self.cases:
             self._check_cases(
                 pcb, design_rules, audit, wire_areas, results, tolerance_by_spec, memberships
             )
+
+        if self.measurements:
+            self._check_measurements(pcb, results)
 
         for net_name, segments in audit.uncovered.items():
             for segment in segments:
@@ -966,7 +1083,8 @@ class PathAmpacityRule(DRCRule):
         thermal: ThermalDesignCurrent,
         screening: dict[str, object],
         results: DRCResults,
-    ) -> bool:
+    ) -> tuple[bool, list[ParallelEstimate]]:
+        """Screen each parallel group; the estimates stay to hand for the pulse record (Issue #11204)."""
         from kicad_tools.manufacturers import canonical_manufacturer_id
         from kicad_tools.manufacturers.base import load_trace_width_tolerance
 
@@ -985,6 +1103,7 @@ class PathAmpacityRule(DRCRule):
             if catalog is not None and catalog.lower_only() == upper:
                 upper = catalog
         reports = []
+        estimates = []
         over_target = False
         for group in resolution.parallel_groups:
             estimate = estimate_parallel_members(
@@ -999,6 +1118,7 @@ class PathAmpacityRule(DRCRule):
                 nominal_only=not self.apply_trace_width_tolerance,
             )
             reports.append(estimate.to_dict())
+            estimates.append(estimate)
             if estimate.status == "over_target":
                 over_target = True
                 member = max(estimate.members, key=lambda m: m.hottest_case()[1].estimated_rise_c)
@@ -1042,7 +1162,7 @@ class PathAmpacityRule(DRCRule):
                     )
                 )
         screening["parallel_thermal"] = reports
-        return over_target
+        return over_target, estimates
 
     def _resolve_tolerance(
         self, spec: CurrentPathSpec, design_rules: DesignRules, results: DRCResults
@@ -1149,8 +1269,7 @@ class PathAmpacityRule(DRCRule):
         reader of the record's ``status`` will look at. Elements of one path
         can be governed by different bounds, so each carries its own.
         """
-        rank = {MARGIN_NOMINAL_SHORTFALL: 2, MARGIN_FINISHED_WIDTH_SHORTFALL: 1, "pass": 0}
-        worst = max(elements, key=lambda row: rank[row.status], default=None)
+        worst = max(elements, key=lambda row: _STATUS_RANK[row.status], default=None)
         status = worst.status if worst is not None else "pass"
         if worst is not None:
             screening["tolerance"] = (
@@ -1160,6 +1279,95 @@ class PathAmpacityRule(DRCRule):
         screening["elements"] = [row.to_dict() for row in elements]
         screening["status"] = status
         return status
+
+    @staticmethod
+    def _fold_status(screening: dict[str, object], token: str) -> None:
+        """Keep the worse of a record's ``status`` and ``token`` (Issue #11204).
+
+        The member screen and the pulse record fold into a record whose width
+        status is already written; neither may soften it, and between them
+        :data:`_STATUS_RANK` decides.
+        """
+        if _STATUS_RANK[token] > _STATUS_RANK[str(screening["status"])]:
+            screening["status"] = token
+
+    @staticmethod
+    def _record_pulse_fusing(
+        screening: dict[str, object],
+        spec: CurrentPathSpec,
+        failures: Sequence[_PulseFailure],
+        group_index_by_id: dict[int, int],
+        estimates: Sequence[ParallelEstimate],
+    ) -> bool:
+        """Write the path's ``pulse_fusing`` record; ``True`` when a span failed (Issue #11204).
+
+        One finding per failed span names the case that produced it: the
+        whole pulse on a track outside every parallel group, the conservative
+        single-remaining-layer case on a member. A member whose group's
+        estimate carries no limitation also gets an ``intact_division``
+        finding at its largest modelled share of the peak. That finding is
+        reported, never a verdict: the error stands and the path folds to
+        :data:`PULSE_FUSING_FAILURE` either way, because the DC split is not
+        evidence of the split during the pulse. Where the estimate names
+        missing evidence (``partial``, ``indeterminate``, a wired net) no
+        split is available: the member gets no intact finding and the record
+        carries that limitation instead.
+        """
+        if spec.pulsed_a is None or spec.pulse_duration_s is None:
+            return False
+        peak, duration = spec.pulsed_a, spec.pulse_duration_s
+        findings: list[dict[str, object]] = []
+        limitations: list[str] = []
+        for failure in failures:
+            group_index = group_index_by_id.get(id(failure.segment))
+            finding: dict[str, object] = {
+                "case": CASE_WHOLE_PULSE if group_index is None else CASE_SINGLE_REMAINING_LAYER,
+                "layer": failure.layer,
+                "location": list(failure.location),
+                "parallel_member": group_index is not None,
+                "evaluated_a": peak,
+                "current_fraction": 1.0,
+                "fusing_limit_a": failure.fusing_limit_a,
+                "finished_width_mm": failure.finished_width_mm,
+                "copper_weight_oz": failure.copper_weight_oz,
+                "pulse_duration_s": duration,
+                "status": "fuse",
+            }
+            segment_uuid = getattr(failure.segment, "uuid", None)
+            if segment_uuid:
+                finding["segment_uuid"] = segment_uuid
+            findings.append(finding)
+            if group_index is None:
+                continue
+            estimate = estimates[group_index]
+            member = next((m for m in estimate.members if m.layer == failure.layer), None)
+            if member is None or estimate.limitation:
+                limitations.append(
+                    estimate.limitation
+                    or f"The parallel member screen does not cover {failure.layer}."
+                )
+                continue
+            share_case, share = member.largest_share_case()
+            current_a = peak * share.current_fraction
+            findings.append(
+                {
+                    **finding,
+                    "case": CASE_INTACT_DIVISION,
+                    "evaluated_a": current_a,
+                    "current_fraction": share.current_fraction,
+                    "share_case": share_case,
+                    "status": "pass" if current_a < failure.fusing_limit_a else "fuse",
+                }
+            )
+        screening["pulse_fusing"] = {
+            "peak_a": peak,
+            "duration_s": duration,
+            "status": PULSE_FUSING_FAILURE if failures else "pass",
+            "findings": findings,
+            "intact_division_limitation": " ".join(dict.fromkeys(limitations)) or None,
+            "model": _PULSE_SPLIT_MODEL,
+        }
+        return bool(failures)
 
     @staticmethod
     def _row_tolerances(
@@ -2468,6 +2676,36 @@ class PathAmpacityRule(DRCRule):
         except ValueError:
             return None
         return sharing
+
+    # ------------------------------------------------------------------
+    # Shunt measurements (Issue #11165)
+    # ------------------------------------------------------------------
+
+    def _check_measurements(self, pcb: PCB, results: DRCResults) -> None:
+        """Judge each declared shunt measurement on the declared paths.
+
+        Every verdict of :func:`~kicad_tools.router.current_paths
+        .analyze_measurements` becomes a ``path_ampacity`` finding carrying
+        its ``measurement_kind``. The shunt pad's board-relative position is
+        the finding's location (``None`` when the pad did not resolve), so
+        a viewer can highlight the pad the claim is about. No actual or
+        required value is set: a measurement finding is about topology and
+        evidence, and is never an ampacity finding.
+        """
+        from kicad_tools.router.current_paths import analyze_measurements
+
+        for found in analyze_measurements(pcb, self.measurements, self.specs):
+            results.add(
+                DRCViolation(
+                    rule_id=self.rule_id,
+                    severity=found.severity,
+                    message=found.message,
+                    location=found.location,
+                    layer="",
+                    items=found.items,
+                    measurement_kind=found.kind,
+                )
+            )
 
     def _unresolved_violation(
         self, resolution: PathResolution, origin: tuple[float, float] = (0.0, 0.0)

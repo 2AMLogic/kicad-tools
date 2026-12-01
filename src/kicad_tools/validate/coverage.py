@@ -349,6 +349,16 @@ def precheck(
 
         state = coverage_for(category, pcb_path)
         return None if state.state == CHECKED else state
+    if category == "package_envelope":
+        # Issue #11189: sidecar-gated.  A default run adds no entry at all
+        # without the sidecar (the caller steps over the category); an
+        # explicit ``--only`` records why nothing ran.
+        from .package_envelope import sidecar_declared
+
+        if pcb_path is None:
+            return unknown(category, "needs_input:pcb_path")
+        if not sidecar_declared(pcb_path):
+            return skipped(category, "no_package_envelopes")
     if category == "netclass_agreement":
         # Issue #10139: advisory, sidecar-gated (like match_group_length_skew).
         if ncm is None:

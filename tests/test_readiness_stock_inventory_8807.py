@@ -76,6 +76,29 @@ def test_short_at_five_passes_at_two(tmp_path):
     assert _run(tmp_path, parts, refs, order_boards=2).status == "OK"
 
 
+def test_catalog_minimum_is_recorded_and_used_for_replay(tmp_path):
+    part = _part("C6268608", 2)
+    part.min_order = 4
+    refs = [("D3", "C6268608"), ("D4", "C6268608")]
+    result = _run(tmp_path, [part], refs, order_boards=1)
+    record = result.data["parts"][0]
+    assert (record["per_board"], record["min_order"]) == (2, 4)
+    assert result.status == "FAIL"
+    assert "needs 4 (catalog minimum, 2 fitted), stock 2" in result.details
+    held = evaluate_lcsc_stock(result.data, 1, frozenset({"C6268608"}), False)
+    assert held.status == "OK"
+    assert "held in operator inventory" in held.details
+
+    record["stock"] = 4
+    assert evaluate_lcsc_stock(result.data, 2, frozenset(), False).status == "OK"
+    larger = evaluate_lcsc_stock(result.data, 3, frozenset(), False)
+    assert larger.status == "FAIL" and "needs 6, stock 4" in larger.details
+
+    del record["min_order"]
+    record["stock"] = 2
+    assert evaluate_lcsc_stock(result.data, 1, frozenset(), False).status == "OK"
+
+
 def test_covered_short_line_passes_and_is_listed(tmp_path):
     r = _run(tmp_path, [_part("C1", 2)], [("Y2", "C1")], inventory_covered=frozenset({"C1"}))
     assert r.status == "OK"
