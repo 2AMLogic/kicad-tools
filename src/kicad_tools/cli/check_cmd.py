@@ -5215,10 +5215,19 @@ _COVERAGE_REASON_TEXT = {
 def _format_branch_verdict(verdict: BranchVerdict) -> str:
     required = verdict.required_width_mm
     required_clause = f"requires {required:.3f}mm" if required is not None else "judged per layer"
-    return (
-        f"{verdict.status} at {verdict.basis} ({verdict.artwork_width_mm:.3f}mm artwork, "
+    width = verdict.width_status or verdict.status
+    details = (
+        f"{width} at {verdict.basis} ({verdict.artwork_width_mm:.3f}mm artwork, "
         f"{verdict.derated_width_mm:.3f}mm finished, {required_clause})"
     )
+    if verdict.pulse_case:
+        return (
+            f"{verdict.status}: width {details}; {verdict.pulse_case} "
+            f"{verdict.pulse_a:.4g}A for {verdict.duration_s:.4g}s, "
+            f"fusing limit {verdict.fusing_limit_a:.4g}A on {verdict.pulse_layer} "
+            f"at {verdict.pulse_finished_width_mm:.3f}mm effective finished width"
+        )
+    return details
 
 
 def _paths_verdicts_clause(verdicts: Sequence[BranchVerdict], names: Sequence[str]) -> str:

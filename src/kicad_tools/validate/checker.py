@@ -1850,6 +1850,7 @@ class DRCChecker:
                 cases,
                 coverage,
                 reasons,
+                verdicts,
             )
             group = groups.get(key)
             if group is None:
@@ -1863,7 +1864,7 @@ class DRCChecker:
                     "coverage_reasons": list(reasons),
                     "current_paths": list(paths),
                     "operating_cases": list(cases),
-                    "branch_verdicts": [verdict._asdict() for verdict in verdicts],
+                    "branch_verdicts": [verdict.to_dict() for verdict in verdicts],
                     "count": 0,
                     "segment_uuids": [],
                     "locations": [],
