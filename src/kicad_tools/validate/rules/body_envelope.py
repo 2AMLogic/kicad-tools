@@ -38,6 +38,13 @@ Sidecar (``.body_envelopes.json``, ``version == 1``)::
 the front-side ``F.CrtYd`` / ``F.Fab`` graphics are drawn in -- so one
 declaration serves a part however it is placed.
 
+An entry may also carry two optional keys, ``"legends"`` (a list of silk text
+that must stay visible beside the body) and ``"play_mm"`` (how far the fitted
+body may shift in its plated holes).  Both are read by the
+``silk_body_visibility`` rule (Issue #11237), which reuses this loader and
+:func:`_body_centre_on_board` rather than declaring a body a second way; the
+courtyard rule ignores them, and a file without them loads exactly as before.
+
 Geometry.  KiCad stores a footprint on ``B.Cu`` with its local geometry
 mirrored across the x axis
 (:func:`kicad_tools.schema.pcb.flip_footprint_children_to_back`, verified
@@ -118,6 +125,13 @@ class BodyEnvelope:
             the nominal).
         allowance_mm: Courtyard clearance required outside the body.
         drawing: Free-text drawing reference carried into the report.
+        legends: Silk text that must stay visible beside this body (service,
+            test-point and pin labels).  Optional; read by the
+            ``silk_body_visibility`` rule (Issue #11237) and ignored by the
+            courtyard rule.
+        play_mm: How far the fitted body may shift inside its plated holes.
+            Optional; ``silk_body_visibility`` judges the ink against the body
+            moved this far toward it.
     """
 
     ref: str
@@ -126,6 +140,8 @@ class BodyEnvelope:
     diameter_mm: float
     allowance_mm: float
     drawing: str
+    legends: tuple[str, ...] = ()
+    play_mm: float = 0.0
 
     @property
     def supported(self) -> bool:
@@ -232,6 +248,16 @@ def _parse_entry(idx: int, raw: Any) -> BodyEnvelope:
     if not isinstance(drawing, str) or not drawing.strip():
         raise ValueError(f"{where} is missing a non-empty 'drawing'")
 
+    legends = raw.get("legends", [])
+    if not isinstance(legends, (list, tuple)) or not all(
+        isinstance(item, str) and item.strip() for item in legends
+    ):
+        raise ValueError(f"{where} 'legends' must be a list of non-empty strings")
+
+    play = raw.get("play_mm", 0.0)
+    if not _positive_number(play) or play < 0:
+        raise ValueError(f"{where} 'play_mm' must be a non-negative number")
+
     return BodyEnvelope(
         ref=ref.strip(),
         shape=shape.strip(),
@@ -239,6 +265,8 @@ def _parse_entry(idx: int, raw: Any) -> BodyEnvelope:
         diameter_mm=float(diameter),
         allowance_mm=float(allowance),
         drawing=drawing.strip(),
+        legends=tuple(item.strip() for item in legends),
+        play_mm=float(play),
     )
 
 

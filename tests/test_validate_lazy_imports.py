@@ -118,6 +118,7 @@ PUBLIC_EXPORTS = {
         "check_schematic_fields": ".schematic_fields",
         "check_schematic_wire_symbol": ".schematic_wire_symbol",
         "check_all_silkscreen": ".silkscreen",
+        "check_silk_body_visibility": ".silkscreen",
         "check_silk_edge_clearance": ".silkscreen",
         "check_silk_hole_overlap": ".silkscreen",
         "check_silk_in_keepout": ".silkscreen",

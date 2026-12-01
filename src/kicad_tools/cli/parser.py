@@ -255,6 +255,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_creepage_coverage_parser(subparsers)
     _add_creepage_compare_parser(subparsers)
     _add_voltage_map_merge_parser(subparsers)
+    _add_transient_rearm_check_parser(subparsers)
     _add_transient_pair_stress_parser(subparsers)
     _add_sch_parser(subparsers)
     _add_pcb_parser(subparsers)
@@ -1321,6 +1322,58 @@ def _add_voltage_map_merge_parser(subparsers) -> None:
     )
 
 
+def _add_transient_rearm_check_parser(subparsers) -> None:
+    """Add transient-rearm-check parser (per-channel re-arm edge ordering, #11278).
+
+    A read-only check over a time-aligned CSV capture and a JSON rule that
+    declares the fault, the arm (re-arm permit), the gated channels and the
+    timing tolerance, with no defaults. After every fault, each channel whose
+    output goes active must show a low-to-high transition on its *own* command
+    signal after the arm edge: a command that was already high at the arm is
+    ``stale_command``, and an ordering the capture cannot resolve to the
+    tolerance is ``indeterminate``. No electrical judgement is applied.
+    """
+    p = subparsers.add_parser(
+        "transient-rearm-check",
+        help=(
+            "Check a transient capture for a fresh command edge on each channel after "
+            "every fault re-arm (Issue #11278)"
+        ),
+        description=(
+            "Check that every channel enabled after a fault re-arm produced a fresh "
+            "low-to-high transition on its own command signal, from a CSV capture and a "
+            "declared JSON rule (fault, arm, channels[], timing_tolerance_s; no defaults). "
+            "Exit 0 when every enabled channel in every epoch passes, 1 on any fail or "
+            "refused input, 2 when nothing fails but an ordering is indeterminate."
+        ),
+    )
+    p.add_argument(
+        "capture",
+        metavar="CAPTURE.csv",
+        help=(
+            "Time-aligned CSV capture: a strictly increasing time_s column plus one "
+            "named column per signal (unreferenced columns are ignored)"
+        ),
+    )
+    p.add_argument(
+        "rule",
+        metavar="RULE.json",
+        help=(
+            "Re-arm rule declaring fault, arm, channels[] (name, command, output, "
+            "max_propagation_s) and timing_tolerance_s; each edge names a capture "
+            "column with a threshold and an active_high or active_low polarity"
+        ),
+    )
+    add_format_flag(
+        p,
+        help_text=(
+            "Output format (default: text).  json emits one JSON document on stdout "
+            "with the per-epoch, per-channel verdicts, crossing times and witness rows "
+            '(refusals surface as {"error": ...})'
+        ),
+    )
+
+
 def _add_transient_pair_stress_parser(subparsers) -> None:
     """Add transient-pair-stress parser (time-aligned pair stress, #11273).
 
@@ -1402,8 +1455,8 @@ def _add_transient_pair_stress_parser(subparsers) -> None:
         metavar="NAME",
         help=(
             "Run/case id column: it must hold one value per capture, and captures "
-            "must agree (default: a column named "
-            f"{' / '.join(DEFAULT_CASE_COLUMNS)}, if any)"
+            "must agree (default: the first column named "
+            f"{' / '.join(DEFAULT_CASE_COLUMNS)} across all captures' headers, if any)"
         ),
     )
     p.add_argument(
@@ -1810,6 +1863,21 @@ def _add_check_parser(subparsers) -> None:
             "Maximum distance in mm between a decoupling capacitor's supply "
             "pad and the pad of the supply pin its schematic designates "
             "before bypass_distance warns (default 3.0; issue #10141)."
+        ),
+    )
+    # Issue #11307: largest routed ground return to the designated IC ground
+    # pin.  Declared on BOTH parsers + forwarded by the shim (parser-drift
+    # guard); outer None sentinel, inner None (no limit) -- same default.
+    check_parser.add_argument(
+        "--bypass-max-return-length",
+        dest="bypass_max_return_length",
+        type=float,
+        default=None,
+        metavar="MM",
+        help=(
+            "Maximum length in mm of the routed copper return from a decoupling "
+            "capacitor's ground pad to its IC's designated ground pin before "
+            "bypass_return_length warns (issue #11307)."
         ),
     )
     # Issue #4595: sch_fields schematic field-geometry lint threshold.

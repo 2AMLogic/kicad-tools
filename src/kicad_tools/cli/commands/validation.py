@@ -430,6 +430,9 @@ def run_check_command(args) -> int:
     # Issue #10141: forward the bypass_distance maximum (None -> inner default).
     if getattr(args, "bypass_max_distance", None) is not None:
         sub_argv.extend(["--bypass-max-distance", str(args.bypass_max_distance)])
+    # Issue #11307: forward the routed-return maximum (None -> no limit).
+    if getattr(args, "bypass_max_return_length", None) is not None:
+        sub_argv.extend(["--bypass-max-return-length", str(args.bypass_max_return_length)])
     # Issue #4595: forward the sch_fields lint threshold.  The outer parser
     # defaults it to None so the inner check_cmd parser's default (15.0mm)
     # stays the single source of truth.

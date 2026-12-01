@@ -41,6 +41,7 @@ if TYPE_CHECKING:
     from .sharp_trace_corner import SharpTraceCornerRule
     from .silkscreen import (
         check_all_silkscreen,
+        check_silk_body_visibility,
         check_silk_edge_clearance,
         check_silk_hole_overlap,
         check_silk_in_keepout,
@@ -95,6 +96,7 @@ _EXPORT_MODULES: dict[str, str] = {
     "check_schematic_fields": ".schematic_fields",
     "check_schematic_wire_symbol": ".schematic_wire_symbol",
     "check_all_silkscreen": ".silkscreen",
+    "check_silk_body_visibility": ".silkscreen",
     "check_silk_edge_clearance": ".silkscreen",
     "check_silk_hole_overlap": ".silkscreen",
     "check_silk_in_keepout": ".silkscreen",
@@ -155,6 +157,7 @@ __all__ = [
     "check_all_silkscreen",
     "check_schematic_fields",
     "check_schematic_wire_symbol",
+    "check_silk_body_visibility",
     "check_silk_edge_clearance",
     "check_silk_hole_overlap",
     "check_silk_in_keepout",

@@ -1,0 +1,13 @@
+{
+  "fault": {"signal": "TRIP", "threshold": 1.5, "polarity": "active_high"},
+  "arm": {"signal": "ARM_N", "threshold": 1.5, "polarity": "active_low"},
+  "channels": [
+    {
+      "name": "GATE",
+      "command": {"signal": "CMD_N", "threshold": 1.5, "polarity": "active_low"},
+      "output": {"signal": "DRV", "threshold": 2.0, "polarity": "active_high"},
+      "max_propagation_s": 2e-06
+    }
+  ],
+  "timing_tolerance_s": 1.5e-06
+}

@@ -38,6 +38,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `creepage-coverage` | Coverage preflight for a grouped creepage review of a board revision: changed-copper nets and the changed-net/peer pairs a `--pair-groups` selection never requests |
 | | `transient-pair-stress` | Time-aligned max \|dV\| per net pair from a CSV transient capture, with the witness row beside the independent range bound |
 | | `creepage-compare` | Diff two saved `kct creepage --format json` reports of a board revision: resolved, newly failing and worsened pairs per metric, with before/after layers and witness items |
+| | `transient-rearm-check` | Check a time-aligned transient capture for a fresh command edge on each channel after every fault re-arm (edge ordering, not level sampling) |
 | | `validate` | Validation tools (schematic-to-PCB sync) |
 | | `validate-footprints` | Validate footprints for pad spacing issues |
 | | `net-status` | Report net connectivity status for a PCB |
@@ -195,6 +196,17 @@ annotated target reference and **pin number**, for example `U2.14`. A valid
 same-net designation can cross sheets or exceed the drawing distance and
 appears as `overridden`. An unresolved or wrong-net designation appears as
 `unassociated` with the original value in the reason.
+
+The JSON output also names the IC **ground** pin each cap returns to
+(`ground_net`, `return_pin`, `return_source`, `return_reason`; issue #11307).
+Without an override it is `derived` from the designated IC's power-typed pins
+on the cap's ground net, and only when exactly one remains; several candidates
+appear as `ambiguous` rather than guessing the nearest ground pad. Set the
+custom symbol field `KCT_Decouples_Return` on the capacitor instance to
+`REF.PAD` (for example `U3.2`) to name it explicitly: it must be a pin of the
+designated IC on the cap's ground net, otherwise the row is `unassociated`
+with the value in `return_reason`. `kct check --bypass-max-return-length MM`
+enforces a maximum length on the routed copper return to that pin.
 
 **Examples:**
 ```bash
@@ -514,6 +526,26 @@ same-net anchor holes of a wire gauge's drill becomes a sidecar record, which
 both mask sides. Wires the sidecar already records are kept, so a re-run changes
 nothing; strips that cannot be resolved (branched, or an end with no anchor hole)
 are reported, never guessed.
+
+An installed wire that passes through the board and ends on surface solder
+lands can declare `formed_tails` in its wire record. Each tail names the
+opposite copper layer, its plated terminal and its paste-free surface land.
+Its ordered polyline starts at the hole and ends at the physical wire tip.
+Use sheet-absolute millimetres from the assembly drawing.
+
+```json
+{"layer":"F.Cu","terminal":{"ref":"WR1","pad":"1"},"land":{"ref":"WR1","pad":"3"},
+ "polyline":[{"x":87.4,"y":121.7},{"x":98.0,"y":121.7}]}
+```
+
+Put each such object in the record's `formed_tails` array. The courtyard rule
+verifies the net, plated hole, exposed solder contacts and supporting copper
+before checking the wire width plus soldering clearance along this projection.
+It also checks the terminal fillet on both faces. An invalid declaration is
+an error. Mask strips and independently recorded wires on continuation copper
+still receive their own checks. The declaration supplies courtyard geometry.
+Wire current capacity and recovery of the main fitted span use their existing
+board evidence.
 
 `kct pcb reinforce BOARD --fitted-centerline [--net NET] [--format json]`
 (Issue #11192) exports the as-installed centreline of every wire instead of
@@ -1183,7 +1215,7 @@ state. See [Sign-off exit codes](#sign-off-exit-codes).
 | `--refill-zones` | Refill zone fills in-place via `kicad-cli pcb drc --refill-zones --save-board` before checking (mutates the board file; kills stale-fill clearance false positives, #4113) |
 | `--waivers PATH` | Path to a general `.kct_waivers.json` sidecar (schema v2) waiving findings for any rule (#4417). Auto-discovered next to the board when omitted |
 | `--courtyard-waivers PATH` | Path to a `.courtyard_waivers.json` sidecar waiving specific courtyard-overlap pairs (#4137). Auto-discovered next to the board when omitted |
-| `--body-envelopes PATH` | Path to a `.body_envelopes.json` sidecar declaring each part's maximum body (circle: centre, diameter, courtyard allowance, drawing ref); the `body_envelope` check reports how far the authored courtyard falls short of containing it (#11232). Auto-discovered next to the board when omitted |
+| `--body-envelopes PATH` | Path to a `.body_envelopes.json` sidecar declaring each part's maximum body (circle: centre, diameter, courtyard allowance, drawing ref); the `body_envelope` check reports how far the authored courtyard falls short of containing it (#11232). Entries may also carry optional `legends` (silk text that must stay visible beside the body) and `play_mm` (hole play), which drive `silk_body_visibility` in the `silkscreen` category (#11237). Auto-discovered next to the board when omitted |
 | `--require-routing-policy` | Opt-in gate for the `routing_policy` category (#6044): every sensitive net class in the net-class map (`length_critical`, `noise_sensitive`, `length_match_group` or `diffpair_partner` set; pour nets exempt) whose routed nets declare neither `max_vias_per_net` nor `length_constraint.max_length` is an error. Needs a net-class map; without one, or with `routing_policy` deselected, the command exits 1 with a usage error. See [Routing policies](../guides/drc-and-validation.md#cli-routing-policies-routing_policy) |
 | `--max-fragment-fraction F` | Opt-in routing-quality gate (#4651): fail (exit 2) when the share of copper segments shorter than 0.25 mm exceeds `F` (0.0–1.0; equal passes). Default: unset (advisory metrics only) |
 | `--max-staircase-fraction F` | Opt-in routing-quality gate (#4651): fail (exit 2) when the share of short H/V staircase steps exceeds `F` (0.0–1.0; equal passes). Default: unset (advisory metrics only) |
@@ -3026,12 +3058,74 @@ the wire gauge (`anchor_drill_for_awg`; 16 AWG when absent). Per single-layer le
 |---|---|
 | `a` | the leg does not have exactly two anchors (holes of the anchor drill on the leg), one within the end window of each leg end (distance to the edge of the end copper + end offset 1.0 mm + 2.0 mm nudge + anchor radius) |
 | `b` | the leg between the anchors is not covered by a continuous mask opening on its side (collinear pieces are unioned; 0.05 mm tolerance) |
-| `c` | an anchor via is tented on either side |
+| `c` | an anchor via is tented on either side, or a declared anchor pad's annulus is mask-covered on either side |
 | `d` | the path changes layer through a via whose drill is smaller than the anchor drill (layer-change record of `current-paths-audit`) |
 | `stray` | an anchor-sized via on the net is at no leg end |
+| `hole` | a declared anchor does not resolve to exactly one plated hole of its path's net, is at no leg end, or fails a physical check of its declared finished interval (#11290) |
 
 Inner-layer legs have no solder mask, so `b`/`c` are skipped for them. Each
 finding names the net, layer, leg and sub-check, with sheet-absolute coordinates.
+
+**Declared finished-hole anchors (#11290).** The anchor drill is the one
+slip-fit value `kct pcb reinforce` generates, so a wire terminating on native
+plated component pads -- whose finished diameter the fabricator controls by a
+pad-hole tolerance instead -- reported no anchors. A path may declare those
+holes as its anchors with `reinforcement_anchors`, each naming a component pad
+(`ref`/`pad`) or a via (`at`, a sheet `[x, y]` as the sidecar's `anchors`
+record it) and the `finished_hole_mm: [min, max]` interval the supplier holds
+it to:
+
+```json
+{
+  "paths": [
+    {
+      "name": "BATT_TRUNK",
+      "net": "/BATT",
+      "source": {"ref": "J1", "pad": "1"},
+      "sink": {"ref": "J2", "pad": "1"},
+      "continuous_a": 20.0,
+      "reinforcement_eligible": true,
+      "reinforcement_anchors": [
+        {"ref": "J1", "pad": "1", "finished_hole_mm": [1.52, 1.73],
+         "max_hole_gap_mm": 0.45},
+        {"ref": "J2", "pad": "1", "finished_hole_mm": [1.52, 1.73],
+         "max_hole_gap_mm": 0.45}
+      ]
+    }
+  ]
+}
+```
+
+The rule resolves each declaration against the board and, for one at a leg
+end, judges that interval instead of the generated drill -- the hole is
+matched by identity and position, never by drill, and never excluded for
+being the copper the leg ends on:
+
+* **gauge fit**: the interval's minimum must admit the bare wire;
+* **maximum allowed clearance**: its maximum must not exceed the wire by more
+  than `max_hole_gap_mm` (diametral); absent, the generated anchor's slip-fit
+  gap (0.125 mm) stands, so an oversized hole does not pass unless the
+  project allows it;
+* **exposed annulus**: the copper left around the maximum finished hole must
+  meet `min_annular_ring_mm`, and the pad must be mask-open on both faces
+  (sub-check `c`);
+* **remaining web**: the web to every other drill on the board, measured at
+  the maximum finished hole (the neighbour at its nominal drill), must meet
+  `min_hole_to_hole_mm`;
+* the board's nominal drill must lie inside the interval (a declaration that
+  describes another hole is stale), and no other drilled feature may share the
+  anchor's centre: a component pad exports as `ComponentDrill` and a via as
+  `ViaDrill`, and a fabricator that controls pad-hole diameter may resize the
+  latter.
+
+`hole_control` names what holds the diameter: `"component_pad"` (the default,
+a fabricator's pad-hole tolerance) or `"supplier_agreement"` with the
+`agreement` that names it -- the only control a via may be declared with, and
+the parser rejects anything else. A declaration that names no pad, matches
+more than one, sits on another net or at no leg end is a `hole` finding, never
+a silent skip; a declared anchor at an end supersedes the generated-anchor
+search there. Every `hole` finding records the control and the values each
+comparison used. A sidecar without declarations is checked exactly as before.
 
 **Severity / waiver rule.** A finding is an **error** when its net carries an
 `ampacity` or `path_ampacity` waiver in `.kct_waivers.json` whose `reason`
@@ -4160,7 +4254,7 @@ kct transient-pair-stress capture.csv \
 | `--reference-note` `TEXT` | The common reference as a free-form label, recorded verbatim (when it is neither a column nor a net). Exactly one of `--reference` / `--reference-note` is required. |
 | `--class` `{fault,switching_transient,working_voltage}` | Required, caller-supplied capture class; recorded only. |
 | `--time-column` `NAME` | The shared time column, in seconds, strictly increasing (default `time_s`). |
-| `--case-column` `NAME` | The run/case id column: it must hold one value per capture and the captures must agree (default: a column named `run` / `case` / `case_id` / `run_id`, if any). |
+| `--case-column` `NAME` | The run/case id column: it must hold one value per capture and the captures must agree (default: the first column named `run` / `case` / `case_id` / `run_id` across all captures' headers, if any; every capture must then carry it, so one that lacks it is refused). |
 | `--pair` `A,B` | Restrict to the named net pair (repeatable; default: every pair of mapped nets, in sorted net order). The first spec's order fixes the sign of `dv_signed`. |
 | `-o`, `--output` `PATH` | Also write the JSON report to `PATH`. A refusal writes nothing. |
 | `--format` `{text,json}` | `json` emits the report as one document on stdout; text prints a per-pair table. |
@@ -4235,6 +4329,92 @@ Each entry names both sides' layer, measured and required distance, and witness 
 Comparability is read from the reports. A differing standard context (standard, edition, pollution degree, material group, insulation, manual minimum, dimension X or routed-edge tolerance) or voltage map turns every failing pair `unavailable` with reason `standard_differs` or `voltage_map_differs` and sets the top-level `comparable` flag false: the same measured distance can pass one requirement and fail the other, so no verdict is guessed. With matching contexts, a pair whose governing requirement still differs between the reports is `requirement_differs`, and a pair present on one side only because the other report's pair selection (a --pair / --pair-groups diagnostic) never asked for it, or asked and could not measure it, is `not_measured_before` or `not_measured_after`. A pair absent on one side of two same-scope censuses has no copper left to fail, which is a resolution or a new failure.
 
 Exit 0 means no pair newly fails or worsened, also when comparisons are unavailable, so a partial comparison keeps working; `--fail-on-unavailable` exits 2 instead when any comparison is unavailable, for CI. Exit 2 on a regression lets a locally edited board use the same protection as an automated repair. Exit 1 means an input could not be read or is not a creepage report (a board file is refused: save its census first). `--format` with `json` carries `comparable`, `scope`, a `creepage` and a `clearance` block and `regression` (see [Machine output](machine-output.md)).
+
+---
+
+### `transient-rearm-check`
+
+Check a time-aligned transient capture for a **fresh command edge on each
+channel after every fault re-arm** (Issue #11278). Level checks at fixed
+offsets pass a capture in which a gate command was already high *before* the
+re-arm: the permit rises, both driver inputs reach 3.3 V, and nothing shows
+that one channel never produced its own edge. This command applies a declared
+rule to the order of transitions instead. It is read-only and applies no
+electrical judgement: thresholds, polarity, propagation budget and timing
+tolerance come only from the rule file, and the report records the sha256 of
+both inputs.
+
+```bash
+kct transient-rearm-check capture.csv rearm.json
+kct transient-rearm-check capture.csv rearm.json --format json
+```
+
+The capture is a CSV with a strictly increasing `time_s` column and one named
+column per signal (unreferenced columns are ignored). The rule has no optional
+fields:
+
+```json
+{
+  "fault": {"signal": "TRIP", "threshold": 1.5, "polarity": "active_high"},
+  "arm": {"signal": "PERMIT", "threshold": 1.5, "polarity": "active_high"},
+  "channels": [
+    {"name": "A",
+     "command": {"signal": "CMD_A", "threshold": 1.6, "polarity": "active_high"},
+     "output":  {"signal": "DRV_A", "threshold": 2.0, "polarity": "active_high"},
+     "max_propagation_s": 2e-07}
+  ],
+  "timing_tolerance_s": 2e-08
+}
+```
+
+Semantics:
+
+- A **crossing** is the sample pair across which a signal moves from the
+  inactive to the active side of its threshold (`>` for `active_high`, `<` for
+  `active_low`; a sample exactly at the threshold is inactive). The crossing
+  time is the **later** sample of the pair; nothing is interpolated. A signal
+  already active at the first sample has no crossing and is reported as held
+  from capture start.
+- An **epoch** begins at each arm crossing that follows a fault assertion (or
+  at the first arm crossing when the capture holds no fault). The next fault
+  assertion closes it, so a command seen in one epoch never counts for a
+  later one.
+- A channel is **enabled** in an epoch when its output crosses at or after the
+  arm inside the epoch. An output that never does is `not_enabled`, which is
+  not a failure.
+- An enabled channel needs a command crossing on its **own** command signal
+  inside the epoch, and its output must follow that crossing within
+  `max_propagation_s`.
+
+Per epoch and channel the report gives `fault_time_s`, `arm_time_s`,
+`command_time_s` and `output_time_s` (with row indices), a `verdict` in
+`pass` | `fail` | `indeterminate` | `not_enabled`, a `reason`, and a
+`witness`: the actual capture rows bracketing each crossing.
+
+| Verdict | Reason | Meaning |
+|---|---|---|
+| `pass` | `fresh_command` | The channel's own command crossed after the arm, outside the tolerance, and the output followed within `max_propagation_s` |
+| `fail` | `stale_command` | The command was already active at the arm (it crossed before the arm, or was high from capture start) and never rose again in the epoch; an edge on another channel does not clear it |
+| `fail` | `output_before_command` | The output went active with no command transition in the epoch, or before the fresh command edge |
+| `fail` | `output_late` | The output followed the command later than `max_propagation_s` |
+| `indeterminate` | `within_tolerance` | The command crossing is within `timing_tolerance_s` of the arm crossing, so their order cannot be resolved |
+| `indeterminate` | `sample_interval_exceeds_tolerance` | The median sample interval around the arm (`indeterminate_edge: "arm"`) or the command edge (`"command"`) is wider than `timing_tolerance_s`; capture finer or widen the tolerance |
+| `not_enabled` | `output_never_active` | The output was inactive at the arm and never went active in the epoch; it does not count toward the exit code |
+| `not_enabled` | `output_active_at_arm` | The output was already active at the arm and did not cross inactive-to-active in the epoch (e.g. a driver held on through the fault); it does not count toward the exit code |
+
+`indeterminate` is never a pass. Because a declared tolerance is a demand on
+resolution, a capture sampled coarser than the tolerance around either edge is
+reported `indeterminate` even when the command is obviously late; a tolerance
+of 0 therefore cannot be resolved by any sampled capture.
+
+Refusals -- an unknown or duplicate signal name, a non-numeric or non-finite
+value, a non-monotonic or duplicate `time_s`, fewer than two rows, any missing
+rule field, a negative tolerance or propagation budget, or a duplicate channel
+name -- exit 1 with `{"error": ..., "success": false}` and no report. Exit 0
+only when every enabled channel in every epoch passes; 1 on any `fail`;
+2 when nothing fails but a verdict is `indeterminate`. `--format json` emits
+the whole report as one document (see
+[Machine output](machine-output.md)).
 
 ---
 
