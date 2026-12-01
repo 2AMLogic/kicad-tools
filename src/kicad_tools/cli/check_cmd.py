@@ -81,6 +81,17 @@ from kicad_tools.validate.rules.bypass_distance import (
 )
 from kicad_tools.validate.rules.reinforcement_incomplete import reinforcement_waived_nets
 from kicad_tools.validate.rules.schematic_fields import DEFAULT_SCH_FIELD_THRESHOLD_MM
+from kicad_tools.validate.violations import (
+    COVERAGE_REASON_OPERATING_CASE,
+    COVERAGE_REASON_PARALLEL_MEMBER,
+    COVERAGE_REASON_SHARED_PATHS,
+    COVERAGE_REASON_TRUNK_CURRENT,
+    COVERAGE_REASON_UNCOVERED,
+    PATH_COVERAGE_AMBIGUOUS,
+    PATH_COVERAGE_BRANCH_CONSTRAINED,
+    PATH_COVERAGE_NONE_DECLARED,
+    BranchVerdict,
+)
 
 if TYPE_CHECKING:
     from kicad_tools.erc import ERCReport
@@ -3282,6 +3293,7 @@ def main(argv: list[str] | None = None) -> int:
             fab_dfm_parity=fab_dfm_parity,
             declared_deviations=declared_deviations,
             path_ampacity_screenings=checker.path_ampacity_screenings,
+            ampacity_reconciliation=checker.ampacity_reconciliation,
         )
     elif args.format == "summary":
         output_summary(violations, results, pcb_path)
@@ -3301,6 +3313,7 @@ def main(argv: list[str] | None = None) -> int:
             args.verbose,
             copper_weights=copper_weights,
             declared_deviations=declared_deviations,
+            ampacity_reconciliation=checker.ampacity_reconciliation,
         )
         if meta is not None:
             print_meta_check_stanza(meta, args.verbose)
@@ -3342,6 +3355,7 @@ def main(argv: list[str] | None = None) -> int:
             fab_dfm_parity=fab_dfm_parity,
             declared_deviations=declared_deviations,
             path_ampacity_screenings=checker.path_ampacity_screenings,
+            ampacity_reconciliation=checker.ampacity_reconciliation,
         )
 
     # Issue #4375: optionally emit DRC-constraint sidecars from the SAME
@@ -4417,6 +4431,9 @@ def run_selected_checks(
                     "per-host detail: kct pcb model-audit)",
                 )
 
+    # Issue #11194: with both ampacity categories selected, state the
+    # branch-level view on the net-level findings of the same copper.
+    checker.reconcile_ampacity(results)
     return results
 
 
@@ -4794,8 +4811,15 @@ def output_table(
     verbose: bool = False,
     copper_weights: dict | None = None,
     declared_deviations: list[dict] | None = None,
+    ampacity_reconciliation: dict | None = None,
 ) -> None:
-    """Output violations as a formatted table."""
+    """Output violations as a formatted table.
+
+    Issue #11194: ``ampacity_reconciliation`` (``DRCChecker
+    .reconcile_ampacity``) adds the net-level-vs-branch stanza under the
+    headline counts whenever a net-level ampacity finding sits on copper a
+    declared current path also judges.
+    """
     error_count = sum(1 for v in violations if v.is_error)
     warning_count = sum(1 for v in violations if v.is_warning)
     info_count = sum(1 for v in violations if v.is_info)
@@ -4854,6 +4878,12 @@ def output_table(
     # even on the default (non-``--verbose``) path.  No-op when the board
     # has no measurement findings (e.g. no net-class-map sidecar -- AC5).
     _print_measurement_summary(violations)
+
+    # Issue #11194: same copper, two assumptions -- the net-level findings
+    # grouped per coverage with a per-group count, before the per-segment
+    # rows. No-op unless a declared current path judges copper the
+    # net-level rule flagged.
+    print_ampacity_reconciliation_stanza(ampacity_reconciliation)
 
     # Group by rule_id summary.
     #
@@ -5034,6 +5064,13 @@ def _print_violation(v: DRCViolation, verbose: bool, indent: str = "  ") -> None
         print(f"{indent}    Nets: {' / '.join(net_labels)}")
         net_shown = True
 
+    # Issue #11194: a net-level ampacity finding on copper a declared
+    # current path also judges says how the two verdicts relate, at every
+    # verbosity -- the finding keeps its severity either way.
+    coverage = _format_path_coverage(v)
+    if coverage is not None:
+        print(f"{indent}    Coverage: {coverage}")
+
     if verbose:
         if v.location:
             print(f"{indent}    -> ({v.location[0]:.2f}, {v.location[1]:.2f}) mm")
@@ -5049,6 +5086,124 @@ def _print_violation(v: DRCViolation, verbose: bool, indent: str = "  ") -> None
         if v.nets and not net_shown:
             net_labels = [n if n else "<no net>" for n in v.nets]
             print(f"{indent}    Nets: {', '.join(net_labels)}")
+
+
+_COVERAGE_REASON_TEXT = {
+    COVERAGE_REASON_TRUNK_CURRENT: "a covering path carries the net's full current",
+    COVERAGE_REASON_OPERATING_CASE: "an operating case judges this copper at a combined current",
+    COVERAGE_REASON_SHARED_PATHS: "several paths share it and no case says how their currents combine",
+    COVERAGE_REASON_PARALLEL_MEMBER: "a parallel-group member, judged on the group's summed section",
+    COVERAGE_REASON_UNCOVERED: "no resolved declared path covers it",
+}
+
+
+def _format_branch_verdict(verdict: BranchVerdict) -> str:
+    required = verdict.required_width_mm
+    required_clause = f"requires {required:.3f}mm" if required is not None else "judged per layer"
+    return (
+        f"{verdict.status} at {verdict.basis} ({verdict.artwork_width_mm:.3f}mm artwork, "
+        f"{verdict.derated_width_mm:.3f}mm finished, {required_clause})"
+    )
+
+
+def _paths_verdicts_clause(verdicts: Sequence[BranchVerdict], names: Sequence[str]) -> str:
+    """``path 'X' (A.1 -> B.2): <verdicts>`` per declared path (Issue #11194)."""
+    by_path: dict[str, list[BranchVerdict]] = {}
+    for verdict in verdicts:
+        by_path.setdefault(verdict.path, []).append(verdict)
+    parts = []
+    for name in names:
+        rows = by_path.get(name)
+        if rows:
+            parts.append(
+                f"path {name!r} ({rows[0].source} -> {rows[0].sink}): "
+                + "; ".join(_format_branch_verdict(row) for row in rows)
+            )
+        else:
+            parts.append(
+                f"path {name!r} (accounts for this copper; it has no screening row of its own)"
+            )
+    return "; ".join(parts)
+
+
+def _format_path_coverage(v: DRCViolation) -> str | None:
+    """How a net-level ampacity finding relates to the branch-level check (Issue #11194).
+
+    ``None`` unless :meth:`DRCChecker.reconcile_ampacity` classified the
+    finding against at least one declared current path. Reads the
+    reconciliation fields defensively: a foreign finding model (a test
+    double, the native report model) can reach the listing without them.
+    """
+    coverage = getattr(v, "path_coverage", None)
+    names = tuple(getattr(v, "current_paths", ()))
+    verdicts = tuple(getattr(v, "branch_verdicts", ()))
+    if coverage == PATH_COVERAGE_BRANCH_CONSTRAINED:
+        return (
+            f"branch-constrained -- only {_paths_verdicts_clause(verdicts, names)} "
+            "covers this segment; the net-level finding stands, nothing is waived"
+        )
+    if coverage != PATH_COVERAGE_AMBIGUOUS:
+        return None
+    reasons = "; ".join(_COVERAGE_REASON_TEXT.get(r, r) for r in getattr(v, "coverage_reasons", ()))
+    parts = [f"coverage ambiguous ({reasons})"]
+    if names:
+        parts.append(_paths_verdicts_clause(verdicts, names))
+    cases = tuple(getattr(v, "operating_cases", ()))
+    if cases:
+        parts.append(
+            "operating case(s) " + ", ".join(repr(c) for c in cases) + " judge this copper"
+        )
+    return " -- ".join(parts)
+
+
+def print_ampacity_reconciliation_stanza(reconciliation: dict | None) -> None:
+    """Print the net-level-vs-branch ampacity view (Issue #11194).
+
+    ``reconciliation`` is ``DRCChecker.ampacity_reconciliation``: both rules'
+    assumptions stated once, then the net-level findings grouped per net,
+    layer, width and coverage with a per-group count -- so a trunk split at
+    a junction to locate it does not multiply what the reader sees -- each
+    group naming the declared paths that judge its copper and their
+    verdicts. Descriptive only: the findings above are what the verdict is
+    built from, and nothing here waives or downgrades one.
+    """
+    if not reconciliation:
+        return
+    print(f"\n{'-' * 60}")
+    print("NET-LEVEL vs BRANCH AMPACITY (same copper, two assumptions; nothing is waived):")
+    print(f"  {reconciliation['net_level_assumption']}")
+    print(f"  {reconciliation['branch_level_assumption']}")
+    for group in reconciliation["groups"]:
+        count = group["count"]
+        net_current = group.get("net_current_a")
+        at = f" at {net_current:g}A" if net_current is not None else ""
+        head = (
+            f"  {group['net']} {group['layer']} {group['width_mm']:.3f}mm "
+            f"(net level: requires {group['required_mm']:.3f}mm{at}): "
+        )
+        count_clause = (
+            f"{count} segment"
+            if count == 1
+            else f"{count} segments (one group: same net, layer, width and coverage)"
+        )
+        coverage = group["path_coverage"]
+        if coverage == PATH_COVERAGE_NONE_DECLARED:
+            print(f"{head}{count_clause}; no declared current path on this net")
+            continue
+        names = group["current_paths"]
+        verdicts = [BranchVerdict(**row) for row in group["branch_verdicts"]]
+        if coverage == PATH_COVERAGE_BRANCH_CONSTRAINED:
+            print(
+                f"{head}{count_clause}, branch-constrained by {_paths_verdicts_clause(verdicts, names)}"
+            )
+            continue
+        reasons = "; ".join(_COVERAGE_REASON_TEXT.get(r, r) for r in group["coverage_reasons"])
+        tail = f"coverage ambiguous ({reasons})"
+        if names:
+            tail += f" -- {_paths_verdicts_clause(verdicts, names)}"
+        if group["operating_cases"]:
+            tail += " -- operating case(s) " + ", ".join(repr(c) for c in group["operating_cases"])
+        print(f"{head}{count_clause}, {tail}")
 
 
 def _coverage_summary(coverage: dict) -> dict:
@@ -5326,6 +5481,7 @@ def output_json(
     copper_weights: dict | None = None,
     fab_dfm_parity: dict | None = None,
     path_ampacity_screenings: list[dict] | None = None,
+    ampacity_reconciliation: dict | None = None,
 ) -> None:
     """Output violations as JSON.
 
@@ -5354,6 +5510,12 @@ def output_json(
     (the common case: no via_in_pad_process_id declared) omits the key
     entirely, same OMIT-when-absent convention as the other optional
     fields.
+
+    Issue #11194: ``ampacity_reconciliation`` (``DRCChecker
+    .reconcile_ampacity``) is emitted as a top-level object -- both rules'
+    assumptions and the net-level findings grouped per coverage with a
+    per-group count -- and omitted when no declared path judged flagged
+    copper.
     """
     error_count = sum(1 for v in violations if v.is_error)
     warning_count = sum(1 for v in violations if v.is_warning)
@@ -5437,6 +5599,9 @@ def output_json(
     # Issue #10803: additive; omitted when no declared path was screened.
     if path_ampacity_screenings:
         data["path_ampacity_screenings"] = path_ampacity_screenings
+    # Issue #11194: additive; omitted when no declared path judged flagged copper.
+    if ampacity_reconciliation:
+        data["ampacity_reconciliation"] = ampacity_reconciliation
     print(json.dumps(data, indent=2))
 
 
@@ -5493,6 +5658,7 @@ def write_json_report(
     fab_dfm_parity: dict | None = None,
     declared_deviations: list[dict] | None = None,
     path_ampacity_screenings: list[dict] | None = None,
+    ampacity_reconciliation: dict | None = None,
 ) -> None:
     """Write DRC results as a JSON report file.
 
@@ -5507,6 +5673,8 @@ def write_json_report(
 
     Issue #5009: ``fabrication_process`` follows the same
     OMIT-when-absent convention -- see :func:`output_json` for details.
+
+    Issue #11194: ``ampacity_reconciliation`` follows it too.
     """
     error_count = sum(1 for v in violations if v.is_error)
     warning_count = sum(1 for v in violations if v.is_warning)
@@ -5585,6 +5753,9 @@ def write_json_report(
     # ``--output`` file see the screening records too.
     if path_ampacity_screenings:
         data["path_ampacity_screenings"] = path_ampacity_screenings
+    # Issue #11194: parity with ``output_json``.
+    if ampacity_reconciliation:
+        data["ampacity_reconciliation"] = ampacity_reconciliation
     output_path.write_text(json.dumps(data, indent=2) + "\n")
 
 
