@@ -132,7 +132,11 @@ with the controller. For a `LoadScopeScheduling`-family scheduler it:
 - lets `OSError` from a send to a closed channel pass, leaving the unit to
   the `errordown` re-queue;
 - prints `gwN holds K pending test(s) and has not reported for Ns` once a node
-  with pending work has been silent for twice the per-test timeout.
+  with pending work has been silent for twice the per-test timeout. Each check
+  walks every scope ever assigned to a worker. The controller checks on the
+  first report, then on the first report after an interval of one quarter of
+  the silence threshold, capped at 10 s (Issue #11132). With `--timeout=8`
+  the interval is 4 s. A check requires a worker to report.
 
 Test selection, `--timeout=60` and pytest's failure status are untouched: in
 every control the crashed test is still reported as the one failure and every
@@ -145,8 +149,23 @@ for a phase open longer than `--outstanding-after` (default 120 s), prints
 `native observer: outstanding pytest pid=... worker=... phase=... age_s=...
 live=... nodeid=...` to stderr, so it reaches the job log before a job is
 killed at its cap; `live=False` distinguishes a lost worker from a long phase.
-See `scripts/ci/native_observer.md`. A replacement that never started a test
-writes no phase; the controller-side line above is what names it.
+See `scripts/ci/native_observer.md`.
+
+The controller-side lines and the observer report different stalls, and none
+of the three covers all of them:
+
+- `gwN joined after the initial distribution; follow-up: ...` is written when
+  the node joins, whatever the other workers do.
+- `gwN holds K pending test(s) ...` is evaluated from the controller's report
+  hook, so it only appears while at least one worker still reports, i.e. in a
+  partial stall. It names a replacement that collected but never started a
+  test, and a worker blocked before starting the test it holds. Once every
+  worker is silent (attempt 1's shape once the stall began) no report arrives
+  and the line is not printed.
+- The observer's `outstanding` line names a worker stuck **inside** an open
+  test phase. A replacement that never started a test writes no phase, and a
+  worker blocked before starting its test has none open, so this report shows
+  neither.
 
 ## Separately tracked
 

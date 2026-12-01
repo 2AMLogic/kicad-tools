@@ -214,3 +214,21 @@ def test_alternative_uses_its_own_minimum_and_price_tier():
     )
     [row] = checker.check_bom(BOM([holder("D3", "red", mpn="LAMP")]), quantity=2).items
     assert [(a.lcsc_part, a.price_diff) for a in row.alternatives] == [("C900", 0.50)]
+
+
+@pytest.mark.parametrize("api", ["check_bom", "check_items"])
+def test_availability_serializes_exact_catalog_identity_separately_from_bom(api):
+    checker = checker_for(20, manufacturer="MDD", mfr_part="BZT52C16")
+    items = [
+        holder("D1", "16V", mpn="reviewed BOM MPN"),
+        holder("D2", "16V", code="C999", mpn="unresolved BOM MPN"),
+    ]
+    result = getattr(checker, api)(BOM(items) if api == "check_bom" else items)
+    records = {row.reference: row.to_dict() for row in result.items}
+
+    assert records["D1"]["mpn"] == "reviewed BOM MPN"
+    assert records["D1"]["catalog_manufacturer"] == "MDD"
+    assert records["D1"]["catalog_mpn"] == "BZT52C16"
+    assert records["D2"]["mpn"] == "unresolved BOM MPN"
+    assert records["D2"]["catalog_manufacturer"] is None
+    assert records["D2"]["catalog_mpn"] is None
