@@ -416,6 +416,11 @@ def _dispatch_command(args) -> int:
 
         return run_creepage_coverage_command(args)
 
+    elif args.command == "creepage-compare":
+        from .commands.creepage_compare import run_creepage_compare_command
+
+        return run_creepage_compare_command(args)
+
     elif args.command == "voltage-map-merge":
         from .commands.voltage_map_merge import run_voltage_map_merge_command
 
