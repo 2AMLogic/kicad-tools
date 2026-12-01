@@ -320,15 +320,9 @@ def _clean_transfer_staircases(
                 candidate._sexp.children.append(node)
                 candidate._segments.append(seg)
         candidate._invalidate_dedup_keys()
-        # The repair reports sheet coordinates (as KiCad shows them); the
-        # repairer's own records are board-relative.
-        ox, oy = before.board_origin
-        records = [edit.to_dict() for edit in edits]
-        for record in records:
-            for seg in record["added"]:
-                seg["start"] = [round(seg["start"][0] + ox, 6), round(seg["start"][1] + oy, 6)]
-                seg["end"] = [round(seg["end"][0] + ox, 6), round(seg["end"][1] + oy, 6)]
-        return records
+        # The repair reports sheet coordinates (as KiCad shows them): to_dict
+        # moves each record's added legs and its detail points together.
+        return [edit.to_dict(before.board_origin) for edit in edits]
 
 
 # ---------------------------------------------------------------------------

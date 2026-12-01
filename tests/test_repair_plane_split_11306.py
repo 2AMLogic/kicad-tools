@@ -572,6 +572,14 @@ def test_public_repair_derives_the_usb_launch_repair_on_the_staged_board03(tmp_p
     assert transfer["net"] == "USB_CC1" and transfer["removed_vias"] == []
     assert CC1_CULPRIT_UUID in transfer["removed"]
     assert "anchored on through-hole pad J1.A5" in transfer["detail"]
+    # The cleanup record's detail names its added legs where the record puts
+    # them, in sheet coordinates (Issue #11400).
+    (cleanup,) = transfer["staircase_cleanup"]
+    legs = [(tuple(s["start"]), tuple(s["end"])) for s in cleanup["added"]]
+    ends = [legs[0][0], *(end for _start, end in legs)]
+    assert cleanup["detail"] == "replaced 7 segment(s) with 2: " + " -> ".join(
+        f"({x:.3f}, {y:.3f})" for x, y in ends
+    )
     (via,) = transfer["added_vias"]
     assert via["layers"] == ["F.Cu", "B.Cu"] and (via["size"], via["drill"]) == (0.6, 0.3)
     legs = {(s["layer"], tuple(s["start"]), tuple(s["end"])) for s in transfer["added_segments"]}

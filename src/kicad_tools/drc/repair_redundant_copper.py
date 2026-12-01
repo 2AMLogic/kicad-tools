@@ -119,6 +119,47 @@ class AddedSegment:
     width: float
 
 
+def _coordinate(p: Point2, origin: Point2 = (0.0, 0.0)) -> str:
+    """``p`` moved by ``origin``, as ``detail`` text writes a point."""
+    return f"({p[0] + origin[0]:.3f}, {p[1] + origin[1]:.3f})"
+
+
+class CopperDetail(str):
+    """``CopperEdit.detail`` text whose coordinates are board-relative points.
+
+    Built from a ``str.format`` template with one ``{}`` per point.  The
+    ``str`` is the board-relative rendering, what the repairer's own records
+    show; :meth:`shifted` renders the same text with every point moved to
+    sheet coordinates, as KiCad shows them.  Text appended with ``+`` is kept
+    literal, so the points stay movable.
+    """
+
+    __slots__ = ("template", "points")
+
+    template: str
+    points: tuple[Point2, ...]
+
+    def __new__(cls, template: str, *points: Point2) -> CopperDetail:
+        detail = super().__new__(cls, template.format(*map(_coordinate, points)))
+        detail.template = template
+        detail.points = points
+        return detail
+
+    def __add__(self, suffix: str) -> CopperDetail:
+        return CopperDetail(
+            self.template + suffix.replace("{", "{{").replace("}", "}}"), *self.points
+        )
+
+    def shifted(self, origin: Point2) -> str:
+        """The same text with every point moved by ``origin``."""
+        return self.template.format(*(_coordinate(p, origin) for p in self.points))
+
+
+def _path_detail(prefix: str, points: Sequence[Point2]) -> CopperDetail:
+    """``prefix`` then the points joined by arrows: a detail whose points move."""
+    return CopperDetail(prefix + " -> ".join("{}" for _ in points), *points)
+
+
 @dataclass
 class CopperEdit:
     """One finding's edit: what comes off, what is trimmed, what goes on.
@@ -184,16 +225,26 @@ class CopperEdit:
             return tuple(sorted((_q(hidden.start), _q(hidden.end))))
         return tuple(_q(p) for p in self.legs)
 
-    def to_dict(self) -> dict[str, Any]:
-        def point(p: Point2) -> tuple[float, float]:
-            return (round(p[0], 4), round(p[1], 4))
+    def to_dict(self, origin: Point2 = (0.0, 0.0)) -> dict[str, Any]:
+        """The edit as a report record, its points moved by ``origin``.
 
+        ``added`` and the points inside ``detail`` move together, so one
+        record never carries the same point in two coordinate systems.
+        """
+        ox, oy = origin
+
+        def point(p: Point2) -> tuple[float, float]:
+            return (round(round(p[0], 4) + ox, 6), round(round(p[1], 4) + oy, 6))
+
+        detail: str = self.detail
+        if isinstance(detail, CopperDetail):
+            detail = detail.shifted(origin)
         return {
             "kind": self.kind,
             "rule": self.rule_id,
             "net": self.net_name,
             "layer": self.layer,
-            "detail": self.detail,
+            "detail": detail,
             "removed": [s.uuid for s in self.removed],
             "trimmed": [s.uuid for s in self.trimmed],
             "added": [
@@ -587,10 +638,9 @@ class RedundantCopperRepairer:
             rule_id=rule_id,
             net_name=first.net_name,
             layer=first.layer,
-            detail=(
-                f"removed {first.width:.3f} mm track hidden under a longer collinear one "
-                f"({first.start[0]:.3f}, {first.start[1]:.3f}) -> "
-                f"({first.end[0]:.3f}, {first.end[1]:.3f})"
+            detail=_path_detail(
+                f"removed {first.width:.3f} mm track hidden under a longer collinear one ",
+                (first.start, first.end),
             ),
             removed=(RemovedSegment(first.uuid, first.start, first.end, first.width),),
             template=self._seg_nodes[self.pcb.segments.index(first)].to_string(),
@@ -844,9 +894,9 @@ class RedundantCopperRepairer:
             rule_id=rule_id,
             net_name=first.net_name,
             layer=first.layer,
-            detail=(
-                f"replaced {len(removed) + len(trimmed)} segment(s) with {len(added)}{through}: "
-                + " -> ".join(f"({p[0]:.3f}, {p[1]:.3f})" for p in exact)
+            detail=_path_detail(
+                f"replaced {len(removed) + len(trimmed)} segment(s) with {len(added)}{through}: ",
+                exact,
             ),
             removed=tuple(removed),
             trimmed=tuple(trimmed),
