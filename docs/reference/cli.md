@@ -507,6 +507,27 @@ both mask sides. Wires the sidecar already records are kept, so a re-run changes
 nothing; strips that cannot be resolved (branched, or an end with no anchor hole)
 are reported, never guessed.
 
+`kct pcb reinforce BOARD --fitted-centerline [--net NET] [--format json]`
+(Issue #11192) exports the as-installed centreline of every wire instead of
+only the sidecar's leg ends and anchors: it recovers each wire from the board's
+own solder-mask artwork exactly as `kct check`'s `wire_run_courtyard_overlap`
+rule does, and prints the fitted span between the two anchor holes -- bends
+included, hole-to-pad stubs excluded -- through the same `fitted_span()` the
+component-bore check measures, so the two cannot disagree. The JSON document is
+`{board, sidecar, current_paths, units: "mm", datum: "sheet-absolute",
+board_origin_mm, wires: [...]}` (sheet-absolute, the sidecar's frame;
+`board_origin_mm` shifts back to board-relative). Each wire carries `net`,
+`layer`, `side`, `gauge`, `diameter_mm`, `length_mm`, `anchors` (the exact hole
+centres), an ordered `centerline` of `{x, y}` points whose ends are the anchor
+holes' centres projected onto the copper centreline, and a `status`: `verified`
+(artwork recovered AND a full/adopted record matches both holes), `proposed`
+(recovered, but no record matches), or `unknown` (a record with nothing
+recovered), where `centerline`, `length_mm` and `anchors` are `null` rather
+than a straight line guessed through the recorded anchors. Nothing is written;
+`--current-paths` overrides the discovered `current_paths.json`, without a
+reinforcement-eligible path nothing is recovered and every full/adopted record
+is `unknown`.
+
 **Export preflight measurement (#10422).** `kct export` reads the Gerber archive
 it has just written back and, for a board with a wire list sidecar, adds a
 `reinforcement_clearance` entry to the package's preflight report

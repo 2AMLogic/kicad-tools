@@ -2915,7 +2915,8 @@ def _add_pcb_parser(subparsers) -> None:
     pcb_reinforce.add_argument("pcb", help="Path to .kicad_pcb file")
     pcb_reinforce.add_argument(
         "--net",
-        help="Net name to reinforce (must have routed copper; required unless --list-wires or --adopt)",
+        help="Net name to reinforce (must have routed copper; required unless --list-wires, "
+        "--fitted-centerline or --adopt)",
     )
     pcb_reinforce.add_argument(
         "--list-wires",
@@ -2923,6 +2924,30 @@ def _add_pcb_parser(subparsers) -> None:
         action="store_true",
         help="Read-only: print the wire list from BOARD's .reinforcement.json sidecar "
         "(#8744) and exit; --net filters it. Honours --format json.",
+    )
+    pcb_reinforce.add_argument(
+        "--fitted-centerline",
+        dest="fitted_centerline",
+        action="store_true",
+        help="Read-only (#11192): recover every wire from BOARD's own solder-mask "
+        "artwork the way `kct check`'s wire-run rule does and print the fitted "
+        "centreline between its two anchor holes -- the bends included, the "
+        "hole-to-pad stubs excluded -- instead of the straight line through the "
+        "anchors. Writes no board and no sidecar; --net filters, --current-paths "
+        "overrides the discovered current_paths.json (the recovery needs a "
+        "reinforcement-eligible path), --format json is a document {board, sidecar, "
+        'current_paths, units: "mm", datum: "sheet-absolute" (the KiCad sheet '
+        "frame, like the sidecar; board_origin_mm shifts back to board-relative), "
+        "wires: [...]}. Each wire carries net, layer, side (front/back), gauge (AWG), "
+        'diameter_mm (bare copper), status and reason: "verified" (artwork recovered '
+        'AND a full/adopted sidecar record matches both anchor holes), "proposed" '
+        "(recovered, but no record matches) -- both with an ordered centerline [{x,y}, "
+        "...]: the copper centreline between the two holes, bends included, ends at "
+        "the actual anchor holes' centres projected onto it (identical to the hole "
+        "centres when drilled on the centreline, as kct pcb reinforce places them), "
+        'length_mm along it and anchors (the two exact hole centres) -- or "unknown" '
+        "(a record with no recovered leg), where centerline, length_mm and anchors "
+        "are null rather than a guessed line.",
     )
     pcb_reinforce.add_argument(
         "--adopt",
