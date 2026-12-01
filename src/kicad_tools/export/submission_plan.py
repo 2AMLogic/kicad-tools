@@ -1045,14 +1045,38 @@ def _verify_refresh_inputs(plan: SubmissionPlan, bundle: Path, sources: Path) ->
         for record in core["sources"].values():
             _check_record(_read(sources, record["path"]).data, record)
         # A plan prepared before Issue #11236 carries no ``min_order`` on any row
-        # and keeps judging stock on the fitted demand alone; any other plan must
-        # carry exactly the minimums its bound manifest recorded.
+        # and stays verifiable at its existing digest (the stock gate reads its
+        # minimums from the bound manifest instead, see ``recorded_minimums``);
+        # any other plan must carry exactly the minimums that manifest recorded.
         legacy = all("min_order" not in entry for entry in core["demand"])
         minimums = None if legacy else _recorded_minimums(_load_json(manifest_bytes))
         if _demand(counts, core["board_quantity"], minimums) != core["demand"] or _read(
             plan.directory, "expected-matches.json"
         ).data != _json(matches):
             raise SubmissionError("Demand or expected matches disagree with frozen CSVs")
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise SubmissionError("Malformed plan integrity bindings") from exc
+
+
+def recorded_minimums(plan: SubmissionPlan, bundle_root: Path | None = None) -> dict[str, int]:
+    """Catalog order minimums recorded in the manifest a verified plan is bound to.
+
+    The plan's ``bundle_manifest`` digest is frozen under the plan's own digest, so
+    the minimums read here are the ones ``kct export`` recorded for exactly this
+    handoff, whether or not the plan's demand rows repeat them.  A plan prepared
+    before Issue #11236 carries no ``min_order`` on its rows; this is where the
+    stock gate gets that plan's minimums without changing its digest.  A manifest
+    without the ``bom_lcsc_stock`` record yields no minimums.
+    """
+    selected = bundle_root or plan.bundle_root
+    if selected is None:
+        raise SubmissionError("Explicit frozen bundle and source roots required")
+    verify_submission(plan.directory, plan.sha256)
+    try:
+        manifest = _load_json(plan.plan_bytes)["bundle_manifest"]
+        data = _read(_root(selected), manifest["path"]).data
+        _check_record(data, manifest)
+        return _recorded_minimums(_load_json(data))
     except (KeyError, TypeError, AttributeError) as exc:
         raise SubmissionError("Malformed plan integrity bindings") from exc
 

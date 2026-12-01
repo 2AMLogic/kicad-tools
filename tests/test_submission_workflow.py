@@ -1084,27 +1084,92 @@ def test_bundle_without_a_recorded_stock_check_gates_on_fitted_demand(env):
     assert all(item["min_order"] is None for item in json.loads(result.plan.plan_bytes)["demand"])
 
 
-def test_legacy_plan_without_minimums_still_gates_on_fitted_demand(env):
+def older_plan(env, preflight=None):
+    """A handoff as the code before Issue #11236 froze it, reopened at its digest.
+
+    Its demand rows carry no ``min_order`` key at all, and it is reloaded through
+    ``verify_submission`` with only the published directory and the retained
+    digest, the way an operator resumes an existing handoff.
+    """
+    from kicad_tools.export import submission_plan as sp
     from tests.test_submission_plan import republish
 
-    write_manifest(env, preflight=[stock_check([{"lcsc": "C1", "min_order": 4}])])
+    write_manifest(env, preflight=preflight)
     plan = run(env, Source({"C1": 100, "C2": 100}), quantity=1, dry_run=True).plan
 
     def strip(core):
         for item in core["demand"]:
             del item["min_order"]
 
-    legacy = republish(plan, strip, env["out"] / "legacy")
-    report = wf.stock_gate(
-        legacy,
-        source=Source({"C1": 2, "C2": 100}),
-        snapshot_path=env["out"] / "legacy-snapshot.json",
+    published = republish(plan, strip, env["out"] / "older")
+    reopened = sp.verify_submission(published.directory, published.sha256)
+    assert [sorted(item) for item in json.loads(reopened.plan_bytes)["demand"]] == [
+        ["catalog_id", "per_board", "required"]
+    ] * 2
+    return reopened, plan
+
+
+def gate_older_plan(env, reopened, plan, stock):
+    return wf.stock_gate(
+        reopened,
+        source=Source({"C1": stock, "C2": 100}),
+        snapshot_path=env["out"] / f"older-snapshot-{stock}.json",
+        observed_at="2026-01-01T00:00:00Z",
+        bundle_root=plan.bundle_root,
+        source_root=plan.source_root,
+    )
+
+
+@pytest.mark.parametrize(("stock", "status"), [(2, "short"), (3, "short"), (4, "ok")])
+def test_older_plan_takes_the_minimum_from_its_bound_manifest(env, stock, status):
+    # The frozen manifest records a catalog minimum of 4 for C1 (fitted 2, one
+    # board).  The older plan's rows do not repeat it, but the plan is hash-bound
+    # to that manifest, so the gate must not pass on stock 2 or 3.
+    reopened, plan = older_plan(env, preflight=[stock_check([{"lcsc": "C1", "min_order": 4}])])
+    report = gate_older_plan(env, reopened, plan, stock)
+    line = next(line for line in report.lines if line.catalog_id == "C1")
+    assert (line.need, line.stock, line.status) == (4, stock, status)
+    assert report.blocked == (status == "short")
+    if status == "short":
+        assert wf.format_stock_failures(report) == [
+            f"C1: need 4, stock {stock} (short): catalog minimum 4, 2 fitted"
+        ]
+    # Same verdict as a plan prepared now from the same bundle.
+    fresh = wf.stock_gate(
+        plan,
+        source=Source({"C1": stock, "C2": 100}),
+        snapshot_path=env["out"] / "fresh-snapshot.json",
         observed_at="2026-01-01T00:00:00Z",
     )
+    assert [line.as_dict() for line in report.lines] == [line.as_dict() for line in fresh.lines]
+    # The older handoff is unchanged: same digest, snapshot rows without the field.
+    snapshot = json.loads((env["out"] / f"older-snapshot-{stock}.json").read_bytes())
+    assert snapshot["plan_sha256"] == reopened.sha256
+    assert all("min_order" not in item for item in snapshot["demand"])
+
+
+def test_older_plan_from_a_bundle_without_a_minimum_record_gates_on_fitted_demand(env):
+    reopened, plan = older_plan(env)
+    report = gate_older_plan(env, reopened, plan, 2)
     assert {line.catalog_id: (line.need, line.status) for line in report.lines} == {
         "C1": (2, "ok"),
         "C2": (1, "ok"),
     }
+
+
+def test_older_plan_inventory_covered_stays_covered(env):
+    reopened, plan = older_plan(env, preflight=[stock_check([{"lcsc": "C1", "min_order": 4}])])
+    report = wf.stock_gate(
+        reopened,
+        source=Source({"C1": 2, "C2": 100}),
+        snapshot_path=env["out"] / "older-covered.json",
+        observed_at="2026-01-01T00:00:00Z",
+        inventory_covered=["C1"],
+        bundle_root=plan.bundle_root,
+        source_root=plan.source_root,
+    )
+    assert not report.blocked
+    assert {line.catalog_id: line.status for line in report.lines} == {"C1": "covered", "C2": "ok"}
 
 
 @pytest.mark.parametrize(

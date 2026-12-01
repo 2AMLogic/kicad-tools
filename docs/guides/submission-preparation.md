@@ -176,10 +176,15 @@ read from that record and never looked up again on the submitting host
 (Issue #11236). The stock gate in `submission_workflow.stock_gate` judges stock
 against `max(required, min_order or 1)`, the same quantity
 `kct readiness --verify` re-judges, so a part fitted 2 with stock 2 and a
-minimum of 4 is short on both paths. A bundle without that record, or a plan
-prepared before the field existed, records no minimum and is judged on the
-fitted demand alone. `refresh_inventory` refuses a plan whose `min_order`
-disagrees with its hash-bound manifest.
+minimum of 4 is short on both paths. A bundle without that record carries no
+minimum and is judged on the fitted demand alone. `refresh_inventory` refuses a
+plan whose `min_order` disagrees with its hash-bound manifest.
+
+A plan prepared before the field existed has no `min_order` on any demand row.
+It stays valid at its existing digest and is not rewritten; the stock gate reads
+its minimums from the manifest the plan is hash-bound to
+(`submission_plan.recorded_minimums`), so an older handoff reaches the same
+verdict as one prepared now from the same bundle.
 
 ## Published layout and identity
 

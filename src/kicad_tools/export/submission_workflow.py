@@ -67,6 +67,7 @@ from .submission_plan import (
     SubmissionError,
     SubmissionPlan,
     prepare_submission,
+    recorded_minimums,
     refresh_inventory,
     verify_submission,
 )
@@ -798,7 +799,10 @@ def stock_gate(
     ``bom_lcsc_stock`` entry (Issue #11236), the same record ``kct readiness
     --verify`` re-judges, so a part whose minimum exceeds the fitted count is
     short here exactly when it is short there.  A plan from before that field
-    existed carries no minimum and is judged on the fitted demand alone.
+    existed carries no ``min_order`` on its rows; its minimums are read from the
+    manifest it is hash-bound to, so an older handoff is judged like a new one.
+    Only a bundle whose manifest records no minimum is judged on the fitted
+    demand alone.
 
     ``inventory_covered`` are catalog ids the operator explicitly says are in
     their own JLC parts inventory; they are shown as covered, never inferred.
@@ -812,12 +816,16 @@ def stock_gate(
         source_root=source_root,
     )
     core = json.loads(snapshot.snapshot_bytes)
+    # The refresh above verified the bundle against the plan; a plan whose rows
+    # predate ``min_order`` takes its minimums from that same bound manifest.
+    legacy = all("min_order" not in item for item in core["demand"])
+    recorded = recorded_minimums(plan, bundle_root) if legacy else {}
     observed = {o["catalog_id"]: o for o in core["observations"]}
     covered = {c.strip().upper() for c in inventory_covered}
     lines = []
     for item in core["demand"]:
         code, fitted = item["catalog_id"], item["required"]
-        minimum = item.get("min_order") or 1
+        minimum = (recorded.get(code) if legacy else item.get("min_order")) or 1
         need = max(fitted, minimum)
         obs = observed.get(code, {})
         stock = obs.get("raw_stock") if obs.get("stock_verified") is True else None
