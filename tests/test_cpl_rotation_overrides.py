@@ -793,3 +793,44 @@ def test_project_zip_retains_the_exact_placement_sidecar(board, tmp_path):
     sidecar.write_text(_SIDECAR + "# edited after export")
     package._generate_project_zip(output, result)
     assert any("sidecar changed" in e for e in result.errors)
+
+
+def test_missing_center_on_another_footprint_for_the_same_part(board, tmp_path):
+    from kicad_tools.export.manufacturing import ManufacturingResult, _build_manifest
+
+    calibrated = "Connector_PinHeader_2.54mm:PinHeader_1x05_P2.54mm_Vertical"
+    variant = "Connector_PinHeader_2.54mm:PinHeader_1x04_P2.54mm_Vertical"
+    board.write_text(board.read_text().replace('"C5116483"', '" c5156614 "'))
+    sidecar = board.parent / SIDECAR_NAME
+    sidecar.write_text("by_lcsc: {C5156614: 0}\n")
+    out = tmp_path / "out"
+
+    def export():
+        assembly = _package(board).export(out)
+        assert assembly.success, assembly.errors
+        manifest = _build_manifest(
+            ManufacturingResult(out, assembly_result=assembly), board, "jlcpcb"
+        )
+        with assembly.pnp_path.open() as stream:
+            rows = {row["Designator"]: row for row in csv.DictReader(stream)}
+        return assembly, manifest, rows
+
+    _, _, baseline = export()
+    with sidecar.open("a") as stream:
+        stream.write(f"centers_by_footprint_mm:\n  '{calibrated}': [2, 0]\n")
+    assembly, manifest, rows = export()
+    expected = [{"reference": "J2", "footprint": variant, "lcsc": "C5156614"}]
+    assert assembly.rotation_review.to_report()["uncalibrated_centers"] == expected
+    assert manifest["uncalibrated_placement_centers"] == expected
+    assert any(
+        "Review placement center for J2" in line for line in assembly.rotation_review_lines()
+    )
+    assert rows["J2"] == baseline["J2"]
+    assert rows["J1"]["Mid X"] != baseline["J1"]["Mid X"]
+
+    with sidecar.open("a") as stream:
+        stream.write(f"  '{variant}': [0, 0]\n")
+    reviewed, manifest, _ = export()
+    assert "uncalibrated_placement_centers" not in manifest
+    assert "uncalibrated_centers" not in reviewed.rotation_review.to_report()
+    assert not any("Review placement center" in line for line in reviewed.rotation_review_lines())
