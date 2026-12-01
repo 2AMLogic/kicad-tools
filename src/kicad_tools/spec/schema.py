@@ -1448,6 +1448,52 @@ def adjacent_land_gap(a: LandBox, b: LandBox) -> Decimal | None:
     return None
 
 
+def adjacent_land_gaps(boxes: list[tuple[str, LandBox]]) -> list[tuple[str, str, Decimal]]:
+    """Measure pairs with an unobstructed stretch of facing edges, in pad order."""
+    visible: set[tuple[int, int]] = set()
+    for axis, cross in ((0, 2), (2, 0)):
+        # Look from each pad's positive edge towards the nearest lands first.
+        ordered = sorted(range(len(boxes)), key=lambda index: boxes[index][1][axis])
+        for i, (_, origin) in enumerate(boxes):
+            edge = origin[axis + 1]
+            open_runs = [(origin[cross], origin[cross + 1])]
+            near_plane: Decimal | None = None
+            plane_runs = open_runs
+            for j in ordered:
+                target = boxes[j][1]
+                if i == j or target[axis + 1] <= edge:
+                    continue
+                if target[axis] != near_plane:
+                    if not open_runs:
+                        break
+                    near_plane, plane_runs = target[axis], open_runs
+                low, high = target[cross], target[cross + 1]
+                if high <= origin[cross] or low >= origin[cross + 1]:
+                    continue
+                if target[axis] > edge and any(
+                    min(end, high) - max(start, low) > _LAND_ADJACENT_TOL
+                    for start, end in plane_runs
+                ):
+                    visible.add((min(i, j), max(i, j)))
+                # A nearer pad blocks only the part of the face that it covers.
+                remaining = []
+                for start, end in open_runs:
+                    if start < low:
+                        remaining.append((start, min(end, low)))
+                    if high < end:
+                        remaining.append((max(start, high), end))
+                open_runs = remaining
+
+    gaps = []
+    for i, (first_number, first) in enumerate(boxes):
+        for j in range(i + 1, len(boxes)):
+            second_number, second = boxes[j]
+            gap = adjacent_land_gap(first, second)
+            if gap is not None and (gap <= 0 or (i, j) in visible):
+                gaps.append((first_number, second_number, gap))
+    return gaps
+
+
 SMD_LIMITED_DIMENSIONS = ("pad_depth", "pad_width", "inner_gap", "outer_span")
 SMD_NUMBERED_DIMENSIONS = ("land_width", "land_length", "adjacent_gap")
 
@@ -1497,33 +1543,46 @@ class SmdDrawingLimits(SpecModel):
         return self
 
 
+class SmdLandDimensionLimit(SpecModel):
+    """The inclusive bounds a source specifies for a numbered-land dimension."""
+
+    min_mm: float | None = Field(default=None, gt=0, allow_inf_nan=False, strict=True)
+    max_mm: float | None = Field(default=None, gt=0, allow_inf_nan=False, strict=True)
+
+    @model_validator(mode="after")
+    def _validate_bounds(self) -> SmdLandDimensionLimit:
+        if self.min_mm is None and self.max_mm is None:
+            raise ValueError("a land dimension limit requires min_mm or max_mm")
+        if self.min_mm is not None and self.max_mm is not None and self.min_mm > self.max_mm:
+            raise ValueError("limits require min_mm <= max_mm")
+        return self
+
+
 class SmdNumberedLimits(SpecModel):
     """Per-dimension inclusive limits for a numbered land pattern (Issue #11162).
 
     ``land_width`` limits each land's shorter bounding-box extent and
     ``land_length`` its longer one, both in the footprint-local frame.
     ``adjacent_gap`` limits the edge-to-edge copper gap of every adjacent pair
-    of lands: two lands whose bounding boxes overlap on one axis, measured
-    along the other (see :func:`adjacent_land_gap`).  Corner-diagonal pairs
-    are not evaluated.  The same model serves a numbered pattern's
+    of lands with an exposed stretch of facing edges, measured along their
+    separation axis (see :func:`adjacent_land_gaps`). The same model serves a numbered pattern's
     ``drawing_limits`` (the manufacturer's windows, cited by the pattern's
     ``source``) and its ``project_limits`` (the design's own constraint, cited
     by ``project_limits_source``); the two are never merged.
     """
 
-    land_width: DimensionLimits | None = Field(
+    land_width: SmdLandDimensionLimit | None = Field(
         default=None,
         description="Allowed shorter bounding-box extent of each land, in millimetres (inclusive).",
     )
-    land_length: DimensionLimits | None = Field(
+    land_length: SmdLandDimensionLimit | None = Field(
         default=None,
         description="Allowed longer bounding-box extent of each land, in millimetres (inclusive).",
     )
-    adjacent_gap: DimensionLimits | None = Field(
+    adjacent_gap: SmdLandDimensionLimit | None = Field(
         default=None,
         description=(
-            "Allowed copper-to-copper gap between each adjacent pair of lands "
-            "(bounding boxes overlapping on one axis), in millimetres (inclusive)."
+            "Allowed gap between unobstructed facing land edges, in millimetres (inclusive)."
         ),
     )
 
@@ -1896,24 +1955,29 @@ class SmdLandPattern(SpecModel):
                     land_box(Decimal(str(target.x_mm)), Decimal(str(target.y_mm)), width, height),
                 )
             )
-        gaps: list[tuple[str, Decimal]] = []
-        for index, (first_number, first) in enumerate(boxes):
-            for second_number, second in boxes[index + 1 :]:
-                gap = adjacent_land_gap(first, second)
-                if gap is not None:
-                    gaps.append((f"gap {first_number}-{second_number}", gap))
+        gaps = [(f"gap {first}-{second}", gap) for first, second, gap in adjacent_land_gaps(boxes)]
         for name, nominals in (
             ("land_width", widths),
             ("land_length", lengths),
             ("adjacent_gap", gaps),
         ):
-            limit = getattr(limits, name)
+            limit: SmdLandDimensionLimit | None = getattr(limits, name)
             if limit is None:
                 continue
+            lower = Decimal(str(limit.min_mm)) if limit.min_mm is not None else None
+            upper = Decimal(str(limit.max_mm)) if limit.max_mm is not None else None
             for label, nominal in nominals:
-                if not Decimal(str(limit.min_mm)) <= nominal <= Decimal(str(limit.max_mm)):
+                if (lower is not None and nominal < lower) or (
+                    upper is not None and nominal > upper
+                ):
+                    if lower is None:
+                        window = f"<= {upper}"
+                    elif upper is None:
+                        window = f">= {lower}"
+                    else:
+                        window = f"{lower}-{upper}"
                     raise ValueError(
-                        f"{field}.{name} ({limit.min_mm}-{limit.max_mm} mm) must contain "
+                        f"{field}.{name} ({window} mm) must contain "
                         f"the declared nominal of {label} ({float(nominal):g} mm)"
                     )
 

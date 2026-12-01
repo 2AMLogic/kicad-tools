@@ -52,6 +52,7 @@ if TYPE_CHECKING:
         NoLeadPad,
         ProjectSpec,
         SmdDrawingLimits,
+        SmdLandDimensionLimit,
         SmdLandPattern,
         SmdNumberedLimits,
         SmdPadTarget,
@@ -1177,7 +1178,7 @@ def _smd_declared_limits(
     for name in names:
         limit = getattr(limits, name)
         if limit is not None:
-            declared[name] = {"min_mm": limit.min_mm, "max_mm": limit.max_mm}
+            declared[name] = limit.model_dump(include={"min_mm", "max_mm"}, exclude_none=True)
     return declared
 
 
@@ -1188,7 +1189,7 @@ def _smd_limits_signature(
     if limits is None:
         return None
     return tuple(
-        (name, Decimal(str(limit.min_mm)), Decimal(str(limit.max_mm)))
+        (name, limit.min_mm, limit.max_mm)
         for name in names
         if (limit := getattr(limits, name)) is not None
     )
@@ -1427,7 +1428,9 @@ def _smd_limit_float(value: Decimal) -> float:
     return round(float(value), _SMD_LIMIT_DECIMALS)
 
 
-def _smd_limit_record(feature: str, value: Decimal, limit: DimensionLimits, band: Decimal) -> dict:
+def _smd_limit_record(
+    feature: str, value: Decimal, limit: DimensionLimits | SmdLandDimensionLimit, band: Decimal
+) -> dict:
     """One feature's fit inside a drawing limit, with its limiting bound and signed margin.
 
     The checked copper spans ``value +/- band``: zero for the artwork itself,
@@ -1441,12 +1444,12 @@ def _smd_limit_record(feature: str, value: Decimal, limit: DimensionLimits, band
     """
     low = max(Decimal(0), value - band)
     high = value + band
-    lower_margin = low - Decimal(str(limit.min_mm))
-    upper_margin = Decimal(str(limit.max_mm)) - high
-    if lower_margin <= upper_margin:
-        bound, limit_mm, margin = "min", limit.min_mm, lower_margin
-    else:
-        bound, limit_mm, margin = "max", limit.max_mm, upper_margin
+    margins = []
+    if limit.min_mm is not None:
+        margins.append(("min", limit.min_mm, low - Decimal(str(limit.min_mm))))
+    if limit.max_mm is not None:
+        margins.append(("max", limit.max_mm, Decimal(str(limit.max_mm)) - high))
+    bound, limit_mm, margin = min(margins, key=lambda candidate: candidate[2])
     return {
         "feature": feature,
         "status": "pass" if margin >= 0 else "fail",
@@ -1486,7 +1489,7 @@ def _smd_numbered_features(local: dict[str, _SmdLocalPad]) -> list[tuple[str, st
     land, and each adjacent pair's gap is the edge-to-edge distance between the
     two placed lands (Issue #11162), so unequal artwork is caught land by land.
     """
-    from ..spec.schema import adjacent_land_gap, land_box
+    from ..spec.schema import adjacent_land_gaps, land_box
 
     features: list[tuple[str, str, Decimal]] = []
     boxes: list[tuple[str, LandBox]] = []
@@ -1497,11 +1500,8 @@ def _smd_numbered_features(local: dict[str, _SmdLocalPad]) -> list[tuple[str, st
         boxes.append(
             (number, land_box(Decimal(f"{pad.x:.9f}"), Decimal(f"{pad.y:.9f}"), width, height))
         )
-    for index, (first_number, first) in enumerate(boxes):
-        for second_number, second in boxes[index + 1 :]:
-            gap = adjacent_land_gap(first, second)
-            if gap is not None:
-                features.append((f"gap {first_number}-{second_number}", "adjacent_gap", gap))
+    for first, second, gap in adjacent_land_gaps(boxes):
+        features.append((f"gap {first}-{second}", "adjacent_gap", gap))
     return features
 
 

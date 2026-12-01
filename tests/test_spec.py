@@ -1753,7 +1753,7 @@ SOT23_5_PROJECT_LIMITS = {
     "land_width": {"min_mm": 0.51, "max_mm": 0.60},
     "adjacent_gap": {"min_mm": 0.40, "max_mm": 2.00},
 }
-SOT23_5_SOURCE = "Microchip drawing C04-2091-OT Rev F, page 26"
+SOT23_5_SOURCE = "Synthetic two-sided limits for the SOT-23-5 control"
 SOT23_5_PROJECT_SOURCE = "Design review: 0.51 mm finished width and 0.40 mm gap"
 SOT23_5_ALLOWANCE_SOURCE = "Engineer assumption pending the board quotation"
 
@@ -1894,6 +1894,12 @@ class TestSmdLandPatternNumberedLimits:
                 project_limits_source="Design review note 7",
             )
 
+    def test_empty_numbered_bound_rejected(self):
+        import pydantic
+
+        with pytest.raises(pydantic.ValidationError, match="requires min_mm or max_mm"):
+            self._pattern(drawing_limits={"land_width": {}})
+
     def test_numbered_drawing_limits_rejected_on_a_two_terminal_pattern(self):
         import pydantic
 
@@ -1957,6 +1963,20 @@ class TestAdjacentLandGap:
         assert adjacent_land_gap(a, self._box(1.40, 0.53, 1.10, 0.53)) is None
         # ... but a real 0.10 mm overlap of the projections faces.
         assert adjacent_land_gap(a, self._box(1.40, 0.43, 1.10, 0.53)) is not None
+
+    @pytest.mark.parametrize("transpose", [False, True])
+    def test_staggered_lands_can_partly_or_fully_screen_a_facing_edge(self, transpose):
+        from kicad_tools.spec.schema import adjacent_land_gaps
+
+        def box(x, y, w, h):
+            return self._box(y, x, h, w) if transpose else self._box(x, y, w, h)
+
+        # Two wide end lands see one another past a half-height middle land.
+        pads = [("A", box(0, 0, 1, 2)), ("B", box(4, 0, 1, 2)), ("C", box(1.5, 0.5, 1, 1))]
+        assert ("A", "B", 3) in adjacent_land_gaps(pads)
+        # A second middle land covers the other half of the same corridor.
+        pads.append(("D", box(2.5, -0.5, 1, 1)))
+        assert ("A", "B", 3) not in adjacent_land_gaps(pads)
 
 
 def _type_a_header_pads() -> dict:

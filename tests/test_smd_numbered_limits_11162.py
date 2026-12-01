@@ -30,15 +30,17 @@ LANDS = {number: (target["x_mm"], target["y_mm"]) for number, target in _sot23_5
 
 
 def _limits_yaml(limits: dict, indent: str) -> str:
-    return "".join(
-        f"{indent}{name}: {{min_mm: {window['min_mm']:.2f}, max_mm: {window['max_mm']:.2f}}}\n"
-        for name, window in limits.items()
-    )
+    lines = []
+    for name, window in limits.items():
+        bounds = ", ".join(f"{bound}: {value}" for bound, value in window.items())
+        lines.append(f"{indent}{name}: {{{bounds}}}\n")
+    return "".join(lines)
 
 
 def _yaml(
     *,
     drawing: dict | None = SOT23_5_DRAWING_LIMITS,
+    drawing_source: str = SOT23_5_SOURCE,
     project: dict | None = SOT23_5_PROJECT_LIMITS,
     project_source: str = SOT23_5_PROJECT_SOURCE,
     allowance: float | None = None,
@@ -48,7 +50,7 @@ def _yaml(
     """One ``bom_entries`` row declaring the SOT-23-5 lands with optional numbered-form limits."""
     pads = pads if pads is not None else _sot23_5_pads()
     lines = [f"  - ref: {ref}\n", f'    part: "{MPN}"\n', "    land_pattern:\n"]
-    lines.append(f'      source: "{SOT23_5_SOURCE}"\n')
+    lines.append(f'      source: "{drawing_source}"\n')
     lines.append("      pads:\n")
     for number, target in pads.items():
         lines.append(
@@ -362,14 +364,13 @@ class TestNumberedLandPatternLimitRecords:
         gaps = [r for r in artwork["features"] if r["dimension"] == "adjacent_gap"]
         assert [(r["feature"], r["value_mm"]) for r in gaps if r["origin"] == "drawing"] == [
             ("gap 1-2", 0.42),
-            ("gap 1-3", 1.37),
             ("gap 1-5", 1.70),
             ("gap 2-3", 0.42),
             ("gap 3-4", 1.70),
             ("gap 4-5", 1.37),
         ]
         assert all(
-            r["feature"] not in {"gap 1-4", "gap 2-4", "gap 2-5", "gap 3-5"}
+            r["feature"] not in {"gap 1-3", "gap 1-4", "gap 2-4", "gap 2-5", "gap 3-5"}
             for r in artwork["features"]
         )
         widths = [r for r in artwork["features"] if r["dimension"] == "land_width"]
@@ -652,3 +653,46 @@ class TestNumberedLandPatternLimitCoverage:
         assert by_ref["U5"]["reason"].startswith(
             f"conflicting SMD land-pattern declarations for MPN {MPN}"
         )
+
+
+@pytest.mark.parametrize("allowance,project_margin", [(0.01, 0.0), (0.02, -0.02)])
+def test_numbered_lands_use_only_the_sourced_bounds(tmp_path, allowance, project_margin):
+    drawing = {
+        "land_width": {"max_mm": 0.60},
+        "land_length": {"max_mm": 1.10},
+        "adjacent_gap": {"min_mm": 0.35},
+    }
+    project = {"land_width": {"min_mm": 0.51}, "adjacent_gap": {"min_mm": 0.40}}
+    source = "Microchip drawing C04-2091-OT Rev F, page 26"
+    spec = _yaml(drawing=drawing, drawing_source=source, project=project, allowance=allowance)
+    finding = _one(_run(tmp_path, spec))
+    assert finding["expected"]["drawing_limits"] == drawing
+    assert finding["expected"]["project_limits"] == project
+    assert finding["checks"]["artwork"]["status"] == "pass"
+    finished = finding["checks"]["finished"]
+    width = _feature(finished, "pad 2 width", "drawing")
+    assert (width["bound"], width["limit_mm"], width["source"]) == ("max", 0.60, source)
+    assert _feature(finished, "pad 2 length", "drawing")["margin_mm"] == -2 * allowance
+    for name in ("pad 2 width", "gap 2-3"):
+        bound = _feature(finished, name, "project")
+        assert (bound["bound"], bound["margin_mm"], bound["source"]) == (
+            "min",
+            project_margin,
+            SOT23_5_PROJECT_SOURCE,
+        )
+
+
+def test_only_exposed_facing_edges_are_adjacent(tmp_path):
+    pads = {number: pad for number, pad in _sot23_5_pads().items() if number in ("1", "2", "3")}
+    limits = {"adjacent_gap": {"min_mm": 0.40, "max_mm": 0.45}}
+    spec = _yaml(pads=pads, drawing=None, project=limits)
+    finding = _one(_run(tmp_path, spec, [{"ref": "U3", "pads": _pads()[:3]}]))
+    assert [(r["feature"], r["value_mm"]) for r in finding["checks"]["artwork"]["features"]] == [
+        ("gap 1-2", 0.42),
+        ("gap 2-3", 0.42),
+    ]
+    # Removing the middle land from both the spec and the copper exposes the outer pair.
+    pads.pop("2")
+    widened = _yaml(pads=pads, drawing=None, project={"adjacent_gap": {"min_mm": 0.40}})
+    finding = _one(_run(tmp_path, widened, [{"ref": "U3", "pads": [_pads()[0], _pads()[2]]}]))
+    assert _feature(finding["checks"]["artwork"], "gap 1-3")["value_mm"] == 1.37
