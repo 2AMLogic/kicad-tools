@@ -52,6 +52,7 @@ if TYPE_CHECKING:
 __all__ = [
     "DecouplingCap",
     "DecouplingGroup",
+    "ReturnPin",
     "SchematicCapAssociation",
     "SnapMove",
     "SupplyPin",
@@ -95,6 +96,17 @@ class SupplyPin:
 
 
 @dataclass(frozen=True)
+class ReturnPin:
+    """An IC pad on the ground net the cap's ground pad returns to."""
+
+    reference: str
+    pad: str
+
+
+ReturnSource = Literal["derived", "overridden", "ambiguous", "unassociated"]
+
+
+@dataclass(frozen=True)
 class SchematicCapAssociation:
     """One drawn decoupling cap, including caps without a defensible target."""
 
@@ -104,11 +116,16 @@ class SchematicCapAssociation:
     pin: SupplyPin | None
     source: Literal["derived", "overridden", "unassociated"]
     reason: str
+    ground_net: str = ""
+    return_pin: ReturnPin | None = None
+    return_source: ReturnSource = "unassociated"
+    return_reason: str = ""
 
 
 # A labelled cap elsewhere on the page is not a local bypass designation.
 _SCHEMATIC_PROXIMITY_MM = 25.4
 _TARGET_FIELD = "KCT_Decouples"
+_RETURN_FIELD = "KCT_Decouples_Return"
 
 
 @dataclass(frozen=True)
@@ -137,57 +154,152 @@ def _drawn_wire_groups(schematic: Schematic) -> dict[tuple[int, int], tuple[int,
     return groups
 
 
+def _resolve_return_pin(
+    target: SupplyPin | None,
+    ground_net: str,
+    ground_pins: Mapping[SupplyPin, tuple[str, str]],
+    override: str,
+) -> tuple[ReturnPin | None, ReturnSource, str]:
+    """Name the IC pin the cap's ground pad returns to, or say why none was named.
+
+    ``ground_pins`` maps every IC's pins on ``ground_net`` to ``(pin type,
+    pin name)``; only the designated IC's pins are candidates.  An explicit
+    ``KCT_Decouples_Return`` may name any of them; otherwise the pin is
+    derived only when a single candidate survives the power-pin preference.
+    Several candidates are reported as ``ambiguous``: the nearest ground land
+    on the board is never guessed here.
+    """
+    from kicad_tools.router.net_class import POWER_PIN_TYPES
+
+    if target is None:
+        return None, "unassociated", "No designated supply pin"
+    ground_pins = {
+        pin: info for pin, info in ground_pins.items() if pin.reference == target.reference
+    }
+    if override:
+        ref, _, pad = override.rpartition(".")
+        if ref and ref != target.reference:
+            return (
+                None,
+                "unassociated",
+                (
+                    f"{_RETURN_FIELD}={override} names {ref}, not the designated IC {target.reference}"
+                ),
+            )
+        if ref != target.reference or SupplyPin(ref, pad) not in ground_pins:
+            return (
+                None,
+                "unassociated",
+                (
+                    f"{_RETURN_FIELD}={override} does not name a pin of {target.reference} on {ground_net}"
+                ),
+            )
+        return ReturnPin(ref, pad), "overridden", _RETURN_FIELD
+    if not ground_pins:
+        return None, "unassociated", f"{target.reference} has no pin on {ground_net}"
+    typed = [pin for pin, info in ground_pins.items() if info[0] in POWER_PIN_TYPES]
+    pool = (
+        {
+            pin: info
+            for pin, info in ground_pins.items()
+            if not info[0] or info[0] in POWER_PIN_TYPES
+        }
+        if typed
+        else dict(ground_pins)
+    )
+    if len(pool) > 1:
+        named = ", ".join(
+            f"{pin.pad} ({info[1]})" for pin, info in sorted(pool.items(), key=lambda e: e[0].pad)
+        )
+        return (
+            None,
+            "ambiguous",
+            (
+                f"{len(pool)} {ground_net} pins on {target.reference}: {named}; name one with "
+                f"{_RETURN_FIELD}"
+            ),
+        )
+    selected, (_, pin_name) = next(iter(pool.items()))
+    return (
+        ReturnPin(selected.reference, selected.pad),
+        "derived",
+        f"the only {ground_net} pin on {target.reference} ({pin_name})",
+    )
+
+
 def _associate_drawn_cap(
     cap: DecouplingCap,
     net: str,
     site: _DrawnPin,
     targets: dict[SupplyPin, _DrawnPin],
     override: str,
+    ground_net: str,
+    ground_pins: Mapping[SupplyPin, tuple[str, str]],
+    return_override: str,
 ) -> SchematicCapAssociation:
+    resolved: tuple[SupplyPin | None, Literal["derived", "overridden", "unassociated"], str]
     if override:
         ref, _, pad = override.rpartition(".")
         target = SupplyPin(ref, pad)
         if target in targets:
-            return SchematicCapAssociation(
-                cap, net, site.sheet, target, "overridden", _TARGET_FIELD
+            resolved = target, "overridden", _TARGET_FIELD
+        else:
+            resolved = (
+                None,
+                "unassociated",
+                f"{_TARGET_FIELD}={override} does not name a supply pin on {net}",
             )
-        return SchematicCapAssociation(
-            cap,
-            net,
-            site.sheet,
-            None,
-            "unassociated",
-            f"{_TARGET_FIELD}={override} does not name a supply pin on {net}",
-        )
-    ranked = []
-    for pin, other in targets.items():
-        if other.sheet != site.sheet:
-            continue
-        distance = math.dist(site.position, other.position)
-        if distance <= _SCHEMATIC_PROXIMITY_MM:
-            wired = site.wire is not None and site.wire == other.wire
-            ranked.append((not wired, distance, pin))
-    ranked.sort(key=lambda entry: entry[:2])
-    if not ranked:
-        reason = "No nearby same-sheet supply pin on this net"
-    elif (
-        len(ranked) > 1
-        and ranked[0][0] == ranked[1][0]
-        and math.isclose(ranked[0][1], ranked[1][1], abs_tol=0.001)
-    ):
-        reason = "Equally close supply pins on this net"
     else:
-        label_only, distance, selected = ranked[0]
-        evidence = "matching net" if label_only else "shared drawn wire"
-        return SchematicCapAssociation(
-            cap, net, site.sheet, selected, "derived", f"{evidence}, {distance:.2f} mm on sheet"
-        )
-    return SchematicCapAssociation(cap, net, site.sheet, None, "unassociated", reason)
+        ranked = []
+        for candidate, other in targets.items():
+            if other.sheet != site.sheet:
+                continue
+            distance = math.dist(site.position, other.position)
+            if distance <= _SCHEMATIC_PROXIMITY_MM:
+                wired = site.wire is not None and site.wire == other.wire
+                ranked.append((not wired, distance, candidate))
+        ranked.sort(key=lambda entry: entry[:2])
+        if not ranked:
+            resolved = (
+                None,
+                "unassociated",
+                "No nearby same-sheet supply pin on this net",
+            )
+        elif (
+            len(ranked) > 1
+            and ranked[0][0] == ranked[1][0]
+            and math.isclose(ranked[0][1], ranked[1][1], abs_tol=0.001)
+        ):
+            resolved = None, "unassociated", "Equally close supply pins on this net"
+        else:
+            label_only, distance, selected = ranked[0]
+            evidence = "matching net" if label_only else "shared drawn wire"
+            resolved = (
+                selected,
+                "derived",
+                f"{evidence}, {distance:.2f} mm on sheet",
+            )
+    pin, source, reason = resolved
+    return_pin, return_source, return_reason = _resolve_return_pin(
+        pin, ground_net, ground_pins, return_override
+    )
+    return SchematicCapAssociation(
+        cap,
+        net,
+        site.sheet,
+        pin,
+        source,
+        reason,
+        ground_net,
+        return_pin,
+        return_source,
+        return_reason,
+    )
 
 
 def _drawn_decoupling_cap(
     ref: str, pins: dict[str, tuple[str, _DrawnPin]]
-) -> tuple[DecouplingCap, str, _DrawnPin] | None:
+) -> tuple[DecouplingCap, str, _DrawnPin, str] | None:
     from kicad_tools.router.net_class import is_ground_rail_name
 
     if len(pins) != 2:
@@ -198,7 +310,7 @@ def _drawn_decoupling_cap(
         return None
     supply, ground = (second, first) if first_ground else (first, second)
     net, site = pins[supply]
-    return DecouplingCap(ref, supply, ground), net, site
+    return DecouplingCap(ref, supply, ground), net, site, pins[ground][0]
 
 
 def schematic_cap_associations(path: str | Path) -> list[SchematicCapAssociation]:
@@ -222,6 +334,7 @@ def schematic_cap_associations(path: str | Path) -> list[SchematicCapAssociation
     sheets = build_hierarchy(str(path)).all_nodes()
     multiplicity = Counter(node.path for node in sheets)
     targets: dict[str, dict[SupplyPin, _DrawnPin]] = defaultdict(dict)
+    ground_pins: dict[str, dict[SupplyPin, tuple[str, str]]] = defaultdict(dict)
     caps = []
     for node in sheets:
         schematic = Schematic.load(node.path)
@@ -265,11 +378,28 @@ def schematic_cap_associations(path: str | Path) -> list[SchematicCapAssociation
                     cap_pins[pin.number] = (net, site)
                 elif is_power_rail_pin(pin.type, pin.name) and not is_ground_rail_name(net):
                     targets[net][SupplyPin(ref, pin.number)] = site
+                elif is_ground_rail_name(net):
+                    ground_pins[net][SupplyPin(ref, pin.number)] = (pin.type, pin.name)
             if is_cap and (cap := _drawn_decoupling_cap(ref, cap_pins)):
-                caps.append((*cap, (symbol.get_property(_TARGET_FIELD) or "").strip()))
+                caps.append(
+                    (
+                        *cap,
+                        (symbol.get_property(_TARGET_FIELD) or "").strip(),
+                        (symbol.get_property(_RETURN_FIELD) or "").strip(),
+                    )
+                )
     return [
-        _associate_drawn_cap(cap, net, site, targets.get(net, {}), override)
-        for cap, net, site, override in sorted(
+        _associate_drawn_cap(
+            cap,
+            net,
+            site,
+            targets.get(net, {}),
+            override,
+            ground_net,
+            ground_pins.get(ground_net, {}),
+            return_override,
+        )
+        for cap, net, site, ground_net, override, return_override in sorted(
             caps, key=lambda entry: (entry[2].sheet, entry[0].reference)
         )
         if net in targets or is_power_rail_name(net) or override

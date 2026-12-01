@@ -345,6 +345,12 @@ class DRCChecker:
         # not run).
         self.schematic_path: Path | None = None
         self.bypass_max_distance_mm: float = 3.0
+        # Optional largest routed ground-return length for ``bypass_distance``
+        # (issue #11307); ``None`` enforces no return length.
+        self.bypass_max_return_length_mm: float | None = None
+        # Set by :meth:`check_bypass_distance`; read by ``kct check`` for the
+        # ``bypass_returns`` report section (one record per decoupling cap).
+        self.bypass_returns: list[dict[str, Any]] = []
         self.pcb = pcb
         self.manufacturer = manufacturer
         self.layers = layers
@@ -677,6 +683,12 @@ class DRCChecker:
         # fab-blocking Manufacturing bucket.
         "bypass_distance": CATEGORY_ADVISORY,
         "bypass_distance_unassociated": CATEGORY_ADVISORY,
+        # Routed ground return to the designated IC ground pin (issue #11307):
+        # the same placement-quality advisory, so its three ids each need an
+        # explicit entry too.
+        "bypass_return_length": CATEGORY_ADVISORY,
+        "bypass_return_disconnected": CATEGORY_ADVISORY,
+        "bypass_return_unmeasured": CATEGORY_ADVISORY,
         # JLCDFM mask warnings (Issue #8847): fab-DFM advisories.
         "mask_negative_expansion": CATEGORY_ADVISORY,
         "mask_multi_segment": CATEGORY_ADVISORY,
@@ -2596,6 +2608,7 @@ class DRCChecker:
         self,
         schematic_path: str | Path | None = None,
         max_distance_mm: float | None = None,
+        max_return_length_mm: float | None = None,
     ) -> DRCResults:
         """Check each bypass cap's distance to the supply pin its schematic designates.
 
@@ -2606,12 +2619,21 @@ class DRCChecker:
         warnings; caps with no defensible target (or not on the board) are
         ``bypass_distance_unassociated`` info findings.  Advisory category.
 
+        The routed ground return to the designated IC ground pin is traced
+        alongside (issue #11307) and left in :attr:`bypass_returns` for the
+        ``kct check`` report; with ``max_return_length_mm`` it also yields
+        ``bypass_return_length`` / ``bypass_return_disconnected`` warnings and
+        ``bypass_return_unmeasured`` info findings.
+
         Args:
             schematic_path: The board's schematic; defaults to
                 :attr:`schematic_path`.  With neither, nothing runs (``kct
                 check`` reports the category as ``unknown``, not passed).
             max_distance_mm: Maximum allowed distance in mm; defaults to
                 :attr:`bypass_max_distance_mm` (3.0).
+            max_return_length_mm: Maximum allowed routed ground-return length
+                in mm; defaults to :attr:`bypass_max_return_length_mm`
+                (``None``: no length enforced).
 
         Returns:
             DRCResults containing ``bypass_distance`` findings.
@@ -2623,8 +2645,15 @@ class DRCChecker:
             max_distance_mm=(
                 max_distance_mm if max_distance_mm is not None else self.bypass_max_distance_mm
             ),
+            max_return_length_mm=(
+                max_return_length_mm
+                if max_return_length_mm is not None
+                else self.bypass_max_return_length_mm
+            ),
         )
-        return self._absolutize(rule.check(self.pcb, self.design_rules))
+        results = self._absolutize(rule.check(self.pcb, self.design_rules))
+        self.bypass_returns = list(rule.return_reports)
+        return results
 
     def check_via_under_body(self) -> DRCResults:
         """Check for vias hidden under QFN/DFN/SON/LGA package bodies.

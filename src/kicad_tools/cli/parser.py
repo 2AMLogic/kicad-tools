@@ -1812,6 +1812,21 @@ def _add_check_parser(subparsers) -> None:
             "before bypass_distance warns (default 3.0; issue #10141)."
         ),
     )
+    # Issue #11307: largest routed ground return to the designated IC ground
+    # pin.  Declared on BOTH parsers + forwarded by the shim (parser-drift
+    # guard); outer None sentinel, inner None (no limit) -- same default.
+    check_parser.add_argument(
+        "--bypass-max-return-length",
+        dest="bypass_max_return_length",
+        type=float,
+        default=None,
+        metavar="MM",
+        help=(
+            "Maximum length in mm of the routed copper return from a decoupling "
+            "capacitor's ground pad to its IC's designated ground pin before "
+            "bypass_return_length warns (issue #11307)."
+        ),
+    )
     # Issue #4595: sch_fields schematic field-geometry lint threshold.
     # Declared on BOTH parsers + forwarded by the shim (see the parser-drift
     # guard in tests/test_cli_parser_drift.py, issue #4633).
