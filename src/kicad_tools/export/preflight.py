@@ -4438,7 +4438,9 @@ class PreflightChecker:
 
         coverage_note = ""
         if undeclared_multi_pad:
-            data["undeclared_multi_pad_references"] = sorted(undeclared_multi_pad)
+            data["undeclared_multi_pad_references"] = sorted(
+                undeclared_multi_pad, key=_ref_sort_key
+            )
             coverage_note = (
                 f"{len(undeclared_multi_pad)} multi-pad SMD component(s) "
                 "had no applicable land-pattern declaration"
