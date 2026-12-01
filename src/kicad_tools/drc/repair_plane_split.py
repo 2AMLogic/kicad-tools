@@ -54,6 +54,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 from shapely.geometry import LineString, Point, Polygon  # type: ignore[import-untyped]
 from shapely.ops import unary_union  # type: ignore[import-untyped]
 from shapely.validation import make_valid  # type: ignore[import-untyped]
@@ -469,6 +470,10 @@ class _Planner:
         self._anchors: dict[tuple[int, str], list[Any]] = {}
         self._zone_props_cache: dict[int, ItemProps] = {}
         self._carved_cache: dict[tuple[int, int], _Item] = {}
+        # Verdicts of via_node_reason: a pure function of the loaded board, so
+        # slides over the same node (many walks cross one) answer once.
+        self._bounds_cache: dict[str, Any] = {}
+        self._via_node_cache: dict[tuple[Point2, int, float, float], str | None] = {}
         self._persistent: set[int] = {
             id(item) for items in self.by_layer.values() for item in items
         }
@@ -1105,16 +1110,31 @@ class _Planner:
             return f"{item.kind} {item.label} on net {item.net_name or 'unassigned'}"
         return f"track on net {item.net_name or 'unassigned'} on {layer}"
 
+    def _near_items(self, layer: str, bounds: tuple[float, float, float, float]) -> list[_Item]:
+        """The layer's items whose bounding box is within ``reach`` of ``bounds``, in order."""
+        items = self.by_layer.get(layer, [])
+        table = self._bounds_cache.get(layer)
+        if table is None:
+            table = np.array([it.geom.bounds for it in items], dtype=float).reshape(-1, 4)
+            self._bounds_cache[layer] = table
+        minx, miny, maxx, maxy = bounds
+        reach = self.reach
+        hit = np.nonzero(
+            ~(
+                (table[:, 2] + reach < minx)
+                | (maxx + reach < table[:, 0])
+                | (table[:, 3] + reach < miny)
+                | (maxy + reach < table[:, 1])
+            )
+        )[0]
+        return [items[i] for i in hit]
+
     def _copper_reason(
         self, copper: Any, props: ItemProps, net_number: int, layer: str, what: str
     ) -> str | None:
         """Why ``copper`` of ``net_number`` cannot go on ``layer``, or ``None``."""
-        items = self.by_layer.get(layer, [])
-        minx, miny, maxx, maxy = copper.bounds
-        for item in items:
-            if item.net_number == net_number or not _near(
-                item.geom, minx, miny, maxx, maxy, self.reach
-            ):
+        for item in self._near_items(layer, copper.bounds):
+            if item.net_number == net_number:
                 continue
             other = self._props_of(item, layer)
             required = self.rules.clearance(props, other, layer)
@@ -1139,6 +1159,16 @@ class _Planner:
     ) -> str | None:
         """Why a via cannot go at ``node``, or ``None`` when it can."""
 
+        key = (node, net_number, size, drill)
+        if key in self._via_node_cache:
+            return self._via_node_cache[key]
+        reason = self._via_node_reason(node, net_number, size, drill)
+        self._via_node_cache[key] = reason
+        return reason
+
+    def _via_node_reason(
+        self, node: Point2, net_number: int, size: float, drill: float
+    ) -> str | None:
         ring = Point(node).buffer(size / 2.0)
         hole = Point(node).buffer(drill / 2.0)
         name = self.net_name(net_number)
@@ -1177,11 +1207,8 @@ class _Planner:
             reason = self._copper_reason(ring, via_props, net_number, layer, "via")
             if reason is not None:
                 return reason
-            minx, miny, maxx, maxy = hole.bounds
-            for item in self.by_layer.get(layer, []):
+            for item in self._near_items(layer, hole.bounds):
                 if item.kind == "pad" or item.net_number == net_number:
-                    continue
-                if not _near(item.geom, minx, miny, maxx, maxy, self.reach):
                     continue
                 if not drc_clear(
                     hole.distance(item.geom),
