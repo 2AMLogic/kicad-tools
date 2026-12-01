@@ -382,6 +382,14 @@ other PR; nothing special is needed from you.
   tests marked `slow` are not run on PRs. A PR can therefore be green while an
   extended-only regression surfaces on `main` later; to check locally, run
   `uv run pytest -m "ci_extended and not slow"`.
+- **On every PR** (CodeQL): the four `Analyze (*)` jobs from
+  `.github/workflows/codeql.yml` (`python`, `javascript-typescript`, `c-cpp`
+  and `actions`), run without a build (Issue #11357). They are the one
+  exception to "nothing special" for fork PRs: a fork PR's `GITHUB_TOKEN`
+  cannot upload results, so the job is skipped there and the code is scanned
+  by the daily `main` run once it merges. `main` is **not** scanned on push;
+  it is scanned at 02:00 UTC each day and on `workflow_dispatch`, so the code
+  scanning alert baseline on `main` lags the tip by up to a day.
 
 #### Maintainer fallback: running the `Test` bulk selection locally
 
