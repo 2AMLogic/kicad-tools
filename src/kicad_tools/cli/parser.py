@@ -4328,24 +4328,42 @@ def _add_pcb_parser(subparsers) -> None:
         help="Also write an SVG overlay (removed red, added green, changed amber)",
     )
 
-    # pcb transplant (issue #8311)
+    # pcb transplant (issues #8311, #11166)
     pcb_transplant = pcb_subparsers.add_parser(
         "transplant",
-        help="Copy the tracks/vias of named nets from one board revision onto another",
+        help="Copy copper from one board revision onto another, by net or by circuit",
         description="Replace DST's tracks and vias on the named nets with SRC's "
         "(nets match by name; net numbers are remapped). All other DST content is "
         "untouched and DST is never modified: the result is written to -o. Refused "
         "when the pads of a named net sit at different positions in SRC and DST. "
-        "SRC and DST accept a path or a REV:path git spec.",
+        "SRC and DST accept a path or a REV:path git spec. "
+        "--circuit spec.json instead moves bounded pieces of a circuit: each "
+        "selection names its footprints, a SRC->DST net_map and a boundary "
+        "rectangle [x_min, y_min, x_max, y_max] in mm; tracks are clipped at the "
+        "boundary, nothing in DST is removed, and incoming copper closer than DST's "
+        "clearance to DST copper on another net refuses the write unless --force.",
     )
     pcb_transplant.add_argument("src", help="SRC board: .kicad_pcb path or REV:path")
     pcb_transplant.add_argument("dst", help="DST board: .kicad_pcb path or REV:path")
     pcb_transplant.add_argument(
         "--nets",
         action="append",
-        required=True,
+        default=[],
         metavar="A,B",
         help="Comma-separated net names to transplant (repeatable)",
+    )
+    pcb_transplant.add_argument(
+        "--circuit",
+        metavar="SPEC.json",
+        help="Circuit mode: a JSON list of selections, each with 'footprints' "
+        "(references), 'net_map' (SRC net -> DST net) and 'boundary' "
+        "([x_min, y_min, x_max, y_max] mm, SRC coordinates); optional 'name'",
+    )
+    pcb_transplant.add_argument(
+        "--force",
+        action="store_true",
+        help="With --circuit: write even though incoming copper conflicts with DST "
+        "copper on another net (the conflicts are still listed)",
     )
     pcb_transplant.add_argument("-o", "--output", help="Output .kicad_pcb path")
     pcb_transplant.add_argument(
