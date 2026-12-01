@@ -1725,8 +1725,9 @@ def test_contracted_perimeter_keeps_board_nested_in_panel_window():
     frame = box(100, 100, 150, 130).exterior
     window = box(104, 104, 146, 126).exterior
     board = box(115, 108, 135, 122).exterior
-    contracted = _contracted_perimeter(unary_union([frame, window, board]), 0.2)
-    assert contracted is not None
+    result = _contracted_perimeter(unary_union([frame, window, board]), 0.2)
+    assert result is not None
+    contracted, rings = result
 
     # The window is not board material, so the nested board is not absorbed.
     assert not contracted.contains(Point(110, 115))
@@ -1739,11 +1740,21 @@ def test_contracted_perimeter_keeps_board_nested_in_panel_window():
     crossing = box(115.1, 114, 117.1, 116)
     assert not crossing.covered_by(contracted)
 
+    # Frame-side control: copper on the frame is measured to the contracted
+    # external ring (0.2 mm inset), never to the window wall.
+    frame_pad = box(101, 114, 103, 116)
+    assert frame_pad.distance(rings) == pytest.approx(
+        frame_pad.distance(box(100.2, 100.2, 149.8, 129.8).exterior), abs=1e-6
+    )
+    assert frame_pad.distance(rings) < frame_pad.distance(window)
+    # The window wall bounds the body but is not one of the external rings.
+    assert not rings.intersects(window)
+
     # A plain slot (no nested body) stays an obstacle, not a hole in the body.
     slotted = _contracted_perimeter(
         unary_union([box(0, 0, 40, 30).exterior, box(10, 10, 20, 20).exterior]), 0.2
     )
-    assert slotted is not None and slotted.contains(Point(15, 15))
+    assert slotted is not None and slotted[0].contains(Point(15, 15))
 
 
 def test_concentric_contour_ids_survive_outline_reordering():

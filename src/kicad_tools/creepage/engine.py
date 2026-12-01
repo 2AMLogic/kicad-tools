@@ -2559,8 +2559,13 @@ def resolve_outline_uncertainty(
     )
 
 
-def _contracted_perimeter(edge_geometry: Any, inward_mm: float) -> Any | None:
+def _contracted_perimeter(edge_geometry: Any, inward_mm: float) -> tuple[Any, Any] | None:
     """External Edge.Cuts profiles contracted inward by ``inward_mm``, or ``None``.
+
+    Returns ``(body, rings)``: the contracted board material (used to detect
+    copper outside it) and the contracted external rings alone (the only
+    boundary spacing is measured to -- a window cut around a nested board is
+    not part of it, though it bounds ``body``).
 
     Every ``external_perimeter`` ring of :func:`_classified_rings` is filled
     and inset with mitred corners.  ``interior_contour`` rings -- milled slots
@@ -2579,8 +2584,11 @@ def _contracted_perimeter(edge_geometry: Any, inward_mm: float) -> Any | None:
     exteriors = [Polygon(ring) for role, _cid, ring in classified if role == "external_perimeter"]
     interiors = [Polygon(ring) for role, _cid, ring in classified if role == "interior_contour"]
     bodies = []
+    ring_lines = []
     for exterior in exteriors:
         body = exterior.buffer(-inward_mm, join_style="mitre")
+        if not body.is_empty:
+            ring_lines.append(body.boundary)
         # A window that holds a separate exterior body (a board inside a panel
         # frame) is not board material: leave it out of the surrounding body so
         # the union cannot absorb the nested board into the frame and hide its
@@ -2591,7 +2599,9 @@ def _contracted_perimeter(edge_geometry: Any, inward_mm: float) -> Any | None:
         if not body.is_empty:
             bodies.append(body)
     contracted = unary_union(bodies)
-    return None if contracted.is_empty else contracted
+    if contracted.is_empty:
+        return None
+    return contracted, unary_union(ring_lines)
 
 
 def _obstacles_within(obstacles: Sequence[Any], region: Any) -> list[Any]:
@@ -2613,6 +2623,7 @@ def _contracted_edge_measurement(
     hv_items: Sequence[tuple[Any, str]],
     contracted: Any | None,
     obstacles: Sequence[Any],
+    exterior_rings: Any | None = None,
     *,
     req_creepage: float,
     req_clearance: float | None,
@@ -2640,11 +2651,12 @@ def _contracted_edge_measurement(
                 "perimeter cannot be contracted, so the contracted spacing is unknown"
             ),
         }
-    witness = _witness(hv_all, contracted.boundary, hv_items, _CONTRACTED_EDGE_LABEL)
+    target = exterior_rings if exterior_rings is not None else contracted.boundary
+    witness = _witness(hv_all, target, hv_items, _CONTRACTED_EDGE_LABEL)
     note = None
     if hv_all.covered_by(contracted):
         clearance, creepage = surface_path_length(
-            hv_all, contracted.boundary, list(obstacles), _bridged=True
+            hv_all, target, list(obstacles), _bridged=True
         )
     else:
         clearance = creepage = 0.0
@@ -4182,12 +4194,14 @@ def compute_creepage_census(
         # once per census; intervening slots stay obstacles at artwork geometry,
         # clipped to the contracted body.
         contracted = None
+        contracted_rings = None
         contracted_obstacles: list[Any] = []
         if outline_uncertainty is not None:
-            contracted = _contracted_perimeter(
+            contracted_pair = _contracted_perimeter(
                 edge_geom, outline_uncertainty.inward_displacement_mm
             )
-            if contracted is not None:
+            if contracted_pair is not None:
+                contracted, contracted_rings = contracted_pair
                 contracted_obstacles = _obstacles_within(obstacles, contracted)
         for hv_num in edge_nets:
             parts = [unions[hv_num] for unions in layer_unions.values() if hv_num in unions]
@@ -4272,6 +4286,7 @@ def compute_creepage_census(
                     hv_items,
                     contracted,
                     contracted_obstacles,
+                    contracted_rings,
                     req_creepage=pair.governing_creepage_mm,
                     req_clearance=pair.required_clearance_mm,
                 )
