@@ -1370,6 +1370,45 @@ class TestAddFootprintProjectLibraryResolution:
         ")"
     )
 
+    # A second copy of the two-pad footprint with a different pad size, so a
+    # test can tell which side's ``local`` library a placement came from.
+    _BOARD_SIDE_FOOTPRINT = _TWO_PAD_FOOTPRINT.replace("(size 1 1)", "(size 2 2)")
+
+    @staticmethod
+    def _write_split_project(
+        tmp_path: Path,
+        *,
+        sch_table: str | None = None,
+        board_table: str | None = None,
+        sch_footprint: str | None = None,
+        board_footprint: str | None = None,
+    ) -> tuple[Path, Path]:
+        """Build a schematic folder and a sibling board folder, each its own project root.
+
+        Returns ``(sch_path, board_path)``.  A ``None`` table leaves that side
+        without an ``fp-lib-table``; a ``None`` footprint leaves it without
+        ``local.pretty/OnlyHere.kicad_mod``.
+        """
+        sch_dir = tmp_path / "sch"
+        board_dir = tmp_path / "board"
+        for directory, table, footprint in (
+            (sch_dir, sch_table, sch_footprint),
+            (board_dir, board_table, board_footprint),
+        ):
+            directory.mkdir()
+            (directory / "proj.kicad_pro").write_text("{}", encoding="utf-8")
+            if table is not None:
+                (directory / "fp-lib-table").write_text(table, encoding="utf-8")
+            if footprint is not None:
+                lib_dir = directory / "local.pretty"
+                lib_dir.mkdir()
+                (lib_dir / "OnlyHere.kicad_mod").write_text(footprint, encoding="utf-8")
+        sch_path = sch_dir / "proj.kicad_sch"
+        sch_path.write_text("(kicad_sch)", encoding="utf-8")
+        board_path = board_dir / "proj.kicad_pcb"
+        board_path.write_text("(kicad_pcb)", encoding="utf-8")
+        return sch_path, board_path
+
     def test_project_nickname_resolves_before_global_search(self, minimal_pcb, tmp_path):
         """A project-only nickname is found via the project table."""
         doc = load_pcb(str(minimal_pcb))
@@ -1541,6 +1580,53 @@ class TestAddFootprintProjectLibraryResolution:
 
         assert fp is not None
         assert fp.reference == "R1"
+
+    def test_board_path_table_resolves_when_schematic_has_no_table(self, minimal_pcb, tmp_path):
+        """A table beside the board, with none beside the schematic, is found
+        through ``board_path`` (issue #11388)."""
+        pcb = PCB(load_pcb(str(minimal_pcb)))
+        sch_path, board_path = self._write_split_project(
+            tmp_path,
+            board_table=self._FP_LIB_TABLE,
+            board_footprint=self._TWO_PAD_FOOTPRINT,
+        )
+
+        fp = pcb.add_footprint(
+            "local:OnlyHere", "R1", 50.0, 30.0, schematic_path=sch_path, board_path=board_path
+        )
+
+        assert fp.name == "local:OnlyHere"
+        assert len(fp.pads) == 2
+
+    def test_board_table_used_when_schematic_entry_lacks_the_file(self, minimal_pcb, tmp_path):
+        """A schematic table whose nickname resolves but lacks the ``.kicad_mod``
+        does not end the project search: the board's table is tried next."""
+        pcb = PCB(load_pcb(str(minimal_pcb)))
+        sch_path, board_path = self._write_split_project(
+            tmp_path,
+            sch_table=self._FP_LIB_TABLE,
+            board_table=self._FP_LIB_TABLE,
+            board_footprint=self._BOARD_SIDE_FOOTPRINT,
+        )
+
+        fp = pcb.add_footprint(
+            "local:OnlyHere", "R1", 50.0, 30.0, schematic_path=sch_path, board_path=board_path
+        )
+
+        assert [pad.size for pad in fp.pads] == [(2.0, 2.0), (2.0, 2.0)]
+
+    def test_board_table_not_consulted_without_board_path(self, minimal_pcb, tmp_path):
+        """``board_path=None`` keeps the single-path behaviour: a table beside
+        the board is invisible unless ``board_path`` is passed."""
+        pcb = PCB(load_pcb(str(minimal_pcb)))
+        sch_path, _ = self._write_split_project(
+            tmp_path,
+            board_table=self._FP_LIB_TABLE,
+            board_footprint=self._TWO_PAD_FOOTPRINT,
+        )
+
+        with pytest.raises((FileNotFoundError, ValueError)):
+            pcb.add_footprint("local:OnlyHere", "R1", 50.0, 30.0, schematic_path=sch_path)
 
 
 class TestAddFootprintPadAngleAbsolute:

@@ -540,6 +540,10 @@ class TestSyncNetlistProjectLibraryResolution:
         ")"
     )
 
+    # A second copy of the two-pad footprint with a different pad size, so a
+    # test can tell which side's ``local`` library a placement came from.
+    _BOARD_SIDE_FOOTPRINT = _TWO_PAD_FOOTPRINT.replace("(size 1 1)", "(size 2 2)")
+
     # Same shape as MINIMAL_SCHEMATIC, but R1's footprint lives in the
     # project-local "local" library rather than a stock KiCad one.
     _SCHEMATIC_LOCAL_R1 = """(kicad_sch
@@ -586,6 +590,46 @@ class TestSyncNetlistProjectLibraryResolution:
         sch = tmp_path / "proj.kicad_sch"
         sch.write_text(TestSyncNetlistProjectLibraryResolution._SCHEMATIC_LOCAL_R1)
         pcb = tmp_path / "proj.kicad_pcb"
+        pcb.write_text(PCB_MISSING_R1)
+        return sch, pcb
+
+    @staticmethod
+    def _write_split_project(
+        tmp_path: Path,
+        *,
+        sch_table: str | None = None,
+        board_table: str | None = None,
+        sch_footprint: str | None = None,
+        board_footprint: str | None = None,
+        schematic: str | None = None,
+    ) -> tuple[Path, Path]:
+        """Build a board folder and a sibling schematic folder, each its own project root.
+
+        Only the arguments given are written: a side whose table text is
+        ``None`` has no ``fp-lib-table``, and a side whose footprint text is
+        ``None`` has no ``local.pretty/OnlyHere.kicad_mod``.  Returns
+        ``(sch, pcb)``.
+        """
+        sch_dir = tmp_path / "sch"
+        board_dir = tmp_path / "board"
+        for directory, table, footprint in (
+            (sch_dir, sch_table, sch_footprint),
+            (board_dir, board_table, board_footprint),
+        ):
+            directory.mkdir()
+            (directory / "proj.kicad_pro").write_text("{}", encoding="utf-8")
+            if table is not None:
+                (directory / "fp-lib-table").write_text(table, encoding="utf-8")
+            if footprint is not None:
+                lib_dir = directory / "local.pretty"
+                lib_dir.mkdir()
+                (lib_dir / "OnlyHere.kicad_mod").write_text(footprint, encoding="utf-8")
+        sch = sch_dir / "proj.kicad_sch"
+        sch.write_text(
+            schematic or TestSyncNetlistProjectLibraryResolution._SCHEMATIC_LOCAL_R1,
+            encoding="utf-8",
+        )
+        pcb = board_dir / "proj.kicad_pcb"
         pcb.write_text(PCB_MISSING_R1)
         return sch, pcb
 
@@ -650,6 +694,97 @@ class TestSyncNetlistProjectLibraryResolution:
         assert [a.reference for a in result.added] == ["R1"]
         assert not result.errors
         assert '(footprint "Resistor_SMD:R_0402"' in pcb.read_text()
+
+    def test_board_local_footprint_is_added_when_schematic_has_no_table(self, tmp_path):
+        """Row 4 (issue #11388): table + ``.pretty`` beside the board only.
+
+        The schematic lives in a sibling folder with its own ``.kicad_pro``
+        and no ``fp-lib-table``, so the walk from ``schematic_path`` finds
+        nothing; the board's own table must then be consulted.
+        """
+        from kicad_tools.cli.pcb_sync_netlist import sync_netlist
+
+        sch, pcb = self._write_split_project(
+            tmp_path,
+            board_table=self._FP_LIB_TABLE,
+            board_footprint=self._TWO_PAD_FOOTPRINT,
+        )
+
+        result = sync_netlist(sch, pcb, dry_run=False)
+
+        assert [a.reference for a in result.added] == ["R1"]
+        assert not result.errors
+        saved = pcb.read_text()
+        assert '(footprint "local:OnlyHere"' in saved
+        assert '(property "Reference" "R1"' in saved
+
+    def test_schematic_table_wins_when_both_sides_declare_the_nickname(self, tmp_path):
+        """Both tables declare ``local`` with different copies: the schematic's wins."""
+        from kicad_tools.cli.pcb_sync_netlist import sync_netlist
+        from kicad_tools.schema.pcb import PCB
+
+        sch, pcb = self._write_split_project(
+            tmp_path,
+            sch_table=self._FP_LIB_TABLE,
+            sch_footprint=self._TWO_PAD_FOOTPRINT,
+            board_table=self._FP_LIB_TABLE,
+            board_footprint=self._BOARD_SIDE_FOOTPRINT,
+        )
+
+        result = sync_netlist(sch, pcb, dry_run=False)
+
+        assert not result.errors
+        placed = PCB.load(pcb).get_footprint("R1")
+        assert placed is not None
+        assert [pad.size for pad in placed.pads] == [(1.0, 1.0), (1.0, 1.0)]
+
+    def test_board_table_without_nickname_falls_through_to_stock_library(
+        self, tmp_path, monkeypatch
+    ):
+        """A board table that lacks the nickname does not block the stock search."""
+        from kicad_tools.cli.pcb_sync_netlist import sync_netlist
+
+        fixture = (
+            Path(__file__).parent
+            / "fixtures"
+            / "Test_Library.pretty"
+            / "C_0402_1005Metric.kicad_mod"
+        )
+
+        class _Paths:
+            found = True
+            footprints_path = tmp_path
+
+            @staticmethod
+            def get_footprint_file(library, name):
+                return fixture
+
+        monkeypatch.setattr("kicad_tools.schema.pcb.detect_kicad_library_path", lambda: _Paths)
+
+        sch, pcb = self._write_split_project(
+            tmp_path,
+            board_table=self._FP_LIB_TABLE,
+            board_footprint=self._TWO_PAD_FOOTPRINT,
+            schematic=MINIMAL_SCHEMATIC,
+        )
+
+        result = sync_netlist(sch, pcb, dry_run=False)
+
+        assert [a.reference for a in result.added] == ["R1"]
+        assert not result.errors
+        assert '(footprint "Resistor_SMD:R_0402"' in pcb.read_text()
+
+    def test_board_table_missing_footprint_reports_error(self, tmp_path):
+        """A board nickname whose ``.kicad_mod`` is absent keeps the ``Failed to add`` error."""
+        from kicad_tools.cli.pcb_sync_netlist import sync_netlist
+
+        sch, pcb = self._write_split_project(tmp_path, board_table=self._FP_LIB_TABLE)
+
+        result = sync_netlist(sch, pcb, dry_run=False)
+
+        assert len(result.errors) == 1
+        assert result.errors[0].startswith("Failed to add footprint for R1:")
+        assert '(footprint "local:OnlyHere"' not in pcb.read_text()
 
 
 class TestGetBoardEdgePosition:
