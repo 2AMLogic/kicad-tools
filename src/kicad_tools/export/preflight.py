@@ -46,6 +46,7 @@ if TYPE_CHECKING:
         DimensionLimits,
         FinishedHoleGuarantee,
         FinishedSlotTolerance,
+        HolePositionTolerance,
         LandBox,
         LeadProfile,
         MountingHoleDeclaration,
@@ -670,6 +671,8 @@ class _FinishedHoleOrder:
     pitch_source: str | None = None
     pitch_scope_error: str | None = None
     slot_tolerance: FinishedSlotTolerance | None = None
+    position: HolePositionTolerance | None = None
+    position_scope_error: str | None = None
 
     @property
     def applicable(self) -> bool:
@@ -848,6 +851,12 @@ def _lead_pair_margin(
     # can turn freely, so only the distance between centres constrains the pair.
     low = max(Decimal(0), hole_pitch - delta)
     high = hole_pitch + delta
+    return _lead_fit_interval(diametral_gaps, low, high, limits)
+
+
+def _lead_fit_interval(
+    diametral_gaps: list[Decimal], low: Decimal, high: Decimal, limits: DimensionLimits
+) -> dict:
     mismatch = max(high - _decimal_mm(limits.min_mm), _decimal_mm(limits.max_mm) - low)
     margin = sum(diametral_gaps, Decimal(0)) / 2 - mismatch
     return {
@@ -856,6 +865,27 @@ def _lead_pair_margin(
         "hole_pitch_interval_mm": [float(low), float(high)],
         "pitch_margin_mm": float(margin),
     }
+
+
+def _hole_position_interval(
+    dx: Decimal, dy: Decimal, rotation: float, bound: HolePositionTolerance
+) -> tuple[Decimal, Decimal]:
+    """Attainable distances when two hole centres can move independently."""
+    shift = 2 * _decimal_mm(bound.maximum_mm)
+    if bound.geometry == "radial":
+        pitch = (dx**2 + dy**2).sqrt()
+        return max(Decimal(0), pitch - shift), pitch + shift
+
+    # The positional tolerance is specified on board axes. Parsed pad positions
+    # already contain the mirror of a back-side footprint, before its rotation.
+    from ..core.geometry import rotate_pad_offset
+
+    ax, ay = abs(dx), abs(dy)
+    if rotation % 90:
+        x, y = rotate_pad_offset(float(dx), float(dy), rotation)
+        ax, ay = _decimal_mm(abs(x)), _decimal_mm(abs(y))
+    near_x, near_y = max(Decimal(0), ax - shift), max(Decimal(0), ay - shift)
+    return (near_x**2 + near_y**2).sqrt(), ((ax + shift) ** 2 + (ay + shift) ** 2).sqrt()
 
 
 def _straight_lead_pair(
@@ -909,6 +939,25 @@ def _straight_lead_pair(
             declaration.pitch,
         )
     finding["fabricated"] = fabricated
+    if order.pitch_tolerance is None and (order.position is not None or errors.hole_position):
+        position = order.position
+        reason = (
+            errors.hole_position
+            or order.fab_mismatch
+            or order.position_scope_error
+            or errors.tolerance
+        )
+        if position is None or reason or order.lower_mm is None:
+            screen = {
+                "status": "unassessed",
+                "reason": reason or "minimum finished diameter is required",
+            }
+        else:
+            low, high = _hole_position_interval(x2 - x1, y2 - y1, fp.rotation, position)
+            screen = _lead_fit_interval(
+                [gap + _decimal_mm(order.lower_mm) for gap in gaps], low, high, declaration.pitch
+            )
+        finding["position_model"] = {**screen, "bound": position.model_dump() if position else None}
     # A smaller hole can already fail at nominal centres when the order pitch
     # is unknown. Report that evidence independently of the full tolerance case.
     assessed = [nominal, fabricated]
@@ -924,6 +973,8 @@ def _straight_lead_pair(
         )
         finding["nominal_holes_at_finished_pitch"] = at_nominal_diameter
         assessed.append(at_nominal_diameter)
+    if finding.get("position_model", {}).get("status") == "fail":
+        assessed.append(finding["position_model"])
     finding["status"] = _combined_status(assessed)
     return finding
 
@@ -2795,8 +2846,8 @@ class PreflightConfig:
     assembly_tier: str = "auto"
 
     # Boards ordered, for the ``bom_lcsc_stock`` check (Issue #8121): each
-    # assigned LCSC part needs ``placements per board x order_boards`` in
-    # stock.  Defaults to JLCPCB's minimum PCBA order.
+    # assigned part needs enough stock for the fitted quantity and the catalog
+    # purchase minimum. Defaults to JLCPCB's minimum PCBA order.
     order_boards: int = 5
 
     # LCSC catalog ids the operator holds in their own parts inventory
@@ -2816,8 +2867,7 @@ def parse_inventory_covered(raw: str | Iterable[str] | None) -> frozenset[str]:
     return frozenset(p.strip().upper() for p in parts if p.strip())
 
 
-def _describe_stock_record(rec: dict, boards: int) -> str:
-    needed = int(rec["per_board"]) * boards
+def _describe_stock_record(rec: dict, fitted: int, needed: int) -> str:
     if rec.get("verified"):
         when = "live"
     else:
@@ -2825,7 +2875,10 @@ def _describe_stock_record(rec: dict, boards: int) -> str:
         when = f"unverified {rec.get('source', 'unknown')}" + (
             f", {age}d old" if age is not None else ""
         )
-    return f"needs {needed}, stock {rec['stock']} ({when})"
+    demand = f"needs {needed}"
+    if needed > fitted:
+        demand += f" (catalog minimum, {fitted} fitted)"
+    return f"{demand}, stock {rec['stock']} ({when})"
 
 
 # Where the ``bom_lcsc_stock`` lookups reached on the generating host
@@ -2890,7 +2943,8 @@ def evaluate_lcsc_stock(
     (via ``_check_bom_lcsc_stock``) and ``readiness --verify`` (which re-runs it
     on the manifest's recorded ``data``), so a shortfall reads identically in
     both.  ``data`` holds ``parts`` (resolved LCSC ids with ``refs``,
-    ``per_board``, ``stock``, ``verified``, ``source``, ``age_days``) and
+    ``per_board``, ``min_order`` (absent in older manifests), ``stock``,
+    ``verified``, ``source``, ``age_days``) and
     ``unresolved`` (ids in neither the cache nor the catalog).  When it also
     holds ``sources`` (issue #10386), "Stock not verified" says what became
     of the lookups the producer made; without it the message is unchanged.
@@ -2907,7 +2961,9 @@ def evaluate_lcsc_stock(
     held: list[str] = []
     not_short: list[str] = []
     for rec in parts:
-        is_short = rec["stock"] < int(rec["per_board"]) * boards
+        fitted = int(rec["per_board"]) * boards
+        needed = max(fitted, rec.get("min_order") or 1)
+        is_short = rec["stock"] < needed
         if rec["lcsc"] in covered:
             if is_short:
                 held.append(rec["lcsc"])
@@ -2918,7 +2974,7 @@ def evaluate_lcsc_stock(
             continue
         refs = sorted(rec["refs"])
         shown = ",".join(refs[:3]) + ("..." if len(refs) > 3 else "")
-        entry = f"{shown} -> {rec['lcsc']}: {_describe_stock_record(rec, boards)}"
+        entry = f"{shown} -> {rec['lcsc']}: {_describe_stock_record(rec, fitted, needed)}"
         (live_short if rec.get("verified") else soft_short).append(entry)
     held.extend(u for u in unresolved if u in covered)
     unused = sorted(covered - in_bom)
@@ -3660,6 +3716,7 @@ class PreflightChecker:
             return replace(
                 not_declared,
                 fab_mismatch=mismatch,
+                position=mfg.hole_position_tolerance,
                 pitch_scope_error=mismatch
                 if mfg.hole_to_hole_pitch_tolerance_mm is not None
                 else None,
@@ -3670,6 +3727,12 @@ class PreflightChecker:
         return replace(
             not_declared,
             slot_tolerance=mfg.finished_slot_tolerance,
+            position=mfg.hole_position_tolerance,
+            position_scope_error=(
+                "hole position tolerance requires a target_fab"
+                if mfg.hole_position_tolerance is not None and not mfg.target_fab
+                else None
+            ),
             lower_mm=mfg.finished_hole_tolerance_mm,
             upper_mm=mfg.finished_hole_tolerance_upper_mm,
             source=mfg.finished_hole_tolerance_source,
@@ -3740,7 +3803,9 @@ class PreflightChecker:
             for row, termination in enumerate(spec.wire_terminations or []):
                 wires.setdefault((termination.ref, termination.pad), []).append((row, termination))
             for row, no_lead_decl in enumerate(spec.no_lead_pads or []):
-                for ref in expand_ref_range(no_lead_decl.ref, preserve_spelling=True):
+                for ref in expand_ref_range(
+                    no_lead_decl.ref, preserve_spelling=True, allow_groups=False
+                ):
                     no_lead_decls.setdefault((ref, no_lead_decl.pad), []).append(
                         (row, no_lead_decl)
                     )
@@ -3988,6 +4053,7 @@ class PreflightChecker:
                     "nominal",
                     "minimum_holes_at_nominal_pitch",
                     "nominal_holes_at_finished_pitch",
+                    "position_model",
                     "fabricated",
                 )
                 if "pitch_margin_mm" in pair.get(k, {})
@@ -5257,6 +5323,7 @@ class PreflightChecker:
                     "lcsc": lcsc,
                     "refs": sorted(refs),
                     "per_board": len(refs),
+                    "min_order": part.min_order,
                     "stock": part.stock,
                     "verified": bool(part.stock_verified),
                     "source": part.stock_source,
