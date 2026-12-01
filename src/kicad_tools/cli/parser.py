@@ -252,6 +252,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_finished_width_parser(subparsers)
     _add_creepage_export_rules_parser(subparsers)
     _add_creepage_coverage_parser(subparsers)
+    _add_creepage_compare_parser(subparsers)
     _add_voltage_map_merge_parser(subparsers)
     _add_sch_parser(subparsers)
     _add_pcb_parser(subparsers)
@@ -1222,6 +1223,56 @@ def _add_creepage_coverage_parser(subparsers) -> None:
         help_text=(
             "Output format (default: text).  json emits one JSON document on stdout "
             "with changed_nets, required_pairs and missing_pairs "
+            '(errors surface as {"error": ...}, exit codes unchanged)'
+        ),
+    )
+
+
+def _add_creepage_compare_parser(subparsers) -> None:
+    """Add creepage-compare parser (before/after diff of two saved reports, #11268).
+
+    A NEW SIBLING top-level command (like ``creepage-coverage``): the flat
+    ``kct creepage <pcb>`` census takes a board as its first positional, so it
+    cannot grow subcommands without breaking its documented invocation.  The
+    command reads two ``kct creepage --format json`` documents and nothing
+    else -- no board, no re-measurement -- and lists the pairs a revision
+    resolved, made fail or pushed further under their requirement.
+    """
+    p = subparsers.add_parser(
+        "creepage-compare",
+        help=(
+            "Compare two saved `kct creepage --format json` reports of a board "
+            "revision: resolved, newly failing and worsened pairs per metric "
+            "(Issue #11268)"
+        ),
+    )
+    p.add_argument(
+        "before",
+        metavar="BEFORE",
+        help="Census report of the board before the revision (kct creepage --format json)",
+    )
+    p.add_argument(
+        "after",
+        metavar="AFTER",
+        help="Census report of the board after the revision (kct creepage --format json)",
+    )
+    p.add_argument(
+        "--fail-on-unavailable",
+        dest="fail_on_unavailable",
+        action="store_true",
+        help=(
+            "Exit 2 when any comparison is unavailable (differing standard, voltage "
+            "map, requirement or scope). Default exits 0 on unavailable comparisons "
+            "alone, so a partial comparison keeps working; the report is identical "
+            "either way."
+        ),
+    )
+    add_format_flag(
+        p,
+        help_text=(
+            "Output format (default: text).  json emits one JSON document on stdout "
+            "with comparable, scope, a creepage and a clearance block (resolved, "
+            "newly_failing, worsened, improved, unavailable) and regression "
             '(errors surface as {"error": ...}, exit codes unchanged)'
         ),
     )
