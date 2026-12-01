@@ -2055,6 +2055,24 @@ def main(argv: list[str] | None = None) -> int:
             "reported as not run."
         ),
     )
+    # Issue #11307: largest routed ground return from a cap's ground pad to
+    # the designated IC ground pin before bypass_return_length warns.
+    parser.add_argument(
+        "--bypass-max-return-length",
+        dest="bypass_max_return_length",
+        type=float,
+        default=None,
+        metavar="MM",
+        help=(
+            "Maximum length in mm of the routed copper return from a decoupling "
+            "capacitor's ground pad to its IC's designated ground pin (the "
+            "schematic's KCT_Decouples_Return, or its only ground pin). Longer "
+            "routes warn as bypass_return_length, missing copper as "
+            "bypass_return_disconnected, and a filled plane or unnamed pin as "
+            "bypass_return_unmeasured info (issue #11307).  Unset: returns are "
+            "reported but no length is enforced."
+        ),
+    )
     # Issue #4595: sch_fields schematic field-geometry lint threshold.
     parser.add_argument(
         "--sch-field-threshold",
@@ -3006,6 +3024,7 @@ def main(argv: list[str] | None = None) -> int:
         sch_path=sch_path,
         sch_field_threshold=args.sch_field_threshold,
         bypass_max_distance=args.bypass_max_distance,
+        bypass_max_return_length=args.bypass_max_return_length,
         pcb_path=pcb_path,
         layers=layers,
         coverage=coverage,
@@ -3367,6 +3386,7 @@ def main(argv: list[str] | None = None) -> int:
             declared_deviations=declared_deviations,
             path_ampacity_screenings=checker.path_ampacity_screenings,
             ampacity_reconciliation=checker.ampacity_reconciliation,
+            bypass_returns=checker.bypass_returns,
         )
     elif args.format == "summary":
         output_summary(violations, results, pcb_path)
@@ -3429,6 +3449,7 @@ def main(argv: list[str] | None = None) -> int:
             declared_deviations=declared_deviations,
             path_ampacity_screenings=checker.path_ampacity_screenings,
             ampacity_reconciliation=checker.ampacity_reconciliation,
+            bypass_returns=checker.bypass_returns,
         )
 
     # Issue #4375: optionally emit DRC-constraint sidecars from the SAME
@@ -4149,6 +4170,7 @@ def run_selected_checks(
     sch_path: Path | None = None,
     sch_field_threshold: float = DEFAULT_SCH_FIELD_THRESHOLD_MM,
     bypass_max_distance: float = DEFAULT_BYPASS_MAX_DISTANCE_MM,
+    bypass_max_return_length: float | None = None,
     pcb_path: Path | None = None,
     layers: int | None = None,
     coverage: dict | None = None,
@@ -4177,6 +4199,8 @@ def run_selected_checks(
             that only exercise PCB-scoped checks are unaffected.
         bypass_max_distance: ``bypass_distance`` maximum cap-pad-to-pin-pad
             distance in mm (Issue #10141).
+        bypass_max_return_length: ``bypass_distance`` maximum routed ground
+            return length in mm, or ``None`` for no length limit (Issue #11307).
         sch_field_threshold: ``sch_field_offset`` distance threshold in
             mm (issue #4595; strictly-greater-than comparison).
         pcb_path: Path of the ``.kicad_pcb`` under check, used by the
@@ -4249,7 +4273,9 @@ def run_selected_checks(
     # records the missing input as ``unknown``, never a pass.
     def _bypass_distance_check() -> DRCResults:
         return checker.check_bypass_distance(
-            schematic_path=sch_path, max_distance_mm=bypass_max_distance
+            schematic_path=sch_path,
+            max_distance_mm=bypass_max_distance,
+            max_return_length_mm=bypass_max_return_length,
         )
 
     # Issue #4540: LLM-free doc-drift lint (kct:doc-pin markers vs
@@ -5776,6 +5802,7 @@ def output_json(
     fab_dfm_parity: dict | None = None,
     path_ampacity_screenings: list[dict] | None = None,
     ampacity_reconciliation: dict | None = None,
+    bypass_returns: list[dict] | None = None,
 ) -> None:
     """Output violations as JSON.
 
@@ -5896,6 +5923,9 @@ def output_json(
     # Issue #11194: additive; omitted when no declared path judged flagged copper.
     if ampacity_reconciliation:
         data["ampacity_reconciliation"] = ampacity_reconciliation
+    # Issue #11307: additive; omitted when no decoupling cap was associated.
+    if bypass_returns:
+        data["bypass_returns"] = bypass_returns
     print(json.dumps(data, indent=2))
 
 
@@ -5953,6 +5983,7 @@ def write_json_report(
     declared_deviations: list[dict] | None = None,
     path_ampacity_screenings: list[dict] | None = None,
     ampacity_reconciliation: dict | None = None,
+    bypass_returns: list[dict] | None = None,
 ) -> None:
     """Write DRC results as a JSON report file.
 
@@ -6050,6 +6081,9 @@ def write_json_report(
     # Issue #11194: parity with ``output_json``.
     if ampacity_reconciliation:
         data["ampacity_reconciliation"] = ampacity_reconciliation
+    # Issue #11307: parity with ``output_json``.
+    if bypass_returns:
+        data["bypass_returns"] = bypass_returns
     output_path.write_text(json.dumps(data, indent=2) + "\n")
 
 

@@ -195,6 +195,17 @@ same-net designation can cross sheets or exceed the drawing distance and
 appears as `overridden`. An unresolved or wrong-net designation appears as
 `unassociated` with the original value in the reason.
 
+The JSON output also names the IC **ground** pin each cap returns to
+(`ground_net`, `return_pin`, `return_source`, `return_reason`; issue #11307).
+Without an override it is `derived` from the designated IC's power-typed pins
+on the cap's ground net, and only when exactly one remains; several candidates
+appear as `ambiguous` rather than guessing the nearest ground pad. Set the
+custom symbol field `KCT_Decouples_Return` on the capacitor instance to
+`REF.PAD` (for example `U3.2`) to name it explicitly: it must be a pin of the
+designated IC on the cap's ground net, otherwise the row is `unassociated`
+with the value in `return_reason`. `kct check --bypass-max-return-length MM`
+enforces a maximum length on the routed copper return to that pin.
+
 **Examples:**
 ```bash
 kct sch summary project.kicad_sch
