@@ -1629,6 +1629,78 @@ def _run_reinforce_list_wires(args, pcb_path: Path, net_name: str | None) -> int
     return 0
 
 
+def _run_reinforce_fitted_centerline(args, pcb_path: Path, net_name: str | None) -> int:
+    """``pcb reinforce --fitted-centerline``: export each wire's fitted span (#11192).
+
+    Recovers every wire from the board artwork exactly as ``kct check``'s
+    wire-run rule does and prints the fitted centreline between its anchor
+    holes, so export and checker cannot disagree. Writes no board and no
+    sidecar.
+    """
+    from kicad_tools.pcb.reinforcement_sidecar import (
+        fitted_centerline_export,
+        format_fitted_centerlines,
+        load_wires,
+        load_wires_if_present,
+        sidecar_path,
+    )
+    from kicad_tools.router.current_paths import (
+        discover_current_paths_sidecar,
+        load_current_path_specs,
+    )
+    from kicad_tools.schema.pcb import PCB
+
+    try:
+        pcb = PCB.load(str(pcb_path))
+    except Exception as e:  # noqa: BLE001 - surfaced to the user, exit 1
+        print(f"Error loading {pcb_path}: {e}", file=sys.stderr)
+        return 1
+    if net_name and pcb.get_net_by_name(net_name) is None:
+        print(f"Error: net {net_name!r} not found on {pcb_path}", file=sys.stderr)
+        return 1
+    explicit = getattr(args, "current_paths", None)
+    specs_path: Path | None
+    if explicit is not None:
+        specs_path = Path(explicit)
+        if not specs_path.exists():
+            print(f"Error: current-paths file not found: {specs_path}", file=sys.stderr)
+            return 1
+    else:
+        specs_path = discover_current_paths_sidecar(pcb_path)
+    specs = []
+    if specs_path is not None:
+        try:
+            specs = load_current_path_specs(specs_path)
+        except (OSError, ValueError) as e:
+            if explicit is not None:
+                print(f"Error: parsing current-paths JSON: {e}", file=sys.stderr)
+                return 1
+            print(
+                f"Warning: ignoring malformed current-paths sidecar {specs_path}: {e}",
+                file=sys.stderr,
+            )
+            specs_path = None
+    sidecar = sidecar_path(pcb_path)
+    wires = load_wires_if_present(pcb_path)
+    if sidecar.is_file() and not wires:
+        try:
+            load_wires(sidecar)
+        except (OSError, ValueError) as e:
+            reason = str(e).removeprefix(f"{sidecar}: ")
+            print(f"Warning: ignoring unreadable reinforcement sidecar: {reason}", file=sys.stderr)
+    doc = {
+        "board": str(pcb_path),
+        "sidecar": str(sidecar) if sidecar.is_file() else None,
+        "current_paths": str(specs_path) if specs_path is not None else None,
+        **fitted_centerline_export(pcb, specs, wires, net_name),
+    }
+    if getattr(args, "format", "text") == "json":
+        print(json.dumps(doc, indent=2))
+    else:
+        print(format_fitted_centerlines(doc))
+    return 0
+
+
 def _run_reinforce_adopt(args, pcb_path: Path, net_name: str | None) -> int:
     """``pcb reinforce --adopt``: record wires already on the board (#9419).
 
@@ -1713,7 +1785,11 @@ def _run_reinforce_command(args, pcb_path: Path) -> int:
     from kicad_tools.core.package_publication import PublicationBusy
     from kicad_tools.pcb.reinforcement_sidecar import reinforce_publication
 
-    if getattr(args, "list_wires", False) or getattr(args, "dry_run", False):
+    if (
+        getattr(args, "list_wires", False)
+        or getattr(args, "fitted_centerline", False)
+        or getattr(args, "dry_run", False)
+    ):
         return _reinforce(args, pcb_path, lambda: None)
     output = getattr(args, "output", None)
     dest = pcb_path if getattr(args, "adopt", False) or not output else Path(output)
@@ -1747,6 +1823,8 @@ def _reinforce(args, pcb_path: Path, verify_source: Callable[[], None]) -> int:
     net_name = getattr(args, "net", None)
     if getattr(args, "list_wires", False):
         return _run_reinforce_list_wires(args, pcb_path, net_name)
+    if getattr(args, "fitted_centerline", False):
+        return _run_reinforce_fitted_centerline(args, pcb_path, net_name)
     if getattr(args, "adopt", False):
         return _run_reinforce_adopt(args, pcb_path, net_name)
     if not net_name:
