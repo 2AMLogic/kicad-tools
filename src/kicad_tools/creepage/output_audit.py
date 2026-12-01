@@ -191,20 +191,39 @@ class CreepageAudit:
         return failing_units(pairs)
 
 
+def metric_shortfalls(row: Mapping[str, Any]) -> dict[str, int]:
+    """Unwaived shortfalls in 0.1 µm units, independently for each metric."""
+    if row.get("pass", True) or row.get("waived") or row.get("gate_pass"):
+        return {}
+    exceptions = row.get("exception", {})
+    fails_air = row.get("clearance_pass") is False
+    surface_margin = float(row["margin_mm"])
+    result: dict[str, int] = {}
+    # In a manual census only the surface is scored. When both bounds apply,
+    # the combined verdict alone cannot tell which measurement failed.
+    fails_surface = not fails_air or not row.get("creepage_pass", surface_margin >= 0)
+    if "creepage" not in exceptions and fails_surface:
+        result["creepage"] = max(1, round(-surface_margin / SHORTFALL_STEP_MM))
+    if fails_air and "clearance" not in exceptions:
+        air_margin = float(row["clearance_margin_mm"])
+        result["clearance"] = max(1, round(-air_margin / SHORTFALL_STEP_MM))
+    return result
+
+
 def shortfall_units(row: Mapping[str, Any]) -> int:
-    """Unwaived shortfall in verifier units, or zero for a passing or waived row."""
-    if row.get("pass", True) or row.get("waived"):
-        return 0
-    shortfall = max(0.0, -float(row.get("margin_mm", 0.0)))
-    return max(1, round(shortfall / SHORTFALL_STEP_MM))
+    """Magnitude of the largest unwaived shortfall on this row."""
+    return max(metric_shortfalls(row).values(), default=0)
 
 
 def failing_units(pairs: list[dict[str, Any]]) -> dict[str, int]:
-    """``{pair key: shortfall units}`` for the un-waived failing rows of a census."""
+    """Score each failing metric separately, retaining the original surface key."""
     out: dict[str, int] = {}
-    for p in pairs:
-        if units := shortfall_units(p):
-            out[pair_key(p)] = units
+    for row in pairs:
+        for metric, units in metric_shortfalls(row).items():
+            key = pair_key(row)
+            if metric == "clearance":
+                key += "|clearance"
+            out[key] = max(out.get(key, 0), units)
     return out
 
 
@@ -249,18 +268,22 @@ def audit_summary(
             "creepage_unwaived_failures_before": None,
             "creepage_unwaived_failures_after": None,
         }
-    before_margin = {pair_key(p): p.get("margin_mm") for p in before}
-    checked = [
-        {
-            "net_a": p["net_a"],
-            "net_b": p["net_b"],
-            "layer": p.get("layer"),
-            "margin_mm_before": before_margin.get(pair_key(p)),
-            "margin_mm_after": p.get("margin_mm"),
-            "waived": bool(p.get("waived")),
-        }
-        for p in after
-    ]
+    before_rows = {(pair_key(p), p.get("relationship")): p for p in before}
+    checked = []
+    for p in after:
+        previous = before_rows.get((pair_key(p), p.get("relationship")), {})
+        checked.append(
+            {
+                "net_a": p["net_a"],
+                "net_b": p["net_b"],
+                "layer": p.get("layer"),
+                "margin_mm_before": previous.get("margin_mm"),
+                "margin_mm_after": p.get("margin_mm"),
+                "clearance_margin_mm_before": previous.get("clearance_margin_mm"),
+                "clearance_margin_mm_after": p.get("clearance_margin_mm"),
+                "waived": bool(p.get("waived")),
+            }
+        )
     scored = {
         frozenset((_norm_net_key(str(p["net_a"])), _norm_net_key(str(p["net_b"])))) for p in after
     }
@@ -268,6 +291,8 @@ def audit_summary(
     return {
         "creepage_pairs_checked": checked,
         "creepage_pairs_unchecked": [{"net_a": a, "net_b": b} for a, b in unchecked],
-        "creepage_unwaived_failures_before": len(failing_units(before)),
-        "creepage_unwaived_failures_after": len(failing_units(after)),
+        "creepage_unwaived_failures_before": len(
+            {pair_key(p) for p in before if shortfall_units(p)}
+        ),
+        "creepage_unwaived_failures_after": len({pair_key(p) for p in after if shortfall_units(p)}),
     }

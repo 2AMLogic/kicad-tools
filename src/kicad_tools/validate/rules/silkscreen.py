@@ -2158,8 +2158,10 @@ def _positive_lead_mark(
     outline: FootprintGraphic,
     center: tuple[float, float],
     radius: float,
+    *,
+    require_minus: bool = False,
 ) -> Iterator[tuple[int, int]]:
-    """Find the two strokes of a plus beside pad 1 of a painted radial body."""
+    """Find the two strokes of a plus beside pad 1 of a marked radial body."""
     pads = sorted(footprint.pads, key=lambda pad: pad.number)
     if (
         len(pads) != 2
@@ -2174,15 +2176,27 @@ def _positive_lead_mark(
     if math.dist(midpoint, center) > 1e-5:
         return
 
+    # Some hand-fitted cans reserve more room than the painted body. A sign
+    # may sit just outside the single concentric courtyard on the same face.
+    rims = [radius]
+    courtyard_layer = f"{_silk_side(outline.layer)}.CrtYd"
+    courtyard = [g for g in graphics if g.layer == courtyard_layer]
+    if len(courtyard) == 1:
+        rim = courtyard[0]
+        if (
+            rim.graphic_type == "circle"
+            and rim.center is not None
+            and math.dist(rim.center, center) <= 1e-5
+            and rim.radius is not None
+            and rim.radius > radius
+        ):
+            rims.append(rim.radius)
+
     # The library draws the sign in footprint-local axes. Match only a
     # single horizontal and vertical with the same center and length.
     candidates = defaultdict(list)
     for index, line in enumerate(graphics):
-        if (
-            line.graphic_type != "line"
-            or line.layer != outline.layer
-            or line.stroke_width != outline.stroke_width
-        ):
+        if line.graphic_type != "line" or line.layer != outline.layer or line.stroke_width <= 0:
             continue
         x1, y1 = line.start
         x2, y2 = line.end
@@ -2191,18 +2205,34 @@ def _positive_lead_mark(
             continue
         length = math.dist(line.start, line.end)
         middle = ((x1 + x2) / 2, (y1 + y2) / 2)
-        if (
-            length <= 2 * line.stroke_width
-            or not radius < math.dist(center, middle) <= radius + length
-            or min(math.dist(center, p) for p in (line.start, line.end)) <= radius
-            or math.dist(positive, middle) >= math.dist(negative, middle)
+        center_distance = math.dist(center, middle)
+        nearest_end = min(math.dist(center, p) for p in (line.start, line.end))
+        # The courtyard is a second rim for the painted body's own stroke.
+        # An explicit plus/minus pair is checked against the drawn body.
+        eligible_rims = (
+            rims if not require_minus and line.stroke_width == outline.stroke_width else (radius,)
+        )
+        if length <= 2 * line.stroke_width or not any(
+            rim < center_distance <= rim + length and nearest_end > rim for rim in eligible_rims
         ):
             continue
-        key = tuple(round(n, 6) for n in (*middle, length))
+        key = tuple(round(n, 6) for n in (*middle, length, line.stroke_width))
         candidates[key].append((index, horizontal))
-    for pair in candidates.values():
-        if len(pair) == 2 and pair[0][1] != pair[1][1]:
-            yield pair[0][0], pair[1][0]
+    for (x, y, length, width), pair in candidates.items():
+        if len(pair) != 2 or pair[0][1] == pair[1][1]:
+            continue
+        if math.dist(positive, (x, y)) >= math.dist(negative, (x, y)):
+            continue
+        if require_minus or width != outline.stroke_width:
+            # A bare outline or a different stroke width needs an explicit minus.
+            # Reflect the plus midpoint across the perpendicular pad bisector.
+            dx, dy = negative[0] - positive[0], negative[1] - positive[1]
+            scale = 2 * ((x - center[0]) * dx + (y - center[1]) * dy) / (dx * dx + dy * dy)
+            opposite = (round(x - scale * dx, 6), round(y - scale * dy, 6), length, width)
+            minus = candidates.get(opposite, ())
+            if len(minus) != 1 or not minus[0][1]:
+                continue
+        yield pair[0][0], pair[1][0]
 
 
 # Largest silk-to-pad repair clearance (mm) a clipped round cutout may reflect.
@@ -2319,9 +2349,10 @@ def _radial_polarity_strokes(
                 for offset in run:
                     for index in members[offset]:
                         marks[index].add(mark)
-        if outline_index in marks:
+        painted = outline_index in marks
+        if painted or outline.graphic_type == "circle":
             for first, second in _positive_lead_mark(
-                footprint, footprint.graphics, outline, center, radius
+                footprint, footprint.graphics, outline, center, radius, require_minus=not painted
             ):
                 # Its own mark: the plus can still collide with the body and other ink.
                 mark = object()

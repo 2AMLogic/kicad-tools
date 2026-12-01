@@ -928,6 +928,38 @@ def test_genuine_loop_elsewhere_stays_ambiguous_and_names_both_branches():
         ]
 
 
+def test_barrel_only_loop_reports_the_real_positions_and_layers():
+    pcb = PCB.create(layers=4)
+    for ref, x in [("J1", 5), ("J2", 19)]:
+        _add_pad_footprint(pcb, ref=ref, x=x, y=10, net="P")
+        pcb.footprints[-1].pads[0].size = (4, 4)
+        pcb.footprints[-1].pads[0].drill = 2
+    pcb.add_trace((5, 10), (15, 10), width=3, layer="B.Cu", net="P")
+    for layer in ("F.Cu", "In1.Cu", "In2.Cu", "B.Cu"):
+        pcb.add_trace((15, 10), (18, 10), width=6, layer=layer, net="P")
+    pcb.add_via(15, 10, size=1.6, drill=0.95, net="P")
+    assert resolve_current_path(pcb, _spec()).status == "resolved"
+
+    holes = {(15, 10), (14.2, 8.5), (15.9, 8.4), (13.6, 10.1), (14.5, 11.6), (16.4, 11.6)}
+    for x, y in sorted(holes - {(15, 10)}):
+        pcb.add_via(x, y, size=1.6, drill=0.95, net="P")
+    result = resolve_current_path(pcb, _spec())
+    assert result.status == "ambiguous"
+    text = describe_witness(result.witness, origin=(100, 50))
+    spans = []
+    for branch in result.witness["loop_branches"]:
+        assert branch["segments"] == 0 and branch["vias"] == 1
+        assert "start_layer" not in branch and "end_layer" not in branch
+        (barrel,) = branch["barrels"]
+        x, y = barrel["position"]
+        assert (x, y) in holes
+        first, last = barrel["layers"]
+        assert first != last
+        assert f"[barrel ({x + 100:.3f}, {y + 50:.3f}) {first}/{last}]" in text
+        spans.append((x, y, first, last))
+    assert len(set(spans)) == 2
+
+
 def test_loop_at_a_declared_endpoint_splits_at_that_pad():
     """The endpoint pad is a junction of the loop even with only two arms."""
     result = resolve_current_path(_lane_with_loop_and_spur(), _spec())
@@ -935,8 +967,60 @@ def test_loop_at_a_declared_endpoint_splits_at_that_pad():
     assert sorted(b["segments"] for b in branches) == [1, 3]
     for branch in branches:
         assert branch["layers"] == ["F.Cu"]
+        assert branch["start_layer"] == branch["end_layer"] == "F.Cu"
         assert {tuple(branch["start"]), tuple(branch["end"])} == {(10.0, 50.0), (30.0, 50.0)}
     assert branches[0]["start"] == branches[1]["start"]
+
+
+@pytest.mark.parametrize(
+    ("barrels", "location"),
+    [(0, "across a copper contact"), (1, "on via barrels")],
+)
+def test_loop_branch_without_track_segments_names_its_conductor(barrels, location):
+    branch = {"start": [1, 2], "end": [1.05, 2], "layers": [], "segments": 0, "vias": barrels}
+    witness = {
+        "kind": "segment",
+        "layer": "F.Cu",
+        "start": branch["start"],
+        "end": branch["end"],
+        "loop_branches": [branch],
+    }
+    text = describe_witness(witness)
+    assert f"(1.000, 2.000)->(1.050, 2.000) {location} (0 segment(s)" in text
+    assert ("via barrel" in text) == bool(barrels)
+
+
+def _two_single_segment_witness(uuids_a, uuids_b):
+    def branch(uuids):
+        b = {"start": [1, 2], "end": [3, 2], "layers": ["F.Cu"], "segments": 1, "vias": 0}
+        if uuids is not None:
+            b["segment_uuids"] = uuids
+        return b
+
+    return {
+        "kind": "segment",
+        "layer": "F.Cu",
+        "start": [1, 2],
+        "end": [3, 2],
+        "loop_branches": [branch(uuids_a), branch(uuids_b)],
+    }
+
+
+def test_two_single_segment_loop_branches_report_distinct_track_ids():
+    """Two same-layer one-segment arms between the same junctions are told apart."""
+    text = describe_witness(_two_single_segment_witness(["uuid-aaa"], ["uuid-bbb"]))
+    assert "[track uuid-aaa]" in text
+    assert "[track uuid-bbb]" in text
+
+
+@pytest.mark.parametrize("uuids", [None, []])
+def test_loop_branches_without_uuids_keep_the_old_text(uuids):
+    """A board without track UUIDs yields the old text: no tag, no crash, no None."""
+    text = describe_witness(_two_single_segment_witness(uuids, uuids))
+    assert "[track" not in text
+    assert "None" not in text
+    assert text.count("1 segment(s))") == 2
+    assert "(1.000, 2.000)->(3.000, 2.000) on F.Cu" in text
 
 
 def test_loop_branches_take_the_origin():
@@ -1224,6 +1308,118 @@ def test_cli_audit_quotes_loop_branches_in_the_sheet_frame(tmp_path, capsys):
     for b in branches:
         assert sorted([tuple(b["start"]), tuple(b["end"])]) == [(98.5, 105.0), (118.5, 105.0)]
     assert "[loop branches: " in res["reason"]
+    tracks = PCB.load(pcb_path).segments
+    main, detour = sorted(branches, key=lambda branch: branch["segments"])
+    assert main["segment_uuids"] == [s.uuid for s in tracks if s.width == 2.0]
+    assert set(detour["segment_uuids"]) == {s.uuid for s in tracks if s.width == 0.25}
+    assert main["segment_uuids"][0] in res["reason"]
+
+
+@pytest.mark.parametrize("center", [False, True])
+@pytest.mark.parametrize("reverse", [False, True])
+def test_cli_loop_branch_endpoint_layers_follow_displayed_direction(
+    tmp_path, capsys, center, reverse
+):
+    import argparse
+    import json
+
+    from kicad_tools.cli.commands.pcb import run_pcb_command
+    from tests.test_pcb_reinforce import _write_single_pad_footprint_lib
+
+    board = PCB.create(width=200, height=100, layers=4, center=center)
+    pad = _write_single_pad_footprint_lib(tmp_path)
+    for ref, x in (("J1", 5), ("J2", 19)):
+        board.add_footprint_from_file(pad, ref, x, 10)
+        board.assign_net_to_footprint_pad(ref, "1", "P")
+    j1, j2 = (5, 10), (19, 10)
+    arms = {(9, 6): ("F.Cu", "B.Cu"), (15, 14): ("B.Cu", "F.Cu")}
+    for via, (first, last) in arms.items():
+        board.add_trace(j1, via, width=0.5, layer=first, net="P")
+        board.add_trace(via, j2, width=0.5, layer=last, net="P")
+        board.add_via(*via, size=0.8, drill=0.4, net="P")
+    board_path = tmp_path / "loop.kicad_pcb"
+    board.save(board_path)
+    source, sink = ("J2", "J1") if reverse else ("J1", "J2")
+    sidecar = tmp_path / "current_paths.json"
+    sidecar.write_text(json.dumps({"paths": [_spec(source=source, sink=sink).to_dict()]}))
+    args = argparse.Namespace(
+        pcb_command="current-paths-audit",
+        pcb=str(board_path),
+        current_paths=str(sidecar),
+        format="json",
+    )
+    assert run_pcb_command(args) == 0
+    (result,) = json.loads(capsys.readouterr().out)["resolutions"]
+    assert result["status"] == "ambiguous"
+    args.format = "text"
+    assert run_pcb_command(args) == 0
+    text = capsys.readouterr().out
+    dx, dy = (48.5, 55.0) if center else (0.0, 0.0)
+    start, end = (j2, j1) if reverse else (j1, j2)
+    branches = result["witness"]["loop_branches"]
+    assert len(branches) == 2
+    for branch in branches:
+        vx, vy = branch["barrels"][0]["position"]
+        first, last = arms[(vx - dx, vy - dy)]
+        if reverse:
+            first, last = last, first
+        assert (branch["start_layer"], branch["end_layer"]) == (first, last)
+        assert branch["start"] == [start[0] + dx, start[1] + dy]
+        assert branch["end"] == [end[0] + dx, end[1] + dy]
+        clause = (
+            f"({start[0] + dx:.3f}, {start[1] + dy:.3f}) [{first}]->"
+            f"({end[0] + dx:.3f}, {end[1] + dy:.3f}) [{last}]"
+        )
+        assert clause in result["reason"] and clause in text
+
+
+@pytest.mark.parametrize(("pad_layer", "track_layer"), [("F.Cu", "B.Cu"), ("B.Cu", "F.Cu")])
+def test_track_branch_starting_and_ending_with_a_barrel_names_its_pad_side_layers(
+    pad_layer, track_layer
+):
+    board = PCB.create(layers=2)
+    for ref, x in (("J1", 5), ("J2", 19)):
+        _add_pad_footprint(board, ref=ref, x=x, y=10, net="P")
+        footprint = board.footprints[-1]
+        footprint.layer = pad_layer
+        pad = footprint.pads[0]
+        pad.type = "smd"
+        pad.layers = [pad_layer]
+        pad.drill = 0
+        board.add_via(x, 10, size=0.8, drill=0.4, net="P")
+    board.add_trace((5, 10), (19, 10), width=0.5, layer=track_layer, net="P")
+    board.add_trace((5, 10), (10, 14), width=0.5, layer=pad_layer, net="P")
+    board.add_trace((10, 14), (19, 10), width=0.5, layer=pad_layer, net="P")
+    result = resolve_current_path(board, _spec())
+    assert result.status == "ambiguous"
+    (arm,) = [b for b in result.witness["loop_branches"] if b["layers"] == [track_layer]]
+    assert arm["vias"] == 2
+    assert arm["start_layer"] == arm["end_layer"] == pad_layer
+
+
+def test_sheet_witness_shifts_barrel_positions_into_the_sheet_frame():
+    from types import SimpleNamespace
+
+    from kicad_tools.cli.commands.pcb import _sheet_reporters
+
+    pcb = SimpleNamespace(board_origin=(48.5, 55.0))
+    *_, sheet_witness = _sheet_reporters(pcb)
+    branch = {
+        "start": [14.5, 11.6],
+        "end": [14.5, 11.6],
+        "layers": [],
+        "segments": 0,
+        "barrels": [{"position": [14.2, 8.5], "layers": ["In1.Cu", "In2.Cu"]}],
+    }
+    bare = {"start": [0.0, 0.0], "end": [1.0, 0.0], "segments": 1}
+    for key in ("loop_branches", "blocking_branches"):
+        out = sheet_witness({key: [branch, bare]})[key]
+        assert out[0]["start"] == pytest.approx([63.0, 66.6])
+        (barrel,) = out[0]["barrels"]
+        assert barrel["position"] == pytest.approx([62.7, 63.5])
+        assert barrel["layers"] == ["In1.Cu", "In2.Cu"]
+        assert "barrels" not in out[1]
+    assert branch["barrels"][0]["position"] == [14.2, 8.5]  # input not mutated
 
 
 def test_cli_reinforce_json_reports_partial_anchoring(tmp_path, capsys):

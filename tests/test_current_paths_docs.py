@@ -17,6 +17,10 @@ against the shipped parser and checker:
 * the ``pulse_overlap`` example parses, the ``burst`` illustration's currents
   are what the checker sizes the shared feed for, and every ``pulse_overlap``
   table row matches what the checker reports when its requirement is unmet;
+* the shunt-measurement sidecar (issue #11165) parses with its paths, and
+  the ambiguity, exclusivity, missing-evidence and total claims the section
+  makes -- and every row of its ``measurement_kind`` table -- are what the
+  checker reports on a board laid out as the section describes;
 * the DRC guide's ``--current-paths`` mention links to the schema section.
 """
 
@@ -31,18 +35,22 @@ from pathlib import Path
 
 import pytest
 
-from kicad_tools.manufacturers import DesignRules
 from kicad_tools.physics.ampacity import width_for_current
 from kicad_tools.router.current_paths import (
     CaseContribution,
     CurrentPathSidecar,
     CurrentPathSpec,
+    MeasurementSpec,
     OperatingCase,
+    PathEndpoint,
     parse_current_path_sidecar,
+    parse_current_path_specs,
+    resolve_current_path,
 )
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.validate.rules.path_ampacity import PathAmpacityRule
 from kicad_tools.validate.violations import DRCViolation
+from tests.test_current_paths_shared_shunt_11165 import _one_oz, _two_branch_pcb
 from tests.test_path_ampacity_check import _add_pad_footprint
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -184,18 +192,6 @@ def _documented_board(*, feed_width: float = COPPER_WIDTH_MM) -> PCB:
     return pcb
 
 
-def _one_oz() -> DesignRules:
-    return DesignRules(
-        min_trace_width_mm=0.127,
-        min_clearance_mm=0.127,
-        min_via_drill_mm=0.2,
-        min_via_diameter_mm=0.45,
-        min_annular_ring_mm=0.13,
-        outer_copper_oz=1.0,
-        inner_copper_oz=1.0,
-    )
-
-
 def test_operating_case_sidecar_parses_with_its_cases() -> None:
     sidecar = _published_sidecar()
     assert [spec.name for spec in sidecar.specs] == ["VOUT_LOAD", "VOUT_HOLDUP"]
@@ -331,8 +327,11 @@ def test_burst_illustration_is_what_the_checker_sizes_the_feed_for() -> None:
     rms = math.sqrt(duty * peak**2 + (1 - duty) * between**2)
     assert (float(published["base"]), float(published["peak"])) == pytest.approx((between, peak))
     assert float(published["rms"]) == pytest.approx(rms, abs=0.005)
-    (finding,) = _case_findings(specs, [case])
-    assert finding.severity == "error"
+    findings = _case_findings(specs, [case])
+    (finding,) = [v for v in findings if v.severity == "error"]
+    (missing,) = [v for v in findings if v.severity == "warning"]
+    assert "pulse_duration_s" in missing.message
+    assert set(missing.items) >= {"burst", "VOUT_LOAD", "VOUT_HOLDUP"}
     assert f"combined {rms:.4g}A" in finding.message
     assert finding.location == pytest.approx(FEED_MIDPOINT)
 
@@ -399,6 +398,206 @@ def test_pulse_overlap_is_read_only_where_two_pulsed_members_share_copper(
     """Only one of the two paths pulses, so nothing about the feed is left open."""
     findings = _case_findings(_pulsed((4.0, None), (0.7, None)), [_burst_case(overlap)])
     assert not any("NOT determined" in v.message for v in findings)
+
+
+MEASUREMENTS_HEADING = "##### Shunt measurements: what a sense reading means (`measurements`)"
+
+
+def _measurements_section() -> str:
+    return _section(CLI_MD.read_text(encoding="utf-8"), MEASUREMENTS_HEADING)
+
+
+def _published_measurement_blocks() -> tuple[str, str]:
+    """The section's two JSON blocks, verbatim: the sidecar and the exclusive-state claim."""
+    blocks = _JSON_BLOCK.findall(_measurements_section())
+    assert len(blocks) == 2, f"expected the sidecar and the exclusive claim, got {len(blocks)}"
+    return blocks[0], blocks[1]
+
+
+def _published_measurements_sidecar() -> CurrentPathSidecar:
+    return parse_current_path_sidecar(json.loads(_published_measurement_blocks()[0]))
+
+
+def _published_exclusive_measurement() -> MeasurementSpec:
+    (measurement,) = parse_current_path_sidecar(
+        {"paths": [], "measurements": [json.loads(_published_measurement_blocks()[1])]}
+    ).measurements
+    return measurement
+
+
+def _measurement_findings(sidecar: CurrentPathSidecar) -> list[DRCViolation]:
+    """What ``path_ampacity`` reports for the sidecar's measurements on the two-branch board."""
+    rule = PathAmpacityRule(specs=sidecar.specs, measurements=sidecar.measurements)
+    return rule.check(_two_branch_pcb(), _one_oz()).violations
+
+
+def _kinds(findings: Sequence[DRCViolation]) -> list[str | None]:
+    return [v.measurement_kind for v in findings if v.measurement_kind is not None]
+
+
+def test_measurements_example_parses_with_its_paths() -> None:
+    sidecar = _published_measurements_sidecar()
+    assert [spec.name for spec in sidecar.specs] == ["Q3B_to_R9", "Q4B_to_R9"]
+    assert all(spec.net_name == "/BANK_RET" for spec in sidecar.specs)
+    assert [(m.name, m.quantity, m.branch) for m in sidecar.measurements] == [
+        ("R9_BANK3", "branch", "Q3B_to_R9"),
+        ("R9_TOTAL", "total", None),
+    ]
+    assert all(m.shunt.label() == "R9.1" for m in sidecar.measurements)
+    assert all((m.sense_ref, m.sense_pads) == ("U3", ("3", "4")) for m in sidecar.measurements)
+
+
+def test_measurements_section_states_what_the_checker_reports() -> None:
+    """The section's ambiguity, exclusivity and total claims are what ``path_ampacity`` reports."""
+    sidecar = _published_measurements_sidecar()
+    (bank3, total) = sidecar.measurements
+    findings = _measurement_findings(sidecar)
+    (ambiguity,) = [v for v in findings if v.measurement_kind == "shared_shunt_ambiguity"]
+    assert ambiguity.severity == "error"
+    assert "Q4B_to_R9 (Q4B.2 -> R9.1)" in ambiguity.message
+    (record,) = [v for v in findings if v.measurement_kind == "total_current"]
+    assert record.severity == "info"
+    assert "Q3B_to_R9 (Q3B.2 -> R9.1)" in record.message
+    assert "Q4B_to_R9 (Q4B.2 -> R9.1)" in record.message
+    # Every measurement finding is about which branch a reading belongs to.
+    assert all(v.rule_id == "path_ampacity" for v in findings)
+    assert not any("width" in v.message or "too narrow" in v.message for v in findings)
+    assert all(v.actual_value is None and v.required_value is None for v in findings)
+    assert _kinds(findings) == ["shared_shunt_ambiguity", "total_current"]
+
+    # The published exclusive-state claim clears the ambiguity ...
+    exclusive = _published_exclusive_measurement()
+    assert exclusive.exclusive_with[0].path == "Q4B_to_R9"
+    justified = _measurement_findings(dataclasses.replace(sidecar, measurements=[exclusive]))
+    assert not [v for v in justified if v.severity != "info"]
+    assert _kinds(justified) == ["exclusive_state_declared"]
+    # ... and the same entry with a blank justification is missing evidence, nothing else.
+    blank = dataclasses.replace(
+        exclusive,
+        exclusive_with=(dataclasses.replace(exclusive.exclusive_with[0], justification="  "),),
+    )
+    evidence = _measurement_findings(dataclasses.replace(sidecar, measurements=[blank]))
+    assert _kinds(evidence) == ["missing_operating_state_evidence"]
+    assert evidence[0].severity == "error"
+
+
+@pytest.mark.parametrize(
+    ("kind", "severity"),
+    [
+        ("shared_shunt_ambiguity", "error"),
+        ("missing_operating_state_evidence", "error"),
+        ("measurement_unevaluable", "error"),
+        ("total_current", "info"),
+        ("exclusive_state_declared", "info"),
+    ],
+)
+def test_measurement_kind_table_rows_match_the_checker(kind: str, severity: str) -> None:
+    """Each row of the kind table is a kind the checker emits, at that severity."""
+    assert f"| `{kind}` | `{severity}` |" in _measurements_section()
+    sidecar = _published_measurements_sidecar()
+    (bank3, total) = sidecar.measurements
+    (entry,) = _published_exclusive_measurement().exclusive_with
+    variants = {
+        "shared_shunt_ambiguity": [bank3],
+        "missing_operating_state_evidence": [
+            dataclasses.replace(
+                bank3, exclusive_with=(dataclasses.replace(entry, justification=""),)
+            )
+        ],
+        "measurement_unevaluable": [dataclasses.replace(bank3, branch="Q3B_to_R9_")],
+        "total_current": [total],
+        "exclusive_state_declared": [_published_exclusive_measurement()],
+    }
+    findings = _measurement_findings(dataclasses.replace(sidecar, measurements=variants[kind]))
+    assert kind in _kinds(findings)
+    emitted = [v for v in findings if v.measurement_kind == kind]
+    assert {v.severity for v in emitted} == {severity}
+
+
+def test_measurements_section_links_the_unevaluable_and_exclusivity_claims() -> None:
+    """The prose names the unevaluable cases and the misaimed-entry behaviour the checker has."""
+    text = " ".join(_measurements_section().split())
+    assert "an unknown or shared `branch` name" in text
+    assert "does not reach the pad" in text
+    assert "the real other branch stays an ambiguity" in text
+    sidecar = _published_measurements_sidecar()
+    (bank3, _) = sidecar.measurements
+    misaimed = dataclasses.replace(
+        bank3,
+        exclusive_with=(
+            dataclasses.replace(_published_exclusive_measurement().exclusive_with[0], path="NOPE"),
+        ),
+    )
+    kinds = _kinds(_measurement_findings(dataclasses.replace(sidecar, measurements=[misaimed])))
+    assert kinds == ["missing_operating_state_evidence", "shared_shunt_ambiguity"]
+
+
+TAP_HEADING = "##### Low-current tap on a verified doubled rail (`branch_check`)"
+
+
+def _tap_section() -> str:
+    return _section(CLI_MD.read_text(encoding="utf-8"), TAP_HEADING)
+
+
+def _published_tap_spec() -> CurrentPathSpec:
+    blocks = _JSON_BLOCK.findall(_tap_section())
+    assert len(blocks) == 1, f"expected the probe declaration, got {len(blocks)}"
+    (spec,) = parse_current_path_specs([json.loads(blocks[0])])
+    return spec
+
+
+def _doubled_rail_board() -> PCB:
+    """The example's node: coincident 5.5 mm rails between J1.1 and J2.1, a 0.4 mm spur to U3.1."""
+    pcb = PCB.create(width=200, height=120, center=False)
+    for ref, x, y in (("J1", 20, 50), ("J2", 120, 50), ("U3", 60, 70)):
+        _add_pad_footprint(pcb, ref=ref, x=x, y=y, net=NET)
+    pcb.add_trace(("J1", "1"), (60, 50), width=5.5, layer="F.Cu", net=NET)
+    pcb.add_trace((60, 50), ("J2", "1"), width=5.5, layer="F.Cu", net=NET)
+    pcb.add_trace(("J1", "1"), ("J2", "1"), width=5.5, layer="B.Cu", net=NET)
+    pcb.add_trace((60, 50), ("U3", "1"), width=0.4, layer="F.Cu", net=NET)
+    return pcb
+
+
+def test_branch_check_example_parses() -> None:
+    spec = _published_tap_spec()
+    assert spec.branch_check == "conservative"
+    assert (spec.source.label(), spec.sink.label()) == ("J1.1", "U3.1")
+    assert spec.continuous_a == 0.001
+    assert spec.reinforcement_eligible is False
+
+
+def test_branch_check_section_states_what_the_resolver_does() -> None:
+    """The section's 40 mm / 160 mm arms and takeoff are what the resolver finds (issue #10799)."""
+    text = " ".join(_tap_section().split())
+    assert "40 mm of front copper or by 160 mm" in text
+    assert "stays `ambiguous` saying why" in text
+    board = _doubled_rail_board()
+    probe = dataclasses.replace(_published_tap_spec(), net_name=NET)
+    published = resolve_current_path(board, probe)
+    assert published.status == "resolved"
+    assert published.branch_proof is not None
+    assert published.branch_proof.takeoff == (60.0, 50.0)
+    assert [
+        round(sum(math.dist(s.start, s.end) for s in arm)) for arm in published.branch_proof.arms
+    ] == [40, 160]
+    assert sum(math.dist(s.start, s.end) for s in published.branch_proof.spur) == pytest.approx(
+        20.0
+    )
+    # Without the option the same declaration is the ambiguous one the section opens with.
+    plain = dataclasses.replace(probe, branch_check=None)
+    assert resolve_current_path(board, plain).status == "ambiguous"
+    # ...and the 30 A declaration over the same copper resolves as one parallel group.
+    force = dataclasses.replace(
+        probe,
+        name="BANK_FORCE",
+        sink=PathEndpoint("J2", "1"),
+        continuous_a=30.0,
+        reinforcement_eligible=True,
+        branch_check=None,
+    )
+    resolved = resolve_current_path(board, force)
+    assert resolved.status == "resolved"
+    assert len(resolved.parallel_groups) == 1
 
 
 def _heading_slugs(markdown: str) -> set[str]:

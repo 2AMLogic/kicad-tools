@@ -7,8 +7,69 @@ and results from the pure Python DRC checker.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 from .mask_copper import MaskCopperAssessment
+
+#: ``DRCViolation.path_coverage`` of a net-level ``ampacity`` finding whose
+#: segment is covered only by declared current paths below the net scalar
+#: (Issue #11194): the branch-level check judged the same copper at its own
+#: declared current, and that verdict is attached.
+PATH_COVERAGE_BRANCH_CONSTRAINED = "branch_constrained"
+#: ``DRCViolation.path_coverage`` of a net-level ``ampacity`` finding whose
+#: coverage cannot be read as branch-constrained (Issue #11194): trunk
+#: current, an additive/shared load, a parallel member, or unresolved /
+#: unknown coverage. The finding is never annotated as reconciled.
+PATH_COVERAGE_AMBIGUOUS = "coverage_ambiguous"
+#: ``DRCViolation.path_coverage`` of a net-level ``ampacity`` finding on a
+#: net that declares no current path: there is no branch-level verdict to
+#: reconcile against (Issue #11194).
+PATH_COVERAGE_NONE_DECLARED = "none_declared"
+
+#: ``DRCViolation.coverage_reasons`` entries (Issue #11194).
+COVERAGE_REASON_TRUNK_CURRENT = "trunk_current"
+COVERAGE_REASON_OPERATING_CASE = "operating_case"
+COVERAGE_REASON_SHARED_PATHS = "shared_paths"
+COVERAGE_REASON_PARALLEL_MEMBER = "parallel_member"
+COVERAGE_REASON_UNCOVERED = "uncovered"
+
+
+class BranchVerdict(NamedTuple):
+    """How one declared current path judged one track (Issue #11194).
+
+    Attached to a net-level ``ampacity`` finding so a reader can see, on the
+    same copper, the verdict the branch-level check reached and the declared
+    current it was reached at -- the two rules apply different assumptions
+    and neither waives the other.
+    """
+
+    path: str
+    source: str
+    sink: str
+    current_a: float
+    basis: str
+    kind: str
+    layer: str
+    artwork_width_mm: float
+    derated_width_mm: float
+    required_width_mm: float | None
+    status: str
+    width_status: str | None = None
+    pulse_case: str | None = None
+    pulse_layer: str | None = None
+    pulse_finished_width_mm: float | None = None
+    pulse_a: float | None = None
+    duration_s: float | None = None
+    fusing_limit_a: float | None = None
+    pulse_location: tuple[float, float] | None = None
+
+    def to_dict(self) -> dict[str, object]:
+        """Keep the width verdict's original fields for spans without a pulse failure."""
+        return {
+            key: value
+            for key, value in self._asdict().items()
+            if value is not None or key == "required_width_mm"
+        }
 
 
 @dataclass(frozen=True)
@@ -69,6 +130,47 @@ class DRCViolation:
             the emitting rule does not classify.  Labels the population
             only -- it never enters :attr:`key`, so waiver identity is
             class-independent.
+        margin_status: On a ``path_ampacity`` width finding, which way it
+            misses (Issue #10803): ``"nominal_shortfall"`` -- the artwork
+            width is below the requirement -- or ``"finished_width_shortfall"``
+            -- the artwork passes but the fabricator's finished-width lower
+            bound does not. ``None`` when the emitting rule does not
+            classify. Never part of :attr:`key`, so waiver identity is
+            unaffected.
+        measurement_kind: On a ``path_ampacity`` shunt-measurement finding
+            (Issue #11165), what the finding is about:
+            ``"shared_shunt_ambiguity"`` (topology: another declared branch
+            reaches the force pad with no exclusive operating state declared
+            for it), ``"missing_operating_state_evidence"`` (evidence: an
+            ``exclusive_with`` entry without a justification, or aimed at a
+            path that does not reach the pad), ``"measurement_unevaluable"``
+            (the declaration cannot be judged), ``"total_current"`` /
+            ``"exclusive_state_declared"`` (the passing records). ``None``
+            for every other finding -- a measurement finding is never an
+            ampacity finding. Labels the population only; never part of
+            :attr:`key`, and omitted from :meth:`to_dict` when ``None``.
+    segment_uuid: The PCB track a per-segment finding is about (Issue
+        #11194), as the join handle for
+        ``path_ampacity_screenings[].elements[].segment_uuid`` -- the same
+        copper's branch-level screening. ``None`` for rules that are not
+        about one authored track. Never part of :attr:`key`.
+    current_paths: Names of every resolved declared current path whose
+        copper includes ``segment_uuid`` (Issue #11194); ``()`` when none.
+    operating_cases: Names of every operating case with an element on
+        ``segment_uuid`` (Issue #11194); ``()`` when none.
+    path_coverage: How the declared paths relate to a net-level ``ampacity``
+        finding (Issue #11194): :data:`PATH_COVERAGE_BRANCH_CONSTRAINED`,
+        :data:`PATH_COVERAGE_AMBIGUOUS` or :data:`PATH_COVERAGE_NONE_DECLARED`;
+        ``None`` until :meth:`kicad_tools.validate.checker.DRCChecker
+        .reconcile_ampacity` has run. Labels only -- the finding keeps its
+        severity whatever the value, and it never enters :attr:`key`.
+    coverage_reasons: Why ``path_coverage`` is what it is (Issue #11194):
+        ``trunk_current``, ``operating_case``, ``shared_paths``,
+        ``parallel_member`` or ``uncovered``; empty for a branch-constrained
+        finding.
+    branch_verdicts: The branch-level verdicts on the same copper (Issue
+        #11194), one per declared path that screened it. Empty when no path
+        covers the segment individually.
     """
 
     rule_id: str
@@ -115,6 +217,28 @@ class DRCViolation:
     # would break every existing ``.kct_waivers.json`` entry for this rule.
     # ``None`` when the emitting rule does not classify.
     corner_class: str | None = None
+    # Issue #10803: how a ``path_ampacity`` width finding misses its
+    # IPC-2221 floor -- ``"nominal_shortfall"`` (the artwork width itself is
+    # below the requirement) or ``"finished_width_shortfall"`` (the artwork
+    # passes nominally but the fabricator's finished-width lower bound does
+    # not). ``None`` for every other finding, including a width finding
+    # emitted where no tolerance data applies. Like ``fab_band`` this only
+    # labels the population so a consumer can tell the two apart without
+    # splitting the user-visible ``rule_id`` -- it never enters
+    # :attr:`key``, so existing waivers keep matching either class.
+    margin_status: str | None = None
+    # Issue #11165: what a ``path_ampacity`` shunt-measurement finding is
+    # about -- ``"shared_shunt_ambiguity"`` (another declared branch reaches
+    # the force pad with no exclusive state declared for it: topology),
+    # ``"missing_operating_state_evidence"`` (an ``exclusive_with`` entry
+    # without a justification or aimed at a path that does not reach the pad:
+    # evidence), ``"measurement_unevaluable"`` (the declaration cannot be
+    # judged), ``"total_current"`` or ``"exclusive_state_declared"`` (the
+    # passing records). ``None`` for every other finding, including a width
+    # finding of the same rule: a measurement finding is never an ampacity
+    # finding. The evidence hash includes the kind so a changed condition
+    # requires a fresh waiver review.
+    measurement_kind: str | None = field(default=None, kw_only=True)
     waived: bool = False
     waiver_reason: str | None = None
     waiver_issue: str | None = None
@@ -125,6 +249,16 @@ class DRCViolation:
     # Issue #8867: why an *unused* waiver advisory matched nothing, when the
     # cause is a known key migration (e.g. ``path_ampacity_per_layer_key``).
     unused_waiver_cause: str | None = None
+    # Unit for actual_value and required_value when a rule supplies one.
+    value_unit: str | None = None
+    # Issue #11194: the net-level ampacity finding's join handle and the
+    # branch-level view of the same copper. Never part of ``key``.
+    segment_uuid: str | None = field(default=None, kw_only=True)
+    current_paths: tuple[str, ...] = field(default=(), kw_only=True)
+    operating_cases: tuple[str, ...] = field(default=(), kw_only=True)
+    path_coverage: str | None = field(default=None, kw_only=True)
+    coverage_reasons: tuple[str, ...] = field(default=(), kw_only=True)
+    branch_verdicts: tuple[BranchVerdict, ...] = field(default=(), kw_only=True)
 
     def __post_init__(self) -> None:
         """Validate severity value."""
@@ -199,6 +333,10 @@ class DRCViolation:
             # classify); never part of ``key`` -- this is the machine handle
             # a consumer gates the fab-equivalent bend subset on.
             "corner_class": self.corner_class,
+            # Issue #10803: labels a path_ampacity width finding as a
+            # nominal vs finished-width shortfall (stays None otherwise);
+            # never part of ``key``.
+            "margin_status": self.margin_status,
             # Status distinguishes a waived finding from an active one at a
             # glance for JSON consumers.  Waived findings render as
             # ``"waived"`` regardless of their underlying ``severity`` (Issue
@@ -212,6 +350,22 @@ class DRCViolation:
         }
         if self.closest_locations:
             data["closest_locations"] = [list(point) for point in self.closest_locations]
+        if self.value_unit is not None:
+            data["value_unit"] = self.value_unit
+        # Issue #11165: only a shunt-measurement finding carries a kind, so
+        # every other finding's JSON stays byte-for-byte as before.
+        if self.measurement_kind is not None:
+            data["measurement_kind"] = self.measurement_kind
+        if self.segment_uuid is not None:
+            data["segment_uuid"] = self.segment_uuid
+        if self.path_coverage is not None:
+            # Issue #11194: the branch-level view of the same copper, so a
+            # reader can join a net-level finding to the path screenings.
+            data["current_paths"] = list(self.current_paths)
+            data["operating_cases"] = list(self.operating_cases)
+            data["path_coverage"] = self.path_coverage
+            data["coverage_reasons"] = list(self.coverage_reasons)
+            data["branch_verdicts"] = [verdict.to_dict() for verdict in self.branch_verdicts]
         if self.waived:
             data["waiver_reason"] = self.waiver_reason
             data["waiver_issue"] = self.waiver_issue

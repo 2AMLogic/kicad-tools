@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from kicad_tools.manufacturers import DesignRules, get_profile
 
 from .rules.ampacity import AmpacityRule
+from .rules.body_envelope import BodyEnvelopeRule
 from .rules.clearance import ClearanceRule, SegmentZoneClearanceRule, ViaZoneClearanceRule
 from .rules.connectivity import ConnectivityRule
 from .rules.copper_sliver import CopperSliverRule
@@ -26,7 +27,7 @@ from .rules.diffpair_uncoupled_length import DiffPairUncoupledLengthRule
 from .rules.edge import EdgeClearanceRule
 from .rules.impedance import ImpedanceRule
 from .rules.match_group_length_skew import MatchGroupLengthSkewRule
-from .rules.path_ampacity import PathAmpacityRule
+from .rules.path_ampacity import PathAmpacityRule, SegmentMembership
 from .rules.placement import FootprintOutsideBoardRule
 from .rules.plane_split import PlaneSplitRule
 from .rules.pour_slot import PourSlotClearances, PourSlotRule
@@ -36,7 +37,18 @@ from .rules.reinforcement_incomplete import ReinforcementIncompleteRule
 from .rules.silkscreen import check_all_silkscreen
 from .rules.via_in_pad import ViaInPadRule
 from .rules.zone_fill import IsolatedCopperRule, ZoneFillRule
-from .violations import DRCResults, DRCViolation
+from .violations import (
+    COVERAGE_REASON_OPERATING_CASE,
+    COVERAGE_REASON_PARALLEL_MEMBER,
+    COVERAGE_REASON_SHARED_PATHS,
+    COVERAGE_REASON_TRUNK_CURRENT,
+    COVERAGE_REASON_UNCOVERED,
+    PATH_COVERAGE_AMBIGUOUS,
+    PATH_COVERAGE_BRANCH_CONSTRAINED,
+    PATH_COVERAGE_NONE_DECLARED,
+    DRCResults,
+    DRCViolation,
+)
 
 if TYPE_CHECKING:
     from .rules.physical_gap import FabGapPolicy
@@ -44,11 +56,19 @@ if TYPE_CHECKING:
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
-    from kicad_tools.router.current_paths import CurrentPathSpec, OperatingCase
+    from kicad_tools.router.current_paths import (
+        CurrentPathSpec,
+        MeasurementSpec,
+        OperatingCase,
+        ThermalDesignCurrent,
+        TraceWidthToleranceOverrides,
+    )
+    from kicad_tools.router.diffpair_detection import DetectedPair
     from kicad_tools.router.rules import NetClassRouting
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.validate.filters import ViolationFilter
     from kicad_tools.validate.mask_copper import MaskCopperAssessment, MaskCopperRequest
+    from kicad_tools.validate.rules.body_envelope import BodyEnvelopes
     from kicad_tools.validate.rules.courtyard_waivers import CourtyardWaivers
 
 
@@ -138,6 +158,7 @@ class DRCChecker:
         verbose: bool = False,
         emit_measurements: bool = False,
         courtyard_waivers: CourtyardWaivers | None = None,
+        body_envelopes: BodyEnvelopes | None = None,
         strict_connectivity: bool = True,
         copper_oz_outer: float | None = None,
         copper_oz_inner: float | None = None,
@@ -157,6 +178,9 @@ class DRCChecker:
         declared_reference_height_mm: float | None = None,
         prove_pour_stubs: bool = False,
         current_path_cases: Sequence[OperatingCase] | None = None,
+        trace_width_tolerances: TraceWidthToleranceOverrides | None = None,
+        apply_trace_width_tolerance: bool = True,
+        current_path_measurements: Sequence[MeasurementSpec] | None = None,
     ) -> None:
         """Initialize the DRC checker.
 
@@ -207,6 +231,12 @@ class DRCChecker:
                 entry (instead of blocking errors), and an ``info`` "unused
                 waiver" finding for entries naming an absent component.  When
                 omitted, every overlap is a blocking error (Issue #4137).
+            body_envelopes: Optional loaded
+                :class:`~kicad_tools.validate.rules.body_envelope.BodyEnvelopes`
+                (the ``.body_envelopes.json`` sidecar).  When provided,
+                ``check_body_envelope`` judges each declared maximum body
+                against its footprint's authored courtyard (Issue #11232).
+                When omitted, the rule evaluates nothing.
             strict_connectivity: When True (the default since Issue #4673,
                 matching the ``kct net-status`` default flipped by Issue
                 #4557), ``check_connectivity`` decides segment↔segment /
@@ -278,6 +308,21 @@ class DRCChecker:
                 ``None``.  Relaxes the ``silkscreen_text_height`` floor for
                 reference designators only; labels and board text keep the fab
                 floor (Issue #9448).
+            trace_width_tolerances: The current-paths sidecar's order-level
+                and per-trace-class finished-width tolerances (Issue #10803),
+                threaded into :meth:`check_path_ampacity`. ``None`` leaves
+                the manufacturer profile's ``trace_width_tolerance`` as the
+                only process-level figure.
+            apply_trace_width_tolerance: ``False`` keeps
+                :meth:`check_path_ampacity` at nominal artwork width with no
+                tolerance warning -- for callers that size copper nominally
+                themselves (``route-link``'s commit gate). ``True`` (the
+                default) screens every declared path at the finished-width
+                lower bound too.
+            current_path_measurements: The current-paths sidecar's declared
+                shunt measurements (Issue #11165), threaded into
+                :meth:`check_path_ampacity`. Empty keeps the rule judging
+                paths only.
 
         Raises:
             ValueError: If manufacturer ID is not recognized
@@ -323,6 +368,7 @@ class DRCChecker:
         self.require_routing_policy = require_routing_policy
         self.routing_policy_defer_pair_vias = routing_policy_defer_pair_vias
         self.courtyard_waivers = courtyard_waivers
+        self.body_envelopes = body_envelopes
         # Issue #4980: declared branch-specific current-path intents, kept
         # as a plain list so ``check_path_ampacity`` degrades to an empty
         # no-op when omitted (mirrors PathAmpacityRule's own ``None``/empty
@@ -336,6 +382,31 @@ class DRCChecker:
         self.current_path_cases: list[OperatingCase] = (
             list(current_path_cases) if current_path_cases else []
         )
+        # Issue #10803: the sidecar's order-level / per-trace-class
+        # finished-width tolerances, and whether ``check_path_ampacity``
+        # screens at the finished-width lower bound at all.
+        self.trace_width_tolerances = trace_width_tolerances
+        self.apply_trace_width_tolerance = apply_trace_width_tolerance
+        # Issue #11165: declared shunt measurements of the same sidecar
+        # (what a shunt and sense amplifier are claimed to measure). Empty
+        # keeps the rule judging paths only.
+        self.current_path_measurements: list[MeasurementSpec] = (
+            list(current_path_measurements) if current_path_measurements else []
+        )
+        # Set by :meth:`check_path_ampacity`; read by ``kct check`` so a
+        # passing run still exposes artwork width, tolerance + provenance,
+        # copper weight, derated width and required width together.
+        self.path_ampacity_screenings: list[dict] = []
+        # Issue #11194: set by :meth:`check_path_ampacity` (``None`` until it
+        # has run) -- which declared paths and operating cases judge each
+        # authored track, by segment UUID. Read by :meth:`reconcile_ampacity`
+        # to annotate the net-level ``ampacity`` findings on the same copper.
+        self.path_ampacity_memberships: dict[str, SegmentMembership] | None = None
+        # Issue #11194: set by :meth:`reconcile_ampacity`; the report-level
+        # view of that annotation (both assumptions, and the net-level
+        # findings grouped per membership with a per-group count). ``None``
+        # when nothing was reconciled against a declared path.
+        self.ampacity_reconciliation: dict | None = None
         # Issue #8746: wire records (gauge source) and nets whose ampacity
         # waiver cites reinforcement, for ``reinforcement_incomplete``.
         self.reinforcement_wires: list[dict] = list(reinforcement_wires or [])
@@ -463,6 +534,7 @@ class DRCChecker:
         "check_via_zone_clearances",
         "check_copper_slivers",
         "check_courtyard_overlap",
+        "check_body_envelope",
         "check_dangling_copper",
         "check_plane_split",
         "check_pour_slot",
@@ -602,6 +674,17 @@ class DRCChecker:
         # 3D model coverage (Issue #7682): a documentation/render advisory,
         # never fab-blocking.
         "model_coverage": CATEGORY_ADVISORY,
+        # Package envelope (Issue #11189): a mechanical-fit advisory on the 3D
+        # body's height vs the declared worst case, never fab-blocking.
+        # Explicit entries are REQUIRED -- unknown ids default to Manufacturing.
+        "package_envelope_short_body": CATEGORY_ADVISORY,
+        "package_envelope_short_tail": CATEGORY_ADVISORY,
+        "package_envelope_nominal_model": CATEGORY_ADVISORY,
+        "package_envelope_model_missing": CATEGORY_ADVISORY,
+        "package_envelope_model_unreadable": CATEGORY_ADVISORY,
+        "package_envelope_datum_missing": CATEGORY_ADVISORY,
+        "package_envelope_not_placed": CATEGORY_ADVISORY,
+        "package_envelope_malformed": CATEGORY_ADVISORY,
         # Thermal asymmetry / via drill at pad edge (Issue #7220): soldering-
         # yield advisories (tombstoning, PTH barrel fill, via tent wicking),
         # not fab-blocking.  Explicit entries REQUIRED -- unknown ids default
@@ -725,6 +808,7 @@ class DRCChecker:
         "dimension_via_diameter": CATEGORY_MANUFACTURING,
         "dimension_via_drill": CATEGORY_MANUFACTURING,
         "dimension_annular_ring": CATEGORY_MANUFACTURING,
+        "dimension_plated_slot_length": CATEGORY_MANUFACTURING,
         # Issue #5875: the same fab-blocking failures as the four
         # ``dimension_*`` ids above, caught from the ``.kicad_pro``
         # netclass *declaration* before any copper exists.  Explicit
@@ -925,6 +1009,10 @@ class DRCChecker:
             else:
                 results.merge(method())
 
+        # Issue #11194: both ampacity rules have run; state the branch-level
+        # view on the net-level findings of the same copper.
+        self.reconcile_ampacity(results)
+
         # Apply filters if provided
         if filters:
             from kicad_tools.validate.filters import FilterEngine
@@ -1028,7 +1116,9 @@ class DRCChecker:
         Returns:
             DRCResults containing clearance violations
         """
-        rule = ClearanceRule()
+        rule = ClearanceRule(
+            detected_pairs=self._diff_pair_detections() if self.net_class_map else None
+        )
         return self._absolutize(rule.check(self.pcb, self.design_rules))
 
     def check_segment_zone_clearances(self) -> DRCResults:
@@ -1121,6 +1211,28 @@ class DRCChecker:
         """
         rule = CourtyardOverlapRule(waivers=self.courtyard_waivers)
         return self._absolutize(rule.check(self.pcb))
+
+    def check_body_envelope(self) -> DRCResults:
+        """Check declared maximum bodies against their authored courtyards.
+
+        Issue #11232.  For every entry of the loaded ``.body_envelopes.json``
+        sidecar (the ``body_envelopes`` constructor kwarg), resolves the
+        declared body circle -- in the footprint's authored frame, mirrored
+        for a back-side part the way KiCad stores a flipped footprint -- and
+        reports how far the footprint's own resolved courtyard falls short of
+        containing it plus the declared allowance (``body_envelope_shortfall``,
+        error).  An entry that cannot be judged (unsupported shape, ref not
+        on the board, no resolvable courtyard) is an
+        ``body_envelope_unverifiable`` warning, never a pass.  One
+        ``body_envelope_summary`` info finding states ``N declared / M
+        evaluated``.  With no sidecar the rule evaluates nothing.
+
+        Returns:
+            DRCResults containing shortfall errors, unverifiable warnings and
+            one summary info finding.
+        """
+        rule = BodyEnvelopeRule(envelopes=self.body_envelopes)
+        return self._absolutize(rule.check(self.pcb, self.design_rules))
 
     def check_connectivity(self) -> DRCResults:
         """Check that every multi-pad net is fully connected.
@@ -1250,10 +1362,9 @@ class DRCChecker:
         inter-pair manufacturer minimum (that's the whole point of diff-pair
         coupling), but they must still respect the intra threshold.
 
-        Diff-pair detection uses the suffix-inference matcher in
-        ``router/diffpair`` (USB_D+/USB_D-, HDMI_D0_P/HDMI_D0_N, etc.).
-        Single-ended refusal patterns (``USB_CC1``/``USB_CC2``,
-        ``SBU1``/``SBU2``) are correctly excluded per #2558.
+        With a routing class map, pair detection honors explicit partners,
+        KiCad groups and per-net suffix inference. Without a map the legacy
+        suffix matcher recognizes names such as USB_D+/USB_D-.
 
         The threshold per pair is the gap the router lays (Issue #6575):
         ``DesignRules.pair_gap(nc).gap_mm`` =
@@ -1269,7 +1380,6 @@ class DRCChecker:
             DRCResults containing intra-pair clearance violations.
         """
 
-        probe = DiffPairClearanceIntraRule()
         authored = self.authored_min_clearance_mm
         fallback = max(self.design_rules.min_clearance_mm, authored or 0.0)
         router_rules = None
@@ -1287,7 +1397,15 @@ class DRCChecker:
             )
         names = {net.number: net.name for net in self.pcb.nets.values()}
         threshold_map: dict[tuple[int, int], float] = {}
-        for key in probe._build_diff_pair_set(self.pcb):
+        if class_map:
+            pair_ids: set[tuple[int, int]] = set()
+            for detection in self._diff_pair_detections():
+                p_id, n_id = detection.pair.get_net_ids()
+                if p_id and n_id:
+                    pair_ids.add((min(p_id, n_id), max(p_id, n_id)))
+        else:
+            pair_ids = DiffPairClearanceIntraRule()._build_diff_pair_set(self.pcb)
+        for key in pair_ids:
             nc = None
             if router_rules is not None and class_map:
                 for nid in key:
@@ -1299,7 +1417,9 @@ class DRCChecker:
             else:
                 threshold_map[key] = fallback
 
-        rule = DiffPairClearanceIntraRule(intra_pair_clearance_map=threshold_map)
+        rule = DiffPairClearanceIntraRule(
+            intra_pair_clearance_map=threshold_map, detected_pairs=pair_ids
+        )
         return self._absolutize(rule.check(self.pcb, self.design_rules))
 
     def _warn_inactive_skew_rule(self, rule_name: str) -> None:
@@ -1588,11 +1708,24 @@ class DRCChecker:
             resolved path, an ``error`` per unresolved/ambiguous
             (fail-closed) declared path, and a ``warning`` per segment of
             a declared net not covered by any resolved path. Empty when no
-            path is declared.
+            path is declared. Under-width findings are classified by
+            ``margin_status`` (Issue #10803): the artwork width itself, or
+            the finished-width lower bound of the active tolerance; a
+            named fab with no recorded tolerance adds a ``warning`` per
+            resolved path that only nominal width was checked. Declared
+            shunt measurements (Issue #11165) are judged in the same stage
+            and reported with a ``measurement_kind`` -- never as a width
+            finding.
         """
         rule = PathAmpacityRule(
             specs=self.current_path_specs,
             cases=self.current_path_cases,
+            trace_width_tolerances=self.trace_width_tolerances,
+            manufacturer_id=self.manufacturer,
+            apply_trace_width_tolerance=self.apply_trace_width_tolerance,
+            # Issue #11165: judge the sidecar's declared shunt measurements
+            # in the same stage, on the same declared paths.
+            measurements=self.current_path_measurements,
             # Issue #9648: a leg reinforcement_incomplete judges fully wired
             # credits its buttress wire's cross-section here -- the same
             # board-derived verdict (and sidecar gauge) that rule reports,
@@ -1605,7 +1738,246 @@ class DRCChecker:
                 waived_nets=self.reinforcement_waived_nets,
             ).fully_wired_legs(self.pcb, self.design_rules),
         )
-        return self._absolutize(rule.check(self.pcb, self.design_rules))
+        results = self._absolutize(rule.check(self.pcb, self.design_rules))
+        self.path_ampacity_screenings = self._absolutize_screenings(rule.screenings)
+        self.path_ampacity_memberships = dict(rule.segment_memberships)
+        return results
+
+    def _absolutize_screenings(self, screenings: list[dict]) -> list[dict]:
+        """Shift screening-record element locations to sheet-absolute, like findings.
+
+        The rule builds element locations in the same board-relative frame
+        as :class:`DRCViolation.location`; :meth:`_absolutize` shifts the
+        findings, so the records that describe the same copper must shift
+        with them or a JSON consumer cannot line the two up. The per-barrel
+        sharing records of via rows (Issue #10958) carry their own
+        locations -- the row, its barrels and its ports -- shifted the same
+        way, as are the pulse-fusing findings (Issue #11204).
+        """
+        ox, oy = getattr(self.pcb, "board_origin", (0.0, 0.0))
+        if ox == 0.0 and oy == 0.0:
+            return list(screenings)
+
+        def shifted(point: object) -> object:
+            if isinstance(point, (list, tuple)) and len(point) == 2:
+                return [round(float(point[0]) + ox, 3), round(float(point[1]) + oy, 3)]
+            return point
+
+        def shifted_row(row: dict) -> dict:
+            data = dict(row)
+            data["location"] = shifted(data.get("location"))
+            if "hottest_barrel_location" in data:
+                data["hottest_barrel_location"] = shifted(data["hottest_barrel_location"])
+            data["barrels"] = [
+                {**barrel, "location": shifted(barrel.get("location"))}
+                for barrel in data.get("barrels", ())
+            ]
+            for port in ("entry", "exit"):
+                if isinstance(data.get(port), dict):
+                    data[port] = {**data[port], "location": shifted(data[port].get("location"))}
+            return data
+
+        shifted_records: list[dict] = []
+        for record in screenings:
+            elements = []
+            for element in record.get("elements", ()):
+                data = dict(element)
+                location = data.get("location")
+                if location is not None:
+                    data["location"] = shifted(location)
+                elements.append(data)
+            copy = dict(record)
+            copy["elements"] = elements
+            copy["via_rows"] = [shifted_row(row) for row in record.get("via_rows", ())]
+            pulse = record.get("pulse_fusing")
+            if pulse is not None:
+                copy["pulse_fusing"] = {
+                    **pulse,
+                    "findings": [
+                        {**finding, "location": shifted(finding.get("location"))}
+                        for finding in pulse.get("findings", ())
+                    ],
+                }
+            shifted_records.append(copy)
+        return shifted_records
+
+    #: Issue #11194: the assumption behind every net-level ``ampacity``
+    #: finding, stated once in the report next to the branch-level one.
+    AMPACITY_NET_LEVEL_ASSUMPTION = (
+        "ampacity (net level): the net-class target_ampacity scalar is applied to every "
+        "segment of the net as a continuous current (IPC-2221, 10 C rise); each under-width "
+        "segment is one error, whatever any declared current path says about it."
+    )
+    #: Issue #11194: the assumption behind every ``path_ampacity`` verdict.
+    AMPACITY_BRANCH_LEVEL_ASSUMPTION = (
+        "path_ampacity (branch level): each declared current path in the current-paths sidecar "
+        "(name, source and sink pads) is judged at its own declared current -- continuous_a, "
+        "the pulsed peak reduced to its RMS at the declared duty cycle, or else the peak as "
+        "continuous -- and at the finished-width lower bound of the trace-width tolerance; an "
+        "operating case judges shared copper at the paths' combined current."
+    )
+
+    def reconcile_ampacity(self, results: DRCResults) -> DRCResults:
+        """Annotate net-level ampacity findings with the branch-level view (Issue #11194).
+
+        :class:`~kicad_tools.validate.rules.ampacity.AmpacityRule` applies the
+        net-class ``target_ampacity`` scalar to every segment of a net on its
+        own, while :class:`~kicad_tools.validate.rules.path_ampacity
+        .PathAmpacityRule` judges each declared current path at its own
+        declared current -- so one report could show a net-level error on
+        copper the branch-level check had passed, with nothing to join the
+        two. This runs after both rules (``check_all`` and the ``kct check``
+        dispatcher both call it) and gives every ``ampacity`` finding its
+        ``segment_uuid``, the names of the resolved paths and operating cases
+        whose elements include that track, and a ``path_coverage`` class:
+
+        * :data:`~kicad_tools.validate.violations.PATH_COVERAGE_BRANCH_CONSTRAINED`
+          -- only paths below the net scalar cover the track; their
+          verdicts are attached. The finding keeps its severity: the two
+          assumptions are stated side by side, nothing is waived.
+        * :data:`~kicad_tools.validate.violations.PATH_COVERAGE_AMBIGUOUS`
+          -- a covering path carries the net's full current, an operating
+          case judges the copper, several paths share it with no case saying
+          how their currents combine, the track is a parallel-group member,
+          or no resolved path covers it (uncovered copper, or the net's
+          declared paths did not resolve). Coverage is never inferred.
+        * :data:`~kicad_tools.validate.violations.PATH_COVERAGE_NONE_DECLARED`
+          -- the net declares no current path, so there is no branch-level
+          verdict to reconcile against.
+
+        Nothing is inferred from connectivity: the classification reads only
+        what :meth:`check_path_ampacity` recorded. When that has not run
+        (:attr:`path_ampacity_memberships` is ``None``) the findings are
+        left untouched. :attr:`ampacity_reconciliation` receives the
+        report-level view -- both assumptions, and the findings grouped per
+        net, layer, width and coverage with a per-group count, so a trunk
+        split at a junction does not multiply what the reader sees -- or
+        ``None`` when no finding had a declared path to reconcile against.
+
+        Returns:
+            The same ``results`` with the ``ampacity`` findings replaced by
+            their annotated copies; severities and counts are unchanged.
+        """
+        self.ampacity_reconciliation = None
+        memberships = self.path_ampacity_memberships
+        if memberships is None or not any(
+            isinstance(v, DRCViolation) and v.rule_id == AmpacityRule.rule_id
+            for v in results.violations
+        ):
+            return results
+
+        from .ampacity_specs import derive_ampacity_specs
+
+        net_targets = derive_ampacity_specs(self.net_class_map)
+        thermal_by_path = {
+            spec.name: spec.thermal_design_current() for spec in self.current_path_specs
+        }
+        declared_nets = {spec.net_name for spec in self.current_path_specs}
+
+        annotated: list[DRCViolation] = []
+        groups: dict[tuple, dict] = {}
+        group_order: list[tuple] = []
+        for v in results.violations:
+            # Only the dataclass is annotated: a foreign finding model (a
+            # test double, the native report model) is left untouched.
+            if not isinstance(v, DRCViolation) or v.rule_id != AmpacityRule.rule_id:
+                annotated.append(v)
+                continue
+            net = v.items[0] if v.items else ""
+            membership = memberships.get(v.segment_uuid or "")
+            paths = membership.paths if membership is not None else ()
+            cases = membership.cases if membership is not None else ()
+            verdicts = membership.verdicts if membership is not None else ()
+            if net in declared_nets:
+                reasons = self._coverage_reasons(net_targets.get(net), membership, thermal_by_path)
+                coverage = PATH_COVERAGE_AMBIGUOUS if reasons else PATH_COVERAGE_BRANCH_CONSTRAINED
+            else:
+                coverage, reasons = PATH_COVERAGE_NONE_DECLARED, ()
+            annotated.append(
+                replace(
+                    v,
+                    current_paths=paths,
+                    operating_cases=cases,
+                    path_coverage=coverage,
+                    coverage_reasons=reasons,
+                    branch_verdicts=verdicts,
+                )
+            )
+            key = (
+                net,
+                v.layer or "",
+                round(v.actual_value or 0.0, 6),
+                round(v.required_value or 0.0, 6),
+                paths,
+                cases,
+                coverage,
+                reasons,
+                verdicts,
+            )
+            group = groups.get(key)
+            if group is None:
+                group = {
+                    "net": net,
+                    "layer": v.layer,
+                    "width_mm": v.actual_value,
+                    "required_mm": v.required_value,
+                    "net_current_a": net_targets.get(net),
+                    "path_coverage": coverage,
+                    "coverage_reasons": list(reasons),
+                    "current_paths": list(paths),
+                    "operating_cases": list(cases),
+                    "branch_verdicts": [verdict.to_dict() for verdict in verdicts],
+                    "count": 0,
+                    "segment_uuids": [],
+                    "locations": [],
+                }
+                groups[key] = group
+                group_order.append(key)
+            group["count"] += 1
+            if v.segment_uuid:
+                group["segment_uuids"].append(v.segment_uuid)
+            group["locations"].append(list(v.location) if v.location else None)
+
+        results.violations = annotated
+        ordered_groups = [groups[key] for key in group_order]
+        if any(g["path_coverage"] != PATH_COVERAGE_NONE_DECLARED for g in ordered_groups):
+            self.ampacity_reconciliation = {
+                "net_level_assumption": self.AMPACITY_NET_LEVEL_ASSUMPTION,
+                "branch_level_assumption": self.AMPACITY_BRANCH_LEVEL_ASSUMPTION,
+                "groups": ordered_groups,
+            }
+        return results
+
+    @staticmethod
+    def _coverage_reasons(
+        net_target_a: float | None,
+        membership: SegmentMembership | None,
+        thermal_by_path: dict[str, ThermalDesignCurrent],
+    ) -> tuple[str, ...]:
+        """Why a net-level finding on a declared net is not branch-constrained.
+
+        Empty -- the finding *is* branch-constrained -- only when exactly one
+        resolved path below the net scalar covers the track, no operating
+        case judges it and it is not a parallel-group member. Every other
+        case names every reason that applies, so the uncertainty the board
+        leaves (a trunk current, an additive load, an unresolved path) is
+        preserved rather than read as a reconciliation.
+        """
+        if membership is None:
+            return (COVERAGE_REASON_UNCOVERED,)
+        reasons: list[str] = []
+        if net_target_a is not None and any(
+            name in thermal_by_path and thermal_by_path[name].current_a >= net_target_a - 1e-9
+            for name in membership.paths
+        ):
+            reasons.append(COVERAGE_REASON_TRUNK_CURRENT)
+        if membership.cases:
+            reasons.append(COVERAGE_REASON_OPERATING_CASE)
+        if len(set(membership.paths)) > 1:
+            reasons.append(COVERAGE_REASON_SHARED_PATHS)
+        if membership.parallel_groups:
+            reasons.append(COVERAGE_REASON_PARALLEL_MEMBER)
+        return tuple(reasons)
 
     def check_reinforcement_incomplete(self) -> DRCResults:
         """Verify reinforced runs are buildable (Issue #8746, #8741 slice 4b).
@@ -1680,7 +2052,7 @@ class DRCChecker:
             traces match any spec (the standalone-CLI common case for
             boards without declared controlled-impedance nets).
         """
-        detected_pairs = self._impedance_detected_pairs()
+        detected_pairs = [detection.pair for detection in self._diff_pair_detections()]
         if self.net_class_map is None:
             # No router context -> no declared single-ended impedance.
             # The rule's SE name-pattern heuristics stay suppressed
@@ -1711,8 +2083,8 @@ class DRCChecker:
         self.impedance_unmeasured_pairs = list(rule.unmeasured_pairs)
         return results
 
-    def _impedance_detected_pairs(self) -> list:
-        """Differential pairs for the impedance rule (Issue #7293).
+    def _diff_pair_detections(self) -> list[DetectedPair]:
+        """Differential pairs and their source for impedance and both clearance rules.
 
         Declared ``diffpair_partner`` entries win; otherwise the layered
         detector falls back to net-name suffix inference.
@@ -1726,13 +2098,12 @@ class DRCChecker:
         if not net_names:
             return []
         synth_routing, net_to_class = build_synth_routing(self.net_class_map or {})
-        detected = detect_diff_pairs(
+        return detect_diff_pairs(
             net_names,
             net_class_routing=synth_routing,
             net_to_class=net_to_class,
             kicad_groups=getattr(self.pcb, "kicad_diff_pair_groups", None),
         )
-        return [d.pair for d in detected]
 
     def check_match_group_length_skew(self) -> DRCResults:
         """Check routed-length skew for declared N-trace match groups.

@@ -12,7 +12,7 @@ import os
 import re
 import tempfile
 import uuid
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import date
 from inspect import getattr_static
@@ -187,6 +187,19 @@ def _via_dedup_key(
     )
 
 
+# KiCad stores board coordinates as integer nanometres, so a ``.kicad_pcb`` file
+# carries at most six decimal places.  ``strip_traces`` evaluates region
+# membership on that grid: a sheet-centred board's origin subtraction turns
+# ``151.68 - 108.5`` into ``43.18000000000001``, which a raw ``<=`` comparison
+# pushes outside a box whose edge is ``43.18`` (issue #10871).
+_NM_PER_MM = 1_000_000
+
+
+def _to_nm(value: float) -> int:
+    """Snap a millimetre coordinate to KiCad's 1 nm grid as an integer."""
+    return round(value * _NM_PER_MM)
+
+
 def _segment_span_intersects_region(
     start: tuple[float, float],
     end: tuple[float, float],
@@ -195,14 +208,17 @@ def _segment_span_intersects_region(
     """Return True if the segment ``start``->``end`` crosses the axis-aligned box.
 
     All coordinates are board-relative.  ``region`` is a normalized
-    ``(x1, y1, x2, y2)`` box with ``x1 <= x2`` and ``y1 <= y2``.  Uses the
-    Liang-Barsky parametric clip test.  This is only used to decide whether a
-    both-endpoints-outside segment should be *reported* as boundary-skipped
-    (it is never itself modified), so a conservative True on tangency is fine.
+    ``(x1, y1, x2, y2)`` box with ``x1 <= x2`` and ``y1 <= y2``.  Inputs are
+    snapped to KiCad's 1 nm grid first, so the answer does not depend on the
+    floating-point noise a sheet-centred board's origin subtraction leaves
+    behind.  Uses the Liang-Barsky parametric clip test.  This is only used to
+    decide whether a both-endpoints-outside segment should be *reported* as
+    boundary-skipped (it is never itself modified), so a conservative True on
+    tangency is fine.
     """
-    x1, y1, x2, y2 = region
-    sx, sy = start
-    ex, ey = end
+    x1, y1, x2, y2 = (_to_nm(v) for v in region)
+    sx, sy = (_to_nm(v) for v in start)
+    ex, ey = (_to_nm(v) for v in end)
     dx = ex - sx
     dy = ey - sy
     # Degenerate (zero-length) segment: treat as a point-in-box test.
@@ -776,11 +792,11 @@ def flip_footprint_children_to_back(
                 _negate_node_y(at_node)
                 local = at_node.get_float(2) or 0.0
                 _set_text_at_angle(at_node, _normalize_text_angle(180.0 + rotation - local), None)
-            _mirror_text_effects(child)
+            toggle_text_mirror_effects(child)
         elif tag is not None and tag.startswith(_FP_GRAPHIC_TAG_PREFIXES):
             _flip_layer_children(child, copper_layers)
             if tag == "fp_text_box":
-                _mirror_text_effects(child)
+                toggle_text_mirror_effects(child)
             _mirror_local_y(child)
         elif tag == "zone":
             _flip_layer_children(child, copper_layers)
@@ -804,8 +820,51 @@ def _flip_layer_children(node: SExp, copper_layers: int = 2) -> None:
             ]
 
 
-def _mirror_text_effects(text_node: SExp) -> None:
-    """Add ``mirror`` to a text's ``(effects (justify ...))`` (creating it)."""
+def _layer_toggles_text_mirror(layer: str) -> bool:
+    """Whether KiCad's footprint flip toggles ``mirror`` on a text in *layer*.
+
+    Measured black-box against the CI-pinned ``pcbnew`` 10.0.6 across the
+    standard board layers (Issue #10918): ``F.*``, ``B.*`` and every inner
+    copper layer ``In1.Cu``..``In30.Cu`` toggle -- ``In<N>.Cu`` even on a board
+    with too few copper layers for the flip to rename the layer -- while the
+    side-neutral ``*.User``, ``Edge.Cuts``, ``Margin``, ``Rescue`` and
+    ``User.N`` layers keep their text exactly as authored.
+    """
+    return layer.startswith(("F.", "B.")) or bool(re.fullmatch(r"In\d+\.Cu", layer))
+
+
+def toggle_text_mirror_tokens(layer: str, justify: Iterable[str]) -> tuple[str, ...]:
+    """Toggle ``mirror`` in a text's justify *tokens* iff *layer* is side-specific.
+
+    The in-memory counterpart of :func:`toggle_text_mirror_effects`, for the
+    parsed ``FootprintText.justify`` tuple: ``mirror`` is appended when absent
+    and removed when present, other tokens keeping their order.  A text on a
+    side-neutral layer (:func:`_layer_toggles_text_mirror`) comes back as it
+    went in.
+    """
+    tokens = tuple(justify)
+    if not _layer_toggles_text_mirror(layer):
+        return tokens
+    if "mirror" in tokens:
+        return tuple(token for token in tokens if token != "mirror")
+    return (*tokens, "mirror")
+
+
+def toggle_text_mirror_effects(text_node: SExp) -> bool:
+    """Toggle ``mirror`` in a text's ``(effects (justify ...))`` as KiCad's flip does.
+
+    Only a text on a side-specific layer (:func:`_layer_toggles_text_mirror`)
+    is touched (Issue #10918).  There an absent ``mirror`` is added -- creating
+    the ``(effects)`` node, the ``(justify)`` node or both when missing -- and
+    a present one is removed with the other justify tokens surviving; a
+    ``(justify)`` left empty by the removal is dropped entirely, so a
+    flip-flip restores the authored byte shape (#4736).  Returns whether the
+    flag was toggled.
+    """
+    layer_node = text_node.find_child("layer")
+    layer = layer_node.get_string(0) if layer_node is not None else None
+    if layer is None or not _layer_toggles_text_mirror(layer):
+        return False
     effects = text_node.find_child("effects")
     if effects is None:
         effects = SExp.list("effects")
@@ -813,8 +872,15 @@ def _mirror_text_effects(text_node: SExp) -> None:
     justify = effects.find_child("justify")
     if justify is None:
         effects.append(SExp.list("justify", "mirror"))
-    elif not any(c.is_atom and c.value == "mirror" for c in justify.children):
+    elif any(c.is_atom and c.value == "mirror" for c in justify.children):
+        kept = [c for c in justify.children if not (c.is_atom and c.value == "mirror")]
+        if kept:
+            justify.children = kept
+        else:
+            effects.remove(justify)
+    else:
         justify.append(SExp.atom("mirror"))
+    return True
 
 
 def transform_footprint_zone_nodes(
@@ -1175,6 +1241,13 @@ class Pad:
     net_name: str = ""
     drill: float = 0.0
     solder_mask_margin: float | None = None
+    # Solder-paste clearance overrides (Issue #11021).  Along each local pad
+    # axis ``d`` the plotted paste aperture is ``d + 2 * (margin + ratio * d)``.
+    # ``None`` when the token is absent; on board formats before 20240202 an
+    # explicit ``0`` inherits the footprint's, then the board's, value.
+    # Read-only.
+    solder_paste_margin: float | None = None
+    solder_paste_margin_ratio: float | None = None
     # Per-pad zone connection override from ``(zone_connect N)``: 0 = none,
     # 1 = thermal reliefs, 2 = solid, 3 = thermal reliefs for THT only.
     # ``None`` when absent (the pad inherits its zone's ``connect_pads``).
@@ -1392,12 +1465,21 @@ class Pad:
         if mask_margin := sexp.find("solder_mask_margin"):
             pad.solder_mask_margin = mask_margin.get_float(0)
 
+        # Solder paste clearance overrides (Issue #11021), read-only
+        if paste_margin := sexp.find("solder_paste_margin"):
+            pad.solder_paste_margin = paste_margin.get_float(0)
+        if paste_ratio := sexp.find("solder_paste_margin_ratio"):
+            pad.solder_paste_margin_ratio = paste_ratio.get_float(0)
+
         # Per-pad zone connection override (issue #7220)
         if zone_connect := sexp.find_child("zone_connect"):
             pad.zone_connect = zone_connect.get_int(0)
 
         # UUID
-        if uuid := sexp.find("uuid"):
+        uuid = sexp.find("uuid")
+        if uuid is None:
+            uuid = sexp.find("tstamp")
+        if uuid is not None:
             pad.uuid = uuid.get_string(0) or ""
 
         # Schematic pin electrical type (KiCad 6+), e.g. "power_in"
@@ -1931,6 +2013,12 @@ class Footprint:
     # absent.  Read-only; ``thermal_asymmetry`` resolves the effective mode
     # (#9796).
     zone_connect: int | None = None
+    # Footprint-level solder-paste clearance defaults (Issue #11021) from the
+    # footprint's own ``(solder_paste_margin ...)`` and ``(solder_paste_ratio
+    # ...)`` tokens; pads without their own override inherit them.  ``None``
+    # when absent.  Read-only.
+    solder_paste_margin: float | None = None
+    solder_paste_ratio: float | None = None
     properties: dict[str, str] = field(default_factory=dict)
     # Schematic symbol-instance link ``(path "/<sheet-uuid>/<symbol-uuid>")``
     # (KiCad 8+ quoted form; KiCad 7 wrote the legacy bare hex form).  What
@@ -2126,7 +2214,8 @@ class Footprint:
         Call after a *relative* rotation or a left/right flip -- the
         operations KiCad performs through ``FOOTPRINT::Rotate`` -- to match
         what pcbnew writes: each keep-upright text whose angle is 180 or more
-        turns by -180 and swaps its justification.  Absolute placement
+        turns by -180 and swaps its justification -- in :attr:`texts` and in
+        the S-expression tree alike (Issue #10930).  Absolute placement
         writes (``rotation = ...``, ``PCB.update_footprint_position``) follow
         ``SetOrientation`` and skip this.  Returns the number of texts turned
         in the S-expression tree (Issue #6126).
@@ -2135,6 +2224,7 @@ class Footprint:
             angle = _normalize_text_angle(text.rotation)
             if text.keep_upright and angle >= 180.0:
                 text.rotation = _normalize_text_angle(angle - 180.0)
+                text.justify = tuple(_JUSTIFY_SWAP.get(token, token) for token in text.justify)
         sexp_node: SExp | None = self.__dict__.get("_sexp_node")
         if sexp_node is None:
             return 0
@@ -2304,6 +2394,14 @@ class Footprint:
         if zone_connect := sexp.find_child("zone_connect"):
             fp.zone_connect = zone_connect.get_int(0)
 
+        # Footprint-level solder-paste defaults (Issue #11021).  Direct
+        # children only: pads carry ``(solder_paste_margin ...)`` and
+        # ``(solder_paste_margin_ratio ...)`` of their own.
+        if paste_margin := sexp.find_child("solder_paste_margin"):
+            fp.solder_paste_margin = paste_margin.get_float(0)
+        if paste_ratio := sexp.find_child("solder_paste_ratio"):
+            fp.solder_paste_ratio = paste_ratio.get_float(0)
+
         # Modern lock form: a top-level ``(locked yes)`` child (KiCad 9/10).
         # KiCad 10's kicad-cli REJECTS the legacy ``locked`` token inside
         # ``(attr ...)`` ("Failed to load board"), so generators that need
@@ -2453,6 +2551,17 @@ class Segment:
             seg.width = width.get_float(0) or 0.0
         if layer := sexp.find("layer"):
             seg.layer = layer.get_string(0) or ""
+        elif layers := sexp.find("layers"):
+            # A track with an exposed (mask-opened) face is saved as
+            # ``(layers "F.Cu" "F.Mask")``; its copper layer is the ``.Cu`` one.
+            seg.layer = next(
+                (
+                    name
+                    for i in range(len(layers.values))
+                    if (name := layers.get_string(i)) and name.endswith(".Cu")
+                ),
+                "",
+            )
         # Net — handles both (net N "name") and (net "name") formats.
         # KiCad 10 may emit (net "name") without a numeric net number.
         if net := sexp.find("net"):
@@ -2466,7 +2575,11 @@ class Segment:
                 seg.net_number = 0
                 seg.net_name = net.get_string(0) or ""
                 seg.net_name_only = True
-        if uuid := sexp.find("uuid"):
+        # Pre-KiCad-7 boards spell the item KIID ``(tstamp ...)``.
+        uuid = sexp.find("uuid")
+        if uuid is None:
+            uuid = sexp.find("tstamp")
+        if uuid is not None:
             seg.uuid = uuid.get_string(0) or ""
         seg.locked = _copper_item_locked(sexp)
 
@@ -2752,7 +2865,10 @@ class Via:
                 via.net_number = 0
                 via.net_name = net.get_string(0) or ""
                 via.net_name_only = True
-        if uuid := sexp.find("uuid"):
+        uuid = sexp.find("uuid")
+        if uuid is None:
+            uuid = sexp.find("tstamp")
+        if uuid is not None:
             via.uuid = uuid.get_string(0) or ""
 
         return via
@@ -3359,6 +3475,12 @@ class Setup:
 
     stackup: list[StackupLayer] = field(default_factory=list)
     pad_to_mask_clearance: float = 0.0
+    # Board-default solder-paste clearance (Issue #11021) from the setup
+    # tokens ``(pad_to_paste_clearance ...)`` and
+    # ``(pad_to_paste_clearance_ratio ...)``.  ``None`` when absent, like
+    # ``BoardNetClass`` dimensions.  Read-only.
+    pad_to_paste_clearance: float | None = None
+    pad_to_paste_clearance_ratio: float | None = None
     copper_finish: str = ""
     aux_axis_origin: tuple[float, float] = (0.0, 0.0)
     # Issue #4624: board-default via tenting from the setup-level
@@ -4269,6 +4391,12 @@ class PCB:
 
         if clearance := sexp.find("pad_to_mask_clearance"):
             setup.pad_to_mask_clearance = clearance.get_float(0) or 0.0
+
+        # Board-default solder-paste clearance (Issue #11021)
+        if paste_clearance := sexp.find("pad_to_paste_clearance"):
+            setup.pad_to_paste_clearance = paste_clearance.get_float(0)
+        if paste_ratio := sexp.find("pad_to_paste_clearance_ratio"):
+            setup.pad_to_paste_clearance_ratio = paste_ratio.get_float(0)
 
         if aux_origin := sexp.find("aux_axis_origin"):
             x = aux_origin.get_float(0) or 0.0
@@ -6818,7 +6946,7 @@ class PCB:
                 SExp.list("effects", SExp.list("font", SExp.list("size", 1, 1))),
             )
             if fp.layer == "B.Cu":
-                _mirror_text_effects(prop)
+                toggle_text_mirror_effects(prop)
             fp._sexp_node.append(prop)
         fp.properties[name] = value
         return True
@@ -7585,7 +7713,7 @@ class PCB:
             effects.append(font)
             ref_prop.append(effects)
             if is_back:
-                _mirror_text_effects(ref_prop)
+                toggle_text_mirror_effects(ref_prop)
             fp_sexp.append(ref_prop)
 
         if not val_updated:
@@ -7601,7 +7729,7 @@ class PCB:
             effects.append(font)
             val_prop.append(effects)
             if is_back:
-                _mirror_text_effects(val_prop)
+                toggle_text_mirror_effects(val_prop)
             fp_sexp.append(val_prop)
 
         # Append footprint to PCB S-expression tree
@@ -8937,6 +9065,9 @@ class PCB:
                     The box is normalized internally, so inverted/degenerate
                     coordinates are tolerated by this method; the CLI validates
                     and rejects ``x1 >= x2`` / ``y1 >= y2`` before calling.
+                    Membership is inclusive on KiCad's 1 nm coordinate grid: an
+                    endpoint exactly on an edge counts as inside on a
+                    sheet-centred board exactly as it does at the sheet origin.
 
         Returns:
             Dictionary with counts of removed elements:
@@ -8996,19 +9127,24 @@ class PCB:
         # SExp start/end/at nodes store sheet-absolute coords (board-relative +
         # board_origin), so we convert them to board-relative before comparing.
         region_box: tuple[float, float, float, float] | None = None
+        region_box_nm: tuple[int, int, int, int] | None = None
         if region is not None:
             rx1, ry1, rx2, ry2 = region
             region_box = (min(rx1, rx2), min(ry1, ry2), max(rx1, rx2), max(ry1, ry2))
+            bx1, by1, bx2, by2 = region_box
+            region_box_nm = (_to_nm(bx1), _to_nm(by1), _to_nm(bx2), _to_nm(by2))
         ox_region, oy_region = self._board_origin
+
+        def _region_contains(rel_x: float, rel_y: float) -> bool:
+            """True if a board-relative point is inside the box on the 1 nm grid."""
+            if region_box_nm is None:
+                return True
+            x1, y1, x2, y2 = region_box_nm
+            return x1 <= _to_nm(rel_x) <= x2 and y1 <= _to_nm(rel_y) <= y2
 
         def _point_in_region(abs_x: float, abs_y: float) -> bool:
             """True if a sheet-absolute point falls inside the region box."""
-            if region_box is None:
-                return True
-            rel_x = abs_x - ox_region
-            rel_y = abs_y - oy_region
-            x1, y1, x2, y2 = region_box
-            return x1 <= rel_x <= x2 and y1 <= rel_y <= y2
+            return _region_contains(abs_x - ox_region, abs_y - oy_region)
 
         def _clip_point_to_region(
             inside: tuple[float, float], outside: tuple[float, float]
@@ -9016,13 +9152,16 @@ class PCB:
             """Intersect the inside->outside segment with the region boundary.
 
             Both points are sheet-absolute.  Returns the sheet-absolute point
-            on the box boundary (the closest crossing to *inside*).  The
-            returned point becomes the new terminal of the kept outside piece.
+            on the box boundary (the closest crossing to *inside*), snapped to
+            KiCad's 1 nm grid.  The returned point becomes the new terminal of
+            the kept outside piece: *outside* sits at least 1 nm beyond the
+            edge on the same grid, so the two never collide into a zero-length
+            segment.
             """
-            assert region_box is not None
-            x1, y1, x2, y2 = region_box
-            ix, iy = inside[0] - ox_region, inside[1] - oy_region
-            oxp, oyp = outside[0] - ox_region, outside[1] - oy_region
+            assert region_box_nm is not None
+            x1, y1, x2, y2 = region_box_nm
+            ix, iy = _to_nm(inside[0] - ox_region), _to_nm(inside[1] - oy_region)
+            oxp, oyp = _to_nm(outside[0] - ox_region), _to_nm(outside[1] - oy_region)
             dx = oxp - ix
             dy = oyp - iy
             # Find the smallest t in (0, 1] where the segment exits the box.
@@ -9036,10 +9175,10 @@ class PCB:
             elif dy < 0:
                 t_best = min(t_best, (y1 - iy) / dy)
             t_best = max(0.0, min(1.0, t_best))
-            cx = ix + dx * t_best
-            cy = iy + dy * t_best
+            cx_nm = round(ix + dx * t_best)
+            cy_nm = round(iy + dy * t_best)
             # Convert back to sheet-absolute coordinates.
-            return (cx + ox_region, cy + oy_region)
+            return (cx_nm / _NM_PER_MM + ox_region, cy_nm / _NM_PER_MM + oy_region)
 
         # Build set of power-net numbers for exclusion
         power_net_numbers: set[int] = set()
@@ -9321,11 +9460,8 @@ class PCB:
             if layer_set is not None and not all(vl in layer_set for vl in via.layers):
                 return True
             # Region: keep the via if its point is outside the box.
-            if region_box is not None:
-                x1, y1, x2, y2 = region_box
-                vx, vy = via.position
-                if not (x1 <= vx <= x2 and y1 <= vy <= y2):
-                    return True
+            if region_box_nm is not None and not _region_contains(*via.position):
+                return True
             return False
 
         def _zone_matches(zone: Zone) -> bool:
@@ -9337,10 +9473,9 @@ class PCB:
             if layer_set is not None and zone.layer not in layer_set:
                 return True
             # Region: keep the zone unless its whole polygon is inside the box.
-            if region_box is not None:
-                x1, y1, x2, y2 = region_box
+            if region_box_nm is not None:
                 poly = zone.polygon or []
-                if not poly or not all(x1 <= px <= x2 and y1 <= py <= y2 for px, py in poly):
+                if not poly or not all(_region_contains(px, py) for px, py in poly):
                     return True
             return False
 
@@ -9353,9 +9488,8 @@ class PCB:
             """
             if region_box is None:
                 return False
-            x1, y1, x2, y2 = region_box
-            start_in = x1 <= seg.start[0] <= x2 and y1 <= seg.start[1] <= y2
-            end_in = x1 <= seg.end[0] <= x2 and y1 <= seg.end[1] <= y2
+            start_in = _region_contains(*seg.start)
+            end_in = _region_contains(*seg.end)
             return not (start_in and end_in)
 
         def _seg_matches_with_region(seg: Segment) -> bool:

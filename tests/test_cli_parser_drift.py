@@ -655,7 +655,7 @@ def test_check_shim_forwards_legacy_connectivity():
 
 @pytest.mark.parametrize(
     "flag",
-    ["--refill-zones", "--courtyard-waivers", "--waivers"],
+    ["--refill-zones", "--courtyard-waivers", "--waivers", "--body-envelopes"],
 )
 def test_drifted_check_flags_are_on_both_parsers(flag):
     """Direct regression pins for the three drift instances fixed by #4633.
@@ -665,6 +665,9 @@ def test_drifted_check_flags_are_on_both_parsers(flag):
     unreachable; ``--courtyard-waivers`` (#4137) and ``--waivers``
     (#4417) lost only their explicit-path override because both sidecars
     are auto-discovered next to the board.
+
+    ``--body-envelopes`` (Issue #11232) is the same shape of sidecar-path
+    override and is pinned here so it never drifts the same way.
     """
     inner = _inner_check_parser_flags()
     outer = _outer_subparser_flags("check")
@@ -696,6 +699,8 @@ def test_check_shim_forwards_drifted_flags_to_inner_main():
             "--refill-zones",
             "--courtyard-waivers",
             "/tmp/cw.json",
+            "--body-envelopes",
+            "/tmp/be.json",
             "--waivers",
             "/tmp/w.json",
         ]
@@ -710,6 +715,7 @@ def test_check_shim_forwards_drifted_flags_to_inner_main():
     assert "--refill-zones" in sub_argv, f"run_check_command dropped --refill-zones; got {sub_argv}"
     for opt, value in (
         ("--courtyard-waivers", "/tmp/cw.json"),
+        ("--body-envelopes", "/tmp/be.json"),
         ("--waivers", "/tmp/w.json"),
     ):
         assert opt in sub_argv, f"run_check_command dropped {opt}; got {sub_argv}"
@@ -732,7 +738,7 @@ def test_check_shim_omits_drifted_flags_when_unset():
     with patch("kicad_tools.cli.check_cmd.main", return_value=0) as inner_main:
         run_check_command(args)
     sub_argv = inner_main.call_args[0][0]
-    for opt in ("--refill-zones", "--courtyard-waivers", "--waivers"):
+    for opt in ("--refill-zones", "--courtyard-waivers", "--body-envelopes", "--waivers"):
         assert opt not in sub_argv, f"{opt} forwarded even though it was not supplied"
 
     args = create_parser().parse_args(["check", "board.kicad_pcb", "--waivers", ""])

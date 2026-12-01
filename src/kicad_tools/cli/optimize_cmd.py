@@ -16,14 +16,21 @@ exit code unchanged.  See ``docs/reference/machine-output.md``.
 
 import argparse
 import contextlib
+import math
 import sys
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from kicad_tools.cli.format_options import FORMAT_JSON, add_format_flag, emit_json
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
+    from shapely.geometry.base import BaseGeometry  # type: ignore[import-untyped]
+
     from kicad_tools.creepage.output_audit import CreepageAudit
+    from kicad_tools.optim.pour_slot_cleanup import PourSlotGap
 
 
 def _fail(as_json: bool, pcb: str, message: str, *, text: str | None = None, **details) -> int:
@@ -307,6 +314,24 @@ def _drc_summary_suffix(stats, cli_drc: dict | None) -> str:
     return f"(no regressions{tail})"
 
 
+def _pour_slot_mask_note(pour_slots: dict) -> str:
+    """Suffix for the ``Pour slots:`` line naming the mask check performed.
+
+    Issue #10883: ``off`` (no manufacturer mask policy) says nothing, like the
+    ``DRC errors:`` suffix; otherwise the line never lets a saved cleanup edit
+    pass for a screened one.
+    """
+    status = pour_slots.get("mask_to_copper", "off")
+    if status == "off":
+        return ""
+    gaps = pour_slots.get("mask_to_copper_gaps") or []
+    if status == "partial":
+        return f"; mask_to_copper: partial screen (not modeled: {', '.join(gaps)})"
+    if status == "not_evaluated":
+        return "; mask_to_copper: not evaluated"
+    return "; mask_to_copper: screened"
+
+
 def _kicad_cli_drc_counts(board: Path, rules_from: Path | None = None) -> dict[str, int] | None:
     """Per-category kicad-cli DRC counts incl. ``unconnected``; ``None`` if it cannot run.
 
@@ -346,12 +371,170 @@ def _kicad_cli_drc_counts(board: Path, rules_from: Path | None = None) -> dict[s
     return dict(counts)
 
 
-def _run_pour_slot_pass(written: Path, rules_from: Path | None, pack: bool = False) -> dict:
+def _pour_slot_mask_count(
+    mask_screen: Any, probe: Path, candidate: Any, rules: Path
+) -> tuple[dict[str, int] | None, str, list[str]]:
+    """``(findings, status, gaps)`` of the manufacturer mask screen for ``candidate``.
+
+    ``findings`` maps each exposed opening to its error-class pair count, so the
+    referee can reject an edit that *moves* an exposure to another opening even
+    when the total is unchanged.
+
+    ``candidate`` is the edited board already saved at ``probe`` (Issue #10883).
+    The pure mask snapshot reads the project's ``.kicad_pro``/``.kicad_dru``
+    beside the board, so they are staged beside the probe the way the ordinary
+    referee stages them (#9748); ``rules`` is the board or ``--project`` they
+    sit beside.  ``status`` is ``"screened"`` when the snapshot modeled every
+    opening, ``"partial"`` when it modeled some (``gaps`` names the features it
+    could not) and ``"not_evaluated"`` when it modeled none, in which case
+    ``count`` is ``None`` and no ``mask_to_copper`` count may be claimed.
+    """
+    import shutil
+
+    for suffix in (".kicad_pro", ".kicad_dru"):
+        src = rules.with_suffix(suffix)
+        if src.exists():
+            shutil.copy2(src, probe.with_suffix(suffix))
+    findings, gaps = mask_screen.count_modeled_by_opening(probe, candidate)
+    status = "not_evaluated" if findings is None else ("partial" if gaps else "screened")
+    return findings, status, list(gaps)
+
+
+#: Pour fill below this (mm^2) is measurement noise, not copper (Issue #11094).
+_FILL_EPS_MM2 = 1e-6
+
+
+@dataclass(frozen=True)
+class _PourFill:
+    """Filled pour copper of a saved board: ``(layer, net, polygon)`` per fill."""
+
+    polys: tuple[tuple[str, str, "BaseGeometry"], ...]
+
+    def area_by_layer(self) -> dict[str, float]:
+        areas: dict[str, float] = {}
+        for layer, _net, poly in self.polys:
+            areas[layer] = areas.get(layer, 0.0) + poly.area
+        return areas
+
+    def area_in(self, layer: str, region: "BaseGeometry", *, nets: tuple[str, ...] = ()) -> float:
+        """Pour area inside ``region`` on ``layer``, from zones of any net but ``nets``."""
+        return float(
+            sum(
+                poly.intersection(region).area
+                for ly, net, poly in self.polys
+                if ly == layer and net not in nets and poly.intersects(region)
+            )
+        )
+
+
+def _read_pour_fill(board: Path) -> _PourFill | None:
+    """``_PourFill`` of a saved board, or ``None`` when its fill cannot be read.
+
+    Issue #11094: a board with pour zones but no filled polygon is one the
+    refill did not reach, so a referee must not pass it as "nothing lost".
+    """
+    from shapely.geometry import Polygon  # type: ignore[import-untyped]
+
+    from kicad_tools.schema.pcb import PCB
+
+    try:
+        pcb = PCB.load(str(board))
+        pours = [zone for zone in pcb.zones if zone.keepout is None]
+        polys = []
+        for zone in pours:
+            grow = zone.fill_inflation()
+            for i, ring in enumerate(zone.filled_polygons):
+                if len(ring) < 3:
+                    continue
+                poly = Polygon(ring)
+                if not poly.is_valid:
+                    poly = poly.buffer(0)
+                if grow:
+                    poly = poly.buffer(grow)
+                polys.append((zone.filled_polygon_layer(i), zone.net_name, poly))
+    except Exception:
+        return None
+    if pours and not polys:
+        return None
+    return _PourFill(tuple(polys))
+
+
+def _pour_fill_counts(
+    reference: _PourFill, after: _PourFill, gaps: "Sequence[PourSlotGap]"
+) -> dict[str, int]:
+    """``pour_fill`` counts of ``after`` against ``reference`` (Issue #11094).
+
+    ``pour_fill`` is the pour area lost in whole mm^2 rounded up -- per layer,
+    so a gain on one layer cannot hide a loss on another.  Each gap the edit
+    meant to fill that is still empty adds ``pour_fill@<where>``: the slot
+    census clearing is no evidence that the pour returned.
+    """
+    before_areas = reference.area_by_layer()
+    after_areas = after.area_by_layer()
+    lost = sum(
+        max(0.0, before_areas.get(layer, 0.0) - after_areas.get(layer, 0.0))
+        for layer in before_areas.keys() | after_areas.keys()
+    )
+    counts = {"pour_fill": math.ceil(lost - _FILL_EPS_MM2) if lost > _FILL_EPS_MM2 else 0}
+    for gap in gaps:
+        window = gap.window()
+        if window.area <= _FILL_EPS_MM2:
+            continue
+        if after.area_in(gap.layer, window, nets=gap.nets) <= _FILL_EPS_MM2:
+            counts[f"pour_fill@{gap.where}"] = 1
+    return counts
+
+
+def _make_pour_fill_referee(rules_from: Path | None):
+    """``(probe, gaps) -> {pour_fill: ...}`` or ``None``: the fill half of the referee.
+
+    Issue #11094.  ``probe`` is a saved candidate.  It is refilled through the
+    path the written board takes afterwards and its pour is measured against
+    the first board measured, which is ``cleanup_pour_slots``'s baseline of the
+    unedited board.  ``None`` when the refill cannot run or its fill cannot be
+    read back, so the caller reports the referee unavailable rather than pass.
+    """
+    reference: _PourFill | None = None
+
+    def counts(probe: Path, gaps: "tuple[PourSlotGap, ...]") -> dict[str, int] | None:
+        nonlocal reference
+        refilled, _error = _refill_written_board(probe, rules_from=rules_from)
+        if not refilled:
+            return None
+        fill = _read_pour_fill(probe)
+        if fill is None:
+            return None
+        if reference is None:
+            reference = fill
+        return _pour_fill_counts(reference, fill, gaps)
+
+    return counts
+
+
+def _run_pour_slot_pass(
+    written: Path,
+    rules_from: Path | None,
+    pack: bool = False,
+    mask_screen: Any | None = None,
+    movable_nets: set[str] | None = None,
+) -> dict:
     """Run the refereed pour-slot cleanup on the written board (Issue #8440).
 
-    Returns the :meth:`PourSlotCleanupResult.to_dict` summary.  The board is
-    rewritten only when at least one edit was accepted; zones are refilled
-    afterwards through the shared kicad-cli path.
+    Returns the :meth:`PourSlotCleanupResult.to_dict` summary plus the
+    ``mask_to_copper`` check the referee performed (Issue #10883):
+    ``"off"`` without a manufacturer mask policy, otherwise the screen status
+    above with ``mask_to_copper_gaps`` naming what it could not model.  With a
+    policy the referee's counts carry the screen, so an edit whose
+    ``mask_to_copper`` count rises is reverted like any other regression -- the
+    acceptance the ordinary per-net pass already applies (#9748).
+
+    Issue #11094: every candidate is also refilled and its pour measured
+    against the unedited board, so an edit that loses pour area, or whose gap
+    the refilled fill does not return to, is reverted like any other
+    regression and the reason names ``pour_fill``.
+
+    The board is rewritten only when at least one edit was accepted; zones are
+    refilled afterwards through the shared kicad-cli path.
     """
     import tempfile
 
@@ -360,16 +543,59 @@ def _run_pour_slot_pass(written: Path, rules_from: Path | None, pack: bool = Fal
     from kicad_tools.schema.pcb import PCB
 
     pcb = PCB.load(str(written))
-    clearances = BoardClearanceRules.from_board(rules_from or written)
+    rules = rules_from or written
+    clearances = BoardClearanceRules.from_board(rules)
+    mask_status = "off"
+    mask_gaps: list[str] = []
+    fill_counts = _make_pour_fill_referee(rules)
 
-    def referee(candidate):
+    def referee(candidate, *, goal: "tuple[PourSlotGap, ...]" = ()):
+        nonlocal mask_status, mask_gaps
         with tempfile.TemporaryDirectory(prefix="kct_slotref_") as td:
             probe = Path(td) / written.name
             candidate.save(probe)
-            return _kicad_cli_drc_counts(probe, rules_from=rules_from or written)
+            score = _kicad_cli_drc_counts(probe, rules_from=rules)
+            if score is None:
+                return None
+            score = dict(score)
+            if mask_screen is not None:
+                # mask_status/mask_gaps are the last candidate's, not an
+                # aggregate: snapshot completeness depends on pads and project
+                # settings, which no cleanup edit changes.
+                findings, mask_status, mask_gaps = _pour_slot_mask_count(
+                    mask_screen, probe, candidate, rules
+                )
+                if findings is not None:
+                    score["mask_to_copper"] = score.get("mask_to_copper", 0) + sum(
+                        findings.values()
+                    )
+                    # Per-opening keys: an edit that clears one opening and
+                    # exposes another keeps the total but adds a key, so
+                    # _no_worse rejects it and the reason names the opening.
+                    for key, n in findings.items():
+                        score[f"mask_to_copper@{key}"] = n
+            # After the mask screen, which reads the candidate as saved: the
+            # refill rewrites the probe's fill.
+            fill = fill_counts(probe, goal)
+            if fill is None:
+                return None
+            score.update(fill)
+            return score
 
-    result = cleanup_pour_slots(pcb, clearances, referee=referee, pack=pack)
+    result = cleanup_pour_slots(
+        pcb, clearances, referee=referee, pack=pack, movable_nets=movable_nets
+    )
+    if mask_screen is not None and mask_status == "off":
+        # Nothing was attempted (no resolvable pair, or kicad-cli could not
+        # run the baseline), so the referee never screened: report what it
+        # would have seen rather than a misleading "off".
+        with tempfile.TemporaryDirectory(prefix="kct_slotref_") as td:
+            probe = Path(td) / written.name
+            pcb.save(probe)
+            _found, mask_status, mask_gaps = _pour_slot_mask_count(mask_screen, probe, pcb, rules)
     summary = result.to_dict()
+    summary["mask_to_copper"] = mask_status
+    summary["mask_to_copper_gaps"] = mask_gaps
     if result.changed:
         pcb.save(str(written))
         _refill_written_board(written, rules_from=rules_from)
@@ -423,15 +649,33 @@ def _build_collision_checker(pcb_path: Path, project_path: Path | None = None):
     """
     import contextlib
 
+    from kicad_tools.router.board_clearance_rules import BoardClearanceRules, parse_dru
     from kicad_tools.router.io import load_pcb_for_routing
     from kicad_tools.router.optimizer import make_collision_checker
     from kicad_tools.router.optimizer.collision import CollisionChecker
+    from kicad_tools.router.optimizer.trace import board_rules_collision_checker
 
+    rules_base = project_path if project_path is not None else pcb_path
+    # Issue #11053: a ``.kicad_dru`` ``parse_dru`` rejects makes the
+    # ``BoardRulesCollisionChecker`` refuse every rewrite, so refuse up front,
+    # before the grid is built, and say why.  The reason comes from
+    # ``parse_dru`` rather than ``dru_error``: the latter names only the file's
+    # basename and describes route-auto's netclass fallback, which does not
+    # apply here.
+    board_rules = BoardClearanceRules.from_board(rules_base)
+    if board_rules.dru_error is not None:
+        dru_path = rules_base.with_suffix(".kicad_dru")
+        _, reason = parse_dru(dru_path)
+        raise ValueError(f"cannot apply {dru_path}: {reason or board_rules.dru_error}")
     with contextlib.redirect_stdout(sys.stderr):
         router, _net_map = load_pcb_for_routing(
             str(pcb_path),
             project_path=project_path,
-            rules=_declared_design_rules(pcb_path),
+            rules=_declared_design_rules(
+                pcb_path,
+                project_path=project_path,
+                include_conditional_dru=False,
+            ),
             router_class_floors=False,
             validate_drc=False,
             load_existing_routes=True,
@@ -455,10 +699,19 @@ def _build_collision_checker(pcb_path: Path, project_path: Path | None = None):
 
         clearance = max(float(getattr(router.rules, "trace_clearance", 0.0)), 0.25)
         checker = HoleClearanceChecker(checker, holes, clearance)
+
+    # Issue #10980: evaluate conditional ``.kicad_dru`` ``clearance`` and
+    # ``physical_clearance`` rules per pair, failing closed on ``dru_error``.
+    checker = board_rules_collision_checker(checker, router, board_rules)
     return router, checker
 
 
-def _declared_design_rules(pcb_path: Path):
+def _declared_design_rules(
+    pcb_path: Path,
+    project_path: Path | None = None,
+    *,
+    include_conditional_dru: bool = True,
+):
     """The board's ``DesignRules`` with the clearance its own DRC enforces (#8269).
 
     ``load_pcb_for_routing`` reads clearance only from the ``.kicad_pcb``.  A
@@ -481,8 +734,34 @@ def _declared_design_rules(pcb_path: Path):
     from kicad_tools.router.io import parse_pcb_design_rules
 
     resolved = resolve_routing_clearances(pcb_path, target_mm=0.0)
-    trace_mm = resolved.trace.required_mm
-    via_mm = resolved.via.required_mm
+    if project_path is not None or not include_conditional_dru:
+        from kicad_tools.router.clearance_resolver import (
+            read_declared_clearance_rules,
+            resolve_base_clearance,
+            resolve_via_clearance,
+        )
+
+        declared = read_declared_clearance_rules(project_path or pcb_path)
+        if not include_conditional_dru:
+            declared = replace(declared, dru_conditional_mm=None)
+        trace = resolve_base_clearance(
+            target_mm=0.0,
+            declared=declared,
+            fab_floor_mm=resolved.fab_floor_mm,
+            manufacturer=resolved.manufacturer,
+        )
+        via = resolve_via_clearance(
+            declared=declared,
+            fab_floor_mm=resolved.fab_floor_mm,
+            manufacturer=resolved.manufacturer,
+            default_mm=0.0,
+            trace_clearance_mm=trace.required_mm,
+        )
+        trace_mm = trace.required_mm
+        via_mm = via.required_mm
+    else:
+        trace_mm = resolved.trace.required_mm
+        via_mm = resolved.via.required_mm
     if trace_mm <= 0 or via_mm <= 0:
         return None
     rules = parse_pcb_design_rules(Path(pcb_path).read_text()).to_design_rules()
@@ -708,7 +987,11 @@ def add_pour_slot_args(parser: argparse.ArgumentParser) -> None:
         action="store_true",
         help="Spread parallel different-net tracks that leave a slot in a copper pour "
         "(the kct check pour_slot advisory). Requires kicad-cli. Each edit is checked "
-        "after zone refill and reverted if any DRC or unconnected count rises.",
+        "after zone refill and reverted if any DRC or unconnected count rises, if the "
+        "refilled pour loses area, or if the gap the edit opened does not fill again. "
+        "With --drc-aware, an edit that would expose copper through a mask opening (the "
+        "manufacturer's mask_to_copper rule) is reverted too; the summary reports "
+        "whether that screen ran.",
     )
     parser.add_argument(
         "--pour-slots-pack",
@@ -1359,9 +1642,25 @@ def _run_optimization(args: argparse.Namespace, files: contextlib.ExitStack) -> 
 
     pour_slots: dict | None = None
     if args.pour_slots and not args.dry_run:
+        # Issue #10883: the final cleanup moves copper after the per-net pass,
+        # so it keeps the same manufacturer mask screen that pass's referee
+        # uses (#9748): an edit that exposes copper is reverted, not saved.
+        mask_screen = None
+        if args.drc_aware and args.mfr:
+            from kicad_tools.router.optimizer.mask_screen import (
+                mask_exposure_screen_for_manufacturer,
+            )
+
+            mask_screen = mask_exposure_screen_for_manufacturer(args.mfr)
         try:
             pour_slots = _run_pour_slot_pass(
-                candidate, Path(args.project) if args.project else None, pack=args.pour_slots_pack
+                candidate,
+                Path(args.project) if args.project else None,
+                pack=args.pour_slots_pack,
+                mask_screen=mask_screen,
+                movable_nets={row.net for row in stats.per_net}
+                if args.net or args.net_pattern
+                else None,
             )
         except Exception as exc:
             if candidate == destination:
@@ -1664,11 +1963,16 @@ def _run_optimization(args: argparse.Namespace, files: contextlib.ExitStack) -> 
             if pour_slots["refused_reason"]:
                 print(f"Pour slots: not cleaned ({pour_slots['refused_reason']})")
             else:
+                rerouted = pour_slots.get("rerouted", 0)
                 print(
                     f"Pour slots: {pour_slots['spread']} spread, {pour_slots['packed']} packed, "
-                    f"{pour_slots['left_alone']} left alone "
+                    + (f"{rerouted} rerouted, " if rerouted else "")
+                    + f"{pour_slots['left_alone']} left alone "
                     f"({pour_slots['pairs_before']} -> {pour_slots['pairs_after']} slot pairs)"
+                    f"{_pour_slot_mask_note(pour_slots)}"
                 )
+                for report in pour_slots.get("reroute_reports", []):
+                    print(f"  rerouted: {report}")
                 for why, count in sorted(pour_slots.get("left_alone_by_reason", {}).items()):
                     print(f"  left alone: {count} x {why}")
         elif args.pour_slots and args.dry_run:

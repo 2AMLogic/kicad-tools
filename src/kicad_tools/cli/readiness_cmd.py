@@ -98,6 +98,8 @@ from .board_readiness import (
     declared_readiness_layout,
     read_readiness,
     readiness_input_hash,
+    readiness_input_hash_matches,
+    validate_source_pcb,
 )
 from .format_options import FORMAT_JSON, add_format_flag, emit_json, stdout_to_stderr_when
 from .kicad_toolchain import (
@@ -118,6 +120,8 @@ from .known_issues import (
 )
 
 if TYPE_CHECKING:
+    from kicad_tools.audit import IsolationStatus
+    from kicad_tools.config import DeclaredHvState
     from kicad_tools.export.project_identity import ArchiveLayout
 
 logger = logging.getLogger(__name__)
@@ -489,6 +493,7 @@ def _run_export(
             include_pnp=assembly,
             emit_drc_constraints=False,
             net_class_map_path=net_class_map,
+            archive_current_paths=False,
             project_root=project_root,
             merge_lcsc_from=merge_lcsc_from,
             gerber_source_date_epoch=_readiness_gerber_epoch(),
@@ -998,6 +1003,11 @@ class ReadinessOptions:
     hv_material_group: str = "IIIa"
     # Voltage-map census mode (issue #8570): same engine/waivers as ``kct creepage``.
     hv_voltage_map: Path | None = None
+    # Named installation states (Issue #10782): ``[[readiness.hv_state]]``
+    # entries the project declares, each reviewed under its own voltage map.
+    # Non-empty only with no ``hv_voltage_map``; the HV gate then audits every
+    # state and passes only when all of them do.
+    hv_states: tuple[DeclaredHvState, ...] = ()
     hv_waive_same_footprint: bool = False
     hv_waive_attach_zone: bool = False
     fill_tolerance_mm2: float = DEFAULT_FILL_TOLERANCE_MM2
@@ -1310,10 +1320,46 @@ def resolve_options(args: argparse.Namespace) -> tuple[ReadinessOptions | None, 
         return None, _outside_root_message(
             str(voltage_map), "voltage map", project_root is not None
         )
+
+    # Issue #10782: named installation states declared in the project TOML.
+    # They name every required map, so a --voltage-map beside them would be a
+    # second, silently kept-or-dropped source: refuse the combination.
+    from kicad_tools.config import ConfigError, find_readiness_hv_states
+
+    try:
+        declared = find_readiness_hv_states(pcb.parent)
+    except ConfigError as exc:
+        return None, str(exc)
+    states: tuple[DeclaredHvState, ...] = ()
+    if declared is not None:
+        declared_states, declared_by = declared
+        states = tuple(declared_states)
+        if voltage_map is not None:
+            return None, (
+                f"--voltage-map cannot be combined with the [readiness] hv_state declarations in "
+                f"{declared_by.name}; the declared states name every required map. Drop the flag "
+                "or remove the declarations."
+            )
+        if args.hv_standard is None or args.hv_pollution_degree is None:
+            return None, (
+                "[readiness] hv_state declarations require --hv-standard and "
+                "--hv-pollution-degree; the per-pair requirement is derived from an IEC table."
+            )
+        for state in states:
+            if not state.voltage_map.is_file():
+                return None, (
+                    f"[readiness] hv_state '{state.name}' voltage map not found: {state.voltage_map}"
+                )
+            if not state.voltage_map.is_relative_to(boundary):
+                return None, _outside_root_message(
+                    str(state.voltage_map),
+                    f"voltage map of hv_state '{state.name}'",
+                    project_root is not None,
+                )
     if (
         getattr(args, "hv_waive_same_footprint", False)
         or getattr(args, "hv_waive_attach_zone", False)
-    ) and (voltage_map is None or args.hv_standard is None):
+    ) and ((voltage_map is None and not states) or args.hv_standard is None):
         return None, (
             "--waive-same-footprint / --waive-attach-zone require --voltage-map and --hv-standard"
         )
@@ -1402,6 +1448,7 @@ def resolve_options(args: argparse.Namespace) -> tuple[ReadinessOptions | None, 
             hv_pollution_degree=args.hv_pollution_degree,
             hv_material_group=args.hv_material_group,
             hv_voltage_map=voltage_map,
+            hv_states=states,
             hv_waive_same_footprint=bool(getattr(args, "hv_waive_same_footprint", False)),
             hv_waive_attach_zone=bool(getattr(args, "hv_waive_attach_zone", False)),
             fill_tolerance_mm2=float(args.fill_tolerance),
@@ -1994,6 +2041,8 @@ def _current_board_check_args(
 ) -> list[str]:
     """Use staged paths for checking and project-relative paths for the recorded invocation."""
     extra = list(options.check_args)
+    if relative_to is not None:
+        extra = list(_map_explicit_current_paths(extra, lambda path: path.relative_to(relative_to)))
     for flag, path in (
         ("--schematic", options.schematic),
         ("--net-class-map", None if options.net_class_map_implicit else options.net_class_map),
@@ -2441,6 +2490,94 @@ def _introduced_warning_counts(
     return (dict(sorted(counts.items())), _warning_counts(old)), None
 
 
+def _reviewed_spacing_rows(report: dict) -> list[tuple[str, str, float, float]]:
+    """Return the identified, measured assembly gaps, preserving duplicate findings."""
+    rows = []
+    for item in report.get("violations", []):
+        if not isinstance(item, dict) or item.get("rule_id") != "tht_smd_spacing":
+            continue
+        if item.get("severity") == "info":
+            continue
+        key, evidence = item.get("key"), item.get("evidence_hash")
+        actual, required = item.get("actual_value"), item.get("required_value")
+        if not isinstance(actual, (int, float)) or not isinstance(required, (int, float)):
+            return []
+        if (
+            item.get("severity") != "warning"
+            or item.get("status") != "warning"
+            or item.get("waived") is not False
+            or not isinstance(key, str)
+            or not key
+            or not isinstance(evidence, str)
+            or not evidence
+            or any(isinstance(v, bool) or not math.isfinite(v) for v in (actual, required))
+        ):
+            return []
+        rows.append((key, evidence, actual, required))
+    return sorted(rows)
+
+
+def _matches_packaged_spacing_review(options: ReadinessOptions, current: dict) -> bool:
+    """Verify the prior assembly review against its receipt, manifest and measured gaps."""
+    receipt = read_readiness(options.board_dir, layout=readiness_layout(options))
+    if (
+        receipt.get("status") != "ready"
+        or receipt.get("mode") != "assembly"
+        or receipt.get("manufacturer") != options.manufacturer
+        or current.get("manufacturer") != options.manufacturer
+        or not any(c["name"] == "warning_review" for c in receipt.get("checks", []))
+    ):
+        return False
+    manifest_path = options.output_dir / "manifest.json"
+    try:
+        # read_readiness has checked the recorded input hashes, including the
+        # fab-profile sidecars. Require the selected PCB and the actual manifest.
+        validate_source_pcb(
+            receipt,
+            options.pcb.resolve(),
+            _input_base(options).resolve(),
+            _report_path(options).parent,
+        )
+        pcb_digest = receipt["inputs"][_rel(options, options.pcb)]
+        if _rel(options, manifest_path) not in receipt["inputs"]:
+            return False
+        manifest = _read_json(manifest_path)
+        acknowledged = manifest.get("acknowledged_warning_rules")
+        if (
+            manifest.get("mode") != "assembly"
+            or manifest.get("manufacturer") != options.manufacturer
+            or not isinstance(acknowledged, list)
+            or "tht_smd_spacing" not in acknowledged
+        ):
+            return False
+        record = manifest["files"]["kct-check.json"]
+        raw = (options.output_dir / "kct-check.json").read_bytes()
+        if record["size"] != len(raw) or record["sha256"] != hashlib.sha256(raw).hexdigest():
+            return False
+        saved = json.loads(raw)
+        if (
+            not isinstance(saved, dict)
+            or type(saved.get("layers")) is not int
+            or not isinstance(saved.get("copper_weights"), dict)
+            or current.get("pcb_sha256") != pcb_digest
+            or any(
+                saved[k] != current[k]
+                for k in ("manufacturer", "layers", "copper_weights", "pcb_sha256")
+            )
+        ):
+            return False
+        measured = _reviewed_spacing_rows(current)
+        reviewed_count = manifest["warning_counts_by_rule"]["tht_smd_spacing"]
+        return (
+            bool(measured)
+            and type(reviewed_count) is int
+            and reviewed_count == len(measured)
+            and measured == _reviewed_spacing_rows(saved)
+        )
+    except (OSError, ValueError, KeyError, TypeError, OverflowError):
+        return False
+
+
 def _gate_warning_review(
     options: ReadinessOptions, check_report: dict, engines: Engines | None = None
 ) -> tuple[CheckOutcome, dict[str, int]]:
@@ -2505,10 +2642,20 @@ def _gate_warning_review(
             ),
             counts,
         )
+    reused_spacing = (
+        options.operation == "verify"
+        and options.assembly
+        and "tht_smd_spacing" in counts
+        and "tht_smd_spacing" not in options.ack_warnings
+        and _matches_packaged_spacing_review(options, check_report)
+    )
+    accepted = (
+        options.ack_warnings | {"tht_smd_spacing"} if reused_spacing else options.ack_warnings
+    )
     unacknowledged = sorted(
         rule
         for rule, count in counts.items()
-        if count and rule in ASSEMBLY_AFFECTING_RULES and rule not in options.ack_warnings
+        if count and rule in ASSEMBLY_AFFECTING_RULES and rule not in accepted
     )
     if unacknowledged:
         named = ", ".join(f"{rule}={counts[rule]}" for rule in unacknowledged)
@@ -2545,6 +2692,8 @@ def _gate_warning_review(
         )
     acked = sorted(options.ack_warnings & set(counts))
     suffix = f" Acknowledged: {', '.join(acked)}." if acked else ""
+    if reused_spacing:
+        suffix += " The measured tht_smd_spacing findings match the reviewed manufacturing package."
     if introduced:
         suffix += (
             " Introduced since baseline (non-blocking): " + _format_warning_table(introduced) + "."
@@ -2572,19 +2721,28 @@ def _gate_hv_isolation(options: ReadinessOptions) -> CheckOutcome | None:
     file this gate trusts as input, so there is nothing that can go stale:
     every run recomputes the census from the current PCB and sidecar bytes.
 
-    Returns ``None`` for boards that declare no HV net class, so the check is
-    omitted entirely rather than recorded as a vacuous pass.
+    A project that declares ``[[readiness.hv_state]]`` installation states
+    (Issue #10782) is audited once per state under its own voltage map
+    (:func:`_gate_hv_states`); the single ``--voltage-map`` path keeps its
+    one-audit evidence document unchanged.
+
+    Boards with neither named states nor HV-class nets omit this check.
+    Verification also checks for states removed since the generated receipt.
     """
-    if options.net_class_map is None or not options.net_class_map.is_file():
-        return None
-    classes = _read_json(options.net_class_map)
+    class_map = options.net_class_map
+    classes = _read_json(class_map) if class_map is not None and class_map.is_file() else {}
     hv_nets = sorted(
         net
         for net, spec in classes.items()
         if isinstance(spec, dict)
         and str(spec.get("name", "")).strip().lower() == options.hv_net_class.strip().lower()
     )
-    if not hv_nets:
+    reference_error = None
+    try:
+        recorded = _recorded_hv_states(options)
+    except ValueError as exc:
+        recorded, reference_error = {}, str(exc)
+    if not hv_nets and not options.hv_states and not recorded:
         return None
 
     from kicad_tools.audit import check_isolation
@@ -2610,25 +2768,43 @@ def _gate_hv_isolation(options: ReadinessOptions) -> CheckOutcome | None:
             blockers=[f"Isolation audit could not load the checked PCB: {exc}"],
         )
 
-    status = check_isolation(
-        pcb,
-        options.pcb,
-        hv_net_class=options.hv_net_class,
-        net_class_map_path=options.net_class_map,
-        hv_min_mm=options.hv_min,
-        hv_standard=options.hv_standard,
-        hv_working_voltage=options.hv_working_voltage,
-        hv_pollution_degree=options.hv_pollution_degree,
-        hv_material_group=options.hv_material_group,
-        voltage_map_path=options.hv_voltage_map,
-        waive_same_footprint=options.hv_waive_same_footprint,
-        waive_attach_zone=options.hv_waive_attach_zone,
+    def audit(voltage_map: Path | None) -> IsolationStatus:
+        return check_isolation(
+            pcb,
+            options.pcb,
+            hv_net_class=options.hv_net_class,
+            net_class_map_path=options.net_class_map,
+            hv_min_mm=options.hv_min,
+            hv_standard=options.hv_standard,
+            hv_working_voltage=options.hv_working_voltage,
+            hv_pollution_degree=options.hv_pollution_degree,
+            hv_material_group=options.hv_material_group,
+            voltage_map_path=voltage_map,
+            waive_same_footprint=options.hv_waive_same_footprint,
+            waive_attach_zone=options.hv_waive_attach_zone,
+        )
+
+    class_map_hash = (
+        _sha256_file(class_map) if class_map is not None and class_map.is_file() else None
     )
+    if options.hv_states or recorded:
+        return _gate_hv_states(
+            options,
+            audit,
+            evidence_path,
+            evidence_rel,
+            net_class_map_sha256=class_map_hash,
+            hv_net_count=len(hv_nets),
+            recorded=recorded,
+            reference_error=reference_error,
+        )
+
+    status = audit(options.hv_voltage_map)
     evidence_path.write_text(
         json.dumps(
             {
                 "pcb_sha256": _sha256_file(options.pcb),
-                "net_class_map_sha256": _sha256_file(options.net_class_map),
+                "net_class_map_sha256": class_map_hash,
                 "hv_net_class": options.hv_net_class,
                 "hv_min_mm": options.hv_min,
                 "hv_standard": options.hv_standard,
@@ -2653,49 +2829,50 @@ def _gate_hv_isolation(options: ReadinessOptions) -> CheckOutcome | None:
         + "\n"
     )
 
+    verdict, detail, blockers = _isolation_verdict(status, len(hv_nets))
+    return CheckOutcome(
+        name="hv_isolation",
+        status=verdict,
+        evidence=evidence_rel,
+        detail=detail,
+        blockers=blockers,
+    )
+
+
+def _isolation_verdict(status: IsolationStatus, hv_net_count: int) -> tuple[str, str, list[str]]:
+    """``(check status, detail, blockers)`` for one isolation audit.
+
+    The one rule ladder every audit this gate runs goes through -- a single-map
+    receipt applies it to its one audit, a declared-states receipt to each
+    state (Issue #10782) -- so no state is judged by a laxer rule than the map
+    it replaces.
+    """
     if status.mains_suspected_unclassified:
-        return CheckOutcome(
-            name="hv_isolation",
-            status=FAILED,
-            evidence=evidence_rel,
-            detail=status.details,
-            blockers=[status.details],
-        )
+        return FAILED, status.details, [status.details]
     if not status.hv_present:
+        if not hv_net_count:
+            detail = "The state's voltage map resolved no HV nets on the checked PCB."
+            return NOT_RUN, detail, [detail]
         # The sidecar declares an HV class but the audited PCB resolved none —
         # a net-class-map/PCB mismatch (e.g. a sidecar left over from a
         # different board revision).  Never a silent skip once we got this far.
-        return CheckOutcome(
-            name="hv_isolation",
-            status=NOT_RUN,
-            evidence=evidence_rel,
-            detail=(
-                f"net-class-map declares {len(hv_nets)} HV net(s) but the audited "
-                "PCB resolved none; the sidecar may not match this board."
-            ),
-            blockers=[
+        return (
+            NOT_RUN,
+            f"net-class-map declares {hv_net_count} HV net(s) but the audited "
+            "PCB resolved none; the sidecar may not match this board.",
+            [
                 "HV net-class-map/PCB mismatch: the checked PCB resolves no HV "
                 "nets under the declared sidecar."
             ],
         )
     if status.could_not_verify:
-        return CheckOutcome(
-            name="hv_isolation",
-            status=NOT_RUN,
-            evidence=evidence_rel,
-            detail=status.details,
-            blockers=[f"Isolation audit could not verify: {status.details}"],
-        )
+        return NOT_RUN, status.details, [f"Isolation audit could not verify: {status.details}"]
     if not status.threshold_supplied:
-        return CheckOutcome(
-            name="hv_isolation",
-            status=NOT_RUN,
-            evidence=evidence_rel,
-            detail=(
-                f"{len(status.hv_nets)} HV net(s) present with no isolation "
-                "requirement specified (--hv-min / --hv-standard)."
-            ),
-            blockers=[
+        return (
+            NOT_RUN,
+            f"{len(status.hv_nets)} HV net(s) present with no isolation "
+            "requirement specified (--hv-min / --hv-standard).",
+            [
                 f"HV nets present ({', '.join(status.hv_nets[:5])}) but no isolation "
                 "requirement was supplied; pass --hv-standard (with "
                 "--hv-working-voltage/--hv-pollution-degree) or --hv-min, "
@@ -2703,18 +2880,194 @@ def _gate_hv_isolation(options: ReadinessOptions) -> CheckOutcome | None:
             ],
         )
     if not status.passed:
-        return CheckOutcome(
-            name="hv_isolation",
-            status=FAILED,
-            evidence=evidence_rel,
-            detail=status.details,
-            blockers=[f"HV isolation audit failed: {status.details}"],
+        return FAILED, status.details, [f"HV isolation audit failed: {status.details}"]
+    return PASSED, status.details, []
+
+
+def _recorded_hv_states(options: ReadinessOptions) -> dict[str, tuple[str, str]] | None:
+    """Read state names, map paths and digests from receipt-bound evidence.
+
+    None means there is no generated receipt to compare. An existing receipt
+    without named states supplies an empty reference. Unreadable receipts and
+    unbound evidence cannot establish a reference for verification.
+    """
+    if options.operation != "verify":
+        return None
+    try:
+        receipt = json.loads(_report_path(options).read_bytes())
+    except FileNotFoundError:
+        return None
+    except (OSError, ValueError) as exc:
+        raise ValueError("generated readiness receipt is unreadable or malformed") from exc
+    if not isinstance(receipt, dict) or not receipt:
+        raise ValueError("generated readiness receipt is malformed")
+    evidence = receipt.get("evidence")
+    rel = evidence.get("hv_isolation") if isinstance(evidence, dict) else None
+    if rel is None:
+        return {}
+    base = _input_base(options).resolve()
+    if (
+        not isinstance(rel, str)
+        or Path(rel).is_absolute()
+        or ".." in Path(rel).parts
+        or "\\" in rel
+    ):
+        raise ValueError("generated receipt has an invalid HV evidence path")
+    path = (base / rel).resolve()
+    if not path.is_relative_to(base):
+        raise ValueError("generated receipt HV evidence path leaves the package")
+    try:
+        raw = path.read_bytes()
+    except OSError as exc:
+        raise ValueError("generated receipt HV evidence is unreadable") from exc
+    inputs = receipt.get("inputs")
+    if not isinstance(inputs, dict) or not readiness_input_hash_matches(rel, raw, inputs.get(rel)):
+        raise ValueError("HV evidence does not match the generated receipt's input hash")
+    try:
+        document = json.loads(raw)
+    except ValueError as exc:
+        raise ValueError("generated receipt HV evidence is malformed") from exc
+    states = document.get("states", []) if isinstance(document, dict) else None
+    if not isinstance(states, list):
+        raise ValueError("generated receipt HV state evidence is malformed")
+    external = receipt.get("external_inputs", {})
+    if not isinstance(external, dict):
+        raise ValueError("generated receipt external input hashes are malformed")
+    recorded: dict[str, tuple[str, str]] = {}
+    for entry in states:
+        if not isinstance(entry, dict):
+            raise ValueError("generated receipt HV state is malformed")
+        name = entry.get("name")
+        voltage_map = entry.get("voltage_map")
+        digest = entry.get("voltage_map_sha256")
+        if (
+            not isinstance(name, str)
+            or not isinstance(voltage_map, str)
+            or not isinstance(digest, str)
+            or name in recorded
+        ):
+            raise ValueError("generated receipt HV state names or map bindings are invalid")
+        if digest not in (inputs.get(voltage_map), external.get(voltage_map)):
+            raise ValueError(f"generated receipt has no matching input hash for HV state '{name}'")
+        recorded[name] = (voltage_map, digest)
+    return recorded
+
+
+def _gate_hv_states(
+    options: ReadinessOptions,
+    audit: Callable[[Path | None], IsolationStatus],
+    evidence_path: Path,
+    evidence_rel: str,
+    *,
+    net_class_map_sha256: str | None,
+    hv_net_count: int,
+    recorded: dict[str, tuple[str, str]] | None,
+    reference_error: str | None,
+) -> CheckOutcome:
+    """Gate 4 for declared installation states (Issue #10782).
+
+    One audit per ``[[readiness.hv_state]]`` entry against the same checked
+    PCB and settings, one evidence document with one entry per state, one
+    verdict: every state must pass.  ``--verify`` additionally compares each
+    state's map hash with the generated receipt, so a map -- or a declaration
+    -- that changed since sign-off fails even when the drifted map would have
+    passed on its own.
+    """
+    binding = {
+        "pcb_sha256": _sha256_file(options.pcb),
+        "net_class_map_sha256": net_class_map_sha256,
+        "hv_net_class": options.hv_net_class,
+        "hv_min_mm": options.hv_min,
+        "hv_standard": options.hv_standard,
+        "hv_working_voltage": options.hv_working_voltage,
+        "hv_pollution_degree": options.hv_pollution_degree,
+        "hv_material_group": options.hv_material_group,
+        "waive_same_footprint": options.hv_waive_same_footprint,
+        "waive_attach_zone": options.hv_waive_attach_zone,
+    }
+    regenerate = "regenerate the package with --generate"
+    entries: list[dict[str, Any]] = []
+    detail_parts: list[str] = []
+    blockers: list[str] = []
+    for state in options.hv_states:
+        status = audit(state.voltage_map)
+        verdict, detail, reasons = _isolation_verdict(status, hv_net_count)
+        # Receipt inputs are board-local, or project-relative in a declared
+        # output layout. A sibling uses the project-relative external_inputs key.
+        base = _input_base(options)
+        if not state.voltage_map.is_relative_to(base):
+            base = options.root
+        map_rel = state.voltage_map.relative_to(base).as_posix()
+        map_sha = _sha256_file(state.voltage_map)
+        drift = None
+        if recorded is not None:
+            expected = recorded.get(state.name)
+            if reference_error:
+                drift = reference_error
+            elif expected is None:
+                drift = "not recorded in the generated receipt"
+            elif expected[0] != map_rel:
+                drift = f"voltage map path changed since the generated receipt ({expected[0]} -> {map_rel})"
+            elif expected[1] != map_sha:
+                drift = f"voltage map changed since the generated receipt (sha256 {expected[1]} -> {map_sha})"
+            if drift is not None:
+                # Drift is a definite failure, whatever the drifted map's own audit said.
+                verdict = FAILED
+                detail = f"{detail.rstrip('.')}; {drift}"
+                blockers.append(f"HV state '{state.name}': {drift}; {regenerate}.")
+        entry: dict[str, Any] = {
+            "name": state.name,
+            "status": verdict,
+            "voltage_map": map_rel,
+            "voltage_map_sha256": map_sha,
+            **binding,
+            "waived_count": status.waived_count,
+            "gate_passed": status.passed if status.threshold_supplied else None,
+            "isolation": status.to_dict(),
+        }
+        if recorded is not None:
+            entry["drift"] = drift
+        entries.append(entry)
+        detail_parts.append(f"{state.name}: {verdict} - {detail}")
+        blockers.extend(f"HV state '{state.name}': {reason}" for reason in reasons)
+
+    declaration_drift: list[str] = []
+    if recorded is not None:
+        if reference_error:
+            declaration_drift.append(reference_error)
+        elif not recorded:
+            declaration_drift.append("generated receipt recorded no HV state evidence")
+        declaration_drift.extend(
+            f"generated receipt covered HV state '{name}' that the project no longer declares"
+            for name in sorted(set(recorded) - {state.name for state in options.hv_states})
         )
+    blockers.extend(f"{finding}; {regenerate}." for finding in declaration_drift)
+
+    verdicts = [entry["status"] for entry in entries]
+    if FAILED in verdicts or declaration_drift:
+        overall = FAILED
+    elif NOT_RUN in verdicts:
+        overall = NOT_RUN
+    else:
+        overall = PASSED
+    detail_text = f"{len(entries)} HV state(s): " + "; ".join(detail_parts)
+    if declaration_drift:
+        detail_text += " " + "; ".join(declaration_drift) + "."
+    evidence: dict[str, Any] = {
+        **binding,
+        "gate_passed": overall == PASSED,
+        "waived_count": sum(entry["waived_count"] for entry in entries),
+        "states": entries,
+    }
+    if recorded is not None:
+        evidence["declaration_drift"] = declaration_drift
+    evidence_path.write_text(json.dumps(evidence, indent=2, sort_keys=True) + "\n")
     return CheckOutcome(
         name="hv_isolation",
-        status=PASSED,
+        status=overall,
         evidence=evidence_rel,
-        detail=status.details,
+        detail=detail_text,
+        blockers=blockers,
     )
 
 
@@ -2982,8 +3335,14 @@ def _external_dependencies(options: ReadinessOptions) -> list[Path]:
     sources = set(_required_sources(options))
     if options.net_class_map is not None:
         sources.add(options.net_class_map.resolve())
+    for path in (_archive_current_paths_source(options), _archive_reinforcement_source(options)):
+        if path is not None:
+            sources.add(path.resolve())
     if options.schematic_spec is not None:
         sources.add(options.schematic_spec)
+    # Declared-state voltage maps (Issue #10782) are staged like the sidecar so
+    # the candidate audits the same bytes the release binds.
+    sources.update(state.voltage_map for state in options.hv_states)
     return sorted(p for p in sources if not p.is_relative_to(board))
 
 
@@ -3033,6 +3392,7 @@ def _normalize_project_archive(options: ReadinessOptions) -> None:
     names both files.
     """
     from kicad_tools.export.project_identity import ProjectIdentityError
+    from kicad_tools.pcb.reinforcement_sidecar import SIDECAR_SUFFIX
 
     archive = options.output_dir / "kicad_project.zip"
     if not archive.is_file():
@@ -3097,6 +3457,36 @@ def _normalize_project_archive(options: ReadinessOptions) -> None:
     # beside the delivered board without changing the root of the project ZIP.
     if options.net_class_map is not None and layout.net_class_map_member not in rebuilt:
         rebuilt[layout.net_class_map_member] = options.net_class_map.read_bytes()
+    from kicad_tools.router.current_paths import current_paths_sidecar_candidates
+
+    current_paths = _archive_current_paths_source(options)
+    path_members = [
+        path.as_posix()
+        for board_name in (layout.names[board], layout.checked(board))
+        for path in current_paths_sidecar_candidates(board_name)
+        if path.as_posix() in rebuilt
+    ]
+    if path_members:
+        # Move the effective archived bytes. Verification must still detect
+        # stale declarations instead of silently replacing them from disk.
+        data = rebuilt[path_members[0]]
+        for member in set(path_members):
+            del rebuilt[member]
+        rebuilt[layout.current_paths_member] = data
+    elif current_paths is not None:
+        rebuilt[layout.current_paths_member] = current_paths.read_bytes()
+    wire_source = _archive_reinforcement_source(options)
+    checked_wire = layout.checked(board) + SIDECAR_SUFFIX
+    delivered_wire = layout.names[board] + SIDECAR_SUFFIX
+    if checked_wire != delivered_wire and checked_wire in rebuilt:
+        if delivered_wire in rebuilt:
+            raise ProjectIdentityError(
+                f"kicad_project.zip contains both reinforcement records {checked_wire} "
+                f"and {delivered_wire}"
+            )
+        rebuilt[delivered_wire] = rebuilt.pop(checked_wire)
+    if wire_source is not None and delivered_wire not in rebuilt:
+        rebuilt[delivered_wire] = wire_source.read_bytes()
     if layout.record is not None:
         rebuilt[layout.record_name] = layout.record
     else:
@@ -3145,6 +3535,11 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
     project-local library member missing from the zip, one extra line says the
     bundle predates the exporter writing them (#8749). Pass/fail is unchanged.
     """
+    from kicad_tools.pcb.reinforcement_sidecar import SIDECAR_SUFFIX
+    from kicad_tools.router.current_paths import (
+        CURRENT_PATHS_SIDECAR_BASENAME,
+        current_paths_sidecar_candidates,
+    )
     from kicad_tools.sidecars import net_class_map_sidecar_candidates
 
     archive = options.output_dir / "kicad_project.zip"
@@ -3164,23 +3559,50 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
             # a legacy archive that retains the checked PCB basename.
             pcb = options.pcb.resolve()
             board_member = layout.names[pcb] if layout.names[pcb] in names else layout.checked(pcb)
-            member = next(
+            wire_member = board_member + SIDECAR_SUFFIX
+            selected: dict[str, str | None] = {}
+            for label, candidates, source in (
                 (
-                    path.as_posix()
-                    for path in net_class_map_sidecar_candidates(board_member)
-                    if path.as_posix() in names
+                    "net-class map",
+                    net_class_map_sidecar_candidates(board_member),
+                    options.net_class_map,
                 ),
-                None,
-            )
-            if options.net_class_map is None:
-                if member is not None:
-                    problems.append(f"{member} inside kicad_project.zip has no checked source")
-            elif member is None:
-                problems.append(f"No net-class map for {board_member} in kicad_project.zip")
-            elif zf.read(member) != options.net_class_map.read_bytes():
-                problems.append(
-                    f"{member} inside kicad_project.zip differs from the checked source"
+                (
+                    "current-path declarations",
+                    current_paths_sidecar_candidates(board_member),
+                    _archive_current_paths_source(options),
+                ),
+                (
+                    "reinforcement record",
+                    [Path(wire_member)],
+                    _archive_reinforcement_source(options),
+                ),
+            ):
+                member = next(
+                    (p.as_posix() for p in candidates if p.as_posix() in names),
+                    None,
                 )
+                selected[label] = member
+                if source is None:
+                    if member is not None:
+                        problems.append(f"{member} inside kicad_project.zip has no checked source")
+                elif member is None:
+                    problems.append(f"No {label} for {board_member} in kicad_project.zip")
+                elif zf.read(member) != source.read_bytes():
+                    problems.append(
+                        f"{member} inside kicad_project.zip differs from the checked source"
+                    )
+            for name in names:
+                if name.endswith(".kicad_pcb" + SIDECAR_SUFFIX) and name != wire_member:
+                    problems.append(f"{name} inside kicad_project.zip has no checked source")
+            declared = selected["current-path declarations"]
+            for name in names:
+                basename = name.rsplit("/", 1)[-1]
+                if name != declared and (
+                    basename == CURRENT_PATHS_SIDECAR_BASENAME
+                    or basename.endswith("." + CURRENT_PATHS_SIDECAR_BASENAME)
+                ):
+                    problems.append(f"{name} inside kicad_project.zip has no checked source")
             delivered_layout = False
             checked_layout: list[str] = []
             for source in sorted(sources):
@@ -3242,6 +3664,50 @@ def _verify_project_provenance(options: ReadinessOptions) -> list[str]:
     return problems
 
 
+def _archive_reinforcement_source(options: ReadinessOptions) -> Path | None:
+    """The selected PCB's wire inventory, within its project boundary."""
+    from kicad_tools.pcb.reinforcement_sidecar import sidecar_path
+
+    path = sidecar_path(options.pcb)
+    if not path.is_file():
+        return None
+    if not path.resolve().is_relative_to(options.root):
+        raise ValueError(f"Reinforcement record {path} resolves outside {options.root}")
+    return path
+
+
+def _archive_current_paths_source(options: ReadinessOptions) -> Path | None:
+    """Use the check gate's selection within the declared project boundary."""
+    path = _cleanup_current_paths_sidecar(options)
+    if path is not None:
+        if not path.resolve().is_relative_to(options.root):
+            raise ValueError(f"Current paths {path} resolves outside {options.root}")
+        if not path.is_file():
+            raise ValueError(f"Current paths {path} is not a file")
+    return path
+
+
+def _explicit_current_paths_arg(args: Sequence[str]) -> tuple[int, Path] | None:
+    """Locate the effective explicit filename in either argparse spelling."""
+    for index in reversed(range(len(args))):
+        if index and args[index - 1] == "--current-paths":
+            return index, Path(args[index]).resolve()
+        if args[index].startswith("--current-paths="):
+            return index, Path(args[index].removeprefix("--current-paths=")).resolve()
+    return None
+
+
+def _map_explicit_current_paths(
+    args: Sequence[str], map_path: Callable[[Path], Path]
+) -> tuple[str, ...]:
+    explicit = _explicit_current_paths_arg(args)
+    if explicit is None:
+        return tuple(args)
+    index, path = explicit
+    prefix = "--current-paths=" if args[index].startswith("--current-paths=") else ""
+    return (*args[:index], prefix + str(map_path(path)), *args[index + 1 :])
+
+
 def _cleanup_current_paths_sidecar(options: ReadinessOptions) -> Path | None:
     """The current-paths sidecar the check gate would load, for prune (#9747).
 
@@ -3252,24 +3718,10 @@ def _cleanup_current_paths_sidecar(options: ReadinessOptions) -> Path | None:
     cleanup's prune step then applies the declared-current width test with
     the same declarations the very next gate audits.
     """
-    explicit: str | None = None
-    suppressed = False
-    tokens = list(options.check_args)
-    i = 0
-    while i < len(tokens):
-        token = tokens[i]
-        if token == "--current-paths" and i + 1 < len(tokens):
-            explicit = tokens[i + 1]
-            i += 2
-            continue
-        if token.startswith("--current-paths="):
-            explicit = token.split("=", 1)[1]
-        elif token == "--no-current-paths":
-            suppressed = True
-        i += 1
+    explicit = _explicit_current_paths_arg(options.check_args)
     if explicit is not None:
-        return Path(explicit).resolve()
-    if suppressed:
+        return explicit[1]
+    if "--no-current-paths" in options.check_args:
         return None
     from kicad_tools.router.current_paths import discover_current_paths_sidecar
 
@@ -4515,7 +4967,12 @@ def _hashable_inputs(options: ReadinessOptions) -> list[Path]:
         options.schematic,
         options.project,
         options.net_class_map,
+        _archive_current_paths_source(options),
+        _archive_reinforcement_source(options),
         options.hv_voltage_map,
+        # Every declared state's map is evidence (Issue #10782): the receipt's
+        # ``inputs`` bind each one, so a consumer sees any state's drift.
+        *(state.voltage_map for state in options.hv_states),
         options.schematic_spec,
     ):
         if candidate is not None and candidate.is_file():
@@ -4684,6 +5141,43 @@ def _cpl_rotation_state(options: ReadinessOptions) -> tuple[Any, str | None]:
     return review, None
 
 
+def _verify_cpl_centers(
+    expected: dict[str, tuple[float, float]],
+    columns: list[str],
+    rows: list[list[str]],
+    ref_col: int,
+) -> list[str]:
+    """Compare declared component centres in the retained CPL output frame."""
+    if not expected:
+        return []
+    xy_cols = next(
+        (
+            (columns.index(x), columns.index(y))
+            for x, y in (("mid x", "mid y"), ("posx", "posy"))
+            if x in columns and y in columns
+        ),
+        None,
+    )
+    if xy_cols is None:
+        return ["CPL is missing coordinates for placements with declared footprint centers"]
+    retained = {row[ref_col].strip(): row for row in rows if ref_col < len(row)}
+    problems = []
+    for ref, xy in expected.items():
+        row = retained.get(ref, [])
+        try:
+            matches = all(
+                float(row[col].strip().removesuffix("mm")) == float(f"{value:.4f}")
+                for col, value in zip(xy_cols, xy, strict=True)
+            )
+        except (IndexError, ValueError):
+            matches = False
+        if not matches:
+            problems.append(
+                f"CPL position for {ref} must be ({xy[0]:.4f}, {xy[1]:.4f}) mm; regenerate the bundle"
+            )
+    return problems
+
+
 def _verify_cpl_rotations(options: ReadinessOptions) -> list[str]:
     """Compare the retained CPL with project overrides and previewed catalog offsets."""
     from kicad_tools.export.rotation_overrides import SOURCE_CATALOG, SOURCE_GLOB
@@ -4698,7 +5192,7 @@ def _verify_cpl_rotations(options: ReadinessOptions) -> list[str]:
     if review is None:
         return []
     reviewed_parts = [entry for entry in review.applied if entry["source"] != SOURCE_GLOB]
-    if not reviewed_parts:
+    if not reviewed_parts and not review.cpl_centers_mm:
         return []
     cpl = next(iter(sorted(options.output_dir.glob("cpl*.csv"))), None)
     if cpl is None:
@@ -4709,14 +5203,14 @@ def _verify_cpl_rotations(options: ReadinessOptions) -> list[str]:
         (lowered.index(n) for n in ("designator", "reference", "ref") if n in lowered), 0
     )
     rot_col = next((lowered.index(n) for n in ("rotation", "rot") if n in lowered), None)
+    problems = _verify_cpl_centers(review.cpl_centers_mm, lowered, rows, ref_col)
     if rot_col is None:
-        return []
+        return problems
     retained = {
         row[ref_col].strip(): row[rot_col].strip()
         for row in rows
         if max(ref_col, rot_col) < len(row)
     }
-    problems: list[str] = []
     for entry in reviewed_parts:
         ref = entry["reference"]
         expected = f"{review.rotations[ref]:.1f}"
@@ -5158,6 +5652,11 @@ def run_readiness(options: ReadinessOptions, engines: Engines | None = None) -> 
                 return None
             return candidate_source_root / path.resolve().relative_to(source_root)
 
+        def remap_required(path: Path) -> Path:
+            remapped = remap(path)
+            assert remapped is not None  # only a None input maps to None
+            return remapped
+
         diagnostic_source = None
         try:
             if options.output_root is not None:
@@ -5172,6 +5671,7 @@ def run_readiness(options: ReadinessOptions, engines: Engines | None = None) -> 
                 )
             staged = replace(
                 options,
+                check_args=_map_explicit_current_paths(options.check_args, remap_required),
                 board_dir=candidate,
                 project_root=candidate_source_root,
                 declared_project_root=candidate_root if options.declared_project_root else None,
@@ -5183,6 +5683,10 @@ def run_readiness(options: ReadinessOptions, engines: Engines | None = None) -> 
                 output_root=remap(options.output_root),
                 net_class_map=remap(options.net_class_map),
                 hv_voltage_map=remap(options.hv_voltage_map),
+                hv_states=tuple(
+                    replace(state, voltage_map=remap_required(state.voltage_map))
+                    for state in options.hv_states
+                ),
                 evidence_dir=staged_evidence,
             )
             copied = _snapshot_inventory(candidate)

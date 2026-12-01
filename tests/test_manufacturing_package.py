@@ -1,6 +1,7 @@
 """Tests for the manufacturing package generator."""
 
 import csv
+import errno
 import io
 import json
 import logging
@@ -395,6 +396,50 @@ class TestManufacturingResult:
         result = ManufacturingResult(output_dir=tmp_path)
         assert result.all_files == []
 
+    def test_existing_positional_results_and_simulation_share_the_manifest(self, tmp_path):
+        purchasing = tmp_path / "purchasing.json"
+        declaration = tmp_path / "simulation" / "declaration.json"
+        declaration.parent.mkdir()
+        purchasing.write_text("[]")
+        declaration.write_text("{}")
+        clearance = {"minimum_clearance_mm": 0.4}
+        reviewed = {"pcb_sha256": "1" * 64}
+        simulation = {"cases": []}
+        # The original positional layout extends through reviewed_copper on main.
+        result = ManufacturingResult(
+            tmp_path,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            [],
+            [],
+            [],
+            [],
+            [],
+            None,
+            None,
+            None,
+            None,
+            clearance,
+            purchasing,
+            ["front panel gasket"],
+            reviewed,
+            simulation=simulation,
+            simulation_paths=[declaration],
+        )
+        assert result.reinforcement_clearance == clearance
+        assert result.purchasing_path == purchasing
+        assert result.purchasing_pending == ["front panel gasket"]
+        assert set(result.all_files) == {purchasing, declaration}
+        manifest = _build_manifest(result, tmp_path / "board.kicad_pcb", "jlcpcb")
+        assert manifest["reviewed_copper"] == reviewed
+        assert manifest["simulation"] == simulation
+        assert set(manifest["files"]) == {"purchasing.json", "simulation/declaration.json"}
+
     def test_all_files_includes_everything(self, tmp_path):
         from kicad_tools.export.assembly import AssemblyPackageResult
 
@@ -754,6 +799,43 @@ class TestManufacturingPackageDryRun:
         assert result.assembly_result.bom_path is None
         assert result.report_path is None
         assert result.project_zip_path is None
+
+    @pytest.mark.parametrize(
+        "spelling,expected",
+        [
+            ("jlcpcb", "jlcpcb"),
+            ("jlc", "jlc"),
+            ("JLC", "jlc"),
+            (" JLC ", "jlc"),
+            ("\tJLC\n", "jlc"),
+        ],
+    )
+    def test_manufacturer_is_stripped_and_lowercased(self, tmp_path, spelling, expected):
+        """Surrounding whitespace never becomes part of the recorded identity (Issue #11125)."""
+        pcb_path = tmp_path / "board.kicad_pcb"
+        pcb_path.write_text("(kicad_pcb)")
+
+        pkg = ManufacturingPackage(pcb_path=pcb_path, manufacturer=spelling)
+
+        assert pkg.manufacturer == expected
+
+    def test_dry_run_padded_manufacturer_reports_the_unpadded_paths(self, tmp_path):
+        """A padded ``--mfr`` leaves no whitespace in the reported BOM/CPL names."""
+        pcb_path = tmp_path / "board.kicad_pcb"
+        pcb_path.write_text("(kicad_pcb)")
+
+        def paths(manufacturer):
+            pkg = ManufacturingPackage(pcb_path=pcb_path, manufacturer=manufacturer)
+            result = pkg.export(tmp_path / "out", dry_run=True)
+            assert result.success, result.errors
+            return result.assembly_result.bom_path, result.assembly_result.pnp_path
+
+        padded = paths(" JLC ")
+
+        for path in padded:
+            assert path is not None
+            assert path.name == path.name.strip()
+        assert padded == paths("jlc")
 
 
 class TestManufacturingPackageExport:
@@ -3965,3 +4047,1588 @@ class TestPurchasingList:
         assert "R1 pad 1" in gnd_err
         assert "GND and VCC" in gnd_err
         assert not fresh.exists()
+
+
+#: Board 00's R1.1 (VCC) and R1.2 (LED_ANODE) stand in for the controller's two
+#: landings (Issue #11188); SW1 is a wire land a terminal map still checks.
+HARNESS_LAND = """\
+(kicad_pcb
+  (version 20241229)
+  (generator "kct")
+  (general (thickness 1.6))
+  (paper "A4")
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+  (net 1 "VCC")
+  (net 2 "LED_ANODE")
+  (net 3 "VDD_CTRL")
+  (footprint "Resistor_SMD:R_0603"
+    (layer "F.Cu")
+    (uuid "00000000-0000-0000-0000-00000000000c1")
+    (at 25 20)
+    (property "Reference" "R1" (at 0 -1.5 0) (layer "F.SilkS") (uuid "00000000-0000-0000-0000-00000000000c2"))
+    (pad "1" smd roundrect (at -0.75 0) (size 0.8 0.75) (layers "F.Cu" "F.Paste" "F.Mask") (net 1 "VCC"))
+    (pad "2" smd roundrect (at 0.75 0) (size 0.8 0.75) (layers "F.Cu" "F.Paste" "F.Mask") (net 2 "LED_ANODE"))
+  )
+  (footprint "Connector:WireLand_2pin"
+    (layer "F.Cu")
+    (uuid "00000000-0000-0000-0000-00000000000c3")
+    (at 45 20)
+    (property "Reference" "SW1" (at 0 -1.5 0) (layer "F.SilkS") (uuid "00000000-0000-0000-0000-00000000000c4"))
+    (pad "1" thru_hole rect (at -2.5 0) (size 1.7 1.7) (drill 1)
+      (layers "*.Cu" "*.Mask") (net 3 "VDD_CTRL"))
+  )
+)
+"""
+
+
+def harness_wire(first, second):
+    """One ``harness.wires`` entry as YAML, for the Issue #11188 declarations below."""
+    return f"    - ends:\n        - {{{first}}}\n        - {{{second}}}\n"
+
+
+class TestHarnessWireList:
+    """The point-to-point wire list between purchased parts (Issue #11188)."""
+
+    # Synthetic purchasing identifiers only: nothing here names a real product.
+    CUTOUT_ROW = (
+        "  - id: cutout\n"
+        "    description: Normally closed manual-reset thermal cutout\n"
+        "    quantity: 1\n"
+        "    manufacturer: Example Thermal Co\n"
+        "    mpn: SYN-THERMO-1\n"
+        "    terminals:\n"
+        '      - {terminal: "1", harness: true}\n'
+        '      - {terminal: "2", harness: true}\n'
+    )
+    RESISTOR_ROW = (
+        "  - id: resistor\n"
+        "    description: Chassis resistor, wire wound\n"
+        "    quantity: 1\n"
+        "    manufacturer: Example Resistor Co\n"
+        "    mpn: SYN-CHASSIS-R-1\n"
+        "    terminals:\n"
+        '      - {terminal: "1", harness: true}\n'
+        '      - {terminal: "2", harness: true}\n'
+    )
+    HEATSINK_ROW = (
+        "  - id: heatsink\n"
+        "    description: Heatsink for the controller\n"
+        "    quantity: 1\n"
+        "    manufacturer: Example Thermal Co\n"
+        "    mpn: SYN-HS-1\n"
+        "    terminals:\n"
+        "      - {terminal: earth, harness: true}\n"
+    )
+    RECEPTACLE_ROW = "  - description: Receptacle housing\n    quantity: 2\n    pending: keying still to be chosen\n"
+    ROWS = CUTOUT_ROW + RESISTOR_ROW + HEATSINK_ROW + RECEPTACLE_ROW
+    #: The same four purchases with no harness terminals: the control.
+    PLAIN_ROWS = (
+        "  - description: Normally closed manual-reset thermal cutout\n"
+        "    quantity: 1\n    manufacturer: Example Thermal Co\n    mpn: SYN-THERMO-1\n"
+        "  - description: Chassis resistor, wire wound\n"
+        "    quantity: 1\n    manufacturer: Example Resistor Co\n    mpn: SYN-CHASSIS-R-1\n"
+        "  - description: Heatsink for the controller\n"
+        "    quantity: 1\n    manufacturer: Example Thermal Co\n    mpn: SYN-HS-1\n"
+        + RECEPTACLE_ROW
+    )
+
+    TO_CUTOUT = harness_wire('ref: R1, pad: "1", net: VCC', 'item: cutout, terminal: "1"')
+    MIDDLE = harness_wire('item: cutout, terminal: "2"', 'item: resistor, terminal: "1"')
+    FROM_RESISTOR = harness_wire(
+        'item: resistor, terminal: "2"', 'ref: R1, pad: "2", net: LED_ANODE'
+    )
+    EARTH_BOND = harness_wire("item: heatsink, terminal: earth", "chassis: protective-earth")
+    CHASSIS = "  chassis:\n    - name: protective-earth\n      description: M4 earth stud on the chassis\n"
+    SERIES = (
+        "  series:\n    - name: Fused line through the cutout and the resistor\n      path:\n"
+        '        - {ref: R1, pad: "1"}\n        - {item: cutout}\n'
+        '        - {item: resistor}\n        - {ref: R1, pad: "2"}\n'
+    )
+    PATH_NAME = "series path 'Fused line through the cutout and the resistor'"
+    #: What the export freezes, in the declaration's order (minus its checksum).
+    PER_BOARD = {
+        "schema_version": 1,
+        "parts": [
+            {
+                "item": "cutout",
+                "description": "Normally closed manual-reset thermal cutout",
+                "per_board": 1,
+                "refs": [],
+                "status": "selected",
+                "manufacturer": "Example Thermal Co",
+                "mpn": "SYN-THERMO-1",
+                "terminals": ["1", "2"],
+            },
+            {
+                "item": "resistor",
+                "description": "Chassis resistor, wire wound",
+                "per_board": 1,
+                "refs": [],
+                "status": "selected",
+                "manufacturer": "Example Resistor Co",
+                "mpn": "SYN-CHASSIS-R-1",
+                "terminals": ["1", "2"],
+            },
+            {
+                "item": "heatsink",
+                "description": "Heatsink for the controller",
+                "per_board": 1,
+                "refs": [],
+                "status": "selected",
+                "manufacturer": "Example Thermal Co",
+                "mpn": "SYN-HS-1",
+                "terminals": ["earth"],
+            },
+        ],
+        "chassis": [{"name": "protective-earth", "description": "M4 earth stud on the chassis"}],
+        "wires": [
+            {
+                "ends": [
+                    {"kind": "pcb", "ref": "R1", "pad": "1", "net": "VCC"},
+                    {"kind": "purchased", "item": "cutout", "terminal": "1"},
+                ]
+            },
+            {
+                "ends": [
+                    {"kind": "purchased", "item": "cutout", "terminal": "2"},
+                    {"kind": "purchased", "item": "resistor", "terminal": "1"},
+                ]
+            },
+            {
+                "ends": [
+                    {"kind": "purchased", "item": "resistor", "terminal": "2"},
+                    {"kind": "pcb", "ref": "R1", "pad": "2", "net": "LED_ANODE"},
+                ]
+            },
+            {
+                "ends": [
+                    {"kind": "purchased", "item": "heatsink", "terminal": "earth"},
+                    {"kind": "chassis", "name": "protective-earth"},
+                ]
+            },
+        ],
+        "series": [
+            {
+                "name": "Fused line through the cutout and the resistor",
+                "path": [
+                    {"kind": "pcb", "ref": "R1", "pad": "1"},
+                    {"kind": "purchased", "item": "cutout"},
+                    {"kind": "purchased", "item": "resistor"},
+                    {"kind": "pcb", "ref": "R1", "pad": "2"},
+                ],
+            }
+        ],
+    }
+
+    @classmethod
+    def _harness(cls, wires=(TO_CUTOUT, MIDDLE, FROM_RESISTOR, EARTH_BOND), series=True):
+        return (
+            "harness:\n"
+            + cls.CHASSIS
+            + "  wires:\n"
+            + "".join(wires)
+            + (cls.SERIES if series else "")
+        )
+
+    @classmethod
+    def _write_spec(cls, pcb, purchasing="", harness=""):
+        (pcb.parent / "project.kct").write_text(
+            "kct_version: '1.0'\nproject:\n  name: Charge controller\n" + purchasing + harness
+        )
+
+    @classmethod
+    def _land(cls, pcb, purchasing="", harness=""):
+        pcb.write_text(HARNESS_LAND)
+        cls._write_spec(pcb, purchasing, harness)
+
+    @staticmethod
+    def _export(monkeypatch, pcb, out_dir, **config):
+        from kicad_tools.export import assembly
+
+        monkeypatch.setattr(assembly.AssemblyPackage, "export", _fuse_assembly_export)
+        config = ManufacturingConfig(
+            include_report=False, preflight=PreflightConfig(skip_all=True), **config
+        )
+        pkg = ManufacturingPackage(pcb_path=pcb, manufacturer="jlcpcb", config=config)
+        return pkg, pkg.export(out_dir)
+
+    @staticmethod
+    def _manifest(result):
+        return json.loads(result.manifest_path.read_text())["files"]
+
+    @staticmethod
+    def _read_wire_list(path):
+        from kicad_tools.export.submission_plan import export_document_digest
+
+        document = json.loads(path.read_bytes())
+        checksum = document.pop("kct_export_sha256")
+        assert checksum == export_document_digest(document)
+        return document
+
+    @staticmethod
+    def _fabricator_files(result):
+        assembly_result = result.assembly_result
+        return [
+            (path.read_bytes(), TestHarnessWireList._manifest(result)[name])
+            for name, path in (
+                ("bom_jlcpcb.csv", assembly_result.bom_path),
+                ("cpl_jlcpcb.csv", assembly_result.pnp_path),
+            )
+        ]
+
+    def test_export_stages_the_wire_list_beside_the_purchasing_list(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness())
+        out = tmp_path / "out"
+        _, result = self._export(monkeypatch, local_symbol_project, out)
+
+        assert result.success, result.errors
+        path = out / "harness.json"
+        assert result.harness_path == path and result.harness_wires == 4
+        assert self._read_wire_list(path) == self.PER_BOARD
+        assert path in result.all_files
+        assert self._manifest(result)["harness.json"] == {
+            "sha256": _sha256_file(path),
+            "size": path.stat().st_size,
+        }
+        assert verify_manifest(result.manifest_path) == []
+        # The purchasing list is unchanged by the harness: it carries the four
+        # rows, and the harness terminals, which land nowhere, stay out of it.
+        assert TestPurchasingList._read_exported_list(result.purchasing_path) == {
+            "schema_version": 1,
+            "items": [
+                {
+                    "description": description,
+                    "per_board": 1,
+                    "refs": [],
+                    "status": "selected",
+                    "manufacturer": manufacturer,
+                    "mpn": mpn,
+                }
+                for description, manufacturer, mpn in (
+                    (
+                        "Normally closed manual-reset thermal cutout",
+                        "Example Thermal Co",
+                        "SYN-THERMO-1",
+                    ),
+                    ("Chassis resistor, wire wound", "Example Resistor Co", "SYN-CHASSIS-R-1"),
+                    ("Heatsink for the controller", "Example Thermal Co", "SYN-HS-1"),
+                )
+            ]
+            + [
+                {
+                    "description": "Receptacle housing",
+                    "per_board": 2,
+                    "refs": [],
+                    "status": "pending",
+                    "pending": "keying still to be chosen",
+                }
+            ],
+        }
+        readme = result.readme_path.read_text()
+        assert "harness.json" in readme and "Harness wire list" in readme
+        assert "4 wire(s)" in readme
+        summary = str(result)
+        assert "harness.json" in summary and "4 wire(s)" in summary
+
+    def test_off_board_wire_identifies_both_purchased_ends(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        """The assembler's instructions name each end of the cutout-to-resistor wire."""
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness())
+        _, result = self._export(monkeypatch, local_symbol_project, tmp_path / "out")
+        assert result.success, result.errors
+
+        middle = self._read_wire_list(result.harness_path)["wires"][1]["ends"]
+        assert middle == [
+            {"kind": "purchased", "item": "cutout", "terminal": "2"},
+            {"kind": "purchased", "item": "resistor", "terminal": "1"},
+        ]
+        parts = {part["item"]: part for part in self._read_wire_list(result.harness_path)["parts"]}
+        assert parts["cutout"]["mpn"] == "SYN-THERMO-1"
+        assert parts["resistor"]["mpn"] == "SYN-CHASSIS-R-1"
+        for supplementary in ("cutout", "resistor", "heatsink", "SYN-THERMO-1"):
+            for path in (
+                result.assembly_result.bom_path,
+                result.assembly_result.pnp_path,
+            ):
+                assert supplementary not in path.read_text(encoding="utf-8-sig").lower()
+
+    def test_harness_leaves_bom_and_cpl_byte_identical(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        self._land(local_symbol_project, "purchasing:\n" + self.PLAIN_ROWS)
+        _, control = self._export(monkeypatch, local_symbol_project, tmp_path / "control")
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness())
+        _, treated = self._export(monkeypatch, local_symbol_project, tmp_path / "treated")
+        assert control.success and treated.success, (control.errors, treated.errors)
+
+        assert self._fabricator_files(treated) == self._fabricator_files(control)
+        assert control.harness_path is None and not (tmp_path / "control" / "harness.json").exists()
+        assert "harness.json" not in self._manifest(control)
+
+    @pytest.mark.parametrize("project_zip", [False, True], ids=["direct", "published"])
+    def test_series_path_faults_identify_the_broken_requirement(
+        self, tmp_path, monkeypatch, local_symbol_project, project_zip
+    ):
+        """Removing the middle wire, or bypassing the cutout, each names the path."""
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness())
+        _, control = self._export(
+            monkeypatch, local_symbol_project, tmp_path / "control", include_project_zip=project_zip
+        )
+        assert control.success, control.errors
+
+        missing_middle = self._harness(wires=(self.TO_CUTOUT, self.FROM_RESISTOR, self.EARTH_BOND))
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, missing_middle)
+        _, broken = self._export(
+            monkeypatch, local_symbol_project, tmp_path / "missing", include_project_zip=project_zip
+        )
+        assert not broken.success
+        [error] = broken.errors
+        assert "project.kct" in error and "harness wire list" in error
+        assert (
+            f"{self.PATH_NAME} is broken between cutout and resistor: no harness wire joins them"
+            in error
+        )
+        assert not (tmp_path / "missing").exists()
+
+        bypass = harness_wire('ref: R1, pad: "1", net: VCC', 'ref: R1, pad: "2", net: LED_ANODE')
+        self._land(
+            local_symbol_project,
+            "purchasing:\n" + self.ROWS,
+            self._harness(
+                wires=(self.TO_CUTOUT, self.MIDDLE, self.FROM_RESISTOR, self.EARTH_BOND, bypass)
+            ),
+        )
+        _, shorted = self._export(
+            monkeypatch, local_symbol_project, tmp_path / "bypass", include_project_zip=project_zip
+        )
+        assert not shorted.success
+        # One fault: the earth bond beside the path is a separate connection.
+        [error] = shorted.errors
+        assert (
+            f"harness wire 5 (R1 pad 1 (VCC) to R1 pad 2 (LED_ANODE)) bypasses cutout, resistor "
+            f"in {self.PATH_NAME}" in error
+        )
+        assert not (tmp_path / "bypass").exists()
+
+    @pytest.mark.parametrize(
+        ("wires", "fault"),
+        [
+            (
+                (
+                    TO_CUTOUT,
+                    MIDDLE,
+                    FROM_RESISTOR,
+                    EARTH_BOND,
+                    harness_wire('item: cutout, terminal: "3"', "chassis: protective-earth"),
+                ),
+                "harness wire 5 ends at terminal '3' of item 'cutout' (purchasing row 1, "
+                "Normally closed manual-reset thermal cutout), which declares no such terminal",
+            ),
+            (
+                (
+                    TO_CUTOUT,
+                    MIDDLE,
+                    FROM_RESISTOR,
+                    EARTH_BOND,
+                    harness_wire("item: cutoff, terminal: 1", "chassis: protective-earth"),
+                ),
+                "harness wire 5 ends at item 'cutoff', which no purchasing row declares as its id",
+            ),
+            (
+                (
+                    TO_CUTOUT,
+                    MIDDLE,
+                    FROM_RESISTOR,
+                    EARTH_BOND,
+                    harness_wire("item: heatsink, terminal: earth", "chassis: pe"),
+                ),
+                "harness wire 5 ends at chassis point 'pe', which harness.chassis does not declare",
+            ),
+        ],
+        ids=["unknown-tab", "unknown-item", "unknown-chassis-point"],
+    )
+    def test_wire_that_names_nothing_declared_refuses_the_export_and_names_the_wire(
+        self, tmp_path, monkeypatch, local_symbol_project, wires, fault
+    ):
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness(wires=wires))
+        out = tmp_path / "out"
+        _, result = self._export(monkeypatch, local_symbol_project, out)
+
+        assert not result.success
+        [error] = result.errors
+        assert "harness wire list cannot be read" in error and fault in error
+        assert not out.exists()
+
+    def test_ambiguous_identifier_refuses_the_export_and_names_the_wire(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        twice = self.RECEPTACLE_ROW.replace(
+            "  - description: Receptacle housing\n",
+            "  - id: cutout\n    description: Receptacle housing\n",
+        )
+        self._land(
+            local_symbol_project,
+            "purchasing:\n" + self.CUTOUT_ROW + self.RESISTOR_ROW + self.HEATSINK_ROW + twice,
+            self._harness(),
+        )
+        out = tmp_path / "out"
+        _, result = self._export(monkeypatch, local_symbol_project, out)
+
+        assert not result.success
+        [error] = result.errors
+        assert (
+            "harness wire 1 ends at item 'cutout', declared by purchasing row 1 (Normally closed "
+            "manual-reset thermal cutout) and purchasing row 4 (Receptacle housing); the id is ambiguous"
+            in error
+        )
+        assert "harness wire 2 ends at item 'cutout'" in error
+        assert not out.exists()
+
+    @pytest.mark.parametrize(
+        ("end", "fault"),
+        [
+            ('ref: SW9, pad: "1", net: VCC', "harness wire 1: SW9 is not on the board"),
+            ('ref: R1, pad: "3", net: VCC', "harness wire 1: R1 has no pad 3"),
+            (
+                'ref: R1, pad: "1", net: LED_ANODE',
+                "harness wire 1: R1 pad 1 carries VCC on the board, not LED_ANODE",
+            ),
+            (
+                'ref: SW1, pad: "1", net: VCC',
+                "harness wire 1: SW1 pad 1 carries VDD_CTRL on the board, not VCC",
+            ),
+        ],
+        ids=["unknown-reference", "unknown-pad", "other-net", "through-hole-other-net"],
+    )
+    def test_wire_end_that_disagrees_with_the_board_refuses_the_export(
+        self, tmp_path, monkeypatch, local_symbol_project, end, fault
+    ):
+        first = harness_wire(end, 'item: cutout, terminal: "1"')
+        # No series path here: with one, moving wire 1 off R1 pad 1 would
+        # break the path first, which is the path's own diagnostic.
+        self._land(
+            local_symbol_project,
+            "purchasing:\n" + self.ROWS,
+            self._harness(
+                wires=(first, self.MIDDLE, self.FROM_RESISTOR, self.EARTH_BOND), series=False
+            ),
+        )
+        out = tmp_path / "out"
+        _, result = self._export(monkeypatch, local_symbol_project, out)
+
+        assert not result.success
+        [error] = result.errors
+        assert "project.kct" in error and "harness wire list cannot be read" in error
+        assert fault in error
+        assert not out.exists()
+
+    def test_harness_terminal_without_a_wire_list_refuses_the_export(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS)
+        out = tmp_path / "out"
+        _, result = self._export(monkeypatch, local_symbol_project, out)
+
+        assert not result.success
+        [error] = result.errors
+        assert "purchasing list cannot be read" in error
+        assert (
+            "purchasing row 1 (Normally closed manual-reset thermal cutout) terminal '1' is declared "
+            "for the harness but no wire ends there" in error
+        )
+        assert not out.exists()
+
+    def test_invalid_harness_declaration_names_the_wire(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        self._land(
+            local_symbol_project,
+            "purchasing:\n" + self.ROWS,
+            self._harness(wires=(harness_wire("item: cutout", "chassis: protective-earth"),)),
+        )
+        out = tmp_path / "out"
+        _, result = self._export(monkeypatch, local_symbol_project, out)
+
+        assert not result.success
+        [error] = result.errors
+        assert "the harness wire list cannot be read" in error
+        assert "harness wire 1 ends.0: a wire end on a purchased part names its terminal" in error
+        assert not out.exists()
+
+    def test_invalid_spec_elsewhere_refuses_only_when_a_harness_is_declared(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        broken = "decisions:\n  - topic: unfinished\n"
+        self._land(local_symbol_project, broken)
+        _, control = self._export(monkeypatch, local_symbol_project, tmp_path / "control")
+        assert control.success, control.errors
+
+        self._land(local_symbol_project, broken + "purchasing:\n" + self.ROWS, self._harness())
+        _, refused = self._export(monkeypatch, local_symbol_project, tmp_path / "treated")
+
+        assert not refused.success
+        [error] = refused.errors
+        assert (
+            "purchasing list and harness wire list cannot be read" in error and "decisions" in error
+        )
+        assert not (tmp_path / "treated").exists()
+
+    def test_refused_harness_keeps_the_previous_bundle(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness())
+        out = tmp_path / "bundle"
+        _, first = self._export(monkeypatch, local_symbol_project, out)
+        assert first.success, first.errors
+        before = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+
+        bypass = harness_wire('item: cutout, terminal: "1"', 'item: cutout, terminal: "2"')
+        self._land(
+            local_symbol_project,
+            "purchasing:\n" + self.ROWS,
+            self._harness(
+                wires=(self.TO_CUTOUT, self.MIDDLE, self.FROM_RESISTOR, self.EARTH_BOND, bypass)
+            ),
+        )
+        _, refused = self._export(monkeypatch, local_symbol_project, out)
+
+        assert not refused.success and f"shorts cutout in {self.PATH_NAME}" in str(refused.errors)
+        assert {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
+        assert verify_manifest(out / "manifest.json") == []
+        assert self._read_wire_list(out / "harness.json") == self.PER_BOARD
+
+    @pytest.mark.parametrize("project_zip", [False, True], ids=["direct", "published"])
+    def test_rerun_without_the_harness_withdraws_the_list(
+        self, tmp_path, monkeypatch, local_symbol_project, project_zip
+    ):
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness())
+        out = tmp_path / "bundle"
+        _, first = self._export(
+            monkeypatch, local_symbol_project, out, include_project_zip=project_zip
+        )
+        assert first.success, first.errors
+        assert (out / "harness.json").is_file()
+
+        self._land(local_symbol_project, "purchasing:\n" + self.PLAIN_ROWS)
+        _, second = self._export(
+            monkeypatch, local_symbol_project, out, include_project_zip=project_zip
+        )
+
+        assert second.success, second.errors
+        assert second.harness_path is None and second.harness_wires == 0
+        assert not (out / "harness.json").exists()
+        assert "harness.json" not in self._manifest(second)
+        assert verify_manifest(second.manifest_path) == []
+        assert (out / "purchasing.json").is_file() and (out / "bom_jlcpcb.csv").is_file()
+
+    def test_dry_run_lists_the_wire_list_and_refuses_a_broken_one(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        from kicad_tools.export import assembly
+
+        monkeypatch.setattr(assembly.AssemblyPackage, "export", _fuse_assembly_export)
+        config = ManufacturingConfig(include_report=False)
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness())
+        pkg = ManufacturingPackage(
+            pcb_path=local_symbol_project, manufacturer="jlcpcb", config=config
+        )
+        out = tmp_path / "out"
+
+        planned = pkg.export(out, dry_run=True)
+
+        assert planned.success, planned.errors
+        assert planned.harness_path == out / "harness.json" and planned.harness_wires == 4
+        assert planned.harness_path in planned.all_files
+        assert not out.exists()
+
+        self._land(
+            local_symbol_project,
+            "purchasing:\n" + self.ROWS,
+            self._harness(wires=(self.TO_CUTOUT, self.FROM_RESISTOR, self.EARTH_BOND)),
+        )
+        refused = pkg.export(out, dry_run=True)
+
+        assert not refused.success and "is broken between cutout and resistor" in str(
+            refused.errors
+        )
+        assert not out.exists()
+
+    @pytest.mark.parametrize("project_zip", [False, True])
+    @pytest.mark.parametrize("declared", [False, True])
+    def test_buyer_file_keeps_its_bytes(
+        self, tmp_path, monkeypatch, local_symbol_project, project_zip, declared
+    ):
+        self._land(
+            local_symbol_project,
+            "purchasing:\n" + (self.ROWS if declared else self.PLAIN_ROWS),
+            self._harness() if declared else "",
+        )
+        out = tmp_path / "bundle"
+        out.mkdir()
+        buyer = out / "harness.json"
+        buyer.write_bytes(b'{"buyer_note":"retain"}')
+        _, result = self._export(
+            monkeypatch, local_symbol_project, out, include_project_zip=project_zip
+        )
+        assert buyer.read_bytes() == b'{"buyer_note":"retain"}'
+        if declared:
+            assert not result.success and "harness.json" in str(result.errors)
+            assert list(out.iterdir()) == [buyer]
+        else:
+            assert result.success, result.errors
+            assert "harness.json" not in self._manifest(result)
+
+    @pytest.mark.parametrize("manifest", [False, True])
+    def test_edited_wire_list_keeps_last_bundle(
+        self, tmp_path, monkeypatch, local_symbol_project, manifest
+    ):
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness())
+        out = tmp_path / "bundle"
+        _, first = self._export(monkeypatch, local_symbol_project, out, include_manifest=manifest)
+        assert first.success, first.errors
+        path = out / "harness.json"
+        data = path.read_text().replace("SYN-THERMO-1", "BUYER-THERMO-1")
+        path.write_text(data)
+        self._land(local_symbol_project, "purchasing:\n" + self.PLAIN_ROWS)
+        _, refused = self._export(monkeypatch, local_symbol_project, out, include_manifest=manifest)
+        assert not refused.success and "harness.json" in str(refused.errors)
+        assert path.read_text() == data
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("bom_filename", "harness.json"),
+            ("pnp_filename", "nested/../harness.json"),
+            ("project_zip_name", "harness.json"),
+            ("manifest_name", "harness.json"),
+            ("manifest_name", "Harness.JSON"),
+            ("gerbers_subdir", "harness.json"),
+            ("pnp_filename", "harness.json/placement.csv"),
+        ],
+    )
+    def test_harness_path_conflict_is_reported_before_writing(
+        self, tmp_path, monkeypatch, local_symbol_project, field, value
+    ):
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness())
+        out = tmp_path / "bundle"
+        _, result = self._export(monkeypatch, local_symbol_project, out, **{field: value})
+        assert not result.success
+        assert "harness.json" in str(result.errors) and field in str(result.errors)
+        assert not out.exists()
+
+    def test_mapped_terminals_and_harness_wires_coexist(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        """A part may land one terminal on the board and wire another by the harness."""
+        # The receptacle: terminal 1 lands on SW1 pad 1, terminal 2 is wired to
+        # the resistor's lug by the harness, terminal 3 is unused.
+        receptacle = (
+            "  - id: receptacle\n"
+            "    description: Panel receptacle\n"
+            "    quantity: 1\n"
+            "    refs: [SW1]\n"
+            "    manufacturer: Example Connector Co\n"
+            "    mpn: SYN-RECEPT-1\n"
+            "    terminals:\n"
+            '      - {terminal: "1", ref: SW1, pad: "1", net: VDD_CTRL}\n'
+            '      - {terminal: "2", harness: true}\n'
+            '      - {terminal: "3", unused: true}\n'
+        )
+        rows = self.CUTOUT_ROW + self.RESISTOR_ROW + self.HEATSINK_ROW + receptacle
+        tap = harness_wire('item: resistor, terminal: "2"', 'item: receptacle, terminal: "2"')
+        # The resistor's other lug goes to the receptacle; R1.2 is not wired.
+        harness = self._harness(
+            wires=(self.TO_CUTOUT, self.MIDDLE, tap, self.EARTH_BOND), series=False
+        )
+        self._land(local_symbol_project, "purchasing:\n" + rows, harness)
+        out = tmp_path / "out"
+        _, result = self._export(monkeypatch, local_symbol_project, out)
+
+        assert result.success, result.errors
+        items = TestPurchasingList._read_exported_list(result.purchasing_path)["items"]
+        assert items[3]["terminals"] == [
+            {"terminal": "1", "ref": "SW1", "pad": "1", "net": "VDD_CTRL"},
+            {"terminal": "3", "unused": True},
+        ]
+        wire_list = self._read_wire_list(result.harness_path)
+        assert wire_list["wires"][2]["ends"][1] == {
+            "kind": "purchased",
+            "item": "receptacle",
+            "terminal": "2",
+        }
+        # Parts follow the purchasing rows' order: the receptacle is the fourth.
+        assert wire_list["parts"][3] == {
+            "item": "receptacle",
+            "description": "Panel receptacle",
+            "per_board": 1,
+            "refs": ["SW1"],
+            "status": "selected",
+            "manufacturer": "Example Connector Co",
+            "mpn": "SYN-RECEPT-1",
+            "terminals": ["2"],
+        }
+        assert "series" not in wire_list
+
+        # The landed terminal keeps its board check: a wrong net still refuses.
+        self._land(
+            local_symbol_project,
+            "purchasing:\n" + rows.replace("net: VDD_CTRL}", "net: VCC}"),
+            harness,
+        )
+        _, refused = self._export(monkeypatch, local_symbol_project, tmp_path / "refused")
+        assert not refused.success
+        [error] = refused.errors
+        assert "purchasing list cannot be read" in error
+        assert (
+            "purchasing row 4 (Panel receptacle) terminal '1': SW1 pad 1 carries VDD_CTRL "
+            "on the board, not VCC" in error
+        )
+        assert not (tmp_path / "refused").exists()
+
+    def test_only_a_harness_with_board_ends_reads_the_board(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        """A harness with no board end adds no board read; one with a board end reads it once."""
+        from kicad_tools.exceptions import ParseError
+        from kicad_tools.schema.pcb import PCB
+
+        reads = []
+        load = PCB.load
+        monkeypatch.setattr(
+            PCB, "load", lambda path: (reads.append(Path(path).name), load(path))[1]
+        )
+        local_symbol_project.write_text(HARNESS_LAND)
+
+        def export(label, purchasing, harness):
+            self._write_spec(local_symbol_project, purchasing, harness)
+            before = len(reads)
+            _, result = self._export(monkeypatch, local_symbol_project, tmp_path / label)
+            assert result.success, result.errors
+            return reads[before:]
+
+        # Off the board alone: every harness terminal is reached by a wire
+        # between two purchased parts or a chassis point.
+        off_board_rows = (
+            "  - id: cutout\n    description: Cutout\n    quantity: 1\n"
+            "    manufacturer: Example\n    mpn: SYN-T\n"
+            '    terminals:\n      - {terminal: "2", harness: true}\n'
+            "  - id: resistor\n    description: Resistor\n    quantity: 1\n"
+            "    manufacturer: Example\n    mpn: SYN-R\n"
+            '    terminals:\n      - {terminal: "1", harness: true}\n'
+            "  - id: heatsink\n    description: Heatsink\n    quantity: 1\n"
+            "    manufacturer: Example\n    mpn: SYN-HS\n"
+            "    terminals:\n      - {terminal: earth, harness: true}\n"
+        )
+        lug_to_lug = harness_wire('item: cutout, terminal: "2"', 'item: resistor, terminal: "1"')
+        earth = harness_wire("item: heatsink, terminal: earth", "chassis: protective-earth")
+        plain = export("plain", "purchasing:\n" + self.PLAIN_ROWS, "")
+        no_board = export(
+            "off-board",
+            "purchasing:\n" + off_board_rows,
+            self._harness(wires=(lug_to_lug, earth), series=False),
+        )
+        on_board = export("on-board", "purchasing:\n" + self.ROWS, self._harness())
+
+        assert len(no_board) == len(plain)
+        assert len(on_board) == len(plain) + 1
+
+        def unreadable(path):
+            raise ParseError("Unexpected end of input")
+
+        monkeypatch.setattr(PCB, "load", unreadable)
+        _, refused = self._export(monkeypatch, local_symbol_project, tmp_path / "refused")
+
+        assert not refused.success
+        [error] = refused.errors
+        assert "harness wire list" in error and "board.kicad_pcb" in error
+        assert not (tmp_path / "refused").exists()
+
+    @pytest.mark.skipif(find_kicad_cli() is None, reason="Native KiCad CLI is not installed")
+    def test_real_assembly_output_is_untouched_by_harness_wires(self, tmp_path):
+        """The real BOM/CPL pipeline sees no harness wire; the real board still checks its ends."""
+        design = tmp_path / "board" / "output"
+        shutil.copytree(Path(__file__).parent / "fixtures" / "project_archive_10108", design)
+        spec = design.parent / "project.kct"
+        # R1.1 is on VCC and R1.2 on GND on this board.
+        plain_rows = (
+            "purchasing:\n"
+            "  - description: Normally closed thermal cutout\n"
+            "    quantity: 1\n    manufacturer: Example\n    mpn: SYN-THERMO-1\n"
+            "  - description: Chassis resistor\n"
+            "    quantity: 1\n    manufacturer: Example\n    mpn: SYN-CHASSIS-R-1\n"
+        )
+        rows = (
+            "purchasing:\n"
+            "  - id: cutout\n"
+            "    description: Normally closed thermal cutout\n"
+            "    quantity: 1\n    manufacturer: Example\n    mpn: SYN-THERMO-1\n"
+            '    terminals:\n      - {terminal: "1", harness: true}\n      - {terminal: "2", harness: true}\n'
+            "  - id: resistor\n"
+            "    description: Chassis resistor\n"
+            "    quantity: 1\n    manufacturer: Example\n    mpn: SYN-CHASSIS-R-1\n"
+            '    terminals:\n      - {terminal: "1", harness: true}\n      - {terminal: "2", harness: true}\n'
+        )
+        to_cutout = harness_wire('ref: R1, pad: "1", net: VCC', 'item: cutout, terminal: "1"')
+        middle = harness_wire('item: cutout, terminal: "2"', 'item: resistor, terminal: "1"')
+        from_resistor = harness_wire('item: resistor, terminal: "2"', 'ref: R1, pad: "2", net: GND')
+        harness = "harness:\n  wires:\n" + to_cutout + middle + from_resistor
+        harness += (
+            "  series:\n    - name: Fused line\n      path:\n"
+            '        - {ref: R1, pad: "1"}\n        - {item: cutout}\n        - {item: resistor}\n'
+            '        - {ref: R1, pad: "2"}\n'
+        )
+
+        def export(label, purchasing):
+            spec.write_text("kct_version: '1.0'\nproject:\n  name: t\n" + purchasing)
+            config = ManufacturingConfig(
+                output_dir=tmp_path / label,
+                include_gerbers=False,
+                include_report=False,
+                silk_fix=False,
+                emit_drc_constraints=False,
+                auto_lcsc=False,
+                preflight=PreflightConfig(skip_all=True),
+            )
+            return ManufacturingPackage(
+                design / "board_v07.kicad_pcb", design / "board.kicad_sch", config=config
+            ).export()
+
+        control = export("control", plain_rows)
+        wired = export("wired", rows + harness)
+        assert control.success and wired.success, (control.errors, wired.errors)
+
+        for name in ("bom_jlcpcb.csv", "cpl_jlcpcb.csv"):
+            assert (tmp_path / "wired" / name).read_bytes() == (
+                tmp_path / "control" / name
+            ).read_bytes()
+        rows_out = list(
+            csv.reader(io.StringIO(wired.assembly_result.pnp_path.read_text("utf-8-sig")))
+        )
+        assert [row[0] for row in rows_out[1:]] == ["R1", "R2"]
+        assert verify_manifest(wired.manifest_path) == []
+        assert self._read_wire_list(wired.harness_path)["wires"][1]["ends"] == [
+            {"kind": "purchased", "item": "cutout", "terminal": "2"},
+            {"kind": "purchased", "item": "resistor", "terminal": "1"},
+        ]
+        assert control.harness_path is None and not (tmp_path / "control" / "harness.json").exists()
+
+        refused = export("refused", rows + harness.replace("net: VCC", "net: GND", 1))
+        assert not refused.success
+        assert "harness wire 1: R1 pad 1 carries VCC on the board, not GND" in str(refused.errors)
+        assert not (tmp_path / "refused").exists()
+
+
+class TestSimulationEvidence:
+    """Issue #10468: revision-bound simulation limits and fault-case evidence."""
+
+    DECK = b"* fault: gate open, command on\nV1 in 0 SIN(0 325 50)\n.end\n"
+
+    @staticmethod
+    def _digest(data: bytes) -> str:
+        import hashlib
+
+        return hashlib.sha256(data).hexdigest()
+
+    def _project(self, tmp_path, monkeypatch, cases=None):
+        project = tmp_path / "project"
+        (project / "sim").mkdir(parents=True)
+        pcb = project / "board.kicad_pcb"
+        pcb.write_text("(kicad_pcb)")
+        (project / "board.kicad_pro").write_text("{}")
+        for name, value in (("installed", 85.6), ("proposed", 121.5)):
+            (project / "sim" / f"{name}.cir").write_bytes(self.DECK + name.encode())
+            self._write_result(project, name, value)
+        declared = cases or [self._case("installed"), self._case("proposed")]
+        (project / "board.simulations.json").write_text(json.dumps({"cases": declared}))
+
+        from kicad_tools.export import assembly
+
+        def fake_assembly_export(self, output_dir=None):
+            od = Path(output_dir) if output_dir else self.config.output_dir
+            od.mkdir(parents=True, exist_ok=True)
+            bom = od / "bom_jlcpcb.csv"
+            bom.write_text("Comment,Designator,Footprint,LCSC Part #\n")
+            return assembly.AssemblyPackageResult(output_dir=od, bom_path=bom)
+
+        monkeypatch.setattr(assembly.AssemblyPackage, "export", fake_assembly_export)
+        return project, pcb
+
+    @staticmethod
+    def _case(name, **extra):
+        case = {
+            "name": name,
+            "deck": f"sim/{name}.cir",
+            "result": f"sim/{name}.result.json",
+            "quantity": "optotriac_irms",
+            "unit": "mA",
+            "upper": 100,
+        }
+        case.update(extra)
+        return case
+
+    def _write_result(self, project, name, measured, **override):
+        record = {
+            "case": name,
+            "quantity": "optotriac_irms",
+            "unit": "mA",
+            "value": measured,
+            "deck_sha256": self._digest((project / "sim" / f"{name}.cir").read_bytes()),
+        }
+        record.update(override)
+        (project / "sim" / f"{name}.result.json").write_text(json.dumps(record))
+
+    @staticmethod
+    def _export(pcb, tmp_path, name="bundle"):
+        config = ManufacturingConfig(
+            include_report=False, bom_source="pcb", preflight=PreflightConfig(skip_all=True)
+        )
+        result = ManufacturingPackage(pcb_path=pcb, config=config).export(tmp_path / name)
+        assert result.success, result.errors
+        return result
+
+    @staticmethod
+    def _cases(result):
+        return {c["name"]: c for c in result.simulation["cases"]}
+
+    def test_pass_and_out_of_range_reported_in_readme_and_manifest(self, tmp_path, monkeypatch):
+        _, pcb = self._project(tmp_path, monkeypatch)
+        result = self._export(pcb, tmp_path)
+        cases = self._cases(result)
+        assert cases["installed"]["status"] == "pass"
+        assert cases["installed"]["measured"] == 85.6
+        assert cases["proposed"]["status"] == "out_of_range"
+        assert (cases["proposed"]["measured"], cases["proposed"]["upper"]) == (121.5, 100.0)
+        assert cases["proposed"]["unit"] == "mA"
+
+        manifest = json.loads(result.manifest_path.read_text())
+        assert {c["name"]: c["status"] for c in manifest["simulation"]["cases"]} == {
+            "installed": "pass",
+            "proposed": "out_of_range",
+        }
+        assert "simulation" not in {pr["name"] for pr in manifest.get("preflight", [])}
+        readme = result.readme_path.read_text()
+        assert "[PASS] installed: optotriac_irms = 85.6 mA (limit <= 100 mA)" in readme
+        assert "[OUT OF RANGE] proposed: optotriac_irms = 121.5 mA (limit <= 100 mA)" in readme
+        assert "Native DRC:" in readme
+        assert any("proposed" in w for w in result.warnings)
+
+    def test_bundle_verifies_after_move_and_detects_modified_evidence(self, tmp_path, monkeypatch):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        result = self._export(pcb, tmp_path)
+        manifest = json.loads(result.manifest_path.read_text())
+        case = next(c for c in manifest["simulation"]["cases"] if c["name"] == "installed")
+        assert case["tested_sha256"] == case["current_sha256"]
+        for rel in case["evidence"]:
+            assert rel in manifest["files"]
+
+        moved = tmp_path / "recipient"
+        shutil.copytree(result.output_dir, moved)
+        shutil.rmtree(project)
+        shutil.rmtree(result.output_dir)
+        assert verify_manifest(moved / "manifest.json") == []
+        packaged = moved / "simulation" / "proposed" / "sim" / "proposed.result.json"
+        packaged.write_text(packaged.read_text().replace("121.5", "90"))
+        assert any("sha256 mismatch" in e for e in verify_manifest(moved / "manifest.json"))
+
+    def test_edited_deck_with_retained_result_is_stale(self, tmp_path, monkeypatch):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        (project / "sim" / "installed.cir").write_bytes(self.DECK + b"changed")
+        cases = self._cases(self._export(pcb, tmp_path))
+        assert cases["installed"]["status"] == "stale"
+        assert cases["installed"]["tested_sha256"] != cases["installed"]["current_sha256"]
+        assert cases["proposed"]["status"] == "out_of_range"
+
+    def test_omitted_library_recorded_by_producer_invalidates_case(self, tmp_path, monkeypatch):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        model = project / "sim" / "supply.lib"
+        model.write_text("Rsource in out 10")
+        digest = self._digest(model.read_bytes())
+        self._write_result(
+            project,
+            "installed",
+            85.6,
+            inputs={"sim/supply.lib": digest, "sim/absent_from_disk.lib": digest},
+        )
+        model.write_text("Rsource in out 25")
+        result = self._export(pcb, tmp_path)
+        manifest = json.loads(result.manifest_path.read_text())
+        case = next(c for c in manifest["simulation"]["cases"] if c["name"] == "installed")
+        assert case["status"] == "invalid"
+        assert "sim/supply.lib" in case["diagnostic"]
+        assert "sim/absent_from_disk.lib" in case["diagnostic"]
+        for name in ("supply.lib", "absent_from_disk.lib"):
+            assert not any(rel.endswith(name) for rel in case["evidence"])
+            assert not any(rel.endswith(name) for rel in manifest["files"])
+
+    @pytest.mark.parametrize(
+        "producer_only",
+        [[], ["sim/retired-a.lib", "sim/retired-b.lib"]],
+        ids=["missing", "invalid"],
+    )
+    def test_missing_model_with_readable_result(self, tmp_path, monkeypatch, producer_only):
+        declared = "sim/supply.lib"
+        case = self._case("installed", inputs=[declared])
+        project, pcb = self._project(tmp_path, monkeypatch, [case])
+        recorded = dict.fromkeys([declared, *producer_only], self._digest(b"tested model"))
+        self._write_result(project, "installed", 85.6, inputs=recorded)
+
+        result = self._export(pcb, tmp_path)
+        manifest = json.loads(result.manifest_path.read_text())
+        row = manifest["simulation"]["cases"][0]
+        if producer_only:
+            assert row["status"] == "invalid"
+            assert all(path in row["diagnostic"] for path in producer_only)
+        else:
+            assert row["status"] == "missing"
+            assert declared in row["diagnostic"]
+        assert row["diagnostic"] in result.readme_path.read_text()
+        assert not any(path.endswith(".lib") for path in row["evidence"])
+        assert not any(path.endswith(".lib") for path in manifest["files"])
+
+    def test_removed_result_is_missing(self, tmp_path, monkeypatch):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        (project / "sim" / "installed.result.json").unlink()
+        cases = self._cases(self._export(pcb, tmp_path))
+        assert cases["installed"]["status"] == "missing"
+
+    @pytest.mark.parametrize(
+        "override",
+        [
+            {"case": "other"},
+            {"unit": "A"},
+            {"quantity": "heat"},
+            {"value": "85.6"},
+            {"value": True},
+            {"value": None},
+            {"deck_sha256": "nothex"},
+        ],
+    )
+    def test_mismatched_or_malformed_record_cannot_pass(self, tmp_path, monkeypatch, override):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        self._write_result(project, "installed", 85.6, **override)
+        case = self._cases(self._export(pcb, tmp_path))["installed"]
+        assert case["status"] == "invalid"
+        assert case["diagnostic"]
+
+    @pytest.mark.parametrize("raw", ["NaN", "Infinity", "{not json", "[1]"])
+    def test_non_finite_or_unparseable_result_is_invalid(self, tmp_path, monkeypatch, raw):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        (project / "sim" / "installed.result.json").write_text(
+            raw
+            if raw.startswith(("{", "["))
+            else '{"case": "installed", "quantity": "optotriac_irms", "unit": "mA", "value": '
+            + raw
+            + "}"
+        )
+        assert self._cases(self._export(pcb, tmp_path))["installed"]["status"] == "invalid"
+
+    def test_bounds_are_inclusive_and_lower_bound_applies(self, tmp_path, monkeypatch):
+        cases = [
+            self._case("installed"),
+            self._case("proposed", upper=None, lower=130),
+        ]
+        for case in cases:
+            case.pop("upper") if case["upper"] is None else None
+        project, pcb = self._project(tmp_path, monkeypatch, cases)
+        self._write_result(project, "installed", 100.0)
+        got = self._cases(self._export(pcb, tmp_path))
+        assert got["installed"]["status"] == "pass"
+        assert got["proposed"]["status"] == "out_of_range"  # 121.5 < lower 130
+
+    @pytest.mark.parametrize("ref", ["../outside.cir", "/etc/hostname", "sim/../../x"])
+    def test_reference_outside_project_root_is_invalid(self, tmp_path, monkeypatch, ref):
+        cases = [self._case("installed", deck=ref)]
+        _, pcb = self._project(tmp_path, monkeypatch, cases)
+        case = self._cases(self._export(pcb, tmp_path))["installed"]
+        assert case["status"] == "invalid"
+        assert "outside the project root" in case["diagnostic"]
+
+    def test_symlink_escaping_project_root_is_invalid(self, tmp_path, monkeypatch):
+        outside = tmp_path / "secret.cir"
+        outside.write_text("secret")
+        project, pcb = self._project(tmp_path, monkeypatch)
+        (project / "sim" / "installed.cir").unlink()
+        (project / "sim" / "installed.cir").symlink_to(outside)
+        case = self._cases(self._export(pcb, tmp_path))["installed"]
+        assert case["status"] == "invalid"
+        assert not list((tmp_path / "bundle").rglob("secret*"))
+
+    def test_extra_declared_input_binds_the_result(self, tmp_path, monkeypatch):
+        cases = [self._case("installed", inputs=["sim/model.lib"])]
+        project, pcb = self._project(tmp_path, monkeypatch, cases)
+        lib = project / "sim" / "model.lib"
+        lib.write_text("v1")
+        self._write_result(
+            project, "installed", 85.6, inputs={"sim/model.lib": self._digest(b"v1")}
+        )
+        assert self._cases(self._export(pcb, tmp_path))["installed"]["status"] == "pass"
+        lib.write_text("v2")
+        assert self._cases(self._export(pcb, tmp_path, "b2"))["installed"]["status"] == "stale"
+
+    def test_malformed_declaration_is_diagnosed_not_fatal(self, tmp_path, monkeypatch):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        (project / "board.simulations.json").write_text("{nope")
+        result = self._export(pcb, tmp_path)
+        assert result.simulation["cases"] == []
+        assert "diagnostic" in result.simulation
+        assert any("Simulation evidence" in w for w in result.warnings)
+
+    def test_no_declaration_keeps_existing_output(self, tmp_path, monkeypatch):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        (project / "board.simulations.json").unlink()
+        result = self._export(pcb, tmp_path)
+        assert result.simulation is None
+        assert "simulation" not in json.loads(result.manifest_path.read_text())
+        assert "Simulation evidence" not in result.readme_path.read_text()
+        assert not (result.output_dir / "simulation").exists()
+
+    @pytest.mark.parametrize("include_project_zip", [True, False])
+    def test_reexport_without_declaration_removes_old_evidence(
+        self, tmp_path, monkeypatch, include_project_zip
+    ):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        config = ManufacturingConfig(
+            include_report=False,
+            include_project_zip=include_project_zip,
+            bom_source="pcb",
+            preflight=PreflightConfig(skip_all=True),
+        )
+        bundle = tmp_path / "bundle"
+        result = ManufacturingPackage(pcb_path=pcb, config=config).export(bundle)
+        assert result.success, result.errors
+        assert (result.output_dir / "simulation").is_dir()
+        (project / "board.simulations.json").unlink()
+        result = ManufacturingPackage(pcb_path=pcb, config=config).export(bundle)
+        assert result.success, result.errors
+        assert not (result.output_dir / "simulation").exists()
+
+    @pytest.mark.parametrize("include_project_zip", [True, False])
+    def test_export_into_project_dir_preserves_authored_simulation_files(
+        self, tmp_path, monkeypatch, include_project_zip
+    ):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        (project / "board.simulations.json").unlink()
+        authored = project / "simulation" / "input.cir"
+        authored.parent.mkdir(parents=True)
+        authored.write_bytes(b"* user-authored simulation deck\n.end\n")
+
+        config = ManufacturingConfig(
+            include_report=False,
+            include_project_zip=include_project_zip,
+            bom_source="pcb",
+            preflight=PreflightConfig(skip_all=True),
+        )
+        result = ManufacturingPackage(pcb_path=pcb, config=config).export(project)
+        assert result.success, result.errors
+        assert authored.is_file()
+        assert authored.read_bytes() == b"* user-authored simulation deck\n.end\n"
+
+    @pytest.mark.parametrize("include_project_zip", [True, False])
+    def test_reexport_into_project_dir_cleans_only_generated_evidence(
+        self, tmp_path, monkeypatch, include_project_zip
+    ):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        authored = project / "simulation" / "input.cir"
+        authored.parent.mkdir(parents=True)
+        authored.write_bytes(b"* keep me\n")
+
+        config = ManufacturingConfig(
+            include_report=False,
+            include_project_zip=include_project_zip,
+            bom_source="pcb",
+            preflight=PreflightConfig(skip_all=True),
+        )
+        first = ManufacturingPackage(pcb_path=pcb, config=config).export(project)
+        assert first.success, first.errors
+        assert authored.read_bytes() == b"* keep me\n"
+        assert (project / "simulation" / "declaration.json").is_file()
+        assert (project / "simulation" / "installed" / "sim" / "installed.cir").is_file()
+
+        (project / "board.simulations.json").unlink()
+        second = ManufacturingPackage(pcb_path=pcb, config=config).export(project)
+        assert second.success, second.errors
+        assert authored.is_file()
+        assert authored.read_bytes() == b"* keep me\n"
+        assert not (project / "simulation" / "declaration.json").exists()
+        assert not (project / "simulation" / "installed").exists()
+
+    @pytest.mark.parametrize("include_project_zip", [True, False])
+    @pytest.mark.parametrize(
+        "destination", ["simulation/declaration.json", "simulation/installed/sim/installed.cir"]
+    )
+    def test_rejects_existing_simulation_evidence_destinations(
+        self, tmp_path, monkeypatch, include_project_zip, destination
+    ):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        config = ManufacturingConfig(
+            include_report=False,
+            include_project_zip=include_project_zip,
+            bom_source="pcb",
+            preflight=PreflightConfig(skip_all=True),
+        )
+        authored = project / destination
+        authored.parent.mkdir(parents=True)
+        authored.write_bytes(b"authored evidence\n")
+        result = ManufacturingPackage(pcb_path=pcb, config=config).export(project)
+
+        assert not result.success
+        assert any(str(Path(destination)) in error for error in result.errors)
+        assert authored.read_bytes() == b"authored evidence\n"
+        assert not (project / config.manifest_name).exists()
+        assert not (project / "bom_jlcpcb.csv").exists()
+
+    @pytest.mark.parametrize("include_project_zip", [True, False])
+    @pytest.mark.parametrize("edit_during_export", [False, True])
+    def test_reexport_preserves_edited_simulation_evidence(
+        self, tmp_path, monkeypatch, include_project_zip, edit_during_export
+    ):
+        from kicad_tools.export.manufacturing import _PackageOutputs
+
+        project, pcb = self._project(tmp_path, monkeypatch)
+        config = ManufacturingConfig(
+            include_report=False,
+            include_project_zip=include_project_zip,
+            bom_source="pcb",
+            preflight=PreflightConfig(skip_all=True),
+        )
+        package = ManufacturingPackage(pcb_path=pcb, config=config)
+        first = package.export(project)
+        assert first.success, first.errors
+        manifest = first.manifest_path.read_bytes()
+        declaration = project / "simulation/declaration.json"
+        if edit_during_export:
+            seed = _PackageOutputs.seed
+
+            def edit_before_seed(layout, candidate):
+                declaration.write_bytes(b"edited after export\n")
+                return seed(layout, candidate)
+
+            monkeypatch.setattr(_PackageOutputs, "seed", edit_before_seed)
+        else:
+            declaration.write_bytes(b"edited after export\n")
+
+        second = package.export(project)
+        assert not second.success
+        assert any(str(Path("simulation/declaration.json")) in error for error in second.errors)
+        assert declaration.read_bytes() == b"edited after export\n"
+        assert first.manifest_path.read_bytes() == manifest
+
+    def test_readme_reserves_native_drc_for_kicad_reports(self, tmp_path, monkeypatch):
+        project, pcb = self._project(tmp_path, monkeypatch)
+
+        # 1. kct-check report (e.g. `kct check --drc-only --only zero_length_segment`)
+        kct_report = project / "kct_drc.json"
+        kct_report.write_text(
+            json.dumps(
+                {
+                    "file": pcb.name,
+                    "manufacturer": "jlcpcb",
+                    "layers": 2,
+                    "summary": {
+                        "errors": 0,
+                        "warnings": 0,
+                        "rules_checked": 1,
+                        "rules_skipped": 56,
+                        "passed": True,
+                    },
+                    "violations": [],
+                }
+            )
+        )
+        kct_cfg = ManufacturingConfig(
+            include_report=False,
+            bom_source="pcb",
+            preflight=PreflightConfig(skip_erc=True, drc_report_path=kct_report),
+        )
+        kct_result = ManufacturingPackage(pcb_path=pcb, config=kct_cfg).export(tmp_path / "b_kct")
+        assert kct_result.success, kct_result.errors
+        kct_drc_pr = next(pr for pr in kct_result.preflight_results if pr.name == "drc")
+        assert kct_drc_pr.drc_report_source == "kct-check"
+        kct_readme = kct_result.readme_path.read_text()
+        assert "Native DRC: OK" not in kct_readme
+        assert (
+            "Native DRC: not provided (preflight read a kct-check report, not kicad-cli)"
+            in kct_readme
+        )
+        assert "Preflight DRC (kct-check): OK (DRC: 0 errors, 0 warnings)" in kct_readme
+
+        # 2. kicad-cli JSON report with 2 warnings
+        kicad_report = project / "kicad_drc.json"
+        kicad_report.write_text(
+            json.dumps(
+                {
+                    "source": pcb.name,
+                    "date": "2026-11-28T00:00:00+00:00",
+                    "violations": [
+                        {
+                            "type": "silk_over_copper",
+                            "description": "Silkscreen clipped by solder mask",
+                            "severity": "warning",
+                            "items": [],
+                        },
+                        {
+                            "type": "silk_over_copper",
+                            "description": "Silkscreen overlap",
+                            "severity": "warning",
+                            "items": [],
+                        },
+                    ],
+                    "unconnected_items": [],
+                    "schematic_parity": [],
+                }
+            )
+        )
+        kicad_cfg = ManufacturingConfig(
+            include_report=False,
+            bom_source="pcb",
+            preflight=PreflightConfig(skip_erc=True, drc_report_path=kicad_report),
+        )
+        kicad_result = ManufacturingPackage(pcb_path=pcb, config=kicad_cfg).export(
+            tmp_path / "b_kicad"
+        )
+        assert kicad_result.success, kicad_result.errors
+        kicad_drc_pr = next(pr for pr in kicad_result.preflight_results if pr.name == "drc")
+        assert kicad_drc_pr.drc_report_source == "kicad-cli"
+        kicad_readme = kicad_result.readme_path.read_text()
+        assert "Native DRC: WARN (DRC passed with 2 warning(s))" in kicad_readme
+
+        # 3. kicad-cli text report (.rpt)
+        kicad_rpt = project / "kicad_drc.rpt"
+        kicad_rpt.write_text(
+            f"** Drc report for {pcb.name} **\n"
+            "** Created on 2026-11-28T00:00:00+0000 **\n\n"
+            "** Found 0 DRC violations **\n"
+            "** Found 0 Footprint errors **\n"
+            "** End of Report **\n"
+        )
+        rpt_cfg = ManufacturingConfig(
+            include_report=False,
+            bom_source="pcb",
+            preflight=PreflightConfig(skip_erc=True, drc_report_path=kicad_rpt),
+        )
+        rpt_result = ManufacturingPackage(pcb_path=pcb, config=rpt_cfg).export(tmp_path / "b_rpt")
+        assert rpt_result.success, rpt_result.errors
+        rpt_drc_pr = next(pr for pr in rpt_result.preflight_results if pr.name == "drc")
+        assert rpt_drc_pr.drc_report_source == "kicad-cli"
+        assert "Native DRC: OK (DRC: 0 errors, 0 warnings)" in rpt_result.readme_path.read_text()
+
+        for result in (kct_result, kicad_result, rpt_result):
+            manifest = json.loads(result.manifest_path.read_text())
+            drc = next(check for check in manifest["preflight"] if check["name"] == "drc")
+            assert set(drc) == {"name", "status", "message"}
+
+    @pytest.mark.parametrize("deck_alias", ["sim/installed.cir", "./sim/installed.cir"])
+    def test_deck_repeated_in_inputs_is_rejected_even_with_replacement_digest(
+        self, tmp_path, monkeypatch, deck_alias
+    ):
+        cases = [self._case("installed", inputs=[deck_alias])]
+        project, pcb = self._project(tmp_path, monkeypatch, cases)
+        current_digest = self._digest((project / "sim" / "installed.cir").read_bytes())
+        stale_digest = "0" * 64
+        self._write_result(
+            project,
+            "installed",
+            85.6,
+            deck_sha256=stale_digest,
+            inputs={"sim/installed.cir": current_digest},
+        )
+        case = self._cases(self._export(pcb, tmp_path))["installed"]
+        assert case["status"] == "invalid"
+        assert "deck" in case["diagnostic"]
+        assert "tested_sha256" not in case
+
+    def test_duplicate_inputs_in_declaration_is_invalid(self, tmp_path, monkeypatch):
+        cases = [self._case("installed", inputs=["sim/model.lib", "./sim/model.lib"])]
+        project, pcb = self._project(tmp_path, monkeypatch, cases)
+        (project / "sim" / "model.lib").write_text("v1")
+        self._write_result(
+            project, "installed", 85.6, inputs={"sim/model.lib": self._digest(b"v1")}
+        )
+        case = self._cases(self._export(pcb, tmp_path))["installed"]
+        assert case["status"] == "invalid"
+        assert "more than once" in case["diagnostic"]
+
+    @pytest.mark.parametrize("secret_content", ["TOP_SECRET_NOT_JSON", '{"cases": []}'])
+    def test_declaration_symlink_escaping_project_root_is_rejected_without_reading(
+        self, tmp_path, monkeypatch, secret_content
+    ):
+        outside = tmp_path / "outside_secret.txt"
+        outside.write_text(secret_content)
+        project, pcb = self._project(tmp_path, monkeypatch)
+        decl = project / "board.simulations.json"
+        decl.unlink()
+        decl.symlink_to(outside)
+
+        result = self._export(pcb, tmp_path)
+        assert result.simulation["declaration"] is None
+        assert result.simulation["cases"] == []
+        assert "outside the project root" in result.simulation["diagnostic"]
+        assert not (result.output_dir / "simulation").exists()
+        for f in result.all_files:
+            assert secret_content not in f.read_text(errors="ignore")
+
+    def test_dangling_declaration_symlink_outside_project_root_is_rejected(
+        self, tmp_path, monkeypatch
+    ):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        decl = project / "board.simulations.json"
+        decl.unlink()
+        decl.symlink_to(tmp_path / "nonexistent_outside.json")
+
+        result = self._export(pcb, tmp_path)
+        assert result.simulation["declaration"] is None
+        assert result.simulation["cases"] == []
+        assert "outside the project root" in result.simulation["diagnostic"]
+        assert not (result.output_dir / "simulation").exists()
+
+    @pytest.mark.parametrize("huge", [10**310, -(10**310)])
+    @pytest.mark.parametrize("field_name", ["upper", "lower", "value"])
+    def test_overflowing_numeric_values_mark_only_that_case_invalid(
+        self, tmp_path, monkeypatch, huge, field_name
+    ):
+        installed = self._case("installed")
+        if field_name in ("upper", "lower"):
+            installed[field_name] = huge
+        cases = [installed, self._case("proposed")]
+        project, pcb = self._project(tmp_path, monkeypatch, cases)
+        if field_name == "value":
+            self._write_result(project, "installed", huge)
+
+        got = self._cases(self._export(pcb, tmp_path))
+        assert got["installed"]["status"] == "invalid"
+        assert "finite" in got["installed"]["diagnostic"]
+        assert got["proposed"]["status"] == "out_of_range"
+
+    # Issue #10539: packaging failures never fail the export.
+    def test_case_named_declaration_json_is_invalid_not_fatal(self, tmp_path, monkeypatch):
+        reserved = "declaration.json"
+        cases = [self._case(reserved), self._case("installed")]
+        project, pcb = self._project(tmp_path, monkeypatch, cases)
+        (project / "sim" / f"{reserved}.cir").write_bytes(self.DECK)
+        self._write_result(project, reserved, 85.6)
+
+        result = self._export(pcb, tmp_path)
+        got = self._cases(result)
+        assert got[reserved]["status"] == "invalid"
+        assert "declaration.json" in got[reserved]["diagnostic"]
+        assert "reserved" in got[reserved]["diagnostic"]
+        assert got[reserved]["evidence"] == []
+        assert got["installed"]["status"] == "pass"
+        assert any("[INVALID] declaration.json" in w for w in result.warnings)
+
+        packaged = result.output_dir / "simulation" / "declaration.json"
+        assert packaged.read_bytes() == (project / "board.simulations.json").read_bytes()
+        assert not (result.output_dir / "simulation" / reserved / "sim").exists()
+        assert verify_manifest(result.manifest_path) == []
+
+    @staticmethod
+    def _bundle_files(result):
+        return {
+            p.relative_to(result.output_dir).as_posix()
+            for p in (result.output_dir / "simulation").rglob("*")
+            if p.is_file()
+        }
+
+    @pytest.mark.parametrize("refresh", [False, True], ids=["fresh", "refresh"])
+    @pytest.mark.parametrize("failure", ["opening", "writing"])
+    def test_evidence_write_failure_warns_and_manifest_matches_disk(
+        self, tmp_path, monkeypatch, refresh, failure
+    ):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        failed = "simulation/installed/sim/installed.cir"
+        deck = project / "sim" / "installed.cir"
+        if refresh:
+            previous = self._export(pcb, tmp_path)
+            assert verify_manifest(previous.manifest_path) == []
+            assert (previous.output_dir / failed).read_bytes() == deck.read_bytes()
+            deck.write_bytes(deck.read_bytes() + b"\n* revised deck\n")
+            self._write_result(project, "installed", 85.6)
+        real_open = Path.open
+
+        def fail_deck(path, mode="r", *args, **kwargs):
+            if mode != "wb" or not path.match(failed):
+                return real_open(path, mode, *args, **kwargs)
+            if failure == "opening":
+                raise OSError(errno.ENAMETOOLONG, "File name too long")
+            stream = real_open(path, mode, *args, **kwargs)
+            write = stream.write
+
+            def write_prefix(data):
+                write(data[:7])
+                raise OSError(errno.EFBIG, "File too large")
+
+            stream.write = write_prefix
+            return stream
+
+        monkeypatch.setattr(Path, "open", fail_deck)
+        result = self._export(pcb, tmp_path)
+
+        assert result.errors == []
+        [warning] = [w for w in result.warnings if failed in w]
+        assert ("File name too long" if failure == "opening" else "File too large") in warning
+        written = {
+            "simulation/declaration.json",
+            "simulation/installed/sim/installed.result.json",
+            "simulation/proposed/sim/proposed.cir",
+            "simulation/proposed/sim/proposed.result.json",
+        }
+        assert self._bundle_files(result) == written
+        assert {p.relative_to(result.output_dir).as_posix() for p in result.simulation_paths} == (
+            written
+        )
+        manifest = json.loads(result.manifest_path.read_text())
+        assert {rel for rel in manifest["files"] if rel.startswith("simulation/")} == written
+        cases = {c["name"]: c for c in manifest["simulation"]["cases"]}
+        assert cases["installed"]["status"] == "pass"
+        assert cases["installed"]["evidence"] == ["simulation/installed/sim/installed.result.json"]
+        assert cases["proposed"]["evidence"] == [
+            "simulation/proposed/sim/proposed.cir",
+            "simulation/proposed/sim/proposed.result.json",
+        ]
+        assert verify_manifest(result.manifest_path) == []
+
+        # The partial bundle is owned by its manifest, so a re-export completes it.
+        monkeypatch.setattr(Path, "open", real_open)
+        again = self._export(pcb, tmp_path)
+        assert again.errors == []
+        assert (again.output_dir / failed).read_bytes() == deck.read_bytes()
+        cases = {c["name"]: c for c in again.simulation["cases"]}
+        assert cases["installed"]["evidence"] == [
+            failed,
+            "simulation/installed/sim/installed.result.json",
+        ]
+        assert verify_manifest(again.manifest_path) == []
+
+    def test_no_evidence_packaged_reports_verdicts_without_evidence(self, tmp_path, monkeypatch):
+        project, pcb = self._project(tmp_path, monkeypatch)
+        real_open = Path.open
+
+        def fail_simulation_writes(path, mode="r", *args, **kwargs):
+            if mode == "wb" and "simulation" in path.parts:
+                raise OSError(errno.ENOSPC, "No space left on device")
+            return real_open(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "open", fail_simulation_writes)
+        result = self._export(pcb, tmp_path)
+
+        assert result.errors == []
+        assert len([w for w in result.warnings if "not packaged" in w]) == 5
+        assert self._bundle_files(result) == set()
+        assert result.simulation_paths == []
+        manifest = json.loads(result.manifest_path.read_text())
+        assert not any(rel.startswith("simulation/") for rel in manifest["files"])
+        assert manifest["simulation"]["declaration"] is None
+        assert {c["name"]: c["status"] for c in manifest["simulation"]["cases"]} == {
+            "installed": "pass",
+            "proposed": "out_of_range",
+        }
+        assert all(c["evidence"] == [] for c in manifest["simulation"]["cases"])
+        readme = result.readme_path.read_text()
+        assert "[PASS] installed" in readme
+        assert "Evidence files:" not in readme
+        assert verify_manifest(result.manifest_path) == []

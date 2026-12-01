@@ -8,7 +8,9 @@ manufacturer profiles that can be used across different fabrication houses.
 from __future__ import annotations
 
 import fnmatch
+import math
 from dataclasses import dataclass, field, replace
+from datetime import date
 from pathlib import Path
 from typing import Any
 
@@ -50,9 +52,16 @@ def load_design_rules_from_yaml(manufacturer_id: str) -> dict[str, DesignRules]:
 
     data = _load_yaml(yaml_path)
     rules = {}
+    # Issue #10803: one process-level finished trace-width tolerance per
+    # profile, attached to every stackup config the file defines.
+    tolerance = load_trace_width_tolerance(manufacturer_id)
+    # DesignRules exposes the lower bound used by ampacity and its receipts.
+    lower = tolerance.lower_only() if tolerance is not None else None
 
     for config_name, config_data in data.get("design_rules", {}).items():
-        rules[config_name] = DesignRules(**config_data)
+        config = dict(config_data)
+        config.setdefault("trace_width_tolerance", lower)
+        rules[config_name] = DesignRules(**config)
 
     return rules
 
@@ -72,7 +81,32 @@ DFM_THRESHOLD_NAMES: tuple[str, ...] = (
 #: missing entry means "no recorded evidence" and produces no finding, never an
 #: ``incomplete`` verdict.  Parsed with the same mandatory provenance as the
 #: required names when present.
-DFM_OPTIONAL_THRESHOLD_NAMES: tuple[str, ...] = ("trace_width",)
+#:
+#: ``inner_trace_spacing`` (Issue #10925) is the INNER-layer unlike-net spacing
+#: floor; ``apply_dfm_floors`` tightens ``min_inner_clearance_mm`` from it and
+#: never applies the outer ``trace_spacing`` floor to inner layers or this one
+#: to outer layers.  ``same_net_spacing`` is the fab's same-net track spacing
+#: ("notch"), recorded with its own label so it is never conflated with the
+#: unlike-net gaps the clearance rules measure; no rule enforces it yet.
+DFM_OPTIONAL_THRESHOLD_NAMES: tuple[str, ...] = (
+    "trace_width",
+    "inner_trace_spacing",
+    "same_net_spacing",
+)
+
+#: Which copper each spacing threshold measures, ``(layer scope, net scope)``.
+#: ``trace_spacing`` is the outer-layer floor (Issue #8836 keeps outer and
+#: inner spacing separate) and ``inner_trace_spacing`` the inner one; the
+#: clearance rules enforce both, and ``pad_spacing``, between different nets,
+#: which is why they are labelled ``unlike_net``.  ``same_net_spacing`` is the
+#: fab's separate same-net row.  Used to label the check receipt (Issue #10925)
+#: so a same-net figure and an unlike-net gap are never read as one number.
+DFM_SPACING_SCOPES: dict[str, tuple[str | None, str]] = {
+    "trace_spacing": ("outer", "unlike_net"),
+    "inner_trace_spacing": ("inner", "unlike_net"),
+    "pad_spacing": ("outer", "unlike_net"),
+    "same_net_spacing": (None, "same_net"),
+}
 
 
 #: Max |declared - offered| oz still treated as the offered weight (0.434 -> 0.5).
@@ -116,13 +150,30 @@ class DfmThreshold:
 
 @dataclass(frozen=True)
 class DfmEntry:
-    """Thresholds for one (layers, outer oz, inner oz) stackup."""
+    """Thresholds for one (layers, outer oz, inner oz) stackup.
+
+    ``construction`` (Issue #10925) names the factory construction this entry
+    describes (e.g. ``JLC041622-3313``).  Such an entry is resolved ONLY by its
+    exact construction id through :meth:`DfmThresholdTable.lookup_construction`
+    and never takes part in the weight snap: its ``outer_oz`` / ``inner_oz``
+    are the nominal ORDER weights, while the finished inner copper of a heavy
+    inner build (0.061 mm = 1.74 oz) is not that weight, and rounding it to the
+    nearest offered weight would apply one process's floors to another.  A
+    construction entry may omit a threshold whose number has no sourced
+    evidence (``unsourced_thresholds``); the profile floor then stands alone.
+    """
 
     key: str
     layers: int
     outer_oz: float
     inner_oz: float
     thresholds: dict[str, DfmThreshold]
+    construction: str | None = None
+
+    @property
+    def unsourced_thresholds(self) -> tuple[str, ...]:
+        """Required threshold names this entry carries no number for."""
+        return tuple(n for n in DFM_THRESHOLD_NAMES if n not in self.thresholds)
 
 
 @dataclass(frozen=True)
@@ -138,9 +189,12 @@ class DfmThresholdTable:
         A declared weight within ``DFM_OZ_SNAP_TOLERANCE`` of an offered weight
         matches it (KiCad's stock 0.0152 mm inner copper is 0.434 oz, i.e. the
         fab's 0.5 oz).  A weight the fab does not offer (3 oz, 2.5 oz) never
-        falls back to another weight.
+        falls back to another weight.  Construction entries are skipped here
+        (Issue #10925): they resolve only through :meth:`lookup_construction`.
         """
         for e in self.entries:
+            if e.construction is not None:
+                continue
             if (
                 e.layers == layers
                 and abs(e.outer_oz - outer_oz) <= DFM_OZ_SNAP_TOLERANCE
@@ -149,12 +203,422 @@ class DfmThresholdTable:
                 return e
         return None
 
+    def lookup_construction(self, construction: str, layers: int) -> DfmEntry | None:
+        """The entry bound to exactly ``construction`` at ``layers``, else ``None``.
+
+        An exact match on the factory id, never a nearest-weight fallback
+        (Issue #10925): the construction's own 1.6 mm nominal thickness and
+        every layer dimension were verified before its id reaches here.
+        """
+        for e in self.entries:
+            if e.construction == construction and e.layers == layers:
+                return e
+        return None
+
+
+#: Allowed ``basis`` values of a :class:`TraceWidthTolerance` (Issue #10803).
+#: ``capability_page`` is the fab's published figure; ``order_confirmed`` is a
+#: minimum the fab confirmed for a specific order or trace class.
+TRACE_WIDTH_TOLERANCE_BASES: tuple[str, ...] = ("capability_page", "order_confirmed")
+
+
+@dataclass(frozen=True)
+class TraceWidthTolerance:
+    """Finished trace-width bounds sharing one source and retrieval date.
+
+    IPC-2221 ampacity is checked against the width drawn in the artwork, but
+    the fab etches to a tolerance: JLCPCB publishes +/-20 % on track width,
+    so a bar drawn at 5.50 mm may arrive at 4.40 mm. This model carries that
+    bound so ``path_ampacity`` can screen a nominal pass against the copper
+    the board will actually have. Each declaration has one lower bound and
+    can also specify an upper bound for etch and spacing checks.
+
+    Attributes:
+        minus_pct: Relative reduction, in percent of the artwork width
+            (``20.0`` -> 80 % of nominal). Must lie in ``[0, 100)``.
+        minus_mm: Absolute reduction in mm. Never negative.
+        min_finished_width_mm: A confirmed finished-width floor in mm. It
+            never inflates copper: a segment narrower than the floor falls
+            back to ``fallback`` (the process/order tolerance) instead. Nor
+            does it make the screen stricter than that fallback: a segment
+            at or above the floor is held to the looser of the two.
+        source: Where the figure comes from (a capability-page URL or an
+            order-confirmation reference). Mandatory.
+        basis: One of :data:`TRACE_WIDTH_TOLERANCE_BASES`.
+        retrieved: ISO date the source was read. Mandatory.
+        label: Optional short name of the fabricator or order, for messages.
+        plus_pct: Optional upper increase in percent of the artwork width.
+        plus_mm: Optional upper increase in mm, as an alternative to ``plus_pct``.
+    """
+
+    source: str
+    basis: str
+    retrieved: str
+    minus_pct: float | None = None
+    minus_mm: float | None = None
+    min_finished_width_mm: float | None = None
+    label: str = ""
+    plus_pct: float | None = None
+    plus_mm: float | None = None
+
+    def __post_init__(self) -> None:
+        """Reject a malformed or unattributed tolerance (fail closed).
+
+        Require provenance, one lower bound and at most one upper bound.
+        """
+        import math
+
+        bounds = [
+            name
+            for name in ("minus_pct", "minus_mm", "min_finished_width_mm")
+            if getattr(self, name) is not None
+        ]
+        if len(bounds) != 1:
+            raise ValueError(
+                "trace_width_tolerance must set exactly one of 'minus_pct', 'minus_mm' "
+                f"or 'min_finished_width_mm', got {bounds or 'none'}"
+            )
+        for name in ("source", "retrieved"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"trace_width_tolerance missing non-empty {name!r}")
+        if self.basis not in TRACE_WIDTH_TOLERANCE_BASES:
+            raise ValueError(
+                f"trace_width_tolerance 'basis' must be one of "
+                f"{', '.join(TRACE_WIDTH_TOLERANCE_BASES)}, got {self.basis!r}"
+            )
+
+        def _finite(name: str) -> float:
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+            ):
+                raise ValueError(f"trace_width_tolerance {name!r} must be a finite number")
+            return float(value)
+
+        if self.minus_pct is not None and not 0.0 <= _finite("minus_pct") < 100.0:
+            raise ValueError(
+                f"trace_width_tolerance 'minus_pct' must be in [0, 100), got {self.minus_pct}"
+            )
+        if self.minus_mm is not None and _finite("minus_mm") < 0.0:
+            raise ValueError(
+                f"trace_width_tolerance 'minus_mm' must not be negative, got {self.minus_mm}"
+            )
+        if self.min_finished_width_mm is not None and _finite("min_finished_width_mm") <= 0.0:
+            raise ValueError(
+                "trace_width_tolerance 'min_finished_width_mm' must be positive, "
+                f"got {self.min_finished_width_mm}"
+            )
+        if self.plus_pct is not None and self.plus_mm is not None:
+            raise ValueError("trace_width_tolerance may set only one of 'plus_pct' and 'plus_mm'")
+        if (upper := self.upper_bound) is not None:
+            if _finite(upper) < 0:
+                raise ValueError(f"trace_width_tolerance {upper!r} must be nonnegative")
+            if date.fromisoformat(self.retrieved).isoformat() != self.retrieved:
+                raise ValueError("retrieved must be a YYYY-MM-DD date")
+
+    @property
+    def upper_bound(self) -> str | None:
+        """Return the declared upper bound form, if the source gives one."""
+        if self.plus_pct is not None:
+            return "plus_pct"
+        return "plus_mm" if self.plus_mm is not None else None
+
+    def lower_only(self) -> TraceWidthTolerance:
+        """The declaration used by ampacity, including the source of its lower bound."""
+        return self if self.upper_bound is None else replace(self, plus_pct=None, plus_mm=None)
+
+    @property
+    def bound(self) -> str:
+        """The bound form's name: ``minus_pct``, ``minus_mm`` or ``min_finished_width_mm``."""
+        for name in ("minus_pct", "minus_mm", "min_finished_width_mm"):
+            if getattr(self, name) is not None:
+                return name
+        raise AssertionError("TraceWidthTolerance always has exactly one bound")
+
+    def derated_width_mm(
+        self, artwork_width_mm: float, *, fallback: TraceWidthTolerance | None = None
+    ) -> float:
+        """The finished-width lower bound of a trace drawn ``artwork_width_mm`` wide.
+
+        A ``min_finished_width_mm`` floor never inflates copper: a segment
+        narrower than the floor is derated by ``fallback`` (the active
+        process/order tolerance) instead, or left at its artwork width when
+        there is none. At or above the floor both figures are valid lower
+        bounds, so the looser one governs and a confirmation can only ever
+        relax the screen, never hold a wide trunk to the floor (Issue
+        #10835); with no ``fallback``, or one whose own floor does not apply
+        to this artwork, the floor alone is the bound. The other two forms
+        reduce the artwork width and never return a negative figure.
+        :meth:`derated_width_bound` returns the same figure together with the
+        tolerance that gave it.
+        """
+        return self.derated_width_bound(artwork_width_mm, fallback=fallback)[0]
+
+    def derated_width_bound(
+        self, artwork_width_mm: float, *, fallback: TraceWidthTolerance | None = None
+    ) -> tuple[float, TraceWidthTolerance | None]:
+        """:meth:`derated_width_mm`'s figure, and the tolerance whose bound gave it.
+
+        A finding cites the second element, so it names the data a reader has
+        to check (Issue #10839). Below a ``min_finished_width_mm`` floor the
+        figure is ``fallback``'s, and the fallback governs in turn: through its
+        own form or, if it is a floor this segment is below as well, not at
+        all. With no fallback the segment keeps its artwork width, which no
+        tolerance gave (``None``). At or above the floor the looser of the
+        floor and an *applicable* fallback bound governs (Issue #10835); a
+        fallback whose governing tolerance is ``None`` is inapplicable here
+        and cannot displace the floor. ``minus_pct`` and ``minus_mm`` always
+        govern their own figure.
+        """
+        if self.min_finished_width_mm is not None:
+            if artwork_width_mm < self.min_finished_width_mm:
+                if fallback is not None:
+                    return fallback.derated_width_bound(artwork_width_mm)
+                return artwork_width_mm, None
+            if fallback is not None:
+                fallback_width, fallback_governing = fallback.derated_width_bound(artwork_width_mm)
+                if fallback_governing is not None and fallback_width > self.min_finished_width_mm:
+                    return fallback_width, fallback_governing
+            return self.min_finished_width_mm, self
+        if self.minus_pct is not None:
+            return max(0.0, artwork_width_mm * (1.0 - self.minus_pct / 100.0)), self
+        return max(0.0, artwork_width_mm - float(self.minus_mm or 0.0)), self
+
+    def describe(self) -> str:
+        """The bound and its provenance, concisely, for findings and reports."""
+        if self.minus_pct is not None:
+            bound = f"-{self.minus_pct:g}%"
+        elif self.minus_mm is not None:
+            bound = f"-{self.minus_mm:g}mm"
+        else:
+            bound = f"min {self.min_finished_width_mm:g}mm"
+        where = self.label or self.basis.replace("_", " ")
+        return f"{bound} track-width tolerance ({where}: {self.source}, retrieved {self.retrieved})"
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize the declared bounds and their shared provenance."""
+        data: dict[str, object] = {
+            self.bound: getattr(self, self.bound),
+            "source": self.source,
+            "basis": self.basis,
+            "retrieved": self.retrieved,
+        }
+        if self.label:
+            data["label"] = self.label
+        if (upper := self.upper_bound) is not None:
+            data[upper] = getattr(self, upper)
+        return data
+
+    @classmethod
+    def from_dict(cls, data: object, *, where: str) -> TraceWidthTolerance:
+        """Build from a mapping (profile YAML or sidecar JSON), naming ``where`` in errors.
+
+        Unknown keys are rejected so a misspelled bound cannot silently drop
+        the tolerance.
+        """
+        if not isinstance(data, dict):
+            raise ValueError(f"{where} must be an object, got {data!r}")
+        known = {
+            "minus_pct",
+            "minus_mm",
+            "min_finished_width_mm",
+            "plus_pct",
+            "plus_mm",
+            "source",
+            "basis",
+            "retrieved",
+            "label",
+        }
+        unknown = sorted(set(data) - known)
+        if unknown:
+            raise ValueError(f"{where} has unsupported key(s): {', '.join(unknown)}")
+
+        def _text(name: str) -> str:
+            # A missing or non-string value becomes the empty string, which
+            # ``__post_init__`` rejects as missing provenance.
+            value = data.get(name)
+            return value if isinstance(value, str) else ""
+
+        try:
+            return cls(
+                source=_text("source"),
+                basis=_text("basis"),
+                retrieved=_text("retrieved"),
+                minus_pct=data.get("minus_pct"),
+                minus_mm=data.get("minus_mm"),
+                min_finished_width_mm=data.get("min_finished_width_mm"),
+                label=_text("label"),
+                plus_pct=data.get("plus_pct"),
+                plus_mm=data.get("plus_mm"),
+            )
+        except ValueError as e:
+            raise ValueError(f"{where}: {e}") from e
+
+
+def load_trace_width_tolerance(manufacturer_id: str) -> TraceWidthTolerance | None:
+    """Load the ``trace_width_tolerance:`` block of a fab's YAML (``None`` if absent).
+
+    A profile without verified tolerance data keeps ``None`` and never
+    inherits another fabricator's figure (Issue #10803). A block that is
+    present but malformed raises ``ValueError``.
+    """
+    yaml_path = _DATA_DIR / f"{manufacturer_id}.yaml"
+    if not yaml_path.exists():
+        return None
+    raw = _load_yaml(yaml_path).get("trace_width_tolerance")
+    if raw is None:
+        return None
+    return TraceWidthTolerance.from_dict(raw, where=f"{manufacturer_id} trace_width_tolerance")
+
+
+#: Ordered board-outline processes a fab may publish a dimension tolerance for
+#: (Issue #10929).  ``cnc_regular`` / ``cnc_precision`` are routed profiles at
+#: the fab's regular and high precision; ``vcut`` is a V-scored edge.
+OUTLINE_PROCESSES: tuple[str, ...] = ("cnc_regular", "cnc_precision", "vcut")
+
+#: Allowed ``basis`` values of an :class:`OutlineTolerance` (Issue #10929).
+OUTLINE_TOLERANCE_BASES: tuple[str, ...] = ("capability_page", "order_confirmed")
+
+
+@dataclass(frozen=True)
+class OutlineTolerance:
+    """The outline dimension tolerance published for one ordering process.
+
+    JLCPCB's capability page gives *overall board dimension* tolerances per
+    process -- ``+/-0.2 mm`` regular and ``+/-0.1 mm`` high-precision CNC
+    routing, ``+/-0.4 mm`` V-scoring -- not a copper-to-outline registration
+    spec. The creepage census turns one into an inward edge displacement only
+    through a recorded assumption, so the published figure is kept apart from
+    the displacement it produces (``OutlineUncertainty`` in the creepage
+    engine).
+
+    Attributes:
+        process: One of :data:`OUTLINE_PROCESSES`.
+        dimensional_tolerance_mm: The published ``+/-T`` in mm (``T >= 0``).
+        source: Where the figure comes from (a capability-page URL or an
+            order-confirmation reference). Mandatory.
+        basis: One of :data:`OUTLINE_TOLERANCE_BASES`.
+        retrieved: ISO date the source was read. Mandatory.
+    """
+
+    process: str
+    dimensional_tolerance_mm: float
+    source: str
+    basis: str
+    retrieved: str
+
+    def __post_init__(self) -> None:
+        """Reject a malformed or unattributed tolerance (fail closed)."""
+        if self.process not in OUTLINE_PROCESSES:
+            raise ValueError(
+                f"outline_tolerance process must be one of {', '.join(OUTLINE_PROCESSES)}, "
+                f"got {self.process!r}"
+            )
+        for name in ("source", "retrieved"):
+            value = getattr(self, name)
+            if not isinstance(value, str) or not value.strip():
+                raise ValueError(f"outline_tolerance {self.process!r} missing non-empty {name!r}")
+        if self.basis not in OUTLINE_TOLERANCE_BASES:
+            raise ValueError(
+                f"outline_tolerance 'basis' must be one of "
+                f"{', '.join(OUTLINE_TOLERANCE_BASES)}, got {self.basis!r}"
+            )
+        value = self.dimensional_tolerance_mm
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+        ):
+            raise ValueError(
+                f"outline_tolerance {self.process!r} 'dimensional_tolerance_mm' must be a "
+                "finite number"
+            )
+        if value < 0.0:
+            raise ValueError(
+                f"outline_tolerance {self.process!r} 'dimensional_tolerance_mm' must not be "
+                f"negative, got {value}"
+            )
+        if date.fromisoformat(self.retrieved).isoformat() != self.retrieved:
+            raise ValueError("retrieved must be a YYYY-MM-DD date")
+
+    def to_dict(self) -> dict[str, object]:
+        """Serialize the published figure and its provenance."""
+        return {
+            "process": self.process,
+            "dimensional_tolerance_mm": self.dimensional_tolerance_mm,
+            "basis": self.basis,
+            "source": self.source,
+            "retrieved": self.retrieved,
+        }
+
+    @classmethod
+    def from_dict(cls, process: str, data: object, *, where: str) -> OutlineTolerance:
+        """Build from a mapping (profile YAML), naming ``where`` in errors.
+
+        Unknown keys are rejected so a misspelled field cannot silently drop
+        the tolerance.
+        """
+        if not isinstance(data, dict):
+            raise ValueError(f"{where} must be an object, got {data!r}")
+        known = {"dimensional_tolerance_mm", "basis", "source", "retrieved"}
+        unknown = sorted(set(data) - known)
+        if unknown:
+            raise ValueError(f"{where} has unsupported key(s): {', '.join(unknown)}")
+
+        def _text(name: str) -> str:
+            value = data.get(name)
+            return value if isinstance(value, str) else ""
+
+        value = data.get("dimensional_tolerance_mm")
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            raise ValueError(f"{where}: 'dimensional_tolerance_mm' must be a finite number")
+        try:
+            return cls(
+                process=process,
+                dimensional_tolerance_mm=value,
+                basis=_text("basis"),
+                source=_text("source"),
+                retrieved=_text("retrieved"),
+            )
+        except ValueError as e:
+            raise ValueError(f"{where}: {e}") from e
+
+
+def load_outline_tolerances(manufacturer_id: str) -> dict[str, OutlineTolerance] | None:
+    """Load the ``outline_tolerances:`` block of a fab's YAML (``None`` if absent).
+
+    Returns one :class:`OutlineTolerance` per ordered process. A profile
+    without verified outline data keeps ``None`` and never inherits another
+    fabricator's figure. A block that is present but malformed raises
+    ``ValueError``.
+    """
+    yaml_path = _DATA_DIR / f"{manufacturer_id}.yaml"
+    if not yaml_path.exists():
+        return None
+    raw = _load_yaml(yaml_path).get("outline_tolerances")
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError(f"{manufacturer_id} outline_tolerances must be a mapping keyed by process")
+    return {
+        process: OutlineTolerance.from_dict(
+            process, entry, where=f"{manufacturer_id} outline_tolerances.{process}"
+        )
+        for process, entry in raw.items()
+    }
+
 
 def load_dfm_thresholds(manufacturer_id: str) -> DfmThresholdTable | None:
     """Load the ``dfm_thresholds:`` section of a fab's YAML (None if absent).
 
     Raises ``ValueError`` if an entry lacks a threshold name, a ``source_url``
-    or a ``retrieved`` date: provenance is mandatory per number.
+    or a ``retrieved`` date: provenance is mandatory per number.  The one
+    exception is a ``construction:`` entry (Issue #10925), which may omit a
+    required name whose number has no sourced evidence; it is then reported as
+    unsourced rather than filled from a neighbouring stackup.
     """
     yaml_path = _DATA_DIR / f"{manufacturer_id}.yaml"
     if not yaml_path.exists():
@@ -164,11 +628,12 @@ def load_dfm_thresholds(manufacturer_id: str) -> DfmThresholdTable | None:
         return None
     entries = []
     for key, raw in section.get("entries", {}).items():
+        construction = raw.get("construction")
         ths: dict[str, DfmThreshold] = {}
         for name in DFM_THRESHOLD_NAMES + DFM_OPTIONAL_THRESHOLD_NAMES:
             t = (raw.get("thresholds") or {}).get(name)
             if t is None:
-                if name in DFM_OPTIONAL_THRESHOLD_NAMES:
+                if name in DFM_OPTIONAL_THRESHOLD_NAMES or construction is not None:
                     continue
                 raise ValueError(f"{manufacturer_id} dfm_thresholds[{key}] missing '{name}'")
             for req in ("source_url", "retrieved", "danger_mm", "basis"):
@@ -191,8 +656,21 @@ def load_dfm_thresholds(manufacturer_id: str) -> DfmThresholdTable | None:
                 outer_oz=float(raw["outer_oz"]),
                 inner_oz=float(raw["inner_oz"]),
                 thresholds=ths,
+                construction=None if construction is None else str(construction),
             )
         )
+    seen: set[tuple[str, int]] = set()
+    for e in entries:
+        if e.construction is None:
+            continue
+        if not e.construction:
+            raise ValueError(f"{manufacturer_id} dfm_thresholds[{e.key}] has an empty construction")
+        if (e.construction, e.layers) in seen:
+            raise ValueError(
+                f"{manufacturer_id} dfm_thresholds: construction {e.construction} "
+                f"is bound to more than one {e.layers}-layer entry"
+            )
+        seen.add((e.construction, e.layers))
     return DfmThresholdTable(version=int(section["version"]), entries=tuple(entries))
 
 
@@ -449,6 +927,15 @@ class DesignRules:
     # the existing advisory grade. JLCPCB's configured 0.0 mm detects overlap.
     silk_to_hole_danger_mm: float | None = None
 
+    # Appended last to preserve positional constructor order. The fab's
+    # finished trace-width lower bound with its provenance (Issue #10803),
+    # read from the profile YAML's top-level ``trace_width_tolerance`` block.
+    # ``None`` means no tolerance data is recorded for this fab: path ampacity
+    # is checked at nominal artwork width only and says so.
+    trace_width_tolerance: TraceWidthTolerance | None = None
+    # Overall plated slot length divided by tool diameter. None leaves slots ungraded.
+    min_plated_slot_length_width_ratio: float | None = None
+
     def __post_init__(self) -> None:
         """Enforce ``min_inner_clearance_mm <= min_clearance_mm`` (Issue #9113).
 
@@ -460,6 +947,9 @@ class DesignRules:
         rather than in the YAML loader, also covers ``dataclasses.replace``
         and hand-built profiles.
         """
+        ratio = self.min_plated_slot_length_width_ratio
+        if ratio is not None and (not math.isfinite(ratio) or ratio < 1):
+            raise ValueError("min_plated_slot_length_width_ratio must be finite and at least 1")
         inner = self.min_inner_clearance_mm
         if inner is not None and inner > self.min_clearance_mm:
             raise ValueError(
@@ -547,6 +1037,12 @@ class DesignRules:
             "blind_buried_vias_supported": self.blind_buried_vias_supported,
             "micro_vias_supported": self.micro_vias_supported,
             "trace_width_warning_mm": self.trace_width_warning_mm,
+            "min_plated_slot_length_width_ratio": self.min_plated_slot_length_width_ratio,
+            "trace_width_tolerance": (
+                self.trace_width_tolerance.to_dict()
+                if self.trace_width_tolerance is not None
+                else None
+            ),
         }
 
 
@@ -647,6 +1143,53 @@ class PartsLibrary:
         return self.search_url_template.format(part_number=part_number)
 
 
+# Relative window for matching a declared board thickness to a nominal ordering
+# thickness: a stackup summed from layer entries (e.g. 1.589 mm) is still a
+# nominal 1.6 mm order.
+THICKNESS_MATCH_REL_TOL = 0.03
+
+
+def thickness_close(actual_mm: float, nominal_mm: float) -> bool:
+    """True when a declared board thickness is within 3 % of a nominal one."""
+    return abs(actual_mm - nominal_mm) <= THICKNESS_MATCH_REL_TOL * nominal_mm
+
+
+@dataclass(frozen=True)
+class CopperOrder:
+    """One orderable ``(outer, inner)`` copper build tied to a board thickness.
+
+    ``source_url`` / ``verified_on`` record where and when the fab's capability
+    for this build was read (Issue #10983).  Both are ``None`` when the entry
+    carries no recorded provenance; a receipt then claims none.
+    """
+
+    outer_oz: float
+    inner_oz: float
+    source_url: str | None = None
+    verified_on: str | None = None
+
+    @property
+    def option(self) -> tuple[float, float]:
+        return (self.outer_oz, self.inner_oz)
+
+
+# A stackup-derived weight comes from a division (0.0525 mm / 0.035 mm-per-oz
+# is 1.4999999999999998), and ``f"{oz:.0f}"`` rounds half to even, so the two
+# representations of one 1.5 oz build selected 4layer_1oz and 4layer_2oz.
+PRESET_OZ_ROUND_TOLERANCE = 1e-6
+
+
+def preset_copper_oz(copper_oz: float) -> int:
+    """Integer copper weight of the profile preset key for ``copper_oz``.
+
+    Rounds half-up within :data:`PRESET_OZ_ROUND_TOLERANCE`, so every float
+    representation of a half-oz weight selects the heavier preset: 1.5 oz is
+    ``2`` whether it arrived as ``1.5`` or as ``0.0525 / 0.035``. ``0.5`` is
+    ``1``, since profiles carry no ``0oz`` entry (Issue #11138).
+    """
+    return int(copper_oz + 0.5 + PRESET_OZ_ROUND_TOLERANCE)
+
+
 @dataclass
 class ManufacturerProfile:
     """Complete manufacturer profile with all capabilities."""
@@ -712,27 +1255,56 @@ class ManufacturerProfile:
     # Versioned per-stackup DFM threshold table with per-number provenance
     # (Issue #8839).  ``None`` => this fab has no table (checks unchanged).
     dfm_thresholds: DfmThresholdTable | None = None
+    # Orderable options tied to a nominal thickness, separate from measured DFM floors.
+    copper_orders_by_size: dict[tuple[int, float], tuple[CopperOrder, ...]] = field(
+        default_factory=dict
+    )
 
-    def get_dfm_entry(self, layers: int, outer_oz: float, inner_oz: float) -> DfmEntry | None:
-        """Strict DFM-table lookup; ``None`` for an uncovered stackup (fail closed)."""
+    def get_dfm_entry(
+        self,
+        layers: int,
+        outer_oz: float,
+        inner_oz: float,
+        *,
+        construction: str | None = None,
+    ) -> DfmEntry | None:
+        """Strict DFM-table lookup; ``None`` for an uncovered stackup (fail closed).
+
+        ``construction`` (Issue #10925) is a recognised factory construction id
+        (``Stackup.jlcpcb_named``, 1.6 mm).  It is tried first and exactly; a
+        construction with no entry falls through to the weight snap unchanged,
+        so the finished 1.74 oz inner copper of a heavy inner build never snaps
+        to 2 oz and an unrecognised stackup stays ``None``.
+        """
         if self.dfm_thresholds is None:
             return None
+        if construction is not None:
+            entry = self.dfm_thresholds.lookup_construction(construction, layers)
+            if entry is not None:
+                return entry
         return self.dfm_thresholds.lookup(layers, outer_oz, inner_oz)
 
-    def _base_design_rules(
+    def design_rules_key(
         self, layers: int = 4, copper_oz: float = 1.0, *, strict: bool = False
-    ) -> DesignRules:
-        """Profile design rules for a configuration, before DFM-table floors.
+    ) -> str:
+        """The ``design_rules`` entry ``get_design_rules`` selects for a configuration.
 
-        With ``strict=True`` (used by ``kct check`` / ``kct readiness``), a
-        heavier-than-1oz outer weight with no profile entry raises
-        :class:`UnsupportedCopperWeightError` instead of silently falling back
-        to the 1 oz floors (Issue #8836).
+        The single selection path for the profile rules: an exact
+        ``<layers>layer_<oz>oz`` entry, else that layer count's 1 oz entry, else
+        ``2layer_1oz``, else the first entry. A caller that reports which preset
+        stood in for a stack reads the key from here, so it can never name a
+        different entry than the one whose floors it applied (Issue #11117).
+
+        The preset is selected by :func:`preset_copper_oz` (half-up), so a
+        1.5 oz stack takes the 2 oz preset whichever float represents it
+        (Issue #11138). With ``strict=True`` (used by ``kct check`` /
+        ``kct readiness``), a heavier-than-1oz outer weight with no profile
+        entry raises :class:`UnsupportedCopperWeightError` instead of silently
+        falling back to the 1 oz floors (Issue #8836).
         """
-        # Try exact match first
-        key = f"{layers}layer_{copper_oz:.0f}oz"
+        key = f"{layers}layer_{preset_copper_oz(copper_oz)}oz"
         if key in self.design_rules:
-            return self.design_rules[key]
+            return key
 
         # Never silently substitute a LIGHTER copper weight's floors for a
         # heavier board (Issue #8836): 2 oz floors are looser-to-tighter than
@@ -745,17 +1317,18 @@ class ManufacturerProfile:
                 "Add a profile entry with a cited source instead of using 1 oz floors."
             )
 
-        # Try without copper weight
         key = f"{layers}layer_1oz"
         if key in self.design_rules:
-            return self.design_rules[key]
-
-        # Fall back to most conservative (2-layer)
+            return key
         if "2layer_1oz" in self.design_rules:
-            return self.design_rules["2layer_1oz"]
+            return "2layer_1oz"
+        return next(iter(self.design_rules))
 
-        # Return first available
-        return list(self.design_rules.values())[0]
+    def _base_design_rules(
+        self, layers: int = 4, copper_oz: float = 1.0, *, strict: bool = False
+    ) -> DesignRules:
+        """Profile design rules for a configuration, before DFM-table floors."""
+        return self.design_rules[self.design_rules_key(layers, copper_oz, strict=strict)]
 
     def apply_dfm_floors(self, rules: DesignRules, entry: DfmEntry | None) -> DesignRules:
         """Tighten ``rules`` with a DFM-table entry's danger floors (Issue #8857).
@@ -763,37 +1336,61 @@ class ManufacturerProfile:
         The single merge path: ``kct check``, ``kct mfr apply-rules``,
         ``kct export`` and the generated ``.kicad_dru`` all go through it, so
         they enforce the same floors.  Floors only tighten (``max``).  Outer
-        and inner spacing stay separate: only ``min_clearance_mm`` (outer) is
-        touched, never ``min_inner_clearance_mm``. The separate trace-width
-        advisory follows the exact entry and clears when its threshold is absent.
+        and inner spacing stay separate: ``trace_spacing`` touches only
+        ``min_clearance_mm`` (outer) and ``inner_trace_spacing`` only
+        ``min_inner_clearance_mm`` (Issue #10925); neither is applied to the
+        other's layers.  A threshold the entry does not carry (a construction
+        entry's unsourced number) applies nothing, so the profile floor stands.
+        The separate trace-width advisory follows the exact entry and clears
+        when its threshold is absent.
         """
         rules = rules.with_trace_width_advisory(entry)
         if entry is None:
             return rules
 
         t = entry.thresholds
-        tht_smd = t["tht_smd_spacing"]
-        tht_smd_danger_mm = max(rules.tht_smd_danger_mm or 0.0, tht_smd.danger_mm)
-        tht_smd_warning_mm = rules.tht_smd_warning_mm
-        if tht_smd.warning_mm is not None:
-            tht_smd_warning_mm = max(tht_smd_warning_mm or 0.0, tht_smd.warning_mm)
-        return replace(
-            rules,
-            min_clearance_mm=max(rules.min_clearance_mm, t["trace_spacing"].danger_mm),
-            min_smd_pad_clearance_mm=max(
-                rules.min_smd_pad_clearance_mm or 0.0, t["pad_spacing"].danger_mm
-            ),
-            min_annular_ring_mm=max(rules.min_annular_ring_mm, t["annular_ring_via"].danger_mm),
-            min_pth_annular_ring_mm=max(
-                rules.min_pth_annular_ring_mm or 0.0, t["annular_ring_pth"].danger_mm
-            ),
-            min_solder_mask_dam_mm=max(rules.min_solder_mask_dam_mm, t["mask_bridge"].danger_mm),
-            tht_smd_danger_mm=tht_smd_danger_mm,
-            tht_smd_warning_mm=tht_smd_warning_mm,
-        )
+        trace = t.get("trace_spacing")
+        updates: dict[str, Any] = {
+            "min_clearance_mm": max(
+                rules.min_clearance_mm, trace.danger_mm if trace is not None else 0.0
+            )
+        }
+        for name, field_name in (
+            ("pad_spacing", "min_smd_pad_clearance_mm"),
+            ("annular_ring_via", "min_annular_ring_mm"),
+            ("annular_ring_pth", "min_pth_annular_ring_mm"),
+            ("mask_bridge", "min_solder_mask_dam_mm"),
+        ):
+            th = t.get(name)
+            if th is not None:
+                updates[field_name] = max(getattr(rules, field_name) or 0.0, th.danger_mm)
+        tht_smd = t.get("tht_smd_spacing")
+        if tht_smd is not None:
+            updates["tht_smd_danger_mm"] = max(rules.tht_smd_danger_mm or 0.0, tht_smd.danger_mm)
+            if tht_smd.warning_mm is not None:
+                updates["tht_smd_warning_mm"] = max(
+                    rules.tht_smd_warning_mm or 0.0, tht_smd.warning_mm
+                )
+        inner = t.get("inner_trace_spacing")
+        if inner is not None:
+            # ``None`` means the inner layers share the outer floor (#8836).
+            base_inner = (
+                rules.min_inner_clearance_mm
+                if rules.min_inner_clearance_mm is not None
+                else updates["min_clearance_mm"]
+            )
+            if inner.danger_mm > base_inner:
+                updates["min_inner_clearance_mm"] = inner.danger_mm
+        return replace(rules, **updates)
 
     def get_design_rules(
-        self, layers: int = 4, copper_oz: float = 1.0, *, strict: bool = False
+        self,
+        layers: int = 4,
+        copper_oz: float = 1.0,
+        *,
+        strict: bool = False,
+        construction: str | None = None,
+        inner_copper_oz: float | None = None,
     ) -> DesignRules:
         """Effective design rules: profile rules tightened by the DFM table.
 
@@ -802,26 +1399,38 @@ class ManufacturerProfile:
         :class:`UnsupportedCopperWeightError` (Issue #8836).  When the fab has
         a ``dfm_thresholds`` entry for the resolved stackup its floors are
         applied here (Issue #8857), so every consumer sees the same numbers.
+        ``construction`` (Issue #10925) is a recognised factory construction
+        id; its entry is looked up first and exactly, see
+        :meth:`get_dfm_entry`.
+        For an explicit multilayer stack, pass its inner copper weight to look
+        up the measured floors for that construction.
         """
         rules = self._base_design_rules(layers, copper_oz, strict=strict)
+        if layers > 2 and inner_copper_oz is not None:
+            rules = replace(rules, inner_copper_oz=inner_copper_oz)
         if self.dfm_thresholds is None:
             return rules
         inner = float(rules.inner_copper_oz) if layers > 2 else 0.0
-        entry = self.get_dfm_entry(layers, float(rules.outer_copper_oz), inner)
+        entry = self.get_dfm_entry(
+            layers, float(rules.outer_copper_oz), inner, construction=construction
+        )
         effective = self.apply_dfm_floors(rules, entry)
         if copper_oz != rules.outer_copper_oz:
             # A fallback preset keeps its established capability floors. Its
             # measured advisory only applies if the requested weight has evidence.
             effective = effective.with_trace_width_advisory(
-                self.get_dfm_entry(layers, copper_oz, inner)
+                self.get_dfm_entry(layers, copper_oz, inner, construction=construction)
             )
         return effective
 
-    def copper_options(self, layers: int) -> list[tuple[float, float]]:
+    def copper_options(
+        self, layers: int, board_thickness_mm: float | None = None
+    ) -> list[tuple[float, float]]:
         """Distinct ``(outer_oz, inner_oz)`` builds the profile offers for a layer count.
 
         Derived from the ``<N>layer_*`` design-rule entries so the stackup-vs-order
         preflight check (issue #7209) compares against what the fab provides.
+        A nominal thickness also selects any verified thickness-specific orders.
         """
         prefix = f"{layers}layer_"
         options: list[tuple[float, float]] = []
@@ -830,7 +1439,44 @@ class ManufacturerProfile:
                 opt = (float(rules.outer_copper_oz), float(rules.inner_copper_oz))
                 if opt not in options:
                     options.append(opt)
+        if board_thickness_mm is not None:
+            for (n_layers, nominal), orders in self.copper_orders_by_size.items():
+                if n_layers != layers or not thickness_close(board_thickness_mm, nominal):
+                    continue
+                for order in orders:
+                    if order.option not in options:
+                        options.append(order.option)
         return options
+
+    def copper_order_thicknesses(self, layers: int, option: tuple[float, float]) -> list[float]:
+        """Nominal board thicknesses (mm) at which a thickness-keyed order is offered.
+
+        Empty when ``option`` is not in ``copper_orders_by_size`` for ``layers``
+        (e.g. it comes from ``design_rules`` and applies at every thickness).
+        """
+        return sorted(
+            nominal
+            for (n_layers, nominal), orders in self.copper_orders_by_size.items()
+            if n_layers == layers and any(order.option == option for order in orders)
+        )
+
+    def copper_order_entry(
+        self, layers: int, option: tuple[float, float], board_thickness_mm: float | None
+    ) -> CopperOrder | None:
+        """The thickness-keyed order offering ``option`` at this board thickness.
+
+        ``design_rules`` builds apply at every thickness and record no
+        provenance, so a build only they offer returns ``None`` (Issue #10983).
+        """
+        if board_thickness_mm is None:
+            return None
+        for (n_layers, nominal), orders in self.copper_orders_by_size.items():
+            if n_layers != layers or not thickness_close(board_thickness_mm, nominal):
+                continue
+            for order in orders:
+                if order.option == option:
+                    return order
+        return None
 
     def get_part_search_url(self, part_number: str) -> str | None:
         """Get URL to search for a part in manufacturer's library."""

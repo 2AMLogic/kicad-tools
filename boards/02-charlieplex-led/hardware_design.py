@@ -7,6 +7,7 @@ from design_spec import LED_CONNECTIONS, MCU_PINS, RESISTOR_CONNECTIONS, RESISTO
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.schematic.grid import GridSize
 from kicad_tools.schematic.models.schematic import Schematic, SnapMode
+from kicad_tools.schematic.models.symbol import SymbolDef
 
 BOARD_WIDTH = 50.0
 BOARD_HEIGHT = 55.0
@@ -121,8 +122,11 @@ def build_pcb() -> PCB:
         # stamps today's date; Issue #6076).
         board_date="2026-09-10",
     )
-    for ref, _, value, footprint, nets, pos, _ in components():
+    for ref, symbol, value, footprint, nets, pos, _ in components():
         pcb.add_footprint(footprint, ref, *pos, value=value)
+        datasheet = SymbolDef.from_library(symbol).datasheet
+        if datasheet and datasheet != "~":
+            pcb.set_footprint_property(ref, "Datasheet", datasheet)
         for number, net in nets.items():
             if not pcb.assign_net_to_footprint_pad(ref, number, net):
                 raise ValueError(f"Missing physical pad {ref}.{number}")

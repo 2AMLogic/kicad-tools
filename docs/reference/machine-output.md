@@ -408,6 +408,22 @@ measured distance was taken:
 }
 ```
 
+Board-edge rows (`kind == "edge"`) add boundary attribution keys (Issue #10966):
+
+```json
+"witness": {
+  "point_a_mm": [x, y],
+  "point_b_mm": [x, y],
+  "item_a": "U1.1",
+  "item_b": "Edge.Cuts",
+  "edge_boundary": "interior_contour",
+  "edge_contour_id": "cutout@(118.5,110.0)",
+  "external_perimeter_clearance_mm": 9.0,
+  "external_perimeter_point_a_mm": [x, y],
+  "external_perimeter_point_b_mm": [x, y]
+}
+```
+
 - **Coordinates** are board millimetres rounded to 4 decimals. The points are
   straight-line closest points (`nearest_points`), so
   `|point_a_mm - point_b_mm|` equals the row's `clearance_mm` to within
@@ -417,6 +433,81 @@ measured distance was taken:
   a pad is `REF.pin`; otherwise `segment:<uuid>`, `via:<uuid>` or
   `zone:<uuid>`. When the uuid is missing the label is the bare kind
   (`segment`, `via`, `zone`). A board-edge row's `item_b` is `Edge.Cuts`.
+- **Board-edge attribution (`kind == "edge"` only, Issue #10966):**
+  - `edge_boundary` is `"external_perimeter"`, `"interior_contour"`, or
+    `"unclassified"`.
+  - `external_perimeter_clearance_mm` is the straight-line distance (mm,
+    rounded to 4 decimals) from the net's copper union to the external
+    perimeter ring(s). It is present when `edge_boundary` is
+    `"external_perimeter"` or `"interior_contour"`, and omitted when
+    `"unclassified"`. It is informational only: `clearance_mm`,
+    `creepage_mm`, and `pass` still gate on the full `Edge.Cuts` geometry,
+    and no electrical/floating status is inferred for interior contours.
+  - `edge_contour_id` names the single closed Edge.Cuts ring the witness
+    point lies on (Issues #10891, #11086). A lone exterior ring is
+    `"perimeter"`. Multiple exterior rings use `"exterior@(x,y)"` and
+    interior rings use `"cutout@(x,y)"`, where `(x,y)` is the centre of
+    the ring's bounding box in mm, rounded to one decimal place. When
+    rings share the same ID, each gets a one-based suffix, for example
+    `"cutout@(30.0,30.0)#1"` and `"cutout@(30.0,30.0)#2"`. The ordinal
+    follows bounding-box order, with normalized ring geometry breaking ties.
+    Reordering or reversing Edge.Cuts segments preserves the IDs. Unique
+    IDs keep their original spelling. The field is present exactly when
+    `edge_boundary` is `"external_perimeter"` or `"interior_contour"`.
+    A witness point that lies on more than one ring (a shared vertex) is
+    `"unclassified"` and carries no ID.
+  - `external_perimeter_point_a_mm` / `external_perimeter_point_b_mm` are the
+    closest points (mm, 4 decimals) between the net's copper union and the
+    external perimeter: the copper side and the perimeter side. Present
+    exactly when `external_perimeter_clearance_mm` is, and
+    `|point_a - point_b|` equals it to within rounding.
+  - `edge_boundary_note` is a short reason string present only when
+    `edge_boundary` is `"unclassified"` (for example, non-closing or branched
+    `Edge.Cuts` linework, or a witness point shared by an external perimeter
+    and an interior contour, or by several contours).
+
+A conductor row whose binding layer is an inner copper layer adds three
+top-level keys (Issue #10984). They are emitted together or not at all:
+
+```json
+"witness_layer_location": "internal_copper_layer",
+"net_pair_outer_face_copper_gaps": {
+  "F.Cu": {
+    "direct_gap_mm": 1.0,
+    "point_a_mm": [x, y],
+    "point_b_mm": [x, y],
+    "item_a": "segment:949b22c8-…",
+    "item_b": "zone:0f3a51d2-…"
+  },
+  "B.Cu": {"status": "no common pair"}
+},
+"net_pair_outer_face_copper_gaps_basis": "net-wide geometric, direct same-face copper distances; not a surface path around a slot, not a through-air path around a sidewall, and not a solid-insulation qualification"
+```
+
+- **Outer-face copper gaps (`kind == "conductor"` with an inner `layer` only,
+  Issue #10984):** present exactly when the row's binding layer is a copper
+  layer other than `F.Cu` / `B.Cu`. Board-edge rows, conductor rows bound on
+  an outer face, and a pair whose net number the board's net table does not
+  declare omit all three keys.
+  - `witness_layer_location` is the constant `"internal_copper_layer"`: the
+    row's `witness` points into the laminate, so the outer faces are
+    reported separately.
+  - `net_pair_outer_face_copper_gaps` has exactly two entries, keyed
+    `"F.Cu"` and `"B.Cu"`; a face is never omitted. Each face is either
+    `{direct_gap_mm, point_a_mm, point_b_mm, item_a, item_b}` — the
+    straight-line closest approach between the two nets' whole copper on
+    that face (net-wide, not only the binding pair's items), with the
+    4-decimal rounding and item-label convention of the bullets above, so
+    `|point_a_mm - point_b_mm|` equals `direct_gap_mm` to within rounding —
+    or `{"status": "no common pair"}` when either net has no copper there.
+  - `net_pair_outer_face_copper_gaps_basis` is the constant string naming
+    what the numbers are: net-wide geometric, direct same-face copper
+    distances — not a surface path around a slot, not a through-air path
+    around a sidewall, and not a solid-insulation qualification.
+  - The block is informational only and never gates (Issue #10984): `pass`,
+    `margin_mm`, `creepage_mm`, `gate_pass` and the exit code stay those of
+    the binding (inner-layer) measurement, whatever a face's
+    `direct_gap_mm` is. Rows that share a net pair carry the same block.
 - **Which pair each row reports:**
   - main rows: the binding layer's pair;
   - the extra `board` row added for a waived minimum (Issue #8232): the
@@ -430,9 +521,39 @@ measured distance was taken:
   #8232 difference geometry), so the label is the right item to inspect, not a
   containment guarantee.
 
-The table output is unchanged by default; `--witness` adds a
-`x,y item_a -> item_b` column to both table renderers. With `witness` removed,
-the JSON is identical to the pre-#8301 shape.
+The default table adds one block of its own (Issue #10984): under a conductor
+row that carries the outer-face keys, all three table renderers print
+
+```
+    outer-face direct copper gaps (net-wide, same-face):
+      F.Cu: 1.0000 mm segment -> segment
+      B.Cu: 2.5000 mm segment -> segment
+      (geometric direct distances; not a surface path around a slot, not a through-air path around a sidewall, not a solid-insulation qualification)
+```
+
+with no flag. There is one line per entry of `net_pair_outer_face_copper_gaps` —
+`<face>: <direct_gap_mm> mm <item_a> -> <item_b>` to 4 decimals, or
+`<face>: no common pair` — then the fixed basis note. The block reports; it
+never changes the row's `Result`.
+
+`--witness` adds a `Witness` column to all table renderers (standard, manual
+`--min`, and selected-pair). Conductor rows render `x,y item_a -> item_b`, and
+a conductor row with an inner binding layer ends its cell with
+`(internal witness)`. Board-edge rows append a boundary label and
+`[edge point bx,by]`, the nearest point on the governing Edge.Cuts linework.
+On classified rows, the label includes the contour ID and the cell ends with
+the distance and closest points to the external perimeter. An unclassified
+row gives the reason in the label and ends at the governing edge point. These
+two cells show both forms.
+
+```text
+11.000,9.000 pad -> Edge.Cuts (interior contour cutout@(20.0,10.0)) [edge point 19.000,9.000], external perimeter 9.000 mm [11.000,9.000 -> 11.000,0.000]
+11.000,9.000 pad -> Edge.Cuts (unclassified: Edge.Cuts linework does not close into simple rings) [edge point 15.000,9.000]
+```
+
+With `witness` removed, the JSON is identical to the pre-#8301 shape, except
+that a conductor row with an inner binding layer keeps the three outer-face
+keys above (Issue #10984).
 
 ### `--lint-gate` verdict (`kct route`, `kct route-auto`)
 
@@ -594,6 +715,30 @@ Shapes:
 | Command | Document |
 |---|---|
 | `voltage-map-merge` | Success: `{"command": "voltage-map-merge", "inputs": [path, …], "output", "nets", "pair_bounds", "route_understated_pairs": [{nets, census_dv, route_dv}], "success": true}` — `nets` / `pair_bounds` count the written envelope's non-reserved net keys and generated `_pair_bounds` entries; `route_understated_pairs` carries the pairs the stderr warning names (the #4411 signed-collapse route-consumer gap), so machine consumers need not scrape stderr. Failure: `{"command": "voltage-map-merge", "error", "success": false}` with unchanged exit codes — including a scenario that spells one net two ways normalising together (`/VCC` and `VCC`), which is refused naming both spellings instead of silently dropping one potential (issue #9665) |
+
+### `kct creepage-coverage` document
+
+`kct creepage-coverage OLD NEW --peers peers.json [--pair-groups G]
+[--pair A B] [--state NAME=MAP] [--fail-on-missing] [--format text|json]`
+(Issue #10909) is the read-only coverage preflight for a grouped creepage
+review: it lists the nets whose copper changed between the two boards and the
+changed-net/peer pairs the selection leaves without a measurement. Shapes:
+
+| Command | Document |
+|---|---|
+| `creepage-coverage` | Success: `{"command": "creepage-coverage", "old", "new", "fail_on_missing", "states": [name, …], "peer_groups": {group: [net, …]}, "changed_nets": [net, …], "required_pairs": [[changed net, peer], …], "required_pair_count", "requested_pair_count", "missing_pairs": [{nets: [changed net, peer], reason, states: [name, …], detail}], "missing_pair_count", "complete", "success": true}` — `reason` is exactly one of `not_requested`, `missing_voltage`, `absent_conductor`; `states` lists the selected states the reason applies to (every state for the first and last, the states lacking a potential for `missing_voltage`; `[]` when no `--state` was given). `success` reports that the check ran; the verdict is `complete`, and the exit code follows `fail_on_missing` (0 unless a pair is missing **and** the flag was given, then 2). Failure: `{"command": "creepage-coverage", "error", "success": false}` with exit 1 |
+
+### `kct creepage-compare` document
+
+`kct creepage-compare BEFORE AFTER [--fail-on-unavailable] [--format text|json]`
+(Issue #11268) diffs two saved `kct creepage --format json` reports of a board
+revision -- the pairs it resolved, made fail or pushed further under their
+requirement -- and measures nothing: no board is read, no census is re-run.
+Shapes:
+
+| Command | Document |
+|---|---|
+| `creepage-compare` | Success: `{"command": "creepage-compare", "before", "after", "fail_on_unavailable", "comparable", "comparable_reasons": [token, …], "assumption_diffs": [{key, reason, before, after}], "scope": {before: {mode, requested_pair_count}, after: {mode, requested_pair_count}, "differs"}, "before_summary": {pair_count, failing_net_pair_count}, "after_summary": {pair_count, failing_net_pair_count}, "creepage": block, "clearance": block, "regression", "unavailable_count", "success": true}` — a block is `{metric, scored, failing_before, failing_after, resolved: [entry, …], newly_failing: [entry, …], worsened: [entry, …], improved: [entry, …], unavailable: [entry, …], unchanged_failing}`, and `scored` is false when neither report carries that metric's requirement (a manual `--min` census never thresholds clearance). An entry is `{metric, net_a, net_b, kind, relationship, before: side, after: side}` with `side` = `{layer, measured_mm, required_mm, margin_mm, item_a, item_b, waived, [footprint, pads]}` or `null` on a side that did not measure the pair; an `unavailable` entry adds `reason` (exactly one of `requirement_differs`, `not_measured_before`, `not_measured_after`, `standard_differs`, `voltage_map_differs`) and `detail`. `scope.mode` is `full_census` or `selected_pairs`. `success` reports that the comparison ran; the verdict is `regression`, and the exit code is 2 when it is true, or when a comparison is unavailable **and** the flag was given, else 0. Failure: `{"command": "creepage-compare", "error", "success": false}` with exit 1 |
 
 
 ## Findings: the shared, versioned locator shape

@@ -25,11 +25,15 @@ from __future__ import annotations
 
 import json
 import sys
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:  # pragma: no cover - typing only
+    from collections.abc import Callable
+
     from kicad_tools.creepage.engine import CreepagePair, CreepageReport
+    from kicad_tools.creepage.open_shunt import FaultCase
 
 # Distinct exit code for "could not classify any HV net on a board that looks
 # like mains" (issue #4354).  Kept separate from 1 ("a measured pair failed its
@@ -38,22 +42,15 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 EXIT_HV_UNCLASSIFIED = 2
 
 
-def _unique_exception_fields(pairs: list[tuple[str, object]]) -> dict[str, object]:
-    fields = {}
-    for key, value in pairs:
-        if key in fields:
-            raise ValueError(f"duplicate key {key!r}")
-        fields[key] = value
-    return fields
-
-
 def run_creepage_command(args) -> int:
     """Handle the ``creepage`` command.  Returns the process exit code."""
     from kicad_tools._shapely import has_shapely
+    from kicad_tools.creepage._json import unique_fields
     from kicad_tools.creepage.engine import (
         SELV_WORKING_VOLTAGE_V,
         BoardThicknessError,
         CreepageExceptionError,
+        _project_outline_uncertainty,
         apply_census_waivers,
         board_net_key,
         compute_creepage_census,
@@ -62,6 +59,7 @@ def run_creepage_command(args) -> int:
         pair_bounds_from_dict,
         pair_bounds_unmapped_nets,
         resolve_hv_nets,
+        resolve_outline_uncertainty,
         voltage_map_from_dict,
     )
     from kicad_tools.creepage.standards import (
@@ -92,6 +90,16 @@ def run_creepage_command(args) -> int:
     min_arg = getattr(args, "min", None)
     min_mm = float(min_arg) if min_arg is not None else None
     standard_id = getattr(args, "standard", None)
+    fault_file = getattr(args, "open_shunt_faults", None)
+    if fault_file:
+        if not standard_id or getattr(args, "pollution_degree", None) is None:
+            return _fault_input_error(
+                fmt, "--open-shunt-faults requires --standard and --pollution-degree"
+            )
+        if any(getattr(args, key, None) for key in ("voltage_map", "pairs", "pair_groups")):
+            return _fault_input_error(
+                fmt, "open-shunt polarities already declare their voltages and comparison nets"
+            )
 
     if standard_id is None and min_mm is None:
         print(
@@ -103,7 +111,16 @@ def run_creepage_command(args) -> int:
 
     pcb = PCB.load(pcb_path)
     net_class = getattr(args, "net_class", "HV") or "HV"
-    selected_pairs = [(a, b) for a, b in (getattr(args, "pairs", None) or [])] or None
+    from kicad_tools.creepage.pair_groups import load_group_pairs
+
+    pairs = [(a, b) for a, b in (getattr(args, "pairs", None) or [])]
+    for group_file in getattr(args, "pair_groups", None) or []:
+        try:
+            pairs.extend(load_group_pairs(Path(group_file)))
+        except (OSError, ValueError) as exc:
+            print(f"Error reading --pair-groups {group_file}: {exc}", file=sys.stderr)
+            return 1
+    selected_pairs = pairs or None
 
     # --- Optional per-net voltage map (#4371) --------------------------------
     # When supplied, the required creepage/clearance is derived PER PAIR from
@@ -163,8 +180,9 @@ def run_creepage_command(args) -> int:
     )
     insulation = getattr(args, "insulation", None) or DEFAULT_INSULATION
 
+    per_pair_voltage = voltage_map is not None or bool(fault_file)
     if standard_id is not None:
-        if voltage_map is None:
+        if not per_pair_voltage:
             # Single-voltage mode: preserve the exact phase-2 requirement/message.
             if working_voltage is None or pollution_degree is None:
                 print(
@@ -184,7 +202,7 @@ def run_creepage_command(args) -> int:
         try:
             std = get_standard(standard_id)
             standard_edition = std.edition
-            if voltage_map is None:
+            if not per_pair_voltage:
                 # Single-voltage mode: derive the one global requirement up front.
                 # (working_voltage / pollution_degree were validated non-None above.)
                 assert working_voltage is not None and pollution_degree is not None
@@ -246,7 +264,7 @@ def run_creepage_command(args) -> int:
             print(f"Error: creepage-exceptions file not found: {exc_path}", file=sys.stderr)
             return 1
         try:
-            data = json.loads(exc_path.read_text(), object_pairs_hook=_unique_exception_fields)
+            data = json.loads(exc_path.read_text(), object_pairs_hook=unique_fields)
             exceptions = creepage_exceptions_from_dict(data)
         except json.JSONDecodeError as e:
             print(f"Error: parsing creepage-exceptions JSON: {e}", file=sys.stderr)
@@ -263,7 +281,7 @@ def run_creepage_command(args) -> int:
     # classification entirely, so no class/threshold selection is made.
     hv_nets = (
         {}
-        if selected_pairs is not None
+        if selected_pairs is not None or fault_file
         else resolve_hv_nets(
             pcb,
             net_class,
@@ -282,8 +300,31 @@ def run_creepage_command(args) -> int:
         from kicad_tools.router.pairwise_clearance import build_attach_zones
 
         attach_zones = build_attach_zones(pcb.footprints)
+    # --- Routed-edge tolerance (Issue #10929) -------------------------------
+    # The contracted-perimeter screen is active only when --outline-process is
+    # passed or project.kct declares an outline process or a registration
+    # guarantee; an artwork-only census is unchanged, and target_fab alone
+    # never activates it.  The fab profile is the explicit --mfr, else the
+    # project's target_fab, else jlcpcb.
+    outline = None
+    process_arg = getattr(args, "outline_process", None)
     try:
-        report = compute_creepage_census(
+        project = _project_outline_uncertainty(pcb_path) or {}
+        project_declares_outline = any(
+            project.get(key) is not None
+            for key in ("outline_process", "copper_to_profile_registration_mm")
+        )
+        if process_arg or project_declares_outline:
+            manufacturer = getattr(args, "mfr", None) or project.get("target_fab") or "jlcpcb"
+            outline = resolve_outline_uncertainty(
+                manufacturer, process=process_arg, project=project, default_process="cnc_regular"
+            )
+    except ValueError as e:
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
+    try:
+        census = partial(
+            compute_creepage_census,
             pcb,
             hv_nets,
             min_mm,
@@ -297,13 +338,13 @@ def run_creepage_command(args) -> int:
             required_clearance_mm=required_clearance_mm,
             standard=standard_id,
             standard_edition=standard_edition,
-            working_voltage=None if voltage_map is not None else working_voltage,
+            working_voltage=None if per_pair_voltage else working_voltage,
             pollution_degree=pollution_degree,
             material_group=material_group if standard_id is not None else None,
             creepage_provenance=creepage_prov,
             clearance_provenance=clearance_prov,
             voltage_map=voltage_map,
-            standard_obj=std if voltage_map is not None else None,
+            standard_obj=std if per_pair_voltage else None,
             edge_voltage=edge_voltage,
             overvoltage_category=overvoltage_category,
             insulation=insulation,
@@ -311,7 +352,11 @@ def run_creepage_command(args) -> int:
             pair_bounds=pair_bounds or None,
             exceptions=exceptions,
             selected_pairs=selected_pairs,
+            outline_uncertainty=outline,
         )
+        if fault_file:
+            return _run_open_shunt_faults(Path(fault_file), pcb, args, fmt, census)
+        report = census()
     except BoardThicknessError as e:
         if fmt == "json":
             error = {"error": str(e), "passed": False, "gate_passed": False}
@@ -404,6 +449,111 @@ def run_creepage_command(args) -> int:
     # the default exit behavior is unchanged.  An empty census on a genuinely
     # low-voltage board (no mains names, no HV working voltage) is a clean exit 0.
     return 0 if report.gate_passed else 1
+
+
+def _fault_input_error(fmt: str, message: str) -> int:
+    if fmt == "json":
+        print(json.dumps({"error": message, "passed": False, "gate_passed": False}, indent=2))
+    else:
+        print(f"Error: {message}", file=sys.stderr)
+    return 1
+
+
+def _measure_fault_case(
+    case: FaultCase, census: Callable[..., CreepageReport]
+) -> CreepageReport | None:
+    from kicad_tools.creepage.standards import StandardLookupError
+
+    if not case.pairs:
+        return None
+    measure = partial(census, voltage_map=case.voltage_map, edge_voltage=case.edge_voltage)
+    try:
+        return measure(selected_pairs=case.pairs)
+    except StandardLookupError:
+        # An out-of-table voltage for one peer must not erase the other requested measurements.
+        valid = []
+        for pair in dict.fromkeys(case.pairs):
+            try:
+                measure(selected_pairs=[pair])
+            except StandardLookupError as exc:
+                case.unresolved_comparisons.append({"nets": list(pair), "reason": str(exc)})
+            else:
+                valid.append(pair)
+        return measure(selected_pairs=valid) if valid else None
+
+
+def _run_open_shunt_faults(path, pcb, args, fmt, census) -> int:
+    from kicad_tools.creepage.engine import apply_census_waivers
+    from kicad_tools.creepage.open_shunt import load_fault_cases
+
+    try:
+        schematic, cases = load_fault_cases(path, pcb)
+    except (OSError, TypeError, ValueError) as exc:
+        return _fault_input_error(fmt, f"Reading open-shunt declaration {path}: {exc}")
+
+    results = []
+    for case in cases:
+        report = _measure_fault_case(case, census)
+        if report is not None:
+            apply_census_waivers(
+                report, waive_same_footprint=bool(getattr(args, "waive_same_footprint", False))
+            )
+        unresolved = [term for term in case.terminals if term["reason"] is not None]
+        complete = (
+            not unresolved
+            and not case.unresolved_comparisons
+            and report is not None
+            and not report.unresolved_pairs
+        )
+        results.append(
+            {
+                "ref": case.reference,
+                "polarity": case.polarity,
+                "coverage": "complete" if complete else "incomplete",
+                "fault_voltage_v": {"min": case.fault_voltage.lo, "max": case.fault_voltage.hi},
+                "comparison_voltages_v": {
+                    net: {"min": voltage.lo, "max": voltage.hi}
+                    for net, voltage in case.comparison_voltages.items()
+                },
+                "terminals": case.terminals,
+                "unresolved_terminals": unresolved,
+                "unresolved_comparisons": case.unresolved_comparisons
+                + (report.unresolved_pairs if report else []),
+                "census": report.to_dict() if report is not None else None,
+                "passed": bool(complete and report and report.passed),
+                "gate_passed": bool(complete and report and report.gate_passed),
+            }
+        )
+        if fmt != "json":
+            print(
+                f"{case.reference} open element — {case.polarity} ({case.fault_voltage.lo:g} to {case.fault_voltage.hi:g} V)"
+            )
+            for term in case.terminals:
+                print(f"  {term['role']} pin {term['pin']}: {term['reason'] or term['board_net']}")
+            for missing in case.unresolved_comparisons:
+                print(f"  {missing.get('nets', missing.get('net'))}: {missing['reason']}")
+            if report is not None:
+                _render_table_selected(report, show_witness=True)
+            row = results[-1]
+            print(
+                f"Fault case {case.polarity} coverage {row['coverage']}, gate {'PASS' if row['gate_passed'] else 'FAIL'}"
+            )
+
+    passed = all(row["gate_passed"] for row in results)
+    if fmt == "json":
+        print(
+            json.dumps(
+                {
+                    "board": str(args.pcb),
+                    "schematic": str(schematic),
+                    "fault_cases": results,
+                    "passed": all(row["passed"] for row in results),
+                    "gate_passed": passed,
+                },
+                indent=2,
+            )
+        )
+    return 0 if passed else 1
 
 
 def _warn_hv_unclassified(
@@ -542,12 +692,91 @@ def _print_gate_summary(report: CreepageReport, unit_desc: str) -> None:
 
 
 def _witness_cell(p: CreepagePair) -> str:
-    """``x,y item_a -> item_b`` for the ``--witness`` column (#8301)."""
+    """``x,y item_a -> item_b`` (plus edge boundary attribution) for ``--witness`` (#8301, #10966)."""
     w = p.witness
     if not w:
         return "-"
     x, y = w["point_a_mm"]
-    return f"{x:.3f},{y:.3f} {w['item_a']} -> {w['item_b']}"
+    cell = f"{x:.3f},{y:.3f} {w['item_a']} -> {w['item_b']}"
+    if "edge_boundary" in w:
+        label = w["edge_boundary"].replace("_", " ")
+        if "edge_contour_id" in w:
+            label += f" {w['edge_contour_id']}"
+        if "edge_boundary_note" in w:
+            cell += f" ({label}: {w['edge_boundary_note']})"
+        else:
+            cell += f" ({label})"
+        bx, by = w["point_b_mm"]
+        cell += f" [edge point {bx:.3f},{by:.3f}]"
+    if "external_perimeter_clearance_mm" in w:
+        cell += f", external perimeter {w['external_perimeter_clearance_mm']:.3f} mm"
+        if "external_perimeter_point_a_mm" in w and "external_perimeter_point_b_mm" in w:
+            ax, ay = w["external_perimeter_point_a_mm"]
+            bx, by = w["external_perimeter_point_b_mm"]
+            cell += f" [{ax:.3f},{ay:.3f} -> {bx:.3f},{by:.3f}]"
+    if p.outer_face_copper_gaps is not None:
+        cell += " (internal witness)"
+    return cell
+
+
+def _outline_banner(report: CreepageReport) -> str:
+    """The resolved edge-position uncertainty, named by its three concepts (#10929)."""
+    if report.outline_uncertainty is None:
+        return ""
+    return f"Edge-position uncertainty: {report.outline_uncertainty.describe()}"
+
+
+def _print_outline_banner(report: CreepageReport) -> None:
+    if report.outline_uncertainty is not None:
+        print(_outline_banner(report))
+
+
+def _contracted_line(p: CreepagePair) -> str:
+    """The contracted-perimeter verdict printed under a screened edge row (#10929)."""
+    block = p.contracted_perimeter
+    assert block is not None
+    line = (
+        f"    contracted perimeter: {block['creepage_mm']:.3f} mm creepage, "
+        f"{block['clearance_mm']:.3f} mm clearance, margin {block['margin_mm']:+.3f} mm, "
+        f"{'PASS' if block['pass'] else 'FAIL'}; "
+        f"artwork {p.creepage_mm:.3f} mm {'PASS' if p.artwork_passed else 'FAIL'}"
+    )
+    witness = block.get("witness")
+    if witness:
+        ax, ay = witness["point_a_mm"]
+        bx, by = witness["point_b_mm"]
+        line += (
+            f"; witness ({ax:.3f},{ay:.3f}) {witness['item_a']} -> "
+            f"({bx:.3f},{by:.3f}) {witness['item_b']}"
+        )
+    if block.get("note"):
+        line += f" ({block['note']})"
+    return line
+
+
+def _print_contracted_line(p: CreepagePair) -> None:
+    if p.contracted_perimeter is not None:
+        print(_contracted_line(p))
+
+
+def _outer_face_lines(p: CreepagePair) -> list[str]:
+    """Indented lines printed under an inner-layer binding row (#10984 AC2/AC3/AC6)."""
+    gaps = p.outer_face_copper_gaps
+    if gaps is None:
+        return []
+    lines = ["    outer-face direct copper gaps (net-wide, same-face):"]
+    for face, gap in gaps.items():
+        if "direct_gap_mm" in gap:
+            lines.append(
+                f"      {face}: {gap['direct_gap_mm']:.4f} mm {gap['item_a']} -> {gap['item_b']}"
+            )
+        else:
+            lines.append(f"      {face}: {gap.get('status', 'no common pair')}")
+    lines.append(
+        "      (geometric direct distances; not a surface path around a slot, not a "
+        "through-air path around a sidewall, not a solid-insulation qualification)"
+    )
+    return lines
 
 
 def _render_table_selected(report: CreepageReport, *, show_witness: bool = False) -> None:
@@ -573,6 +802,7 @@ def _render_table_selected(report: CreepageReport, *, show_witness: bool = False
         print(f"Manual minimum creepage (--min): {report.min_mm:.3f} mm")
     requested = ", ".join(f"{a}--{b}" for a, b in (report.selected_pairs or []))
     print(f"Requested pairs ({len(report.selected_pairs or [])}): {requested}")
+    _print_outline_banner(report)
     print()
 
     if report.pairs:
@@ -596,6 +826,10 @@ def _render_table_selected(report: CreepageReport, *, show_witness: bool = False
                 f"{p.governing_bound:>8} {_rel_token(p):>10} {_result_token(p):>7}"
                 + (f"  {_witness_cell(p)}" if show_witness else "")
             )
+            _print_contracted_line(p)
+
+            for _line in _outer_face_lines(p):
+                print(_line)
             rules = [
                 f"{k}: {v.get('table_id', '?')}"
                 for k, v in (p.provenance or {}).items()
@@ -647,6 +881,7 @@ def _render_table(
     print(f"Board: {report.board}")
     print(f"Required minimum creepage (--min): {report.min_mm:.3f} mm")
     print(f"HV nets ({len(report.hv_nets)}): {', '.join(report.hv_nets)}")
+    _print_outline_banner(report)
     print()
 
     if not report.pairs:
@@ -669,6 +904,10 @@ def _render_table(
             f"{p.margin_mm:>9.3f}  {_rel_token(p):>10}  {result:>7}"
             + (f"  {_witness_cell(p)}" if show_witness else "")
         )
+        _print_contracted_line(p)
+
+        for _line in _outer_face_lines(p):
+            print(_line)
 
     print()
     _print_gate_summary(report, f"{report.min_mm:.3f} mm creepage")
@@ -769,6 +1008,7 @@ def _render_table_standard(
     if report.min_mm is not None:
         print(f"Manual override (--min): {report.min_mm:.3f} mm  (stricter governs)")
     print(f"HV nets ({len(report.hv_nets)}): {', '.join(report.hv_nets)}")
+    _print_outline_banner(report)
     print(f"NOTE: {DISCLAIMER}")
     print()
 
@@ -796,6 +1036,10 @@ def _render_table_standard(
             f"{p.margin_mm:>8.3f} {p.governing_bound:>8} {_rel_token(p):>10} {result:>7}"
             + (f"  {_witness_cell(p)}" if show_witness else "")
         )
+        _print_contracted_line(p)
+
+        for _line in _outer_face_lines(p):
+            print(_line)
 
     print()
     _print_gate_summary(report, "the derived creepage/clearance requirement")

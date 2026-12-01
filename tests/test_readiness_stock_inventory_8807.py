@@ -76,6 +76,29 @@ def test_short_at_five_passes_at_two(tmp_path):
     assert _run(tmp_path, parts, refs, order_boards=2).status == "OK"
 
 
+def test_catalog_minimum_is_recorded_and_used_for_replay(tmp_path):
+    part = _part("C6268608", 2)
+    part.min_order = 4
+    refs = [("D3", "C6268608"), ("D4", "C6268608")]
+    result = _run(tmp_path, [part], refs, order_boards=1)
+    record = result.data["parts"][0]
+    assert (record["per_board"], record["min_order"]) == (2, 4)
+    assert result.status == "FAIL"
+    assert "needs 4 (catalog minimum, 2 fitted), stock 2" in result.details
+    held = evaluate_lcsc_stock(result.data, 1, frozenset({"C6268608"}), False)
+    assert held.status == "OK"
+    assert "held in operator inventory" in held.details
+
+    record["stock"] = 4
+    assert evaluate_lcsc_stock(result.data, 2, frozenset(), False).status == "OK"
+    larger = evaluate_lcsc_stock(result.data, 3, frozenset(), False)
+    assert larger.status == "FAIL" and "needs 6, stock 4" in larger.details
+
+    del record["min_order"]
+    record["stock"] = 2
+    assert evaluate_lcsc_stock(result.data, 1, frozenset(), False).status == "OK"
+
+
 def test_covered_short_line_passes_and_is_listed(tmp_path):
     r = _run(tmp_path, [_part("C1", 2)], [("Y2", "C1")], inventory_covered=frozenset({"C1"}))
     assert r.status == "OK"
@@ -385,6 +408,24 @@ def test_default_cache_path_is_pinned_by_env_under_redirected_xdg(tmp_path, monk
     values = pinned._check_bom_lcsc_values()
     assert values.status == "OK"
     assert "1 of 1 assigned item(s) verified against offline catalog" in values.message
+
+
+def test_pin_survives_repeated_checks_on_one_default_checker(tmp_path, monkeypatch):
+    """Lazy parts-cache memoisation must not turn "nothing injected" into "injected".
+
+    The first catalog-consulting check builds the default cache; a second check
+    on the same instance must still resolve the env-pinned catalog (#10655).
+    """
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "redirected"))
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    _give_host_catalog(shared, "hit", [_row("C999")])
+    monkeypatch.setenv(CATALOG_ENV_VAR, str(shared / "jlcparts.sqlite3"))
+
+    checker = _checker_on_default_cache(tmp_path, [("R1", "C999")])
+    for _ in range(2):
+        assert checker.check_bom_lcsc_stock().data["sources"]["offline_catalog"] == "hit"
+        assert checker._check_bom_lcsc_values().status == "OK"
 
 
 def test_injected_cache_keeps_its_own_catalog_whatever_the_pin(tmp_path, monkeypatch):

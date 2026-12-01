@@ -308,6 +308,31 @@ class SessionManager:
 _session_manager = SessionManager()
 
 
+def _violation_detail(violation) -> DRCViolationDetail:
+    """Build the MCP view of one ``kicad_tools.drc.incremental.Violation``.
+
+    ``Violation`` carries no ``id``; its identity is ``(rule_id, location,
+    items)`` -- the fields its ``__hash__``/``__eq__`` compare -- so the id is
+    formatted from exactly those. A violation reported as new and later as
+    resolved therefore keeps one id across both lists.
+
+    Args:
+        violation: A ``Violation`` from a ``DRCDelta``
+
+    Returns:
+        DRCViolationDetail for the MCP response
+    """
+    x, y = violation.location
+    return DRCViolationDetail(
+        id=f"{violation.rule_id}@{x:.3f},{y:.3f}|{','.join(violation.items)}",
+        type=violation.rule_id,
+        severity=violation.severity or "error",
+        message=violation.message,
+        components=list(violation.items) if violation.items else [],
+        location=violation.location,
+    )
+
+
 def _convert_drc_delta(drc_delta) -> DRCDeltaInfo | None:
     """Convert internal DRCDelta to MCP DRCDeltaInfo type.
 
@@ -321,29 +346,9 @@ def _convert_drc_delta(drc_delta) -> DRCDeltaInfo | None:
         return None
 
     # Convert violations to MCP format
-    new_violations = [
-        DRCViolationDetail(
-            id=v.id,
-            type=v.rule_id,
-            severity=v.severity or "error",
-            message=v.message,
-            components=list(v.items) if v.items else [],
-            location=v.location,
-        )
-        for v in drc_delta.new_violations
-    ]
+    new_violations = [_violation_detail(v) for v in drc_delta.new_violations]
 
-    resolved_violations = [
-        DRCViolationDetail(
-            id=v.id,
-            type=v.rule_id,
-            severity=v.severity or "error",
-            message=v.message,
-            components=list(v.items) if v.items else [],
-            location=v.location,
-        )
-        for v in drc_delta.resolved_violations
-    ]
+    resolved_violations = [_violation_detail(v) for v in drc_delta.resolved_violations]
 
     # Calculate delta string - note: total_violations is set to 0 as delta doesn't track total
     # Use session_status for accurate total counts
@@ -467,100 +472,101 @@ def query_move(
         )
 
     session = metadata.session
-    result = session.query_move(ref, x, y, rotation)
+    with session._lock:
+        result = session.query_move(ref, x, y, rotation)
 
-    if not result.success:
-        return QueryMoveResult(
-            success=False,
-            error_message=result.error_message,
-        )
+        if not result.success:
+            return QueryMoveResult(
+                success=False,
+                error_message=result.error_message,
+            )
 
-    # Convert violations to MCP types
-    new_violations = [
-        ViolationInfo(
-            type=v.type,
-            description=v.description,
-            severity=v.severity,
-            component=v.component,
-            location=v.location,
-        )
-        for v in result.new_violations
-    ]
+        # Convert violations to MCP types
+        new_violations = [
+            ViolationInfo(
+                type=v.type,
+                description=v.description,
+                severity=v.severity,
+                component=v.component,
+                location=v.location,
+            )
+            for v in result.new_violations
+        ]
 
-    resolved_violations = [
-        ViolationInfo(
-            type=v.type,
-            description=v.description,
-            severity=v.severity,
-            component=v.component,
-            location=v.location,
-        )
-        for v in result.resolved_violations
-    ]
+        resolved_violations = [
+            ViolationInfo(
+                type=v.type,
+                description=v.description,
+                severity=v.severity,
+                component=v.component,
+                location=v.location,
+            )
+            for v in result.resolved_violations
+        ]
 
-    routing_impact = RoutingImpactInfo(
-        affected_nets=result.routing_impact.affected_nets,
-        estimated_length_change_mm=result.routing_impact.estimated_length_change_mm,
-        crossing_changes=result.routing_impact.crossing_changes,
-    )
-
-    # Get intent status if intents are declared
-    intent_status = None
-    if metadata.intents:
-        intent_status = _get_intent_status_for_move(
-            metadata=metadata,
-            ref=ref,
+        routing_impact = RoutingImpactInfo(
             affected_nets=result.routing_impact.affected_nets,
+            estimated_length_change_mm=result.routing_impact.estimated_length_change_mm,
+            crossing_changes=result.routing_impact.crossing_changes,
         )
 
-    # Convert DRC delta to MCP type
-    drc_preview = _convert_drc_delta(result.drc_delta)
+        # Get intent status if intents are declared
+        intent_status = None
+        if metadata.intents:
+            intent_status = _get_intent_status_for_move(
+                metadata=metadata,
+                ref=ref,
+                affected_nets=result.routing_impact.affected_nets,
+            )
 
-    # Get predictive warnings
-    predictions = _get_predictions(metadata, ref, (x, y))
+        # Convert DRC delta to MCP type
+        drc_preview = _convert_drc_delta(result.drc_delta)
 
-    # Calculate net DRC change and generate recommendation
-    net_drc_change = 0
-    recommendation = ""
-    if result.drc_delta:
-        net_drc_change = result.drc_delta.net_change
-        # Generate AI-friendly recommendation
-        if net_drc_change < 0:
-            recommendation = f"RECOMMEND: Move resolves {-net_drc_change} DRC violation(s)"
-        elif net_drc_change > 0:
-            recommendation = f"CAUTION: Move creates {net_drc_change} new DRC violation(s)"
-        elif result.score_delta < 0:
-            recommendation = "NEUTRAL: Move improves placement score with no DRC change"
-        else:
-            recommendation = "NEUTRAL: Move has minimal impact on DRC and placement"
+        # Get predictive warnings
+        predictions = _get_predictions(metadata, ref, (x, y))
 
-    # Add prediction warnings to recommendation if present
-    if predictions:
-        warning_types = {p.type for p in predictions}
-        if "routing_difficulty" in warning_types:
-            recommendation += " | WARNING: May increase routing difficulty"
-        if "congestion" in warning_types:
-            recommendation += " | WARNING: Area becoming congested"
-        if "intent_risk" in warning_types:
-            recommendation += " | WARNING: May affect design intent constraints"
-        if "thermal" in warning_types:
-            recommendation += " | WARNING: Heat sources clustering"
+        # Calculate net DRC change and generate recommendation
+        net_drc_change = 0
+        recommendation = ""
+        if result.drc_delta:
+            net_drc_change = result.drc_delta.net_change
+            # Generate AI-friendly recommendation
+            if net_drc_change < 0:
+                recommendation = f"RECOMMEND: Move resolves {-net_drc_change} DRC violation(s)"
+            elif net_drc_change > 0:
+                recommendation = f"CAUTION: Move creates {net_drc_change} new DRC violation(s)"
+            elif result.score_delta < 0:
+                recommendation = "NEUTRAL: Move improves placement score with no DRC change"
+            else:
+                recommendation = "NEUTRAL: Move has minimal impact on DRC and placement"
 
-    return QueryMoveResult(
-        success=True,
-        would_succeed=True,
-        score_delta=result.score_delta,
-        new_violations=new_violations,
-        resolved_violations=resolved_violations,
-        affected_components=result.affected_components,
-        routing_impact=routing_impact,
-        warnings=result.warnings,
-        intent_status=intent_status,
-        drc_preview=drc_preview,
-        net_drc_change=net_drc_change,
-        recommendation=recommendation,
-        predictions=predictions,
-    )
+        # Add prediction warnings to recommendation if present
+        if predictions:
+            warning_types = {p.type for p in predictions}
+            if "routing_difficulty" in warning_types:
+                recommendation += " | WARNING: May increase routing difficulty"
+            if "congestion" in warning_types:
+                recommendation += " | WARNING: Area becoming congested"
+            if "intent_risk" in warning_types:
+                recommendation += " | WARNING: May affect design intent constraints"
+            if "thermal" in warning_types:
+                recommendation += " | WARNING: Heat sources clustering"
+
+        return QueryMoveResult(
+            success=True,
+            would_succeed=True,
+            score_delta=result.score_delta,
+            new_violations=new_violations,
+            resolved_violations=resolved_violations,
+            affected_components=result.affected_components,
+            routing_impact=routing_impact,
+            warnings=result.warnings,
+            intent_status=intent_status,
+            drc_preview=drc_preview,
+            net_drc_change=net_drc_change,
+            recommendation=recommendation,
+            predictions=predictions,
+        )
 
 
 def apply_move(
@@ -594,56 +600,57 @@ def apply_move(
         )
 
     session = metadata.session
-    result = session.apply_move(ref, x, y, rotation)
+    with session._lock:
+        result = session.apply_move(ref, x, y, rotation)
 
-    if not result.success:
+        if not result.success:
+            return ApplyMoveResult(
+                success=False,
+                error_message=result.error_message,
+            )
+
+        # Get updated component position
+        comp_pos = session.get_component_position(ref)
+        component = None
+        if comp_pos:
+            component = ComponentPosition(
+                ref=comp_pos["ref"],
+                x=comp_pos["x"],
+                y=comp_pos["y"],
+                rotation=comp_pos["rotation"],
+                fixed=comp_pos["fixed"],
+            )
+
+        new_score = session._compute_score()
+
+        # Get intent status if intents are declared
+        intent_status = None
+        if metadata.intents:
+            # Get affected nets from routing impact
+            affected_nets = result.routing_impact.affected_nets if result.routing_impact else []
+            intent_status = _get_intent_status_for_move(
+                metadata=metadata,
+                ref=ref,
+                affected_nets=affected_nets,
+            )
+
+        # Convert DRC delta to MCP type
+        drc = _convert_drc_delta(result.drc_delta)
+
+        # Get predictive warnings
+        predictions = _get_predictions(metadata, ref, (x, y))
+
         return ApplyMoveResult(
-            success=False,
-            error_message=result.error_message,
+            success=True,
+            move_id=len(session.pending_moves),
+            component=component,
+            new_score=new_score,
+            score_delta=result.score_delta,
+            pending_moves=len(session.pending_moves),
+            intent_status=intent_status,
+            drc=drc,
+            predictions=predictions,
         )
-
-    # Get updated component position
-    comp_pos = session.get_component_position(ref)
-    component = None
-    if comp_pos:
-        component = ComponentPosition(
-            ref=comp_pos["ref"],
-            x=comp_pos["x"],
-            y=comp_pos["y"],
-            rotation=comp_pos["rotation"],
-            fixed=comp_pos["fixed"],
-        )
-
-    new_score = session._compute_score()
-
-    # Get intent status if intents are declared
-    intent_status = None
-    if metadata.intents:
-        # Get affected nets from routing impact
-        affected_nets = result.routing_impact.affected_nets if result.routing_impact else []
-        intent_status = _get_intent_status_for_move(
-            metadata=metadata,
-            ref=ref,
-            affected_nets=affected_nets,
-        )
-
-    # Convert DRC delta to MCP type
-    drc = _convert_drc_delta(result.drc_delta)
-
-    # Get predictive warnings
-    predictions = _get_predictions(metadata, ref, (x, y))
-
-    return ApplyMoveResult(
-        success=True,
-        move_id=len(session.pending_moves),
-        component=component,
-        new_score=new_score,
-        score_delta=result.score_delta,
-        pending_moves=len(session.pending_moves),
-        intent_status=intent_status,
-        drc=drc,
-        predictions=predictions,
-    )
 
 
 def undo_move(session_id: str) -> UndoResult:
@@ -667,39 +674,40 @@ def undo_move(session_id: str) -> UndoResult:
 
     session = metadata.session
 
-    if not session.pending_moves:
+    with session._lock:
+        if not session.pending_moves:
+            return UndoResult(
+                success=False,
+                error_message="No moves to undo",
+            )
+
+        # Get the move that will be undone to report restored position
+        last_move = session.pending_moves[-1]
+
+        if not session.undo():
+            return UndoResult(
+                success=False,
+                error_message="Failed to undo move",
+            )
+
+        # Get restored component position
+        comp_pos = session.get_component_position(last_move.ref)
+        restored_component = None
+        if comp_pos:
+            restored_component = ComponentPosition(
+                ref=comp_pos["ref"],
+                x=comp_pos["x"],
+                y=comp_pos["y"],
+                rotation=comp_pos["rotation"],
+                fixed=comp_pos["fixed"],
+            )
+
         return UndoResult(
-            success=False,
-            error_message="No moves to undo",
+            success=True,
+            restored_component=restored_component,
+            pending_moves=len(session.pending_moves),
+            current_score=session._compute_score(),
         )
-
-    # Get the move that will be undone to report restored position
-    last_move = session.pending_moves[-1]
-
-    if not session.undo():
-        return UndoResult(
-            success=False,
-            error_message="Failed to undo move",
-        )
-
-    # Get restored component position
-    comp_pos = session.get_component_position(last_move.ref)
-    restored_component = None
-    if comp_pos:
-        restored_component = ComponentPosition(
-            ref=comp_pos["ref"],
-            x=comp_pos["x"],
-            y=comp_pos["y"],
-            rotation=comp_pos["rotation"],
-            fixed=comp_pos["fixed"],
-        )
-
-    return UndoResult(
-        success=True,
-        restored_component=restored_component,
-        pending_moves=len(session.pending_moves),
-        current_score=session._compute_score(),
-    )
 
 
 def commit_session(
@@ -727,20 +735,22 @@ def commit_session(
 
     session = metadata.session
     initial_score = metadata.initial_score
-    moves_count = len(session.pending_moves)
-    moved_refs = [m.ref for m in session.pending_moves]
 
     try:
-        # Commit changes to PCB object
-        pcb = session.commit()
+        with session._lock:
+            moves_count = len(session.pending_moves)
+            moved_refs = [m.ref for m in session.pending_moves]
 
-        # Determine output path
-        save_path = output_path or metadata.pcb_path
+            # Commit changes to PCB object
+            pcb = session.commit()
 
-        # Save to file
-        pcb.save(save_path)
+            # Determine output path
+            save_path = output_path or metadata.pcb_path
 
-        final_score = session._compute_score()
+            # Save to file
+            pcb.save(save_path)
+
+            final_score = session._compute_score()
 
         # Close session
         _session_manager.close(session_id)
@@ -783,10 +793,12 @@ def rollback_session(session_id: str) -> RollbackResult:
         )
 
     session = metadata.session
-    moves_count = len(session.pending_moves)
 
-    # Rollback changes
-    session.rollback()
+    with session._lock:
+        moves_count = len(session.pending_moves)
+
+        # Rollback changes
+        session.rollback()
 
     # Close session
     _session_manager.close(session_id)
@@ -819,8 +831,9 @@ def session_status(session_id: str) -> SessionStatusResult:
         )
 
     session = metadata.session
-    status = session.get_status()
-    drc_summary_data = session.get_drc_summary()
+    with session._lock:
+        status = session.get_status()
+        drc_summary_data = session.get_drc_summary()
 
     # Convert DRC summary to MCP type
     drc_summary = DRCSummary(

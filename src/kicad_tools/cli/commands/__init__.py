@@ -55,6 +55,8 @@ _HANDLER_MODULES: dict[str, str] = {
     "run_interactive_command": ".config",
     "run_create_pcb_command": ".create_pcb",
     "run_creepage_command": ".creepage",
+    "run_creepage_compare_command": ".creepage_compare",
+    "run_creepage_coverage_command": ".creepage_coverage",
     "run_creepage_export_rules_command": ".creepage_export_rules",
     "run_datasheet_command": ".datasheet",
     "run_decisions_command": ".decisions",

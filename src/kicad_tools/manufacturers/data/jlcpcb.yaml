@@ -9,6 +9,8 @@
 #
 # All measurements in millimeters unless otherwise noted.
 
+# Plated slots use total length >= 2 x width. The preferred 2.5 ratio is advisory.
+# https://jlcpcb.com/help/article/instructions-for-ordering (2026-11-29)
 design_rules:
   2layer_1oz:
     min_trace_width_mm: 0.127       # 5 mil
@@ -17,6 +19,7 @@ design_rules:
     min_via_diameter_mm: 0.6
     min_annular_ring_mm: 0.15
     min_pth_annular_ring_mm: 0.18  # JLC rigid PCB capabilities, PTH ring, verified 2026-09-09
+    min_plated_slot_length_width_ratio: 2.0
     min_hole_diameter_mm: 0.3
     max_hole_diameter_mm: 6.3
     min_copper_to_edge_mm: 0.3
@@ -53,6 +56,7 @@ design_rules:
     min_via_diameter_mm: 0.6
     min_annular_ring_mm: 0.15
     min_pth_annular_ring_mm: 0.254  # JLC rigid PCB capabilities, PTH ring, verified 2026-09-09
+    min_plated_slot_length_width_ratio: 2.0
     min_hole_diameter_mm: 0.3
     max_hole_diameter_mm: 6.3
     min_copper_to_edge_mm: 0.3
@@ -89,6 +93,7 @@ design_rules:
     min_via_diameter_mm: 0.45
     min_annular_ring_mm: 0.10       # 4 mil (JLCPCB advanced PCB capability for 4+ layers)
     min_pth_annular_ring_mm: 0.15  # JLC rigid PCB capabilities, PTH ring, verified 2026-09-09
+    min_plated_slot_length_width_ratio: 2.0
     min_hole_diameter_mm: 0.2
     max_hole_diameter_mm: 6.3
     min_copper_to_edge_mm: 0.3
@@ -131,6 +136,7 @@ design_rules:
     min_via_diameter_mm: 0.45
     min_annular_ring_mm: 0.10       # 4 mil (JLCPCB advanced PCB capability for 4+ layers)
     min_pth_annular_ring_mm: 0.15  # JLC rigid PCB capabilities, PTH ring, verified 2026-09-09
+    min_plated_slot_length_width_ratio: 2.0
     min_hole_diameter_mm: 0.2
     max_hole_diameter_mm: 6.3
     min_copper_to_edge_mm: 0.3
@@ -168,6 +174,7 @@ design_rules:
     min_via_diameter_mm: 0.45
     min_annular_ring_mm: 0.10       # 4 mil (JLCPCB advanced PCB capability for 4+ layers)
     min_pth_annular_ring_mm: 0.254  # JLC rigid PCB capabilities, PTH ring, verified 2026-09-09
+    min_plated_slot_length_width_ratio: 2.0
     min_hole_diameter_mm: 0.2
     max_hole_diameter_mm: 6.3
     min_copper_to_edge_mm: 0.3
@@ -204,6 +211,7 @@ design_rules:
     min_via_diameter_mm: 0.45
     min_annular_ring_mm: 0.15       # 6 mil (per JLCPCB specs)
     min_pth_annular_ring_mm: 0.15  # JLC rigid PCB capabilities, PTH ring, verified 2026-09-09
+    min_plated_slot_length_width_ratio: 2.0
     min_hole_diameter_mm: 0.2
     max_hole_diameter_mm: 6.3
     min_copper_to_edge_mm: 0.3
@@ -240,6 +248,7 @@ design_rules:
     min_via_diameter_mm: 0.45
     min_annular_ring_mm: 0.15       # 6 mil (per JLCPCB specs)
     min_pth_annular_ring_mm: 0.15  # JLC rigid PCB capabilities, PTH ring, verified 2026-09-09
+    min_plated_slot_length_width_ratio: 2.0
     min_hole_diameter_mm: 0.2
     max_hole_diameter_mm: 6.3
     min_copper_to_edge_mm: 0.3
@@ -269,6 +278,44 @@ design_rules:
     outer_copper_oz: 1.0
     inner_copper_oz: 1.0
 
+# Finished trace-width tolerance (Issue #10803).  JLCPCB's capability page,
+# Traces section, publishes a +/-20% track width tolerance; ``path_ampacity``
+# screens each declared current path against the lower bound (80% of the
+# artwork width) so a nominal IPC-2221 pass is told apart from a
+# finished-width shortfall.  Provenance is mandatory, like ``dfm_thresholds``.
+trace_width_tolerance:
+  minus_pct: 20.0
+  plus_pct: 20.0
+  basis: capability_page
+  source: https://jlcpcb.com/capabilities/pcb-capabilities/
+  retrieved: '2026-11-29'
+
+# Routed-outline dimension tolerances (Issue #10929).  JLCPCB's capability
+# page, Outline section, publishes *overall board dimension* tolerances per
+# ordering process ("+/-0.2 mm (regular precision); +/-0.1 mm (high
+# precision)" for routed edges, "+/-0.4 mm" for V-cut edges), verified
+# 2026-11-30.  These are not a copper-to-outline registration spec: `kct
+# creepage --outline-process` and `kct finished-width` convert the selected
+# process's figure into an inward displacement of the external profile and
+# record that conversion as an explicit screening assumption.  Provenance is
+# mandatory, like ``trace_width_tolerance``.
+outline_tolerances:
+  cnc_regular:
+    dimensional_tolerance_mm: 0.2
+    basis: capability_page
+    source: https://jlcpcb.com/capabilities/pcb-capabilities/
+    retrieved: '2026-11-30'
+  cnc_precision:
+    dimensional_tolerance_mm: 0.1
+    basis: capability_page
+    source: https://jlcpcb.com/capabilities/pcb-capabilities/
+    retrieved: '2026-11-30'
+  vcut:
+    dimensional_tolerance_mm: 0.4
+    basis: capability_page
+    source: https://jlcpcb.com/capabilities/pcb-capabilities/
+    retrieved: '2026-11-30'
+
 # Versioned DFM threshold table (Issue #8839, epic #8838).
 #
 # One entry per (layers, outer oz, inner oz) stackup.  EVERY threshold carries
@@ -292,8 +339,40 @@ design_rules:
 # warning upper bound.  Independent 4-layer JLCDFM rows in Issue #10172
 # (1.26-1.85 mm danger, ~2.06 mm warning, >= 3.05 mm good) corroborate both
 # bands.
+#
+# Construction entries (Issue #10925).  An entry with ``construction:`` names a
+# factory construction from ``Stackup.jlcpcb_named`` (1.6 mm, four layers) and
+# is resolved ONLY for a board whose explicit stackup IS that construction
+# (``recognize_named_construction``).  It never takes part in the weight snap:
+# ``outer_oz`` / ``inner_oz`` are the nominal ORDER weights, while the finished
+# inner copper (0.030 mm = 0.86 oz, 0.061 mm = 1.74 oz) is not that weight, and
+# rounding it to the nearest offered weight would apply one process's floors to
+# another.  A board at 70/61 um that is not the construction, or at any other
+# thickness, therefore still reports ``incomplete``.
+#
+# Evidence for the two construction entries: the two manufacturer copper
+# references, captured on 2026-11-30 and committed as
+# tests/fixtures/fab_dfm_parity/jlcpcb_capabilities_2026-11-30.json and
+# jlcpcb_copper_weight_guide_2026-11-30.json (a test binds this table to them).
+#   trace_spacing / inner_trace_spacing: the page's Multilayer rows -- 2 oz
+#     0.15 mm (outer; and inner for the 2/2 build, whose inner copper is 2 oz),
+#     1 oz 0.09 mm (inner for the 2/1 build).  The copper guide's "2oz | Any
+#     layer FR4 | 0.16 mm" matches the page's 2-layer row; the Multilayer row
+#     governs, as for the 2 oz profile floor in #8865.
+#   same_net_spacing: the page's "Same-net track spacing 0.25mm", a same-net
+#     figure kept apart from the unlike-net gaps above.  Recorded, not enforced.
+#   pad_spacing: "SMD pad to pad clearance (different nets) 0.15mm" (outer).
+#   annular_ring_pth: "Multilayer ... 2 oz: 0.254 mm or above".
+#   mask_bridge: "2oz: Min. pad spacing: 0.20 mm (any color)" (outer copper).
+#   tht_smd_spacing: the #9421 JLCDFM observation, read on a 4-layer board with
+#     2 oz outer copper -- the class both constructions belong to.  The observed
+#     board's inner copper was not recorded; every entry carries this band on
+#     the same terms.
+#   annular_ring_via is OMITTED: today's page states the via as a hole/diameter
+#     pair (0.15 / 0.25 mm), not a ring, so the profile's 0.10 mm floor stands
+#     unsourced in this table and the receipt says so.
 dfm_thresholds:
-  version: 4
+  version: 5
   entries:
     2layer_1oz:
       layers: 2
@@ -378,4 +457,30 @@ dfm_thresholds:
         annular_ring_via: {danger_mm: 0.15, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-01-16'}
         annular_ring_pth: {danger_mm: 0.15, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-09-09'}
         mask_bridge: {danger_mm: 0.1, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-01-16'}
+        tht_smd_spacing: {danger_mm: 2.032, warning_mm: 3.05, basis: observed_jlcdfm, source_url: https://github.com/2AMLogic/kicad-tools/issues/9421, retrieved: '2026-11-18'}
+    4layer_2oz_inner1oz:
+      construction: JLC041621-3313   # 2 oz outer / 1 oz inner order; finished inner copper 0.030 mm (0.86 oz)
+      layers: 4
+      outer_oz: 2.0
+      inner_oz: 1.0
+      thresholds:
+        trace_spacing: {danger_mm: 0.15, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-11-30'}
+        inner_trace_spacing: {danger_mm: 0.09, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-11-30'}
+        same_net_spacing: {danger_mm: 0.25, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-11-30'}
+        pad_spacing: {danger_mm: 0.15, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-11-30'}
+        annular_ring_pth: {danger_mm: 0.254, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-11-30'}
+        mask_bridge: {danger_mm: 0.2, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-11-30'}
+        tht_smd_spacing: {danger_mm: 2.032, warning_mm: 3.05, basis: observed_jlcdfm, source_url: https://github.com/2AMLogic/kicad-tools/issues/9421, retrieved: '2026-11-18'}
+    4layer_2oz_inner2oz:
+      construction: JLC041622-3313   # 2 oz outer / 2 oz inner order; finished inner copper 0.061 mm (1.74 oz)
+      layers: 4
+      outer_oz: 2.0
+      inner_oz: 2.0
+      thresholds:
+        trace_spacing: {danger_mm: 0.15, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-11-30'}
+        inner_trace_spacing: {danger_mm: 0.15, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-11-30'}
+        same_net_spacing: {danger_mm: 0.25, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-11-30'}
+        pad_spacing: {danger_mm: 0.15, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-11-30'}
+        annular_ring_pth: {danger_mm: 0.254, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-11-30'}
+        mask_bridge: {danger_mm: 0.2, basis: capability_page, source_url: https://jlcpcb.com/capabilities/pcb-capabilities, retrieved: '2026-11-30'}
         tht_smd_spacing: {danger_mm: 2.032, warning_mm: 3.05, basis: observed_jlcdfm, source_url: https://github.com/2AMLogic/kicad-tools/issues/9421, retrieved: '2026-11-18'}

@@ -612,6 +612,85 @@ class TestLeadProfile:
             LeadProfile(shape="rectangular", width_mm=-1.4, thickness_mm=0.8, source="datasheet")
 
 
+@pytest.mark.parametrize(
+    "width,source",
+    [
+        (-0.05, "process"),
+        (float("nan"), "process"),
+        (float("inf"), "process"),
+        (True, "process"),
+        ("0.05", "process"),
+        (0.05, ""),
+        (0.05, None),
+    ],
+)
+def test_finished_pitch_tolerance_requires_finite_width_and_source(width, source):
+    from pydantic import ValidationError
+
+    from kicad_tools.spec.schema import ManufacturingRequirements
+
+    with pytest.raises(ValidationError):
+        ManufacturingRequirements(
+            hole_to_hole_pitch_tolerance_mm=width,
+            hole_to_hole_pitch_tolerance_source=source,
+        )
+
+
+class TestOutlineProcess:
+    """Ordered outline process and copper-to-profile registration (Issue #10929)."""
+
+    def test_outline_process_accepts_the_three_processes(self):
+        from kicad_tools.spec.schema import ManufacturingRequirements
+
+        for process in ("cnc_regular", "cnc_precision", "vcut"):
+            assert ManufacturingRequirements(outline_process=process).outline_process == process
+        assert ManufacturingRequirements().outline_process is None
+
+    @pytest.mark.parametrize("process", ["laser", "CNC_REGULAR", "cnc", 1, True])
+    def test_outline_process_rejects_unknown_processes(self, process):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import ManufacturingRequirements
+
+        with pytest.raises(ValidationError):
+            ManufacturingRequirements(outline_process=process)
+
+    def test_registration_requires_a_citation(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import ManufacturingRequirements
+
+        declared = ManufacturingRequirements(
+            copper_to_profile_registration_mm=0.01,
+            copper_to_profile_registration_source="JLCPCB order 4815 registration note",
+        )
+        assert declared.copper_to_profile_registration_mm == 0.01
+        zero = ManufacturingRequirements(
+            copper_to_profile_registration_mm=0, copper_to_profile_registration_source="order note"
+        )
+        assert zero.copper_to_profile_registration_mm == 0
+        for source in (None, "", "   "):
+            with pytest.raises(ValidationError, match="copper_to_profile_registration_source"):
+                ManufacturingRequirements(
+                    copper_to_profile_registration_mm=0.01,
+                    copper_to_profile_registration_source=source,
+                )
+
+    @pytest.mark.parametrize(
+        "registration", [-0.01, float("nan"), float("inf"), True, "0.01", False]
+    )
+    def test_registration_must_be_a_finite_nonnegative_number(self, registration):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import ManufacturingRequirements
+
+        with pytest.raises(ValidationError):
+            ManufacturingRequirements(
+                copper_to_profile_registration_mm=registration,
+                copper_to_profile_registration_source="order note",
+            )
+
+
 class TestFinishedHoleTolerance:
     """Fabricator lower finished-hole tolerance (Issue #10299)."""
 
@@ -835,31 +914,39 @@ class TestMountingHoleDeclaration:
         )
         assert declaration.pads == ["1", "2"]
 
-    def test_requires_exactly_two_pads(self):
-        from pydantic import ValidationError
-
+    @pytest.mark.parametrize("pads", [["A1"], ["A1", "A2", "13", "14", "21", "22"]])
+    def test_diameter_only_accepts_all_named_pads(self, pads):
         from kicad_tools.spec.schema import MountingHoleDeclaration
 
-        limits = {"min_mm": 1.9, "max_mm": 2.1}
-        with pytest.raises(ValidationError):
-            MountingHoleDeclaration(pads=["1"], hole_diameter=limits, source="drawing")
-        with pytest.raises(ValidationError):
-            MountingHoleDeclaration(pads=["1", "2", "3"], hole_diameter=limits, source="drawing")
-        with pytest.raises(ValidationError):
-            MountingHoleDeclaration(pads="1 2", hole_diameter=limits, source="drawing")
+        declaration = MountingHoleDeclaration(
+            pads=pads, hole_diameter={"min_mm": 1.30, "max_mm": 1.40}, source="relay drawing"
+        )
+        assert declaration.pads == pads
+        assert declaration.pitch is None
 
-    def test_requires_two_distinct_pads(self):
+    @pytest.mark.parametrize("pads", [[], "1 2", ["1", " "], ["1", "1"], ["1", "2", 2]])
+    def test_requires_distinct_nonblank_pad_numbers(self, pads):
         from pydantic import ValidationError
 
         from kicad_tools.spec.schema import MountingHoleDeclaration
 
         with pytest.raises(ValidationError):
             MountingHoleDeclaration(
-                pads=["1", "1"], hole_diameter={"min_mm": 1.9, "max_mm": 2.1}, source="drawing"
+                pads=pads, hole_diameter={"min_mm": 1.9, "max_mm": 2.1}, source="drawing"
             )
+
+    @pytest.mark.parametrize("pads", [["1"], ["1", "2", "3"]])
+    def test_pitch_identifies_exactly_one_pair(self, pads):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import MountingHoleDeclaration
+
         with pytest.raises(ValidationError):
             MountingHoleDeclaration(
-                pads=["1", " "], hole_diameter={"min_mm": 1.9, "max_mm": 2.1}, source="drawing"
+                pads=pads,
+                hole_diameter={"min_mm": 1.9, "max_mm": 2.1},
+                pitch={"min_mm": 9.9, "max_mm": 10.1},
+                source="drawing",
             )
 
     def test_requires_hole_diameter_limits(self):
@@ -1177,6 +1264,94 @@ class TestWireTerminationDeclarations:
         assert "bom_entries" not in path.read_text()
 
 
+class TestNoLeadPadDeclarations:
+    """Plated through-hole pads declared to have no inserted lead (Issue #10812)."""
+
+    def test_no_lead_pads_parse_without_bom_entry(self, tmp_path):
+        from kicad_tools.spec.parser import collect_unknown_keys, load_spec
+
+        spec_file = tmp_path / "project.kct"
+        spec_file.write_text(
+            "kct_version: '1.0'\n"
+            "project:\n"
+            "  name: T\n"
+            "no_lead_pads:\n"
+            "  - ref: TP0-TP40\n"
+            "    pad: 1\n"
+            "    source: assembly drawing note 4, bare plated probe points\n"
+        )
+        spec = load_spec(spec_file)
+        assert spec.bom_entries is None
+        assert spec.no_lead_pads is not None
+        (decl,) = spec.no_lead_pads
+        assert decl.ref == "TP0-TP40"
+        assert decl.pad == "1"
+        assert decl.source == "assembly drawing note 4, bare plated probe points"
+        assert collect_unknown_keys(spec) == []
+
+    def test_pad_accepts_integer_or_string(self):
+        from kicad_tools.spec.schema import NoLeadPad
+
+        decl = NoLeadPad(ref=" TP0 ", pad=1, source="probe point plan")
+        assert decl.ref == "TP0"
+        assert decl.pad == "1"
+        assert NoLeadPad(ref="TP1", pad="A1", source="probe point plan").pad == "A1"
+
+    @pytest.mark.parametrize("pad", [None, True, 2.5, "", "  "])
+    def test_invalid_pad_rejected(self, pad):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import NoLeadPad
+
+        with pytest.raises(ValidationError, match="pad number"):
+            NoLeadPad(ref="TP0", pad=pad, source="probe point plan")
+
+    @pytest.mark.parametrize("ref", ["", "  "])
+    def test_blank_reference_rejected(self, ref):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import NoLeadPad
+
+        with pytest.raises(ValidationError, match="reference designator"):
+            NoLeadPad(ref=ref, pad="1", source="probe point plan")
+
+    def test_missing_source_rejected(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import NoLeadPad
+
+        with pytest.raises(ValidationError, match="source"):
+            NoLeadPad(ref="TP0", pad="1")
+
+    @pytest.mark.parametrize("source", [None, "", "   "])
+    def test_blank_or_null_source_rejected(self, source):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import NoLeadPad
+
+        with pytest.raises(ValidationError, match="source"):
+            NoLeadPad(ref="TP0", pad="1", source=source)
+
+    def test_no_lead_pads_round_trip(self, tmp_path):
+        """save_spec -> load_spec preserves no_lead_pads without adding bom_entries."""
+        from kicad_tools.spec.parser import load_spec, save_spec
+        from kicad_tools.spec.schema import NoLeadPad, ProjectMetadata, ProjectSpec
+
+        spec = ProjectSpec(
+            project=ProjectMetadata(name="T"),
+            no_lead_pads=[
+                NoLeadPad(ref="TP0-TP40", pad=1, source="assembly drawing note 4"),
+                NoLeadPad(ref="TP41", pad="A1", source="test plan section 2"),
+            ],
+        )
+        path = tmp_path / "project.kct"
+        save_spec(spec, path)
+        loaded = load_spec(path)
+        assert loaded.bom_entries is None
+        assert loaded.no_lead_pads == spec.no_lead_pads
+        assert "bom_entries" not in path.read_text()
+
+
 class TestSmdLandPattern:
     """Verified SMD land-pattern declarations on a BOM entry (Issue #10505)."""
 
@@ -1343,6 +1518,812 @@ class TestSmdLandPattern:
         assert loaded.bom_entries is not None
         entry = loaded.bom_entries[0]
         assert entry.land_pattern == spec.bom_entries[0].land_pattern
+
+
+class TestSmdLandPatternDrawingLimits:
+    """Sourced per-dimension drawing limits and a conditional etch allowance (Issue #11122)."""
+
+    SOURCE = "UNI-ROYAL 2010 land pattern, section 8"
+
+    @staticmethod
+    def _limits(**overrides) -> dict:
+        """The 2010 drawing's windows (each nominal +/-0.10 mm) for gap 3.60, depth 1.30, width 2.60, span 6.20."""
+        limits = {
+            "pad_depth": {"min_mm": 1.20, "max_mm": 1.40},
+            "pad_width": {"min_mm": 2.50, "max_mm": 2.70},
+            "inner_gap": {"min_mm": 3.50, "max_mm": 3.70},
+            "outer_span": {"min_mm": 6.10, "max_mm": 6.30},
+        }
+        limits.update(overrides)
+        return limits
+
+    @classmethod
+    def _pattern(cls, **overrides):
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        fields = {
+            "pad_shape": "rect",
+            "pad_depth_mm": 1.30,
+            "pad_width_mm": 2.60,
+            "pitch_mm": 4.90,
+            "source": cls.SOURCE,
+        }
+        fields.update(overrides)
+        return SmdLandPattern(**fields)
+
+    def test_drawing_limits_parse_from_dict_and_round_trip(self, tmp_path):
+        from kicad_tools.spec.parser import load_spec, save_spec
+        from kicad_tools.spec.schema import (
+            BOMEntry,
+            DimensionLimits,
+            ProjectMetadata,
+            ProjectSpec,
+        )
+
+        pattern = self._pattern(drawing_limits=self._limits())
+        assert pattern.drawing_limits is not None
+        assert pattern.drawing_limits.pad_width == DimensionLimits(min_mm=2.50, max_mm=2.70)
+        assert pattern.drawing_limits.inner_gap == DimensionLimits(min_mm=3.50, max_mm=3.70)
+        assert pattern.fab_edge_allowance_mm is None
+
+        spec = ProjectSpec(
+            project=ProjectMetadata(name="T"),
+            bom_entries=[BOMEntry(ref="R23", part="201007F6802T4E", land_pattern=pattern)],
+        )
+        path = tmp_path / "project.kct"
+        save_spec(spec, path)
+        text = path.read_text()
+        assert "drawing_limits:" in text
+        assert "fab_edge_allowance" not in text
+        loaded = load_spec(path)
+        assert loaded.bom_entries is not None
+        assert loaded.bom_entries[0].land_pattern == pattern
+
+    def test_allowance_with_source_parses_and_round_trips(self, tmp_path):
+        from kicad_tools.spec.parser import load_spec, save_spec
+        from kicad_tools.spec.schema import BOMEntry, ProjectMetadata, ProjectSpec
+
+        pattern = self._pattern(
+            drawing_limits=self._limits(),
+            fab_edge_allowance_mm=0.0254,
+            fab_edge_allowance_source="Engineer assumption pending the board quotation",
+        )
+        assert pattern.fab_edge_allowance_mm == 0.0254
+        assert (
+            pattern.fab_edge_allowance_source == "Engineer assumption pending the board quotation"
+        )
+
+        spec = ProjectSpec(
+            project=ProjectMetadata(name="T"),
+            bom_entries=[BOMEntry(ref="R23", part="201007F6802T4E", land_pattern=pattern)],
+        )
+        path = tmp_path / "project.kct"
+        save_spec(spec, path)
+        assert "fab_edge_allowance_mm: 0.0254" in path.read_text()
+        loaded = load_spec(path)
+        assert loaded.bom_entries is not None
+        assert loaded.bom_entries[0].land_pattern == pattern
+
+    @pytest.mark.parametrize(
+        ("fields", "limit"),
+        [
+            ({"pad_depth_mm": 1.10}, ("pad_depth", 1.20, 1.40)),
+            ({"pad_width_mm": 2.80}, ("pad_width", 2.50, 2.70)),
+            ({"pitch_mm": 5.10}, ("inner_gap", 3.50, 3.70)),
+            ({"pitch_mm": None, "outer_span_mm": 6.00}, ("outer_span", 6.10, 6.30)),
+        ],
+    )
+    def test_nominal_outside_its_limit_rejected(self, fields, limit):
+        import pydantic
+
+        name, low, high = limit
+        with pytest.raises(
+            pydantic.ValidationError,
+            match=rf"drawing_limits\.{name} \({low}-{high} mm\) must contain the declared nominal",
+        ):
+            self._pattern(drawing_limits={name: {"min_mm": low, "max_mm": high}}, **fields)
+
+    def test_nominal_on_a_limit_boundary_is_inside(self):
+        pattern = self._pattern(
+            pad_width_mm=2.50,
+            drawing_limits=self._limits(pad_width={"min_mm": 2.50, "max_mm": 2.60}),
+        )
+        assert pattern.drawing_limits is not None
+        assert pattern.drawing_limits.pad_width is not None
+        assert pattern.drawing_limits.pad_width.min_mm == 2.50
+
+    def test_inner_gap_limit_checked_against_outer_span_form(self):
+        """A gap limit is validated against ``outer_span_mm - 2 * pad_depth_mm``."""
+        pattern = self._pattern(
+            pitch_mm=None,
+            outer_span_mm=6.20,
+            drawing_limits=self._limits(),
+        )
+        assert pattern.drawing_limits is not None
+        assert pattern.drawing_limits.inner_gap is not None
+
+    def test_inner_gap_limit_uses_outer_span_form_for_rejection(self):
+        import pydantic
+
+        with pytest.raises(pydantic.ValidationError, match=r"drawing_limits\.inner_gap"):
+            self._pattern(
+                pitch_mm=None,
+                outer_span_mm=6.60,
+                drawing_limits=self._limits(inner_gap={"min_mm": 3.50, "max_mm": 3.70}),
+            )
+
+    def test_empty_drawing_limits_rejected(self):
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError, match="drawing_limits must declare at least one of"
+        ):
+            self._pattern(drawing_limits={})
+
+    def test_inverted_limit_rejected(self):
+        import pydantic
+
+        with pytest.raises(pydantic.ValidationError, match="limits require min_mm <= max_mm"):
+            self._pattern(drawing_limits=self._limits(pad_width={"min_mm": 2.70, "max_mm": 2.50}))
+
+    def test_non_positive_limit_rejected(self):
+        import pydantic
+
+        with pytest.raises(pydantic.ValidationError, match="pad_width"):
+            self._pattern(drawing_limits={"pad_width": {"min_mm": 0.0, "max_mm": 2.70}})
+
+    def test_two_terminal_drawing_limits_rejected_on_numbered_pads(self):
+        """Issue #11122 rejected any ``drawing_limits`` on a numbered pattern; #11162 takes the numbered form."""
+        import pydantic
+
+        from kicad_tools.spec.schema import SmdLandPattern, SmdNumberedLimits
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match=(
+                r"drawing_limits may only declare land_width, land_length and adjacent_gap, "
+                r"not the two-terminal dimensions \(pad_depth, pad_width, inner_gap, outer_span\)"
+            ),
+        ):
+            SmdLandPattern(
+                source=self.SOURCE, pads=_type_a_header_pads(), drawing_limits=self._limits()
+            )
+        pattern = SmdLandPattern(
+            source=self.SOURCE,
+            pads=_type_a_header_pads(),
+            drawing_limits={"land_width": {"min_mm": 0.90, "max_mm": 1.14}},
+        )
+        assert isinstance(pattern.drawing_limits, SmdNumberedLimits)
+        assert pattern.drawing_limits.land_width is not None
+        assert (
+            pattern.drawing_limits.land_length is None
+            and pattern.drawing_limits.adjacent_gap is None
+        )
+        assert pattern.project_limits is None
+
+    def test_allowance_requires_a_source(self):
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match="fab_edge_allowance_mm requires a non-empty fab_edge_allowance_source",
+        ):
+            self._pattern(fab_edge_allowance_mm=0.0254)
+        with pytest.raises(
+            pydantic.ValidationError,
+            match="fab_edge_allowance_mm requires a non-empty fab_edge_allowance_source",
+        ):
+            self._pattern(fab_edge_allowance_mm=0.0254, fab_edge_allowance_source="   ")
+
+    @pytest.mark.parametrize("allowance", [0.0, -0.0254])
+    def test_non_positive_allowance_rejected(self, allowance):
+        import pydantic
+
+        with pytest.raises(pydantic.ValidationError, match="fab_edge_allowance_mm"):
+            self._pattern(
+                fab_edge_allowance_mm=allowance,
+                fab_edge_allowance_source="Engineer assumption pending the board quotation",
+            )
+
+    def test_string_allowance_rejected(self):
+        import pydantic
+
+        with pytest.raises(pydantic.ValidationError, match="fab_edge_allowance_mm"):
+            self._pattern(
+                fab_edge_allowance_mm="0.0254",
+                fab_edge_allowance_source="Engineer assumption pending the board quotation",
+            )
+
+    def test_numbered_allowance_requires_a_limit_block(self):
+        """An allowance alone has no window to test finished copper against on a numbered pattern."""
+        import pydantic
+
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match=r"fab_edge_allowance_mm requires drawing_limits or project_limits",
+        ):
+            SmdLandPattern(
+                source=self.SOURCE,
+                pads=_type_a_header_pads(),
+                fab_edge_allowance_mm=0.0254,
+                fab_edge_allowance_source="Engineer assumption pending the board quotation",
+            )
+        pattern = SmdLandPattern(
+            source=self.SOURCE,
+            pads=_type_a_header_pads(),
+            project_limits={"land_width": {"min_mm": 0.90, "max_mm": 1.14}},
+            project_limits_source="Design review note 7",
+            fab_edge_allowance_mm=0.0254,
+            fab_edge_allowance_source="Engineer assumption pending the board quotation",
+        )
+        assert pattern.fab_edge_allowance_mm == 0.0254
+        assert pattern.drawing_limits is None
+        assert pattern.project_limits is not None and pattern.project_limits.land_width is not None
+
+    def test_allowance_without_drawing_limits_rejected(self):
+        """Finished copper has no window to be tested against when no dimension declares a limit."""
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match=r"fab_edge_allowance_mm requires drawing_limits",
+        ):
+            self._pattern(
+                fab_edge_allowance_mm=0.0254,
+                fab_edge_allowance_source="Engineer assumption pending the board quotation",
+            )
+
+    def test_allowance_with_one_limited_dimension_is_accepted(self):
+        pattern = self._pattern(
+            drawing_limits={"pad_width": {"min_mm": 2.50, "max_mm": 2.70}},
+            fab_edge_allowance_mm=0.0254,
+            fab_edge_allowance_source="Engineer assumption pending the board quotation",
+        )
+        assert pattern.fab_edge_allowance_mm == 0.0254
+        assert pattern.drawing_limits is not None
+        assert pattern.drawing_limits.pad_width is not None
+
+
+def _sot23_5_pads() -> dict:
+    """MCP6001T-I/OT lands: 1.10 x 0.53 mm, pins 1-3 at x=-1.40 and 4-5 at x=+1.40 on 0.95 mm pitch."""
+    return {
+        number: {
+            "shape": "rect",
+            "x_mm": -1.40 if int(number) <= 3 else 1.40,
+            "y_mm": {"1": -0.95, "2": 0.0, "3": 0.95, "4": 0.95, "5": -0.95}[number],
+            "width_mm": 1.10,
+            "height_mm": 0.53,
+        }
+        for number in ("1", "2", "3", "4", "5")
+    }
+
+
+SOT23_5_DRAWING_LIMITS = {
+    "land_width": {"min_mm": 0.30, "max_mm": 0.60},
+    "adjacent_gap": {"min_mm": 0.35, "max_mm": 2.00},
+}
+SOT23_5_PROJECT_LIMITS = {
+    "land_width": {"min_mm": 0.51, "max_mm": 0.60},
+    "adjacent_gap": {"min_mm": 0.40, "max_mm": 2.00},
+}
+SOT23_5_SOURCE = "Synthetic two-sided limits for the SOT-23-5 control"
+SOT23_5_PROJECT_SOURCE = "Design review: 0.51 mm finished width and 0.40 mm gap"
+SOT23_5_ALLOWANCE_SOURCE = "Engineer assumption pending the board quotation"
+
+
+class TestSmdLandPatternNumberedLimits:
+    """Numbered land-pattern drawing limits, project limits and allowance (Issue #11162)."""
+
+    def _pattern(self, **overrides):
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        fields = {"source": SOT23_5_SOURCE, "pads": _sot23_5_pads()}
+        fields.update(overrides)
+        return SmdLandPattern(**fields)
+
+    def test_drawing_and_project_limits_stay_separate_blocks(self):
+        from kicad_tools.spec.schema import SmdNumberedLimits
+
+        pattern = self._pattern(
+            drawing_limits=SOT23_5_DRAWING_LIMITS,
+            project_limits=SOT23_5_PROJECT_LIMITS,
+            project_limits_source=SOT23_5_PROJECT_SOURCE,
+            fab_edge_allowance_mm=0.02,
+            fab_edge_allowance_source=SOT23_5_ALLOWANCE_SOURCE,
+        )
+        assert pattern.mode == "pads"
+        assert isinstance(pattern.drawing_limits, SmdNumberedLimits)
+        assert isinstance(pattern.project_limits, SmdNumberedLimits)
+        # A manufacturer window (0.30-0.60) and a project minimum (0.51) coexist on one dimension.
+        assert pattern.drawing_limits.land_width.min_mm == 0.30
+        assert pattern.project_limits.land_width.min_mm == 0.51
+        assert pattern.project_limits_source == SOT23_5_PROJECT_SOURCE
+
+    def test_numbered_limits_yaml_round_trip(self, tmp_path):
+        from kicad_tools.spec.parser import collect_unknown_keys, load_spec, save_spec
+        from kicad_tools.spec.schema import (
+            BOMEntry,
+            ProjectMetadata,
+            ProjectSpec,
+            SmdNumberedLimits,
+        )
+
+        spec = ProjectSpec(
+            project=ProjectMetadata(name="T"),
+            bom_entries=[
+                BOMEntry(
+                    ref="U3",
+                    part="MCP6001T-I/OT",
+                    land_pattern=self._pattern(
+                        drawing_limits=SOT23_5_DRAWING_LIMITS,
+                        project_limits=SOT23_5_PROJECT_LIMITS,
+                        project_limits_source=SOT23_5_PROJECT_SOURCE,
+                        fab_edge_allowance_mm=0.02,
+                        fab_edge_allowance_source=SOT23_5_ALLOWANCE_SOURCE,
+                    ),
+                )
+            ],
+        )
+        path = tmp_path / "project.kct"
+        save_spec(spec, path)
+        text = path.read_text()
+        assert "project_limits:" in text and "project_limits_source:" in text
+
+        loaded = load_spec(path)
+
+        assert loaded.bom_entries[0].land_pattern == spec.bom_entries[0].land_pattern
+        assert isinstance(loaded.bom_entries[0].land_pattern.drawing_limits, SmdNumberedLimits)
+        assert collect_unknown_keys(loaded) == []
+
+    @pytest.mark.parametrize("source", [None, "", "   "])
+    def test_project_limits_require_a_non_blank_source(self, source):
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match="project_limits requires a non-empty project_limits_source",
+        ):
+            self._pattern(project_limits=SOT23_5_PROJECT_LIMITS, project_limits_source=source)
+
+    def test_allowance_on_numbered_pads_requires_a_source(self):
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match="fab_edge_allowance_mm requires a non-empty fab_edge_allowance_source",
+        ):
+            self._pattern(drawing_limits=SOT23_5_DRAWING_LIMITS, fab_edge_allowance_mm=0.02)
+
+    @pytest.mark.parametrize("field", ["drawing_limits", "project_limits"])
+    def test_numbered_limits_declare_at_least_one_dimension(self, field):
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match="numbered limits must declare at least one of land_width, land_length and adjacent_gap",
+        ):
+            self._pattern(**{field: {}, "project_limits_source": "Design review note 7"})
+
+    @pytest.mark.parametrize("field", ["drawing_limits", "project_limits"])
+    @pytest.mark.parametrize(
+        ("name", "limit", "label", "nominal"),
+        [
+            ("land_width", {"min_mm": 0.60, "max_mm": 0.70}, "pad 1", 0.53),
+            ("land_length", {"min_mm": 0.50, "max_mm": 1.00}, "pad 1", 1.1),
+            ("adjacent_gap", {"min_mm": 0.45, "max_mm": 1.00}, "gap 1-2", 0.42),
+        ],
+    )
+    def test_numbered_nominal_outside_its_limit_names_the_land(
+        self, field, name, limit, label, nominal
+    ):
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match=rf"{field}\.{name} \({limit['min_mm']}-{limit['max_mm']} mm\) must contain "
+            rf"the declared nominal of {label} \({nominal:g} mm\)",
+        ):
+            self._pattern(**{field: {name: limit}, "project_limits_source": "Design review note 7"})
+
+    def test_adjacent_gap_nominal_counts_every_facing_pair(self):
+        """The facing pairs 1-5 and 3-4 across the package are 1.70 mm apart: a 1.50 mm ceiling fails."""
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match=r"adjacent_gap .* must contain the declared nominal of gap 1-5 \(1\.7 mm\)",
+        ):
+            self._pattern(
+                project_limits={"adjacent_gap": {"min_mm": 0.40, "max_mm": 1.50}},
+                project_limits_source="Design review note 7",
+            )
+
+    def test_inverted_numbered_limit_rejected(self):
+        import pydantic
+
+        with pytest.raises(pydantic.ValidationError, match="limits require min_mm <= max_mm"):
+            self._pattern(
+                project_limits={"land_length": {"min_mm": 1.20, "max_mm": 1.10}},
+                project_limits_source="Design review note 7",
+            )
+
+    def test_empty_numbered_bound_rejected(self):
+        import pydantic
+
+        with pytest.raises(pydantic.ValidationError, match="requires min_mm or max_mm"):
+            self._pattern(drawing_limits={"land_width": {}})
+
+    def test_numbered_drawing_limits_rejected_on_a_two_terminal_pattern(self):
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError,
+            match="land_width, land_length and adjacent_gap require a numbered pads declaration",
+        ):
+            TestSmdLandPatternDrawingLimits()._pattern(
+                drawing_limits={"land_width": {"min_mm": 0.30, "max_mm": 0.60}}
+            )
+
+    def test_project_limits_rejected_on_a_two_terminal_pattern(self):
+        import pydantic
+
+        with pytest.raises(
+            pydantic.ValidationError, match="project_limits requires a numbered pads declaration"
+        ):
+            TestSmdLandPatternDrawingLimits()._pattern(
+                project_limits={"land_width": {"min_mm": 0.30, "max_mm": 0.60}},
+                project_limits_source="Design review note 7",
+            )
+
+
+class TestAdjacentLandGap:
+    """The adjacent-pair rule shared by nominal validation and placed-copper measurement."""
+
+    @staticmethod
+    def _box(x, y, w, h):
+        from decimal import Decimal
+
+        from kicad_tools.spec.schema import land_box
+
+        return land_box(*(Decimal(str(v)) for v in (x, y, w, h)))
+
+    def test_facing_pairs_measure_the_axis_they_are_separated_on(self):
+        from decimal import Decimal
+
+        from kicad_tools.spec.schema import adjacent_land_gap
+
+        a = self._box(-1.40, 0.0, 1.10, 0.53)
+        # Stacked along Y: the gap is 0.95 - 0.53.
+        assert adjacent_land_gap(a, self._box(-1.40, 0.95, 1.10, 0.53)) == Decimal("0.420")
+        # Facing along X: the gap is 2.80 - 1.10.
+        assert adjacent_land_gap(a, self._box(1.40, 0.0, 1.10, 0.53)) == Decimal("1.70")
+
+    def test_overlapping_lands_report_a_negative_gap(self):
+        from decimal import Decimal
+
+        from kicad_tools.spec.schema import adjacent_land_gap
+
+        a = self._box(0.0, 0.0, 1.0, 1.0)
+        assert adjacent_land_gap(a, self._box(0.0, 0.8, 1.0, 1.0)) == Decimal("-0.2")
+        assert adjacent_land_gap(a, self._box(0.3, 0.8, 1.0, 1.0)) == Decimal("-0.2")
+
+    def test_corner_diagonal_and_corner_touching_pairs_are_not_adjacent(self):
+        from kicad_tools.spec.schema import adjacent_land_gap
+
+        a = self._box(-1.40, 0.0, 1.10, 0.53)
+        assert adjacent_land_gap(a, self._box(1.40, 0.95, 1.10, 0.53)) is None
+        # Projections touching at a single point are a corner contact, not a facing pair.
+        assert adjacent_land_gap(a, self._box(1.40, 0.53, 1.10, 0.53)) is None
+        # ... but a real 0.10 mm overlap of the projections faces.
+        assert adjacent_land_gap(a, self._box(1.40, 0.43, 1.10, 0.53)) is not None
+
+    @pytest.mark.parametrize("transpose", [False, True])
+    def test_staggered_lands_can_partly_or_fully_screen_a_facing_edge(self, transpose):
+        from kicad_tools.spec.schema import adjacent_land_gaps
+
+        def box(x, y, w, h):
+            return self._box(y, x, h, w) if transpose else self._box(x, y, w, h)
+
+        # Two wide end lands see one another past a half-height middle land.
+        pads = [("A", box(0, 0, 1, 2)), ("B", box(4, 0, 1, 2)), ("C", box(1.5, 0.5, 1, 1))]
+        assert ("A", "B", 3) in adjacent_land_gaps(pads)
+        # A second middle land covers the other half of the same corridor.
+        pads.append(("D", box(2.5, -0.5, 1, 1)))
+        assert ("A", "B", 3) not in adjacent_land_gaps(pads)
+
+
+def _type_a_header_pads() -> dict:
+    """Synthetic six-position header lands: 1.02 x 3.20 mm on 2.54 mm pitch, odd pins at +1.60 mm."""
+    return {
+        n: {
+            "shape": "rect",
+            "x_mm": 2.54 * (n - 1),
+            "y_mm": 1.6 if n % 2 else -1.6,
+            "width_mm": 1.02,
+            "height_mm": 3.2,
+        }
+        for n in range(1, 7)
+    }
+
+
+def _circle_pad() -> dict:
+    """Synthetic round land: a 2.00 mm circle centred on the footprint origin."""
+    return {"shape": "circle", "x_mm": 0.0, "y_mm": 0.0, "width_mm": 2.0, "height_mm": 2.0}
+
+
+class TestSmdLandPatternNumberedPads:
+    """Numbered per-pad SMD land-pattern declarations for multi-pad parts (Issue #11021)."""
+
+    SOURCE = "Synthetic 1x6P header drawing, page 1"
+
+    def test_pad_keys_accept_strings_and_integers(self):
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        pattern = SmdLandPattern(source=self.SOURCE, pads=_type_a_header_pads())
+        assert pattern.mode == "pads"
+        assert list(pattern.pads) == ["1", "2", "3", "4", "5", "6"]
+        assert pattern.pad_shape is None and pattern.pitch_mm is None
+        assert not pattern.declares_paste
+        assert pattern.effective_paste("3") is None
+
+    def test_pad_keys_are_normalized_to_strings(self):
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        pads: dict = dict(_type_a_header_pads())
+        pads[" 2 "] = pads.pop(2)
+        pattern = SmdLandPattern(source=self.SOURCE, pads=pads)
+        assert set(pattern.pads) == {"1", "2", "3", "4", "5", "6"}
+        assert pattern.pads["2"].x_mm == pytest.approx(2.54)
+
+    def test_optional_paste_per_pad_and_pattern_default(self):
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        pads = dict(_type_a_header_pads())
+        pads[1] = {
+            "shape": "rect",
+            "x_mm": 0.0,
+            "y_mm": 1.6,
+            "width_mm": 1.02,
+            "height_mm": 3.2,
+            "paste": {"width_mm": 0.6, "height_mm": 2.0},
+        }
+        pattern = SmdLandPattern(
+            source=self.SOURCE,
+            pads=pads,
+            paste={"width_mm": 0.82, "height_mm": 3.0},
+        )
+        assert pattern.declares_paste
+        assert pattern.effective_paste("1").width_mm == pytest.approx(0.6)
+        assert pattern.effective_paste("2").width_mm == pytest.approx(0.82)
+
+    def test_paste_defaults_shape_and_centre_to_owning_pad(self):
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        pattern = SmdLandPattern(
+            source=self.SOURCE,
+            pads=_type_a_header_pads(),
+            paste={"width_mm": 0.82, "height_mm": 3.0},
+        )
+        paste = pattern.effective_paste("4")
+        assert paste.shape is None and paste.x_mm is None and paste.y_mm is None
+        assert paste.width_mm == pytest.approx(0.82)
+
+    def test_numbered_pads_yaml_round_trip(self, tmp_path):
+        from kicad_tools.spec.parser import collect_unknown_keys, load_spec, save_spec
+        from kicad_tools.spec.schema import BOMEntry, ProjectMetadata, ProjectSpec, SmdLandPattern
+
+        spec = ProjectSpec(
+            project=ProjectMetadata(name="T"),
+            bom_entries=[
+                BOMEntry(
+                    ref="J12",
+                    part="SYN-1X6P-HEADER",
+                    land_pattern=SmdLandPattern(
+                        source=self.SOURCE,
+                        pads=_type_a_header_pads(),
+                        paste={"width_mm": 0.82, "height_mm": 3.0},
+                    ),
+                )
+            ],
+        )
+        path = tmp_path / "project.kct"
+        save_spec(spec, path)
+        text = path.read_text()
+        assert "'1':" in text  # normalized string key survives the write
+        loaded = load_spec(path)
+        assert loaded.bom_entries[0].land_pattern == spec.bom_entries[0].land_pattern
+        assert collect_unknown_keys(loaded) == []
+
+        # A typo inside one pad target is reported at its dotted path, not dropped.
+        text = path.read_text()
+        path.write_text(
+            text.replace(
+                "      '1':\n        shape: rect\n",
+                "      '1':\n        shape: rect\n        colour: red\n",
+            )
+        )
+        assert "bom_entries[0].land_pattern.pads.1.colour" in collect_unknown_keys(load_spec(path))
+
+    def test_mixed_two_terminal_fields_and_pads_rejected(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        with pytest.raises(ValidationError, match="two-terminal fields must be omitted: pad_shape"):
+            SmdLandPattern(source=self.SOURCE, pads=_type_a_header_pads(), pad_shape="rect")
+        with pytest.raises(
+            ValidationError, match="two-terminal fields must be omitted: outer_span_mm"
+        ):
+            SmdLandPattern(source=self.SOURCE, pads=_type_a_header_pads(), outer_span_mm=8.0)
+
+    def test_neither_form_rejected_with_both_options_named(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        with pytest.raises(
+            ValidationError, match="pad_shape, pad_depth_mm, pad_width_mm or a numbered pads"
+        ):
+            SmdLandPattern(source=self.SOURCE)
+
+    def test_pattern_paste_requires_numbered_pads(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        with pytest.raises(ValidationError, match="requires a numbered pads declaration"):
+            SmdLandPattern(
+                pad_shape="rect",
+                pad_depth_mm=3.0,
+                pad_width_mm=3.5,
+                outer_span_mm=8.0,
+                paste={"width_mm": 2.0, "height_mm": 3.0},
+                source=self.SOURCE,
+            )
+
+    def test_pattern_paste_inherited_by_circle_pad_requires_equal_axes(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        with pytest.raises(
+            ValidationError,
+            match=r"paste aperture with shape 'circle' requires equal width and height \(1\.0 vs 2\.0\)",
+        ):
+            SmdLandPattern(
+                source=self.SOURCE,
+                paste={"width_mm": 1.0, "height_mm": 2.0},
+                pads={"1": _circle_pad()},
+            )
+
+    @pytest.mark.parametrize(
+        ("paste", "pads"),
+        [
+            ({"width_mm": 1.0, "height_mm": 1.0}, {"1": _circle_pad()}),
+            ({"width_mm": 1.0, "height_mm": 1.001}, {"1": _circle_pad()}),
+            (
+                {"width_mm": 1.0, "height_mm": 2.0},
+                {
+                    "1": {
+                        "shape": "rect",
+                        "x_mm": 5.0,
+                        "y_mm": 0.0,
+                        "width_mm": 1.0,
+                        "height_mm": 1.0,
+                    },
+                    "2": _circle_pad() | {"paste": {"width_mm": 0.8, "height_mm": 0.8}},
+                },
+            ),
+        ],
+    )
+    def test_pattern_paste_axes_checked_only_for_pads_that_inherit_it(self, paste, pads):
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        pattern = SmdLandPattern(source=self.SOURCE, paste=paste, pads=pads)
+        assert pattern.mode == "pads"
+        assert pattern.effective_paste("1").width_mm == pytest.approx(paste["width_mm"])
+
+    def test_overlapping_lands_rejected_but_touching_lands_allowed(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        land = {"shape": "rect", "x_mm": 0.0, "y_mm": 0.0, "width_mm": 1.0, "height_mm": 1.0}
+        shifted = land | {"x_mm": 0.9985}  # 0.0015 mm of overlap on both axes
+        with pytest.raises(ValidationError, match="pads 1 and 2 overlap"):
+            SmdLandPattern(source=self.SOURCE, pads={"1": land, "2": shifted})
+        touching = land | {"x_mm": 1.0}  # shares an edge: no interior overlap
+        pattern = SmdLandPattern(source=self.SOURCE, pads={"1": land, "2": touching})
+        assert pattern.mode == "pads"
+
+    @pytest.mark.parametrize(
+        ("pads", "match"),
+        [
+            ({}, "at least one pad"),
+            (
+                {"": {"shape": "rect", "x_mm": 0, "y_mm": 0, "width_mm": 1, "height_mm": 1}},
+                "non-empty pad numbers",
+            ),
+            (
+                {"   ": {"shape": "rect", "x_mm": 0, "y_mm": 0, "width_mm": 1, "height_mm": 1}},
+                "non-empty pad numbers",
+            ),
+            (
+                {1.5: {"shape": "rect", "x_mm": 0, "y_mm": 0, "width_mm": 1, "height_mm": 1}},
+                "non-empty pad numbers",
+            ),
+            (
+                {
+                    1: {"shape": "rect", "x_mm": 0, "y_mm": 0, "width_mm": 1, "height_mm": 1},
+                    "1": {"shape": "rect", "x_mm": 2, "y_mm": 0, "width_mm": 1, "height_mm": 1},
+                },
+                "duplicate pad number '1'",
+            ),
+            (
+                {"1": {"shape": "rect", "x_mm": 0, "y_mm": 0, "width_mm": 0, "height_mm": 1}},
+                "greater than 0",
+            ),
+            (
+                {"1": {"shape": "trapezoid", "x_mm": 0, "y_mm": 0, "width_mm": 1, "height_mm": 1}},
+                "trapezoid",
+            ),
+            (
+                {
+                    "1": {
+                        "shape": "circle",
+                        "x_mm": 0,
+                        "y_mm": 0,
+                        "width_mm": 1.0,
+                        "height_mm": 1.002,
+                    }
+                },
+                "circle",
+            ),
+            (
+                {
+                    "1": {
+                        "shape": "rect",
+                        "x_mm": 0,
+                        "y_mm": 0,
+                        "width_mm": 1,
+                        "height_mm": 1,
+                        "paste": {"width_mm": -0.1, "height_mm": 1},
+                    }
+                },
+                "greater than 0",
+            ),
+            (
+                {
+                    "1": {
+                        "shape": "rect",
+                        "x_mm": 0,
+                        "y_mm": 0,
+                        "width_mm": 1,
+                        "height_mm": 1,
+                        "paste": {"shape": "circle", "width_mm": 1.0, "height_mm": 1.5},
+                    }
+                },
+                "circle",
+            ),
+        ],
+    )
+    def test_invalid_numbered_declarations_fail_cleanly(self, pads, match):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        with pytest.raises(ValidationError, match=match):
+            SmdLandPattern(source=self.SOURCE, pads=pads)
+
+    def test_blank_source_rejected_for_numbered_pads(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import SmdLandPattern
+
+        with pytest.raises(ValidationError, match="source"):
+            SmdLandPattern(source="   ", pads=_type_a_header_pads())
 
 
 class TestPurchasingEntries:
@@ -1734,6 +2715,392 @@ class TestPurchasingEntries:
 
         assert "a pending row must not declare terminals" in str(refused.value)
         assert "purchasing.0" in str(refused.value)
+
+
+class TestHarnessSpec:
+    """The opt-in point-to-point wire list between purchased parts (Issue #11188)."""
+
+    # The controller of the issue: a thermal cutout and a chassis resistor in
+    # series between two board landings, and a heatsink bonded to earth.
+    # Synthetic identifiers only: nothing here names a real product.
+    CUTOUT_ROW = (
+        "  - id: cutout\n"
+        "    description: Normally closed manual-reset thermal cutout\n"
+        "    quantity: 1\n"
+        "    manufacturer: Example Thermal Co\n"
+        "    mpn: SYN-THERMO-1\n"
+        "    terminals:\n"
+        '      - {terminal: "1", harness: true}\n'
+        '      - {terminal: "2", harness: true}\n'
+    )
+    RESISTOR_ROW = (
+        "  - id: resistor\n"
+        "    description: Chassis resistor, wire wound\n"
+        "    quantity: 1\n"
+        "    manufacturer: Example Resistor Co\n"
+        "    mpn: SYN-CHASSIS-R-1\n"
+        "    terminals:\n"
+        '      - {terminal: "1", harness: true}\n'
+        '      - {terminal: "2", harness: true}\n'
+    )
+    HEATSINK_ROW = (
+        "  - id: heatsink\n"
+        "    description: Heatsink for the controller\n"
+        "    quantity: 1\n"
+        "    manufacturer: Example Thermal Co\n"
+        "    mpn: SYN-HS-1\n"
+        "    terminals:\n"
+        "      - {terminal: earth, harness: true}\n"
+    )
+    RECEPTACLE_ROW = (
+        "  - description: Receptacle housing\n"
+        "    quantity: 2\n"
+        "    pending: keying still to be chosen\n"
+    )
+    ROWS = "purchasing:\n" + CUTOUT_ROW + RESISTOR_ROW + HEATSINK_ROW + RECEPTACLE_ROW
+    CHASSIS = (
+        "  chassis:\n"
+        "    - name: protective-earth\n"
+        "      description: M4 earth stud on the chassis\n"
+    )
+
+    @staticmethod
+    def _wire(first, second):
+        return f"    - ends:\n        - {{{first}}}\n        - {{{second}}}\n"
+
+    WIRES = (
+        "  wires:\n"
+        + _wire('ref: R1, pad: "1", net: VCC', 'item: cutout, terminal: "1"')
+        + _wire('item: cutout, terminal: "2"', 'item: resistor, terminal: "1"')
+        + _wire('item: resistor, terminal: "2"', 'ref: R1, pad: "2", net: LED_ANODE')
+        + _wire("item: heatsink, terminal: earth", "chassis: protective-earth")
+    )
+    SERIES = (
+        "  series:\n"
+        "    - name: Fused line through the cutout and the resistor\n"
+        "      path:\n"
+        '        - {ref: R1, pad: "1"}\n'
+        "        - {item: cutout}\n"
+        "        - {item: resistor}\n"
+        '        - {ref: R1, pad: "2"}\n'
+    )
+    HARNESS = "harness:\n" + CHASSIS + WIRES + SERIES
+
+    def _load(self, tmp_path, text):
+        from kicad_tools.spec.parser import load_spec
+
+        path = tmp_path / "project.kct"
+        path.write_text(f"kct_version: '1.0'\nproject:\n  name: T\n{text}")
+        return load_spec(path)
+
+    def test_unset_by_default(self):
+        from kicad_tools.spec.schema import ProjectMetadata, ProjectSpec, TerminalAssignment
+
+        assert ProjectSpec(project=ProjectMetadata(name="T")).harness is None
+        landed = TerminalAssignment(terminal="1", ref="R1", pad="1", net="VCC")
+        assert landed.harness is False and landed.landing == ("R1", "1", "VCC")
+
+    def test_controller_example_parses_and_round_trips(self, tmp_path):
+        from kicad_tools.spec.parser import load_spec, save_spec
+
+        spec = self._load(tmp_path, self.ROWS + self.HARNESS)
+        cutout, resistor, heatsink, receptacle = spec.purchasing
+        assert [row.id for row in spec.purchasing] == ["cutout", "resistor", "heatsink", None]
+        assert [(a.terminal, a.harness, a.unused, a.landing) for a in cutout.terminals] == [
+            ("1", True, False, None),
+            ("2", True, False, None),
+        ]
+        assert receptacle.terminals is None
+
+        harness = spec.harness
+        assert harness is not None
+        assert [(p.name, p.description) for p in harness.chassis] == [
+            ("protective-earth", "M4 earth stud on the chassis")
+        ]
+        first, second, third, bond = [wire.ends for wire in harness.wires]
+        assert (first[0].ref, first[0].pad, first[0].net, first[0].item) == (
+            "R1",
+            "1",
+            "VCC",
+            None,
+        )
+        assert (first[1].item, first[1].terminal, first[1].ref) == ("cutout", "1", None)
+        assert (second[0].item, second[1].item) == ("cutout", "resistor")
+        assert (third[1].ref, third[1].pad, third[1].net) == ("R1", "2", "LED_ANODE")
+        assert (bond[0].item, bond[0].terminal, bond[1].chassis) == (
+            "heatsink",
+            "earth",
+            "protective-earth",
+        )
+        [path] = harness.series
+        assert path.name == "Fused line through the cutout and the resistor"
+        assert [(p.ref, p.pad, p.item, p.chassis) for p in path.path] == [
+            ("R1", "1", None, None),
+            (None, None, "cutout", None),
+            (None, None, "resistor", None),
+            ("R1", "2", None, None),
+        ]
+        assert not any(hasattr(point, "net") for point in path.path)
+
+        path = tmp_path / "project.kct"
+        for exclude_none in (True, False):
+            save_spec(spec, path, exclude_none=exclude_none)
+            assert load_spec(path) == spec
+
+    def test_harness_section_needs_no_series_path_or_chassis(self, tmp_path):
+        three_wires = (
+            "  wires:\n"
+            + self._wire('ref: R1, pad: "1", net: VCC', 'item: cutout, terminal: "1"')
+            + self._wire('item: cutout, terminal: "2"', 'item: resistor, terminal: "1"')
+            + self._wire('item: resistor, terminal: "2"', 'ref: R1, pad: "2", net: LED_ANODE')
+        )
+        rows = self.CUTOUT_ROW + self.RESISTOR_ROW + self.RECEPTACLE_ROW
+        harness = self._load(tmp_path, "purchasing:\n" + rows + "harness:\n" + three_wires).harness
+
+        assert harness is not None
+        assert harness.chassis is None and harness.series is None
+        assert len(harness.wires) == 3
+
+    @pytest.mark.parametrize("id", ["  ", ""], ids=["blank", "empty"])
+    def test_id_must_be_non_blank(self, tmp_path, id):
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError) as refused:
+            self._load(tmp_path, self.ROWS.replace("  - id: cutout\n", f'  - id: "{id}"\n'))
+
+        assert "purchasing.0.id" in str(refused.value)
+        assert "id must be non-blank" in str(refused.value)
+
+    @pytest.mark.parametrize(
+        ("terminals", "message"),
+        [
+            (
+                '      - {terminal: "2", harness: true, unused: true}\n',
+                "terminal '2' is both unused and wired by the harness",
+            ),
+            (
+                '      - {terminal: "2", harness: true, ref: R1, pad: "1", net: VCC}\n',
+                "terminal '2' is both mapped to a landing and harness",
+            ),
+            (
+                '      - {terminal: "2", harness: true, ref: R1}\n',
+                "terminal '2' is both mapped to a landing and harness",
+            ),
+            (
+                '      - {terminal: "1", harness: true}\n      - {terminal: "1", harness: true}\n',
+                "terminal '1' is declared more than once: harness and harness",
+            ),
+            ('      - {terminal: "2"}\n', "needs ref, pad and net"),
+        ],
+        ids=[
+            "harness-and-unused",
+            "harness-and-landed",
+            "harness-and-partial-landing",
+            "same-harness-terminal-twice",
+            "neither-landed-nor-unused-nor-harness",
+        ],
+    )
+    def test_harness_terminal_has_exactly_one_disposition(self, tmp_path, terminals, message):
+        from pydantic import ValidationError
+
+        rows = self.ROWS.replace('      - {terminal: "2", harness: true}\n', terminals)
+        with pytest.raises(ValidationError) as refused:
+            self._load(tmp_path, rows)
+
+        assert "purchasing.0.terminals" in str(refused.value)
+        assert message in str(refused.value)
+
+    @pytest.mark.parametrize(
+        ("wire", "message"),
+        [
+            ("item: cutout", "a wire end on a purchased part names its terminal"),
+            ('ref: R1, pad: "1"', "a wire end on the board names its net"),
+            (
+                "chassis: protective-earth, net: VCC",
+                "net belongs on a wire end that names ref and pad",
+            ),
+            (
+                'ref: R1, pad: "1", net: VCC, terminal: "1"',
+                "terminal belongs on a wire end that names item",
+            ),
+            (
+                "item: cutout, chassis: protective-earth",
+                "this names a purchased part (item) and a chassis point (chassis)",
+            ),
+            ("", "this names none of them"),
+            ("ref: R1, net: VCC", "names both ref and pad"),
+            (
+                'ref: R1, pad: 2, item: cutout, terminal: "1"',
+                "this names a board landing (ref and pad) and a purchased part (item)",
+            ),
+        ],
+        ids=[
+            "purchased-without-terminal",
+            "board-without-net",
+            "net-on-chassis",
+            "terminal-on-board",
+            "two-kinds",
+            "no-kind",
+            "pad-without-ref",
+            "board-and-purchased",
+        ],
+    )
+    def test_wire_end_that_names_no_one_thing_is_refused(self, tmp_path, wire, message):
+        from pydantic import ValidationError
+
+        broken = self.WIRES.replace(
+            '        - {ref: R1, pad: "1", net: VCC}\n', f"        - {{{wire}}}\n"
+        )
+        with pytest.raises(ValidationError) as refused:
+            self._load(tmp_path, self.ROWS + "harness:\n" + broken)
+
+        assert "harness.wires.0.ends.0" in str(refused.value)
+        assert message in str(refused.value)
+
+    @pytest.mark.parametrize(
+        ("ends", "message"),
+        [
+            ('        - {item: cutout, terminal: "1"}\n', "at least 2"),
+            (
+                '        - {item: cutout, terminal: "1"}\n'
+                '        - {item: cutout, terminal: "2"}\n'
+                '        - {item: resistor, terminal: "1"}\n',
+                "at most 2",
+            ),
+        ],
+        ids=["one-end", "three-ends"],
+    )
+    def test_wire_has_exactly_two_ends(self, tmp_path, ends, message):
+        from pydantic import ValidationError
+
+        broken = self.WIRES.replace(
+            '        - {ref: R1, pad: "1", net: VCC}\n        - {item: cutout, terminal: "1"}\n',
+            ends,
+        )
+        with pytest.raises(ValidationError) as refused:
+            self._load(tmp_path, self.ROWS + "harness:\n" + broken)
+
+        assert "harness.wires.0.ends" in str(refused.value)
+        assert message in str(refused.value)
+
+    @pytest.mark.parametrize(
+        ("point", "message"),
+        [
+            ('{ref: R1, pad: "1", net: VCC}', "carries no net"),
+            ('{item: cutout, terminal: "1"}', "carries no terminal"),
+            ("{item: cutout, chassis: protective-earth}", "exactly one of"),
+            ("{}", "this names none of them"),
+            ("{ref: R1}", "names both ref and pad"),
+        ],
+        ids=["net-on-point", "terminal-on-point", "two-kinds", "no-kind", "pad-without-ref"],
+    )
+    def test_series_path_point_names_a_place_alone(self, tmp_path, point, message):
+        from pydantic import ValidationError
+
+        broken = self.SERIES.replace("        - {item: cutout}\n", f"        - {point}\n")
+        with pytest.raises(ValidationError) as refused:
+            self._load(tmp_path, self.ROWS + "harness:\n" + self.CHASSIS + self.WIRES + broken)
+
+        assert "harness.series.0.path.1" in str(refused.value)
+        assert message in str(refused.value)
+
+    def test_series_path_needs_two_distinct_points_and_a_name(self, tmp_path):
+        from pydantic import ValidationError
+
+        base = self.ROWS + "harness:\n" + self.CHASSIS + self.WIRES
+        same_part_twice = self.SERIES.replace(
+            "        - {item: resistor}\n", "        - {item: cutout}\n"
+        )
+        one_point = (
+            self.SERIES.replace("        - {item: cutout}\n", "")
+            .replace("        - {item: resistor}\n", "")
+            .replace('        - {ref: R1, pad: "2"}\n', "")
+        )
+        blank_name = self.SERIES.replace(
+            "    - name: Fused line through the cutout and the resistor\n", '    - name: "  "\n'
+        )
+        for broken, location, message in (
+            (same_part_twice, "harness.series.0.path", "series path names item 'cutout' twice"),
+            (one_point, "harness.series.0.path", "at least 2"),
+            (blank_name, "harness.series.0.name", "non-blank name"),
+        ):
+            with pytest.raises(ValidationError) as refused:
+                self._load(tmp_path, base + broken)
+            assert location in str(refused.value), (location, str(refused.value))
+            assert message in str(refused.value)
+
+    def test_series_paths_and_chassis_points_do_not_repeat_a_name(self, tmp_path):
+        from pydantic import ValidationError
+
+        base = self.ROWS + "harness:\n"
+        twice_chassis = (
+            base
+            + "  chassis:\n    - name: protective-earth\n    - name: protective-earth\n"
+            + self.WIRES
+        )
+        with pytest.raises(ValidationError) as refused:
+            self._load(tmp_path, twice_chassis)
+        assert "chassis points must not repeat a name: protective-earth" in str(refused.value)
+
+        # One ``series:`` key listing the same path twice.
+        path = self.SERIES[len("  series:\n") :]
+        twice_series = "  series:\n" + path + path
+        with pytest.raises(ValidationError) as refused:
+            self._load(tmp_path, base + self.CHASSIS + self.WIRES + twice_series)
+        assert (
+            "series paths must not repeat a name: Fused line through the cutout and the resistor"
+            in str(refused.value)
+        )
+
+    def test_harness_needs_a_wire_and_a_chassis_point_needs_a_name(self, tmp_path):
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError) as refused:
+            self._load(tmp_path, self.ROWS + "harness:\n  wires: []\n")
+        assert "harness wires must list at least one wire" in str(refused.value)
+
+        with pytest.raises(ValidationError) as refused:
+            self._load(
+                tmp_path, self.ROWS + 'harness:\n  chassis:\n    - name: "  "\n' + self.WIRES
+            )
+        assert "harness.chassis.0.name" in str(refused.value)
+        assert "name must be non-blank" in str(refused.value)
+
+    def test_pad_and_terminal_numbers_may_be_bare_integers(self, tmp_path):
+        wires = (
+            "  wires:\n"
+            + self._wire("ref: R1, pad: 1, net: VCC", "item: cutout, terminal: 1")
+            + self._wire("item: cutout, terminal: 2", "item: resistor, terminal: 1")
+            + self._wire("item: resistor, terminal: 2", "ref: R1, pad: 2, net: LED_ANODE")
+            + self._wire("item: heatsink, terminal: earth", "chassis: protective-earth")
+        )
+        series = (
+            "  series:\n    - name: Path\n      path:\n        - {ref: R1, pad: 1}\n        - {item: cutout}\n"
+            "        - {item: resistor}\n        - {ref: R1, pad: 2}\n"
+        )
+        harness = self._load(
+            tmp_path, self.ROWS + "harness:\n" + self.CHASSIS + wires + series
+        ).harness
+
+        assert harness is not None
+        board_end, purchased_end = harness.wires[0].ends
+        assert (board_end.pad, purchased_end.terminal) == ("1", "1")
+        assert [point.pad for point in harness.series[0].path] == ["1", None, None, "2"]
+
+    def test_unknown_keys_on_a_wire_survive_save(self, tmp_path):
+        from kicad_tools.spec.parser import load_spec, save_spec
+
+        noted = self.WIRES.replace(
+            '        - {item: cutout, terminal: "1"}\n',
+            '        - {item: cutout, terminal: "1", note: hand}\n',
+            1,
+        )
+        spec = self._load(tmp_path, self.ROWS + "harness:\n" + self.CHASSIS + noted)
+        path = tmp_path / "project.kct"
+        save_spec(spec, path)
+
+        again = load_spec(path)
+        assert again.harness.wires[0].ends[1].model_extra == {"note": "hand"}
 
 
 class TestMountingHoleGroupSpec:

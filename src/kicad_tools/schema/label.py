@@ -12,6 +12,12 @@ from dataclasses import dataclass
 from kicad_tools.sexp import SExp
 
 
+def label_net_name(text: str, sheet_path: str | None = None) -> str:
+    """Spell a label as a PCB net. An empty sheet path identifies the root sheet."""
+    leaf = text.replace("/", "{slash}")
+    return leaf if sheet_path is None else f"{sheet_path}/{leaf}"
+
+
 @dataclass
 class Label:
     """

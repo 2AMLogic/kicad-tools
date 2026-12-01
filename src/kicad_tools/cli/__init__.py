@@ -13,7 +13,7 @@ Provides CLI commands for common KiCad operations via the `kicad-tools` or `kct`
     kicad-tools sch <command> <file>   - Schematic analysis tools
     kicad-tools pcb <command> <file>   - PCB query tools
     kicad-tools lib <command> <file>   - Symbol library tools
-    kicad-tools footprint <command>    - Footprint generation tools
+    kicad-tools footprint <command>    - Footprint generation and promotion tools
     kicad-tools mfr <command>          - Manufacturer tools
     kicad-tools parts <command>        - LCSC parts lookup and search
     kicad-tools datasheet <command>    - Datasheet search, download, and PDF parsing
@@ -401,10 +401,25 @@ def _dispatch_command(args) -> int:
 
         return run_creepage_command(args)
 
+    elif args.command == "finished-width":
+        from .commands.finished_width import run
+
+        return run(args)
+
     elif args.command == "creepage-export-rules":
         from .commands.creepage_export_rules import run_creepage_export_rules_command
 
         return run_creepage_export_rules_command(args)
+
+    elif args.command == "creepage-coverage":
+        from .commands.creepage_coverage import run_creepage_coverage_command
+
+        return run_creepage_coverage_command(args)
+
+    elif args.command == "creepage-compare":
+        from .commands.creepage_compare import run_creepage_compare_command
+
+        return run_creepage_compare_command(args)
 
     elif args.command == "voltage-map-merge":
         from .commands.voltage_map_merge import run_voltage_map_merge_command
@@ -539,6 +554,11 @@ def _dispatch_command(args) -> int:
 
         return run_repair_creepage_command(args)
 
+    elif args.command == "repair-plane-split":
+        from .repair_plane_split_cmd import run_repair_plane_split_command
+
+        return run_repair_plane_split_command(args)
+
     elif args.command == "fix-drc":
         from .commands.validation import run_fix_drc_command
 
@@ -625,6 +645,11 @@ def _dispatch_command(args) -> int:
         from .export_formats_cmd import run as run_export_formats
 
         return run_export_formats(args)
+
+    elif args.command == "cpl-compare":
+        from .cpl_compare_cmd import run as run_cpl_compare
+
+        return run_cpl_compare(args)
 
     elif args.command == "board-metrics":
         from .commands.board_metrics import run_board_metrics_command
@@ -1150,6 +1175,8 @@ def _run_export_command(args) -> int:
         sub_argv.append("--no-cpl")
     if getattr(args, "export_no_project_zip", False):
         sub_argv.append("--no-project-zip")
+    if getattr(args, "export_use_project_rules", False):
+        sub_argv.append("--use-project-rules")
     if getattr(args, "export_no_ampacity_rules", False):
         sub_argv.append("--no-ampacity-rules")
     if getattr(args, "export_no_silk_fix", False):
@@ -1205,6 +1232,26 @@ def _run_export_command(args) -> int:
         sub_argv.append("--via-land-overlap")
     if getattr(args, "export_verify_reviewed_copper", False):
         sub_argv.append("--verify-reviewed-copper")
+    if getattr(args, "export_exposed_space_reduction_pct", None) is not None:
+        sub_argv.extend(["--exposed-space-reduction", str(args.export_exposed_space_reduction_pct)])
+    if getattr(args, "export_exposed_space_target_mm", None) is not None:
+        sub_argv.extend(["--exposed-space-target", str(args.export_exposed_space_target_mm)])
+    if getattr(args, "export_exposed_space_reduction_source", None) is not None:
+        sub_argv.extend(
+            ["--exposed-space-reduction-source", args.export_exposed_space_reduction_source]
+        )
+    if getattr(args, "export_exposed_space_target_source", None) is not None:
+        sub_argv.extend(["--exposed-space-target-source", args.export_exposed_space_target_source])
+    if getattr(args, "export_exposed_space_edge_allowance_mm", None) is not None:
+        sub_argv.extend(
+            ["--exposed-space-edge-allowance", str(args.export_exposed_space_edge_allowance_mm)]
+        )
+    if getattr(args, "export_exposed_space_edge_interpretation", None) is not None:
+        sub_argv.extend(
+            ["--exposed-space-edge-interpretation", args.export_exposed_space_edge_interpretation]
+        )
+    if getattr(args, "export_exposed_space_edge_source", None) is not None:
+        sub_argv.extend(["--exposed-space-edge-source", args.export_exposed_space_edge_source])
     if hasattr(args, "export_format") and args.export_format != "text":
         sub_argv.extend(["--format", args.export_format])
 

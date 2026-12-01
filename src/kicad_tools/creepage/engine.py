@@ -37,6 +37,8 @@ import math
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from datetime import date
+from functools import cached_property
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
@@ -69,6 +71,7 @@ BOARD_EDGE_LABEL = "<board edge>"
 _EPS = 1e-9
 _INTERIOR_SHRINK = 1e-6  # shrink a slot before the "crosses interior" test
 _BRIDGE_QUAD_SEGS = 16  # arc resolution of the dimension-X opening (round joins)
+_SEED_BATCH_CANDIDATES = 32_768  # target chunk size for copper-to-slot rays
 # A pair is a PASS when creepage >= min within this tolerance (mm).  Mirrors
 # the spirit of DRC_TOLERANCE -- a sub-micron shortfall is not a real defect.
 # Deliberately still 1e-4 (not the #9619 checker band): the probe measured
@@ -884,6 +887,24 @@ class CreepagePair:
     # Governing voltage difference (V) of a selected-pair diagnostic row (#10342).
     # ``None`` on every full-census row, so the census schema is unchanged.
     governing_voltage_v: float | None = None
+    # Routed-edge tolerance (Issue #10929): the same conductor-to-edge spacing
+    # re-measured against the external Edge.Cuts profile contracted inward by
+    # the resolved edge-position uncertainty, as ``{"clearance_mm",
+    # "creepage_mm", "margin_mm", "pass", "witness", ["note"]}``.  ``None`` (and
+    # omitted from JSON) on every row of an artwork-only census.  When set the
+    # row's own ``clearance_mm`` / ``creepage_mm`` / ``witness`` stay the
+    # artwork measurement and the row passes only if both clear their bounds.
+    contracted_perimeter: dict[str, Any] | None = None
+
+    @property
+    def contracted_passed(self) -> bool:
+        """``True`` when no contracted perimeter gates this row, or it clears its bounds."""
+        return self.contracted_perimeter is None or bool(self.contracted_perimeter["pass"])
+
+    # Net-wide direct copper gaps on each outer face when the witness lies on
+    # an inner layer. A face without a common pair reports
+    # ``{"status": "no common pair"}``; the mapping is never empty.
+    outer_face_copper_gaps: dict[str, dict[str, Any]] | None = None
 
     @property
     def residual_passed(self) -> bool:
@@ -928,9 +949,22 @@ class CreepagePair:
         return "manual (--min)"
 
     @property
-    def margin_mm(self) -> float:
-        """Creepage headroom over the governing requirement (negative == fail)."""
+    def artwork_margin_mm(self) -> float:
+        """Creepage headroom of the artwork measurement alone (Issue #10929)."""
         return self.creepage_mm - self.governing_creepage_mm
+
+    @property
+    def margin_mm(self) -> float:
+        """Binding creepage headroom over the governing requirement (negative == fail).
+
+        The artwork figure, or the smaller of it and the contracted-perimeter
+        headroom when a routed-edge tolerance gates this row (Issue #10929), so
+        a negative value always accompanies ``pass is False``.
+        """
+        margin = self.artwork_margin_mm
+        if self.contracted_perimeter is not None:
+            margin = min(margin, float(self.contracted_perimeter["margin_mm"]))
+        return margin
 
     @property
     def clearance_margin_mm(self) -> float | None:
@@ -955,9 +989,17 @@ class CreepagePair:
         return self.clearance_mm >= self.required_clearance_mm - _PASS_TOLERANCE
 
     @property
-    def passed(self) -> bool:
-        """``True`` only when BOTH creepage and clearance clear their bounds."""
+    def artwork_passed(self) -> bool:
+        """``True`` when the artwork measurement clears both bounds on its own."""
         return self.creepage_passed and self.clearance_passed
+
+    @property
+    def passed(self) -> bool:
+        """``True`` only when BOTH creepage and clearance clear their bounds.
+
+        A contracted external perimeter (Issue #10929) must clear them too.
+        """
+        return self.artwork_passed and self.contracted_passed
 
     @property
     def waived_creepage(self) -> bool:
@@ -980,13 +1022,15 @@ class CreepagePair:
         the same pads active, and vice versa.  Without any waiver this is
         exactly :attr:`passed`; the raw verdict never changes, so the
         waiver-blind :attr:`CreepageReport.passed` (what ``kct audit`` keys
-        on) is unaffected.
+        on) is unaffected.  A contracted external perimeter (Issue #10929)
+        is never waived here: no reviewed-exception metric covers it, so it
+        must clear on its own.
         """
         if self.waived:
             return True
         creep_ok = self.creepage_passed or self.waived_creepage
         clear_ok = self.clearance_passed or self.waived_clearance
-        return creep_ok and clear_ok
+        return creep_ok and clear_ok and self.contracted_passed
 
     def to_dict(self) -> dict[str, Any]:
         # Phase-1 backward compatibility: with no derived requirement (manual
@@ -1013,6 +1057,10 @@ class CreepagePair:
         # byte-identically to the pre-#10317 schema.  ``gate_pass`` gives the
         # row's waiver-aware verdict (a partially waived pair shows its
         # remaining failure as ``false``).
+        if self.outer_face_copper_gaps is not None:
+            base["witness_layer_location"] = "internal_copper_layer"
+            base["net_pair_outer_face_copper_gaps"] = self.outer_face_copper_gaps
+            base["net_pair_outer_face_copper_gaps_basis"] = OUTER_FACE_GAPS_BASIS
         if self.footprint_ref is not None and self.pad_numbers is not None:
             base["footprint"] = self.footprint_ref
             base["pads"] = [self.pad_numbers[0], self.pad_numbers[1]]
@@ -1026,12 +1074,33 @@ class CreepagePair:
         if self.governing_voltage_v is not None:
             base["governing_voltage_v"] = round(self.governing_voltage_v, 4)
         if self.witness is not None:
-            base["witness"] = {
+            witness: dict[str, Any] = {
                 "point_a_mm": [round(v, 4) for v in self.witness["point_a_mm"]],
                 "point_b_mm": [round(v, 4) for v in self.witness["point_b_mm"]],
                 "item_a": self.witness["item_a"],
                 "item_b": self.witness["item_b"],
             }
+            if "edge_boundary" in self.witness:
+                witness["edge_boundary"] = self.witness["edge_boundary"]
+            if "edge_boundary_note" in self.witness:
+                witness["edge_boundary_note"] = self.witness["edge_boundary_note"]
+            if "edge_contour_id" in self.witness:
+                witness["edge_contour_id"] = self.witness["edge_contour_id"]
+            if "external_perimeter_clearance_mm" in self.witness:
+                witness["external_perimeter_clearance_mm"] = round(
+                    self.witness["external_perimeter_clearance_mm"], 4
+                )
+            for key in ("external_perimeter_point_a_mm", "external_perimeter_point_b_mm"):
+                if key in self.witness:
+                    witness[key] = [round(v, 4) for v in self.witness[key]]
+            base["witness"] = witness
+        if self.contracted_perimeter is not None:
+            # Routed-edge tolerance (Issue #10929): the row above is the
+            # artwork measurement; keep its own verdict visible next to the
+            # contracted one that ``pass`` / ``margin_mm`` now gate on.
+            base["artwork_margin_mm"] = round(self.artwork_margin_mm, 4)
+            base["artwork_pass"] = self.artwork_passed
+            base["contracted_perimeter"] = _contracted_dict(self.contracted_perimeter)
         if self.relationship == "attach_zone":
             base["residual_pass"] = self.residual_passed
             if self.residual_creepage_mm is not None:
@@ -1053,6 +1122,7 @@ class CreepagePair:
             base["required_clearance_mm"] = round(self.required_clearance_mm, 4)
             cm = self.clearance_margin_mm
             base["clearance_margin_mm"] = round(cm, 4) if cm is not None else None
+            base["creepage_pass"] = self.creepage_passed
             base["clearance_pass"] = self.clearance_passed
         base["provenance"] = self.provenance
         return base
@@ -1120,6 +1190,10 @@ class CreepageReport:
     # Requested pairs that could not be measured: ``{"nets": [a, b], "reason":
     # <token>, "detail": <text>}``.  Any entry fails the verdicts below.
     unresolved_pairs: list[dict[str, Any]] = field(default_factory=list)
+    # Routed-edge tolerance (Issue #10929): the resolved edge-position
+    # uncertainty the ``kind="edge"`` rows were screened against, or ``None``
+    # for an artwork-only census (then omitted from JSON).
+    outline_uncertainty: OutlineUncertainty | None = None
 
     @property
     def is_selected_diagnostic(self) -> bool:
@@ -1173,6 +1247,17 @@ class CreepageReport:
 
     def to_dict(self) -> dict[str, Any]:
         d = self._census_dict()
+        # Several witnesses (including board and same-footprint measurements)
+        # can belong to one unordered net pair. Keep unresolved requests separate.
+        measured = set()
+        failing = set()
+        for row in self.pairs:
+            key = tuple(sorted((row.net_a, row.net_b)))
+            measured.add(key)
+            if not row.passed:
+                failing.add(key)
+        d["measured_net_pair_count"] = len(measured)
+        d["failing_measured_net_pair_count"] = len(failing)
         if self.selected_pairs is not None:
             d["diagnostic"] = {
                 "mode": "selected_pairs",
@@ -1204,6 +1289,11 @@ class CreepageReport:
             exc["gate_waived_count"] = self.gate_waived_count
             if self.exceptions_unused:
                 exc["exceptions_unused"] = list(self.exceptions_unused)
+        # Routed-edge tolerance (Issue #10929): emitted only when active, so an
+        # artwork-only census serialises exactly as before.
+        outline: dict[str, Any] = {}
+        if self.outline_uncertainty is not None:
+            outline["outline"] = self.outline_uncertainty.to_dict()
         # Phase-1 backward compatibility: no standard -> phase-1 schema (plus
         # the additive verdict keys above, #4687).
         if self.standard is None:
@@ -1221,6 +1311,7 @@ class CreepageReport:
                 "netless_treatment": "floating",
                 **thickness,
                 **exc,
+                **outline,
             }
         d: dict[str, Any] = {
             "board": self.board,
@@ -1255,6 +1346,7 @@ class CreepageReport:
             "netless_treatment": "floating",
             **thickness,
             **exc,
+            **outline,
         }
         # Per-net voltage mode (#4371): the requirement varies per pair, so the
         # report-level scalar requirement / working voltage are null (already set
@@ -1393,10 +1485,10 @@ def _net_labelled_geoms_on_layer(pcb: PCB, layer_name: str) -> dict[int, list[tu
 
     Reuses ``segment_copper_polygon`` (traces), ``_pad_polygon`` (pads, true
     outline), a buffered point (vias), and ``_fill_solid_region`` (zone fills).
-    Labels (#8301): pad ``REF.pin``; ``segment:<uuid>`` / ``via:<uuid>`` /
-    ``zone:<uuid>``.
+    Labels (#8301): pad ``REF.pin``; ``segment:<uuid>`` / ``arc:<uuid>`` /
+    ``via:<uuid>`` / ``zone:<uuid>``.
     """
-    from shapely.geometry import Point  # type: ignore[import-untyped]
+    from shapely.geometry import LineString, Point  # type: ignore[import-untyped]
 
     from kicad_tools.core.layers import via_spans_layer
     from kicad_tools.geometry.copper import extends_collinear, segment_copper_polygon
@@ -1437,6 +1529,10 @@ def _net_labelled_geoms_on_layer(pcb: PCB, layer_name: str) -> dict[int, list[tu
         )
     for start, end, width, net_number, label in runs:
         _add(net_number, segment_copper_polygon(start, end, width), label)
+
+    for arc in pcb.arcs_on_layer(layer_name):
+        copper = LineString(arc.centerline_points()).buffer(arc.width / 2, quad_segs=64)
+        _add(arc.net_number, copper, _item_label("arc", arc.uuid))
 
     # Pads (true roundrect/oval outline)
     for fp in pcb.footprints:
@@ -2075,6 +2171,543 @@ def board_edge_geometry(pcb: PCB) -> Any | None:
     return unary_union(lines)
 
 
+def _classified_rings(edge_geometry: Any) -> list[tuple[str, str, Any]] | None:
+    """Closed Edge.Cuts rings as ``(role, contour_id, ring)``, or ``None``.
+
+    A dangling stroke or branched contour leaves the physical profile uncertain
+    (``None``). The distance gate still uses its original full linework.
+
+    Nesting depth decides a ring's role: even depth (0, 2, ...) is a board
+    exterior -- including a separate body sitting inside a window -- while odd
+    depth (1, 3, ...) is a slot/window rim (``interior_contour``). This is
+    independent of contour winding or area. A lone exterior ring is identified
+    as ``perimeter``; with several exterior bodies each is ``exterior@(x,y)``.
+    Interior rings are ``cutout@(x,y)`` (bounds centre, as ``_cross_face_rims``).
+    Contours sharing a rounded centre and role get a geometry-ordered suffix.
+    """
+    from shapely.geometry import Polygon
+    from shapely.ops import linemerge
+
+    if edge_geometry is None or edge_geometry.is_empty:
+        return None
+    merged = (
+        linemerge(edge_geometry) if edge_geometry.geom_type == "MultiLineString" else edge_geometry
+    )
+    rings = list(merged.geoms) if merged.geom_type == "MultiLineString" else [merged]
+    if not all(ring.is_ring for ring in rings):
+        return None
+    polys = [Polygon(ring) for ring in rings]
+    roles: list[str] = []
+    for i, p in enumerate(polys):
+        depth = sum(1 for j, q in enumerate(polys) if j != i and q.contains(p))
+        roles.append("external_perimeter" if depth % 2 == 0 else "interior_contour")
+    n_exterior = roles.count("external_perimeter")
+    out: list[tuple[str, str, Any]] = []
+    indices_by_id: dict[str, list[int]] = {}
+    for index, (role, ring) in enumerate(zip(roles, rings, strict=True)):
+        minx, miny, maxx, maxy = ring.bounds
+        centre = f"@({(minx + maxx) / 2:.1f},{(miny + maxy) / 2:.1f})"
+        if role == "interior_contour":
+            cid = f"cutout{centre}"
+        else:
+            cid = "perimeter" if n_exterior == 1 else f"exterior{centre}"
+        out.append((role, cid, ring))
+        indices_by_id.setdefault(cid, []).append(index)
+
+    for cid, indices in indices_by_id.items():
+        if len(indices) == 1:
+            continue
+        # Bounds distinguish concentric contours. The canonical polygon breaks
+        # ties independently of the first vertex or direction of the linework.
+        ordered = sorted(indices, key=lambda i: (polys[i].bounds, polys[i].normalize().wkb))
+        for ordinal, index in enumerate(ordered, start=1):
+            out[index] = (roles[index], f"{cid}#{ordinal}", rings[index])
+    return out
+
+
+def _external_perimeter(edge_geometry: Any) -> Any | None:
+    """Exterior of the closed profile(s), for attribution of an all-Edge.Cuts witness."""
+    from shapely.ops import unary_union
+
+    classified = _classified_rings(edge_geometry)
+    if not classified:
+        return None
+    keep = [ring for role, _cid, ring in classified if role == "external_perimeter"]
+    return unary_union(keep) if keep else None
+
+
+# ---------------------------------------------------------------------------
+# Routed-edge tolerance: contracted external perimeter (Issue #10929)
+# ---------------------------------------------------------------------------
+
+
+#: How an inward edge displacement was derived (Issue #10929).
+#: ``full_dimensional_tolerance_inward`` treats the whole published ``±T``
+#: overall board dimension tolerance as an inward shift of the routed edge --
+#: a screening assumption, since the figure bounds board size, not
+#: copper-to-outline registration.  ``documented_registration_guarantee`` uses
+#: a copper-to-profile registration the fabricator documented for the order.
+OUTLINE_DISPLACEMENT_ASSUMPTIONS: tuple[str, ...] = (
+    "full_dimensional_tolerance_inward",
+    "documented_registration_guarantee",
+)
+
+#: Where the resolved displacement figure was declared (Issue #10929): the fab's
+#: capability page (profile YAML), the ``--order`` sidecar, or ``project.kct``.
+OUTLINE_UNCERTAINTY_BASES: tuple[str, ...] = (
+    "capability_page",
+    "order_confirmed",
+    "project_declared",
+)
+
+
+@dataclass(frozen=True)
+class OutlineUncertainty:
+    """Resolved edge-position uncertainty for conductor-to-perimeter screening.
+
+    Three concepts the supplier keeps apart stay apart here (Issue #10929):
+
+    * ``process`` -- the ordered outline process (``cnc_regular``,
+      ``cnc_precision``, ``vcut``).
+    * ``dimensional_tolerance_mm`` -- the supplier's published overall
+      board dimension ``±T`` for that process, or ``None`` when the profile
+      records none.  It is not a registration specification.
+    * ``displacement_assumption`` -- how a figure became the
+      ``inward_displacement_mm`` the external Edge.Cuts profile is contracted
+      by: the whole ``±T`` taken inward (``inward == T``), or a documented
+      registration guarantee that supersedes it.
+
+    ``basis`` / ``source`` / ``retrieved`` cite the displacement figure;
+    ``retrieved`` is ``None`` only for a ``project_declared`` registration,
+    which ``project.kct`` records without a retrieval date.
+    """
+
+    process: str
+    displacement_assumption: str
+    inward_displacement_mm: float
+    basis: str
+    source: str
+    retrieved: str | None = None
+    dimensional_tolerance_mm: float | None = None
+
+    def __post_init__(self) -> None:
+        """Reject an inconsistent or unattributed resolution (fail closed)."""
+        from kicad_tools.manufacturers.base import (
+            OUTLINE_PROCESSES,
+            OUTLINE_TOLERANCE_BASES,
+        )
+
+        where = f"outline uncertainty for {self.process!r}"
+        if self.process not in OUTLINE_PROCESSES:
+            raise ValueError(
+                f"outline process must be one of {', '.join(OUTLINE_PROCESSES)}, "
+                f"got {self.process!r}"
+            )
+        if self.displacement_assumption not in OUTLINE_DISPLACEMENT_ASSUMPTIONS:
+            raise ValueError(
+                f"{where}: displacement_assumption must be one of "
+                f"{', '.join(OUTLINE_DISPLACEMENT_ASSUMPTIONS)}, got {self.displacement_assumption!r}"
+            )
+        if self.basis not in (*OUTLINE_TOLERANCE_BASES, "project_declared"):
+            raise ValueError(
+                f"{where}: basis must be one of {', '.join(OUTLINE_UNCERTAINTY_BASES)}, "
+                f"got {self.basis!r}"
+            )
+        if not isinstance(self.source, str) or not self.source.strip():
+            raise ValueError(f"{where}: missing non-empty 'source'")
+
+        def _finite(name: str) -> float:
+            value = getattr(self, name)
+            if (
+                isinstance(value, bool)
+                or not isinstance(value, (int, float))
+                or not math.isfinite(value)
+                or value < 0
+            ):
+                raise ValueError(f"{where}: {name!r} must be a finite nonnegative number")
+            return float(value)
+
+        _finite("inward_displacement_mm")
+        if self.dimensional_tolerance_mm is not None:
+            _finite("dimensional_tolerance_mm")
+        if self.displacement_assumption == "full_dimensional_tolerance_inward":
+            if self.dimensional_tolerance_mm is None or not math.isclose(
+                float(self.dimensional_tolerance_mm),
+                float(self.inward_displacement_mm),
+                rel_tol=1e-12,
+                abs_tol=1e-12,
+            ):
+                raise ValueError(
+                    f"{where}: the whole dimensional tolerance is taken inward, so "
+                    "inward_displacement_mm must equal dimensional_tolerance_mm"
+                )
+        if self.basis == "project_declared":
+            if self.displacement_assumption != "documented_registration_guarantee":
+                raise ValueError(
+                    f"{where}: project.kct may only declare a documented registration guarantee"
+                )
+            return
+        if (
+            not isinstance(self.retrieved, str)
+            or date.fromisoformat(self.retrieved).isoformat() != self.retrieved
+        ):
+            raise ValueError(f"{where}: retrieved must be a YYYY-MM-DD date")
+        if (
+            self.displacement_assumption == "documented_registration_guarantee"
+            and self.basis == "capability_page"
+        ):
+            raise ValueError(
+                f"{where}: a registration guarantee is an order confirmation, never a "
+                "capability-page figure"
+            )
+
+    def describe(self) -> str:
+        """The process, published figure and conversion, concisely, for reports."""
+        published = (
+            f"±{self.dimensional_tolerance_mm:g} mm published"
+            if self.dimensional_tolerance_mm is not None
+            else "no published figure"
+        )
+        if self.displacement_assumption == "documented_registration_guarantee":
+            conversion = "documented registration guarantee"
+        else:
+            conversion = "full dimensional tolerance taken inward"
+        return (
+            f"{self.process}: {published}, {self.inward_displacement_mm:g} mm inward "
+            f"({conversion}; {self.basis.replace('_', ' ')}: {self.source}"
+            + (f", retrieved {self.retrieved})" if self.retrieved else ")")
+        )
+
+    def to_dict(self) -> dict[str, Any]:
+        """Serialize the three concepts, the displacement and its provenance."""
+        return {
+            "process": self.process,
+            "dimensional_tolerance_mm": self.dimensional_tolerance_mm,
+            "displacement_assumption": self.displacement_assumption,
+            "inward_displacement_mm": self.inward_displacement_mm,
+            "basis": self.basis,
+            "source": self.source,
+            "retrieved": self.retrieved,
+        }
+
+
+_OUTLINE_PROJECT_KEYS = (
+    "outline_process",
+    "copper_to_profile_registration_mm",
+    "copper_to_profile_registration_source",
+)
+
+
+def _project_outline_uncertainty(pcb_path: Path) -> dict[str, Any] | None:
+    """Read the board's project outline declaration from ``project.kct``.
+
+    Returns the declared ``requirements.manufacturing`` keys
+    ``outline_process``, ``copper_to_profile_registration_mm``,
+    ``copper_to_profile_registration_source`` and ``target_fab`` that are set,
+    or ``None`` when no spec governs ``pcb_path`` or none of them is declared.
+    The outline fields are validated the way ``_project_order_thickness``
+    validates the purchasing field, and only for the board the spec names.
+    """
+    from kicad_tools.spec import ManufacturingRequirements, ProjectArtifacts
+    from kicad_tools.spec.parser import load_spec_data
+    from kicad_tools.sync.discover import pcb_matches_artifacts
+    from kicad_tools.validate.spec_conformance import find_project_kct
+
+    pcb_path = pcb_path.resolve()
+    spec_path = find_project_kct(pcb_path)
+    if spec_path is None:
+        return None
+    try:
+        data = load_spec_data(spec_path)
+        requirements = data.get("requirements")
+        manufacturing = (
+            requirements.get("manufacturing") if isinstance(requirements, dict) else None
+        )
+        if not isinstance(manufacturing, dict):
+            return None
+        declared = {
+            key: manufacturing[key]
+            for key in (*_OUTLINE_PROJECT_KEYS, "target_fab")
+            if manufacturing.get(key) is not None
+        }
+        if not declared:
+            return None
+        project = data.get("project")
+        paths = project.get("artifacts") if isinstance(project, dict) else None
+        if paths is not None:
+            artifacts = ProjectArtifacts.model_validate(paths)
+            if not pcb_matches_artifacts(pcb_path, spec_path, artifacts):
+                return None
+        outline = {key: declared[key] for key in _OUTLINE_PROJECT_KEYS if key in declared}
+        if outline:
+            ManufacturingRequirements.model_validate(outline)
+        return declared
+    except (OSError, ValueError) as exc:
+        raise ValueError(
+            f"Cannot read requirements.manufacturing outline fields from {spec_path}: {exc}"
+        ) from exc
+
+
+def resolve_outline_uncertainty(
+    manufacturer: str,
+    *,
+    order: Mapping[str, Any] | None = None,
+    process: str | None = None,
+    pcb_path: Path | None = None,
+    project: Mapping[str, Any] | None = None,
+    default_process: str | None = None,
+) -> OutlineUncertainty | None:
+    """Resolve the edge-position uncertainty for a conductor-to-perimeter screen.
+
+    The ordered ``process`` is the first of ``order["outline_process"]``, the
+    CLI ``process``, the project's ``outline_process`` and ``default_process``
+    that is not ``None``; with none of them the census is artwork-only and
+    ``None`` is returned.  ``project`` is a pre-read
+    :func:`_project_outline_uncertainty` result; without it the spec governing
+    ``pcb_path`` is read.
+
+    The displacement figure is the first of an order-confirmed registration
+    guarantee (``order["copper_to_profile_registration_mm"]`` with its
+    ``..._source``), an order-confirmed tolerance (``order["outline_tolerance_mm"]``),
+    the project's ``copper_to_profile_registration_mm``, and the manufacturer
+    profile's published ``outline_tolerances`` figure for the process.  A
+    process with no figure fails closed rather than screening against nothing.
+    """
+    from kicad_tools.manufacturers import get_profile
+    from kicad_tools.manufacturers.base import OUTLINE_PROCESSES, load_outline_tolerances
+
+    order = order or {}
+    declared = (
+        _project_outline_uncertainty(pcb_path)
+        if project is None and pcb_path is not None
+        else project
+    ) or {}
+    for label, name in (("order", order.get("outline_process")), ("--outline-process", process)):
+        if name is not None and name not in OUTLINE_PROCESSES:
+            raise ValueError(
+                f"outline process must be one of {', '.join(OUTLINE_PROCESSES)}, got {name!r} ({label})"
+            )
+    name = (
+        order.get("outline_process")
+        or process
+        or declared.get("outline_process")
+        or default_process
+    )
+    if name is None:
+        return None
+    profile_id = get_profile(manufacturer).id
+    published = load_outline_tolerances(profile_id.replace("-", "_")) or {}
+    entry = published.get(name)
+    published_mm = entry.dimensional_tolerance_mm if entry is not None else None
+
+    def _figure(value: Any, field: str) -> float:
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+        ):
+            raise ValueError(f"{field} must be a finite nonnegative number of millimetres")
+        return float(value)
+
+    def _text(value: Any) -> str:
+        # A missing or non-string citation becomes the empty string, which
+        # ``OutlineUncertainty.__post_init__`` rejects as missing provenance.
+        return value if isinstance(value, str) else ""
+
+    registration = order.get("copper_to_profile_registration_mm")
+    tolerance = order.get("outline_tolerance_mm")
+    if registration is not None and tolerance is not None:
+        raise ValueError(
+            "The order sets only one of copper_to_profile_registration_mm and outline_tolerance_mm"
+        )
+    if registration is not None:
+        return OutlineUncertainty(
+            process=name,
+            displacement_assumption="documented_registration_guarantee",
+            inward_displacement_mm=_figure(registration, "copper_to_profile_registration_mm"),
+            dimensional_tolerance_mm=published_mm,
+            basis="order_confirmed",
+            source=_text(order.get("copper_to_profile_registration_source")),
+            retrieved=order.get("retrieved"),
+        )
+    if tolerance is not None:
+        figure = _figure(tolerance, "outline_tolerance_mm")
+        return OutlineUncertainty(
+            process=name,
+            displacement_assumption="full_dimensional_tolerance_inward",
+            inward_displacement_mm=figure,
+            dimensional_tolerance_mm=figure,
+            basis="order_confirmed",
+            source=_text(order.get("source")),
+            retrieved=order.get("retrieved"),
+        )
+    declared_registration = declared.get("copper_to_profile_registration_mm")
+    if declared_registration is not None:
+        return OutlineUncertainty(
+            process=name,
+            displacement_assumption="documented_registration_guarantee",
+            inward_displacement_mm=_figure(
+                declared_registration, "copper_to_profile_registration_mm"
+            ),
+            dimensional_tolerance_mm=published_mm,
+            basis="project_declared",
+            source=_text(declared.get("copper_to_profile_registration_source")),
+            retrieved=None,
+        )
+    if entry is None:
+        raise ValueError(
+            f"No verified outline tolerance for {profile_id} process {name!r}. Supply --order "
+            "or declare requirements.manufacturing.copper_to_profile_registration_mm in project.kct"
+        )
+    return OutlineUncertainty(
+        process=name,
+        displacement_assumption="full_dimensional_tolerance_inward",
+        inward_displacement_mm=entry.dimensional_tolerance_mm,
+        dimensional_tolerance_mm=entry.dimensional_tolerance_mm,
+        basis=entry.basis,
+        source=entry.source,
+        retrieved=entry.retrieved,
+    )
+
+
+def _contracted_perimeter(edge_geometry: Any, inward_mm: float) -> tuple[Any, Any] | None:
+    """External Edge.Cuts profiles contracted inward by ``inward_mm``, or ``None``.
+
+    Returns ``(body, rings)``: the contracted board material (used to detect
+    copper outside it) and the contracted external rings alone (the only
+    boundary spacing is measured to -- a window cut around a nested board is
+    not part of it, though it bounds ``body``).
+
+    Every ``external_perimeter`` ring of :func:`_classified_rings` is filled
+    and inset with mitred corners.  ``interior_contour`` rings -- milled slots
+    and cutouts -- are left at their artwork geometry: they are neither
+    contracted (which would widen them into the board) nor allowed to stand in
+    for the outer profile.  ``None`` when the linework does not close into
+    simple rings or no exterior survives, so the caller fails closed instead
+    of guessing an inward normal.
+    """
+    from shapely.geometry import Polygon
+    from shapely.ops import unary_union
+
+    classified = _classified_rings(edge_geometry)
+    if not classified:
+        return None
+    exteriors = [Polygon(ring) for role, _cid, ring in classified if role == "external_perimeter"]
+    interiors = [Polygon(ring) for role, _cid, ring in classified if role == "interior_contour"]
+    bodies = []
+    ring_lines = []
+    for exterior in exteriors:
+        body = exterior.buffer(-inward_mm, join_style="mitre")
+        if not body.is_empty:
+            ring_lines.append(body.boundary)
+        # A window that holds a separate exterior body (a board inside a panel
+        # frame) is not board material: leave it out of the surrounding body so
+        # the union cannot absorb the nested board into the frame and hide its
+        # own contracted edge.  Plain slots and cutouts stay obstacles, as above.
+        for window in interiors:
+            if exterior.contains(window) and any(window.contains(other) for other in exteriors):
+                body = body.difference(window)
+        if not body.is_empty:
+            bodies.append(body)
+    contracted = unary_union(bodies)
+    if contracted.is_empty:
+        return None
+    return contracted, unary_union(ring_lines)
+
+
+def _obstacles_within(obstacles: Sequence[Any], region: Any) -> list[Any]:
+    """The slot obstacles clipped to ``region`` (the contracted board body)."""
+    clipped: list[Any] = []
+    for obstacle in obstacles:
+        part = obstacle.intersection(region)
+        parts = getattr(part, "geoms", (part,))
+        clipped.extend(p for p in parts if p.area > _EPS)
+    return clipped
+
+
+#: Witness label for the B side of a contracted-perimeter witness.
+_CONTRACTED_EDGE_LABEL = "Edge.Cuts (contracted perimeter)"
+
+
+def _contracted_edge_measurement(
+    hv_all: Any,
+    hv_items: Sequence[tuple[Any, str]],
+    contracted: Any | None,
+    obstacles: Sequence[Any],
+    exterior_rings: Any | None = None,
+    *,
+    req_creepage: float,
+    req_clearance: float | None,
+) -> dict[str, Any]:
+    """Conductor spacing to the contracted external perimeter, failing closed.
+
+    Without a contracted perimeter (unclosed or unclassified linework) the
+    spacing is ``0.0`` and fails.  Copper that reaches past the contracted
+    profile also reports ``0.0`` -- never a positive distance measured back
+    out to the ring.  Otherwise the straight clearance is the distance to the
+    contracted profile and the creepage is the surface path around any
+    intervening slot at its artwork geometry.  ``req_creepage`` is the row's
+    governing creepage bound and ``req_clearance`` its derived clearance bound
+    (``None`` when none applies).
+    """
+    if contracted is None:
+        return {
+            "clearance_mm": 0.0,
+            "creepage_mm": 0.0,
+            "margin_mm": -req_creepage,
+            "pass": False,
+            "witness": None,
+            "note": (
+                "Edge.Cuts linework does not close into simple rings; the external "
+                "perimeter cannot be contracted, so the contracted spacing is unknown"
+            ),
+        }
+    target = exterior_rings if exterior_rings is not None else contracted.boundary
+    witness = _witness(hv_all, target, hv_items, _CONTRACTED_EDGE_LABEL)
+    note = None
+    if hv_all.covered_by(contracted):
+        clearance, creepage = surface_path_length(hv_all, target, list(obstacles), _bridged=True)
+    else:
+        clearance = creepage = 0.0
+        note = "copper crosses the contracted external perimeter"
+    passed = creepage >= req_creepage - _PASS_TOLERANCE and (
+        req_clearance is None or clearance >= req_clearance - _PASS_TOLERANCE
+    )
+    block: dict[str, Any] = {
+        "clearance_mm": clearance,
+        "creepage_mm": creepage,
+        "margin_mm": creepage - req_creepage,
+        "pass": passed,
+        "witness": witness,
+    }
+    if note is not None:
+        block["note"] = note
+    return block
+
+
+def _contracted_dict(block: Mapping[str, Any]) -> dict[str, Any]:
+    """Round a contracted-perimeter block for JSON output."""
+    out: dict[str, Any] = {
+        "clearance_mm": round(float(block["clearance_mm"]), 4),
+        "creepage_mm": round(float(block["creepage_mm"]), 4),
+        "margin_mm": round(float(block["margin_mm"]), 4),
+        "pass": bool(block["pass"]),
+    }
+    witness = block.get("witness")
+    if witness is not None:
+        out["witness"] = {
+            "point_a_mm": [round(v, 4) for v in witness["point_a_mm"]],
+            "point_b_mm": [round(v, 4) for v in witness["point_b_mm"]],
+            "item_a": witness["item_a"],
+            "item_b": witness["item_b"],
+        }
+    else:
+        out["witness"] = None
+    if block.get("note") is not None:
+        out["note"] = block["note"]
+    return out
+
+
 # ---------------------------------------------------------------------------
 # Cross-face bore / edge rims (#9704)
 # ---------------------------------------------------------------------------
@@ -2419,40 +3052,78 @@ def _first_admissible(
         lines = shapely.linestrings(np.stack([starts[idx], ends[idx]], axis=1))
         ok = np.ones(idx.size, dtype=bool)
         for interior in interiors:
-            ok &= ~shapely.intersects(lines, interior)
+            ok &= ~shapely.intersects(interior, lines)
         if ok.any():
             return float(lengths[idx[int(np.argmax(ok))]])
     return math.inf
 
 
-def _seed_length(
-    geom: Any,
-    segs: Any,
-    node: tuple[float, float],
-    interiors: list[Any],
-) -> float:
-    """Shortest admissible straight segment from ``geom`` to ``node`` (inf if none).
+def _visible_seed_lengths(nodes: Any, starts: Any, interiors: list[Any]) -> Any:
+    """Select the shortest visible candidate for each row of slot vertices."""
+    import numpy as np
+    import shapely
 
-    Exact for polygonal shapes: the candidates are the perpendicular foot of
-    ``node`` on *every* boundary segment of every part of ``geom`` plus every
-    vertex.  The minimum over the visible part of a segment is attained at the
-    foot, a segment end, or where the sight line grazes an obstacle vertex --
-    and that last case is the path through that obstacle-vertex graph node, so
-    the search loses nothing by skipping it (#7058 review).
+    delta = starts - nodes[:, None, :]
+    lengths = np.hypot(delta[..., 0], delta[..., 1])
+    if not interiors:
+        return np.fmin.reduce(lengths, axis=1, initial=math.inf)
+
+    order = np.argsort(lengths, axis=1, kind="stable")
+    result = np.full(len(nodes), math.inf)
+    remaining = np.arange(len(nodes))
+    first, batch = 0, 1
+    while remaining.size and first < order.shape[1]:
+        # Try the closest candidate first. Only occluded vertices need more rays.
+        candidates = order[remaining, first : first + batch]
+        rows = remaining[:, None]
+        origins = starts[rows, candidates]
+        ends = np.broadcast_to(nodes[rows], origins.shape)
+        lines = shapely.linestrings(np.stack([origins, ends], axis=2))
+        visible = np.ones(candidates.shape, dtype=bool)
+        for interior in interiors:
+            visible &= ~shapely.intersects(interior, lines)
+        best = np.fmin.reduce(
+            np.where(visible, lengths[rows, candidates], math.inf), axis=1, initial=math.inf
+        )
+        found = np.isfinite(best)
+        result[remaining[found]] = best[found]
+        remaining = remaining[~found]
+        first += batch
+        batch = min(batch * 8, _SEED_BATCH_CANDIDATES)
+    return result
+
+
+def _seed_lengths(geom: Any, segs: Any, vertices: Any, interiors: list[Any]) -> Any:
+    """Shortest admissible straight segments from the whole shape to each slot vertex.
+
+    The minimum on a visible part of a boundary segment is attained at the
+    perpendicular foot, a segment end, or where the sight line grazes an obstacle
+    vertex. The last case is represented by the path through that graph vertex
+    (#7058). Keep every foot and every distinct endpoint, including hole rings
+    and disconnected parts.
     """
     import numpy as np
-    from shapely.geometry import Point
+    import shapely
 
-    if geom.distance(Point(node)) <= 0.0:
-        return 0.0
-    p = np.asarray([node], dtype=float)
-    if segs.shape[0] == 0:
-        return math.inf
-    feet = _feet_on_segments(p, segs)[0]
-    starts = np.concatenate([feet, segs[:, 0, :], segs[:, 1, :]], axis=0)
-    lengths = np.hypot(starts[:, 0] - node[0], starts[:, 1] - node[1])
-    ends = np.broadcast_to(p, starts.shape)
-    return _first_admissible(lengths, starts, ends, interiors, math.inf)
+    nodes = np.asarray(vertices, dtype=float).reshape(-1, 2)
+    result = np.full(len(nodes), math.inf)
+    on_shape = shapely.distance(geom, shapely.points(nodes)) <= 0.0
+    result[on_shape] = 0.0
+    remaining = np.flatnonzero(~on_shape)
+    if not remaining.size or not len(segs):
+        return result
+
+    endpoints = np.unique(segs.reshape(-1, 2), axis=0)
+    # Bound the product of slot vertices and boundary segments for a dense pour.
+    chunk = max(1, _SEED_BATCH_CANDIDATES // (len(segs) + len(endpoints)))
+    for first in range(0, len(remaining), chunk):
+        rows = remaining[first : first + chunk]
+        points = nodes[rows]
+        feet = _feet_on_segments(points, segs)
+        corners = np.broadcast_to(endpoints, (len(rows), *endpoints.shape))
+        starts = np.concatenate([feet, corners], axis=1)
+        result[rows] = _visible_seed_lengths(points, starts, interiors)
+    return result
 
 
 def _best_direct_hop(
@@ -2484,6 +3155,62 @@ def _best_direct_hop(
     return best
 
 
+class _VisibilityGraph(NamedTuple):
+    vertices: list[tuple[float, float]]
+    interiors: list[Any]
+    neighbors: list[list[tuple[int, float]]]
+
+
+class _CensusCutouts(list[Any]):
+    """Fixed cutouts shared by every measurement in one board census."""
+
+    @cached_property
+    def visibility(self) -> _VisibilityGraph:
+        return _slot_visibility(self)
+
+
+def _slot_visibility(obstacles: list[Any]) -> _VisibilityGraph:
+    """Construct the graph of visible slot vertices, independent of the measured nets."""
+    import numpy as np
+    import shapely
+
+    obstacles = _flatten_polygons(obstacles)
+    interiors = _obstacle_interiors(obstacles)
+    verts: list[tuple[float, float]] = []
+    for obs in obstacles:
+        for x, y in list(obs.exterior.coords)[:-1]:
+            verts.append((x, y))
+
+    n = len(verts) + 2  # node 0 = source, node 1 = sink
+    adj: list[list[tuple[int, float]]] = [[] for _ in range(n)]
+
+    # Rounded slots can have hundreds of vertices. Reuse the eroded interiors
+    # and test a row at a time, retaining the scalar positive-length criterion.
+    coords = np.asarray(verts)
+    for interior in interiors:
+        shapely.prepare(interior)
+    for i, start in enumerate(coords[:-1]):
+        ends = coords[i + 1 :]
+        lines = shapely.linestrings(np.stack([np.broadcast_to(start, ends.shape), ends], axis=1))
+        # A covered middle third proves an intersection longer than epsilon
+        # without constructing the intersection geometry of a long slot chord.
+        step = (ends - start) / 3.0
+        middle = shapely.linestrings(np.stack([start + step, ends - step], axis=1))
+        long_middle = shapely.length(middle) > _EPS
+        visible = np.ones(len(ends), dtype=bool)
+        for interior in interiors:
+            visible &= ~(long_middle & shapely.covers(interior, middle))
+            candidates = np.flatnonzero(visible)
+            hits = candidates[shapely.intersects(interior, lines[candidates])]
+            visible[hits] = shapely.length(shapely.intersection(lines[hits], interior)) <= _EPS
+        for offset in np.flatnonzero(visible):
+            j = i + 1 + int(offset)
+            distance = math.dist(verts[i], verts[j])
+            adj[i + 2].append((j + 2, distance))
+            adj[j + 2].append((i + 2, distance))
+    return _VisibilityGraph(verts, interiors, adj)
+
+
 def _shortest_detour(geom_a: Any, geom_b: Any, obstacles: list[Any]) -> float:
     """Shortest visibility-graph path from ``geom_a`` to ``geom_b`` around obstacles.
 
@@ -2498,38 +3225,29 @@ def _shortest_detour(geom_a: Any, geom_b: Any, obstacles: list[Any]) -> float:
     slot boundary are allowed -- that is the surface path hugging the milled
     edge).  Returns ``inf`` when no path is found.
     """
-    from shapely.geometry import LineString
-
-    obstacles = _flatten_polygons(obstacles)
-    interiors = _obstacle_interiors(obstacles)
-    verts: list[tuple[float, float]] = []
-    for obs in obstacles:
-        for x, y in list(obs.exterior.coords)[:-1]:
-            verts.append((x, y))
-
+    graph = (
+        obstacles.visibility
+        if isinstance(obstacles, _CensusCutouts)
+        else _slot_visibility(obstacles)
+    )
+    verts, interiors = graph.vertices, graph.interiors
+    # Each measured shape adds its own source/sink edges to the shared slot graph.
+    adj = [row.copy() for row in graph.neighbors]
+    n = len(adj)
     segs_a = _boundary_segments(geom_a)
     segs_b = _boundary_segments(geom_b)
-
-    n = len(verts) + 2  # node 0 = source, node 1 = sink
-    adj: list[list[tuple[int, float]]] = [[] for _ in range(n)]
 
     def _add(i: int, j: int, w: float) -> None:
         adj[i].append((j, w))
         adj[j].append((i, w))
 
-    # Dense O(n^2) adjacency -- n is tiny (a handful of slot corners).
-    for i in range(len(verts)):
-        for j in range(i + 1, len(verts)):
-            seg = LineString([verts[i], verts[j]])
-            if not _crosses_any_obstacle(seg, obstacles):
-                _add(i + 2, j + 2, math.dist(verts[i], verts[j]))
-    for i, vert in enumerate(verts):
-        wa = _seed_length(geom_a, segs_a, vert, interiors)
+    source = _seed_lengths(geom_a, segs_a, verts, interiors).tolist()
+    sink = _seed_lengths(geom_b, segs_b, verts, interiors).tolist()
+    for i, (wa, wb) in enumerate(zip(source, sink, strict=True), start=2):
         if wa != math.inf:
-            _add(0, i + 2, wa)
-        wb = _seed_length(geom_b, segs_b, vert, interiors)
+            _add(0, i, wa)
         if wb != math.inf:
-            _add(1, i + 2, wb)
+            _add(1, i, wb)
 
     # Detour through the slot vertices first; the direct A -> B hop is the
     # expensive search (it is quadratic when a slot occludes every straight
@@ -2629,16 +3347,29 @@ def compute_creepage_census(
     pair_bounds: Mapping[frozenset[str], tuple[float, str]] | None = None,
     exceptions: Sequence[CreepageException] | None = None,
     selected_pairs: Sequence[tuple[str, str]] | None = None,
+    outline_uncertainty: OutlineUncertainty | None = None,
 ) -> CreepageReport:
     """Build the full HV creepage/clearance census for a board.
+
+    Routed-edge tolerance (#10929)
+    ------------------------------
+    With ``outline_uncertainty`` every ``kind="edge"`` row is also measured
+    against the external Edge.Cuts profile contracted inward by the resolved
+    ``inward_displacement_mm`` and carried on the row as
+    :attr:`CreepagePair.contracted_perimeter`.  Interior slots and cutouts
+    stay at their artwork geometry.  The row's own figures remain the artwork
+    measurement, but ``pass`` / ``gate_passed`` require both to clear their
+    bounds.  Unclosed or unclassified linework reports ``0.0 mm`` contracted
+    spacing and fails rather than guessing an inward normal.  ``None`` (the
+    default) leaves the census byte-identical to an artwork-only run.
 
     Selected-pair diagnostic (#10342)
     ---------------------------------
     When ``selected_pairs`` (``[(net_a, net_b), ...]`` board net names) is
     supplied the census is replaced by a *limited diagnostic*: ``hv_nets`` is
     ignored, only the requested unordered pairs are measured (neither endpoint
-    needs to be HV; a reversed duplicate is measured once), board-edge rows are
-    skipped, and a passing cross-face-only path is reported.  The geometry, the
+    needs to be HV; a reversed duplicate is measured once). Request the board edge
+    explicitly with BOARD_EDGE_LABEL. A passing cross-face-only path is reported.  The geometry, the
     distance / voltage-interval / pair-bound / rule / witness calculations are
     the census's own.  A pair that cannot be measured (unknown net, net with no
     copper, no path, or -- with a ``voltage_map`` -- an endpoint absent from the
@@ -2746,6 +3477,7 @@ def compute_creepage_census(
         ),
         edge_voltage=edge_voltage,
         insulation=insulation if standard is not None else None,
+        outline_uncertainty=outline_uncertainty,
     )
 
     # Scoped per-pad-pair exceptions (#10317): validate the selectors against
@@ -2894,14 +3626,15 @@ def compute_creepage_census(
 
     sel_partners: dict[int, list[int]] = {}
     sel_keys: list[tuple[int, int]] = []
+    selected_edges: set[int] = set()
     if selected_pairs is not None:
-        hv_nets, sel_partners, sel_keys = _resolve_selected_pairs(
+        hv_nets, sel_partners, sel_keys, selected_edges = _resolve_selected_pairs(
             pcb,
             selected_pairs,
             set(norm_vmap) if map_mode else None,
             report,
             net_key,
-            _pair_requirement if map_mode else None,
+            (lambda a, b: _pair_requirement(a, b, edge=b is None)) if map_mode else None,
         )
         report.hv_nets = []
 
@@ -2929,7 +3662,7 @@ def compute_creepage_census(
     # Bridge sub-dimension-X cutouts once per census (#7058).
     x_mm = dimension_x_mm(pollution_degree)
     report.dimension_x_mm = x_mm
-    obstacles = _bridge_narrow_cutouts(board_slot_obstacles(pcb), x_mm)
+    obstacles = _CensusCutouts(_bridge_narrow_cutouts(board_slot_obstacles(pcb), x_mm))
 
     # Per-layer per-net copper unions.
     from shapely.ops import unary_union as _unary_union
@@ -3459,52 +4192,124 @@ def compute_creepage_census(
             report.unresolved_pairs.append({"nets": [na, nb], "reason": reason, "detail": detail})
 
     # --- HV-vs-board-edge pairs (copper union across all layers) ---
-    edge_geom = None if selected_mode else board_edge_geometry(pcb)
-    if edge_geom is not None and not edge_geom.is_empty:
+    edge_nets = selected_edges if selected_mode else hv_nets.keys()
+    if edge_nets:
         from shapely.ops import unary_union
 
-        for hv_num in hv_nets:
+        edge_geom = board_edge_geometry(pcb)
+        classified_rings = _classified_rings(edge_geom)
+        perimeter = _external_perimeter(edge_geom)
+        # Routed-edge tolerance (#10929): contract only the external profiles,
+        # once per census; intervening slots stay obstacles at artwork geometry,
+        # clipped to the contracted body.
+        contracted = None
+        contracted_rings = None
+        contracted_obstacles: list[Any] = []
+        if outline_uncertainty is not None:
+            contracted_pair = _contracted_perimeter(
+                edge_geom, outline_uncertainty.inward_displacement_mm
+            )
+            if contracted_pair is not None:
+                contracted, contracted_rings = contracted_pair
+                contracted_obstacles = _obstacles_within(obstacles, contracted)
+        for hv_num in edge_nets:
             parts = [unions[hv_num] for unions in layer_unions.values() if hv_num in unions]
-            if not parts:
+            if not parts or edge_geom is None or edge_geom.is_empty:
+                if selected_mode:
+                    report.unresolved_pairs.append(
+                        {
+                            "nets": [hv_nets[hv_num], BOARD_EDGE_LABEL],
+                            "reason": "no_copper" if not parts else "no_board_edge",
+                            "detail": "no measurable copper"
+                            if not parts
+                            else "no Edge.Cuts geometry",
+                        }
+                    )
                 continue
             hv_all = unary_union(parts)
             clearance, creepage = surface_path_length(hv_all, edge_geom, obstacles, _bridged=True)
             hv_items = [it for li in layer_items.values() for it in li.get(hv_num, [])]
             edge_witness = _witness(hv_all, edge_geom, hv_items, "Edge.Cuts")
+            if edge_witness is not None:
+                if perimeter is None or classified_rings is None:
+                    edge_witness["edge_boundary"] = "unclassified"
+                    edge_witness["edge_boundary_note"] = (
+                        "Edge.Cuts linework does not close into simple rings"
+                    )
+                else:
+                    from shapely.geometry import Point
+                    from shapely.ops import nearest_points
+
+                    edge_point = Point(edge_witness["point_b_mm"])
+                    matched = [
+                        (role, cid)
+                        for role, cid, ring in classified_rings
+                        if edge_point.distance(ring) <= _EPS
+                    ]
+                    # A shared vertex belongs to several rings; its label cannot
+                    # identify which physical boundary governs this witness.
+                    if len(matched) == 1:
+                        edge_witness["edge_boundary"], edge_witness["edge_contour_id"] = matched[0]
+                        edge_witness["external_perimeter_clearance_mm"] = hv_all.distance(perimeter)
+                        pa, pb = nearest_points(hv_all, perimeter)
+                        edge_witness["external_perimeter_point_a_mm"] = [pa.x, pa.y]
+                        edge_witness["external_perimeter_point_b_mm"] = [pb.x, pb.y]
+                    else:
+                        edge_witness["edge_boundary"] = "unclassified"
+                        roles = {role for role, _cid in matched}
+                        edge_witness["edge_boundary_note"] = (
+                            "witness point is shared by an external perimeter "
+                            "and an interior contour"
+                            if len(roles) == 2
+                            else "witness point is shared by several contours"
+                            if matched
+                            else "witness point could not be matched to a single contour"
+                        )
             if map_mode:
                 req_creep, req_clear, prov = _pair_requirement(hv_nets[hv_num], None, edge=True)
-                report.pairs.append(
-                    _make_pair(
-                        req_creep=req_creep,
-                        req_clear=req_clear,
-                        prov=prov,
-                        net_a=hv_nets[hv_num],
-                        net_b=BOARD_EDGE_LABEL,
-                        kind="edge",
-                        layer="*",
-                        clearance_mm=clearance,
-                        creepage_mm=creepage,
-                        witness=edge_witness,
-                    )
+                pair = _make_pair(
+                    req_creep=req_creep,
+                    req_clear=req_clear,
+                    prov=prov,
+                    net_a=hv_nets[hv_num],
+                    net_b=BOARD_EDGE_LABEL,
+                    kind="edge",
+                    layer="*",
+                    clearance_mm=clearance,
+                    creepage_mm=creepage,
+                    witness=edge_witness,
                 )
             else:
-                report.pairs.append(
-                    _make_pair(
-                        net_a=hv_nets[hv_num],
-                        net_b=BOARD_EDGE_LABEL,
-                        kind="edge",
-                        layer="*",
-                        clearance_mm=clearance,
-                        creepage_mm=creepage,
-                        witness=edge_witness,
-                    )
+                pair = _make_pair(
+                    net_a=hv_nets[hv_num],
+                    net_b=BOARD_EDGE_LABEL,
+                    kind="edge",
+                    layer="*",
+                    clearance_mm=clearance,
+                    creepage_mm=creepage,
+                    witness=edge_witness,
                 )
+            if outline_uncertainty is not None:
+                pair.contracted_perimeter = _contracted_edge_measurement(
+                    hv_all,
+                    hv_items,
+                    contracted,
+                    contracted_obstacles,
+                    contracted_rings,
+                    req_creepage=pair.governing_creepage_mm,
+                    req_clearance=pair.required_clearance_mm,
+                )
+            report.pairs.append(pair)
 
     if selected_mode:
         for row in report.pairs:
             row.governing_voltage_v = (
                 row.provenance.get("voltage", {}).get("delta_v_v") if map_mode else working_voltage
             )
+
+    # An inner-layer minimum can hide an actionable outer approach. Keep the
+    # geometric diagnostics independent of surface-path, air and waiver verdicts.
+    _add_outer_face_witnesses(report.pairs, number_to_name, layer_unions, layer_items)
 
     # Deterministic ordering: by net A, then edge last, then net B; within a
     # net pair the collapsed/#8232 rows keep their historical order
@@ -3523,25 +4328,84 @@ def compute_creepage_census(
     return finish_report()
 
 
+NO_COMMON_PAIR = "no common pair"
+OUTER_FACE_GAPS_BASIS = (
+    "net-wide geometric, direct same-face copper distances; not a surface path "
+    "around a slot, not a through-air path around a sidewall, and not a "
+    "solid-insulation qualification"
+)
+
+
+def _add_outer_face_witnesses(
+    pairs: list[CreepagePair],
+    number_to_name: dict[int, str],
+    layer_unions: dict[str, dict[int, Any]],
+    layer_items: dict[str, Labelled],
+) -> None:
+    by_name = {name: number for number, name in number_to_name.items()}
+    faces = ("F.Cu", "B.Cu")
+    inner_layers = layer_unions.keys() - set(faces)
+    cache: dict[tuple[int, int], dict[str, dict[str, Any]]] = {}
+    for pair in pairs:
+        if pair.kind != "conductor" or pair.layer not in inner_layers:
+            continue
+        num_a, num_b = by_name.get(pair.net_a), by_name.get(pair.net_b)
+        if num_a is None or num_b is None:
+            # Undeclared net number: no net-wide union to measure (same
+            # degradation as the census's other net-name lookups).
+            continue
+        key = (num_a, num_b)
+        if key not in cache:
+            gaps: dict[str, dict[str, Any]] = {}
+            for face in faces:
+                unions = layer_unions.get(face, {})
+                a, b = key
+                witness = None
+                if a in unions and b in unions:
+                    items = layer_items[face]
+                    witness = _witness(unions[a], unions[b], items[a], items[b])
+                if witness is None:
+                    # AC2 (#10984): never omit a face silently.
+                    gaps[face] = {"status": NO_COMMON_PAIR}
+                else:
+                    gaps[face] = {
+                        "direct_gap_mm": round(unions[a].distance(unions[b]), 4),
+                        "point_a_mm": [round(v, 4) for v in witness["point_a_mm"]],
+                        "point_b_mm": [round(v, 4) for v in witness["point_b_mm"]],
+                        "item_a": witness["item_a"],
+                        "item_b": witness["item_b"],
+                    }
+            cache[key] = gaps
+        pair.outer_face_copper_gaps = cache[key]
+
+
 def _resolve_selected_pairs(
     pcb: PCB,
     selected_pairs: Sequence[tuple[str, str]],
     mapped_keys: set[str] | None,
     report: CreepageReport,
     net_key: Callable[[str], str],
-    requirement: Callable[[str, str], tuple[float, float, dict[str, Any]]] | None,
-) -> tuple[dict[int, str], dict[int, list[int]], list[tuple[int, int]]]:
+    requirement: Callable[[str, str | None], tuple[float, float, dict[str, Any]]] | None,
+) -> tuple[dict[int, str], dict[int, list[int]], list[tuple[int, int]], set[int]]:
     """Resolve requested net-name pairs to board net numbers (#10342).
 
     Records the de-duplicated request on ``report.selected_pairs`` and every pair
     that cannot be measured on ``report.unresolved_pairs`` (``unknown_net``,
     ``identical_nets``, ``no_potential``).  ``mapped_keys`` is the board-resolved
     voltage-map key set, or ``None`` when no per-net potentials are in play.
-    Returns ``(first_endpoint_nets, partners, ordered (a, b) number pairs)``;
+    Returns first endpoint nets, partners, ordered copper pairs and edge-selection net numbers;
     each unordered pair appears once, oriented as first requested.
     """
     by_name = {net.name: net.number for net in pcb.nets.values() if net.number and net.name}
     number_to_name = {num: name for name, num in by_name.items()}
+
+    # KiCad net numbers are nonnegative. This token is local to resolving requests.
+    edge_token = -1
+    number_to_name[edge_token] = BOARD_EDGE_LABEL
+    edge_nets: set[int] = set()
+
+    def resolve(name: str) -> int | None:
+        return edge_token if name == BOARD_EDGE_LABEL else by_name.get(net_key(name))
 
     first_nets: dict[int, str] = {}
     partners: dict[int, list[int]] = {}
@@ -3549,7 +4413,7 @@ def _resolve_selected_pairs(
     seen: set[frozenset[Any]] = set()
     report.selected_pairs = []
     for raw_a, raw_b in selected_pairs:
-        a_num, b_num = by_name.get(net_key(raw_a)), by_name.get(net_key(raw_b))
+        a_num, b_num = resolve(raw_a), resolve(raw_b)
         ident = frozenset(
             (a_num if a_num is not None else ("?", _norm_net_key(raw_a)),)
             + (b_num if b_num is not None else ("?", _norm_net_key(raw_b)),)
@@ -3578,9 +4442,13 @@ def _resolve_selected_pairs(
                 }
             )
             continue
+        if a_num == edge_token:
+            a_num, b_num = b_num, a_num
         if mapped_keys is not None:
             absent = [
-                number_to_name[n] for n in (a_num, b_num) if number_to_name[n] not in mapped_keys
+                number_to_name[n]
+                for n in (a_num, b_num)
+                if n != edge_token and number_to_name[n] not in mapped_keys
             ]
             if absent:
                 report.unresolved_pairs.append(
@@ -3596,16 +4464,21 @@ def _resolve_selected_pairs(
                 continue
         if requirement is not None:
             try:
-                requirement(number_to_name[a_num], number_to_name[b_num])
+                requirement(
+                    number_to_name[a_num], None if b_num == edge_token else number_to_name[b_num]
+                )
             except StandardLookupError as exc:
                 report.unresolved_pairs.append(
                     {"nets": [raw_a, raw_b], "reason": "standard_lookup", "detail": str(exc)}
                 )
                 continue
         first_nets[a_num] = number_to_name[a_num]
+        if b_num == edge_token:
+            edge_nets.add(a_num)
+            continue
         partners.setdefault(a_num, []).append(b_num)
         ordered.append((a_num, b_num))
-    return first_nets, partners, ordered
+    return first_nets, partners, ordered, edge_nets
 
 
 def apply_census_waivers(report: CreepageReport, *, waive_same_footprint: bool = False) -> None:

@@ -18,8 +18,8 @@ import shutil
 import sys
 import tempfile
 import zipfile
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager, nullcontext
+from collections.abc import Callable, Iterable, Iterator
+from contextlib import contextmanager, nullcontext, suppress
 from copy import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -53,6 +53,8 @@ if TYPE_CHECKING:
     from pydantic_core import ErrorDetails
 
     from ..spec.schema import PurchasingEntry
+    from .exposed_space_screen import Tolerance
+    from .harness import HarnessResolution
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +62,10 @@ logger = logging.getLogger(__name__)
 #: Reserved rather than configurable: the submission handoff finds the list by
 #: this name (``submission_plan.PURCHASING_FILENAME``), so the two must agree.
 PURCHASING_FILENAME = "purchasing.json"
+
+#: Name of the harness wire list inside a bundle (Issue #11188).  Reserved like
+#: the purchasing list it travels beside, so no configured output can take it.
+HARNESS_FILENAME = "harness.json"
 
 
 @dataclass
@@ -75,7 +81,13 @@ class ManufacturingConfig(AssemblyConfig):
     board (``kct export --verify-reviewed-copper``, Issue #10492); it is off by
     default. An export of that kind prepares rules, refill and silk on a
     private working copy, so the checked-out board and its siblings are never
-    written, and it needs ``include_gerbers`` and ``emit_drc_constraints``.
+    written. It needs Gerbers and either generated rules or a sibling KiCad project.
+
+    ``exposed_space`` opts the export into the ``exposed_space_screen``
+    preflight measurement of the shipped archive (``kct export
+    --exposed-space-reduction ...``, Issue #10995; ``--exposed-space-edge-allowance
+    ...``, Issue #11008); it is ``None`` by default. Each net pair is judged
+    against its nets' classes in the ``.kicad_pro`` beside the board.
     """
 
     # Report settings
@@ -166,6 +178,14 @@ class ManufacturingConfig(AssemblyConfig):
     # Append configuration fields to preserve positional callers.
     readme_text: str | None = None
 
+    # Readiness supplies its check gate's selected file during normalization.
+    archive_current_paths: bool = True
+
+    # Issues #10995 / #11008: a sourced conductor tolerance and optional explicit
+    # floor (:class:`~kicad_tools.export.exposed_space_screen.Tolerance`), or
+    # ``None`` when the exposed space screen was not asked for.
+    exposed_space: Tolerance | None = None
+
 
 @dataclass
 class ManufacturingResult:
@@ -227,6 +247,31 @@ class ManufacturingResult:
     # or ``None`` for any other export.  Bound into ``manifest.json`` when the
     # package is published; on a refusal the diagnostic report is written from it.
     reviewed_copper: dict | None = None
+    # Issue #10468: externally produced simulation evidence for the declared
+    # cases (``SimulationEvidence.to_dict()``), or ``None`` when the board
+    # declares none.  Reported independently of native DRC.
+    simulation: dict | None = None
+    simulation_paths: list[Path] = field(default_factory=list)
+    simulation_evidence: Any | None = field(default=None, repr=False)
+    # Issue #11078: nominal clearance of the board's declared flat links
+    # against the shipped films (``to_dict()`` of
+    # :class:`~kicad_tools.export.flat_link_clearance.FlatLinkClearanceReport`),
+    # or ``None`` when the board has no flat-link sidecar.
+    flat_link_clearance: dict | None = None
+    # Issue #11188: the project's point-to-point wire list between purchased
+    # parts, chassis points and verified board landings, staged beside the
+    # purchasing list, or ``None`` when the project declares none.  Like that
+    # list it addresses the assembler, never the fabricator.  Appended last:
+    # the positional layout above is pinned by ``ManufacturingResult`` callers.
+    harness_path: Path | None = None
+    harness_wires: int = 0
+    assembly_variant: dict[str, str] | None = None
+    # Issue #11181: nominal geometry of the board's declared formed leads
+    # lap-soldered to the reinforcement, against the shipped films
+    # (``to_dict()`` of
+    # :class:`~kicad_tools.export.formed_lead_clearance.FormedLeadClearanceReport`),
+    # or ``None`` when the board has no formed-lead sidecar.
+    formed_lead_clearance: dict | None = None
 
     @property
     def success(self) -> bool:
@@ -259,11 +304,14 @@ class ManufacturingResult:
                 files.append(self.assembly_result.gerber_path)
         if self.purchasing_path:
             files.append(self.purchasing_path)
+        if self.harness_path:
+            files.append(self.harness_path)
         if self.report_path:
             files.append(self.report_path)
         if self.report_md_path:
             files.append(self.report_md_path)
         files.extend(self.image_paths)
+        files.extend(self.simulation_paths)
         if self.project_zip_path:
             files.append(self.project_zip_path)
         if self.readme_path:
@@ -290,6 +338,9 @@ class ManufacturingResult:
                     f"    {len(self.purchasing_pending)} selection(s) pending: "
                     + "; ".join(self.purchasing_pending)
                 )
+        if self.harness_path:
+            lines.append(f"  Harness wires: {self.bundle_relpath(self.harness_path)}")
+            lines.append(f"    {self.harness_wires} wire(s) between purchased parts and the board")
         if self.report_path:
             lines.append(f"  Report: {self.report_path.name}")
         if self.image_paths:
@@ -313,7 +364,14 @@ class _PackageOutputs:
     bundle_key = Path("package")
 
     def __init__(
-        self, out_dir: Path, config: ManufacturingConfig, manufacturer: str, *, purchasing: bool
+        self,
+        out_dir: Path,
+        config: ManufacturingConfig,
+        manufacturer: str,
+        *,
+        purchasing: bool,
+        harness: bool = False,
+        simulation_files: Iterable[Path] = (),
     ) -> None:
         from kicad_tools.manufacturers import get_fab_family
 
@@ -340,26 +398,29 @@ class _PackageOutputs:
         for field_name, name in configured.items():
             path = live_bundle / name
             targets[field_name] = path.parent.resolve() / path.name
+        reserved: dict[str, str] = {}
         if purchasing:
-            for field_name, target in targets.items():
-                resolved = target.resolve()
-                # Bundle member names travel between case-sensitive and
-                # case-insensitive filesystems, including the buyer's machine.
-                if resolved.is_relative_to(live_bundle):
-                    parts = resolved.relative_to(live_bundle).parts
-                elif config.include_manifest and field_name in {
-                    "bom_filename",
-                    "pnp_filename",
-                    "project_zip_name",
-                }:
-                    # The manifest records external files by basename.
-                    parts = (target.name,)
-                else:
-                    continue
-                if parts and parts[0].casefold() == PURCHASING_FILENAME:
-                    raise ValueError(
-                        f"{field_name} conflicts with the purchasing list at {live_bundle / PURCHASING_FILENAME}"
-                    )
+            reserved[PURCHASING_FILENAME] = "the purchasing list"
+        if harness:
+            reserved[HARNESS_FILENAME] = "the harness wire list"
+        for field_name, target in targets.items():
+            resolved = target.resolve()
+            # Bundle member names travel between case-sensitive and
+            # case-insensitive filesystems, including the buyer's machine.
+            if resolved.is_relative_to(live_bundle):
+                parts = resolved.relative_to(live_bundle).parts
+            elif config.include_manifest and field_name in {
+                "bom_filename",
+                "pnp_filename",
+                "project_zip_name",
+            }:
+                # The manifest records external files by basename.
+                parts = (target.name,)
+            else:
+                continue
+            for name, what in reserved.items():
+                if parts and parts[0].casefold() == name.casefold():
+                    raise ValueError(f"{field_name} conflicts with {what} at {live_bundle / name}")
         # Nested external outputs share one staging subtree, just as they do
         # on disk. Package paths always retain their bundle-relative names.
         parents = sorted(
@@ -382,8 +443,12 @@ class _PackageOutputs:
                 setattr(config, field_name, relative)
         if purchasing:
             members.add(bundle_key / PURCHASING_FILENAME)
+        if harness:
+            members.add(bundle_key / HARNESS_FILENAME)
         if config.include_readme:
             members.add(bundle_key / "README.txt")
+        for rel in simulation_files:
+            members.add(bundle_key / rel)
         if config.stackup_id:
             members.add(bundle_key / "stackup-ordering.json")
         if config.include_report:
@@ -407,8 +472,11 @@ class _PackageOutputs:
         return root.joinpath(*rest)
 
     def paths(self, root: Path) -> set[Path]:
+        from .simulation_evidence import EVIDENCE_DIR
+
         entries: set[Path] = set()
         bundle = self.out_dir if root == self.out_dir else root / self.bundle_key
+        sim_root = self.bundle_key / EVIDENCE_DIR
         versions = {
             self.bundle_key / p.name
             for p in bundle.glob("v[0-9]*")
@@ -417,6 +485,10 @@ class _PackageOutputs:
         for name in self.members | versions:
             path = self.live_path(name) if root == self.out_dir else root / name
             if path.is_dir() and path.is_symlink():
+                raise OSError(f"Cannot stage package directory symlink: {path}")
+            if name.is_relative_to(sim_root) and _has_symlink_component(
+                bundle, name.relative_to(self.bundle_key)
+            ):
                 raise OSError(f"Cannot stage package directory symlink: {path}")
             if path.exists():
                 entries.add(name)
@@ -457,15 +529,33 @@ class _PackageOutputs:
         return existing, before
 
     def publish(self, candidate: Path, existing: set[Path], before: dict[str, str]) -> None:
+        from .simulation_evidence import EVIDENCE_DIR
+
         manifest = os.path.normpath(self.bundle_key / self.config.manifest_name)
         obsolete = sorted(existing - self.paths(candidate), key=lambda p: -len(p.parts))
+        empty_dirs: list[Path] = [
+            self.live_path(name) for name in obsolete if self.live_path(name).is_dir()
+        ]
+        # Simulation evidence files are tracked individually rather than claiming
+        # the whole ``simulation/`` directory, so prune any empty ancestor dirs
+        # left behind while keeping unrelated authored files untouched.
+        sim_root = self.bundle_key / EVIDENCE_DIR
+        sim_dirs: set[Path] = set()
+        for name in obsolete:
+            if name.is_relative_to(sim_root):
+                parent = name.parent
+                while parent != self.bundle_key and parent.is_relative_to(sim_root):
+                    sim_dirs.add(parent)
+                    parent = parent.parent
+        for rel_dir in sorted(sim_dirs, key=lambda p: -len(p.parts)):
+            live_dir = self.live_path(rel_dir)
+            if live_dir not in empty_dirs and live_dir.is_dir():
+                empty_dirs.append(live_dir)
         publish_regions(
             [PublicationRegion(candidate, self.out_dir, before, self.live_path)],
             self.inventory,
             publish_last=self.live_path(manifest),
-            remove_empty_directories=[
-                self.live_path(name) for name in obsolete if self.live_path(name).is_dir()
-            ],
+            remove_empty_directories=empty_dirs,
         )
 
 
@@ -810,6 +900,35 @@ def _project_footprint_files(project_dir: Path) -> list[Path]:
     return sorted(files)
 
 
+def _power_sidecars(
+    board: Path, project_root: Path | None, *, include_current_paths: bool = True
+) -> dict[str, bytes]:
+    """Capture the power inputs discovered for the live board before writing the ZIP."""
+    from ..pcb.reinforcement_sidecar import SIDECAR_SUFFIX, sidecar_path
+    from ..router.current_paths import discover_current_paths_sidecar
+
+    board_dir = board.parent.resolve()
+    board = board_dir / board.name
+    current = discover_current_paths_sidecar(board) if include_current_paths else None
+    wire = sidecar_path(board)
+    members = {}
+    for suffix, source in ((".current_paths.json", current), (".kicad_pcb" + SIDECAR_SUFFIX, wire)):
+        if source is None or not source.is_file():
+            continue
+        boundary = project_root.resolve() if project_root is not None else board_dir
+        if (
+            project_root is None
+            and source == current
+            and source.parent == board_dir.parent / "output"
+        ):
+            boundary = board_dir.parent / "output"
+        resolved = source.resolve()
+        if not resolved.is_relative_to(boundary):
+            raise PermissionError(f"Power sidecar {source} resolves outside {boundary}")
+        members[suffix] = resolved.read_bytes()
+    return members
+
+
 def _create_project_zip(
     pcb_path: Path,
     output_dir: Path,
@@ -818,6 +937,9 @@ def _create_project_zip(
     *,
     project_root: Path | None = None,
     net_class_map: bytes | None = None,
+    cpl_sidecar: bytes | None = None,
+    current_paths: bytes | None = None,
+    power_sidecars: dict[str, bytes] | None = None,
 ) -> Path:
     """Create a ZIP containing the KiCad project files.
 
@@ -942,6 +1064,13 @@ def _create_project_zip(
         lambda source: source.parent.relative_to(archive_base).as_posix(),
         aliases,
     )
+    if power_sidecars is None:
+        power_sidecars = _power_sidecars(
+            pcb_path, project_root, include_current_paths=current_paths is None
+        )
+    if current_paths is not None:
+        power_sidecars = {**power_sidecars, ".current_paths.json": current_paths}
+    delivered_board = Path(layout.names[identity.pcb])
     with zipfile.ZipFile(zip_path, "w", zipfile.ZIP_DEFLATED) as zf:
         for source in project_files:
             real = source.resolve()
@@ -952,6 +1081,13 @@ def _create_project_zip(
                 zf.write(source, member)
         for alias in aliases:
             zf.write(alias, layout.names[alias])
+        if cpl_sidecar is not None:
+            from .rotation_overrides import SIDECAR_NAME
+
+            member = Path(layout.names[identity.pcb]).with_name(SIDECAR_NAME).as_posix()
+            zf.writestr(member, cpl_sidecar)
+        for suffix, data in power_sidecars.items():
+            zf.writestr(delivered_board.with_suffix(suffix).as_posix(), data)
         if net_class_map is not None:
             zf.writestr(layout.net_class_map_member, net_class_map)
         if layout.record is not None:
@@ -1003,6 +1139,9 @@ def _build_manifest(
         },
     }
 
+    if result.assembly_variant is not None:
+        manifest["assembly_variant"] = result.assembly_variant
+
     # Include preflight results if available
     if result.preflight_results:
         manifest["preflight"] = [pr.to_dict() for pr in result.preflight_results]
@@ -1022,6 +1161,11 @@ def _build_manifest(
     if result.reviewed_copper is not None:
         manifest["reviewed_copper"] = result.reviewed_copper
 
+    # Issue #10468: simulation verdicts live in their own field, never inside
+    # ``preflight``; the evidence files are hashed in ``files`` above.
+    if result.simulation is not None:
+        manifest["simulation"] = result.simulation
+
     return manifest
 
 
@@ -1031,10 +1175,14 @@ def _frozen_terminals(entry: PurchasingEntry) -> list[dict[str, Any]]:
     Each entry keeps the external terminal the project declared and either the
     landing it was checked against or its disposition as unused. The submission
     handoff rebuilds the map from these exact keys (``submission_plan``'s
-    ``_purchasing_terminals``); the two change together.
+    ``_purchasing_terminals``); the two change together.  A terminal the harness
+    wires instead (Issue #11188) is the wire list's to carry: it has no landing
+    to check, and it is not unused.
     """
     assignments: list[dict[str, Any]] = []
     for assignment in entry.terminals or ():
+        if assignment.harness:
+            continue
         if assignment.unused:
             assignments.append({"terminal": assignment.terminal, "unused": True})
         else:
@@ -1072,7 +1220,9 @@ def _purchasing_document(entries: list[PurchasingEntry]) -> dict[str, Any]:
             row["manufacturer"] = entry.manufacturer
             row["mpn"] = entry.mpn
         if entry.terminals is not None:
-            row["terminals"] = _frozen_terminals(entry)
+            frozen = _frozen_terminals(entry)
+            if frozen:
+                row["terminals"] = frozen
         items.append(row)
     document = {"schema_version": 1, "items": items}
     return {**document, "kct_export_sha256": purchasing_export_digest(document)}
@@ -1137,13 +1287,172 @@ def _previous_purchasing_digest(out_dir: Path, manifest_name: str) -> str | None
     return digest
 
 
+def _harness_document(document: dict[str, Any]) -> dict[str, Any]:
+    """Freeze the resolved wire list with a checksum of its own contents (Issue #11188)."""
+    from .submission_plan import export_document_digest
+
+    return {**document, "kct_export_sha256": export_document_digest(document)}
+
+
+def _previous_harness_digest(out_dir: Path) -> str | None:
+    """Identify the prior export's wire list before replacing or withdrawing it (Issue #11188).
+
+    A ``harness.json`` this exporter wrote carries a checksum of its own
+    contents, so it is recognised after the manifest is renamed or removed, as
+    the purchasing list is.  A file without the checksum is the buyer's and is
+    never touched; one whose checksum no longer matches was edited by hand, and
+    is refused rather than overwritten.
+    """
+    from .submission_plan import export_document_digest
+
+    path = out_dir / HARNESS_FILENAME
+    if not path.is_file() or path.is_symlink():
+        return None
+    data = path.read_bytes()
+    try:
+        document = json.loads(data)
+    except ValueError:
+        return None
+    if not isinstance(document, dict) or "kct_export_sha256" not in document:
+        return None
+    body = {key: value for key, value in document.items() if key != "kct_export_sha256"}
+    if document["kct_export_sha256"] != export_document_digest(body):
+        raise ValueError(f"{path} differs from the previously exported wire list")
+    return hashlib.sha256(data).hexdigest()
+
+
+def _has_symlink_component(root: Path, rel: Path) -> bool:
+    """Return True if *rel* or any intermediate directory under *root* is a symlink."""
+    current = root
+    for part in rel.parts:
+        current = current / part
+        if current.is_symlink():
+            return True
+    return False
+
+
+def _previous_simulation_files(out_dir: Path, manifest_name: str) -> dict[Path, str]:
+    """Return the verified paths and digests of previously packaged simulation evidence.
+
+    Only files explicitly listed under the previous manifest's ``simulation``
+    section whose bytes still match the recorded SHA-256 and size are owned for
+    replacement or cleanup. Unrelated authored files under ``simulation/`` are
+    never claimed or deleted.
+    """
+    from .simulation_evidence import EVIDENCE_DIR
+
+    manifest_path = out_dir / manifest_name
+    if not manifest_path.is_file() or manifest_path.is_symlink():
+        return {}
+    try:
+        manifest = json.loads(manifest_path.read_bytes())
+    except (OSError, ValueError):
+        return {}
+    if not isinstance(manifest, dict):
+        return {}
+    simulation = manifest.get("simulation")
+    files = manifest.get("files")
+    if not isinstance(simulation, dict) or not isinstance(files, dict):
+        return {}
+
+    candidates: list[str] = []
+    decl = simulation.get("declaration")
+    if isinstance(decl, str):
+        candidates.append(decl)
+    cases = simulation.get("cases")
+    if isinstance(cases, list):
+        for case in cases:
+            if not isinstance(case, dict):
+                continue
+            ev = case.get("evidence")
+            if isinstance(ev, list):
+                candidates.extend(item for item in ev if isinstance(item, str))
+
+    out_resolved = out_dir.resolve()
+    owned: dict[Path, str] = {}
+    for rel in candidates:
+        if not rel or "\\" in rel or "\x00" in rel:
+            continue
+        rel_path = Path(rel)
+        if rel_path.is_absolute() or ".." in rel_path.parts or not rel_path.parts:
+            continue
+        if rel_path.parts[0] != EVIDENCE_DIR:
+            continue
+        entry = files.get(rel)
+        if not isinstance(entry, dict):
+            continue
+        expected_sha = entry.get("sha256")
+        expected_size = entry.get("size")
+        if (
+            not isinstance(expected_sha, str)
+            or not isinstance(expected_size, int)
+            or isinstance(expected_size, bool)
+        ):
+            continue
+        if _has_symlink_component(out_dir, rel_path):
+            continue
+        live = out_dir / rel_path
+        if not live.is_file():
+            continue
+        try:
+            if not live.resolve().is_relative_to(out_resolved):
+                continue
+            if live.stat().st_size != expected_size:
+                continue
+            if _sha256_file(live) != expected_sha:
+                continue
+        except OSError:
+            continue
+        owned[rel_path] = expected_sha
+    return owned
+
+
+def _check_simulation_destinations(
+    out_dir: Path, members: Iterable[Path], previously_owned: dict[Path, str]
+) -> None:
+    """Allow new evidence at free paths and replacement of verified exporter output."""
+    for rel in sorted(members):
+        path = out_dir / rel
+        if _has_symlink_component(out_dir, rel):
+            raise OSError(f"Cannot write simulation evidence through symlink: {path}")
+        expected = previously_owned.get(rel)
+        if expected is None:
+            if os.path.lexists(path):
+                raise OSError(f"Simulation evidence conflicts with an existing file at {path}")
+        elif not path.is_file() or _sha256_file(path) != expected:
+            raise OSError(f"Previously packaged simulation evidence changed at {path}")
+
+
+def _remove_simulation_files(out_dir: Path, files: Iterable[Path]) -> None:
+    """Remove previously generated simulation evidence files and empty ancestor dirs."""
+    from .simulation_evidence import EVIDENCE_DIR
+
+    sim_root = Path(EVIDENCE_DIR)
+    empty_dirs: set[Path] = set()
+    for rel in files:
+        if _has_symlink_component(out_dir, rel):
+            continue
+        target = out_dir / rel
+        if target.is_file():
+            target.unlink(missing_ok=True)
+        parent = rel.parent
+        while parent != Path(".") and parent.is_relative_to(sim_root):
+            empty_dirs.add(parent)
+            parent = parent.parent
+    for rel_dir in sorted(empty_dirs, key=lambda p: -len(p.parts)):
+        with suppress(OSError):
+            (out_dir / rel_dir).rmdir()
+
+
 def _spec_fault(error: ErrorDetails, data: Any) -> str:
-    """Name one spec validation error the way its author sees the file.
+    """Name one spec validation error the way its author sees its file.
 
     Pydantic locates a row as ``purchasing.1.quantity``; a person editing
     YAML counts the ``- description:`` entries from one and recognises the
     row by what it says, so a purchasing fault is reported as
-    ``purchasing row 2 (<description>) quantity: ...``.
+    ``purchasing row 2 (<description>) quantity: ...``.  A harness wire or
+    series path (Issue #11188) is counted the same way: ``harness wire 2``,
+    ``series path 1``.
     """
     location = error["loc"]
     name = ".".join(map(str, location))
@@ -1157,7 +1466,84 @@ def _spec_fault(error: ErrorDetails, data: Any) -> str:
             name += f" ({description.strip()})"
         if len(location) > 2:
             name += " " + ".".join(map(str, location[2:]))
+    elif (
+        location[:1] == ("harness",)
+        and len(location) >= 3
+        and location[1] in {"wires", "series"}
+        and isinstance(location[2], int)
+    ):
+        kind = "wire" if location[1] == "wires" else "path"
+        name = (
+            f"series path {location[2] + 1}"
+            if kind == "path"
+            else f"harness wire {location[2] + 1}"
+        )
+        if len(location) > 3:
+            name += " " + ".".join(map(str, location[3:]))
     return f"{name}: {error['msg'].removeprefix('Value error, ')}"
+
+
+def _unreadable_declaration(errors: list[ErrorDetails], declared: Any) -> str:
+    """Name the declaration(s) a spec fault keeps this export from reading.
+
+    A fault located under ``purchasing`` or ``harness`` names that declaration
+    alone; a fault elsewhere names whatever of the two the project declares,
+    since that is what cannot now be trusted.
+    """
+    under = {error["loc"][:1] for error in errors}
+    declared_keys = {
+        (key,)
+        for key in ("purchasing", "harness")
+        if isinstance(declared, dict) and declared.get(key)
+    }
+    keys = under & {("purchasing",), ("harness",)} or declared_keys
+    names = [
+        name
+        for key, name in (
+            (("purchasing",), "purchasing list"),
+            (("harness",), "harness wire list"),
+        )
+        if key in keys
+    ]
+    return " and ".join(names) or "purchasing list"
+
+
+def _landing_fault(
+    board: Any, copper_layers: set[str], ref: str, pad_number: str, net: str, where: str
+) -> str | None:
+    """Check one declared landing against the board, or ``None`` when it agrees.
+
+    Shared by the terminal map (Issue #10514) and the harness wire ends
+    (Issue #11188): every physical copper pad matching the reference and pad
+    number must carry the declared net. *where* names the declaration the
+    landing belongs to, so a fault reads as the author's own row or wire.
+    """
+    footprints = [fp for fp in board.footprints if fp.reference == ref]
+    if not footprints:
+        return f"{where}: {ref} is not on the board"
+    pads = [pad for fp in footprints for pad in fp.pads if pad.number == pad_number]
+    if not pads:
+        return f"{where}: {ref} has no pad {pad_number}"
+    copper_pads = [
+        pad
+        for pad in pads
+        if pad.type != "np_thru_hole" and not copper_layers.isdisjoint(pad.layers)
+    ]
+    if not copper_pads:
+        return f"{where}: {ref} pad {pad_number} has no copper"
+    observed = list(dict.fromkeys(pad.net_name for pad in copper_pads))
+    if len(observed) > 1:
+        labels = [name or "(unconnected)" for name in observed]
+        nets = ", ".join(labels[:-1]) + f" and {labels[-1]}"
+        return (
+            f"{where}: {ref} pad {pad_number} carries conflicting nets "
+            f"on the board ({nets}); expected {net}"
+        )
+    if not observed[0]:
+        return f"{where}: {ref} pad {pad_number} is unconnected; expected {net}"
+    if observed[0] != net:
+        return f"{where}: {ref} pad {pad_number} carries {observed[0]} on the board, not {net}"
+    return None
 
 
 class _SidecarRecoveryError(OSError):
@@ -1507,17 +1893,44 @@ class ManufacturingPackage:
         # Set while a ``verify_reviewed_copper`` export runs (Issue #10492).
         self._reviewed: _ReviewedCopper | None = None
         self.schematic_path = Path(schematic_path) if schematic_path else None
-        self.manufacturer = manufacturer.lower()
+        self.manufacturer = manufacturer.strip().lower()
         self.config = config or ManufacturingConfig()
         # Issue #10431: the project's supplementary purchasing rows, resolved
-        # once per export by :meth:`_load_purchasing`.
+        # once per export by :meth:`_load_assembly_inputs`.
         self._purchasing: list[PurchasingEntry] | None = None
         self._prior_purchasing_digest: str | None = None
+        # Issue #11188: the resolved harness wire list, frozen once per export
+        # by :meth:`_load_assembly_inputs` beside the rows it wires, and the digest
+        # of a previous export's list that this run replaces or withdraws.
+        self._harness: dict[str, Any] | None = None
+        self._prior_harness_digest: str | None = None
+        # Issue #10468: previously exported simulation evidence paths (verified
+        # against the prior manifest) and the current export's collected
+        # simulation evidence, kept file-scoped so unrelated files under
+        # ``simulation/`` are never disturbed.
+        self._prior_simulation_files: dict[Path, str] = {}
+        self._staged_simulation_evidence: Any | None = None
+        self._simulation_evidence_prepared: bool = False
+        # Issue #10539: bundle-relative evidence paths the current export wrote.
+        self._packaged_simulation_files: set[str] = set()
 
     @property
     def _lookup_pcb_path(self) -> Path:
         """Board path for sibling-sidecar discovery (the live one when staged)."""
         return self._live_pcb_path or self.pcb_path
+
+    def _simulation_project_root(self) -> Path | None:
+        """Live project root for simulation evidence, even under reviewed-copper staging."""
+        if self._reviewed is not None:
+            return self._reviewed.live_config.project_root
+        return self.config.project_root
+
+    def _simulation_member_paths(self) -> set[Path]:
+        """Bundle-relative simulation evidence paths managed by this export."""
+        paths = set(self._prior_simulation_files)
+        if self._staged_simulation_evidence is not None:
+            paths.update(Path(rel) for rel in self._staged_simulation_evidence.evidence_files())
+        return paths
 
     def export(
         self,
@@ -1553,16 +1966,37 @@ class ManufacturingPackage:
         # before anything is written, so a row that cannot be trusted refuses
         # the export instead of shipping a bundle with no list or a stale one.
         try:
+            from .simulation_evidence import collect_simulation_evidence
+
             self._prior_purchasing_digest = _previous_purchasing_digest(
                 out_dir, self.config.manifest_name
             )
-            self._load_purchasing(result)
+            self._prior_harness_digest = _previous_harness_digest(out_dir)
+            self._load_assembly_inputs(result)
+            self._prior_simulation_files = _previous_simulation_files(
+                out_dir, self.config.manifest_name
+            )
+            self._staged_simulation_evidence = collect_simulation_evidence(
+                self._lookup_pcb_path, self._simulation_project_root()
+            )
+            self._simulation_evidence_prepared = True
+            simulation_paths = self._simulation_member_paths()
+            _check_simulation_destinations(out_dir, simulation_paths, self._prior_simulation_files)
             manage_purchasing = bool(self._purchasing or self._prior_purchasing_digest)
+            manage_harness = self._harness is not None or self._prior_harness_digest is not None
             layout = (
                 _PackageOutputs(
-                    out_dir, self.config, self.manufacturer, purchasing=manage_purchasing
+                    out_dir,
+                    self.config,
+                    self.manufacturer,
+                    purchasing=manage_purchasing,
+                    harness=manage_harness,
+                    simulation_files=simulation_paths,
                 )
-                if self.config.include_project_zip or manage_purchasing
+                if self.config.include_project_zip
+                or manage_purchasing
+                or manage_harness
+                or simulation_paths
                 else None
             )
             purchasing_path = out_dir / PURCHASING_FILENAME
@@ -1573,6 +2007,15 @@ class ManufacturingPackage:
             ):
                 raise ValueError(
                     f"Purchasing list conflicts with an existing file at {purchasing_path}"
+                )
+            harness_path = out_dir / HARNESS_FILENAME
+            if (
+                self._harness is not None
+                and self._prior_harness_digest is None
+                and os.path.lexists(harness_path)
+            ):
+                raise ValueError(
+                    f"Harness wire list conflicts with an existing file at {harness_path}"
                 )
         except (OSError, ValueError) as exc:
             result.errors.append(str(exc))
@@ -1797,10 +2240,19 @@ class ManufacturingPackage:
         result.manifest_path = published(result.manifest_path)
         result.readme_path = published(result.readme_path)
         result.purchasing_path = published(result.purchasing_path)
+        result.harness_path = published(result.harness_path)
         result.report_path = published(result.report_path)
         result.report_md_path = published(result.report_md_path)
         result.image_paths = (
             [live_path(Path(os.path.abspath(p)).relative_to(staging)) for p in result.image_paths]
+            if result.success
+            else []
+        )
+        result.simulation_paths = (
+            [
+                live_path(Path(os.path.abspath(p)).relative_to(staging))
+                for p in result.simulation_paths
+            ]
             if result.success
             else []
         )
@@ -1841,12 +2293,20 @@ class ManufacturingPackage:
         # Step 1.6: measure the Gerber archive that will ship (Issue #10422),
         # before the report, README and manifest are written from it.
         self._measure_reinforcement_clearance(result)
+        self._measure_flat_link_clearance(result)
+        self._measure_formed_lead_clearance(result)
+        if self.config.preflight is None or not self.config.preflight.skip_all:
+            self._check_gerber_job_clearance(result)
         # Supplementary purchasing list (Issue #10431).  Staged, or
         # an earlier one withdrawn, without touching the fabricator files.
         self._write_purchasing(out_dir, result)
+        # Harness wire list (Issue #11188), staged or withdrawn the same way.
+        self._write_harness(out_dir, result)
 
         if self.config.via_land_overlap:
             self._measure_via_land_overlap(result)
+        if self.config.exposed_space is not None:
+            self._measure_exposed_space_screen(result)
 
         # Step 2: Report (optional)
         if self.config.include_report:
@@ -1861,6 +2321,9 @@ class ManufacturingPackage:
             self._generate_project_zip(out_dir, result)
             if result.project_zip_path is None:
                 return result
+
+        # Step 3.4: Optional simulation evidence (Issue #10468)
+        self._collect_simulation_evidence(out_dir, result)
 
         # Step 3.5: README.txt (optional)
         if self.config.include_readme:
@@ -2023,10 +2486,11 @@ class ManufacturingPackage:
         ``None`` appends the validation error to ``result``: the caller
         stops with nothing written.
         """
+        from ..manufacturers import canonical_manufacturer_id
         from .stackup import stackup_ordering_record
 
         try:
-            if self.manufacturer not in {"jlcpcb", "jlcpcb-tier1"}:
+            if canonical_manufacturer_id(self.manufacturer) not in {"jlcpcb", "jlcpcb-tier1"}:
                 raise ValueError("JLCPCB construction requires a JLCPCB manufacturer")
             record = stackup_ordering_record(self.pcb_path, stackup_id)
             return str(record["pcb_sha256"])
@@ -2042,10 +2506,13 @@ class ManufacturingPackage:
                 "the saved board, so it cannot be combined with --no-gerbers"
             )
             return False
-        if not self.config.emit_drc_constraints:
+        if (
+            not self.config.emit_drc_constraints
+            and not self.pcb_path.with_suffix(".kicad_pro").is_file()
+        ):
             result.errors.append(
-                "Reviewed-copper verification keeps the manufacturer rule generation "
-                "(emit_drc_constraints), so the two cannot be combined"
+                "Reviewed-copper verification needs a sibling .kicad_pro when native "
+                "rule generation (emit_drc_constraints) is disabled"
             )
             return False
         return True
@@ -2089,6 +2556,7 @@ class ManufacturingPackage:
                 config,
                 self.manufacturer,
                 purchasing=bool(self._purchasing or self._prior_purchasing_digest),
+                simulation_files=self._simulation_member_paths(),
             )
         except (KiCadToolsError, OSError, ValueError) as exc:
             workspace.close()
@@ -2431,6 +2899,58 @@ class ManufacturingPackage:
         except (IndexError, TypeError, ValueError):
             return (0.0, 0.0)
 
+    def _check_gerber_job_clearance(self, result: ManufacturingResult) -> None:
+        """Warn when plotted job metadata contradicts an explicit positive project floor."""
+        from ..core.project_file import load_project
+        from ..router.clearance_resolver import project_min_clearance_mm
+
+        assembly = result.assembly_result
+        if assembly is None or assembly.gerber_path is None:
+            return
+        try:
+            project = load_project(self.pcb_path.with_suffix(".kicad_pro"))
+            floor = project_min_clearance_mm(project) if isinstance(project, dict) else None
+            if floor is None:
+                return
+            with zipfile.ZipFile(assembly.gerber_path) as archive:
+                for member in archive.namelist():
+                    if not member.lower().endswith(".gbrjob"):
+                        continue
+                    job = json.loads(archive.read(member))
+                    rules = job.get("DesignRules") if isinstance(job, dict) else None
+                    if not isinstance(rules, list):
+                        continue
+                    for row in rules:
+                        if not isinstance(row, dict):
+                            continue
+                        value = row.get("TrackToTrack")
+                        if not (
+                            isinstance(value, (int, float))
+                            and not isinstance(value, bool)
+                            and value <= 0
+                        ):
+                            continue
+                        layer = row.get("Layers", "unspecified")
+                        result.preflight_results.append(
+                            PreflightResult(
+                                name="gerber_job_clearance",
+                                status="WARN",
+                                message=(
+                                    f"{member} ({layer}) reports TrackToTrack {value} mm. "
+                                    f"The project minimum clearance is {floor:g} mm. "
+                                    "Review the Gerber job metadata before sending it to fabrication."
+                                ),
+                                data={
+                                    "member": member,
+                                    "layers": layer,
+                                    "track_to_track_mm": value,
+                                    "project_min_clearance_mm": floor,
+                                },
+                            )
+                        )
+        except (OSError, ValueError, zipfile.BadZipFile) as exc:
+            logger.debug("Could not compare the plotted Gerber job clearance: %s", exc)
+
     def _measure_reinforcement_clearance(self, result: ManufacturingResult) -> None:
         """Step 1.6: measure the finished Gerber archive against the sidecar (Issue #10422).
 
@@ -2458,6 +2978,67 @@ class ManufacturingPackage:
             logger.warning("Reinforcement clearance measurement skipped: %s", e)
             return
         result.reinforcement_clearance = report.to_dict()
+        result.preflight_results.append(report.preflight_result())
+
+    def _measure_flat_link_clearance(self, result: ManufacturingResult) -> None:
+        """Step 1.7: measure the shipped films against the flat-link sidecar (Issue #11078).
+
+        Only a board with a ``<board>.flat-links.json`` sidecar is measured;
+        without one nothing is recorded and the package is byte-for-byte what
+        it was. A sidecar that cannot be read is reported as such, never
+        skipped. The measurements are nominal geometry with no verdict: they
+        become one preflight entry, whose status says only whether every link
+        could be measured, so they never turn into an export error, a
+        clearance verdict or an ampacity credit.
+        """
+        from .flat_link_clearance import measure_flat_link_clearance, read_flat_link_sidecar
+
+        sidecar = read_flat_link_sidecar(self._lookup_pcb_path)
+        if sidecar is None:
+            return
+        try:
+            assembly = result.assembly_result
+            report = measure_flat_link_clearance(
+                assembly.gerber_path if assembly is not None else None,
+                sidecar,
+                plot_origin_mm=self._gerber_plot_origin(),
+            )
+        except Exception as e:  # noqa: BLE001 - a nominal measurement must never fail an export
+            logger.warning("Flat-link clearance measurement skipped: %s", e)
+            return
+        result.flat_link_clearance = report.to_dict()
+        result.preflight_results.append(report.preflight_result())
+
+    def _measure_formed_lead_clearance(self, result: ManufacturingResult) -> None:
+        """Step 1.8: measure the shipped films against the formed-lead sidecar (Issue #11181).
+
+        Only a board with a ``<board>.formed-leads.json`` sidecar is measured;
+        without one nothing is recorded and the package is byte-for-byte what
+        it was. A sidecar that cannot be read is reported as such, never
+        skipped. The measurements are nominal geometry with no verdict: they
+        become one preflight entry, whose status says only whether every lead
+        could be measured, so they never turn into an export error, a
+        clearance verdict, an ampacity credit or a current-sharing figure.
+        """
+        from .formed_lead_clearance import (
+            measure_formed_lead_clearance,
+            read_formed_lead_sidecar,
+        )
+
+        sidecar = read_formed_lead_sidecar(self._lookup_pcb_path)
+        if sidecar is None:
+            return
+        try:
+            assembly = result.assembly_result
+            report = measure_formed_lead_clearance(
+                assembly.gerber_path if assembly is not None else None,
+                sidecar,
+                plot_origin_mm=self._gerber_plot_origin(),
+            )
+        except Exception as e:  # noqa: BLE001 - a nominal measurement must never fail an export
+            logger.warning("Formed-lead clearance measurement skipped: %s", e)
+            return
+        result.formed_lead_clearance = report.to_dict()
         result.preflight_results.append(report.preflight_result())
 
     def _measure_via_land_overlap(self, result: ManufacturingResult) -> None:
@@ -2504,6 +3085,55 @@ class ManufacturingPackage:
             measurement = unmeasured("archive_unreadable")
         except Exception as exc:
             logger.exception("Via land overlap measurement failed")
+            measurement = unmeasured(f"measurement_failed:{type(exc).__name__}")
+        result.preflight_results.append(measurement)
+
+    def _measure_exposed_space_screen(self, result: ManufacturingResult) -> None:
+        """Screen the shipped archive's exposed copper at a conductor tolerance.
+
+        Opt-in through ``ManufacturingConfig.exposed_space`` (Issues #10995,
+        #11008). Each net pair takes the larger of its two nets' net-class
+        clearances from the ``.kicad_pro`` beside the board, floored by the
+        explicit target. Runs once the archive exists and before the report
+        and the manifest read ``preflight_results``. A missing or unreadable
+        archive, or a failure of the measurement itself, is recorded as
+        incomplete coverage and never blocks the export: the bound is a
+        routing target, not an export error.
+        """
+        from .exposed_space_screen import (
+            measure_exposed_space_screen,
+            unmeasured_exposed_space_screen,
+        )
+
+        spec = self.config.exposed_space
+        if spec is None:
+            return
+        assembly = result.assembly_result
+        archive = Path(assembly.gerber_path) if assembly and assembly.gerber_path else None
+        name = result.bundle_relpath(archive) if archive is not None else None
+        origin = self._gerber_plot_origin()
+
+        def unmeasured(reason: str) -> PreflightResult:
+            return unmeasured_exposed_space_screen(
+                [reason], spec, archive_name=name, plot_origin_mm=origin
+            )
+
+        if archive is None or not archive.is_file():
+            result.preflight_results.append(unmeasured("archive_missing"))
+            return
+        try:
+            measurement = measure_exposed_space_screen(
+                archive,
+                spec,
+                plot_origin_mm=origin,
+                archive_name=name,
+                project=self.pcb_path.with_suffix(".kicad_pro"),
+            )
+        except (zipfile.BadZipFile, OSError) as exc:
+            logger.warning("Exposed space screen: archive %s is unreadable: %s", archive, exc)
+            measurement = unmeasured("archive_unreadable")
+        except Exception as exc:
+            logger.exception("Exposed space screen measurement failed")
             measurement = unmeasured(f"measurement_failed:{type(exc).__name__}")
         result.preflight_results.append(measurement)
 
@@ -2666,6 +3296,31 @@ class ManufacturingPackage:
         )
         return checker.run_all()
 
+    def _named_construction(self) -> str | None:
+        """The factory construction this board's stackup recognises as (Issue #10925).
+
+        ``None`` for any manufacturer but JLCPCB and for a board whose explicit
+        stackup is not a published construction, so the generated rules keep
+        resolving through the weight-keyed preset exactly as before.  A
+        recognised construction's DFM entry then tightens the ``.kicad_dru``
+        the same way ``kct check`` tightens its floors.  Best-effort: a board
+        that cannot be parsed recognises nothing.
+        """
+        from ..manufacturers import canonical_manufacturer_id
+
+        # Registered aliases (``jlc``, ``lcsc``) are the same fab: gate on the
+        # canonical id so every spelling binds the same construction.
+        if canonical_manufacturer_id(self.manufacturer) not in ("jlcpcb", "jlcpcb-tier1"):
+            return None
+        try:
+            from ..schema.pcb import PCB
+            from .stackup import recognize_named_construction
+
+            return recognize_named_construction(PCB.load(str(self.pcb_path)))
+        except Exception as e:  # noqa: BLE001 - never block the export on a stackup quirk
+            logger.debug("Could not recognise a named construction: %s", e)
+            return None
+
     def _detect_layer_config(self) -> tuple[int, float]:
         """Determine (copper-layer count, copper weight) for the board.
 
@@ -2747,7 +3402,9 @@ class ManufacturingPackage:
             return
 
         layers, copper_oz = self._detect_layer_config()
-        rules = profile.get_design_rules(layers=layers, copper_oz=copper_oz)
+        rules = profile.get_design_rules(
+            layers=layers, copper_oz=copper_oz, construction=self._named_construction()
+        )
 
         # Issue #5006: retain (or reject) a validated, cited per-board
         # fabrication-floor override the same way `kct check
@@ -2997,14 +3654,11 @@ class ManufacturingPackage:
             logger.warning(msg)
             result.warnings.append(msg)
         try:
-            from ..router.current_paths import (
-                discover_current_paths_sidecar,
-                load_current_path_specs,
-            )
+            from ..router.current_paths import parse_current_path_specs
 
-            cpath = discover_current_paths_sidecar(pcb_path)
-            if cpath is not None:
-                exempt |= {spec.net_name for spec in load_current_path_specs(cpath)}
+            if self._current_paths_input is not None:
+                _, raw = self._current_paths_input
+                exempt |= {spec.net_name for spec in parse_current_path_specs(json.loads(raw))}
         except Exception as e:  # noqa: BLE001
             msg = f"ignoring unreadable current-paths sidecar for ampacity rules: {e}"
             logger.warning(msg)
@@ -3078,17 +3732,32 @@ class ManufacturingPackage:
         pcb = self._lookup_pcb_path
         board_dir = pcb.parent.resolve()
         path = config.net_class_map_path or _discover_net_class_map_sidecar(board_dir / pcb.name)
+        return self._read_sidecar_input(path, "Net-class map", config.net_class_map_path is None)
+
+    @cached_property
+    def _current_paths_input(self) -> tuple[Path, bytes] | None:
+        from ..router.current_paths import discover_current_paths_sidecar
+
+        pcb = self._lookup_pcb_path
+        path = discover_current_paths_sidecar(pcb.parent.resolve() / pcb.name)
+        return self._read_sidecar_input(path, "Current paths", True)
+
+    def _read_sidecar_input(
+        self, path: Path | None, label: str, discovered: bool
+    ) -> tuple[Path, bytes] | None:
         if path is None:
             return None
+        config = self._reviewed.live_config if self._reviewed is not None else self.config
+        board_dir = self._lookup_pcb_path.parent.resolve()
         boundary = (config.project_root or board_dir).resolve()
-        if config.project_root is None and config.net_class_map_path is None:
+        if config.project_root is None and discovered:
             # Discovery also supports a sibling output directory. Keep the
             # literal directory as the boundary so a symlink cannot move it.
             if path.parent == board_dir.parent / "output":
                 boundary = board_dir.parent / "output"
         resolved = path.resolve()
         if not resolved.is_relative_to(boundary):
-            raise PermissionError(f"Net-class map {path} resolves outside {boundary}")
+            raise PermissionError(f"{label} {path} resolves outside {boundary}")
         return resolved, resolved.read_bytes()
 
     def _load_net_classes(self, result: ManufacturingResult) -> list | None:
@@ -3131,7 +3800,9 @@ class ManufacturingPackage:
         """Record the outer/inner copper weight the order requests (#7209).
 
         Taken from the board stackup (matched against the fab profile), not a
-        constant.  Best-effort: failures leave ``result.ordered_copper`` unset.
+        constant.  Any ``source`` / ``source_verified`` come from the matched
+        profile entry (Issue #10983), never from a profile-wide literal.
+        Best-effort: failures leave ``result.ordered_copper`` unset.
         """
         try:
             from ..schema.pcb import PCB
@@ -3139,9 +3810,6 @@ class ManufacturingPackage:
 
             info = resolve_ordered_copper(PCB.load(str(self.pcb_path)), self.manufacturer)
             if info["ordered_outer_oz"] is not None:
-                if self.manufacturer.startswith("jlcpcb"):
-                    info["source"] = "https://jlcpcb.com/help/article/jlcpcb-copper-weight"
-                    info["source_verified"] = "2026-10-18"
                 result.ordered_copper = info
         except Exception as e:
             logger.debug("Could not resolve ordered copper: %s", e)
@@ -3213,6 +3881,9 @@ class ManufacturingPackage:
             result.manifest_path = out_dir / self.config.manifest_name
         if self._purchasing:
             result.purchasing_path = out_dir / PURCHASING_FILENAME
+        if self._harness is not None:
+            result.harness_path = out_dir / HARNESS_FILENAME
+            result.harness_wires = len(self._harness["wires"])
         return result
 
     def _generate_assembly(self, out_dir: Path, result: ManufacturingResult) -> bool:
@@ -3266,8 +3937,8 @@ class ManufacturingPackage:
 
         return True
 
-    def _load_purchasing(self, result: ManufacturingResult) -> None:
-        """Resolve the project's supplementary purchasing rows (Issue #10431).
+    def _load_assembly_inputs(self, result: ManufacturingResult) -> None:
+        """Read the assembly designation and supplementary purchasing rows from the selected spec.
 
         The rows come from the ``.kct`` spec the BOM overlay reads.  A row
         that fails validation refuses the export: a list that cannot be
@@ -3276,12 +3947,15 @@ class ManufacturingPackage:
         invalid elsewhere -- that is the BOM overlay's warning to raise.
         """
         self._purchasing = None
+        self._harness = None
         if self.config.no_spec:
             return
         from pydantic import ValidationError
 
         from ..spec.parser import load_spec_data
+        from ..spec.schema import ProjectMetadata
         from .bom_spec_overlay import find_spec_file, load_assembly_spec
+        from .harness import resolve_harness
 
         try:
             spec_path = self.config.spec_path or find_spec_file(self.pcb_path.parent)
@@ -3301,16 +3975,34 @@ class ManufacturingPackage:
                 declared = load_spec_data(spec_path)
             except (OSError, ValueError):
                 declared = {}
+            # An unrelated invalid section can prevent loading the full spec.
+            # Preserve the identity of a declared variant on that warning path.
+            project = declared.get("project")
+            if isinstance(project, dict) and project.get("variant") is not None:
+                identity = {
+                    key: project[key] for key in ("name", "revision", "variant") if key in project
+                }
+                try:
+                    result.assembly_variant = ProjectMetadata.model_validate(
+                        identity
+                    ).assembly_variant_record()
+                except ValidationError as variant_error:
+                    result.errors.append(
+                        f"Invalid assembly variant in {spec_path}: {variant_error}"
+                    )
             errors = exc.errors()
             if (
                 self._prior_purchasing_digest is None
+                and self._prior_harness_digest is None
                 and not declared.get("purchasing")
-                and not any(error["loc"][:1] == ("purchasing",) for error in errors)
+                and not declared.get("harness")
+                and not any(error["loc"][:1] in {("purchasing",), ("harness",)} for error in errors)
             ):
                 return
             faults = "; ".join(_spec_fault(error, declared) for error in errors)
             result.errors.append(
-                f"Invalid project spec; the purchasing list cannot be read from {spec_path}: {faults}"
+                f"Invalid project spec; the {_unreadable_declaration(errors, declared)} "
+                f"cannot be read from {spec_path}: {faults}"
             )
             logger.error("Purchasing list could not be read from %s: %s", spec_path, faults)
             return
@@ -3325,9 +4017,42 @@ class ManufacturingPackage:
                 exc,
             )
             return
+        result.assembly_variant = spec.project.assembly_variant_record()
         rows = spec.purchasing or []
-        if any(row.terminals for row in rows):
-            map_faults = self._terminal_map_faults(rows)
+        # The legacy trigger for the terminal map's board read, unchanged: a
+        # row that lands or insulates a terminal.  A harness terminal (Issue
+        # #11188) is the wire list's to check, and never reads the board itself.
+        mapped = any(
+            assignment.landing is not None or assignment.unused
+            for row in rows
+            for assignment in row.terminals or ()
+        )
+        harness = spec.harness
+        declared_for_harness = any(
+            assignment.harness for row in rows for assignment in row.terminals or ()
+        )
+        if harness is not None or declared_for_harness:
+            resolution = resolve_harness(rows, harness)
+        else:
+            resolution = None
+        # One board read serves the terminal map and the harness wire ends
+        # alike; an accessory-only project still never reads it.
+        if mapped or (resolution is not None and resolution.board_ends):
+            try:
+                board, copper_layers = self._board_landings()
+                board_fault = None
+            except (OSError, KiCadToolsError) as exc:
+                board_fault = f"{self.pcb_path} could not be read ({exc})"
+                board = copper_layers = None
+        else:
+            board_fault = None
+            board = copper_layers = None
+        if mapped:
+            if board_fault is not None:
+                map_faults = [f"terminal maps cannot be checked: {board_fault}"]
+            else:
+                assert board is not None and copper_layers is not None
+                map_faults = self._terminal_map_faults(rows, board, copper_layers)
             if map_faults:
                 message = "; ".join(map_faults)
                 result.errors.append(
@@ -3338,23 +4063,23 @@ class ManufacturingPackage:
                 return
         self._purchasing = rows or None
         result.purchasing_pending = [row.description for row in rows if row.pending is not None]
+        if resolution is not None:
+            self._load_harness(
+                resolution,
+                harness is not None,
+                board,
+                copper_layers,
+                board_fault,
+                spec_path,
+                result,
+            )
 
-    def _terminal_map_faults(self, rows: list[PurchasingEntry]) -> list[str]:
-        """Check each mapped landing against the board being exported (Issue #10514).
-
-        The terminal numbers are the project's declaration and are not checked
-        here; the board side of each assignment is. Every physical copper pad
-        matching the reference and pad number must carry the declared net; a
-        reference or pad the board does not have, a non-copper pad, or a pad on
-        another or mixed net is reported by row, terminal and landing.
-        """
+    def _board_landings(self) -> tuple[Any, set[str]]:
+        """The board being exported and the copper layers a landing may sit on."""
         from ..core.layers import is_declared_copper_layer
         from ..schema.pcb import PCB
 
-        try:
-            board = PCB.load(str(self.pcb_path))
-        except (OSError, KiCadToolsError) as exc:
-            return [f"terminal maps cannot be checked: {self.pcb_path} could not be read ({exc})"]
+        board = PCB.load(str(self.pcb_path))
         copper_layers = {
             layer.name
             for layer in board.layers.values()
@@ -3364,6 +4089,19 @@ class ManufacturingPackage:
             copper_layers.add("F&B.Cu")
         if copper_layers:
             copper_layers.add("*.Cu")
+        return board, copper_layers
+
+    def _terminal_map_faults(
+        self, rows: list[PurchasingEntry], board: Any, copper_layers: set[str]
+    ) -> list[str]:
+        """Check each mapped landing against the board being exported (Issue #10514).
+
+        The terminal numbers are the project's declaration and are not checked
+        here; the board side of each assignment is. Every physical copper pad
+        matching the reference and pad number must carry the declared net; a
+        reference or pad the board does not have, a non-copper pad, or a pad on
+        another or mixed net is reported by row, terminal and landing.
+        """
         faults: list[str] = []
         for index, row in enumerate(rows, 1):
             for assignment in row.terminals or ():
@@ -3374,38 +4112,53 @@ class ManufacturingPackage:
                 where = (
                     f"purchasing row {index} ({row.description}) terminal '{assignment.terminal}'"
                 )
-                footprints = [fp for fp in board.footprints if fp.reference == ref]
-                if not footprints:
-                    faults.append(f"{where}: {ref} is not on the board")
-                    continue
-                pads = [pad for fp in footprints for pad in fp.pads if pad.number == pad_number]
-                if not pads:
-                    faults.append(f"{where}: {ref} has no pad {pad_number}")
-                    continue
-                copper_pads = [
-                    pad
-                    for pad in pads
-                    if pad.type != "np_thru_hole" and not copper_layers.isdisjoint(pad.layers)
-                ]
-                if not copper_pads:
-                    faults.append(f"{where}: {ref} pad {pad_number} has no copper")
-                    continue
-                observed = list(dict.fromkeys(pad.net_name for pad in copper_pads))
-                if len(observed) > 1:
-                    labels = [name or "(unconnected)" for name in observed]
-                    nets = ", ".join(labels[:-1]) + f" and {labels[-1]}"
-                    faults.append(
-                        f"{where}: {ref} pad {pad_number} carries conflicting nets "
-                        f"on the board ({nets}); expected {net}"
-                    )
-                elif not observed[0]:
-                    faults.append(f"{where}: {ref} pad {pad_number} is unconnected; expected {net}")
-                elif observed[0] != net:
-                    faults.append(
-                        f"{where}: {ref} pad {pad_number} carries {observed[0]} "
-                        f"on the board, not {net}"
-                    )
+                fault = _landing_fault(board, copper_layers, ref, pad_number, net, where)
+                if fault is not None:
+                    faults.append(fault)
         return faults
+
+    def _load_harness(
+        self,
+        resolution: HarnessResolution,
+        declared: bool,
+        board: Any,
+        copper_layers: set[str] | None,
+        board_fault: str | None,
+        spec_path: Path,
+        result: ManufacturingResult,
+    ) -> None:
+        """Check the resolved wire list against the board and keep it for staging (Issue #11188).
+
+        Like a terminal map, a harness declaration that cannot be trusted
+        refuses the export before anything is written: a wire end that names
+        something the project does not declare, a series path the wires do not
+        establish, or a board landing that disagrees with the PCB.  Without a
+        ``harness`` section (``declared`` false) only a terminal a row declares
+        for the harness can be at fault, and nothing is staged.
+        """
+        faults = list(resolution.faults)
+        if not faults and declared:
+            for where, ref, pad_number, net in resolution.board_ends:
+                if board_fault is not None:
+                    faults.append(f"harness wire ends cannot be checked: {board_fault}")
+                    break
+                assert copper_layers is not None
+                fault = _landing_fault(board, copper_layers, ref, pad_number, net, where)
+                if fault is not None:
+                    faults.append(fault)
+        if faults:
+            message = "; ".join(faults)
+            what = "harness wire list" if declared else "purchasing list"
+            result.errors.append(
+                f"Invalid project spec; the {what} cannot be read from {spec_path}: {message}"
+            )
+            logger.error("%s could not be read from %s: %s", what, spec_path, message)
+            return
+        if not declared:
+            return
+        assert resolution.document is not None
+        self._harness = _harness_document(resolution.document)
+        result.harness_wires = len(self._harness["wires"])
 
     def _write_purchasing(self, out_dir: Path, result: ManufacturingResult) -> None:
         """Stage the per-board purchasing list, or withdraw an earlier one."""
@@ -3431,6 +4184,30 @@ class ManufacturingPackage:
             return
         result.purchasing_path = path
         logger.info(f"Generated purchasing list: {path}")
+
+    def _write_harness(self, out_dir: Path, result: ManufacturingResult) -> None:
+        """Stage the harness wire list, or withdraw an earlier one (Issue #11188)."""
+        if self._harness is None and self._prior_harness_digest is None:
+            return
+        path = out_dir / HARNESS_FILENAME
+        try:
+            staged_digest = _sha256_file(path) if path.is_file() else None
+            if staged_digest != self._prior_harness_digest:
+                raise OSError(f"{path.name} changed while preparing the export")
+            if self._harness is None:
+                path.unlink()
+                return
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(
+                json.dumps(self._harness, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            result.errors.append(f"Harness wire list generation failed: {exc}")
+            logger.error("Harness wire list generation failed: %s", exc)
+            return
+        result.harness_path = path
+        logger.info(f"Generated harness wire list: {path}")
 
     def _generate_report(self, out_dir: Path, result: ManufacturingResult) -> None:
         """Generate a Markdown design report."""
@@ -3479,6 +4256,7 @@ class ManufacturingPackage:
                 net_class_map_path=net_class_map_path,
                 schematic_path=self.schematic_path or find_schematic(self.pcb_path),
                 design_rules=self.config.report_design_rules,
+                project_board=self._lookup_pcb_path,
             )
             collector.collect_all(data_dir)
 
@@ -4010,6 +4788,10 @@ class ManufacturingPackage:
                 "Purchasing list (supplementary)",
                 "Accessories and off-board parts to buy per board; not placed or supplied by the factory",
             ),
+            "harness": (
+                "Harness wire list",
+                "Point-to-point wires between purchased parts, chassis points and verified board landings",
+            ),
         }
 
         if result.assembly_result:
@@ -4049,6 +4831,15 @@ class ManufacturingPackage:
                     f"    {len(result.purchasing_pending)} selection(s) still pending: "
                     + "; ".join(result.purchasing_pending)
                 )
+            lines.append("")
+
+        if result.harness_path:
+            desc = file_descriptions["harness"]
+            lines.append(f"  {result.bundle_relpath(result.harness_path)}")
+            lines.append(f"    {desc[0]}: {desc[1]}")
+            lines.append(
+                f"    {result.harness_wires} wire(s) to assemble by hand; each end names its part and terminal, a chassis point, or a board pad and net"
+            )
             lines.append("")
 
         if result.report_path:
@@ -4099,7 +4890,9 @@ class ManufacturingPackage:
                 f"({oc['layers']} layers; board stackup: {oc['status']})"
             )
             if oc.get("source"):
-                lines.append(f"  Source: {oc['source']} (verified {oc['source_verified']})")
+                verified = oc.get("source_verified")
+                suffix = f" (verified {verified})" if verified else ""
+                lines.append(f"  Source: {oc['source']}{suffix}")
             lines.append("")
 
         # Issue #10109: the editable-project handoff contract.  Only written
@@ -4129,6 +4922,27 @@ class ManufacturingPackage:
                 )
             lines.append("")
 
+        if result.simulation_evidence is not None:
+            from .simulation_evidence import readme_lines
+
+            drc = next((pr for pr in result.preflight_results if pr.name == "drc"), None)
+            drc_source = drc.drc_report_source if drc is not None else None
+            drc_verdict = f"{drc.status} ({drc.message})" if drc is not None else None
+            native_drc = drc_verdict if drc_source == "kicad-cli" else None
+            non_native_drc = (
+                (drc_source, drc_verdict)
+                if drc_verdict is not None and drc_source != "kicad-cli"
+                else None
+            )
+            lines.extend(
+                readme_lines(
+                    result.simulation_evidence,
+                    native_drc,
+                    non_native_drc=non_native_drc,
+                    packaged=self._packaged_simulation_files,
+                )
+            )
+
         if result.reinforcement_clearance:
             from .reinforcement_clearance import summary_lines
 
@@ -4143,6 +4957,35 @@ class ManufacturingPackage:
                 "board's electrical spacing decision and the fabrication checks are separate. "
                 "Distances and artwork digests: manifest.json, preflight entry "
                 "reinforcement_clearance."
+            )
+            lines.append("")
+
+        if result.flat_link_clearance:
+            from .flat_link_clearance import summary_lines as flat_link_lines
+
+            clearance = result.flat_link_clearance
+            title = "Flat-link clearance (nominal, measured on the shipped films):"
+            lines.append(title)
+            lines.append("-" * len(title))
+            lines.extend(flat_link_lines(clearance))
+            lines.append(
+                "  Nominal geometry for engineering review, with no verdict: distances and "
+                "artwork digests are in manifest.json, preflight entry flat_link_clearance."
+            )
+            lines.append("")
+
+        if result.formed_lead_clearance:
+            from .formed_lead_clearance import summary_lines as formed_lead_lines
+
+            clearance = result.formed_lead_clearance
+            title = "Formed-lead clearance (nominal, measured on the shipped films):"
+            lines.append(title)
+            lines.append("-" * len(title))
+            lines.extend(formed_lead_lines(clearance))
+            lines.append(
+                "  Nominal geometry for engineering review, with no verdict and no "
+                "current-sharing figure: distances and artwork digests are in manifest.json, "
+                "preflight entry formed_lead_clearance."
             )
             lines.append("")
 
@@ -4164,13 +5007,30 @@ class ManufacturingPackage:
         """Create ZIP of KiCad project files."""
         try:
             selected = self._net_class_map_input
+            review = result.assembly_result.rotation_review if result.assembly_result else None
+            cpl_sidecar = None
+            if review and review.sidecar:
+                cpl_sidecar = Path(review.sidecar).read_bytes()
+                if hashlib.sha256(cpl_sidecar).hexdigest() != review.sidecar_sha256:
+                    raise ValueError(
+                        "CPL sidecar changed after placement export; regenerate the package"
+                    )
+            paths = self._current_paths_input if self.config.archive_current_paths else None
+            config = self._reviewed.live_config if self._reviewed is not None else self.config
             result.project_zip_path = _create_project_zip(
                 self.pcb_path,
                 out_dir,
                 self.config.project_zip_name,
                 schematic_path=self.schematic_path,
                 project_root=self.config.project_root,
+                cpl_sidecar=cpl_sidecar,
                 net_class_map=selected[1] if selected is not None else None,
+                current_paths=paths[1] if paths is not None else None,
+                # The check and ZIP share the captured declaration above. During
+                # readiness the selected declaration is supplied by normalization.
+                power_sidecars=_power_sidecars(
+                    self._lookup_pcb_path, config.project_root, include_current_paths=False
+                ),
             )
         except Exception as e:
             result.errors.append(f"Project ZIP creation failed: {e}")
@@ -4213,10 +5073,75 @@ class ManufacturingPackage:
         if report.is_clean:
             logger.info("Footprint symbol-link check: %s", report.summary_line())
 
+    def _collect_simulation_evidence(self, out_dir: Path, result: ManufacturingResult) -> None:
+        """Package and evaluate declared simulation cases (Issue #10468).
+
+        Reads only the declaration and the files it names, inside the project
+        root; nothing is executed.  Verdicts are recorded in ``result`` and
+        reported as warnings -- they never change the export outcome, and a
+        board without a declaration is untouched.
+        """
+        from .simulation_evidence import collect_simulation_evidence
+
+        if self._simulation_evidence_prepared:
+            evidence = self._staged_simulation_evidence
+        else:
+            evidence = collect_simulation_evidence(
+                self._lookup_pcb_path, self._simulation_project_root()
+            )
+        new_files = evidence.evidence_files() if evidence is not None else {}
+        new_rel_paths = {Path(rel) for rel in new_files}
+        # Remove only previously generated evidence files that are no longer
+        # part of this export, preserving unrelated authored files under
+        # ``simulation/`` (including when exporting into the project directory).
+        try:
+            prior = self._prior_simulation_files
+            # Recheck the seeded candidate in case someone edited a destination
+            # after preflight. Publication protects later edits against the seed.
+            _check_simulation_destinations(out_dir, prior.keys() | new_rel_paths, prior)
+            _remove_simulation_files(out_dir, prior.keys() - new_rel_paths)
+        except OSError as e:
+            result.errors.append(f"Simulation evidence packaging failed: {e}")
+            return
+        self._packaged_simulation_files = set()
+        if evidence is None:
+            return
+        # Issue #10539: a file that cannot be written (a path too long, a full
+        # disk) is a warning, so packaging never changes the export outcome.
+        # The loop records a path only after its write, and the manifest and
+        # README list only what reached the bundle.
+        for rel, data in new_files.items():
+            path = out_dir / rel
+            opened = False
+            try:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with path.open("wb") as stream:
+                    opened = True
+                    stream.write(data)
+            except OSError as e:
+                # Drop partial bytes and any seeded copy from the private
+                # candidate so its contents agree with the pruned manifest.
+                if opened or Path(rel) in prior:
+                    path.unlink(missing_ok=True)
+                result.warnings.append(f"Simulation evidence not packaged: {rel}: {e}")
+                continue
+            self._packaged_simulation_files.add(rel)
+            result.simulation_paths.append(path)
+        result.simulation = evidence.to_dict(self._packaged_simulation_files)
+        result.simulation_evidence = evidence
+        result.warnings.extend(evidence.warning_lines())
+
     def _generate_manifest(self, out_dir: Path, result: ManufacturingResult) -> None:
         """Write manifest.json with SHA256 checksums."""
         try:
             manifest = _build_manifest(result, self.pcb_path, self.manufacturer)
+            if not self.config.emit_drc_constraints:
+                from ..sidecars import resolve_project_rules
+
+                rules = resolve_project_rules(self.pcb_path, allow_default=True)
+                manifest["native_rule_source"] = (
+                    "existing_project_files" if rules else "kicad_defaults"
+                )
             manifest_path = out_dir / self.config.manifest_name
             manifest_path.write_text(json.dumps(manifest, indent=2) + "\n")
             result.manifest_path = manifest_path

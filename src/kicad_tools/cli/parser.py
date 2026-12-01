@@ -22,11 +22,21 @@ from kicad_tools.cli.check_categories import CHECK_CATEGORIES
 from kicad_tools.cli.commands.readiness import add_readiness_voltage_map
 from kicad_tools.cli.copper_weight import add_check_copper_argument
 from kicad_tools.cli.export_cmd import (
+    EXPOSED_SPACE_EDGE_ALLOWANCE_HELP,
+    EXPOSED_SPACE_EDGE_INTERPRETATION_HELP,
+    EXPOSED_SPACE_EDGE_SOURCE_HELP,
+    EXPOSED_SPACE_REDUCTION_HELP,
+    EXPOSED_SPACE_REDUCTION_SOURCE_HELP,
+    EXPOSED_SPACE_SCREEN_HELP,
+    EXPOSED_SPACE_TARGET_HELP,
+    EXPOSED_SPACE_TARGET_SOURCE_HELP,
     STACKUP_ID_CHOICES,
     STACKUP_ID_HELP,
+    USE_PROJECT_RULES_HELP,
     VERIFY_REVIEWED_COPPER_HELP,
 )
 from kicad_tools.cli.format_options import add_format_flag
+from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.cli.placement_options import add_decoupling_radius_argument
 from kicad_tools.manufacturers import get_all_manufacturer_names
 
@@ -122,7 +132,7 @@ Provides CLI commands for common KiCad operations via the `kicad-tools` or `kct`
     kicad-tools sch <command> <file>   - Schematic analysis tools
     kicad-tools pcb <command> <file>   - PCB query tools
     kicad-tools lib <command> <file>   - Symbol library tools
-    kicad-tools footprint <command>    - Footprint generation tools
+    kicad-tools footprint <command>    - Footprint generation and promotion tools
     kicad-tools mfr <command>          - Manufacturer tools
     kicad-tools parts <command>        - LCSC parts lookup and search
     kicad-tools datasheet <command>    - Datasheet search, download, and PDF parsing
@@ -185,6 +195,7 @@ Examples:
     kct footprint generate qfp --pins 48 --pitch 0.5
     kct footprint generate sot --variant SOT-23
     kct footprint generate --list
+    kct footprint promote board.kicad_pcb
     kct interactive
     kct interactive --project myboard.kicad_pro
     kct audit project.kicad_pro --mfr jlcpcb
@@ -238,7 +249,10 @@ def create_parser() -> argparse.ArgumentParser:
     _add_bom_parser(subparsers)
     _add_check_parser(subparsers)
     _add_creepage_parser(subparsers)
+    _add_finished_width_parser(subparsers)
     _add_creepage_export_rules_parser(subparsers)
+    _add_creepage_coverage_parser(subparsers)
+    _add_creepage_compare_parser(subparsers)
     _add_voltage_map_merge_parser(subparsers)
     _add_sch_parser(subparsers)
     _add_pcb_parser(subparsers)
@@ -262,6 +276,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_place_silk_refs_parser(subparsers)
     _add_repair_clearance_parser(subparsers)
     _add_repair_creepage_parser(subparsers)
+    _add_repair_plane_split_parser(subparsers)
     _add_fix_drc_parser(subparsers)
     _add_fix_erc_parser(subparsers)
     _add_parts_parser(subparsers)
@@ -285,6 +300,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_agent_guide_parser(subparsers)
     _add_render_parser(subparsers)
     _add_export_formats_parser(subparsers)
+    _add_cpl_compare_parser(subparsers)
     _add_board_metrics_parser(subparsers)
     _add_readiness_parser(subparsers)
     _add_submit_jlcpcb_parser(subparsers)
@@ -601,6 +617,7 @@ def _add_drc_parser(subparsers) -> None:
     drc_parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         help="Check against manufacturer design rules",
     )
@@ -690,6 +707,12 @@ def _add_bom_parser(subparsers) -> None:
         default=1,
         help="Number of boards (for availability check or validation)",
     )
+
+
+def _add_finished_width_parser(subparsers) -> None:
+    from .commands.finished_width import add_parser
+
+    add_parser(subparsers)
 
 
 def _add_creepage_parser(subparsers) -> None:
@@ -832,6 +855,13 @@ def _add_creepage_parser(subparsers) -> None:
             "Requires --standard (and --pollution-degree)."
         ),
     )
+    creepage_parser.add_argument(
+        "--open-shunt-faults",
+        metavar="FILE",
+        help="Check declared open-element polarities of four-terminal shunts against their "
+        "schematic, routed copper and comparison nets. Requires --standard and "
+        "--pollution-degree. The creepage CLI reference documents the JSON format.",
+    )
     # Voltage-derived census membership (issue #4401): a high-|V| net whose
     # routing class is not HV must still enter the census.
     creepage_parser.add_argument(
@@ -948,15 +978,25 @@ def _add_creepage_parser(subparsers) -> None:
         metavar=("NET_A", "NET_B"),
         default=None,
         help=(
-            "Limited diagnostic: measure ONLY this exact, unordered conductor pair "
-            "(repeatable; a reversed duplicate is measured once).  Neither net needs "
-            "to be HV, and no census, board-edge row or implicit 0 V comparison is "
-            "made.  Combine with --voltage-map for one operating state: a selected "
+            "Measure this unordered pair (repeatable). Use '<board edge>' as an endpoint "
+            "to compare copper with Edge.Cuts at the configured edge voltage. "
+            "Neither conductor needs to be HV. Combine with --voltage-map: a selected "
             "net absent from the map is reported as unmeasurable (an explicit 0 is "
             "valid).  Unknown nets and pairs with no measurable path are named and "
             "exit non-zero, as does a measured violation.  Table and JSON output are "
             "marked as a limited diagnostic -- not a complete census and not release "
             "evidence; omit --pair for the full board (as kct audit / readiness do)."
+        ),
+    )
+    creepage_parser.add_argument(
+        "--pair-groups",
+        metavar="FILE",
+        action="append",
+        help=(
+            'JSON selection, e.g. {"groups":{"line":["L1","L2"],"controls":["GND"]},'
+            '"comparisons":[["line","controls"]]}. Each comparison measures every distinct '
+            "net pair across its two groups. Repeatable and combinable with --pair. "
+            "Results use the same limited diagnostic and per-pair voltage validation as --pair."
         ),
     )
     creepage_parser.add_argument(
@@ -968,6 +1008,40 @@ def _add_creepage_parser(subparsers) -> None:
             "'passed' is the raw, waiver-blind result (what kct audit uses), "
             "while 'gate_passed' honors --waive-same-footprint / --waive-attach-zone and is what the "
             "exit code follows -- CI consumers should key on 'gate_passed'."
+        ),
+    )
+    # Routed-edge tolerance (Issue #10929): screen conductor-to-edge rows
+    # against the external profile contracted inward by the fab's published
+    # outline tolerance for the ordered process.
+    creepage_parser.add_argument(
+        "--mfr",
+        dest="mfr",
+        default=None,
+        help=(
+            "Manufacturer profile whose published outline tolerances the "
+            "--outline-process screen reads (e.g. jlcpcb, jlcpcb-tier1). Default: the "
+            "board's project.kct requirements.manufacturing.target_fab, else jlcpcb."
+        ),
+    )
+    creepage_parser.add_argument(
+        "--outline-process",
+        dest="outline_process",
+        choices=["cnc_regular", "cnc_precision", "vcut"],
+        default=None,
+        help=(
+            "Ordered board-outline process to screen against (Issue #10929). The "
+            "fabricator's published overall-dimension tolerance for that process is "
+            "applied as an inward displacement of the external Edge.Cuts profile "
+            "(JLCPCB: cnc_regular 0.2 mm, cnc_precision 0.1 mm, vcut 0.4 mm; a "
+            "screening assumption, not a registration spec), and every "
+            "conductor-to-edge row must clear its requirement at both the artwork "
+            "and the contracted outline. Internal slots and cutouts stay at artwork "
+            "geometry; unclosed linework fails closed. Off by default: also activated "
+            "when project.kct declares requirements.manufacturing.outline_process or "
+            "copper_to_profile_registration_mm (a documented registration guarantee "
+            "that supersedes the published tolerance). JSON reports the artwork "
+            "measurement, artwork_margin_mm / artwork_pass and a contracted_perimeter "
+            "block per edge row, plus the resolved 'outline' provenance."
         ),
     )
 
@@ -1060,6 +1134,148 @@ def _add_creepage_export_rules_parser(subparsers) -> None:
         help="Print the derived netclasses + rules without writing any files.",
     )
     add_format_flag(p)
+
+
+def _add_creepage_coverage_parser(subparsers) -> None:
+    """Add creepage-coverage parser (coverage preflight for a grouped review, #10909).
+
+    A NEW SIBLING top-level command (like ``creepage-export-rules``): the flat
+    ``kct creepage <pcb>`` census takes a board as its first positional, so it
+    cannot grow subcommands without breaking its documented invocation.  The
+    command measures nothing; it lists the changed-copper nets of a board
+    revision and the changed-net/peer pairs a ``--pair-groups`` selection
+    never requests.
+    """
+    p = subparsers.add_parser(
+        "creepage-coverage",
+        help=(
+            "Coverage preflight for a grouped creepage review of a board revision: "
+            "changed-copper nets and the changed-net/peer pairs a --pair-groups "
+            "selection never requests (Issue #10909)"
+        ),
+    )
+    p.add_argument(
+        "old",
+        metavar="OLD",
+        help="Board before the revision: a .kicad_pcb path or a git REV:path spec",
+    )
+    p.add_argument(
+        "new",
+        metavar="NEW",
+        help="Board after the revision: a .kicad_pcb path or a git REV:path spec",
+    )
+    p.add_argument(
+        "--peers",
+        metavar="FILE",
+        action="append",
+        required=True,
+        help=(
+            "Required-peer declaration, repeatable: a JSON object mapping group name "
+            'to a list of net names, e.g. {"storage": ["/CHG", "/SRC_NEG"], "line": '
+            '["/FUSED_LINE"], "edge": ["<board edge>"]}. Every changed-copper net must '
+            "be compared with every member (itself excepted); <board edge> names the "
+            "board outline. A --pair-groups file is accepted too: its groups are the "
+            "peers and its comparisons are ignored."
+        ),
+    )
+    p.add_argument(
+        "--pair-groups",
+        metavar="FILE",
+        action="append",
+        help=(
+            "The selection under review, in the `kct creepage --pair-groups` format "
+            "(repeatable). Its expanded comparisons, plus any --pair, are what the "
+            "required pairs are checked against."
+        ),
+    )
+    p.add_argument(
+        "--pair",
+        dest="pairs",
+        nargs=2,
+        action="append",
+        metavar=("NET_A", "NET_B"),
+        default=None,
+        help="Explicit pair of the selection (repeatable), as in `kct creepage --pair`.",
+    )
+    p.add_argument(
+        "--state",
+        action="append",
+        default=[],
+        metavar="NAME=VOLTAGE_MAP.json",
+        help=(
+            "Selected operating state, repeatable: a `kct creepage --voltage-map` file "
+            "in which every endpoint of a requested pair must have a potential. A "
+            "requested pair whose net is absent from a state is missing_voltage in "
+            "that state; without --state no potential is checked."
+        ),
+    )
+    p.add_argument(
+        "--fail-on-missing",
+        dest="fail_on_missing",
+        action="store_true",
+        help=(
+            "Exit 2 when any required pair is missing (for CI). Default exits 0, so an "
+            "intentional partial screen keeps working; the report is identical either way."
+        ),
+    )
+    add_format_flag(
+        p,
+        help_text=(
+            "Output format (default: text).  json emits one JSON document on stdout "
+            "with changed_nets, required_pairs and missing_pairs "
+            '(errors surface as {"error": ...}, exit codes unchanged)'
+        ),
+    )
+
+
+def _add_creepage_compare_parser(subparsers) -> None:
+    """Add creepage-compare parser (before/after diff of two saved reports, #11268).
+
+    A NEW SIBLING top-level command (like ``creepage-coverage``): the flat
+    ``kct creepage <pcb>`` census takes a board as its first positional, so it
+    cannot grow subcommands without breaking its documented invocation.  The
+    command reads two ``kct creepage --format json`` documents and nothing
+    else -- no board, no re-measurement -- and lists the pairs a revision
+    resolved, made fail or pushed further under their requirement.
+    """
+    p = subparsers.add_parser(
+        "creepage-compare",
+        help=(
+            "Compare two saved `kct creepage --format json` reports of a board "
+            "revision: resolved, newly failing and worsened pairs per metric "
+            "(Issue #11268)"
+        ),
+    )
+    p.add_argument(
+        "before",
+        metavar="BEFORE",
+        help="Census report of the board before the revision (kct creepage --format json)",
+    )
+    p.add_argument(
+        "after",
+        metavar="AFTER",
+        help="Census report of the board after the revision (kct creepage --format json)",
+    )
+    p.add_argument(
+        "--fail-on-unavailable",
+        dest="fail_on_unavailable",
+        action="store_true",
+        help=(
+            "Exit 2 when any comparison is unavailable (differing standard, voltage "
+            "map, requirement or scope). Default exits 0 on unavailable comparisons "
+            "alone, so a partial comparison keeps working; the report is identical "
+            "either way."
+        ),
+    )
+    add_format_flag(
+        p,
+        help_text=(
+            "Output format (default: text).  json emits one JSON document on stdout "
+            "with comparable, scope, a creepage and a clearance block (resolved, "
+            "newly_failing, worsened, improved, unavailable) and regression "
+            '(errors surface as {"error": ...}, exit codes unchanged)'
+        ),
+    )
 
 
 def _add_voltage_map_merge_parser(subparsers) -> None:
@@ -1199,6 +1415,7 @@ def _add_check_parser(subparsers) -> None:
     check_parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -1402,6 +1619,18 @@ def _add_check_parser(subparsers) -> None:
             "courtyard-overlap pairs.  Matching overlapping pairs report as "
             "WAIVED instead of failing the gate.  Auto-discovered next to the "
             "board when this flag is omitted (Issue #4137)."
+        ),
+    )
+    check_parser.add_argument(
+        "--body-envelopes",
+        dest="body_envelopes",
+        default=None,
+        help=(
+            "Path to a .body_envelopes.json sidecar declaring each "
+            "component's maximum mechanical body (circle). The body_envelope "
+            "check reports, per ref, how far the authored courtyard falls "
+            "short of containing it. Auto-discovered next to the board when "
+            "this flag is omitted (Issue #11232)."
         ),
     )
     check_parser.add_argument(
@@ -2624,6 +2853,11 @@ def _add_pcb_parser(subparsers) -> None:
     pcb_padmap.add_argument("pcb", help="Path to .kicad_pcb file")
     pcb_padmap.add_argument("--format", choices=["text", "json"], default="text")
     pcb_padmap.add_argument("--ref", help="Scope to a single footprint reference")
+    pcb_padmap.add_argument(
+        "--pin-info",
+        action="store_true",
+        help="Include stored schematic pin functions and electrical types",
+    )
     pcb_padmap.add_argument("--net", help="Invert to net-owning-pads mode for this net")
 
     # pcb traces
@@ -2781,7 +3015,8 @@ def _add_pcb_parser(subparsers) -> None:
     pcb_reinforce.add_argument("pcb", help="Path to .kicad_pcb file")
     pcb_reinforce.add_argument(
         "--net",
-        help="Net name to reinforce (must have routed copper; required unless --list-wires or --adopt)",
+        help="Net name to reinforce (must have routed copper; required unless --list-wires, "
+        "--fitted-centerline or --adopt)",
     )
     pcb_reinforce.add_argument(
         "--list-wires",
@@ -2789,6 +3024,30 @@ def _add_pcb_parser(subparsers) -> None:
         action="store_true",
         help="Read-only: print the wire list from BOARD's .reinforcement.json sidecar "
         "(#8744) and exit; --net filters it. Honours --format json.",
+    )
+    pcb_reinforce.add_argument(
+        "--fitted-centerline",
+        dest="fitted_centerline",
+        action="store_true",
+        help="Read-only (#11192): recover every wire from BOARD's own solder-mask "
+        "artwork the way `kct check`'s wire-run rule does and print the fitted "
+        "centreline between its two anchor holes -- the bends included, the "
+        "hole-to-pad stubs excluded -- instead of the straight line through the "
+        "anchors. Writes no board and no sidecar; --net filters, --current-paths "
+        "overrides the discovered current_paths.json (the recovery needs a "
+        "reinforcement-eligible path), --format json is a document {board, sidecar, "
+        'current_paths, units: "mm", datum: "sheet-absolute" (the KiCad sheet '
+        "frame, like the sidecar; board_origin_mm shifts back to board-relative), "
+        "wires: [...]}. Each wire carries net, layer, side (front/back), gauge (AWG), "
+        'diameter_mm (bare copper), status and reason: "verified" (artwork recovered '
+        'AND a full/adopted sidecar record matches both anchor holes), "proposed" '
+        "(recovered, but no record matches) -- both with an ordered centerline [{x,y}, "
+        "...]: the copper centreline between the two holes, bends included, ends at "
+        "the actual anchor holes' centres projected onto it (identical to the hole "
+        "centres when drilled on the centreline, as kct pcb reinforce places them), "
+        'length_mm along it and anchors (the two exact hole centres) -- or "unknown" '
+        "(a record with no recovered leg), where centerline, length_mm and anchors "
+        "are null rather than a guessed line.",
     )
     pcb_reinforce.add_argument(
         "--adopt",
@@ -3111,7 +3370,12 @@ def _add_pcb_parser(subparsers) -> None:
     pcb_prune.add_argument(
         "--nets",
         metavar="NET[,NET...]",
-        help="Only prune these nets (comma-separated names); other copper is untouched",
+        help="Only prune these nets (comma-separated names); other copper is untouched. "
+        "A named net the current-paths sidecar does not declare is also simplified "
+        "(Issue #10819): a loop closed through vias, or a dead branch ending in a via, "
+        "is cut together with the vias it leaves stranded or orphaned. The default pass "
+        "reports but leaves such copper, since cutting the tracks alone would leave a "
+        "dangling via; without --nets those branches are listed under uncut_loops",
     )
     pcb_prune.add_argument(
         "--region",
@@ -3654,7 +3918,8 @@ def _add_pcb_parser(subparsers) -> None:
         action="store_true",
         help="Refuse (exit 1, nothing written) if the move adds a violation "
         "on the touched nets: copper clearance (manufacturer rules), plus "
-        "hole_clearance and hole_to_hole for the moved via (board .kicad_pro/.kicad_dru)",
+        "hole_clearance and hole_to_hole for the moved via (board .kicad_pro/.kicad_dru). "
+        "For copper pours, refill both boards in KiCad and check native project clearances.",
     )
     pcb_move_via.add_argument(
         "--mfr", default="jlcpcb", help="Manufacturer rules for --check (default: jlcpcb)"
@@ -4189,24 +4454,42 @@ def _add_pcb_parser(subparsers) -> None:
         help="Also write an SVG overlay (removed red, added green, changed amber)",
     )
 
-    # pcb transplant (issue #8311)
+    # pcb transplant (issues #8311, #11166)
     pcb_transplant = pcb_subparsers.add_parser(
         "transplant",
-        help="Copy the tracks/vias of named nets from one board revision onto another",
+        help="Copy copper from one board revision onto another, by net or by circuit",
         description="Replace DST's tracks and vias on the named nets with SRC's "
         "(nets match by name; net numbers are remapped). All other DST content is "
         "untouched and DST is never modified: the result is written to -o. Refused "
         "when the pads of a named net sit at different positions in SRC and DST. "
-        "SRC and DST accept a path or a REV:path git spec.",
+        "SRC and DST accept a path or a REV:path git spec. "
+        "--circuit spec.json instead moves bounded pieces of a circuit: each "
+        "selection names its footprints, a SRC->DST net_map and a boundary "
+        "rectangle [x_min, y_min, x_max, y_max] in mm; tracks are clipped at the "
+        "boundary, nothing in DST is removed, and incoming copper closer than DST's "
+        "clearance to DST copper on another net refuses the write unless --force.",
     )
     pcb_transplant.add_argument("src", help="SRC board: .kicad_pcb path or REV:path")
     pcb_transplant.add_argument("dst", help="DST board: .kicad_pcb path or REV:path")
     pcb_transplant.add_argument(
         "--nets",
         action="append",
-        required=True,
+        default=[],
         metavar="A,B",
         help="Comma-separated net names to transplant (repeatable)",
+    )
+    pcb_transplant.add_argument(
+        "--circuit",
+        metavar="SPEC.json",
+        help="Circuit mode: a JSON list of selections, each with 'footprints' "
+        "(references), 'net_map' (SRC net -> DST net) and 'boundary' "
+        "([x_min, y_min, x_max, y_max] mm, SRC coordinates); optional 'name'",
+    )
+    pcb_transplant.add_argument(
+        "--force",
+        action="store_true",
+        help="With --circuit: write even though incoming copper conflicts with DST "
+        "copper on another net (the conflicts are still listed)",
     )
     pcb_transplant.add_argument("-o", "--output", help="Output .kicad_pcb path")
     pcb_transplant.add_argument(
@@ -4389,6 +4672,22 @@ def _add_footprint_parser(subparsers) -> None:
         help="Generate parametric footprints",
         add_help=False,  # Let footprint_generate handle --help itself
     )
+
+    # footprint promote - dispatched in cli/commands/footprint.py to
+    # footprint_cmd.run_promote (issue #10903).
+    from .footprint_cmd import add_promote_parser
+
+    add_promote_parser(footprint_subparsers)
+
+    fit = footprint_subparsers.add_parser(
+        "check-fit", help="Check assembly fit against a selected fabrication order"
+    )
+    fit.add_argument("pcb", help="Path to the board")
+    fit.add_argument("--mfr", required=True, help="Fabricator identifier on the order or quotation")
+    fit.add_argument(
+        "--spec", help="Project .kct file (default: discover from the board directory)"
+    )
+    fit.add_argument("--format", choices=("text", "json"), default="text")
 
 
 def _add_mfr_parser(subparsers) -> None:
@@ -5197,6 +5496,7 @@ def _add_reason_parser(subparsers) -> None:
     reason_parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -5453,6 +5753,7 @@ def _add_fix_vias_parser(subparsers) -> None:
     )
     fix_vias_parser.add_argument(
         "--mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Manufacturer to use for design rules (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -5532,6 +5833,7 @@ def _add_fix_silkscreen_parser(subparsers) -> None:
     fix_silk_parser.add_argument("pcb", help="Path to .kicad_pcb file")
     fix_silk_parser.add_argument(
         "--mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Manufacturer to use for design rules (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -5632,8 +5934,20 @@ def _add_place_silk_refs_parser(subparsers) -> None:
         help="Move readable silkscreen reference designators to clear collisions",
     )
     place_refs_parser.add_argument("pcb", help="Path to .kicad_pcb file")
+    positions = place_refs_parser.add_mutually_exclusive_group()
+    positions.add_argument(
+        "--record-positions",
+        metavar="OUT.json",
+        help="Record the reviewed reference text positions",
+    )
+    positions.add_argument(
+        "--restore-positions",
+        metavar="IN.json",
+        help="Restore reviewed positions that clear the current artwork",
+    )
     place_refs_parser.add_argument(
         "--mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Manufacturer to source solder-mask clearance from (default: built-in 0.05mm)",
@@ -5722,6 +6036,7 @@ def _add_repair_clearance_parser(subparsers) -> None:
     )
     repair_parser.add_argument(
         "--mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         help="Target manufacturer (for context)",
     )
@@ -5779,6 +6094,27 @@ def _add_repair_creepage_parser(subparsers) -> None:
     add_repair_creepage_args(parser)
 
 
+def _add_repair_plane_split_parser(subparsers) -> None:
+    """Add repair-plane-split subcommand parser (Issue #11100)."""
+    from .repair_plane_split_cmd import add_repair_plane_split_args
+
+    parser = subparsers.add_parser(
+        "repair-plane-split",
+        help="Join a split copper pour by moving a signal span to the other outer layer",
+        description=(
+            "Repair the `plane_split` advisory: a pour that other nets' tracks cut into "
+            "several pad-bearing pieces is rejoined by moving the shortest eligible span "
+            "of a signal track to the other outer layer between two vias placed on the "
+            "span's own endpoints. Every transfer is checked on the saved, refilled board "
+            "(native DRC and `kct check`'s rule set) and put back if it raises any "
+            "finding. Without kicad-cli nothing is edited. Without -o the input board is "
+            "overwritten, with its zones refilled (exit 0 when every split is repaired, "
+            "2 when splits remain)."
+        ),
+    )
+    add_repair_plane_split_args(parser)
+
+
 def _add_fix_drc_parser(subparsers) -> None:
     """Add fix-drc subcommand parser."""
     from .fix_drc_creepage import add_mask_creepage_args
@@ -5795,6 +6131,7 @@ def _add_fix_drc_parser(subparsers) -> None:
     fix_drc_parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -7443,6 +7780,7 @@ def _add_estimate_parser(subparsers) -> None:
     estimate_cost.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -7511,6 +7849,7 @@ def _add_audit_parser(subparsers) -> None:
         "--mfr",
         "-m",
         dest="audit_mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -8392,6 +8731,24 @@ def _add_export_formats_parser(subparsers) -> None:
     sub.set_defaults(export_formats_cmd=True)
 
 
+def _add_cpl_compare_parser(subparsers) -> None:
+    """Add the ``cpl-compare`` subcommand parser (Issue #11163)."""
+    from .cpl_compare_cmd import build_parser
+
+    sub = subparsers.add_parser(
+        "cpl-compare",
+        help="Compare CPL rotation changes against a previous assembly package",
+        description=(
+            "Re-derive the CPL a board would export and compare each retained placement's "
+            "angle and correction source with a previous package, attributing angle changes "
+            "to the part's orientation or to the correction. Exits 1 when an exported angle "
+            "moved without an established orientation change."
+        ),
+    )
+    build_parser(sub)
+    sub.set_defaults(cpl_compare_cmd=True)
+
+
 def _add_clean_parser(subparsers) -> None:
     """Add clean subcommand parser for project cleanup."""
     clean_parser = subparsers.add_parser(
@@ -8987,6 +9344,7 @@ def _add_panel_parser(subparsers) -> None:
         "--mfr",
         "--manufacturer",
         dest="panel_mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -9105,6 +9463,7 @@ def _add_pipeline_parser(subparsers) -> None:
         "--mfr",
         "-m",
         dest="pipeline_mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -9418,6 +9777,7 @@ def _add_build_parser(subparsers) -> None:
         "--mfr",
         "-m",
         dest="build_mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -10078,6 +10438,7 @@ def _add_bench_parser(subparsers) -> None:
         "--mfr",
         "--manufacturer",
         dest="manufacturer",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default="jlcpcb",
         help="Target manufacturer for the kct check gate (default: jlcpcb)",
@@ -10700,6 +11061,7 @@ def _add_export_parser(subparsers) -> None:
         "-m",
         dest="export_mfr",
         default=None,
+        type=normalize_manufacturer_name,
         choices=[*get_all_manufacturer_names(), "generic"],
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
     )
@@ -10753,6 +11115,12 @@ def _add_export_parser(subparsers) -> None:
         help="Skip KiCad project ZIP creation",
     )
     export_parser.add_argument(
+        "--use-project-rules",
+        dest="export_use_project_rules",
+        action="store_true",
+        help=USE_PROJECT_RULES_HELP,
+    )
+    export_parser.add_argument(
         "--no-ampacity-rules",
         dest="export_no_ampacity_rules",
         action="store_true",
@@ -10785,7 +11153,7 @@ def _add_export_parser(subparsers) -> None:
         "--no-spec",
         dest="export_no_spec",
         action="store_true",
-        help="Disable BOM enrichment from .kct project spec",
+        help="Ignore the .kct spec for the BOM, purchasing list and assembly variant",
     )
     export_parser.add_argument(
         "--project-root",
@@ -10799,8 +11167,9 @@ def _add_export_parser(subparsers) -> None:
         metavar="PATH",
         default=None,
         help=(
-            "Use this .kct project spec for BOM enrichment instead of walking up from the "
-            "PCB directory (--no-spec takes precedence; a missing PATH is still an error)"
+            "Use this .kct spec for BOM enrichment, the purchasing list and the assembly variant. "
+            "The default searches upward from the PCB directory. "
+            "--no-spec takes precedence. A missing PATH is an error."
         ),
     )
     export_parser.add_argument(
@@ -10870,8 +11239,8 @@ def _add_export_parser(subparsers) -> None:
         metavar="N",
         help=(
             "Boards in the assembly order (>= 1, default 5 = JLCPCB minimum); "
-            "the bom_lcsc_stock preflight check needs placements-per-board x N "
-            "of each LCSC part in stock (Issue #8121)"
+            "the stock preflight checks total fitted demand and the catalog minimum "
+            "order for each LCSC part"
         ),
     )
     export_parser.add_argument(
@@ -10971,6 +11340,58 @@ def _add_export_parser(subparsers) -> None:
         dest="export_verify_reviewed_copper",
         action="store_true",
         help=VERIFY_REVIEWED_COPPER_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-reduction",
+        dest="export_exposed_space_reduction_pct",
+        type=float,
+        default=None,
+        metavar="PCT",
+        help=EXPOSED_SPACE_SCREEN_HELP + ". " + EXPOSED_SPACE_REDUCTION_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-target",
+        dest="export_exposed_space_target_mm",
+        type=float,
+        default=None,
+        metavar="MM",
+        help=EXPOSED_SPACE_TARGET_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-reduction-source",
+        dest="export_exposed_space_reduction_source",
+        default=None,
+        metavar="TEXT",
+        help=EXPOSED_SPACE_REDUCTION_SOURCE_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-target-source",
+        dest="export_exposed_space_target_source",
+        default=None,
+        metavar="TEXT",
+        help=EXPOSED_SPACE_TARGET_SOURCE_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-edge-allowance",
+        dest="export_exposed_space_edge_allowance_mm",
+        type=float,
+        default=None,
+        metavar="MM",
+        help=EXPOSED_SPACE_EDGE_ALLOWANCE_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-edge-interpretation",
+        dest="export_exposed_space_edge_interpretation",
+        default=None,
+        metavar="per_edge|whole_gap",
+        help=EXPOSED_SPACE_EDGE_INTERPRETATION_HELP,
+    )
+    export_parser.add_argument(
+        "--exposed-space-edge-source",
+        dest="export_exposed_space_edge_source",
+        default=None,
+        metavar="TEXT",
+        help=EXPOSED_SPACE_EDGE_SOURCE_HELP,
     )
     export_parser.add_argument(
         "--format",

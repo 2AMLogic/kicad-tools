@@ -27,7 +27,10 @@ Findings are always errors; waive through ``.kct_waivers.json`` like any rule.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
+
+from kicad_tools.pcb.reinforcement_sidecar import INSTALLED_WIRE_STATUSES
 
 from ..violations import DRCResults, DRCViolation
 from .reinforcement_incomplete import (
@@ -211,6 +214,74 @@ def _nearest_on_line(line: Any, p: _Point) -> _Point:
     return (float(q.x), float(q.y))
 
 
+@dataclass(frozen=True)
+class FittedSpan:
+    """The as-installed wire centreline between a leg's two anchor holes (Issue #11192).
+
+    The stretch of a fully wired leg the wire is actually soldered over -- the
+    copper polyline between the two anchor holes, hole-to-pad stubs excluded
+    (Issue #9654) -- with the gauge the checker measures it at. One object
+    for :meth:`ReinforcementCourtyardRule._check_component_bores` and
+    ``kct pcb reinforce --fitted-centerline``, so the export can never
+    disagree with the checker's finding.
+
+    Attributes:
+        net: Net name.
+        layer: Copper layer the wire is soldered on.
+        gauge: Wire gauge in AWG.
+        diameter_mm: Bare copper diameter of that gauge.
+        line: The fitted centreline as a shapely ``LineString`` in
+            board-relative coordinates. Its first and last points are the two
+            anchor holes' centres projected onto the copper centreline.
+        anchor_arc: The ``(first, last)`` cumulative-arc range of the two
+            anchor holes on the leg polyline (:attr:`WiredLeg.anchor_arc`).
+        anchor_centers: The two anchor hole centres in polyline order,
+            board-relative (the physical holes, not a sidecar's record).
+    """
+
+    net: str
+    layer: str
+    gauge: int
+    diameter_mm: float
+    line: Any
+    anchor_arc: tuple[float, float]
+    anchor_centers: tuple[_Point, _Point]
+
+    @property
+    def points(self) -> tuple[_Point, ...]:
+        """Ordered centreline vertices, board-relative."""
+        return tuple((float(x), float(y)) for x, y in self.line.coords)
+
+    @property
+    def length_mm(self) -> float:
+        """Centreline length between the two anchor holes."""
+        return float(self.line.length)
+
+
+def fitted_span(leg: WiredLeg) -> FittedSpan | None:
+    """The fitted span of a fully wired ``leg`` (Issue #11192).
+
+    ``None`` when the leg has no anchor range (:attr:`WiredLeg.anchor_arc` is
+    ``None``); the bore check skips such a leg and the export reports no path.
+    """
+    from shapely.geometry import LineString
+    from shapely.ops import substring  # type: ignore[import-untyped]
+
+    from kicad_tools.physics.wire_gauge import bare_copper_diameter_mm
+
+    if leg.anchor_arc is None or leg.anchor_centers is None:
+        return None
+    return FittedSpan(
+        net=leg.net,
+        layer=leg.layer,
+        gauge=leg.gauge,
+        diameter_mm=bare_copper_diameter_mm(leg.gauge),
+        line=substring(LineString(leg.points), *leg.anchor_arc),
+        anchor_arc=leg.anchor_arc,
+        anchor_centers=leg.anchor_centers,
+    )
+
+
 class ReinforcementCourtyardRule(ReinforcementIncompleteRule):
     """Flag wire runs and end holes that collide with component bodies (#8820).
 
@@ -281,41 +352,47 @@ class ReinforcementCourtyardRule(ReinforcementIncompleteRule):
         self._check_component_bores(pcb, design_rules, results)
         return results
 
-    def _record_matches_wire(self, leg: WiredLeg) -> bool:
-        """Match the assembly record to both independently verified hole locations."""
+    def matching_record(self, leg: WiredLeg) -> dict[str, Any] | None:
+        """The assembly record whose anchors are both verified holes of ``leg``, or ``None``.
+
+        The one verification ``kct pcb reinforce --fitted-centerline`` (Issue
+        #11192) shares with the courtyard check: a leg with a record is
+        ``verified``, one without is ``proposed``.
+        """
         if leg.anchor_centers is None:
-            return False
+            return None
         actual = [self._abs(center) for center in leg.anchor_centers]
         for record in self.wires:
             if record.get("strategy", "wire") != "wire":
                 continue
-            if record.get("status") not in ("full", "adopted"):
+            if record.get("status") not in INSTALLED_WIRE_STATUSES:
                 continue
             if (record.get("net"), record.get("layer")) != (leg.net, leg.layer):
                 continue
             if self._matches_ends(actual, record.get("anchors")):
-                return True
-        return False
+                return record
+        return None
+
+    def _record_matches_wire(self, leg: WiredLeg) -> bool:
+        """Match the assembly record to both independently verified hole locations."""
+        return self.matching_record(leg) is not None
 
     def _check_component_bores(
         self, pcb: PCB, design_rules: DesignRules, results: DRCResults
     ) -> None:
         """Keep the fitted span clear of same-net lead holes on the other side."""
-        from shapely.geometry import LineString
-        from shapely.ops import nearest_points, substring  # type: ignore[import-untyped]
-
-        from kicad_tools.physics.wire_gauge import bare_copper_diameter_mm
+        from shapely.ops import nearest_points
 
         from .factory_clearance import _hole_geometry
 
         net_numbers = {net.name: number for number, net in pcb.nets.items()}
         for leg in self.fully_wired_legs(pcb, design_rules):
-            if leg.anchor_arc is None:
+            span = fitted_span(leg)
+            if span is None:
                 continue
             side = _side_of_layer(leg.layer)
-            centreline = LineString(leg.points)
-            fitted = substring(centreline, *leg.anchor_arc)
-            diameter = bare_copper_diameter_mm(leg.gauge)
+            fitted = span.line
+            diameter = span.diameter_mm
             radius = diameter / 2
             for fp in pcb.footprints:
                 if _fp_side(fp) == side:

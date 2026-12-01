@@ -17,6 +17,10 @@ without moving any copper that carries current:
 * a branch that leaves its shared escape leg at an acute angle and ends in
   its own via can enter that via perpendicular to the trunk, when the
   contact and clearance checks accept the new leg;
+* a straight branch of the same route that taps the keeper's body further
+  along -- where the trace optimizer slid the shared jog into the corner --
+  can leave the trunk through a perpendicular stub and rejoin its own line
+  (``sharp_trace_corner`` reads the bare tap as an acute 3-way junction);
 * a dead tip the first rule exposes -- the longer leg ran on through a via
   to the dropped leg's free end -- is cut back to that via.
 
@@ -36,7 +40,8 @@ from kicad_tools.pcb_prune import COVERED_TOL_MM
 
 from ..acute_foldback import wedge_is_open
 from ..primitives import Route, Segment, Via
-from .algorithms import _overlaps_own_copper
+from .algorithms import _overlaps_own_copper, _parallel, _unit
+from .geometry import project_point_onto_line
 from .trace import apply_route_transform_grid_synced
 
 if TYPE_CHECKING:
@@ -51,11 +56,12 @@ if TYPE_CHECKING:
 #: coordinates, so this only absorbs float noise.
 ON_LINE_TOL_MM = 1e-3
 
-Validate = Callable[[Segment, Segment, list[Segment]], bool]
-"""``(old, new, kept) -> bool``: the optimizer's clearance gates on a new leg.
+Validate = Callable[[Segment, Sequence[Segment], list[Segment]], bool]
+"""``(old, new, kept) -> bool``: the optimizer's clearance gates on new legs.
 
-*kept* is the same-net copper of the leg's layer that stays, the trunk
-included, so the gates judge the new leg against everything it joins.
+*new* is the copper that replaces *old*: one leg, or a squared tap's stub and
+remainder.  *kept* is the same-net copper of the leg's layer that stays, the
+trunk included, so the gates judge the new legs against everything they join.
 """
 
 #: Area (mm^2) below which a copper overlap is touching, not a join.
@@ -87,10 +93,20 @@ class _Leg:
     keeper: _Leg | None = None  # the longer leg this one lies on
     drop: bool = False
     new: Segment | None = None  # the leg as it will be written, when moved
+    stub: Segment | None = None  # a squared tap's perpendicular entry
+    stub_first: bool = False  # the stub is written before ``new``
 
     @property
     def current(self) -> Segment:
         return self.new if self.new is not None else self.seg
+
+    def written(self) -> list[Segment]:
+        """The leg as the plan writes it: ``[stub, new]``, ``[new, stub]`` or ``[seg]``."""
+        if self.new is None:
+            return [self.seg]
+        if self.stub is None:
+            return [self.new]
+        return [self.stub, self.new] if self.stub_first else [self.new, self.stub]
 
 
 def _length(seg: Segment) -> float:
@@ -203,9 +219,10 @@ class _Copper:
         self._Point = Point
         self._shapes: list[tuple[Any, float, str]] = []
         for leg in legs:
-            half = leg.current.width / 2
-            outline = LineString([leg.current.start, leg.current.end]).buffer(half, quad_segs=16)
-            self._shapes.append((outline, half, "leg"))
+            for seg in leg.written():
+                half = seg.width / 2
+                outline = LineString([seg.start, seg.end]).buffer(half, quad_segs=16)
+                self._shapes.append((outline, half, "leg"))
         for via in vias:
             half = via.diameter / 2
             self._shapes.append((Point(via.x, via.y).buffer(half, quad_segs=16), half, "via"))
@@ -309,6 +326,112 @@ def _squared_entry(
     return Segment(*foot, *via_at, branch.width, branch.layer, branch.net, branch.net_name)
 
 
+def _squared_tap(
+    branch: Segment,
+    on: tuple[float, float],
+    trunk: Segment,
+) -> tuple[Segment, Segment] | None:
+    """The perpendicular stub and straight remainder squaring an acute tap, or ``None``.
+
+    *on* is the branch end that sits on *trunk*'s body; the branch runs straight
+    from there to its other end.  The replacement leaves the trunk at a foot
+    ``stub``-length along it, toward the side the wedge opens on, and meets the
+    branch's own line ``stub``-length further along, so the junction on the
+    trunk is a right angle and the corner on the branch turns by the wedge.
+    """
+    t_len = _length(trunk)
+    if t_len <= 0.0 or _point_line_dist(on, trunk.start, trunk.end) > ON_LINE_TOL_MM:
+        return None
+    ux, uy = (trunk.x2 - trunk.x1) / t_len, (trunk.y2 - trunk.y1) / t_len
+    along = (on[0] - trunk.x1) * ux + (on[1] - trunk.y1) * uy
+    b_len = _length(branch)
+    if b_len <= 0.0:
+        return None
+    bx, by = (branch.x2 - branch.x1) / b_len, (branch.y2 - branch.y1) / b_len
+    tap_at_end = math.dist((branch.x2, branch.y2), on) <= ON_LINE_TOL_MM
+    if tap_at_end:
+        bx, by = -bx, -by
+    # Signed travel from ``on`` toward the far end along the trunk.  Zero is a
+    # branch that already leaves squarely.
+    forward = bx * ux + by * uy
+    if abs(forward) <= ON_LINE_TOL_MM:
+        return None
+    fx, fy = (ux, uy) if forward > 0 else (-ux, -uy)
+    theta = math.acos(max(-1.0, min(1.0, bx * fx + by * fy)))
+    if not is_acute_corner_angle(math.degrees(theta)):
+        return None
+    stub_len = max(branch.width, trunk.width)
+    travel = stub_len / math.tan(theta)
+    reach = stub_len / math.sin(theta)
+    foot_along = along + (travel if forward > 0 else -travel)
+    if foot_along <= trunk.width / 2 or t_len - foot_along <= trunk.width / 2:
+        return None
+    if reach >= b_len:
+        return None
+    foot = (trunk.x1 + foot_along * ux, trunk.y1 + foot_along * uy)
+    corner = (on[0] + reach * bx, on[1] + reach * by)
+    width, layer, net, name = branch.width, branch.layer, branch.net, branch.net_name
+    far = (on[0] + b_len * bx, on[1] + b_len * by)
+    # The remainder keeps the branch's own orientation.
+    rest = (far, corner) if tap_at_end else (corner, far)
+    return (
+        Segment(*foot, *corner, width, layer, net, name),
+        Segment(*rest[0], *rest[1], width, layer, net, name),
+    )
+
+
+def _on_body(point: tuple[float, float], seg: Segment) -> bool:
+    """Whether *point* lies on *seg*'s line, strictly between its ends."""
+    if _point_line_dist(point, seg.start, seg.end) > ON_LINE_TOL_MM:
+        return False
+    return min(math.dist(point, seg.start), math.dist(point, seg.end)) > ON_LINE_TOL_MM
+
+
+def _entry_at_trunk_bend(
+    branch: Segment, via: Via, trunk: _Leg, others: Sequence[_Leg]
+) -> Segment | None:
+    """Join a via directly to the keeper's next leg when the tap runs alongside it.
+
+    The via land must already cover the continuation's centreline. A full-width
+    link to that line keeps the connection through the bend and removes the
+    parallel copper slit that a squared tap would leave.
+    """
+    direction = _unit(branch, ON_LINE_TOL_MM)
+    keeper = trunk.current
+    if direction is None or keeper.width < branch.width or keeper.tuning_pattern is not None:
+        return None
+    centre = (via.x, via.y)
+    for sibling in others:
+        seg = sibling.current
+        if (
+            sibling is trunk
+            or sibling.route != trunk.route
+            or seg.width < branch.width
+            or seg.tuning_pattern is not None
+            or not (
+                seg.start in (keeper.start, keeper.end) or seg.end in (keeper.start, keeper.end)
+            )
+        ):
+            continue
+        axis = _unit(seg, ON_LINE_TOL_MM)
+        if axis is None or not _parallel(axis, direction):
+            continue
+        foot = project_point_onto_line(*centre, *seg.start, *seg.end)
+        offset = math.dist(centre, foot)
+        if not (branch.width / 2 + seg.width / 2 < offset <= via.diameter / 2):
+            continue
+        if (
+            not _on_body(foot, seg)
+            or min(math.dist(foot, p) for p in (seg.start, seg.end)) <= seg.width / 2
+        ):
+            continue
+        a, b = (
+            (centre, foot) if math.dist(centre, branch.start) <= ON_LINE_TOL_MM else (foot, centre)
+        )
+        return Segment(*a, *b, branch.width, branch.layer, branch.net, branch.net_name)
+    return None
+
+
 def _square_acute_entries(
     group: Sequence[_Leg],
     vias: Sequence[Via],
@@ -317,13 +440,15 @@ def _square_acute_entries(
     plan: SameNetPlan,
     stationary: Sequence[BaseGeometry | None],
 ) -> None:
-    """Square the via entry only where this route shared a covered escape leg."""
+    """Square the via entry, or a straight tap, only where this route shared a covered escape leg."""
     from shapely.geometry import LineString, Point
 
     for leg in group:
         branch = leg.current
         if leg.drop or leg.route < 0 or branch.tuning_pattern is not None:
             continue
+        others = [item for item in group if item is not leg and not item.drop]
+        shared = any(copy.drop and copy.route == leg.route for copy in group)
         for index, on in enumerate((branch.start, branch.end)):
             via_at = branch.end if index == 0 else branch.start
             via = next(
@@ -334,35 +459,57 @@ def _square_acute_entries(
                 ),
                 None,
             )
-            if via is None:
-                continue
-            others = [item for item in group if item is not leg and not item.drop]
-            trunks = [
-                copy.keeper
-                for copy in group
-                if copy.drop
-                and copy.route == leg.route
-                and copy.keeper is not None
-                and copy.keeper.route != leg.route
-                and on in (copy.seg.start, copy.seg.end)
-            ]
-            for trunk in trunks:
-                new = _squared_entry(branch, on, via_at, trunk.current, vias, pads)
-                if new is None:
+            # ``(trunk, replacement legs, copper the rewrite removes)``.
+            proposals: list[tuple[_Leg, list[Segment], Segment]] = []
+            if via is not None:
+                for copy in group:
+                    trunk = copy.keeper
+                    if (
+                        not copy.drop
+                        or copy.route != leg.route
+                        or trunk is None
+                        or trunk.route == leg.route
+                        or on not in (copy.seg.start, copy.seg.end)
+                    ):
+                        continue
+                    entry = _squared_entry(branch, on, via_at, trunk.current, vias, pads)
+                    if entry is not None:
+                        proposals.append((trunk, [entry], branch))
+            if not proposals and not _buried(on, pads, vias, branch.net, branch.layer) and shared:
+                # The optimizer slid the shared escape's jog into its corner,
+                # so the branch now taps the keeper's body further along.
+                for trunk in others:
+                    if trunk.route == leg.route or not _on_body(on, trunk.current):
+                        continue
+                    squared = _squared_tap(branch, on, trunk.current)
+                    if squared is None:
+                        continue
+                    if via is not None:
+                        entry = _entry_at_trunk_bend(branch, via, trunk, others)
+                        if entry is not None:
+                            proposals.append((trunk, [entry], branch))
+                    corner = (squared[0].x2, squared[0].y2)  # the stub ends there
+                    removed = Segment(
+                        *on, *corner, branch.width, branch.layer, branch.net, branch.net_name
+                    )
+                    proposals.append((trunk, list(squared), removed))
+            for trunk, new, removed in proposals:
+                kept = [seg for item in others for seg in item.written()]
+                if _overlaps_own_copper(new, kept):
                     continue
-                kept = [item.current for item in others]
-                if _overlaps_own_copper([new], kept):
-                    continue
-                # A third branch or another via joined to the diagonal's body
+                # A third branch or another via joined to the removed copper
                 # would lose its only contact; one that only meets it on the
                 # trunk or in the barrel meets the replacement's ends instead.
-                body = LineString([branch.start, branch.end]).buffer(branch.width / 2, quad_segs=16)
+                body = LineString([removed.start, removed.end]).buffer(
+                    branch.width / 2, quad_segs=16
+                )
                 if any(copper is None or copper.intersects(body) for copper in stationary):
                     continue
                 shelters = [
-                    (LineString([trunk.current.start, trunk.current.end]), trunk.current.width / 2),
-                    (Point(via.x, via.y), via.diameter / 2),
+                    (LineString([trunk.current.start, trunk.current.end]), trunk.current.width / 2)
                 ]
+                if via is not None:
+                    shelters.append((Point(via.x, via.y), via.diameter / 2))
                 joined = _Copper(
                     [item for item in others if item is not trunk],
                     [v for v in vias if v is not via],
@@ -371,9 +518,12 @@ def _square_acute_entries(
                 if joined:
                     continue
                 if validate(branch, new, kept):
-                    leg.new = new
+                    if len(new) == 1:
+                        leg.new = new[0]
+                    else:
+                        leg.stub, leg.new, leg.stub_first = new[0], new[1], index == 0
                     plan.squared += 1
-                break
+                    break
 
 
 def _cut_dead_tips(
@@ -523,7 +673,7 @@ def plan_same_net_reconcile(
                 changed = True
             elif planned_leg is not None and planned_leg.new is not None:
                 changed = True
-                kept.append(planned_leg.new)
+                kept.extend(planned_leg.written())
             else:
                 kept.append(seg)
         if changed:
@@ -535,14 +685,14 @@ def _clearance_gate(optimizer: Any, routes: Sequence[Route]) -> Validate | None:
     """The optimizer's gates on a squared entry, or ``None`` without an optimizer."""
     from .pad_slits import via_gap_check
 
-    def validate(old: Segment, new: Segment, kept: list[Segment]) -> bool:
-        if not optimizer.leg_rewrite_is_clear([old], [new], kept):
+    def validate(old: Segment, new: Sequence[Segment], kept: list[Segment]) -> bool:
+        if not optimizer.leg_rewrite_is_clear([old], list(new), kept):
             return False
         route = next((r for r in routes if any(s is old for s in r.segments)), None)
         if route is None:
             return False
         check = via_gap_check(getattr(optimizer.collision_checker, "grid", None), route)
-        return check is None or check([old], [new], kept)
+        return check is None or check([old], list(new), kept)
 
     return validate
 

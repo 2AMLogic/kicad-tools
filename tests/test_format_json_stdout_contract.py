@@ -74,7 +74,17 @@ CONTRACT_ARGV: dict[str, list[str]] = {
     "apply": ["{pcb}", "{dir}/probe_items.json", "--checked"],
     "creepage": ["{pcb}", "--min", "1.0"],
     "creepage-export-rules": ["{pro}"],
+    # Issue #10909: a deliberately-absent peers file walks the JSON error path
+    # ({"error": ..., "success": false}); the real document is exercised in
+    # tests/creepage/test_creepage_coverage.py.
+    "creepage-coverage": ["{pcb}", "{pcb}", "--peers", "{dir}/missing_peers.json"],
+    # Issue #11268: deliberately-absent inputs walk the JSON error path
+    # ({"error": ..., "success": false}); the real document is exercised in
+    # tests/creepage/test_creepage_compare.py.
+    "creepage-compare": ["{dir}/missing_before.json", "{dir}/missing_after.json"],
     "repair-creepage": ["{pcb}", "--min", "1.0", "--dry-run"],
+    "repair-plane-split": ["{pcb}", "--dry-run"],
+    "finished-width": ["{pcb}"],
     # Issue #9582: deliberately-absent inputs walk the JSON error path
     # ({"error": ..., "success": false}); no fixture files needed.
     "voltage-map-merge": ["{dir}/missing_a.json", "{dir}/missing_b.json", "-o", "{dir}/env.json"],
@@ -185,6 +195,8 @@ CONTRACT_ARGV: dict[str, list[str]] = {
     "pcb page-fit": ["{pcb}", "--dry-run"],
     "pcb center-on-sheet": ["{pcb}", "--dry-run"],
     "pcb lock-footprints": ["{pcb}", "--dry-run"],
+    "footprint promote": ["{pcb}"],
+    "footprint check-fit": ["{pcb}", "--mfr", "custom-shop"],
     "pcb unlock-footprints": ["{pcb}", "--dry-run"],
     "pcb add-zone": ["{pcb}", "--net", "GND", "--layer", "B.Cu", "--dry-run"],
     "pcb add-board-info": ["{pcb}", "--text", "REV A", "--auto", "--dry-run"],
@@ -404,6 +416,10 @@ CONTRACT_ARGV: dict[str, list[str]] = {
     "report generate": ["{pcb}", "-o", "{dir}/reports", "--skip-erc", "--no-figures"],
     "export": ["{pcb}", "-o", "{dir}/export", "--dry-run"],
     "export-formats": ["{pcb}", "-o", "{dir}/formats"],
+    # A deliberately-absent previous package walks the JSON error path
+    # ({"error": ..., "success": false}); the real document is exercised in
+    # tests/test_cpl_compare_11163.py (Issue #11163).
+    "cpl-compare": ["{pcb}", "--previous", "{dir}/missing_previous"],
     "optim fom-debug": ["{pcb}"],
 }
 
@@ -514,6 +530,7 @@ NEEDS_KICAD_CLI: frozenset[str] = frozenset(
     {
         "erc parse",
         "drc",
+        "finished-width",
         "fix-drc",
         "repair-clearance",
         "fix-erc",

@@ -307,6 +307,7 @@ BOARDS: dict[str, BoardConfig] = {
             ),
         ),
         additional_design_sources=(
+            "real_design/authored-source/sdram_demo.kicad_dru",
             "real_design/repair_class_clearance_6396.py",
             "real_design/repair_copper_gap_9091.py",
             "real_design/repair_byte0_loops_9118.py",
@@ -1296,7 +1297,10 @@ def repin_staged(
     # ``read_readiness`` requires every output rule sidecar to be an input; a
     # sidecar added since the report was issued (Issue #7206) is bound here.
     for p in (staged / "output").iterdir():
-        if p.is_file() and p.name.endswith("net_class_map.json"):
+        if p.is_file() and (
+            p.suffix in {".kicad_pro", ".kicad_dru"}
+            or p.name.endswith(("net_class_map.json", "fab_profile.json"))
+        ):
             report["inputs"].setdefault(p.relative_to(staged).as_posix(), "")
     # Issue #9006: the waivers sidecar the check gate auto-loads is bound the
     # same way (receipts issued before the binding omit it).

@@ -561,6 +561,11 @@ def output_availability_table(result) -> None:
             f"{item.reference:<{ref_width}}  {item.value:<{val_width}}  "
             f"{lcsc:<{lcsc_width}}  {item.quantity_needed:>6}  {stock_str:>8}  "
             f"{symbol} {item.status.value}"
+            + (
+                f" (order needs {item.stock_demand})"
+                if item.stock_demand != item.quantity_needed
+                else ""
+            )
         )
 
     # Summary
@@ -573,7 +578,7 @@ def output_availability_table(result) -> None:
     print(f"  Missing/No LCSC: {summary['missing']}")
 
     if summary["total_cost"] is not None:
-        print(f"  Estimated cost: ${summary['total_cost']:.2f}")
+        print(f"  Estimated fitted cost: ${summary['total_cost']:.2f}")
 
     if not summary["all_available"]:
         print("\nWarning: Some parts are not available or have insufficient stock.")
@@ -599,6 +604,7 @@ def output_availability_csv(result) -> None:
             "Unit Price",
             "Extended Price",
             "Error",
+            "Order Quantity Needed",
         ]
     )
 
@@ -618,6 +624,7 @@ def output_availability_csv(result) -> None:
                 item.unit_price or "",
                 item.extended_price or "",
                 item.error or "",
+                item.stock_demand,
             ]
         )
 

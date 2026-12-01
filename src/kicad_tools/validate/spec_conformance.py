@@ -174,9 +174,6 @@ def check_spec_conformance(
 ) -> DRCResults:
     """Compare ``project.kct`` requirements to the routed board."""
     results = DRCResults()
-    for rule_id in SPEC_CONFORMANCE_RULE_IDS:
-        results.rules_checked_by_rule[rule_id] = 1
-    results.rules_checked = len(SPEC_CONFORMANCE_RULE_IDS)
     if pcb_path is None:
         return results
     spec = _load(pcb_path)
@@ -203,6 +200,7 @@ def check_spec_conformance(
         want_w, want_h = _mm(dims.get("width")), _mm(dims.get("height"))
         have = _board_size(pcb)
         if want_w is not None and want_h is not None and have is not None:
+            results.rules_checked_by_rule["spec_conformance_dimensions"] = 1
             tol = DIMENSION_TOLERANCE_MM
             direct = abs(have[0] - want_w) <= tol and abs(have[1] - want_h) <= tol
             rotated = abs(have[0] - want_h) <= tol and abs(have[1] - want_w) <= tol
@@ -222,6 +220,8 @@ def check_spec_conformance(
         layers = mfg.layers or {}
         count = len(pcb.copper_layers)
         preferred, maximum = layers.get("preferred"), layers.get("max")
+        if preferred is not None or maximum is not None:
+            results.rules_checked_by_rule["spec_conformance_layers"] = 1
         if preferred is not None and count != preferred:
             add(
                 "spec_conformance_layers",
@@ -253,6 +253,7 @@ def check_spec_conformance(
             values = [v for v in values if v]
             if floor is None or not values:
                 continue
+            results.rules_checked_by_rule[rule_id] = 1
             routed = min(values)
             if routed < floor - MIN_TOLERANCE_MM:
                 add(
@@ -264,14 +265,17 @@ def check_spec_conformance(
                     floor,
                 )
 
-        if mfg.target_fab and resolved_mfr and mfg.target_fab != resolved_mfr:
-            add(
-                "spec_conformance_target_fab",
-                "warning",
-                f"project.kct target_fab is {mfg.target_fab!r} but kct check resolved "
-                f"{resolved_mfr!r}",
-                None,
-                None,
-            )
+        if mfg.target_fab and resolved_mfr:
+            results.rules_checked_by_rule["spec_conformance_target_fab"] = 1
+            if mfg.target_fab != resolved_mfr:
+                add(
+                    "spec_conformance_target_fab",
+                    "warning",
+                    f"project.kct target_fab is {mfg.target_fab!r} but kct check resolved "
+                    f"{resolved_mfr!r}",
+                    None,
+                    None,
+                )
 
+    results.rules_checked = sum(results.rules_checked_by_rule.values())
     return results

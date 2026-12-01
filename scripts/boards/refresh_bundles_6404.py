@@ -163,7 +163,9 @@ class BundleConfig:
     check_reports: tuple[str, ...] = ("output/manufacturing/check-report.json",)
     #: Board-relative copies of the schematic-parity native DRC report on the
     #: saved fills (board 04): must be finding-free; rewritten only when its
-    #: findings change, so a rerun keeps the committed ``date``.
+    #: findings change, so a rerun keeps the committed ``date``.  The comparison
+    #: runs against the board's own root schematic and is refused when kicad-cli
+    #: skips it or writes no complete report (Issue #10764).
     parity_drc_reports: tuple[str, ...] = ()
     #: When set, the re-plot swaps just these ``gerbers/gerbers.zip`` members for
     #: a fresh plot, instead of a whole ``kct export`` (board 04, Issue #7357).
@@ -549,23 +551,53 @@ def stage_refill(staged: Path, cfg: rr.BoardConfig) -> dict:
 
 # --------------------------------------------------------------------------- stage 3
 def _is_zone_clearance(violation: dict) -> bool:
-    return violation.get("type") == "clearance" and any(
-        item.get("description", "").startswith("Zone ") for item in violation.get("items", [])
+    # ``items`` is only inspected for the zone match, never counted: an entry
+    # without its usual shape is not a zone item, not a crash.
+    items = violation.get("items", [])
+    return (
+        violation.get("type") == "clearance"
+        and isinstance(items, list)
+        and any(
+            isinstance(item, dict)
+            and isinstance(item.get("description"), str)
+            and item["description"].startswith("Zone ")
+            for item in items
+        )
     )
 
 
 def saved_fill_findings(report: dict) -> dict[str, int]:
-    """Error, zone-clearance and unconnected counts of a no-refill DRC report."""
-    violations = report.get("violations", [])
+    """Error, zone-clearance and unconnected counts of a no-refill DRC report.
+
+    Both arrays must be present: a report without one is an incomplete run, not
+    a clean board (Issue #10823).  Every violation must be an object, so a
+    malformed entry is refused rather than counted or crashing the gate.
+    """
+    for key in ("violations", "unconnected_items"):
+        if not isinstance(report.get(key), list):
+            raise GateFailure(f"kicad-cli DRC (saved fills) report has no {key} array")
+    for index, violation in enumerate(report["violations"]):
+        if not isinstance(violation, dict):
+            raise GateFailure(
+                f"kicad-cli DRC (saved fills) report violations[{index}] is not an object"
+            )
+    violations = report["violations"]
     return {
         "errors": sum(1 for v in violations if v.get("severity") == "error"),
         "zone_clearance": sum(1 for v in violations if _is_zone_clearance(v)),
-        "unconnected": len(report.get("unconnected_items", [])),
+        "unconnected": len(report["unconnected_items"]),
     }
 
 
 def gate_saved_fill_drc(staged: Path, cfg: rr.BoardConfig) -> bytes:
-    """Native DRC on the *saved* fills (no ``--refill-zones``): must be clean."""
+    """Native DRC on the *saved* fills (no ``--refill-zones``): must be clean.
+
+    Refused unless kicad-cli affirmatively ran it (Issue #10823): a non-zero
+    exit, or a report that is not a complete DRC report, is no evidence of a
+    clean board however few findings it lists.
+    """
+    from kicad_tools.drc.geometric import describe_returncode, read_kicad_cli_json_report
+
     with tempfile.TemporaryDirectory(prefix="refresh-bundles-drc-") as tmp:
         work = _fill_context(staged / cfg.routed_pcb, Path(tmp) / "board")
         report = Path(tmp) / "native-drc.json"
@@ -582,10 +614,18 @@ def gate_saved_fill_drc(staged: Path, cfg: rr.BoardConfig) -> bytes:
                 str(report),
             ]
         )
-        if not report.is_file():
-            raise GateFailure(f"kicad-cli DRC (saved fills) did not run: {proc.stderr}")
-        data = report.read_bytes()
-    counts = saved_fill_findings(json.loads(data))
+        # This command omits --exit-code-violations, so even findings return zero.
+        failure = "kicad-cli DRC (saved fills) did not produce a complete report"
+        detail = proc.stderr.strip()[-500:]
+        if proc.returncode:
+            reason = describe_returncode(proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
+            raise GateFailure(f"{failure}: {reason}" + (f": {detail}" if detail else ""))
+        try:
+            data = read_kicad_cli_json_report(report)
+        except ValueError as exc:
+            raise GateFailure(f"{failure}: {exc}" + (f": {detail}" if detail else "")) from exc
+        raw = report.read_bytes()
+    counts = saved_fill_findings(data)
     log(
         f"  gate kicad-cli DRC (saved fills, no refill): {counts['errors']} error(s), "
         f"{counts['zone_clearance']} zone clearance, {counts['unconnected']} unconnected"
@@ -595,30 +635,76 @@ def gate_saved_fill_drc(staged: Path, cfg: rr.BoardConfig) -> bytes:
             f"saved zone fills fail native DRC without --refill-zones ({counts}); refusing to "
             "publish a bundle plotted from stale fills"
         )
-    return data
+    return raw
 
 
 def parity_drc_findings(report: dict) -> dict[str, int]:
     """Violation, unconnected and schematic-parity counts of a parity DRC report."""
+    for key in ("violations", "unconnected_items", "schematic_parity"):
+        if not isinstance(report.get(key), list):
+            raise GateFailure(f"kicad-cli DRC report has no {key} array")
     return {
-        "violations": len(report.get("violations", [])),
-        "unconnected": len(report.get("unconnected_items", [])),
-        "parity": len(report.get("schematic_parity", [])),
+        "violations": len(report["violations"]),
+        "unconnected": len(report["unconnected_items"]),
+        "parity": len(report["schematic_parity"]),
     }
+
+
+def parity_finding_types(findings: list[dict]) -> str:
+    """``type=count`` per kind of schematic-parity finding, sorted (empty when none)."""
+    types: dict[str, int] = {}
+    for index, finding in enumerate(findings):
+        kind = finding.get("type") if isinstance(finding, dict) else None
+        if not isinstance(kind, str) or not kind.strip():
+            raise GateFailure(
+                f"kicad-cli DRC report schematic_parity[{index}] lacks a nonempty finding type"
+            )
+        types[kind] = types.get(kind, 0) + 1
+    return ", ".join(f"{kind}={count}" for kind, count in sorted(types.items()))
+
+
+def _parity_stage(staged: Path, cfg: rr.BoardConfig, destination: Path) -> Path:
+    """The staged routed PCB beside its root schematic, under the board's name.
+
+    ``kicad-cli pcb drc --schematic-parity`` takes no schematic argument: it
+    reads ``<pcb-stem>.kicad_sch`` next to the board.  A root sheet named after
+    the project (``stm32_devboard.kicad_sch``) is never that, so the shared
+    ``stage_pcb_for_parity`` (Issue #7147) mirrors the board folder -- the
+    checked project and rules, the local library tables, symbol libraries and
+    sub-sheets -- with ``cfg.schematic`` under the routed PCB's stem.  Returns
+    the staged PCB path inside *destination*.
+    """
+    from kicad_tools.cli.runner import stage_pcb_for_parity
+
+    schematic = staged / cfg.schematic
+    if not schematic.is_file():
+        raise GateFailure(
+            f"{cfg.schematic}: the root schematic the parity gate compares the routed PCB "
+            "against is missing"
+        )
+    destination.mkdir(parents=True, exist_ok=True)
+    return stage_pcb_for_parity(staged / cfg.routed_pcb, schematic, destination)
 
 
 def gate_parity_drc(staged: Path, cfg: rr.BoardConfig, bundle: BundleConfig) -> None:
     """Schematic-parity native DRC on the saved fills: must report nothing (board 04).
 
-    Writes ``bundle.parity_drc_reports`` only when the findings differ from the
-    committed copy (kicad-cli stamps a wall-clock ``date``).
+    The comparison runs against the board's own root schematic, project and
+    rules (``_parity_stage``) and is refused unless kicad-cli affirmatively ran
+    it: when it cannot fetch the schematic netlist it says so, exits 0 and
+    writes ``"schematic_parity": []`` -- the array a clean board gets too
+    (Issue #10764: staged without its root sheet, this gate read that skip as
+    ``0 parity``).  Writes ``bundle.parity_drc_reports`` only when the findings
+    differ from the committed copy (kicad-cli stamps a wall-clock ``date``).
     """
     from kicad_tools.cli.kicad_toolchain import finalize_native_drc_report
+    from kicad_tools.cli.runner import parity_skipped_in_output
+    from kicad_tools.drc.geometric import describe_returncode, read_kicad_cli_json_report
 
     with tempfile.TemporaryDirectory(prefix="refresh-bundles-parity-") as tmp:
-        work = _fill_context(staged / cfg.routed_pcb, Path(tmp) / "board")
+        work = _parity_stage(staged, cfg, Path(tmp) / "board")
         report = Path(tmp) / "native-drc.json"
-        run(
+        proc = run(
             [
                 "kicad-cli",
                 "pcb",
@@ -635,17 +721,36 @@ def gate_parity_drc(staged: Path, cfg: rr.BoardConfig, bundle: BundleConfig) -> 
                 str(work),
             ]
         )
-        if not report.is_file():
-            raise GateFailure("kicad-cli DRC (schematic parity) did not run")
+        # This command omits --exit-code-violations, so even findings return zero.
+        failure = "kicad-cli DRC (schematic parity) did not produce a complete report"
+        detail = proc.stderr.strip()[-500:]
+        if proc.returncode:
+            reason = describe_returncode(proc.returncode, stdout=proc.stdout, stderr=proc.stderr)
+            raise GateFailure(f"{failure}: {reason}" + (f": {detail}" if detail else ""))
+        try:
+            data = read_kicad_cli_json_report(report)
+        except ValueError as exc:
+            raise GateFailure(f"{failure}: {exc}" + (f": {detail}" if detail else "")) from exc
+        if parity_skipped_in_output(proc.stdout, proc.stderr):
+            raise GateFailure(
+                "kicad-cli skipped the schematic parity check (it could not fetch the "
+                f"schematic netlist from {cfg.schematic}); an empty parity array is not a "
+                "clean board"
+            )
+        counts = parity_drc_findings(data)
+        types = parity_finding_types(data["schematic_parity"])
         data = finalize_native_drc_report(report)  # Issue #6962: refuses lib findings
         raw = report.read_bytes()
-    counts = parity_drc_findings(data)
+    found = f" ({types})" if types else ""
     log(
         f"  gate kicad-cli DRC (schematic parity): {counts['violations']} violation(s), "
-        f"{counts['unconnected']} unconnected, {counts['parity']} parity"
+        f"{counts['unconnected']} unconnected, {counts['parity']} parity{found}"
     )
     if any(counts.values()):
-        raise GateFailure(f"native DRC (schematic parity) is not clean ({counts})")
+        raise GateFailure(
+            f"native DRC (schematic parity) is not clean ({counts})"
+            + (f": parity findings {types}" if types else "")
+        )
     for target in bundle.parity_drc_reports:
         path = staged / target
         if not path.is_file():
@@ -936,14 +1041,94 @@ def stage_replot(
     return written
 
 
+#: Exit statuses of a check that ran to completion: ``0`` is a pass and ``2``
+#: measured findings.  ``kct check`` and board 04's ``check_manufacturing.py``
+#: share the ``check`` exit ladder; anything else, including a signal, is a
+#: checker that did not finish (Issue #10823).
+CHECK_COMPLETED_EXITS = (0, 2)
+
+
+def check_claims_pass(data: dict) -> bool:
+    """Whether a check report says the board passed, as each producer records it.
+
+    ``kct check`` writes its ``verdict``.  A board-local check script records
+    none and exits on ``meta_checks.overall`` (board 04), so its report claims
+    a pass only with no errors and no warnings under a PASSED rollup.
+    """
+    verdict = data.get("verdict")
+    if verdict is not None:
+        return verdict == "pass"
+    summary, meta = data.get("summary", {}), data.get("meta_checks")
+    return (
+        isinstance(summary, dict)
+        and summary.get("errors") == 0
+        and summary.get("warnings") == 0
+        and isinstance(meta, dict)
+        and meta.get("overall") == "PASSED"
+    )
+
+
+def completed_check_report(report: Path, proc: subprocess.CompletedProcess, label: str) -> bytes:
+    """``report``'s bytes once they describe a check that ran to completion.
+
+    Refuses a checker that exited outside ``CHECK_COMPLETED_EXITS`` however
+    complete the file it left looks, a file that is missing or not a check
+    report (a ``summary`` object and a ``violations`` array), and an exit ``2``
+    run whose report claims a pass.
+    """
+    failure = f"{label} did not produce a complete report"
+    detail = proc.stderr.strip()[-500:]
+    tail = f": {detail}" if detail else ""
+    if proc.returncode not in CHECK_COMPLETED_EXITS:
+        status = (
+            f"was killed by signal {-proc.returncode}"
+            if proc.returncode < 0
+            else f"exited with status {proc.returncode}"
+        )
+        raise GateFailure(f"{failure}: the check {status}{tail}")
+    try:
+        raw = report.read_bytes()
+    except FileNotFoundError:
+        raise GateFailure(f"{label} did not produce a report{tail}") from None
+    except OSError as exc:
+        raise GateFailure(f"{failure}: unreadable ({exc}){tail}") from exc
+    if not raw.strip():
+        raise GateFailure(f"{failure}: the report is empty{tail}")
+    try:
+        data = json.loads(raw.decode("utf-8-sig"))
+    except UnicodeDecodeError as exc:
+        raise GateFailure(f"{failure}: the report is not valid UTF-8{tail}") from exc
+    except ValueError as exc:
+        raise GateFailure(f"{failure}: the report is not valid JSON (truncated?){tail}") from exc
+    if (
+        not isinstance(data, dict)
+        or not isinstance(data.get("summary"), dict)
+        or not isinstance(data.get("violations"), list)
+    ):
+        raise GateFailure(
+            f"{failure}: not a check report (no summary object or violations array){tail}"
+        )
+    if proc.returncode == 2 and check_claims_pass(data):
+        raise GateFailure(
+            f"{failure}: the check exited with status 2 (findings measured) but the report "
+            "claims a pass"
+        )
+    return raw
+
+
 def run_check_report(staged: Path, cfg: rr.BoardConfig) -> bytes:
     """Run the bundle's ``kct check`` (board-relative path, so reproducible); return the report.
 
     A board with a ``check_script`` (board 04) runs that instead, as its gate does.
+    The report is returned only when it describes a check that ran to completion
+    (:func:`completed_check_report`); one that measured findings still is, so
+    ``publish_blocked`` (Issue #10662) and the ``--check`` comparison (Issue
+    #10692) keep reading it.
     """
     with tempfile.TemporaryDirectory(prefix="refresh-bundles-check-") as tmp:
         report = Path(tmp) / "check.json"
         if cfg.check_script is not None:
+            label = cfg.check_script
             command = [
                 sys.executable,
                 str(staged / cfg.check_script),
@@ -952,6 +1137,7 @@ def run_check_report(staged: Path, cfg: rr.BoardConfig) -> bytes:
             ]
             env = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
         else:
+            label = "kct check"
             command = rr.kct(
                 "check",
                 cfg.routed_pcb,
@@ -963,10 +1149,8 @@ def run_check_report(staged: Path, cfg: rr.BoardConfig) -> bytes:
                 str(report),
             )
             env = None
-        run(command, cwd=staged, env=env)
-        if not report.is_file():
-            raise GateFailure("the check did not produce a report")
-        return report.read_bytes()
+        proc = run(command, cwd=staged, env=env)
+        return completed_check_report(report, proc, label)
 
 
 def stage_check_report(staged: Path, cfg: rr.BoardConfig, bundle: BundleConfig) -> None:

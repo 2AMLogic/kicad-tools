@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -224,6 +225,10 @@ class PlacementSession:
     - Commit or rollback changes atomically
     - Get suggestions for component placement
 
+    Instances are safe to share between threads: every public method takes a
+    per-session lock for its whole body, so a hypothetical move evaluated by one
+    caller is never observed by another (issue #11072).
+
     Example:
         >>> session = PlacementSession(pcb)
         >>> result = session.query_move("C1", 45.0, 32.0)
@@ -253,6 +258,9 @@ class PlacementSession:
         self.pcb = pcb
         self.constraints = constraints or ConstraintManager()
         self._fixed_refs = set(fixed_refs or [])
+
+        # Serialises every public method; re-entrant because apply_move calls query_move
+        self._lock = threading.RLock()
 
         # Create optimizer from PCB for physics/scoring
         self._optimizer = PlacementOptimizer.from_pcb(pcb, fixed_refs=list(self._fixed_refs))
@@ -493,81 +501,88 @@ class PlacementSession:
         Returns:
             MoveResult with impact analysis including DRC delta
         """
-        comp = self._optimizer.get_component(ref)
-        if not comp:
+        with self._lock:
+            comp = self._optimizer.get_component(ref)
+            if not comp:
+                return MoveResult(
+                    success=False,
+                    error_message=f"Component '{ref}' not found",
+                )
+
+            if comp.fixed or ref in self._fixed_refs:
+                return MoveResult(
+                    success=False,
+                    error_message=f"Component '{ref}' is fixed and cannot be moved",
+                )
+
+            # Store original state
+            old_x, old_y, old_rot = comp.x, comp.y, comp.rotation
+            new_rot = rotation if rotation is not None else old_rot
+
+            # Check DRC impact using incremental engine (preview only)
+            drc_delta = self._drc_engine.check_move(ref, x, y)
+
+            # Capture the "before" state BEFORE the hypothetical move is applied (#7099)
+            old_state = self._capture_state()
+            old_violations = old_state.violations
+            before_pins = self._net_pin_positions(self._get_affected_nets(ref))
+            before_crossings = self._count_crossings()
+
+            # Temporarily apply the move for placement violations
+            comp.x, comp.y, comp.rotation = x, y, new_rot
+            comp.update_pin_positions()
+
+            # Check placement violations after move
+            new_violations = self._check_violations()
+
+            # Calculate which violations are new vs resolved
+            old_violation_set = {(v.type, v.description) for v in old_violations}
+            new_violation_set = {(v.type, v.description) for v in new_violations}
+
+            truly_new = [
+                v for v in new_violations if (v.type, v.description) not in old_violation_set
+            ]
+            resolved = [
+                v for v in old_violations if (v.type, v.description) not in new_violation_set
+            ]
+
+            # Calculate score delta
+            new_score = self._compute_score()
+            score_delta = new_score - old_state.score
+
+            # Estimate routing impact
+            routing_impact = self._estimate_routing_impact(ref, before_pins, before_crossings)
+
+            # Get affected components
+            affected = self._get_affected_components(ref)
+
+            # Restore original state
+            comp.x, comp.y, comp.rotation = old_x, old_y, old_rot
+            comp.update_pin_positions()
+
+            # Check for warnings
+            warnings = []
+            if routing_impact.estimated_length_change_mm > 5.0:
+                warnings.append(
+                    f"Move increases routing length by {routing_impact.estimated_length_change_mm:.1f}mm"
+                )
+            if truly_new:
+                warnings.append(f"Move creates {len(truly_new)} new placement violation(s)")
+            if drc_delta.new_violations:
+                warnings.append(
+                    f"Move creates {len(drc_delta.new_violations)} new DRC violation(s)"
+                )
+
             return MoveResult(
-                success=False,
-                error_message=f"Component '{ref}' not found",
+                success=True,
+                new_violations=truly_new,
+                resolved_violations=resolved,
+                affected_components=affected,
+                routing_impact=routing_impact,
+                score_delta=score_delta,
+                warnings=warnings,
+                drc_delta=drc_delta,
             )
-
-        if comp.fixed or ref in self._fixed_refs:
-            return MoveResult(
-                success=False,
-                error_message=f"Component '{ref}' is fixed and cannot be moved",
-            )
-
-        # Store original state
-        old_x, old_y, old_rot = comp.x, comp.y, comp.rotation
-        new_rot = rotation if rotation is not None else old_rot
-
-        # Check DRC impact using incremental engine (preview only)
-        drc_delta = self._drc_engine.check_move(ref, x, y)
-
-        # Capture the "before" state BEFORE the hypothetical move is applied (#7099)
-        old_state = self._capture_state()
-        old_violations = old_state.violations
-        before_pins = self._net_pin_positions(self._get_affected_nets(ref))
-        before_crossings = self._count_crossings()
-
-        # Temporarily apply the move for placement violations
-        comp.x, comp.y, comp.rotation = x, y, new_rot
-        comp.update_pin_positions()
-
-        # Check placement violations after move
-        new_violations = self._check_violations()
-
-        # Calculate which violations are new vs resolved
-        old_violation_set = {(v.type, v.description) for v in old_violations}
-        new_violation_set = {(v.type, v.description) for v in new_violations}
-
-        truly_new = [v for v in new_violations if (v.type, v.description) not in old_violation_set]
-        resolved = [v for v in old_violations if (v.type, v.description) not in new_violation_set]
-
-        # Calculate score delta
-        new_score = self._compute_score()
-        score_delta = new_score - old_state.score
-
-        # Estimate routing impact
-        routing_impact = self._estimate_routing_impact(ref, before_pins, before_crossings)
-
-        # Get affected components
-        affected = self._get_affected_components(ref)
-
-        # Restore original state
-        comp.x, comp.y, comp.rotation = old_x, old_y, old_rot
-        comp.update_pin_positions()
-
-        # Check for warnings
-        warnings = []
-        if routing_impact.estimated_length_change_mm > 5.0:
-            warnings.append(
-                f"Move increases routing length by {routing_impact.estimated_length_change_mm:.1f}mm"
-            )
-        if truly_new:
-            warnings.append(f"Move creates {len(truly_new)} new placement violation(s)")
-        if drc_delta.new_violations:
-            warnings.append(f"Move creates {len(drc_delta.new_violations)} new DRC violation(s)")
-
-        return MoveResult(
-            success=True,
-            new_violations=truly_new,
-            resolved_violations=resolved,
-            affected_components=affected,
-            routing_impact=routing_impact,
-            score_delta=score_delta,
-            warnings=warnings,
-            drc_delta=drc_delta,
-        )
 
     def apply_move(
         self,
@@ -588,47 +603,48 @@ class PlacementSession:
         Returns:
             MoveResult with impact analysis and DRC delta
         """
-        # First query to check validity
-        result = self.query_move(ref, x, y, rotation)
-        if not result.success:
+        with self._lock:
+            # First query to check validity
+            result = self.query_move(ref, x, y, rotation)
+            if not result.success:
+                return result
+
+            comp = self._optimizer.get_component(ref)
+            if not comp:
+                return MoveResult(success=False, error_message=f"Component '{ref}' not found")
+
+            # Save state for undo
+            self.history.append(self._capture_state())
+
+            # Record the move
+            old_x, old_y, old_rot = comp.x, comp.y, comp.rotation
+            new_rot = rotation if rotation is not None else old_rot
+
+            move = Move(
+                ref=ref,
+                old_x=old_x,
+                old_y=old_y,
+                old_rotation=old_rot,
+                new_x=x,
+                new_y=y,
+                new_rotation=new_rot,
+            )
+            self.pending_moves.append(move)
+
+            # Apply the move to optimizer
+            comp.x, comp.y, comp.rotation = x, y, new_rot
+            comp.update_pin_positions()
+
+            # Apply the move to DRC engine and get actual delta
+            drc_delta = self._drc_engine.apply_move(ref, x, y)
+
+            # Record DRC history
+            self._drc_history.append((f"move:{ref}", drc_delta))
+
+            # Update result with actual DRC delta (not preview)
+            result.drc_delta = drc_delta
+
             return result
-
-        comp = self._optimizer.get_component(ref)
-        if not comp:
-            return MoveResult(success=False, error_message=f"Component '{ref}' not found")
-
-        # Save state for undo
-        self.history.append(self._capture_state())
-
-        # Record the move
-        old_x, old_y, old_rot = comp.x, comp.y, comp.rotation
-        new_rot = rotation if rotation is not None else old_rot
-
-        move = Move(
-            ref=ref,
-            old_x=old_x,
-            old_y=old_y,
-            old_rotation=old_rot,
-            new_x=x,
-            new_y=y,
-            new_rotation=new_rot,
-        )
-        self.pending_moves.append(move)
-
-        # Apply the move to optimizer
-        comp.x, comp.y, comp.rotation = x, y, new_rot
-        comp.update_pin_positions()
-
-        # Apply the move to DRC engine and get actual delta
-        drc_delta = self._drc_engine.apply_move(ref, x, y)
-
-        # Record DRC history
-        self._drc_history.append((f"move:{ref}", drc_delta))
-
-        # Update result with actual DRC delta (not preview)
-        result.drc_delta = drc_delta
-
-        return result
 
     def undo(self) -> bool:
         """
@@ -637,26 +653,27 @@ class PlacementSession:
         Returns:
             True if undo was performed, False if no history
         """
-        if not self.history:
-            return False
+        with self._lock:
+            if not self.history:
+                return False
 
-        # Restore previous state
-        state = self.history.pop()
-        for ref, (x, y, rot) in state.positions.items():
-            comp = self._optimizer.get_component(ref)
-            if comp:
-                comp.x, comp.y, comp.rotation = x, y, rot
-                comp.update_pin_positions()
+            # Restore previous state
+            state = self.history.pop()
+            for ref, (x, y, rot) in state.positions.items():
+                comp = self._optimizer.get_component(ref)
+                if comp:
+                    comp.x, comp.y, comp.rotation = x, y, rot
+                    comp.update_pin_positions()
 
-        # Remove the last pending move and put the component back in the
-        # incremental DRC engine too, so DRC counts do not go stale.
-        if self.pending_moves:
-            move = self.pending_moves.pop()
-            self._drc_engine.apply_move(move.ref, move.old_x, move.old_y)
-            if self._drc_history:
-                self._drc_history.pop()
+            # Remove the last pending move and put the component back in the
+            # incremental DRC engine too, so DRC counts do not go stale.
+            if self.pending_moves:
+                move = self.pending_moves.pop()
+                self._drc_engine.apply_move(move.ref, move.old_x, move.old_y)
+                if self._drc_history:
+                    self._drc_history.pop()
 
-        return True
+            return True
 
     def commit(self) -> PCB:
         """
@@ -665,29 +682,31 @@ class PlacementSession:
         Returns:
             Updated PCB object
         """
-        # Write optimizer positions to PCB
-        self._optimizer.write_to_pcb(self.pcb)
+        with self._lock:
+            # Write optimizer positions to PCB
+            self._optimizer.write_to_pcb(self.pcb)
 
-        # Clear pending state
-        self.pending_moves.clear()
-        self.history.clear()
-        self._initial_state = self._capture_state()
-        self._initial_score = self._compute_score()
+            # Clear pending state
+            self.pending_moves.clear()
+            self.history.clear()
+            self._initial_state = self._capture_state()
+            self._initial_score = self._compute_score()
 
-        return self.pcb
+            return self.pcb
 
     def rollback(self) -> None:
         """Discard all pending moves and restore initial state."""
-        # Restore initial positions
-        for ref, (x, y, rot) in self._initial_state.positions.items():
-            comp = self._optimizer.get_component(ref)
-            if comp:
-                comp.x, comp.y, comp.rotation = x, y, rot
-                comp.update_pin_positions()
+        with self._lock:
+            # Restore initial positions
+            for ref, (x, y, rot) in self._initial_state.positions.items():
+                comp = self._optimizer.get_component(ref)
+                if comp:
+                    comp.x, comp.y, comp.rotation = x, y, rot
+                    comp.update_pin_positions()
 
-        # Clear pending state
-        self.pending_moves.clear()
-        self.history.clear()
+            # Clear pending state
+            self.pending_moves.clear()
+            self.history.clear()
 
     def get_suggestions(
         self,
@@ -709,76 +728,78 @@ class PlacementSession:
         Returns:
             List of placement suggestions, sorted by score (best first)
         """
-        comp = self._optimizer.get_component(ref)
-        if not comp:
-            return []
+        with self._lock:
+            comp = self._optimizer.get_component(ref)
+            if not comp:
+                return []
 
-        suggestions = []
-        grid_step = 2.5  # mm
-        current_score = self._compute_score()
+            suggestions = []
+            grid_step = 2.5  # mm
+            current_score = self._compute_score()
 
-        # Save current position
-        orig_x, orig_y, orig_rot = comp.x, comp.y, comp.rotation
+            # Save current position
+            orig_x, orig_y, orig_rot = comp.x, comp.y, comp.rotation
 
-        # Grid search
-        for dx in range(-int(search_radius), int(search_radius) + 1, int(grid_step)):
-            for dy in range(-int(search_radius), int(search_radius) + 1, int(grid_step)):
-                if dx == 0 and dy == 0:
-                    continue
+            # Grid search
+            for dx in range(-int(search_radius), int(search_radius) + 1, int(grid_step)):
+                for dy in range(-int(search_radius), int(search_radius) + 1, int(grid_step)):
+                    if dx == 0 and dy == 0:
+                        continue
 
-                dist = math.sqrt(dx * dx + dy * dy)
-                if dist > search_radius:
-                    continue
+                    dist = math.sqrt(dx * dx + dy * dy)
+                    if dist > search_radius:
+                        continue
 
-                new_x = orig_x + dx
-                new_y = orig_y + dy
+                    new_x = orig_x + dx
+                    new_y = orig_y + dy
 
-                # Try position
-                comp.x, comp.y = new_x, new_y
-                comp.update_pin_positions()
-
-                # Check if valid (inside boundary, no severe overlaps)
-                if not self._optimizer.board_outline.contains_point(comp.position()):
-                    comp.x, comp.y = orig_x, orig_y
+                    # Try position
+                    comp.x, comp.y = new_x, new_y
                     comp.update_pin_positions()
-                    continue
 
-                # Compute score
-                score = self._compute_score()
-                score_delta = score - current_score
+                    # Check if valid (inside boundary, no severe overlaps)
+                    if not self._optimizer.board_outline.contains_point(comp.position()):
+                        comp.x, comp.y = orig_x, orig_y
+                        comp.update_pin_positions()
+                        continue
 
-                # Only suggest improvements
-                if score_delta < 0:
-                    suggestions.append(
-                        PlacementSuggestion(
-                            x=new_x,
-                            y=new_y,
-                            rotation=orig_rot,
-                            score=-score_delta,  # Positive = improvement
-                            rationale=f"Reduces score by {-score_delta:.3f}",
+                    # Compute score
+                    score = self._compute_score()
+                    score_delta = score - current_score
+
+                    # Only suggest improvements
+                    if score_delta < 0:
+                        suggestions.append(
+                            PlacementSuggestion(
+                                x=new_x,
+                                y=new_y,
+                                rotation=orig_rot,
+                                score=-score_delta,  # Positive = improvement
+                                rationale=f"Reduces score by {-score_delta:.3f}",
+                            )
                         )
-                    )
 
-        # Restore position
-        comp.x, comp.y, comp.rotation = orig_x, orig_y, orig_rot
-        comp.update_pin_positions()
+            # Restore position
+            comp.x, comp.y, comp.rotation = orig_x, orig_y, orig_rot
+            comp.update_pin_positions()
 
-        # Sort by score (best improvements first) and limit
-        suggestions.sort(key=lambda s: s.score, reverse=True)
-        return suggestions[:num_suggestions]
+            # Sort by score (best improvements first) and limit
+            suggestions.sort(key=lambda s: s.score, reverse=True)
+            return suggestions[:num_suggestions]
 
     def get_status(self) -> dict:
         """Get current session status."""
-        current_state = self._capture_state()
-        return {
-            "pending_moves": len(self.pending_moves),
-            "history_depth": len(self.history),
-            "current_score": round(current_state.score, 4),
-            "initial_score": round(self._initial_score, 4),
-            "score_change": round(current_state.score - self._initial_score, 4),
-            "violations": len(current_state.violations),
-            "components": len(self._optimizer.components),
-        }
+        with self._lock:
+            current_state = self._capture_state()
+            return {
+                "pending_moves": len(self.pending_moves),
+                "history_depth": len(self.history),
+                "current_score": round(current_state.score, 4),
+                "initial_score": round(self._initial_score, 4),
+                "score_change": round(current_state.score - self._initial_score, 4),
+                "violations": len(current_state.violations),
+                "components": len(self._optimizer.components),
+            }
 
     def get_drc_summary(self) -> dict:
         """Get current DRC state summary.
@@ -791,70 +812,73 @@ class PlacementSession:
             - trend: Recent trend (improving, worsening, stable)
             - session_delta: Change since session start
         """
-        # Get current violations from DRC engine
-        current_violations = self._drc_engine.get_current_violations()
-        current_count = len(current_violations)
+        with self._lock:
+            # Get current violations from DRC engine
+            current_violations = self._drc_engine.get_current_violations()
+            current_count = len(current_violations)
 
-        # Count by severity
-        by_severity: dict[str, int] = {}
-        for v in current_violations:
-            severity = v.severity or "error"
-            by_severity[severity] = by_severity.get(severity, 0) + 1
+            # Count by severity
+            by_severity: dict[str, int] = {}
+            for v in current_violations:
+                severity = v.severity or "error"
+                by_severity[severity] = by_severity.get(severity, 0) + 1
 
-        # Count by type
-        by_type: dict[str, int] = {}
-        for v in current_violations:
-            by_type[v.rule_id] = by_type.get(v.rule_id, 0) + 1
+            # Count by type
+            by_type: dict[str, int] = {}
+            for v in current_violations:
+                by_type[v.rule_id] = by_type.get(v.rule_id, 0) + 1
 
-        # Calculate trend from recent history
-        trend = "stable"
-        if len(self._drc_history) >= 3:
-            recent = self._drc_history[-3:]
-            net_change = sum(delta.net_change for _, delta in recent)
-            if net_change < -1:
-                trend = "improving"
-            elif net_change > 1:
-                trend = "worsening"
+            # Calculate trend from recent history
+            trend = "stable"
+            if len(self._drc_history) >= 3:
+                recent = self._drc_history[-3:]
+                net_change = sum(delta.net_change for _, delta in recent)
+                if net_change < -1:
+                    trend = "improving"
+                elif net_change > 1:
+                    trend = "worsening"
 
-        # Session delta
-        session_delta = {
-            "initial": self._initial_drc_count,
-            "current": current_count,
-            "change": current_count - self._initial_drc_count,
-        }
+            # Session delta
+            session_delta = {
+                "initial": self._initial_drc_count,
+                "current": current_count,
+                "change": current_count - self._initial_drc_count,
+            }
 
-        return {
-            "total_violations": current_count,
-            "by_severity": by_severity,
-            "by_type": by_type,
-            "trend": trend,
-            "session_delta": session_delta,
-        }
+            return {
+                "total_violations": current_count,
+                "by_severity": by_severity,
+                "by_type": by_type,
+                "trend": trend,
+                "session_delta": session_delta,
+            }
 
     def get_component_position(self, ref: str) -> dict | None:
         """Get current position of a component."""
-        comp = self._optimizer.get_component(ref)
-        if not comp:
-            return None
-        return {
-            "ref": ref,
-            "x": round(comp.x, 3),
-            "y": round(comp.y, 3),
-            "rotation": round(comp.rotation, 1),
-            "fixed": comp.fixed or ref in self._fixed_refs,
-        }
-
-    def list_components(self) -> list[dict]:
-        """List all components with their current positions."""
-        return [
-            {
-                "ref": comp.ref,
+        with self._lock:
+            comp = self._optimizer.get_component(ref)
+            if not comp:
+                return None
+            return {
+                "ref": ref,
                 "x": round(comp.x, 3),
                 "y": round(comp.y, 3),
                 "rotation": round(comp.rotation, 1),
-                "fixed": comp.fixed or comp.ref in self._fixed_refs,
-                "width": round(comp.width, 3),
-                "height": round(comp.height, 3),
+                "fixed": comp.fixed or ref in self._fixed_refs,
             }
-            for comp in sorted(self._optimizer.components, key=lambda c: c.ref)
-        ]
+
+    def list_components(self) -> list[dict]:
+        """List all components with their current positions."""
+        with self._lock:
+            return [
+                {
+                    "ref": comp.ref,
+                    "x": round(comp.x, 3),
+                    "y": round(comp.y, 3),
+                    "rotation": round(comp.rotation, 1),
+                    "fixed": comp.fixed or comp.ref in self._fixed_refs,
+                    "width": round(comp.width, 3),
+                    "height": round(comp.height, 3),
+                }
+                for comp in sorted(self._optimizer.components, key=lambda c: c.ref)
+            ]

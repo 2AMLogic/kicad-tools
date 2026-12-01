@@ -22,10 +22,16 @@ def test_reviewed_project_keeps_clearance_and_via_floors_when_emitting_factory_r
     import json
 
     from kicad_tools.manufacturers import get_profile
-    from kicad_tools.manufacturers.project_generator import merge_project_rules
+    from kicad_tools.manufacturers.project_generator import (
+        is_kct_owned_project,
+        merge_project_rules,
+    )
 
     project = json.loads((ROOT / "authored-source/sdram_demo.kicad_pro").read_text())
     assert project["text_variables"]["KCT_PRESERVE_BOARD_RULES"] == "1"
+    # The recipe generated these seven classes. An invalid ownership stamp
+    # makes their clearances designer minima and drops the pad-attachment rules.
+    assert is_kct_owned_project(project)
     merge_project_rules(project, get_profile("jlcpcb").get_design_rules(layers=6))
     rules = project["board"]["design_settings"]["rules"]
     default = next(c for c in project["net_settings"]["classes"] if c["name"] == "Default")
@@ -35,6 +41,198 @@ def test_reviewed_project_keeps_clearance_and_via_floors_when_emitting_factory_r
     assert default["clearance"] >= 0.15
     assert default["via_diameter"] >= 0.5
     assert default["via_drill"] >= 0.2
+
+
+BOARD = ROOT.parent
+ROUTED = BOARD / "output/matchgroup_test_routed.kicad_pcb"
+# The reviewed classes of all 55 nets (Issue #10451).
+REVIEWED_CLASSES = {
+    "SDRAM_BYTE0": (*(f"DQ{i}" for i in range(8)), "LDQM"),
+    "SDRAM_BYTE1": (*(f"DQ{i}" for i in range(8, 16)), "UDQM"),
+    "SDRAM_ADDRESS": (*(f"A{i}" for i in range(12)), "BA0", "BA1"),
+    "SDRAM_COMMAND": ("SDNWE", "SDNRAS", "SDNCAS", "SDNE1", "SDCKE1", "SDCLK"),
+    "SWD_CLOCK": ("SWCLK",),
+    "AUX_POWER": ("+5V", "+3V3", "+3V3_A", "GND", "VCAP1", "VCAP2"),
+    "AUX": (
+        "BOOT0",
+        "NRST",
+        "SWDIO",
+        "SWO",
+        "UART_TX",
+        "UART_RX",
+        "LED_PASS",
+        "LED_PASS_A",
+        "LED_FAIL",
+        "LED_FAIL_A",
+    ),
+}
+
+
+def _sidecar():
+    """The sidecar the validator checks under, resolved onto board net names."""
+    import json
+
+    from kicad_tools.router.rules import net_class_map_from_dict
+
+    sidecar = ROOT / "authored-source/net_class_map.json"
+    return net_class_map_from_dict(json.loads(sidecar.read_text()))
+
+
+def _stage_reviewed_rules(tmp_path):
+    """``validate.check``'s first write: the routed candidate under the authored project."""
+    import shutil
+
+    candidate = tmp_path / "checked.kicad_pcb"
+    shutil.copy2(ROUTED, candidate)
+    authored = ROOT / "authored-source/sdram_demo.kicad_pro"
+    shutil.copy2(authored, candidate.with_suffix(".kicad_pro"))
+    validate = load("validate")
+    validate.write_reviewed_rules(candidate, ROOT / "authored-source/net_class_map.json")
+    return validate, candidate
+
+
+def test_reviewed_widths_resolve_before_the_first_zone_fill(tmp_path):
+    import json
+
+    import pytest
+
+    from kicad_tools.core.project_clearance import authored_netclass_widths
+    from kicad_tools.schema.pcb import PCB
+
+    validate, candidate = _stage_reviewed_rules(tmp_path)
+    sidecar = _sidecar()
+    members = sorted(net for nets in REVIEWED_CLASSES.values() for net in nets)
+    assert sorted(sidecar) == members
+    project = json.loads(candidate.with_suffix(".kicad_pro").read_text())
+    authored = json.loads((ROOT / "authored-source/sdram_demo.kicad_pro").read_text())
+    nets = [net.name for net in PCB.load(candidate).nets.values()]
+    widths = authored_netclass_widths(project, nets)
+    source_widths = authored_netclass_widths(authored, nets)
+    for net, entry in sidecar.items():
+        reviewed = next(name for name, nets in REVIEWED_CLASSES.items() if net in nets)
+        width = 0.2 if reviewed == "AUX_POWER" else 0.18
+        assert entry.name == reviewed
+        assert entry.trace_width == width
+        # No pad escape narrows below its class, so none declares a neck.
+        assert entry.neck_trace_width is None
+        assert widths[net].source_class == reviewed
+        assert widths[net].width == pytest.approx(width)
+        assert source_widths[net] == widths[net]
+    assert validate.class_width_errors(candidate, sidecar) == []
+    # The published routed sidecars are these same rules (refresh_bundles_6404
+    # refuses evidence checked under any other).
+    for suffix in (".kicad_pro", ".kicad_dru"):
+        assert candidate.with_suffix(suffix).read_bytes() == ROUTED.with_suffix(suffix).read_bytes()
+
+
+def test_reviewed_widths_survive_constraint_re_emission(tmp_path):
+    from kicad_tools.core.sexp_file import load_design_rules
+    from kicad_tools.manufacturers import get_profile
+    from kicad_tools.manufacturers.project_generator import (
+        dedupe_net_classes,
+        write_drc_constraints,
+    )
+
+    validate, candidate = _stage_reviewed_rules(tmp_path)
+    written = {
+        suffix: candidate.with_suffix(suffix).read_bytes()
+        for suffix in (".kicad_pro", ".kicad_dru")
+    }
+    # The later ``kct check --emit-drc-constraints`` write, on the validated fill.
+    write_drc_constraints(
+        candidate,
+        get_profile("jlcpcb").get_design_rules(layers=6),
+        manufacturer_id="jlcpcb",
+        layers=6,
+        write_dru=True,
+        net_classes=dedupe_net_classes(
+            validate.router_net_classes(candidate, ROOT / "authored-source/net_class_map.json")
+        ),
+    )
+    for suffix, data in written.items():
+        assert candidate.with_suffix(suffix).read_bytes() == data
+    assert validate.class_width_errors(candidate, _sidecar()) == []
+    # KiCad applies the last matching track-width rule. Check the signal
+    # floor and the overriding power floor after the manufacturer's rewrite.
+    width_rules = []
+    for rule in load_design_rules(candidate.with_suffix(".kicad_dru")).find_children("rule"):
+        constraint = rule.find_child("constraint")
+        if constraint.get_string(0) == "track_width":
+            condition = rule.find_child("condition")
+            width_rules.append(
+                (condition.get_string(0) if condition else None, constraint["min"].get_string(0))
+            )
+    assert width_rules[-2:] == [(None, "0.180mm"), ("A.NetClass == 'AUX_POWER'", "0.200mm")]
+
+
+def test_class_width_errors_name_the_net_whose_class_width_drifted(tmp_path):
+    from kicad_tools.router.rules import NetClassRouting
+
+    validate, candidate = _stage_reviewed_rules(tmp_path)
+    sidecar = _sidecar()
+    drifted = dict(sidecar, GND=NetClassRouting(name="AUX_POWER", trace_width=0.18))
+    assert validate.class_width_errors(candidate, drifted) == [
+        "GND: project class 'AUX_POWER' track_width 0.200mm but the sidecar declares 0.180mm"
+    ]
+    assert validate.class_width_errors(candidate, {}) == []
+
+
+def test_committed_copper_meets_its_reviewed_class_width():
+    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.validate.rules.base import DRC_TOLERANCE
+    from kicad_tools.validate.rules.netclass_agreement import (
+        NETCLASS_AGREEMENT_RULE_IDS,
+        check_netclass_agreement,
+    )
+
+    sidecar = _sidecar()
+    pcb = PCB.load(ROUTED)
+    results = check_netclass_agreement(ROUTED, pcb, sidecar)
+    assert results.violations == []
+    assert set(results.rules_checked_by_rule) == set(NETCLASS_AGREEMENT_RULE_IDS)
+    for path in (ROOT / "authored-source/sdram_demo.kicad_pcb", ROUTED):
+        board = PCB.load(path)
+        names = {number: net.name for number, net in board.nets.items()}
+        aux_widths = set()
+        for segment in (*board.segments, *board.arcs):
+            net = names[segment.net_number]
+            rule = sidecar[net]
+            assert segment.width + DRC_TOLERANCE >= rule.trace_width, (path.name, net)
+            if rule.name.startswith("SDRAM_") or rule.name == "SWD_CLOCK":
+                assert segment.width == 0.18, net
+            elif rule.name == "AUX":
+                aux_widths.add(segment.width)
+        assert aux_widths == {0.18, 0.2}
+
+
+def test_agreement_rule_flags_a_narrow_trunk_segment(tmp_path):
+    """A too-narrow non-escape segment must fail the agreement rule (Issue #10451)."""
+    import re
+    import shutil
+
+    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.validate.rules.netclass_agreement import (
+        RULE_TRACK_WIDTH_MISMATCH,
+        check_netclass_agreement,
+    )
+
+    sidecar = _sidecar()
+    assert sidecar["DQ0"].neck_trace_width is None
+    narrowed = tmp_path / "checked.kicad_pcb"
+    shutil.copy2(ROUTED, narrowed)
+    shutil.copy2(ROUTED.with_suffix(".kicad_pro"), narrowed.with_suffix(".kicad_pro"))
+    text, count = re.subn(
+        r'(\(segment\s+\(start [^)]+\)\s+\(end [^)]+\)\s+\(width )0\.18(\)\s+\(layer "In2\.Cu"\)\s+\(net "DQ0"\))',
+        r"\g<1>0.16\g<2>",
+        narrowed.read_text(),
+        count=1,
+    )
+    assert count == 1
+    narrowed.write_text(text)
+    results = check_netclass_agreement(narrowed, PCB.load(narrowed), sidecar)
+    assert [v.rule_id for v in results.violations] == [RULE_TRACK_WIDTH_MISMATCH]
+    assert results.violations[0].nets == ("DQ0",)
+    assert "narrowest 0.160mm" in results.violations[0].message
 
 
 def test_clock_relative_budget_cannot_hide_behind_individually_matched_groups():
@@ -388,7 +586,7 @@ def test_external_load_gate_and_report_scope(tmp_path, monkeypatch):
     validate = load("validate")
     source = tmp_path / "source"
     source.mkdir()
-    for suffix in (".kicad_pcb", ".kicad_pro", ".kicad_sch"):
+    for suffix in (".kicad_pcb", ".kicad_pro", ".kicad_dru", ".kicad_sch"):
         (source / f"sdram_demo{suffix}").write_text("synthetic test source")
     (source / "circuit.json").write_text('{"pin_nets": {}}')
     segment = NS(layer="In3.Cu", width=0.2, start=(0, 0), end=(105, 0), uuid="trace", net_name="A0")

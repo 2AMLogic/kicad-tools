@@ -568,6 +568,50 @@ at that git revision, so sidecars next to the board come along. The diff also
 lists coverage changes. It exits 2 when NEW introduces error findings, or
 warnings under `--strict`.
 
+### Component body envelopes (Issue #11232)
+
+KiCad's `courtyards_overlap` only compares courtyards with each other, so a
+courtyard the footprint author drew too small passes even when the fitted
+part is bigger than it (a Nichicon LGU2E471MELB with a 31.5 mm maximum sleeve
+under a 30.50 mm authored circle, with the body centre 5 mm off the pin-1
+origin). An optional `.body_envelopes.json` sidecar next to the board declares
+each part's real maximum body, and `kct check` reports, per ref, how far the
+authored courtyard falls short of containing it plus a placement allowance:
+
+```json
+{
+  "version": 1,
+  "envelopes": [
+    {
+      "ref": "C1",
+      "shape": "circle",
+      "center_mm": [0.0, 5.0],
+      "diameter_mm": 31.5,
+      "allowance_mm": 0.25,
+      "drawing": "Nichicon e-LGU p.1"
+    }
+  ]
+}
+```
+
+`center_mm` is in the footprint's authored (library) frame; the rule applies
+the footprint's rotation and the back-side mirror, so one declaration serves a
+part however it is placed, and the reported shortfall is the limiting one (the
+nearest side of the courtyard). Only `circle` is judged. Findings:
+
+- `body_envelope_shortfall` (error): the courtyard is short by `actual_value`
+  mm; `closest_locations[0]` (JSON) is the limiting point on the courtyard.
+  The message cites the `drawing`.
+- `body_envelope_unverifiable` (warning): the entry was not judged -- an
+  unsupported `shape`, a `ref` not on the board, or a footprint with no
+  resolvable `F.CrtYd`/`B.CrtYd`. Never reported as a pass.
+- `body_envelope_summary` (info): `N declared / M evaluated` with the
+  per-outcome counts, so "nothing declared" cannot read as "all pass".
+
+`--body-envelopes PATH` overrides the sidecar path (an explicit malformed file
+is a hard error; a malformed auto-discovered one is ignored with a warning).
+With no sidecar the `body_envelope` category is `skipped:no_body_envelopes_declared`.
+
 ### Coverage: unknown is not pass
 
 The JSON report has a `coverage` map with one entry per check category. Each
@@ -589,6 +633,10 @@ evaluate the board. Examples:
   `(attr ... allow_missing_courtyard)` on a part with no body. Footprints with
   no pads, `board_only` footprints and the `MountingHole:`, `Fiducial:` and
   `NetTie:` libraries are exempt (Issue #7204).
+- `body_envelope` with `body_envelope_unverifiable (N declared envelope(s))`:
+  N declared body envelopes were never compared with their courtyard (each
+  also gets a `body_envelope_unverifiable` warning). See [Component body
+  envelopes](#component-body-envelopes-issue-11232).
 
 `skipped` means the check did not apply, for example because nothing was
 declared to verify or it was deselected. The table output prints every
@@ -660,6 +708,41 @@ Danger/Warning/Good edges between them are unknown; inner layers and other
 stackups have no recorded observation and get no warning. The threshold and its
 provenance are the optional `trace_width` entry of `4layer_1oz` in
 `src/kicad_tools/manufacturers/data/jlcpcb.yaml` (`dfm_thresholds`, issue #10173).
+
+### JLCPCB heavy inner copper: a recognised construction binds to its own DFM entry
+
+JLCPCB's stackup selector lists four-layer 1.6 mm builds with 2 oz outer copper
+and 1 oz or 2 oz **inner** copper (`JLC041621-3313`, `JLC041622-3313`). Their
+finished inner copper is thinner than the order weight (0.030 mm = 0.86 oz and
+0.061 mm = 1.74 oz), so the weight-keyed DFM table never matched them and
+`kct check --mfr jlcpcb` reported `incomplete`. Rounding 1.74 oz to the nearest
+offered weight would be wrong: it would apply the 2 oz / 0.5 oz process's floors
+to a different build.
+
+Instead, an entry may carry `construction: <factory id>` and is then resolved
+**only** for a board whose explicit stackup *is* that construction: the same
+comparison `kct export --stackup-id` makes (1.6 mm nominal, every layer's
+thickness and each dielectric's permittivity). `kct check` and `kct export`
+recognise the construction from the board; no flag is needed. A 70/61 µm board
+that is not the construction (another prepreg, another thickness, no explicit
+stackup) still reports `incomplete`. The check receipt's
+`copper_weights.dfm_table` and the export manifest's `ordered_copper` name the
+construction, the resolved entry and how it was resolved (`construction` or
+`weight`); the manifest's `ordered_copper.dfm_table` carries the same entry key.
+Ampacity and impedance keep reading the finished copper; only the DFM and export
+receipts carry the nominal order weights and the construction name.
+
+The two entries (`4layer_2oz_inner1oz`, `4layer_2oz_inner2oz`, table v5) are
+sourced from JLCPCB's capability page and copper-weight guide, captured on
+2026-11-30 into `tests/fixtures/fab_dfm_parity/jlcpcb_*_2026-11-30.json`. Outer
+and inner floors are separate: `trace_spacing` is the outer floor and
+`inner_trace_spacing` the inner one, so the 2/2 build's inner layers are held to
+the 2 oz spacing (0.15 mm) while the 2/1 build's stay at the 1 oz figure. The
+page's *same-net* track spacing (0.25 mm) is recorded as `same_net_spacing`, a
+separate label from the unlike-net gaps the clearance rules measure; an entry
+without it says the distinction is unsourced. `annular_ring_via` is left out of
+these entries because today's page states the via as a hole/diameter pair, not a
+ring; the receipt lists it under `unsourced` and the profile floor stands.
 
 ## Python API: Get Manufacturer Rules
 

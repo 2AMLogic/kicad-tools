@@ -582,9 +582,14 @@ def _purchasing_terminals(terminals: Any) -> list[dict[str, Any]]:
     return assignments
 
 
+def export_document_digest(document: dict[str, Any]) -> str:
+    """Bind an export to the document it froze: the purchasing list or the harness wire list."""
+    return _digest(_json(document))
+
+
 def purchasing_export_digest(document: dict[str, Any]) -> str:
     """Bind an export to its original purchasing rows."""
-    return _digest(_json(document))
+    return export_document_digest(document)
 
 
 def parse_purchasing_list(

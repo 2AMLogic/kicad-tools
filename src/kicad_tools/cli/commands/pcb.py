@@ -2,6 +2,7 @@
 
 import contextlib
 import json
+import math
 import stat
 import sys
 from pathlib import Path
@@ -39,7 +40,21 @@ def _sheet_reporters(
         for key in ("blocking_branches", "loop_branches"):
             if out.get(key):
                 out[key] = [
-                    {**b, "start": sheet(b["start"]), "end": sheet(b["end"])} for b in out[key]
+                    {
+                        **b,
+                        "start": sheet(b["start"]),
+                        "end": sheet(b["end"]),
+                        **(
+                            {
+                                "barrels": [
+                                    {**v, "position": sheet(v["position"])} for v in b["barrels"]
+                                ]
+                            }
+                            if b.get("barrels")
+                            else {}
+                        ),
+                    }
+                    for b in out[key]
                 ]
         return out
 
@@ -97,6 +112,8 @@ def run_pcb_command(args) -> int:
             dry_run=args.dry_run,
             drc=args.drc,
             fmt=args.format,
+            circuit=args.circuit,
+            force=args.force,
         )
 
     pcb_path = Path(args.pcb)
@@ -253,6 +270,8 @@ def run_pcb_command(args) -> int:
 
     elif args.pcb_command == "padmap":
         sub_argv = [str(pcb_path), "padmap"]
+        if getattr(args, "pin_info", False):
+            sub_argv.append("--pin-info")
         if args.format != "text":
             sub_argv.extend(["--format", args.format])
         if getattr(args, "ref", None):
@@ -1016,6 +1035,10 @@ def _prune(args, pcb_path: Path, files: contextlib.ExitStack) -> int:
                 step.stats["segments_removed"]
                 or step.stats.get("vias_removed", 0)
                 or step.stats["ends_snapped"]
+                # A stub is copper added (issue #8259); count it as a change so
+                # a pass that only centres overlap-held ends is written and
+                # re-planned (issue #10819).
+                or step.stats.get("stubs_added", 0)
             )
             if dry_run or not step_changed or (not step.drc_verified and not unverified):
                 break
@@ -1033,6 +1056,7 @@ def _prune(args, pcb_path: Path, files: contextlib.ExitStack) -> int:
         res.stats["segments_removed"]
         or res.stats.get("vias_removed", 0)
         or res.stats["ends_snapped"]
+        or res.stats.get("stubs_added", 0)
     )
     # Compare the full run, including every fixed-point pass, to the original.
     # Publish this exact staged serialization only once the census has succeeded.
@@ -1091,7 +1115,7 @@ def _prune(args, pcb_path: Path, files: contextlib.ExitStack) -> int:
     region_sheet = _sheet(region[:2]) + _sheet(region[2:]) if region else None
 
     def _net(p) -> dict[str, Any]:
-        return {
+        out = {
             "net": p.net_name or p.net_number,
             "segments_removed": len(p.remove),
             "vias_removed": len(p.remove_vias),
@@ -1102,6 +1126,12 @@ def _prune(args, pcb_path: Path, files: contextlib.ExitStack) -> int:
             ],
             **({"reject_reason": p.reject_reason} if p.reject_reason else {}),
         }
+        if p.remove_vias:
+            # Issue #10819: the layer transfers a cut takes, for review.
+            out["removed_vias"] = [
+                {"at": _sheet(p.via_centres[i])} for i in p.remove_vias if i in p.via_centres
+            ]
+        return out
 
     def _sheet_uncut_loop(u: dict[str, Any]) -> dict[str, Any]:
         """One uncut-loop entry, re-quoted at sheet positions (#8954)."""
@@ -1123,6 +1153,8 @@ def _prune(args, pcb_path: Path, files: contextlib.ExitStack) -> int:
             out["segment_ends"] = [
                 {"a": _sheet(e["a"]), "b": _sheet(e["b"]), "layer": e["layer"]} for e in ends
             ]
+            if "vias" in out:  # the layer transfers a selected-net cut takes (#10819)
+                out["vias"] = [_sheet(v) for v in out["vias"]]
         return out
 
     result: dict[str, Any] = {
@@ -1165,12 +1197,15 @@ def _prune(args, pcb_path: Path, files: contextlib.ExitStack) -> int:
         print(f"  Ends snapped:     {res.stats['ends_snapped']:,}")
         for n in result["nets"]:
             stub_note = f", +{len(n['stubs_added'])} stub" if n["stubs_added"] else ""
+            via_note = f", -{n['vias_removed']} via" if n["vias_removed"] else ""
             print(
                 f"    {n['net']}: -{n['segments_removed']} seg, "
-                f"{n['ends_snapped']} snapped{stub_note}"
+                f"{n['ends_snapped']} snapped{stub_note}{via_note}"
             )
             for st in n["stubs_added"]:
                 print(f"      stub {st['layer']} {st['start']} -> {st['end']} w={st['width']}")
+            for v in n.get("removed_vias", []):
+                print(f"      via removed at {v['at']}")
         for n in result["rejected_by_drc"]:
             why = n.get("reject_reason") or "edit would add DRC violations"
             print(f"    {n['net']}: kept ({why})")
@@ -1190,6 +1225,8 @@ def _prune(args, pcb_path: Path, files: contextlib.ExitStack) -> int:
             )
             for segment in u["segments"]:
                 print(f"      {segment}")
+            for v in u.get("vias", []):
+                print(f"      via {v}")
 
     if not dry_run and changed and not res.drc_verified and not unverified:
         return refuse(
@@ -1608,6 +1645,78 @@ def _run_reinforce_list_wires(args, pcb_path: Path, net_name: str | None) -> int
     return 0
 
 
+def _run_reinforce_fitted_centerline(args, pcb_path: Path, net_name: str | None) -> int:
+    """``pcb reinforce --fitted-centerline``: export each wire's fitted span (#11192).
+
+    Recovers every wire from the board artwork exactly as ``kct check``'s
+    wire-run rule does and prints the fitted centreline between its anchor
+    holes, so export and checker cannot disagree. Writes no board and no
+    sidecar.
+    """
+    from kicad_tools.pcb.reinforcement_sidecar import (
+        fitted_centerline_export,
+        format_fitted_centerlines,
+        load_wires,
+        load_wires_if_present,
+        sidecar_path,
+    )
+    from kicad_tools.router.current_paths import (
+        discover_current_paths_sidecar,
+        load_current_path_specs,
+    )
+    from kicad_tools.schema.pcb import PCB
+
+    try:
+        pcb = PCB.load(str(pcb_path))
+    except Exception as e:  # noqa: BLE001 - surfaced to the user, exit 1
+        print(f"Error loading {pcb_path}: {e}", file=sys.stderr)
+        return 1
+    if net_name and pcb.get_net_by_name(net_name) is None:
+        print(f"Error: net {net_name!r} not found on {pcb_path}", file=sys.stderr)
+        return 1
+    explicit = getattr(args, "current_paths", None)
+    specs_path: Path | None
+    if explicit is not None:
+        specs_path = Path(explicit)
+        if not specs_path.exists():
+            print(f"Error: current-paths file not found: {specs_path}", file=sys.stderr)
+            return 1
+    else:
+        specs_path = discover_current_paths_sidecar(pcb_path)
+    specs = []
+    if specs_path is not None:
+        try:
+            specs = load_current_path_specs(specs_path)
+        except (OSError, ValueError) as e:
+            if explicit is not None:
+                print(f"Error: parsing current-paths JSON: {e}", file=sys.stderr)
+                return 1
+            print(
+                f"Warning: ignoring malformed current-paths sidecar {specs_path}: {e}",
+                file=sys.stderr,
+            )
+            specs_path = None
+    sidecar = sidecar_path(pcb_path)
+    wires = load_wires_if_present(pcb_path)
+    if sidecar.is_file() and not wires:
+        try:
+            load_wires(sidecar)
+        except (OSError, ValueError) as e:
+            reason = str(e).removeprefix(f"{sidecar}: ")
+            print(f"Warning: ignoring unreadable reinforcement sidecar: {reason}", file=sys.stderr)
+    doc = {
+        "board": str(pcb_path),
+        "sidecar": str(sidecar) if sidecar.is_file() else None,
+        "current_paths": str(specs_path) if specs_path is not None else None,
+        **fitted_centerline_export(pcb, specs, wires, net_name),
+    }
+    if getattr(args, "format", "text") == "json":
+        print(json.dumps(doc, indent=2))
+    else:
+        print(format_fitted_centerlines(doc))
+    return 0
+
+
 def _run_reinforce_adopt(args, pcb_path: Path, net_name: str | None) -> int:
     """``pcb reinforce --adopt``: record wires already on the board (#9419).
 
@@ -1692,7 +1801,11 @@ def _run_reinforce_command(args, pcb_path: Path) -> int:
     from kicad_tools.core.package_publication import PublicationBusy
     from kicad_tools.pcb.reinforcement_sidecar import reinforce_publication
 
-    if getattr(args, "list_wires", False) or getattr(args, "dry_run", False):
+    if (
+        getattr(args, "list_wires", False)
+        or getattr(args, "fitted_centerline", False)
+        or getattr(args, "dry_run", False)
+    ):
         return _reinforce(args, pcb_path, lambda: None)
     output = getattr(args, "output", None)
     dest = pcb_path if getattr(args, "adopt", False) or not output else Path(output)
@@ -1726,6 +1839,8 @@ def _reinforce(args, pcb_path: Path, verify_source: Callable[[], None]) -> int:
     net_name = getattr(args, "net", None)
     if getattr(args, "list_wires", False):
         return _run_reinforce_list_wires(args, pcb_path, net_name)
+    if getattr(args, "fitted_centerline", False):
+        return _run_reinforce_fitted_centerline(args, pcb_path, net_name)
     if getattr(args, "adopt", False):
         return _run_reinforce_adopt(args, pcb_path, net_name)
     if not net_name:
@@ -2384,6 +2499,55 @@ def _run_current_paths_audit_command(args, pcb_path: Path) -> int:
             "min_width_parallel_group": found.parallel_group,
         }
 
+    def _branch_run(segments) -> dict[str, Any]:
+        """One rail arm or the spur of a branch proof: its copper, in sheet coordinates."""
+        return {
+            "layers": sorted({s.layer for s in segments}),
+            "min_width_mm": round(min((s.width for s in segments), default=0.0), 4),
+            "length_mm": round(sum(math.dist(s.start, s.end) for s in segments), 4),
+            "segments": [
+                {
+                    "layer": s.layer,
+                    "start": _sheet(s.start),
+                    "end": _sheet(s.end),
+                    "width": s.width,
+                }
+                for s in segments
+            ],
+        }
+
+    def _branch_proof_fields(resolution) -> dict[str, Any]:
+        """How a conservative branch check was proved, or that none was (#10799).
+
+        The takeoff and every piece of checked copper -- each rail arm into
+        the takeoff, then the unique spur -- so a reader can see what the
+        ``resolved`` status rests on. ``branch_proof`` is ``null`` for every
+        path that was not proved this way.
+        """
+        proof = resolution.branch_proof
+        if proof is None:
+            return {"branch_check": resolution.spec.branch_check, "branch_proof": None}
+        return {
+            "branch_check": resolution.spec.branch_check,
+            "branch_proof": {
+                "takeoff": _sheet(proof.takeoff),
+                "takeoff_layer": proof.takeoff_layer,
+                "arms": [_branch_run(arm) for arm in proof.arms],
+                "spur": _branch_run(proof.spur),
+            },
+        }
+
+    def _branch_run_text(segments) -> str:
+        run = f"{len(segments)} segment(s), "
+        run += f"{sum(math.dist(s.start, s.end) for s in segments):.2f} mm"
+        if not segments:
+            return run
+        widths = " + ".join(
+            f"{layer} {min(s.width for s in segments if s.layer == layer):.3f}mm"
+            for layer in sorted({s.layer for s in segments})
+        )
+        return f"{widths}, {run}"
+
     result: dict[str, Any] = {
         "input": str(pcb_path),
         "current_paths": current_paths_arg,
@@ -2416,6 +2580,7 @@ def _run_current_paths_audit_command(args, pcb_path: Path) -> int:
                 "segment_count": len(r.segments),
                 "length_mm": round(r.length_mm, 4),
                 **_min_width_fields(r),
+                **_branch_proof_fields(r),
                 "layer_changes": [
                     {
                         "position": _sheet(c.position),
@@ -2483,6 +2648,20 @@ def _run_current_paths_audit_command(args, pcb_path: Path) -> int:
                     f"sized for {thermal.description}, "
                     f"reinforcement_eligible={r.spec.reinforcement_eligible}"
                 )
+                if r.branch_proof is not None:
+                    proof = r.branch_proof
+                    tx, ty = _sheet(proof.takeoff)
+                    print(
+                        f"      branch check ({r.spec.branch_check}): takeoff at "
+                        f"({tx:.3f}, {ty:.3f}) on {proof.takeoff_layer}"
+                    )
+                    for index, arm in enumerate(proof.arms, start=1):
+                        print(f"        rail arm {index}: {_branch_run_text(arm)}")
+                    print(f"        spur: {_branch_run_text(proof.spur)}")
+                    print(
+                        "      each rail arm and the spur is judged alone at the full "
+                        "declared current"
+                    )
                 if thermal.assumption:
                     print(f"      assumption: {thermal.assumption}")
                 narrowest = r.min_width

@@ -6,8 +6,11 @@ Small synthetic boards only: no full-board regeneration, no compute launch.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import json
+import sys
 import time
+from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
@@ -21,6 +24,7 @@ ZONE = (
     '  (zone (net 0) (net_name "") (layer "B.Cu") (uuid "cccccccc-0000-0000-0000-000000000001") '
     "(hatch edge 0.5) (polygon (pts (xy 1 1) (xy 79 1) (xy 79 49) (xy 1 49))))\n"
 )
+BOARD07 = Path(__file__).resolve().parent.parent / "boards" / "07-matchgroup-test"
 
 
 def board(
@@ -29,15 +33,19 @@ def board(
     thickness: bool = True,
     extra: str = "",
     locked: str | None = None,
+    four_layer: bool = False,
 ) -> str:
     """A routed 80x50 board: one straight F.Cu track per net, pad to pad."""
     ids = {n: i + 1 for i, n in enumerate(nets)}
+    copper = '(0 "F.Cu" signal) (31 "B.Cu" signal)'
+    if four_layer:
+        copper = '(0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal)'
     out = [
         "(kicad_pcb",
         "  (version 20240108)",
         '  (generator "test")',
         "  (general (thickness 1.6))" if thickness else "  (general)",
-        '  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))',
+        f'  (layers {copper} (44 "Edge.Cuts" user))',
         "  (setup (pad_to_mask_clearance 0))",
         '  (net 0 "")',
     ]
@@ -591,3 +599,212 @@ class TestHostTolerantPadGate:
     def test_tolerant_gate_rejects_leg_that_closes_on_the_pad(self, gate_parts):
         make, leg, host, net = gate_parts
         assert not make(True)(leg(10.2), net, host_segments=host)
+
+
+def _load_board07_script(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+@pytest.fixture(scope="module")
+def board07_design():
+    """``boards/07-matchgroup-test/generate_design.py``, loaded as a module."""
+    with pytest.MonkeyPatch.context() as mp:
+        for stem in ("generate_pcb", "generate_schematic"):
+            mp.setitem(
+                sys.modules, stem, _load_board07_script(f"board07_{stem}", BOARD07 / f"{stem}.py")
+            )
+        yield _load_board07_script("board07_generate_design", BOARD07 / "generate_design.py")
+
+
+class TestNativeSkewRuleOptIn:
+    """Issue #10849: board 07's final retune holds TMDS_D2 to its mm rule too.
+
+    ``kct route`` emits a pair's ``.kicad_dru`` ``skew`` rule as its ps budget
+    at the slowest layer delay, a warning the scheduled ratchet counts.  The
+    shared resolver judges a warning-severity rule in ps only (#7883 Q-e), so
+    a pair over the rule yet inside the budget on F.Cu is reported achieved.
+    The recipe's pair-local map makes the retune judge both.
+
+    The fixture is two HDMI pairs of straight F.Cu legs 0.8 mm apart; TMDS_D2
+    is 0.486 mm apart in length, over its 0.4838 mm rule and inside its
+    3.36 ps budget, and shares one class object with its sibling TMDS_D1.
+    """
+
+    P, N = "TMDS_D2_P", "TMDS_D2_N"
+    SIB_P, SIB_N = "TMDS_D1_P", "TMDS_D1_N"
+    LEGS = {
+        P: (10.0, 5.0, 35.486),
+        N: (10.8, 5.0, 35.0),
+        SIB_P: (20.0, 5.0, 35.486),
+        SIB_N: (20.8, 5.0, 35.0),
+    }
+    PAIRS = [(P, N), (SIB_P, SIB_N)]
+
+    @pytest.fixture
+    def over_limit(self, tmp_path: Path, board07_design):
+        """``(recipe, class map, routed board)`` with TMDS_D2 over its rule."""
+        full = board07_design.build_net_class_map()
+        ncm = {n: full[n] for n in self.LEGS}
+        src = tmp_path / "in.kicad_pcb"
+        src.write_text(board(self.LEGS, four_layer=True))
+        return board07_design, ncm, src
+
+    def _rule_mm(self, ncm, src) -> float:
+        """The ``.kicad_dru`` ``skew`` rule ``kct route`` emits for TMDS_D2."""
+        from kicad_tools.physics.stackup import Stackup
+        from kicad_tools.schema.pcb import PCB
+        from kicad_tools.validate.diffpair_engagement import resolve_pair_skew_limits
+
+        limits = resolve_pair_skew_limits(ncm, self.P, self.N, Stackup.from_pcb(PCB.load(str(src))))
+        assert limits.kicad_skew_severity == "warning"
+        assert limits.length_cap_mm is None
+        assert limits.budget_mm_equivalent == pytest.approx(limits.kicad_skew_mm)
+        return limits.kicad_skew_mm
+
+    @staticmethod
+    def _written(path: Path, ncm) -> dict[tuple[str, str], tuple[float, float | None]]:
+        """``{(p, n): (skew mm, skew ps)}`` of a board, by the checker's own measure."""
+        from kicad_tools.schema.pcb import PCB
+        from kicad_tools.validate.diffpair_skew import derive_pair_skews
+
+        pcb = PCB.load(str(path))
+        pairs = derive_pair_skews(pcb, ncm, num_copper_layers=4)
+        return {(m.p_name, m.n_name): (m.skew_mm, m.skew_ps) for m in pairs}
+
+    def test_opt_in_tunes_the_pair_the_ordinary_retune_accepts(self, over_limit):
+        design, ncm, src = over_limit
+        rule_mm = self._rule_mm(ncm, src)
+        assert rule_mm == pytest.approx(0.4838, abs=1e-4)
+
+        ordinary = retune_pcb(
+            src,
+            src.parent / "ordinary.kicad_pcb",
+            diffpairs=self.PAIRS,
+            net_class_map=ncm,
+            keep_achieved=True,
+        )
+        (d2, _d1) = ordinary.targets
+        assert d2.before_skew_mm == pytest.approx(0.486)
+        assert d2.after_skew_ps < d2.budget_ps
+        assert d2.status == "already_satisfied"
+        assert d2.after_skew_mm == pytest.approx(0.486)
+        assert "cap" not in d2.tolerance_source
+        assert ordinary.changed_nets == []
+
+        out = src.parent / "opted.kicad_pcb"
+        opted = retune_pcb(
+            src,
+            out,
+            diffpairs=self.PAIRS,
+            net_class_map=design.native_skew_retune_map(ncm, src),
+            keep_achieved=True,
+        )
+        (d2, d1) = opted.targets
+        assert d2.tolerance_mm == pytest.approx(rule_mm)
+        assert "cap" in d2.tolerance_source
+        assert d2.achieved and d2.status == "tuned"
+        assert opted.changed_nets and set(opted.changed_nets) <= {self.P, self.N}
+        assert d2.after_skew_mm <= rule_mm and d2.after_skew_ps <= d2.budget_ps
+        mm, ps = self._written(out, ncm)[(self.P, self.N)]
+        assert mm <= rule_mm and ps <= d2.budget_ps + 1e-3
+        assert d1.after_skew_mm == pytest.approx(0.486)
+        assert d1.budget_ps == d2.budget_ps and "cap" not in d1.tolerance_source
+
+    def test_only_the_opted_pair_gets_a_copied_class(self, over_limit):
+        design, ncm, src = over_limit
+        rule_mm = self._rule_mm(ncm, src)
+        local = design.native_skew_retune_map(ncm, src)
+        assert list(local) == list(ncm)
+        for name in (self.P, self.N):
+            assert local[name] is not ncm[name]
+            assert local[name].skew_tolerance_mm == pytest.approx(rule_mm)
+            assert asdict(replace(local[name], skew_tolerance_mm=None)) == asdict(ncm[name])
+        for name in (self.SIB_P, self.SIB_N):
+            assert local[name] is ncm[name]
+        assert ncm[self.P].skew_tolerance_mm is None
+
+        from kicad_tools.router.pair_skew_target import resolve_pair_skew_target, skew_stackup
+
+        stackup = skew_stackup(src, 4)
+        assert resolve_pair_skew_target(ncm, self.P, self.N, stackup).cap_mm is None
+        assert resolve_pair_skew_target(local, self.P, self.N, stackup).cap_mm == pytest.approx(
+            rule_mm
+        )
+        sibling = resolve_pair_skew_target(local, self.SIB_P, self.SIB_N, stackup)
+        assert sibling.cap_mm is None and sibling.enforced
+
+    def test_a_pair_whose_rule_is_already_an_error_gets_no_copy(self, over_limit):
+        design, _ncm, src = over_limit
+        full = design.build_net_class_map()
+        dqs = ("DQS_P", "DQS_N")
+        from kicad_tools.physics.stackup import Stackup
+        from kicad_tools.schema.pcb import PCB
+        from kicad_tools.validate.diffpair_engagement import resolve_pair_skew_limits
+
+        limits = resolve_pair_skew_limits(full, *dqs, Stackup.from_pcb(PCB.load(str(src))))
+        assert limits.kicad_skew_severity == "error"
+        local = design.native_skew_retune_map(full, src, pairs=(dqs,))
+        assert list(local) == list(full)
+        assert all(local[name] is full[name] for name in full)
+
+    def test_pair_within_both_limits_keeps_its_copper(self, tmp_path: Path, board07_design):
+        legs = {self.P: (10.0, 5.0, 35.4), self.N: (10.8, 5.0, 35.0)}
+        full = board07_design.build_net_class_map()
+        ncm = {n: full[n] for n in legs}
+        src = tmp_path / "in.kicad_pcb"
+        src.write_text(board(legs, four_layer=True))
+        out = tmp_path / "out.kicad_pcb"
+        report = retune_pcb(
+            src,
+            out,
+            diffpairs=[(self.P, self.N)],
+            net_class_map=board07_design.native_skew_retune_map(ncm, src),
+            keep_achieved=True,
+        )
+        (target,) = report.targets
+        assert "cap" in target.tolerance_source
+        assert target.before_skew_mm == pytest.approx(0.4)
+        assert target.before_skew_mm < target.tolerance_mm
+        assert target.achieved and target.status == "already_satisfied"
+        assert report.status == "already_satisfied" and report.changed_nets == []
+        assert out.read_bytes() == src.read_bytes()
+
+    def test_unattainable_opted_pair_is_reported_under_keep_achieved(self, over_limit, monkeypatch):
+        design, ncm, src = over_limit
+        monkeypatch.setattr(Autorouter, "apply_diffpair_length_tuning", lambda self, *a, **k: {})
+        ordinary = retune_pcb(
+            src,
+            src.parent / "ordinary.kicad_pcb",
+            diffpairs=self.PAIRS,
+            net_class_map=ncm,
+            keep_achieved=True,
+        )
+        assert [t.status for t in ordinary.targets] == ["already_satisfied"] * 2
+
+        local = design.native_skew_retune_map(ncm, src)
+        out = src.parent / "out.kicad_pcb"
+        report = retune_pcb(src, out, diffpairs=self.PAIRS, net_class_map=local, keep_achieved=True)
+        by_name = {t.name: t for t in report.targets}
+        assert list(by_name) == [f"{self.SIB_P}/{self.SIB_N}", f"{self.P}/{self.N}"]
+        d2, d1 = by_name[f"{self.P}/{self.N}"], by_name[f"{self.SIB_P}/{self.SIB_N}"]
+        assert report.status == "partial"
+        assert d2.status == "unattainable" and not d2.achieved
+        assert d2.after_skew_mm == pytest.approx(0.486)
+        assert d1.status == "already_satisfied"
+        assert report.changed_nets == [] and out.read_bytes() == src.read_bytes()
+        assert report.settings["unattainable_targets"] == [f"{self.P}/{self.N}"]
+
+        with pytest.raises(RetuneError) as err:
+            retune_pcb(
+                src,
+                src.parent / "strict.kicad_pcb",
+                diffpairs=self.PAIRS,
+                net_class_map=local,
+            )
+        assert err.value.code == "unattainable"
+        assert [t.name for t in err.value.targets if not t.achieved] == [f"{self.P}/{self.N}"]
+        assert not (src.parent / "strict.kicad_pcb").exists()
