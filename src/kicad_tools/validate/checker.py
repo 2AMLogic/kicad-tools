@@ -1700,6 +1700,11 @@ class DRCChecker:
             copy = dict(record)
             copy["elements"] = elements
             copy["via_rows"] = [shifted_row(row) for row in record.get("via_rows", ())]
+            if "pulse_fusing_failures" in record:
+                copy["pulse_fusing_failures"] = [
+                    {**failure, "location": shifted(failure.get("location"))}
+                    for failure in record["pulse_fusing_failures"]
+                ]
             shifted_records.append(copy)
         return shifted_records
 

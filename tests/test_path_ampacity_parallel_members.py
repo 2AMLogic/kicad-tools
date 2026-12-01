@@ -141,6 +141,21 @@ def test_passing_rms_does_not_hide_member_pulse_fusing(tmp_path):
         assert failure["parallel_member"]
 
 
+def test_pulse_fusing_locations_follow_the_findings_frame(tmp_path, monkeypatch):
+    from kicad_tools.validate.checker import DRCChecker
+
+    monkeypatch.setattr(PCB, "board_origin", property(lambda self: (100.0, 200.0)))
+    spec = replace(SPEC, pulsed_a=100.0, duty_cycle=0.001)
+    checker = DRCChecker(_board(tmp_path), layers=len(LAYERS), current_path_specs=[spec])
+    results = checker.check_path_ampacity()
+    errors = [v for v in results.errors if "would fuse" in v.message]
+    failures = checker.path_ampacity_screenings[0]["pulse_fusing_failures"]
+    assert errors and len(failures) == len(errors)
+    assert sorted(tuple(f["location"]) for f in failures) == sorted(
+        tuple(e.location) for e in errors
+    )
+
+
 def test_segmented_flared_rails_lower_inner_member_rise(tmp_path):
     record, results = _check(_board(tmp_path, flare=True))
     assert not results.errors
