@@ -83,6 +83,25 @@ def test_warning_key_layouts():
     assert warning_key({"rule_id": "silk_over_pad", "items": ["C1", "C1-1"]}) is None
 
 
+def test_warning_key_for_findings_that_name_no_ref_or_pad():
+    """Issue #11373: a THT/SMD gap, a mask opening against copper and a track corner
+    carry no ref/pad in ``items``; like track copper they are keyed by location."""
+    gap = {"rule_id": "tht_smd_spacing", "severity": "warning", "location": [141.813, 118.95]}
+    assert warning_key(gap) == ("tht_smd_spacing", "", "@141.81/118.95")
+    assert warning_key({**gap, "rule_id": "mask_to_copper"}) == (
+        "mask_to_copper",
+        "",
+        "@141.81/118.95",
+    )
+    assert warning_key({**gap, "rule_id": "sharp_trace_corner"}) == (
+        "sharp_trace_corner",
+        "",
+        "@141.81/118.95",
+    )
+    # Without a location the finding has no identity and can never be accepted.
+    assert warning_key({"rule_id": "tht_smd_spacing", "severity": "warning"}) is None
+
+
 def test_waived_and_info_findings_are_ignored():
     known: dict = {}
     waived = {**_via_edge("R11-1"), "waived": True}
