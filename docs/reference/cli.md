@@ -48,6 +48,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `place-silk-refs` | Move readable reference designators to clear silk/pad/drill/edge collisions; `--over-holes` moves only those over a drilled hole |
 | | `fix-footprints` | Fix footprint pad spacing issues |
 | | `repair-clearance` | Repair clearance violations by nudging traces |
+| | `repair-plane-split` | Rejoin a pour that signal tracks cut into several pieces by moving a span to the other outer layer |
 | | `pipeline` | End-to-end repair pipeline for existing PCBs |
 | | `sync` | Reconcile schematic and PCB references |
 | **Manufacturing** | `bom` | Generate bill of materials |
@@ -506,6 +507,27 @@ both mask sides. Wires the sidecar already records are kept, so a re-run changes
 nothing; strips that cannot be resolved (branched, or an end with no anchor hole)
 are reported, never guessed.
 
+`kct pcb reinforce BOARD --fitted-centerline [--net NET] [--format json]`
+(Issue #11192) exports the as-installed centreline of every wire instead of
+only the sidecar's leg ends and anchors: it recovers each wire from the board's
+own solder-mask artwork exactly as `kct check`'s `wire_run_courtyard_overlap`
+rule does, and prints the fitted span between the two anchor holes -- bends
+included, hole-to-pad stubs excluded -- through the same `fitted_span()` the
+component-bore check measures, so the two cannot disagree. The JSON document is
+`{board, sidecar, current_paths, units: "mm", datum: "sheet-absolute",
+board_origin_mm, wires: [...]}` (sheet-absolute, the sidecar's frame;
+`board_origin_mm` shifts back to board-relative). Each wire carries `net`,
+`layer`, `side`, `gauge`, `diameter_mm`, `length_mm`, `anchors` (the exact hole
+centres), an ordered `centerline` of `{x, y}` points whose ends are the anchor
+holes' centres projected onto the copper centreline, and a `status`: `verified`
+(artwork recovered AND a full/adopted record matches both holes), `proposed`
+(recovered, but no record matches), or `unknown` (a record with nothing
+recovered), where `centerline`, `length_mm` and `anchors` are `null` rather
+than a straight line guessed through the recorded anchors. Nothing is written;
+`--current-paths` overrides the discovered `current_paths.json`, without a
+reinforcement-eligible path nothing is recovered and every full/adopted record
+is `unknown`.
+
 **Export preflight measurement (#10422).** `kct export` reads the Gerber archive
 it has just written back and, for a board with a wire list sidecar, adds a
 `reinforcement_clearance` entry to the package's preflight report
@@ -907,9 +929,38 @@ In `isolation.json`, each group names board nets. Each comparison expands to all
 {"groups":{"supply":["LINE","NEUTRAL"],"control":["GND"]},"comparisons":[["supply","control"]]}
 ```
 
+For an open four-terminal shunt, use `--open-shunt-faults FILE` with the routed PCB, `--standard` and `--pollution-degree`. Declare the two polarities independently. For each polarity, give the force pin and its Kelvin sense pin, their common fault potential, and the reference nets to measure. Include `<board edge>` to measure the edge at its stated reference voltage. A potential is a number in volts or an object with `min` and `max` in volts. The board edge takes a fixed potential.
+
+This example uses **synthetic 307 V fault inputs** to exercise RSH1 on the public Board 09. Save the declaration beside its schematic, or set `schematic` to a path relative to the declaration.
+
+```json
+{
+  "schematic": "usbc_pd_power.kicad_sch",
+  "shunts": [{
+    "ref": "RSH1",
+    "polarities": [
+      {"name": "input-side open", "force_pin": "1", "sense_pin": "2",
+       "sense_net": "/KELVIN_P", "fault_voltage_v": {"min": 0, "max": 307},
+       "compare_to_v": {"GND": 0, "<board edge>": 0}},
+      {"name": "output-side open", "force_pin": "4", "sense_pin": "3",
+       "sense_net": "/KELVIN_N", "fault_voltage_v": 307,
+       "compare_to_v": {"GND": 0, "<board edge>": 0}}
+    ]
+  }]
+}
+```
+
+```bash
+kct creepage usbc_pd_power.kicad_pcb --standard iec60664 --pollution-degree 2 \
+  --open-shunt-faults faults.json --format json
+```
+
+The report gives the schematic and PCB net for each pin. Optional `force_net` and `sense_net` check the caller's intended assignment. For each polarity, the checker verifies routed pad connectivity and reports gaps, governing voltages, requirements and copper or edge witnesses. An unresolved terminal or comparison makes that case return a failing gate. The other verified comparisons remain in the report. Ordinary current-path declarations supply no fault voltage.
+
 | Option | Effect |
 | --- | --- |
 | `--pair`, `--pair-groups` | Repeat either option. Explicit pairs come first, followed by group files in command-line order. Each unordered pair is measured once. The receipt names unresolved pairs and the command exits nonzero. |
+| `--open-shunt-faults` | Read the fault declaration from a JSON file. Evaluate each declared force/sense polarity against its comparison nets and optional board edge. The report includes both terminal bindings and a spacing census per polarity. |
 | `--net-class`, `--net-class-map` | Set the high-voltage class for the census (default `HV`) and optionally supply net-to-class assignments. |
 | `--min` | Set a creepage minimum in mm. When combined with a standard, the higher creepage requirement governs each pair. |
 | `--standard`, `--pollution-degree` | Select `iec60664` or `iec62368` and pollution degree 1, 2 or 3 for table-derived requirements. |
@@ -931,6 +982,8 @@ Compare the submitted copper with an upper finished trace-width model. KiCad che
 kct finished-width board.kicad_pcb --mfr jlcpcb \
   --pair RAIL RETURN --state operating=operating.json --state idle=idle.json
 ```
+
+For a Gerber cross-check, add `--upper-board` with a new path, e.g. `--upper-board inspection.kicad_pcb`, and plot the saved board with its existing zone fills. The command writes a new file even when the screen reports a spacing or branch failure. The SHA-256 of that file is recorded in `cases.upper.sha256`. The file is diagnostic artwork for inspection and comparison, not a fabrication artifact. Use the original project rules if you run additional native checks.
 
 Each voltage map uses the `kct creepage --voltage-map` format. To use one checked-in selection across states, repeat `--state` and pass `--pair-groups isolation.json` using the `groups` and `comparisons` format above. You can repeat and combine `--pair` and `--pair-groups`. Explicit pairs come first, followed by the group files in command-line order. Omit the states and both pair selectors for a physical-only screen.
 
@@ -1272,6 +1325,58 @@ board -- no error, and no new `redundant_copper` / `track_dangling` /
 failed edit is put back copper-for-copper and the tap's next landing is planned
 in its place; what remains is reported with its last reason and makes the exit
 2.
+
+---
+
+### `repair-plane-split`
+
+Repairs the `plane_split` advisory (Issue #11100): a copper pour that other
+nets' tracks cut into several pad-bearing pieces is rejoined by moving the
+shortest eligible span of a signal track to the other outer layer between two
+vias placed exactly on the span's own endpoints -- the via-centre contact
+`kct route-link` between hand-chosen vias used to miss by 0.25 mm. Nothing is
+hand-picked: the pieces are counted with the check's own machinery at the
+clearance the fill will keep (the zone's, or the project's rule for the pair
+when it is larger, so a neck under the zone's `min_thickness` is never
+planned), and the spans that cross between two pieces are tried shortest
+first. A span is refused when its track is locked, generator-owned or in a
+group, when the net is a differential pair, when a via would land on a pad or
+in a rule area, or when the via, its hole or the replacement path would crowd
+foreign copper, a hole or the board edge; the split pour must lose a piece and
+no other pour may gain one. Every transfer the geometry allows is then scored
+on a saved, refilled copy -- native DRC (violations and opens) and `kct
+check`'s own rule set with `--mfr` -- and put back when any count rises.
+If a transfer exposes a track staircase at one of its endpoints, the command
+can repair that staircase and recheck both edits together. The action's
+`staircase_cleanup` field lists the tracks removed, trimmed and added.
+
+```bash
+kct repair-plane-split board.kicad_pcb --dry-run
+kct repair-plane-split board.kicad_pcb -o board-repaired.kicad_pcb
+kct repair-plane-split board.kicad_pcb --exclude-net VBUS --format json
+```
+
+| Option | Meaning |
+|--------|---------|
+| `-o`, `--output` | Output file (default: overwrite the input). The output is refilled under the input's project rules; copy its `.kicad_pro` / `.kicad_dru` beside it to keep them |
+| `--dry-run` | Plan and report with the geometric gates only; nothing is written and no referee runs |
+| `--format` | `text` (default) or `json` |
+| `--mfr` | Manufacturer whose rules score `kct check`'s findings and size a via when the board shows none (default: `jlcpcb`) |
+| `--layers` | Copper layers for the manufacturer rules (default: the board's) |
+| `--max-transfers` | Transfers to keep at most (default: 8) |
+| `--max-span-mm` | Longest span of track one transfer moves (default: 15) |
+| `--net` | Only this signal net may be transferred (repeatable) |
+| `--exclude-net` | Never transfer this signal net (repeatable) |
+| `--no-rule-set` | Referee with native DRC only |
+| `--quiet` | Suppress the text report |
+
+The report lists every split, each transfer kept, each split left alone with
+the binding reason, the contacts of every piece before and after, and -- when
+kicad-cli ran -- the contacts of every plotted (refilled) region before and
+after plus the referee's scores, so the remaining strict findings are read
+off the same run. Without a working kicad-cli nothing is edited. Exit status
+is 0 when every split is repaired (or there was none) and 2 when splits
+remain or the board could not be refereed.
 
 ---
 
@@ -1809,6 +1914,7 @@ kct footprint <subcommand> [options]
 |------------|-------------|
 | `generate` | Generate parametric footprints |
 | `promote` | Promote repeated, edited footprint instances into a project-local library (#10903) |
+| `check-fit` | Check footprint dimensions against component drawings and fabrication-order tolerances |
 
 Pad-spacing validation and repair live in the top-level
 `kct validate-footprints` and `kct fix-footprints` commands.

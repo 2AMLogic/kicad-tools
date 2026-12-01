@@ -1198,6 +1198,17 @@ class CreepageReport:
 
     def to_dict(self) -> dict[str, Any]:
         d = self._census_dict()
+        # Several witnesses (including board and same-footprint measurements)
+        # can belong to one unordered net pair. Keep unresolved requests separate.
+        measured = set()
+        failing = set()
+        for row in self.pairs:
+            key = tuple(sorted((row.net_a, row.net_b)))
+            measured.add(key)
+            if not row.passed:
+                failing.add(key)
+        d["measured_net_pair_count"] = len(measured)
+        d["failing_measured_net_pair_count"] = len(failing)
         if self.selected_pairs is not None:
             d["diagnostic"] = {
                 "mode": "selected_pairs",

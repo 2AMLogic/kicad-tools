@@ -1376,9 +1376,7 @@ class CopperGapRepairer(DrillClearanceRepairer):
                 if policy is None
                 or (
                     "zone" not in gap.kinds
-                    and (policy.pad if "pad" in gap.kinds else policy.trace).severity_for(
-                        gap.distance
-                    )
+                    and policy.band_for(gap.layer, gap.kinds)[1].severity_for(gap.distance)
                     is not None
                 )
             }
