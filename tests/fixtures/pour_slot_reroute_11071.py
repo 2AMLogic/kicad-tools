@@ -19,10 +19,16 @@ enough to hold a floor-legal departure, so the outcome separates the two searche
 * :func:`second_run`: an ``ISP_MOSI`` track beside the only corridor that clears the slot track.  An
   approach there clears the parallel-track detector -- none of its segments need be parallel to it
   -- and still excludes the pour beside it.
+* :func:`via_held`: Board 03's far end again -- a same-net via beside ``H``'s end, not on it, so
+  KiCad joins the two by copper overlap -- with a nearer VCC junction an approach reaches without
+  touching ``H``.  :func:`bare_end` is the same without the via.
+* :func:`short_run`: an ``ISP_MOSI`` stub beside the corridor that is too short for the alongside
+  check to refuse; the parallel-track detector refuses the approach instead.
 
-Native DRC on ``BOARD`` (pinned image) reports no clearance or connectivity finding; the baseline is
-clean apart from the ``lib_footprint_issues`` a hand-written footprint always carries.  The three
-variants add tracks that end in mid-air and are meant for the stub referee only.
+Native DRC on ``BOARD`` and ``via_held`` (pinned image) reports no clearance or connectivity
+finding; the baseline is clean apart from the ``lib_footprint_issues`` a hand-written footprint
+always carries.  ``wedge``, ``sealed``, ``second_run`` and ``short_run`` add tracks that end in
+mid-air and are meant for the stub referee only.
 """
 
 from __future__ import annotations
@@ -139,5 +145,57 @@ def second_run(text: str = BOARD) -> str:
     mosi = (
         '\n\t(segment (start 11.0 9.6) (end 11.0 7.6) (width 0.2) (layer "F.Cu") (net 4)'
         ' (uuid "00000000-0000-0000-0000-000000000022"))'
+    )
+    return _swap(text, "\n)\n", mosi + "\n)\n")
+
+
+#: ``via_held``: the VCC stub rising from ``C1.1``, whose end is the junction offered first.
+NEARER = (12.0, 8.5)
+#: The via beside ``H``'s end and the B.Cu leg that lands it on the stub's vias.
+_HELD = (
+    '\n\t(segment (start 10.25 6.95) (end 12.0 7.0) (width 0.5) (layer "B.Cu") (net 1)'
+    ' (uuid "00000000-0000-0000-0000-000000000034"))'
+    '\n\t(via (at 10.25 6.95) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1)'
+    ' (uuid "00000000-0000-0000-0000-000000000032"))'
+)
+
+
+def via_held(text: str = BOARD) -> str:
+    """A same-net via beside ``M``'s far end, and a nearer VCC junction to its right.
+
+    Board 03's far end ``(41.20, 21.04)`` is held by the ``VCC`` via at ``(41.25, 21.0)``: not on
+    the end, but its copper meets the end's cap, which is how KiCad joins the two.  Here the via
+    sits 0.07 mm from ``H``'s end and a VCC stub rises from ``C1.1`` to a via of its own, so the
+    nearest junction is one an approach reaches without touching ``H`` at all.  The stub's vias
+    are joined on B.Cu so kicad-cli reports neither of them dangling.
+    """
+    extra = (
+        '\n\t(segment (start 12.0 7.0) (end 12.0 8.5) (width 0.5) (layer "F.Cu") (net 1)'
+        ' (uuid "00000000-0000-0000-0000-000000000031"))'
+        '\n\t(via (at 12.0 7.0) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1)'
+        ' (uuid "00000000-0000-0000-0000-000000000035"))'
+        '\n\t(via (at 12.0 8.5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1)'
+        ' (uuid "00000000-0000-0000-0000-000000000033"))'
+        '\n\t(segment (start 12.0 7.0) (end 12.0 8.5) (width 0.5) (layer "B.Cu") (net 1)'
+        ' (uuid "00000000-0000-0000-0000-000000000036"))' + _HELD
+    )
+    return _swap(text, "\n)\n", extra + "\n)\n")
+
+
+def bare_end(text: str = BOARD) -> str:
+    """``via_held`` without the far-end via: ``H``'s end is the approach's alone to hold."""
+    return _swap(via_held(text), _HELD, "")
+
+
+def short_run(text: str = BOARD) -> str:
+    """An ``ISP_MOSI`` stub beside the corridor, too short for the alongside check to refuse.
+
+    The approach to the junction runs 0.75 mm from the stub for its 0.6 mm: under the fill
+    threshold, over the packed gap, and less than a threshold long, so :func:`_alongside_runs`
+    passes it and the parallel-track detector refuses it, as on Board 03.
+    """
+    mosi = (
+        '\n\t(segment (start 11.4 8.3) (end 11.4 7.7) (width 0.2) (layer "F.Cu") (net 4)'
+        ' (uuid "00000000-0000-0000-0000-000000000024"))'
     )
     return _swap(text, "\n)\n", mosi + "\n)\n")

@@ -557,6 +557,33 @@ def _reduces_slots(before: list[PourSlotPair], after: list[PourSlotPair]) -> boo
     return all(_pair_key(p) in uncertain_before for p in after if p.unresolved_rules)
 
 
+def _slotted(
+    after: list[PourSlotPair],
+    before: list[PourSlotPair],
+    added: list,
+    known: Mapping[tuple, Any],
+) -> list[tuple[str, float]]:
+    """``(net, gap)`` per track a placed approach would slot a pour with.
+
+    Issue #11071.  A pair of ``after`` that is none of ``before`` and holds an
+    added segment names its other run, unless that track is already floored
+    (``known``): the search clears that one by design, and its reason says so.
+    The approach reached the junction and cleared the alongside check, so the
+    parallel-track detector is what refuses it -- Board 03's only departure
+    runs 0.71 mm under ``ISP_MOSI`` for less than the threshold's length.
+    """
+    old = {_pair_key(p) for p in before}
+    fresh = {_seg_key(s) for s in added}
+    found: list[tuple[str, float]] = []
+    for p in after:
+        if _pair_key(p) in old:
+            continue
+        for own, other in ((p.first, p.second), (p.second, p.first)):
+            if _seg_key(own) in fresh and _seg_key(other) not in known:
+                found.append((other.net_name, p.gap))
+    return found
+
+
 #: Max |sin(angle)| between two runs for them to count as parallel.
 _PARALLEL_TOL = 0.02
 
@@ -969,7 +996,9 @@ def _reroute_pad_run(
     beside the track.  Either way an approach that would run beside any
     track for longer than the threshold (:func:`_alongside_runs`) is refused
     whatever its segments' directions; that track joins the floors and the
-    junction is searched again.  The reason names what was refused.
+    junction is searched again.  The reason names what was refused: the
+    track an approach would run beside, the one the detector finds it
+    parallel to, or the far junction it would leave dangling.
 
     Returns ``([(mover, added)], score, report)`` for an accepted edit,
     ``(None, None, reason)`` when nothing passed, or ``(None, None, None)``
@@ -1167,6 +1196,7 @@ def _reroute_pad_run(
     refereed = 0
     referee_reason = None
     beside_notes: list[str] = []
+    slotted: list[tuple[str, float]] = []
     stranded = False
     for _dist, seg, raw in sites:
         # The junction as the 2-decimal route grid stores it.  A host end is
@@ -1212,8 +1242,10 @@ def _reroute_pad_run(
                 continue
             reached.add(site)
             added = _add_approach(trial, route.segments, mover)
-            if not _reduces_slots(current, _slots(trial, clearances)):
+            after = _slots(trial, clearances)
+            if not _reduces_slots(current, after):
                 trial.remove_segments(added)
+                slotted.extend(_slotted(after, current, added, floors))
                 continue
             score = _referee_score(referee, trial, (gap,))
             if score is not None and _no_worse(score, baseline):
@@ -1251,6 +1283,13 @@ def _reroute_pad_run(
         reason = "no same-net track outside every pad to join"
     if beside_notes:
         reason += "; would run beside " + ", ".join(dict.fromkeys(beside_notes))
+    if slotted:
+        by_net: dict[str, float] = {}
+        for other_net, at in slotted:
+            by_net.setdefault(other_net, at)
+        reason += "; would slot " + ", ".join(
+            f"{other_net} ({at:.2f} mm)" for other_net, at in by_net.items()
+        )
     if stranded:
         reason += f"; would leave the {net_name} track at ({far[0]:.2f}, {far[1]:.2f}) dangling"
     return None, None, reason

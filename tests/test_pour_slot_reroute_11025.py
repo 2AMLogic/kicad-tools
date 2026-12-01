@@ -14,9 +14,11 @@ Issue #11071 adds the Board 03 case beside it
 (``tests/fixtures/pour_slot_reroute_11071.py``): the search keeps the pour's
 fill threshold from the tracks the run slots a pour with, a junction sits on
 its own route grid, an approach that would run beside any track for longer
-than the threshold is refused whatever its segments' directions, and the
-original is kept with the reason when nothing passes.  The native controls
-below run on whatever ``kicad-cli`` is installed and skip without one.
+than the threshold is refused whatever its segments' directions, a far end a
+same-net via meets is not left dangling, a refusal names the track the
+detector finds an approach parallel to, and the original is kept with the
+reason when nothing passes.  The native controls below run on whatever
+``kicad-cli`` is installed and skip without one.
 """
 
 from __future__ import annotations
@@ -608,6 +610,11 @@ def test_board03_reference_geometry_is_untouched(tmp_path: Path):
         ),
         (board03.sealed, "no routable approach to the offered junctions (1 tried)"),
         (board03.second_run, "would run beside ISP_MOSI for 1.75 mm, USB_MCU_D- for 1.35 mm"),
+        (
+            board03.short_run,
+            "no slot-free approach found (reached 1 of 1 offered); would run beside USB_MCU_D- for"
+            " 1.35 mm; would slot ISP_MOSI (0.75 mm)",
+        ),
     ],
 )
 def test_board03_refusals_keep_the_original_with_the_reason(tmp_path: Path, variant, refusal):
@@ -684,6 +691,86 @@ def test_zigzag_beside_a_second_run_is_refused(tmp_path: Path, monkeypatch):
     assert "would run beside ISP_MOSI for 1.90 mm" in result.left_alone_reasons[0]
     assert not old and not new and _geometry(pcb) == _geometry(reference)
     assert len(seen) == 1  # offered once, then the second track was floored
+
+
+def _first_junction_only(monkeypatch) -> None:
+    """Offer the nearest junction alone, so the far end's own site cannot rescue an approach."""
+    from kicad_tools.router import link_router
+
+    real = link_router.junction_sites
+    monkeypatch.setattr(link_router, "junction_sites", lambda *a, **kw: real(*a, **kw)[:1])
+
+
+@pytest.mark.parametrize(("variant", "rerouted"), [(board03.via_held, 1), (board03.bare_end, 0)])
+def test_a_via_beside_the_far_end_holds_it(tmp_path: Path, monkeypatch, variant, rerouted):
+    """Board 03: KiCad joins the far end to a via its cap meets; the strand check did not."""
+    _first_junction_only(monkeypatch)
+    pcb, result, old, new = _reroute(tmp_path, _ok, text=variant(board03.BOARD))
+    if rerouted:
+        assert old == [((10.2, 10.0), (10.2, 7.0), "VCC", 0.5)]  # M alone is cut
+        assert result.rerouted == 1 and (result.pairs_before, result.pairs_after) == (1, 0)
+        assert result.reroute_reports[0].endswith("joined VCC copper at (12.00, 8.50)")
+        added = _added(pcb, new)
+        # The approach leaves H's end to the via: no added copper reaches it.
+        assert added and all(
+            _track_copper(s).distance(_point(board03.MOVER[1])) > 0.5 / 2 + 0.01 for s in added
+        )
+        assert ((10.2, 7.0), (12.0, 7.0), "VCC", 0.5) in _geometry(pcb)  # H stays
+        assert _one_island(pcb, BOARD03_PADS)
+        assert list(iter_pour_slot_pairs(pcb)) == []
+    else:
+        assert (result.rerouted, result.changed, result.left_alone) == (0, False, 1)
+        (why,) = result.left_alone_reasons
+        assert "no approach clears the slot (1 junction(s) offered)" in why
+        assert "would leave the VCC track at (10.20, 7.00) dangling" in why
+        assert not new and _geometry(pcb) == _geometry(_load(tmp_path, variant(board03.BOARD)))
+
+
+def test_an_approach_the_detector_refuses_names_its_track(tmp_path: Path):
+    """Board 03: the only departure slots ISP_MOSI, too briefly for the alongside check."""
+    pcb, result, old, new = _reroute(tmp_path, _ok, text=board03.short_run(board03.BOARD))
+    assert (result.rerouted, result.changed, result.left_alone) == (0, False, 1)
+    (why,) = result.left_alone_reasons
+    assert "no slot-free approach found (reached 1 of 1 offered)" in why
+    assert "would slot ISP_MOSI (0.75 mm)" in why
+    assert "USB_MCU_D- (" not in why  # the floored slot track is the search's own business
+    assert not old and not new and _geometry(pcb) == _geometry(_load(tmp_path, board03.short_run()))
+
+
+@needs_kicad
+@pytest.mark.parametrize(("variant", "rerouted"), [(board03.via_held, 1), (board03.bare_end, 0)])
+def test_native_via_beside_the_far_end_is_not_dangling(
+    tmp_path: Path, monkeypatch, variant, rerouted
+):
+    """kicad-cli on the saved edit: no ``track_dangling`` while the via holds ``H``'s end."""
+    from kicad_tools.cli.runner import run_refill_zones
+
+    _first_junction_only(monkeypatch)
+    text = variant(board03.BOARD)
+    pcb = _load(tmp_path, text)
+    board = tmp_path / "board.kicad_pcb"  # what _load wrote
+    rules = BoardClearanceRules.from_board(board)
+    baseline = optimize_cmd._kicad_cli_drc_counts(board, rules_from=board)
+    assert baseline is not None and baseline["unconnected"] == 0
+    assert set(baseline) <= {"lib_footprint_issues", "unconnected"}
+    referee = _native_referee(tmp_path, board)
+    result = cleanup_pour_slots(pcb, referee=referee, netclass_clearances=rules)
+    if rerouted:
+        assert result.rerouted == 1 and result.pairs_after == 0
+        assert referee.calls == [baseline, baseline]  # the approach offered first is the one kept
+        saved = tmp_path / "saved.kicad_pcb"
+        pcb.save(saved)
+        assert run_refill_zones(saved).success
+        report = _drc(saved, tmp_path, refill=False)  # the saved board, as written
+        assert _types(report) == ["lib_footprint_issues"] * 3  # H's end is not dangling
+        assert report["unconnected_items"] == []
+        report = _drc(saved, tmp_path, refill=True)  # an independent refill
+        assert _types(report) == ["lib_footprint_issues"] * 3
+        assert report["unconnected_items"] == []
+    else:
+        assert result.rerouted == 0 and result.left_alone == 1
+        assert "dangling" in result.left_alone_reasons[0]
+        assert referee.calls == [baseline]  # never offered: no kicad-cli run spent on it
 
 
 def _foreign(pcb: PCB, layer: str = "F.Cu") -> tuple[list, Any]:
@@ -790,7 +877,17 @@ def test_every_junction_goal_sits_on_its_own_route_grid(tmp_path: Path, monkeypa
 
 @pytest.mark.parametrize(
     ("variant", "rerouted"),
-    [(lambda text: text, 1), (board03.wedge, 0), (board03.sealed, 0), (board03.second_run, 0)],
+    [
+        (lambda text: text, 1),
+        (board03.wedge, 0),
+        (board03.sealed, 0),
+        (board03.second_run, 0),
+        (board03.short_run, 0),
+        (board03.via_held, 1),
+        # Every junction offered: the far end's own site is reached once the first is
+        # refused for leaving it dangling, so the original run is still replaced.
+        (board03.bare_end, 1),
+    ],
 )
 def test_cli_pass_saves_the_board03_reroute_or_the_original(
     tmp_path: Path, no_native, variant, rerouted
