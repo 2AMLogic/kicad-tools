@@ -612,6 +612,52 @@ nearest side of the courtyard). Only `circle` is judged. Findings:
 is a hard error; a malformed auto-discovered one is ignored with a warning).
 With no sidecar the `body_envelope` category is `skipped:no_body_envelopes_declared`.
 
+### Silk visibility beside a declared body (Issue #11237)
+
+`silk_under_body` and `silk_ref_obscured` compare silk with the courtyard the
+footprint author drew, so a part whose legal maximum is larger than its
+courtyard hides ink without a finding: a 17.00 mm maximum sleeve over a
+16.50 mm authored circle covers a `+` that reaches 8.35 mm from the lead
+midpoint. When a `.body_envelopes.json` sidecar is present, the
+`silkscreen` category also runs `silk_body_visibility`, which measures the
+ink an assembler must read against each declared body. The same entry gains
+two optional keys:
+
+```json
+{
+  "ref": "C1",
+  "shape": "circle",
+  "center_mm": [0.0, 5.0],
+  "diameter_mm": 17.0,
+  "allowance_mm": 0.25,
+  "drawing": "Nichicon LGU2E471MELB p.1",
+  "legends": ["TP1", "V+"],
+  "play_mm": 0.25
+}
+```
+
+Required ink is reference text on the body's side (any footprint's), the `+`
+beside pad 1 that the radial polarity detector marks, and silk text whose
+content is listed in `legends` (service, test-point and pin labels). The body
+outline and polarity hatching are body art, not required ink. The body circle
+is resolved through the same rotation and back-side mirror as the courtyard
+rule, so the result is the same however the part is placed; `play_mm` is how
+far the fitted body may shift in its plated holes, and lowers the margin by
+exactly that much. The nearest (limiting) ink is reported once per body.
+Findings:
+
+- `silk_body_visibility`: the limiting ink is covered by `actual_value` mm;
+  `items` names the ink and `<ref> (body)`, and `closest_locations[0]` (JSON)
+  is the covered point on the ink. An error under `silk_under_body_is_error`
+  (the jlcpcb profiles), a warning elsewhere.
+- `silk_body_visibility_unverifiable` (warning): the entry was not judged --
+  a non-circular `shape`, a `ref` not on the board, or no required silk on
+  the body's side. Never reported as a pass.
+- `silk_body_visibility_summary` (info): `N declared / M evaluated` with the
+  per-outcome counts and `K required inks checked`.
+
+With no sidecar the rule is a no-op.
+
 ### Coverage: unknown is not pass
 
 The JSON report has a `coverage` map with one entry per check category. Each
