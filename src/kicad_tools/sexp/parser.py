@@ -102,11 +102,8 @@ class SExp:
         "_line",
         "_column",
         # ``(start, end)`` offsets of this node in the parsed source text.
-        # Set only on the direct children of a parsed document's root (a
-        # board's footprints, zones, segments, ...); ``None`` elsewhere.  Read
-        # it with :func:`source_span`.  Lets text-level consumers slice a
-        # top-level item exactly where the parser found it (Issue #6873)
-        # instead of re-finding it with a regex that cannot see strings.
+        # Direct child lists always retain offsets. Position tracking also
+        # retains them on nested lists for exact edits within an item.
         "_source_span",
     )
 
@@ -1246,7 +1243,8 @@ class Parser:
 
     Position tracking:
         When track_positions=True, parsed nodes include line and column
-        information for error reporting and source mapping.
+        information and every list, including the root, has a source span.
+        The default records spans only for lists directly under the root.
     """
 
     __slots__ = ("text", "pos", "length", "_track_positions", "_line_starts", "_depth")
@@ -1423,7 +1421,7 @@ class Parser:
             node = self._parse_atom()
 
         _retain_arc_source(node, text, start_pos, self.pos)
-        if self._depth == 1 and char == "(":
+        if char == "(" and (self._track_positions or self._depth == 1):
             node._source_span = (start_pos, self.pos)
 
         # Set position if tracking is enabled
@@ -1667,11 +1665,10 @@ def _looks_like_file_path(text: str) -> bool:
 def source_span(node: SExp) -> tuple[int, int] | None:
     """Return ``(start, end)`` of *node* in the text it was parsed from.
 
-    Available for the direct children of a parsed document's root only
-    (Issue #6873); ``None`` for any other node, including programmatically
-    built ones.  ``text[start:end]`` is the node's exact source, from its
-    ``(`` to its matching ``)``.  The offsets refer to the string handed to
-    the parser, so slice that same string.
+    With ``track_positions=True``, every parsed list has a span, including the
+    root. The default records spans only for the root's direct child lists.
+    Atoms and programmatically built nodes return ``None``. Offsets index
+    the original Python string. The slice includes both parentheses.
     """
     return node._source_span
 
@@ -1681,7 +1678,9 @@ def parse_string(text: str, track_positions: bool = False) -> SExp:
 
     Args:
         text: The S-expression text to parse
-        track_positions: If True, track line/column positions for each node
+        track_positions: Record line and column for each node and source
+            spans for every list. By default only direct child lists of the
+            root have spans. See :func:`source_span`.
 
     Returns:
         The parsed SExp tree
@@ -1707,7 +1706,8 @@ def parse_sexp(text: str, track_positions: bool = False) -> SExp:
 
     Args:
         text: The S-expression text to parse
-        track_positions: If True, track line/column positions for each node
+        track_positions: Track node positions and all list spans as in
+            :func:`parse_string`. By default only direct child lists have spans.
 
     Returns:
         The parsed SExp tree
@@ -1817,7 +1817,9 @@ def parse_file(path: str | Path, track_positions: bool = False) -> SExp:
 
     Args:
         path: Path to the file to parse
-        track_positions: If True, track line/column positions for each node
+        track_positions: Record node positions and all list spans in the
+            text returned by :func:`read_text_exact`. By default only the
+            root's direct child lists have spans.
 
     Returns:
         The parsed SExp tree
@@ -1846,7 +1848,9 @@ class Document:
 
         Args:
             path: Path to the KiCad file to load
-            track_positions: If True, track line/column positions for each node
+            track_positions: Record node positions and all list spans as in
+                :func:`parse_file`. By default only the root's direct child
+                lists have spans.
         """
         path = Path(path)
         root = parse_file(path, track_positions=track_positions)
