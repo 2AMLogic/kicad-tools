@@ -1,6 +1,7 @@
 """Tests for pcb move-via command (pcb_move_via module)."""
 
 import json
+import shutil
 
 import pytest
 
@@ -187,3 +188,71 @@ def test_check_ignores_preexisting_hole_violation(tmp_path, capsys):
     out = json.loads(capsys.readouterr().out)
     assert out["check"]["new_violations"] == 0
     assert out["check"]["rules_checked"] == ["clearance", "hole_clearance", "hole_to_hole"]
+
+
+_PLANE_VIA = "3a94a0a4-58a5-4030-be36-8b784aa61c60"
+
+
+def _plane_board(tmp_path):
+    zone = """
+    (zone (net 2) (net_name "OTHER") (layer "In2.Cu")
+      (uuid "155d0719-9852-4bbf-ad39-46b6df8a2450") (hatch edge 0.5)
+      (connect_pads (clearance 0.4)) (min_thickness 0.25)
+      (fill yes (thermal_gap 0.5) (thermal_bridge_width 0.5) (island_removal_mode 1))
+      (polygon (pts (xy 4 4) (xy 45 4) (xy 45 45) (xy 4 45))))
+    (segment (start 5 21) (end 45 21) (width 0.25) (layer "F.Cu") (net 2)
+      (uuid "1fd8b6ec-2cf9-48a3-9ef3-81d850aaeeff"))
+    """
+    f = _hole_board(tmp_path, zone, _hole_project(min_hole_clearance=0.3))
+    f.write_text(f.read_text().replace('"h1"', f'"{_PLANE_VIA}"'))
+    f.with_suffix(".kicad_dru").write_text(
+        '(version 1)\n(rule "signal to foreign trace" '
+        "(condition \"A.Type == 'Via' && B.Type == 'Track'\") "
+        "(constraint clearance (min 2mm)))\n"
+    )
+    return f
+
+
+@pytest.mark.skipif(shutil.which("kicad-cli") is None, reason="native zone refill requires KiCad")
+def test_checked_move_refills_plane_and_publishes_verified_pocket(tmp_path):
+    from shapely.geometry import Point
+
+    from kicad_tools.cli.route_link_cmd import _native_refill
+    from kicad_tools.validate.rules.clearance import _collect_zone_fills
+
+    f = _plane_board(tmp_path)
+    before = _native_refill(f)
+
+    def plane_at(board, xy):
+        return any(fill.polygon.covers(Point(xy)) for fill in _collect_zone_fills(board)["In2.Cu"])
+
+    assert plane_at(before, (25, 15)) and not plane_at(before, (20, 10))
+    data = f.read_bytes()
+    dest = tmp_path / "out.kicad_pcb"
+    dest.write_text("retain existing output")
+    assert (
+        run_move_via(f, uuid=_PLANE_VIA, to=(25, 15), check=True, dry_run=True, output_path=dest)
+        == 0
+    )
+    assert dest.read_text() == "retain existing output"
+    # The project requires 2 mm to the foreign front trace at Y=21.
+    assert run_move_via(f, uuid=_PLANE_VIA, to=(25, 20), check=True, output_path=dest) == 1
+    assert dest.read_text() == "retain existing output"
+    assert run_move_via(f, uuid=_PLANE_VIA, to=(25, 15), check=True, output_path=dest) == 0
+    after = PCB.load(dest)
+    assert plane_at(after, (20, 10)) and not plane_at(after, (25, 15))
+    assert f.read_bytes() == data
+
+
+def test_failed_plane_refill_preserves_input_and_existing_output(tmp_path, monkeypatch):
+    f = _plane_board(tmp_path)
+    before = f.read_bytes()
+    dest = tmp_path / "out.kicad_pcb"
+    dest.write_text("earlier output")
+
+    def fail(path):
+        raise RuntimeError("injected refill failure")
+
+    monkeypatch.setattr("kicad_tools.cli.route_link_cmd._native_refill", fail)
+    assert run_move_via(f, uuid=_PLANE_VIA, to=(25, 15), check=True, output_path=dest) == 1
+    assert f.read_bytes() == before and dest.read_text() == "earlier output"
