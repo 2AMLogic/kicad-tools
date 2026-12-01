@@ -4812,6 +4812,7 @@ def _loop_branches(
     return route. Each branch is ``{"start", "end", "layers", "segments",
     "vias"}``: its end junctions (board-relative), the copper layers it
     runs on, and how many routed segments and via barrels it holds.
+    A track-bearing branch also names the physical layer at each displayed end.
     The segment_uuids list identifies its source tracks when the board supplies IDs.
     Each barrel record keeps its physical XY and contacted layer pair before
     junction contraction, which can map distinct barrels to one displayed point.
@@ -4856,13 +4857,22 @@ def _loop_branches(
             return point(node, nxt)
         return [node[0], node[1]]
 
+    def endpoint_layer(edge: _GraphEdge, junction: _Node) -> str | None:
+        if edge.segment is not None:
+            return edge.segment.layer
+        if edge.ends is not None and edge.roots is not None:
+            # A barrel can meet a pad or a via array on a different layer
+            # from its representative node. Follow both contractions.
+            for copper, hub in zip(edge.ends, edge.roots, strict=True):
+                if roots.get(hub, hub) == junction:
+                    return copper[2]
+        return None
+
+    start_junction, end_junction = ring[first][0], ring[second][0]
     out: list[dict[str, object]] = []
     for index, arc in enumerate(arcs):
         segments = {id(e.segment): e.segment for _, e in arc if e.segment is not None}
         layers = list(dict.fromkeys(s.layer for s in segments.values()))
-        a, b = arc[0][0], (ring + ring)[ring.index(arc[-1]) + 1][0]
-        if index:
-            a, b = b, a  # both branches read from the same junction
         barrels = []
         for _, edge in arc:
             if edge.segment is None and edge.ends is not None:
@@ -4874,17 +4884,27 @@ def _loop_branches(
                             "layers": [first_end[2], last_end[2]],
                         }
                     )
-        out.append(
-            {
-                "start": junction_point(a),
-                "end": junction_point(b),
-                "layers": layers,
-                "barrels": barrels,
-                "segments": len(segments),
-                "segment_uuids": [s.uuid for s in segments.values() if s.uuid],
-                "vias": sum(1 for _, e in arc if e.segment is None),
-            }
-        )
+        branch: dict[str, object] = {
+            "start": junction_point(start_junction),
+            "end": junction_point(end_junction),
+            "layers": layers,
+            "barrels": barrels,
+            "segments": len(segments),
+            "segment_uuids": [s.uuid for s in segments.values() if s.uuid],
+            "vias": sum(1 for _, e in arc if e.segment is None),
+        }
+        if segments:
+            start_edge, end_edge = arc[0][1], arc[-1][1]
+            if index:
+                start_edge, end_edge = end_edge, start_edge  # second arc runs back to the start
+            for key, edge, node in (
+                ("start_layer", start_edge, start_junction),
+                ("end_layer", end_edge, end_junction),
+            ):
+                layer = endpoint_layer(edge, node)
+                if layer is not None:
+                    branch[key] = layer
+        out.append(branch)
     return out
 
 
@@ -5434,10 +5454,13 @@ def describe_witness(witness: dict[str, object], origin: tuple[float, float] = (
             detail = f"{b['segments']} segment(s)"
             if b.get("vias"):
                 detail += f", {b['vias']} via barrel(s)"
-            parts.append(
-                f"{_witness_point(b['start'], origin)}->{_witness_point(b['end'], origin)}"
-                f" {location} ({detail})"
-            )
+            start = _witness_point(b["start"], origin)
+            end = _witness_point(b["end"], origin)
+            if b.get("start_layer"):
+                start += f" [{b['start_layer']}]"
+            if b.get("end_layer"):
+                end += f" [{b['end_layer']}]"
+            parts.append(f"{start}->{end} {location} ({detail})")
             track_ids = cast("list[str]", b.get("segment_uuids") or [])
             if b["segments"] == 1 and track_ids:
                 parts[-1] += f" [track {track_ids[0]}]"

@@ -18,8 +18,8 @@ their centre lies inside it.  Nothing in DST is removed.  The pad check
 covers only the listed footprints, compared under ``net_map``.  Incoming
 copper closer than a minimum clearance to DST copper on another net is a
 conflict: the write is refused unless ``force`` is set.
-Selections that assign overlapping portions of one source item to different
-nets are ambiguous and are refused before the plan can be applied.
+Selections that assign touching copper on a shared layer to different nets
+are refused before the plan can be applied.
 """
 
 from __future__ import annotations
@@ -35,6 +35,7 @@ from kicad_tools.core.layers import COPPER_LAYER_ORDER
 from kicad_tools.pcb._layout_copper import PadShape, board_pads, via_layers
 from kicad_tools.schema.pcb import PCB, Arc, Footprint, Segment, Via
 from kicad_tools.sexp import SExp
+from kicad_tools.validate.spatial import candidate_pairs
 
 __all__ = [
     "CircuitPlan",
@@ -489,6 +490,8 @@ class _Piece:
     width: float  # track width, or a via's diameter
     cut: list[XY]  # the ends clipping created
     bbox: Box  # of the copper, half-width included
+    selection: CircuitSelection
+    arc_geometry: tuple[float, float, float, float, float] | None = None  # cx, cy, r, start, sweep
 
     def touches_same_source(self, other: _Piece) -> bool:
         """Do two cuts of the same segment, arc or via share physical copper?"""
@@ -505,6 +508,33 @@ class _Piece:
         return distance <= self.width or math.isclose(
             distance, self.width, abs_tol=1e-12, rel_tol=1e-12
         )
+
+    def touches(self, other: _Piece) -> bool:
+        """Whether the copper retained in the two selections touches."""
+        if self.source is other.source:
+            return self.touches_same_source(other)
+        if self.layers.isdisjoint(other.layers) or not _near(self.bbox, other.bbox, _GEOM_EPS):
+            return False
+        if self.arc_geometry is not None:
+            from kicad_tools.validate.rules.clearance import (
+                _arc_arc_distance,
+                _segment_arc_distance,
+            )
+
+            if other.arc_geometry is not None:
+                distance = _arc_arc_distance(self.arc_geometry, other.arc_geometry)[0]
+            else:
+                distance = _segment_arc_distance(
+                    *other.points[0], *other.points[-1], self.arc_geometry
+                )[0]
+        elif other.arc_geometry is not None:
+            return other.touches(self)
+        else:
+            distance = segment_to_segment_distance(
+                *self.points[0], *self.points[-1], *other.points[0], *other.points[-1]
+            )
+        reach = (self.width + other.width) / 2
+        return distance <= reach or math.isclose(distance, reach, abs_tol=1e-12, rel_tol=1e-12)
 
 
 @dataclass
@@ -684,12 +714,14 @@ def _select_copper(
                         via.size,
                         [],
                         _bbox(center, via.size / 2),
+                        sel,
                     )
                 )
                 continue
             if node.name == "arc":
                 arc = Arc.from_sexp(node)
                 circle = arc.circular_geometry()
+                (cx, cy), radius, start, sweep = circle
                 for ta, tb in _arc_spans(circle, box):
                     if arc.length * (tb - ta) < _MIN_PIECE_LENGTH_MM:
                         continue
@@ -714,7 +746,10 @@ def _select_copper(
                             points,
                             arc.width,
                             clipped,
-                            _bbox(points, arc.width / 2),
+                            # Enclose the true sweep between the polyline's vertices.
+                            _bbox(points, arc.width / 2 + _ARC_CHORD_ERROR_MM),
+                            sel,
+                            arc_geometry=(cx, cy, radius, start + ta * sweep, (tb - ta) * sweep),
                         )
                     )
                 continue
@@ -745,6 +780,7 @@ def _select_copper(
                     seg.width,
                     clipped,
                     _bbox(points, seg.width / 2),
+                    sel,
                 )
             )
     return pieces
@@ -904,19 +940,21 @@ def _check_landings(
                     )
 
 
-def _check_piece_ownership(
-    taken: Sequence[_Piece], owner: str, owners: dict[SExp, list[tuple[str, _Piece]]]
-) -> None:
-    for piece in taken:
-        assignments = owners.setdefault(piece.source, [])
-        for prior_owner, prior_piece in assignments:
-            if piece.dst_net != prior_piece.dst_net and piece.touches_same_source(prior_piece):
-                item = piece.src_uuid or str(piece.points[0])
-                raise TransplantError(
-                    f"selections {prior_owner!r} and {owner!r} assign overlapping SRC "
-                    f"{piece.kind} {item} to {prior_piece.dst_net} and {piece.dst_net}"
-                )
-        assignments.append((owner, piece))
+def _check_piece_ownership(pieces: Sequence[_Piece]) -> None:
+    for i, j in candidate_pairs([piece.bbox for piece in pieces], _GEOM_EPS):
+        first, second = pieces[i], pieces[j]
+        if first.selection is second.selection or first.dst_net == second.dst_net:
+            continue
+        if first.touches(second):
+            first_owner = first.selection.name or ", ".join(first.selection.footprints)
+            second_owner = second.selection.name or ", ".join(second.selection.footprints)
+            items = f"{second.kind} {second.src_uuid or second.points[0]}"
+            if first.source is not second.source:
+                items = f"{first.kind} {first.src_uuid or first.points[0]} and {items}"
+            raise TransplantError(
+                f"selections {first_owner!r} and {second_owner!r} assign overlapping SRC "
+                f"{items} to {first.dst_net} and {second.dst_net}"
+            )
 
 
 def _check_conflicts(
@@ -1134,8 +1172,8 @@ def plan_circuit(
 
     Raises :class:`TransplantError` when a selection names a footprint or net
     missing from either board, when a listed footprint's pads moved or sit on
-    a net ``net_map`` does not lead to, when selections assign overlapping
-    portions of one source item to different nets, or when ``min_clearance``
+    a net ``net_map`` does not lead to, when selections assign touching copper
+    on a shared layer to different destination nets, or when ``min_clearance``
     is not a finite non-negative number of mm. The report lists conflicts
     with destination copper, clipped tracks, open ends and endpoint mismatches.
     """
@@ -1157,13 +1195,11 @@ def plan_circuit(
     dst_items = _dst_copper(dst, copper)
     report = CircuitTransplantResult(selections=[])
     pieces: list[_Piece] = []
-    owners: dict[SExp, list[tuple[str, _Piece]]] = {}
     for sel in selections:
         sel_report = SelectionReport(
             sel.name, list(sel.footprints), dict(sel.net_map), sel.boundary
         )
         taken = _select_copper(src, sel, copper, sel_report)
-        _check_piece_ownership(taken, sel.name or ", ".join(sel.footprints), owners)
         sel_report.added_tracks = sum(p.kind != "via" for p in taken)
         sel_report.added_vias = sum(p.kind == "via" for p in taken)
         _check_open_ends(taken, sel, pads, sel_report)
@@ -1171,6 +1207,8 @@ def plan_circuit(
         _check_conflicts(taken, dst_items, pads, min_clearance, sel_report)
         report.selections.append(sel_report)
         pieces.extend(taken)
+    if len(selections) > 1:
+        _check_piece_ownership(pieces)
     dst_numbers: dict[str, int] = {}
     for sel in selections:
         for name in sel.net_map.values():

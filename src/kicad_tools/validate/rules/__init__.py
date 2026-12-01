@@ -12,6 +12,12 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .base import DRC_TOLERANCE, DRCRule
     from .board_id import BoardIdRule
+    from .body_envelope import (
+        BODY_ENVELOPE_SHORTFALL_RULE_ID,
+        BODY_ENVELOPE_SUMMARY_RULE_ID,
+        BODY_ENVELOPE_UNVERIFIABLE_RULE_ID,
+        BodyEnvelopeRule,
+    )
     from .bypass_distance import BypassDistanceRule
     from .clearance import ClearanceRule, SegmentZoneClearanceRule, ViaZoneClearanceRule
     from .connector_access import ConnectorEdgeAccessRule
@@ -69,6 +75,10 @@ _EXPORT_MODULES: dict[str, str] = {
     "DiffPairRoutingContinuityRule": ".diffpair_routing_continuity",
     "DiffPairUncoupledLengthRule": ".diffpair_uncoupled_length",
     "BoardIdRule": ".board_id",
+    "BODY_ENVELOPE_SHORTFALL_RULE_ID": ".body_envelope",
+    "BODY_ENVELOPE_SUMMARY_RULE_ID": ".body_envelope",
+    "BODY_ENVELOPE_UNVERIFIABLE_RULE_ID": ".body_envelope",
+    "BodyEnvelopeRule": ".body_envelope",
     "BypassDistanceRule": ".bypass_distance",
     "FiducialsRule": ".fiducials",
     "DimensionRules": ".dimensions",
@@ -120,6 +130,10 @@ __all__ = [
     "DimensionRules",
     "EdgeClearanceRule",
     "BoardIdRule",
+    "BODY_ENVELOPE_SHORTFALL_RULE_ID",
+    "BODY_ENVELOPE_SUMMARY_RULE_ID",
+    "BODY_ENVELOPE_UNVERIFIABLE_RULE_ID",
+    "BodyEnvelopeRule",
     "BypassDistanceRule",
     "FiducialsRule",
     "ImpedanceRule",

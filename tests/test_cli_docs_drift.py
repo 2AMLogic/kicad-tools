@@ -83,6 +83,7 @@ SECTIONS = [
     pytest.param("probe", ("probe",), False, id="probe"),
     pytest.param("apply", ("apply",), False, id="apply"),
     pytest.param("repair-plane-split", ("repair-plane-split",), False, id="repair-plane-split"),
+    pytest.param("creepage-compare", ("creepage-compare",), False, id="creepage-compare"),
     pytest.param("kct pcb prune BOARD", ("pcb", "prune"), False, id="pcb-prune"),
 ]
 
