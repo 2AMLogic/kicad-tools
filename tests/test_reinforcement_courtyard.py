@@ -619,6 +619,69 @@ def test_fitted_wire_follows_bend_and_clears_its_chord():
     assert not any("CHORD" in m for m in messages)
 
 
+def test_fitted_centerline_export_is_the_span_the_bore_check_measures():
+    """Issue #11192: export and checker share one dogleg span, to 1e-6 mm."""
+    import math
+
+    from shapely.geometry import LineString
+
+    from kicad_tools.pcb.reinforcement_sidecar import fitted_centerline_export
+    from kicad_tools.validate.rules.factory_clearance import _hole_geometry
+
+    pcb = PCB.create(width=130, height=80, center=True)
+    ox, oy = pcb.board_origin
+    assert (ox, oy) != (0, 0)
+    for ref, x, y in [("J1", 20, 20), ("J2", 100, 60)]:
+        _add_th_pad_footprint(pcb, ref=ref, x=x, y=y, net=NET, drill=1, size=2)
+    pcb.add_trace((20, 20), (100, 20), width=2, layer="B.Cu", net=NET)
+    pcb.add_trace((100, 20), (100, 60), width=2, layer="B.Cu", net=NET)
+    plan = reinforce_net(pcb, NET, current_paths=[_spec()])
+    records = build_wire_records(plan, ox, oy)
+    # The record's anchors are nominal: nudge them off the holes they name.
+    for anchor in records[0]["anchors"]:
+        anchor["x"] += 0.05
+    # A same-net lead bore beside the vertical stretch, on the side opposite the wire.
+    _add_th_pad_footprint(pcb, ref="R6", x=101.05, y=40, net=NET, drill=1.70, size=2.8)
+    fp = pcb.get_footprint("R6")
+    fp.layer = "F.Cu"
+
+    finding = next(
+        v
+        for v in DRCChecker(pcb, current_path_specs=[_spec()], reinforcement_wires=records)
+        .check_wire_run_courtyard_overlap()
+        .violations
+        if "component drill" in v.message and "R6.1" in v.message
+    )
+    (wire,) = fitted_centerline_export(pcb, [_spec()], records)["wires"]
+    assert wire["status"] == "verified" and wire["layer"] == "B.Cu"
+
+    # The ends are the actual anchor holes, not the record's nudged anchors.
+    holes = sorted((v.position[0] + ox, v.position[1] + oy) for v in pcb.vias)
+    ends = sorted((p["x"], p["y"]) for p in (wire["centerline"][0], wire["centerline"][-1]))
+    assert all(math.dist(a, b) < 1e-9 for a, b in zip(ends, holes, strict=True))
+    exported = sorted((a["x"], a["y"]) for a in wire["anchors"])
+    assert all(math.dist(a, b) < 1e-9 for a, b in zip(exported, holes, strict=True))
+    nudged = sorted((a["x"], a["y"]) for a in records[0]["anchors"])
+    assert all(
+        abs(a[0] - h[0] - 0.05) < 1e-4 and abs(a[1] - h[1]) < 1e-4
+        for a, h in zip(nudged, holes, strict=True)
+    )
+    # The bend survives: the chord through the anchors is nowhere near the bore.
+    assert len(wire["centerline"]) == 3
+    assert (wire["centerline"][1]["x"], wire["centerline"][1]["y"]) == (100.0 + ox, 20.0 + oy)
+
+    board_relative = LineString([(p["x"] - ox, p["y"] - oy) for p in wire["centerline"]])
+    bore = _hole_geometry(fp.pads[0], fp)
+    gap = board_relative.distance(bore)
+    assert abs(gap - finding.actual_value) < 1e-6
+    assert (
+        abs((wire["diameter_mm"] / 2 - gap) - (finding.required_value - finding.actual_value))
+        < 1e-6
+    )
+    chord = LineString([(h[0] - ox, h[1] - oy) for h in holes])
+    assert chord.distance(bore) > 10.0
+
+
 def test_adopted_wire_sidecar_checks_same_span_as_planned_wire(tmp_path):
     from kicad_tools.cli.commands.pcb import run_pcb_command
     from tests.test_pcb_reinforce import _reinforce_args

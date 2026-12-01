@@ -1117,3 +1117,154 @@ def format_wire_list(wires: list[dict[str, Any]]) -> str:
         if w.get("path"):
             lines.append(f"     path: {w['path']}")
     return "\n".join(lines)
+
+
+#: ``datum`` of :func:`fitted_centerline_export`: every coordinate is in the KiCad
+#: sheet frame in mm, like the sidecar's own points (Issue #11192).
+FITTED_CENTERLINE_DATUM = "sheet-absolute"
+
+_STATUSES = ("full", "adopted")
+
+
+def _side_name(layer: Any) -> str | None:
+    from kicad_tools.validate.rules.reinforcement_courtyard import _side_of_layer
+
+    if not isinstance(layer, str):
+        return None
+    side = _side_of_layer(layer)
+    return None if side is None else {"F": "front", "B": "back"}.get(side)
+
+
+def fitted_centerline_export(
+    pcb: Any,
+    specs: Sequence[Any],
+    wires: Sequence[dict[str, Any]],
+    net: str | None = None,
+) -> dict[str, Any]:
+    """The fitted centreline of every recorded wire, recovered from the board (Issue #11192).
+
+    Runs the completeness rule's own recovery
+    (:meth:`~kicad_tools.validate.rules.reinforcement_incomplete.ReinforcementIncompleteRule.fully_wired_legs`)
+    and reports, per wire, the span the courtyard rule's bore check measures
+    (:func:`~kicad_tools.validate.rules.reinforcement_courtyard.fitted_span`), so a
+    consumer never re-parses the mask artwork and never reads a span ``kct check``
+    does not. ``specs`` are the board's declared current paths (the recovery is
+    active only with a ``reinforcement_eligible`` one), ``wires`` the sidecar
+    records and ``net`` an optional net filter. Nothing is written.
+
+    Per wire ``status`` is one of:
+
+    * ``"verified"`` -- a continuous solder-mask opening between two anchor holes
+      was recovered from the board artwork and a ``full``/``adopted`` wire record
+      matches both holes. ``centerline`` is the as-installed span.
+    * ``"proposed"`` -- recovered from the artwork, but no record matches both
+      holes (unrecorded, stale or partial). ``centerline`` is what the board
+      shows; nothing corroborates it was installed as planned.
+    * ``"unknown"`` -- a ``full``/``adopted`` record no recovered leg matches.
+      ``centerline`` is ``null``: a straight line between the recorded anchors
+      is never guessed.
+
+    Coordinates are sheet-absolute (the sidecar's frame) at full precision; a
+    consumer reproduces the checker's gap from ``centerline`` to the last digit
+    and ``board_origin_mm`` shifts back to the board-relative frame of
+    ``WiredLeg``. The centreline's ends are the anchor holes' centres projected
+    onto the copper centreline -- identical to the hole centres when the hole is
+    drilled on it, as ``kct pcb reinforce`` places them -- while ``anchors``
+    are the exact hole centres. Parallel-copy records are copper, not a wire,
+    and are not listed.
+    """
+    from kicad_tools.validate.rules.reinforcement_courtyard import (
+        ReinforcementCourtyardRule,
+        fitted_span,
+    )
+
+    rule = ReinforcementCourtyardRule(specs=specs, wires=wires)
+    ox, oy = getattr(pcb, "board_origin", None) or (0.0, 0.0)
+
+    def sheet(p: tuple[float, float]) -> dict[str, float]:
+        return {"x": float(p[0]) + ox, "y": float(p[1]) + oy}
+
+    common = {"units": "mm", "datum": FITTED_CENTERLINE_DATUM}
+    out: list[dict[str, Any]] = []
+    matched: set[int] = set()
+    for leg in rule.fully_wired_legs(pcb):
+        if net is not None and leg.net != net:
+            continue
+        span = fitted_span(leg)
+        if span is None:
+            continue
+        record = rule.matching_record(leg)
+        if record is not None:
+            matched.add(id(record))
+        verified = record is not None
+        out.append(
+            {
+                **common,
+                "net": leg.net,
+                "layer": leg.layer,
+                "side": _side_name(leg.layer),
+                "gauge": span.gauge,
+                "diameter_mm": round(span.diameter_mm, 4),
+                "status": "verified" if verified else "proposed",
+                "reason": "" if verified else "no sidecar record matches both anchor holes",
+                "centerline": [sheet(p) for p in span.points],
+                "length_mm": round(span.length_mm, 4),
+                "anchors": [sheet(p) for p in span.anchor_centers],
+            }
+        )
+    if any(s.reinforcement_eligible for s in rule.specs):
+        unknown = (
+            "no fully wired leg recovered from the board artwork matches this record's anchors"
+        )
+    else:
+        unknown = (
+            "no reinforcement-eligible current path is declared, so no wire was recovered "
+            "from the board artwork"
+        )
+    for record in rule.wires:
+        if (
+            id(record) in matched
+            or record.get("strategy", "wire") != "wire"
+            or record.get("status") not in _STATUSES
+            or (net is not None and record.get("net") != net)
+        ):
+            continue
+        out.append(
+            {
+                **common,
+                "net": record.get("net"),
+                "layer": record.get("layer"),
+                "side": _side_name(record.get("layer")),
+                "gauge": record.get("wire_gauge_awg"),
+                "diameter_mm": record.get("bare_diameter_mm"),
+                "status": "unknown",
+                "reason": unknown,
+                "centerline": None,
+                "length_mm": None,
+                "anchors": None,
+            }
+        )
+    out.sort(key=lambda w: (str(w["net"]), str(w["layer"])))
+    return {
+        "units": "mm",
+        "datum": FITTED_CENTERLINE_DATUM,
+        "board_origin_mm": {"x": float(ox), "y": float(oy)},
+        "wires": out,
+    }
+
+
+def format_fitted_centerlines(doc: dict[str, Any]) -> str:
+    """Human-readable listing of a :func:`fitted_centerline_export` document."""
+    wires = doc["wires"]
+    if not wires:
+        return "No wires recorded."
+    lines = [f"{len(wires)} wire(s), fitted centreline ({doc['datum']}, {doc['units']}):"]
+    for w in wires:
+        where = str(w["layer"]) + (f" ({w['side']})" if w.get("side") else "")
+        head = f"  {w['net']} {where} {w['gauge']} AWG [{w['status']}]"
+        if w["status"] == "unknown":
+            lines.append(f"{head}: {w['reason']}")
+            continue
+        points = " -> ".join(f"({p['x']:.3f}, {p['y']:.3f})" for p in w["centerline"])
+        lines.append(f"{head} {w['length_mm']:.3f} mm between anchors: {points}")
+    return "\n".join(lines)

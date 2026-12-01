@@ -175,26 +175,49 @@ class FabGapPolicy:
     trace: GapBand
     pad: GapBand
     stackup_key: str | None = None  # provenance: the resolved dfm_thresholds key
+    inner_trace: GapBand | None = None
+
+    def band_for(self, layer: str, kinds: set[str]) -> tuple[str, GapBand]:
+        """Select the physical spacing band for a non-pour copper gap.
+
+        A construction can specify a separate inner-foil spacing. Its SMD
+        pad-spacing figure describes the external lands. Through-hole pad
+        copper on an inner layer is measured against the inner copper band.
+        Entries without a layer split keep their recorded population bands.
+        """
+        if self.inner_trace is not None and layer not in _EXTERNAL_LAYERS:
+            return "trace", self.inner_trace
+        if "pad" in kinds:
+            return "pad", self.pad
+        return "trace", self.trace
 
     @property
     def detection_edge_mm(self) -> float:
         """The widest population edge: the pair-prefilter distance."""
-        return max(self.trace.detection_edge_mm, self.pad.detection_edge_mm)
+        bands = (self.trace, self.pad, self.inner_trace)
+        return max(band.detection_edge_mm for band in bands if band is not None)
 
 
-def fab_gap_policy_from_entry(entry) -> FabGapPolicy:
+def fab_gap_policy_from_entry(entry) -> FabGapPolicy | None:
     """Map a ``DfmEntry`` (manufacturers) to a :class:`FabGapPolicy`.
 
     ``warning_mm`` is carried as recorded -- ``None`` when the stackup does
     not record one (:class:`GapBand` documents what that means); the entries'
     inverted-ordering case is handled by :attr:`GapBand.error_edge_mm`.
+    ``None`` when either base band is missing (a construction
+    entry may leave an unsourced number out, Issue #10925): the caller then
+    fails closed exactly as for a missing entry.
     """
-    trace = entry.thresholds["trace_spacing"]
-    pad = entry.thresholds["pad_spacing"]
+    trace = entry.thresholds.get("trace_spacing")
+    pad = entry.thresholds.get("pad_spacing")
+    if trace is None or pad is None:
+        return None
+    inner = entry.thresholds.get("inner_trace_spacing")
     return FabGapPolicy(
         trace=GapBand(trace.danger_mm, trace.warning_mm),
         pad=GapBand(pad.danger_mm, pad.warning_mm),
         stackup_key=entry.key,
+        inner_trace=GapBand(inner.danger_mm, inner.warning_mm) if inner is not None else None,
     )
 
 
@@ -894,9 +917,9 @@ def check_physical_copper_gap_fab_view(pcb, policy: FabGapPolicy) -> DRCResults:
 
     Severity follows the fab's recorded bands per copper population:
 
-    * a pad on either side (no zone fill) -> ``policy.pad`` (the fab's
-      ``pad_spacing``);
-    * no pad and no zone fill -> ``policy.trace`` (the fab's ``trace_spacing``);
+    * inner copper with a recorded inner band and no zone fill -> ``inner_trace_spacing``;
+    * otherwise a pad on either side with no zone fill -> ``pad_spacing``;
+    * other copper without a zone fill -> ``trace_spacing``;
     * a zone fill on either side -> ``info``, never tiered: JLCDFM does not
       judge zone-fill clearance (on the recorded #8938 board 1,516 pour-to-pad
       gaps at 0.10-0.13 mm went unflagged), so tiering them would turn
@@ -925,8 +948,7 @@ def check_physical_copper_gap_fab_view(pcb, policy: FabGapPolicy) -> DRCResults:
                 closest_locations=((a.x, a.y), (b.x, b.y)),
                 same_net=len(nets) == 1,
             )
-        band_name = "pad" if "pad" in kinds else "trace"
-        band = policy.pad if "pad" in kinds else policy.trace
+        band_name, band = policy.band_for(layer, kinds)
         severity = band.severity_for(distance)
         if severity is None:
             return None
@@ -1060,18 +1082,18 @@ class StaircaseSlitOracle:
         for distance, owner_indices, _a, _b in _layer_slit_candidates(windowed, scan_mm):
             if not any(candidate_index in side for side in owner_indices):
                 continue
-            if self._blocking(distance, owner_indices, windowed):
+            if self._blocking(layer, distance, owner_indices, windowed):
                 return True
         return False
 
-    def _blocking(self, distance: float, owner_indices: list, local: list) -> bool:
+    def _blocking(self, layer: str, distance: float, owner_indices: list, local: list) -> bool:
         """Would this measured slit be reported (and block) under the policy?"""
         if self._fab_policy is None:
             return True  # explicit threshold: every scanned slit is an error
         kinds = {local[k].kind for side in owner_indices for k in side}
         if "zone" in kinds:
             return False  # info-only pour gap (issue #8938): never rejects
-        band = self._fab_policy.pad if "pad" in kinds else self._fab_policy.trace
+        _, band = self._fab_policy.band_for(layer, kinds)
         return band.severity_for(distance) is not None
 
 
