@@ -25546,6 +25546,40 @@ def _plane_retry_eligible(args) -> bool:
     )
 
 
+def _open_signal_nets(args, board: Path) -> list[str] | None:
+    """Signal nets still open on ``board``, or ``None`` when that is unknown.
+
+    The chained completion pass's probe (``partially_connected_signal_nets``:
+    unrouted nets included; pour-carried power nets and nets the placement
+    check declared invalid excluded).  ``None`` -- an unreadable connectivity
+    report -- is "unknown, never zero" (Issue #9620 review).
+    """
+    from kicad_tools.router.partial_rescue import partially_connected_signal_nets
+
+    excluded = frozenset(
+        n.strip()
+        for n in (getattr(args, "complete_exclude_nets", "") or "").split(",")
+        if n.strip()
+    )
+    disposition = getattr(args, "_initial_placement_disposition", None) or getattr(
+        args, "_placement_disposition", None
+    )
+    if disposition is not None:
+        excluded |= frozenset(disposition.invalid_nets)
+    try:
+        return list(
+            partially_connected_signal_nets(
+                board,
+                manufacturer=getattr(args, "manufacturer", "jlcpcb") or "jlcpcb",
+                excluded_nets=excluded,
+                include_unrouted=True,
+                strict=True,
+            )
+        )
+    except Exception:
+        return None
+
+
 def _chain_stranded_plane_pass(args, argv, result: int, started: float) -> int:
     """Retry a real, exhausted mixed-pad stitch with its site reserved before signals."""
     pads: frozenset[str] = getattr(args, "_exhausted_mixed_plane_pads", frozenset())
@@ -25577,6 +25611,21 @@ def _chain_stranded_plane_pass(args, argv, result: int, started: float) -> int:
         now = time.monotonic()
         if float(deadline) - now < max(_BUDGET_RETRY_MIN_BUDGET_S, now - started):
             return result
+    # Issue #11375: the replay publishes only a fully connected board (exit 0
+    # and nothing left in ``remaining``), and a reserved pour site cannot close
+    # a signal net.  When the first pass left signal nets open, the replay is
+    # doomed to be discarded, yet it still costs a whole second route (board
+    # 03: longer than the first pass itself).  Open signal nets are the
+    # chained completion pass's job; skip the replay here.
+    open_signal = _open_signal_nets(args, output)
+    if open_signal:
+        if not getattr(args, "quiet", False):
+            print(
+                f"\n--- Plane-site retry skipped: {len(open_signal)} signal net(s) still "
+                f"open ({', '.join(open_signal)}); a reserved pour site cannot close "
+                "them, and the retry publishes only a fully connected board ---"
+            )
+        return result
 
     def remaining(board: Path) -> list[str]:
         from kicad_tools.analysis.net_status import NetStatusAnalyzer
