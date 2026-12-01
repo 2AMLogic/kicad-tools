@@ -142,7 +142,7 @@ def run_default_silk_pass(
 
 def silk_pass_document(report, mfr: str | None) -> dict[str, Any]:
     """One JSON-safe summary of a :class:`SilkLegalizeReport` (#9799)."""
-    return {
+    document = {
         "applied": True,
         "manufacturer": mfr,
         "total_fixed": report.total_fixed,
@@ -154,6 +154,9 @@ def silk_pass_document(report, mfr: str | None) -> dict[str, Any]:
         # so an external edit still fails the guard (#9990).
         "output_sha256": report.output_sha256 or None,
     }
+    if report.total_moved:
+        document["reference_moves"] = [placement.to_dict() for placement in report.refs.moved]
+    return document
 
 
 def print_silk_pass_result(document: dict[str, Any]) -> None:
@@ -169,6 +172,10 @@ def print_silk_pass_result(document: dict[str, Any]) -> None:
     outcome += f"; {len(unresolved)} unresolved item(s)"
     print(f"\n--- Silk legalisation (default pass, {document.get('manufacturer')}) ---")
     print(f"  {outcome}")
+    for placement in document.get("reference_moves", []):
+        print(
+            f"  moved {placement['footprint_ref']} on {placement['layer']} ({placement['move_reason']})"
+        )
     for item in unresolved:
         detail = f" -- {item['detail']}" if item.get("detail") else ""
         print(f"  unresolved [{item['kind']}] {item['item']}{detail}")
