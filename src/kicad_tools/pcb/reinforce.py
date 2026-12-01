@@ -2242,8 +2242,9 @@ def _derive_legs(
     * a loop (a closed chain, or a component with as many chains as end
       vertices), a degree>=4 junction, or more than one junction is reported
       ``unhandled`` chain by chain: no single wire layout is implied, so none
-      is guessed. During verification, recorded endpoints can identify one through-run
-    on an acyclic tree. Its anchor holes and exposed copper are then checked by DRC.
+      is guessed. During verification, recorded endpoints can identify one
+      through-run on an acyclic tree. Its anchor holes and exposed copper are then
+      checked by the reinforcement rules' own anchor and mask sub-checks.
     """
     runs = _chain_polylines(segments, original_ids=original_ids)
     if not runs:
