@@ -549,6 +549,11 @@ def _dispatch_command(args) -> int:
 
         return run_repair_creepage_command(args)
 
+    elif args.command == "repair-plane-split":
+        from .repair_plane_split_cmd import run_repair_plane_split_command
+
+        return run_repair_plane_split_command(args)
+
     elif args.command == "fix-drc":
         from .commands.validation import run_fix_drc_command
 

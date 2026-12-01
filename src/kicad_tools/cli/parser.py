@@ -275,6 +275,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_place_silk_refs_parser(subparsers)
     _add_repair_clearance_parser(subparsers)
     _add_repair_creepage_parser(subparsers)
+    _add_repair_plane_split_parser(subparsers)
     _add_fix_drc_parser(subparsers)
     _add_fix_erc_parser(subparsers)
     _add_parts_parser(subparsers)
@@ -4528,6 +4529,16 @@ def _add_footprint_parser(subparsers) -> None:
 
     add_promote_parser(footprint_subparsers)
 
+    fit = footprint_subparsers.add_parser(
+        "check-fit", help="Check assembly fit against a selected fabrication order"
+    )
+    fit.add_argument("pcb", help="Path to the board")
+    fit.add_argument("--mfr", required=True, help="Fabricator identifier on the order or quotation")
+    fit.add_argument(
+        "--spec", help="Project .kct file (default: discover from the board directory)"
+    )
+    fit.add_argument("--format", choices=("text", "json"), default="text")
+
 
 def _add_mfr_parser(subparsers) -> None:
     """Add manufacturer subcommand parser with its subcommands."""
@@ -5915,6 +5926,27 @@ def _add_repair_creepage_parser(subparsers) -> None:
         ),
     )
     add_repair_creepage_args(parser)
+
+
+def _add_repair_plane_split_parser(subparsers) -> None:
+    """Add repair-plane-split subcommand parser (Issue #11100)."""
+    from .repair_plane_split_cmd import add_repair_plane_split_args
+
+    parser = subparsers.add_parser(
+        "repair-plane-split",
+        help="Join a split copper pour by moving a signal span to the other outer layer",
+        description=(
+            "Repair the `plane_split` advisory: a pour that other nets' tracks cut into "
+            "several pad-bearing pieces is rejoined by moving the shortest eligible span "
+            "of a signal track to the other outer layer between two vias placed on the "
+            "span's own endpoints. Every transfer is checked on the saved, refilled board "
+            "(native DRC and `kct check`'s rule set) and put back if it raises any "
+            "finding. Without kicad-cli nothing is edited. Without -o the input board is "
+            "overwritten, with its zones refilled (exit 0 when every split is repaired, "
+            "2 when splits remain)."
+        ),
+    )
+    add_repair_plane_split_args(parser)
 
 
 def _add_fix_drc_parser(subparsers) -> None:

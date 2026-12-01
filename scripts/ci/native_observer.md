@@ -89,9 +89,17 @@ worker was lost mid-phase, which is not a long test or teardown. Each report
 is also an `outstanding` record in `observer.jsonl`, and the `finish` record
 carries the phases still open. Parameter IDs are digests, as in the event
 files; test paths and names remain. A replacement worker that has collected
-but never started a test writes no phase, so this report does not show it: the
-controller-side guard in `tests/xdist_replacement_followup.py` announces such a
-node and any node that holds pending work without reporting.
+but never started a test writes no phase, so this report does not show it, and
+neither does a worker blocked before starting the test it holds. The
+controller-side guard in `tests/xdist_replacement_followup.py` covers those
+two at different times: it announces the replacement when it joins (`gwN
+joined after the initial distribution; follow-up: ...`), and names any node
+that holds pending work without reporting (`gwN holds K pending test(s) ...`)
+only while other workers still report, because that line is evaluated from the
+controller's report hook, at most once every 10 s at `--timeout=60`
+(Issue #11132). When every worker is silent no report arrives, so the guard
+prints nothing further; a worker stuck inside an open test phase is what this
+report shows.
 
 ## Opt-in Test job wiring
 

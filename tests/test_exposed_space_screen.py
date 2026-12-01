@@ -1129,6 +1129,99 @@ def test_without_any_target_nothing_is_judged_and_nothing_passes():
     assert _entry(no_classes).data["faces"]["F"]["reasons"] == [UNRESOLVED_CLASS]
 
 
+# --------------------------------------------------------------------------- a face too sparse for a pair (Issue #11064)
+
+
+ONE_NAMED = {FRONT: front_items(GND_PAD), BACK: back_items()}
+
+
+def test_a_single_named_object_with_no_target_is_incomplete_not_passed():
+    """One named object has no pair to judge, but nothing to judge a pair against is still a gap."""
+    spec = EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE)
+    for project in (None, {"meta": {}}):
+        result = measure_exposed_space_screen(ONE_NAMED, spec, project=project)
+        assert result.status == "WARN"
+        assert result.message == "Exposed space screen not measured (F.Cu:unresolved_class)"
+        assert _findings(result) == []
+        face = _entry(result).data["faces"]["F"]
+        assert face["status"] == INCOMPLETE
+        assert face["reasons"] == [UNRESOLVED_CLASS]
+        assert (face["features"], face["attributed"]) == (1, 1)
+        assert (face["reach_mm"], face["candidate_pairs"]) == (None, 0)
+        assert face["detail"].startswith("no target: no explicit target was given")
+        assert "not measured (unresolved_class: no target" in result.details
+        assert _entry(result).data["faces"]["B"]["status"] == COMPLETE
+        assert _entry(result).data["coverage"] == {
+            "status": INCOMPLETE,
+            "reasons": ["F.Cu:unresolved_class"],
+        }
+
+
+def test_a_single_named_object_exposes_an_unreadable_project_despite_the_floor(tmp_path: Path):
+    """The explicit floor gives the face a reach, but the classes that would have judged it are missing."""
+    old = {
+        "net_settings": {"meta": {"version": 2}, "classes": [{"name": "Default", "clearance": 0.2}]}
+    }
+    broken = tmp_path / "board.kicad_pro"
+    broken.write_text("{not json")
+    floor = EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE, 0.127, "project note")
+    for project, problem in ((old, "Unsupported net_settings schema: 2"), (broken, "Invalid JSON")):
+        result = measure_exposed_space_screen(ONE_NAMED, floor, project=project)
+        assert result.status == "WARN"
+        assert result.message.startswith(
+            "Exposed space screen: no different-net gap on the shipped copper falls below "
+            "the 0.127 mm target at a 0.0254 mm per-edge allowance"
+        )
+        assert result.message.endswith("(coverage incomplete: F.Cu:unresolved_class)")
+        assert _findings(result) == []
+        data = _assert_json(result)
+        face = data["faces"]["F"]
+        assert face["status"] == INCOMPLETE
+        assert face["reasons"] == [UNRESOLVED_CLASS]
+        assert face["reach_mm"] == 0.1778
+        assert face["candidate_pairs"] == 0
+        assert face["unresolved_in_reach"] == 1
+        assert face["detail"].startswith(
+            "1 named net object(s) plotted on this face resolve to no net class"
+        )
+        assert problem in face["detail"]
+        assert data["targets"]["net_classes"] == {}
+        assert problem in data["targets"]["problem"]
+        assert data["faces"]["B"]["status"] == COMPLETE
+        assert data["coverage"] == {"status": INCOMPLETE, "reasons": ["F.Cu:unresolved_class"]}
+        assert UNRESOLVED_CLASS in result.details
+
+
+def test_a_single_named_object_with_a_usable_target_is_a_measured_zero():
+    """The controls: the same one-object face is complete when a target resolves."""
+    explicit = measure_exposed_space_screen(ONE_NAMED, EDGE)
+    assert explicit.status == "OK"
+    assert "(coverage complete)" in explicit.message
+    assert _entry(explicit).data["coverage"] == {"status": COMPLETE, "reasons": []}
+    assert _entry(explicit).data["faces"]["F"]["status"] == COMPLETE
+
+    classed = measure_exposed_space_screen(
+        ONE_NAMED, EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE), project=PROJECT
+    )
+    assert classed.status == "OK"
+    assert "(coverage complete)" in classed.message
+    face = _entry(classed).data["faces"]["F"]
+    assert (face["status"], face["reasons"], face["reach_mm"]) == (COMPLETE, [], 0.3008)
+    assert _entry(classed).data["targets"]["net_classes"] == {
+        "GND": {"clearance_mm": 0.25, "source_class": "Default"}
+    }
+
+
+def test_an_untargeted_screen_with_no_named_copper_renders_no_empty_reason_list():
+    both_empty = {FRONT: front_items(), BACK: back_items()}
+    result = measure_exposed_space_screen(
+        both_empty, EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE)
+    )
+    assert result.status == "OK"
+    assert result.message == "Exposed space screen not measured"
+    assert _entry(result).data["coverage"] == {"status": COMPLETE, "reasons": []}
+
+
 def test_the_project_is_read_from_a_path_like_the_board_directory(tmp_path: Path):
     spec = EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE)
     # No project file: as in #10995, nothing but the explicit target judges.
@@ -1369,3 +1462,21 @@ def test_package_without_a_project_needs_an_explicit_target_to_judge(tmp_path: P
     assert entry.status == "WARN"
     assert entry.message == "Exposed space screen not measured (F.Cu:unresolved_class)"
     assert entry.data["targets"] == {"net_classes": {}, "problem": None}
+
+
+def test_package_with_a_single_named_object_and_no_target_is_not_passed(tmp_path: Path):
+    """The one-object board (Issue #11064) through the package: the manifest carries the WARN."""
+    spec = EdgeAllowance(0.0254, PER_EDGE, ALLOWANCE_SOURCE)
+    result = _package(tmp_path, ONE_NAMED, config=_config(spec))
+    (entry,) = _screen(result)
+    assert entry.status == "WARN"
+    assert entry.message == "Exposed space screen not measured (F.Cu:unresolved_class)"
+    assert entry.data["targets"] == {"net_classes": {}, "problem": None}
+    assert entry.data["coverage"] == {"status": INCOMPLETE, "reasons": ["F.Cu:unresolved_class"]}
+    shipped_zip = tmp_path / "out" / "gerbers" / "gerbers.zip"
+    assert entry.data["archive_sha256"] == hashlib.sha256(shipped_zip.read_bytes()).hexdigest()
+    manifest = json.loads((tmp_path / "out" / "manifest.json").read_text())
+    shipped = next(p for p in manifest["preflight"] if p["name"] == CHECK_NAME)
+    assert shipped == entry.to_dict()
+    assert manifest["files"]["gerbers/gerbers.zip"]["sha256"] == entry.data["archive_sha256"]
+    assert result.errors == []

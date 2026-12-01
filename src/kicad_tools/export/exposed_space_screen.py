@@ -68,9 +68,11 @@ Coverage
     ``<Layer>:unattributed_copper`` (copper whose net is unknown lies close
     enough to be of another net and hide a finding) or
     ``<Layer>:unresolved_class`` (a named net has no class clearance, so a
-    pair may be judged against too small a target or not at all). Findings on
-    measured faces are kept either way, and a zero is only a measured zero
-    under complete coverage.
+    pair may be judged against too small a target or not at all). A face that
+    plots a named net but too few objects for a pair is held to the same rule:
+    with no target to judge against, it is ``incomplete`` too (#11064).
+    Findings on measured faces are kept either way, and a zero is only a
+    measured zero under complete coverage.
 
 Separation
     The bound is a project routing target. It is not creepage, insulation
@@ -886,26 +888,26 @@ def _measure_face(
     nets = np.array([feature.net for feature in features], dtype=object)
     reach = _face_reach(spec, classes.targets, nets)
     measurement.reach_mm = None if reach is None else round(reach, 6)
-    if len(features) < 2:
-        return measurement
+    named = sum(net is not None for net in nets)
     if reach is None:
-        why = f" ({classes.problem})" if classes.problem else ""
-        measurement.flag(
-            UNRESOLVED_CLASS,
-            "no target: no explicit target was given and no net plotted on this face "
-            f"resolves to a net class{why}",
-        )
+        if named:
+            why = f" ({classes.problem})" if classes.problem else ""
+            measurement.flag(
+                UNRESOLVED_CLASS,
+                "no target: no explicit target was given and no net plotted on this face "
+                f"resolves to a net class{why}",
+            )
         return measurement
     # A project whose classes could not be resolved is a coverage gap on every face
     # that plots a named net, whether or not the explicit floor's reach happens to
     # find a pair: the pairs the missing classes would have judged are not measured.
     project_failed = False
-    if classes.problem is not None:
-        named = sum(net is not None for net in nets)
-        if named:
-            project_failed = True
-            measurement.unresolved_in_reach = named
-            measurement.flag(UNRESOLVED_CLASS, _unresolved_detail(named, classes))
+    if classes.problem is not None and named:
+        project_failed = True
+        measurement.unresolved_in_reach = named
+        measurement.flag(UNRESOLVED_CLASS, _unresolved_detail(named, classes))
+    if len(features) < 2:
+        return measurement
     geometries = [feature.geometry for feature in features]
     tree = STRtree(geometries)
     hits = tree.query(geometries, predicate="dwithin", distance=reach + _QUERY_SLACK_MM)
@@ -1078,7 +1080,8 @@ def _finish(data: dict[str, Any]) -> PreflightResult:
         for info in data["faces"].values()
     )
     if idle:
-        message = f"Exposed space screen not measured ({', '.join(reasons)})"
+        listed = f" ({', '.join(reasons)})" if reasons else ""
+        message = f"Exposed space screen not measured{listed}"
     else:
         if data["targets"]["net_classes"]:
             floor = f", at least the {explicit:g} mm target" if explicit is not None else ""
