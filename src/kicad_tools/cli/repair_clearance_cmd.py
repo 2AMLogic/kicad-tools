@@ -36,6 +36,7 @@ import json
 import sys
 from pathlib import Path
 
+from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.drc.repair_clearance import (
     ClearanceRepairer,
     FootprintNudgeResult,
@@ -75,6 +76,7 @@ Examples:
     parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         help="Target manufacturer (for clearance rules context)",
     )

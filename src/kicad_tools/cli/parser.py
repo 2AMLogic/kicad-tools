@@ -34,9 +34,9 @@ from kicad_tools.cli.export_cmd import (
     STACKUP_ID_HELP,
     USE_PROJECT_RULES_HELP,
     VERIFY_REVIEWED_COPPER_HELP,
-    export_manufacturer_name,
 )
 from kicad_tools.cli.format_options import add_format_flag
+from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.cli.placement_options import add_decoupling_radius_argument
 from kicad_tools.manufacturers import get_all_manufacturer_names
 
@@ -299,6 +299,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_agent_guide_parser(subparsers)
     _add_render_parser(subparsers)
     _add_export_formats_parser(subparsers)
+    _add_cpl_compare_parser(subparsers)
     _add_board_metrics_parser(subparsers)
     _add_readiness_parser(subparsers)
     _add_submit_jlcpcb_parser(subparsers)
@@ -615,6 +616,7 @@ def _add_drc_parser(subparsers) -> None:
     drc_parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         help="Check against manufacturer design rules",
     )
@@ -1007,6 +1009,40 @@ def _add_creepage_parser(subparsers) -> None:
             "exit code follows -- CI consumers should key on 'gate_passed'."
         ),
     )
+    # Routed-edge tolerance (Issue #10929): screen conductor-to-edge rows
+    # against the external profile contracted inward by the fab's published
+    # outline tolerance for the ordered process.
+    creepage_parser.add_argument(
+        "--mfr",
+        dest="mfr",
+        default=None,
+        help=(
+            "Manufacturer profile whose published outline tolerances the "
+            "--outline-process screen reads (e.g. jlcpcb, jlcpcb-tier1). Default: the "
+            "board's project.kct requirements.manufacturing.target_fab, else jlcpcb."
+        ),
+    )
+    creepage_parser.add_argument(
+        "--outline-process",
+        dest="outline_process",
+        choices=["cnc_regular", "cnc_precision", "vcut"],
+        default=None,
+        help=(
+            "Ordered board-outline process to screen against (Issue #10929). The "
+            "fabricator's published overall-dimension tolerance for that process is "
+            "applied as an inward displacement of the external Edge.Cuts profile "
+            "(JLCPCB: cnc_regular 0.2 mm, cnc_precision 0.1 mm, vcut 0.4 mm; a "
+            "screening assumption, not a registration spec), and every "
+            "conductor-to-edge row must clear its requirement at both the artwork "
+            "and the contracted outline. Internal slots and cutouts stay at artwork "
+            "geometry; unclosed linework fails closed. Off by default: also activated "
+            "when project.kct declares requirements.manufacturing.outline_process or "
+            "copper_to_profile_registration_mm (a documented registration guarantee "
+            "that supersedes the published tolerance). JSON reports the artwork "
+            "measurement, artwork_margin_mm / artwork_pass and a contracted_perimeter "
+            "block per edge row, plus the resolved 'outline' provenance."
+        ),
+    )
 
 
 def _add_creepage_export_rules_parser(subparsers) -> None:
@@ -1328,6 +1364,7 @@ def _add_check_parser(subparsers) -> None:
     check_parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -2915,7 +2952,8 @@ def _add_pcb_parser(subparsers) -> None:
     pcb_reinforce.add_argument("pcb", help="Path to .kicad_pcb file")
     pcb_reinforce.add_argument(
         "--net",
-        help="Net name to reinforce (must have routed copper; required unless --list-wires or --adopt)",
+        help="Net name to reinforce (must have routed copper; required unless --list-wires, "
+        "--fitted-centerline or --adopt)",
     )
     pcb_reinforce.add_argument(
         "--list-wires",
@@ -2923,6 +2961,30 @@ def _add_pcb_parser(subparsers) -> None:
         action="store_true",
         help="Read-only: print the wire list from BOARD's .reinforcement.json sidecar "
         "(#8744) and exit; --net filters it. Honours --format json.",
+    )
+    pcb_reinforce.add_argument(
+        "--fitted-centerline",
+        dest="fitted_centerline",
+        action="store_true",
+        help="Read-only (#11192): recover every wire from BOARD's own solder-mask "
+        "artwork the way `kct check`'s wire-run rule does and print the fitted "
+        "centreline between its two anchor holes -- the bends included, the "
+        "hole-to-pad stubs excluded -- instead of the straight line through the "
+        "anchors. Writes no board and no sidecar; --net filters, --current-paths "
+        "overrides the discovered current_paths.json (the recovery needs a "
+        "reinforcement-eligible path), --format json is a document {board, sidecar, "
+        'current_paths, units: "mm", datum: "sheet-absolute" (the KiCad sheet '
+        "frame, like the sidecar; board_origin_mm shifts back to board-relative), "
+        "wires: [...]}. Each wire carries net, layer, side (front/back), gauge (AWG), "
+        'diameter_mm (bare copper), status and reason: "verified" (artwork recovered '
+        'AND a full/adopted sidecar record matches both anchor holes), "proposed" '
+        "(recovered, but no record matches) -- both with an ordered centerline [{x,y}, "
+        "...]: the copper centreline between the two holes, bends included, ends at "
+        "the actual anchor holes' centres projected onto it (identical to the hole "
+        "centres when drilled on the centreline, as kct pcb reinforce places them), "
+        'length_mm along it and anchors (the two exact hole centres) -- or "unknown" '
+        "(a record with no recovered leg), where centerline, length_mm and anchors "
+        "are null rather than a guessed line.",
     )
     pcb_reinforce.add_argument(
         "--adopt",
@@ -5370,6 +5432,7 @@ def _add_reason_parser(subparsers) -> None:
     reason_parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -5626,6 +5689,7 @@ def _add_fix_vias_parser(subparsers) -> None:
     )
     fix_vias_parser.add_argument(
         "--mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Manufacturer to use for design rules (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -5705,6 +5769,7 @@ def _add_fix_silkscreen_parser(subparsers) -> None:
     fix_silk_parser.add_argument("pcb", help="Path to .kicad_pcb file")
     fix_silk_parser.add_argument(
         "--mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Manufacturer to use for design rules (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -5807,6 +5872,7 @@ def _add_place_silk_refs_parser(subparsers) -> None:
     place_refs_parser.add_argument("pcb", help="Path to .kicad_pcb file")
     place_refs_parser.add_argument(
         "--mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Manufacturer to source solder-mask clearance from (default: built-in 0.05mm)",
@@ -5895,6 +5961,7 @@ def _add_repair_clearance_parser(subparsers) -> None:
     )
     repair_parser.add_argument(
         "--mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         help="Target manufacturer (for context)",
     )
@@ -5989,6 +6056,7 @@ def _add_fix_drc_parser(subparsers) -> None:
     fix_drc_parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -7637,6 +7705,7 @@ def _add_estimate_parser(subparsers) -> None:
     estimate_cost.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -7705,6 +7774,7 @@ def _add_audit_parser(subparsers) -> None:
         "--mfr",
         "-m",
         dest="audit_mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -8586,6 +8656,24 @@ def _add_export_formats_parser(subparsers) -> None:
     sub.set_defaults(export_formats_cmd=True)
 
 
+def _add_cpl_compare_parser(subparsers) -> None:
+    """Add the ``cpl-compare`` subcommand parser (Issue #11163)."""
+    from .cpl_compare_cmd import build_parser
+
+    sub = subparsers.add_parser(
+        "cpl-compare",
+        help="Compare CPL rotation changes against a previous assembly package",
+        description=(
+            "Re-derive the CPL a board would export and compare each retained placement's "
+            "angle and correction source with a previous package, attributing angle changes "
+            "to the part's orientation or to the correction. Exits 1 when an exported angle "
+            "moved without an established orientation change."
+        ),
+    )
+    build_parser(sub)
+    sub.set_defaults(cpl_compare_cmd=True)
+
+
 def _add_clean_parser(subparsers) -> None:
     """Add clean subcommand parser for project cleanup."""
     clean_parser = subparsers.add_parser(
@@ -9181,6 +9269,7 @@ def _add_panel_parser(subparsers) -> None:
         "--mfr",
         "--manufacturer",
         dest="panel_mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -9299,6 +9388,7 @@ def _add_pipeline_parser(subparsers) -> None:
         "--mfr",
         "-m",
         dest="pipeline_mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
@@ -9612,6 +9702,7 @@ def _add_build_parser(subparsers) -> None:
         "--mfr",
         "-m",
         dest="build_mfr",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default=None,
         help=(
@@ -10272,6 +10363,7 @@ def _add_bench_parser(subparsers) -> None:
         "--mfr",
         "--manufacturer",
         dest="manufacturer",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default="jlcpcb",
         help="Target manufacturer for the kct check gate (default: jlcpcb)",
@@ -10894,7 +10986,7 @@ def _add_export_parser(subparsers) -> None:
         "-m",
         dest="export_mfr",
         default=None,
-        type=export_manufacturer_name,
+        type=normalize_manufacturer_name,
         choices=[*get_all_manufacturer_names(), "generic"],
         help="Target manufacturer (default: the board's project.kct target_fab, else jlcpcb; Issue #6169)",
     )

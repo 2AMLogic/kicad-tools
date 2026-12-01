@@ -641,6 +641,11 @@ def _dispatch_command(args) -> int:
 
         return run_export_formats(args)
 
+    elif args.command == "cpl-compare":
+        from .cpl_compare_cmd import run as run_cpl_compare
+
+        return run_cpl_compare(args)
+
     elif args.command == "board-metrics":
         from .commands.board_metrics import run_board_metrics_command
 
