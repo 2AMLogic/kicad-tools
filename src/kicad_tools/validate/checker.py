@@ -1998,9 +1998,8 @@ class DRCChecker:
     def check_wire_run_courtyard_overlap(self) -> DRCResults:
         """Flag wire runs / end holes that collide with component courtyards (#8820).
 
-        Active only when a current-paths file declares a
-        ``reinforcement_eligible`` path; otherwise a clean no-op. Findings
-        are errors.
+        Checks eligible current paths and any installed wire with declared
+        surface tails. Findings are errors.
         """
         rule = ReinforcementCourtyardRule(
             specs=self.current_path_specs,

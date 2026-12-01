@@ -509,6 +509,26 @@ both mask sides. Wires the sidecar already records are kept, so a re-run changes
 nothing; strips that cannot be resolved (branched, or an end with no anchor hole)
 are reported, never guessed.
 
+An installed wire that passes through the board and ends on surface solder
+lands can declare `formed_tails` in its wire record. Each tail names the
+opposite copper layer, its plated terminal and its paste-free surface land.
+Its ordered polyline starts at the hole and ends at the physical wire tip.
+Use sheet-absolute millimetres from the assembly drawing.
+
+```json
+{"layer":"F.Cu","terminal":{"ref":"WR1","pad":"1"},"land":{"ref":"WR1","pad":"3"},
+ "polyline":[{"x":87.4,"y":121.7},{"x":98.0,"y":121.7}]}
+```
+
+Put each such object in the record's `formed_tails` array. The courtyard rule
+verifies the net, plated hole, exposed solder contacts and supporting copper
+before checking the wire width plus soldering clearance along this projection.
+It also checks the terminal fillet on both faces. An invalid declaration is
+an error. Mask strips and independently recorded wires on continuation copper
+still receive their own checks. The declaration supplies courtyard geometry.
+Wire current capacity and recovery of the main fitted span use their existing
+board evidence.
+
 `kct pcb reinforce BOARD --fitted-centerline [--net NET] [--format json]`
 (Issue #11192) exports the as-installed centreline of every wire instead of
 only the sidecar's leg ends and anchors: it recovers each wire from the board's
