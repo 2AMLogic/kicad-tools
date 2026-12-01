@@ -1,0 +1,32 @@
+(kicad_pcb
+	(version 20241229)
+	(generator "kicad_tools")
+	(generator_version "10.0")
+	(general
+		(thickness 1.54)
+	)
+	(paper "A4")
+	(layers
+		(0 "F.Cu" signal)
+		(1 "In1.Cu" signal)
+		(2 "In2.Cu" power)
+		(31 "B.Cu" signal)
+	)
+	(setup
+		(stackup
+			(layer "F.Cu" (type "copper") (thickness 0.035))
+			(layer "dielectric 1" (type "prepreg") (thickness 0.2) (material "FR4"))
+			(layer "In1.Cu" (type "copper") (thickness 0.035))
+			(layer "dielectric 2" (type "core") (thickness 1.0) (material "FR4"))
+			(layer "In2.Cu" (type "copper") (thickness 0.035))
+			(layer "dielectric 3" (type "prepreg") (thickness 0.2) (material "FR4"))
+			(layer "B.Cu" (type "copper") (thickness 0.035))
+		)
+	)
+	(net 0 "")
+	(net 1 "GND")
+	(net 2 "SENSE")
+	(net 3 "HV_NEG")
+	(net 4 "DRV_NEG")
+	(net 5 "AUX")
+)

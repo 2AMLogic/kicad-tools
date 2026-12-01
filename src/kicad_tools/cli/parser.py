@@ -7891,6 +7891,56 @@ def _add_analyze_parser(subparsers) -> None:
         ),
     )
 
+    # analyze adjacent-overlap (the plotted copper and the board it came from)
+    overlap_parser = analyze_subparsers.add_parser(
+        "adjacent-overlap",
+        help="Projected copper overlap and voltage stress across adjacent dielectrics (review)",
+        description=(
+            "Intersect the finished, X2-attributed copper of a selected net on a "
+            "copper layer with foreign-net copper on each adjacent copper layer of "
+            "the Gerber plots. Reports each connected overlap's layer, net, area, "
+            "an interior point and the potential difference in every operating state "
+            "of an explicit manifest, with the dielectric between neighbours read "
+            "from the board stackup. A design input for stackup review, not an "
+            "insulation verdict: missing potentials and unknown stack dimensions "
+            "are reported explicitly."
+        ),
+    )
+    overlap_parser.add_argument(
+        "pcb", help="Board file the plots came from (.kicad_pcb): copper layer order and stackup"
+    )
+    overlap_parser.add_argument(
+        "gerbers", help="Plotted copper: a directory of Gerber files or a ZIP of them"
+    )
+    overlap_parser.add_argument(
+        "--net",
+        dest="analyze_overlap_net",
+        required=True,
+        metavar="NET",
+        help="Net whose finished copper is reviewed",
+    )
+    overlap_parser.add_argument(
+        "--layer",
+        dest="analyze_overlap_layer",
+        metavar="LAYER",
+        help="Copper layer of NET to review (default: every copper layer carrying NET)",
+    )
+    overlap_parser.add_argument(
+        "--states",
+        dest="analyze_states",
+        required=True,
+        metavar="MANIFEST",
+        help="Operating-state manifest (.yaml/.yml/.json) declaring per-net node potentials",
+    )
+    overlap_parser.add_argument(
+        "--format",
+        "-f",
+        dest="analyze_format",
+        choices=["text", "json"],
+        default="text",
+        help="Output format (default: text)",
+    )
+
 
 def _add_constraints_parser(subparsers) -> None:
     """Add constraints subcommand parser with its subcommands."""
