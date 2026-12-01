@@ -1150,6 +1150,7 @@ def test_public_repair_rejoins_the_reported_board03_ground_region(tmp_path: Path
 
 
 @pytest.mark.skipif(not (BOARD03 / "usb_joystick_routed.kicad_pcb").exists(), reason="no Board 03")
+@pytest.mark.timeout(300)
 def test_board03_plan_transfers_the_shortest_spans_and_joins_the_u1_23_pocket(tmp_path: Path):
     """The committed Board 03 plan, planned geometrically (no referee): the U1.23
     pocket the issue describes is joined by a BTN2 transfer, and the USB
