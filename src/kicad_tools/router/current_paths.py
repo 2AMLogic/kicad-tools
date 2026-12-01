@@ -230,6 +230,35 @@ half-declared waveform reads like modeled intent while leaving the
 consumer to guess. ``branch_check`` is optional as well: ``"conservative"``
 is its one accepted value, and anything else is rejected the same way.
 
+A path may also carry ``reinforcement_anchors`` (Issue #11290): finished
+holes the project declares as its wire's anchors in place of the one
+slip-fit drill ``kct pcb reinforce`` generates. Each entry names a
+component pad (``ref``/``pad``) or a via (``at``, a sheet ``[x, y]``) and
+the ``finished_hole_mm: [min, max]`` interval the supplier holds it to::
+
+    {
+      "name": "BATT_TRUNK",
+      "net": "/BATT",
+      "source": {"ref": "J1", "pad": "1"},
+      "sink": {"ref": "J2", "pad": "1"},
+      "continuous_a": 20.0,
+      "reinforcement_eligible": true,
+      "reinforcement_anchors": [
+        {"ref": "J1", "pad": "1", "finished_hole_mm": [1.52, 1.73],
+         "max_hole_gap_mm": 0.45},
+        {"ref": "J2", "pad": "1", "finished_hole_mm": [1.52, 1.73],
+         "max_hole_gap_mm": 0.45}
+      ]
+    }
+
+``max_hole_gap_mm`` is the largest finished-hole-minus-wire gap allowed at
+the interval's maximum; absent, the generated anchor's slip-fit gap stands,
+so an oversized hole does not pass unless the project allows it.
+``hole_control`` names what holds the diameter: ``"component_pad"`` (the
+default, a fabricator's pad-hole tolerance) or ``"supplier_agreement"``
+with the ``agreement`` that names it -- the only control a via may be
+declared with, since a fabricator may otherwise resize a via.
+
 A bare JSON list of path objects (no ``"paths"`` wrapper) is also
 accepted.
 
@@ -325,6 +354,9 @@ __all__ = [
     "LOOP_DIRECTION_FORWARD",
     "LOOP_DIRECTION_REVERSE",
     "EXCLUSIVE_STATE_DECLARED",
+    "HOLE_CONTROLS",
+    "HOLE_CONTROL_COMPONENT_PAD",
+    "HOLE_CONTROL_SUPPLIER_AGREEMENT",
     "MEASUREMENT_BRANCH",
     "MEASUREMENT_TOTAL",
     "MEASUREMENT_UNEVALUABLE",
@@ -350,6 +382,7 @@ __all__ = [
     "OperatingLoop",
     "PathEndpoint",
     "PathResolution",
+    "ReinforcementAnchorSpec",
     "ReinforcementPathResolutions",
     "ResolvedEndpoint",
     "ThermalDesignCurrent",
@@ -583,6 +616,233 @@ class PathEndpoint:
         return cls(ref=ref, pad=pad)
 
 
+#: ``hole_control`` of a declared anchor whose finished diameter is the
+#: supplier's component-pad hole tolerance: a fabricator that distinguishes
+#: pad holes from vias (JLCPCB does) controls the insertion-hole diameter of a
+#: component pad and may resize a via, so this control is only meaningful for
+#: a pad (Issue #11290).
+HOLE_CONTROL_COMPONENT_PAD = "component_pad"
+#: ``hole_control`` of a declared anchor whose finished diameter is held by an
+#: explicit agreement with the supplier, named by ``agreement``. The only
+#: control a via can be declared with (Issue #11290).
+HOLE_CONTROL_SUPPLIER_AGREEMENT = "supplier_agreement"
+HOLE_CONTROLS = (HOLE_CONTROL_COMPONENT_PAD, HOLE_CONTROL_SUPPLIER_AGREEMENT)
+
+
+@dataclass(frozen=True)
+class ReinforcementAnchorSpec:
+    """A project-declared finished hole that anchors a wire leg (Issue #11290).
+
+    ``kct pcb reinforce`` generates anchor vias of one slip-fit drill and
+    ``reinforcement_incomplete`` accepts a hole only within
+    ``DRILL_TOLERANCE_MM`` of it. A wire that terminates on native plated
+    component pads -- whose finished diameter the fabricator controls by a
+    pad-hole tolerance instead -- is declared here: the rule resolves the
+    declaration to the real pad or via on the board and judges the declared
+    finished interval against the wire, instead of the generated drill.
+
+    Attributes:
+        finished_hole_min_mm: Smallest finished hole the supplier's
+            tolerance admits. Must admit the bare wire.
+        finished_hole_max_mm: Largest finished hole the tolerance admits.
+            The copper annulus and the web to every other drill are judged
+            at this size.
+        ref: Footprint reference of the anchor component pad, with ``pad``.
+        pad: Pad number of the anchor component pad, with ``ref``.
+        at: Sheet position ``(x, y)`` of an anchor via, as the sidecar's
+            ``anchors`` record it. Exactly one of ``ref``/``pad`` or ``at``
+            is declared. A via is only controlled through
+            :data:`HOLE_CONTROL_SUPPLIER_AGREEMENT`.
+        max_hole_gap_mm: Largest allowed finished hole minus bare wire
+            diameter at :attr:`finished_hole_max_mm`. ``None`` keeps the
+            generated anchor's slip-fit gap
+            (:data:`kicad_tools.physics.wire_gauge.DEFAULT_SLIP_FIT_CLEARANCE_MM`),
+            so an oversized hole does not pass unless the project allows it.
+        hole_control: What holds the finished diameter: a supplier's
+            component-pad tolerance (the default) or an explicit agreement.
+        agreement: Names the supplier agreement behind
+            :data:`HOLE_CONTROL_SUPPLIER_AGREEMENT`; required with it.
+    """
+
+    finished_hole_min_mm: float
+    finished_hole_max_mm: float
+    ref: str = ""
+    pad: str = ""
+    at: tuple[float, float] | None = None
+    max_hole_gap_mm: float | None = None
+    hole_control: str = HOLE_CONTROL_COMPONENT_PAD
+    agreement: str = ""
+
+    def __post_init__(self) -> None:
+        """Reject a declaration the checker would have to guess at.
+
+        Every combination below is a declaration error its author can fix,
+        raised rather than reported as a board condition (the same
+        fail-closed rule :class:`CurrentPathSpec` applies to its waveform).
+        """
+        label = self.label()
+        if not math.isfinite(self.finished_hole_min_mm) or self.finished_hole_min_mm <= 0:
+            raise ValueError(
+                f"reinforcement anchor {label!r}: 'finished_hole_min_mm' must be positive, "
+                f"got {self.finished_hole_min_mm}"
+            )
+        if not math.isfinite(self.finished_hole_max_mm) or (
+            self.finished_hole_max_mm < self.finished_hole_min_mm
+        ):
+            raise ValueError(
+                f"reinforcement anchor {label!r}: 'finished_hole_max_mm' "
+                f"({self.finished_hole_max_mm}) is below 'finished_hole_min_mm' "
+                f"({self.finished_hole_min_mm}); the finished interval is inverted"
+            )
+        named = bool(self.ref or self.pad)
+        if named == (self.at is not None):
+            raise ValueError(
+                f"reinforcement anchor {label!r}: declare exactly one of 'ref'/'pad' "
+                f"(a component pad) or 'at' (a via)"
+            )
+        if named and not (
+            isinstance(self.ref, str) and self.ref and isinstance(self.pad, str) and self.pad
+        ):
+            raise ValueError(
+                f"reinforcement anchor {label!r}: a component pad needs both 'ref' and 'pad'"
+            )
+        if self.at is not None and len(self.at) != 2:
+            raise ValueError(
+                f"reinforcement anchor {label!r}: 'at' must be an [x, y] pair, got {self.at!r}"
+            )
+        if self.hole_control not in HOLE_CONTROLS:
+            raise ValueError(
+                f"reinforcement anchor {label!r}: 'hole_control' must be one of "
+                f"{', '.join(HOLE_CONTROLS)}, got {self.hole_control!r}"
+            )
+        if self.at is not None and self.hole_control != HOLE_CONTROL_SUPPLIER_AGREEMENT:
+            raise ValueError(
+                f"reinforcement anchor {label!r}: a via's finished diameter is not held by "
+                f"the supplier's component-pad tolerance (a via may be resized); declare "
+                f"'hole_control': {HOLE_CONTROL_SUPPLIER_AGREEMENT!r} with the agreement, "
+                f"or use a native component hole"
+            )
+        if self.hole_control == HOLE_CONTROL_SUPPLIER_AGREEMENT and not self.agreement.strip():
+            raise ValueError(
+                f"reinforcement anchor {label!r}: 'hole_control': "
+                f"{HOLE_CONTROL_SUPPLIER_AGREEMENT!r} needs 'agreement' naming the "
+                f"supplier agreement that holds the finished diameter"
+            )
+        if self.max_hole_gap_mm is not None and (
+            not math.isfinite(self.max_hole_gap_mm) or self.max_hole_gap_mm < 0
+        ):
+            raise ValueError(
+                f"reinforcement anchor {label!r}: 'max_hole_gap_mm' must not be negative, "
+                f"got {self.max_hole_gap_mm}"
+            )
+
+    @property
+    def is_via(self) -> bool:
+        """True when the anchor is a via at :attr:`at`, not a component pad."""
+        return self.at is not None
+
+    def label(self) -> str:
+        if self.at is not None:
+            return f"via at ({self.at[0]:g}, {self.at[1]:g})"
+        return f"{self.ref}.{self.pad}"
+
+    def hole_control_source(self) -> str:
+        """Where the finished diameter is held, for findings and records."""
+        if self.hole_control == HOLE_CONTROL_SUPPLIER_AGREEMENT:
+            return f"hole control supplier_agreement {self.agreement!r}"
+        return "hole control component_pad"
+
+    def to_dict(self) -> dict[str, object]:
+        out: dict[str, object] = {
+            "finished_hole_mm": [self.finished_hole_min_mm, self.finished_hole_max_mm]
+        }
+        if self.at is not None:
+            out["at"] = [self.at[0], self.at[1]]
+        else:
+            out["ref"] = self.ref
+            out["pad"] = self.pad
+        if self.max_hole_gap_mm is not None:
+            out["max_hole_gap_mm"] = self.max_hole_gap_mm
+        if self.hole_control != HOLE_CONTROL_COMPONENT_PAD:
+            out["hole_control"] = self.hole_control
+        if self.agreement:
+            out["agreement"] = self.agreement
+        return out
+
+    @classmethod
+    def from_dict(cls, data: object, spec_name: str) -> ReinforcementAnchorSpec:
+        where = f"current-path spec {spec_name!r} reinforcement_anchors"
+        if not isinstance(data, dict):
+            raise ValueError(f"{where}: expected an object, got {data!r}")
+        interval = data.get("finished_hole_mm")
+        if (
+            not isinstance(interval, (list, tuple))
+            or len(interval) != 2
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in interval)
+        ):
+            raise ValueError(
+                f"{where}: 'finished_hole_mm' must be a [min, max] pair of numbers, "
+                f"got {interval!r}"
+            )
+        ref = data.get("ref")
+        pad = data.get("pad")
+        for key, value in (("ref", ref), ("pad", pad)):
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"{where}: {key!r} must be a string, got {value!r}")
+        at = data.get("at")
+        if at is not None and (
+            not isinstance(at, (list, tuple))
+            or len(at) != 2
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in at)
+        ):
+            raise ValueError(f"{where}: 'at' must be an [x, y] pair of numbers, got {at!r}")
+        hole_control = data.get("hole_control", HOLE_CONTROL_COMPONENT_PAD)
+        if not isinstance(hole_control, str):
+            raise ValueError(f"{where}: 'hole_control' must be a string, got {hole_control!r}")
+        agreement = data.get("agreement", "")
+        if not isinstance(agreement, str):
+            raise ValueError(f"{where}: 'agreement' must be a string, got {agreement!r}")
+        return cls(
+            finished_hole_min_mm=float(interval[0]),
+            finished_hole_max_mm=float(interval[1]),
+            ref=ref or "",
+            pad=pad or "",
+            at=(float(at[0]), float(at[1])) if at is not None else None,
+            max_hole_gap_mm=_optional_number(data, "max_hole_gap_mm", spec_name),
+            hole_control=hole_control,
+            agreement=agreement,
+        )
+
+
+def _parse_reinforcement_anchors(
+    raw: object, spec_name: str
+) -> tuple[ReinforcementAnchorSpec, ...]:
+    anchors: list[ReinforcementAnchorSpec] = []
+    if raw is None:
+        return ()
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError(
+            f"current-path spec {spec_name!r}: 'reinforcement_anchors' must be an array, "
+            f"got {raw!r}"
+        )
+    seen: set[str] = set()
+    for i, item in enumerate(raw):
+        try:
+            anchor = ReinforcementAnchorSpec.from_dict(item, spec_name)
+        except ValueError as exc:
+            raise ValueError(
+                f"current-path spec {spec_name!r}: reinforcement_anchors[{i}]: {exc}"
+            ) from exc
+        if anchor.label() in seen:
+            raise ValueError(
+                f"current-path spec {spec_name!r}: reinforcement anchor {anchor.label()!r} "
+                f"is declared twice"
+            )
+        seen.add(anchor.label())
+        anchors.append(anchor)
+    return tuple(anchors)
+
+
 @dataclass(frozen=True)
 class CurrentPathSpec:
     """A user-declared current-path intent between two stable pad endpoints.
@@ -649,6 +909,13 @@ class CurrentPathSpec:
             screen can apply a fabricator-confirmed minimum for that class.
             Never validated at construction -- a class the sidecar does not
             declare is a visible finding of the check, not a silent skip.
+        reinforcement_anchors: Finished holes the project declares as the
+            wire's anchors (Issue #11290), instead of the one slip-fit
+            drill ``kct pcb reinforce`` generates. Each names a component
+            pad or a via and the finished interval the supplier holds it
+            to; ``reinforcement_incomplete`` resolves it against the board
+            and judges that interval, not the generated drill. Empty (the
+            default) leaves the generated-anchor inspection unchanged.
     """
 
     name: str
@@ -663,6 +930,7 @@ class CurrentPathSpec:
     notes: str = ""
     trace_class: str | None = None
     branch_check: str | None = None
+    reinforcement_anchors: tuple[ReinforcementAnchorSpec, ...] = ()
 
     def __post_init__(self) -> None:
         """Reject incoherent declarations at construction (fail closed).
@@ -692,6 +960,16 @@ class CurrentPathSpec:
             self.duty_cycle,
             self.pulse_duration_s,
         )
+        if self.reinforcement_anchors and not self.reinforcement_eligible:
+            raise ValueError(
+                f"current-path spec {self.name!r}: 'reinforcement_anchors' declared on a "
+                f"path that is not reinforcement_eligible; no wire is expected there"
+            )
+        labels = [anchor.label() for anchor in self.reinforcement_anchors]
+        if len(set(labels)) != len(labels):
+            raise ValueError(
+                f"current-path spec {self.name!r}: a reinforcement anchor is declared twice"
+            )
 
     def thermal_design_current(self) -> ThermalDesignCurrent:
         """The current the IPC-2221 continuous width check must be run at.
@@ -721,6 +999,13 @@ class CurrentPathSpec:
             "notes": self.notes,
             "branch_check": self.branch_check,
             "trace_class": self.trace_class,
+            # Absent when empty, so a sidecar without declared anchors
+            # re-emits exactly as before they existed.
+            **(
+                {"reinforcement_anchors": [a.to_dict() for a in self.reinforcement_anchors]}
+                if self.reinforcement_anchors
+                else {}
+            ),
         }
 
     @classmethod
@@ -768,6 +1053,9 @@ class CurrentPathSpec:
             notes=str(data.get("notes", "")),
             branch_check=branch_check,
             trace_class=trace_class,
+            reinforcement_anchors=_parse_reinforcement_anchors(
+                data.get("reinforcement_anchors"), name
+            ),
         )
 
 
