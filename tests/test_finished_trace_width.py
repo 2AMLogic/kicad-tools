@@ -589,6 +589,40 @@ def test_unmodelled_native_type_fails_closed_and_creepage_is_measured(tmp_path):
     assert _physical(clean, PCB.load(board))["passed"]
 
 
+def test_native_dangling_via_observations_retain_witness_and_scope(tmp_path):
+    from kicad_tools.creepage.finished_width import _physical, widen_tracks
+    from kicad_tools.schema.pcb import PCB
+
+    uid = str(UUID(int=888))
+    source = board_text()[:-1] + (
+        f'(via (at 20 18.73) (size 1.916) (drill 1.416) (layers "F.Cu" "B.Cu") '
+        f'(net 1) (uuid "{uid}")))'
+    )
+    path = tmp_path / "board.kicad_pcb"
+    path.write_text(source)
+    witness = {"uuid": uid, "pos": {"x": 20, "y": 18.73}, "description": "Via [RAIL]"}
+    row = {"type": "via_dangling", "severity": "warning", "items": [witness]}
+    native = {
+        "included_severities": ["error", "warning"],
+        "violations": [row],
+        "unconnected_items": [],
+    }
+    nominal = _physical(native, PCB.load(path))
+    assert nominal["passed"]
+    assert nominal["dangling_vias"] == {
+        "ignored": False,
+        "included_severities": ["error", "warning"],
+        "findings": [{**row, "items": [{**witness, "net": "RAIL", "layers": ["F.Cu", "B.Cu"]}]}],
+    }
+
+    path.write_text(widen_tracks(source, 20))
+    upper = PCB.load(path)
+    clean = {**native, "violations": []}
+    assert _physical(clean, upper)["dangling_vias"]["findings"] == []
+    disabled = {**clean, "ignored_checks": [{"key": "via_dangling"}]}
+    assert _physical(disabled, upper)["dangling_vias"]["ignored"]
+
+
 def test_finished_width_pair_accepts_board_edge_endpoint(tmp_path):
     from kicad_tools.creepage.finished_width import voltage_states
     from kicad_tools.schema.pcb import PCB
@@ -667,6 +701,7 @@ def test_drill_to_drill_rows_pass_the_width_screen(tmp_path, kind):
         "ignored_copper_checks": [],
         "unconnected_items": [],
         "mask_bridge_findings": [],
+        "dangling_vias": {"ignored": False, "included_severities": None, "findings": []},
     }
 
 

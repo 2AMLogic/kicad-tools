@@ -21,14 +21,18 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kicad_tools.pcb.reinforce import LEG_COPY, STRATEGY_PARALLEL, STRATEGY_WIRE
 from kicad_tools.physics.wire_gauge import bare_copper_diameter_mm
 
+if TYPE_CHECKING:
+    from kicad_tools.manufacturers import DesignRules
+
 SIDECAR_VERSION = 1
 SIDECAR_SUFFIX = ".reinforcement.json"
 INSTALLED_WIRE_STATUSES = ("full", "adopted")
+DRAWING_SOURCED_FIELDS = ("formed_tails", "lands")
 
 
 def sidecar_path(board: Path) -> Path:
@@ -561,7 +565,15 @@ def merge_wires(existing: list[dict[str, Any]], new: list[dict[str, Any]]) -> li
     """Replace wires whose key matches a new one; keep the rest; sort."""
     merged = {wire_key(w): w for w in existing}
     for w in new:
-        merged[wire_key(w)] = w
+        key = wire_key(w)
+        previous = merged.get(key, {})
+        # Tail and land coordinates come from the assembly drawing. A fresh
+        # scan of board copper cannot regenerate them. Keep them for
+        # revalidation.
+        for field in DRAWING_SOURCED_FIELDS:
+            if field in previous and field not in w:
+                w = {**w, field: previous[field]}
+        merged[key] = w
     return sort_wires(list(merged.values()))
 
 
@@ -648,10 +660,14 @@ def translate_sidecar_wires(
 
     Only the sheet-absolute coordinate points move: ``leg_start``,
     ``leg_end``, ``anchors`` and, on parallel-copy records, ``polyline``,
-    ``copy_segments[].start/.end`` and ``stitch_vias``. Lengths, gauges, nets
-    and every other field are translation-invariant and copied unchanged.
+    ``copy_segments[].start/.end`` and ``stitch_vias``; the ``contact`` points
+    and ``tail.points`` of a declared solder land (Issue #11294) move with
+    them. Lengths, gauges, nets and every other field are
+    translation-invariant and copied unchanged.
     The input is not modified; the result is re-sorted like every sidecar
     write.
+
+    A formed tail stores its surface polyline in the same sheet coordinates.
     """
     out: list[dict[str, Any]] = []
     for wire in wires:
@@ -662,6 +678,12 @@ def translate_sidecar_wires(
         for key in ("anchors", "polyline", "stitch_vias"):
             if isinstance(wire.get(key), list):
                 moved[key] = [_shift_pt(p, dx_mm, dy_mm) for p in wire[key]]
+        if "formed_tails" in wire:
+            check_tail_points(wire["formed_tails"])
+            moved["formed_tails"] = [
+                {**tail, "polyline": [_shift_pt(p, dx_mm, dy_mm) for p in tail["polyline"]]}
+                for tail in wire["formed_tails"]
+            ]
         if isinstance(wire.get("copy_segments"), list):
             moved["copy_segments"] = [
                 {
@@ -671,8 +693,43 @@ def translate_sidecar_wires(
                 }
                 for seg in wire["copy_segments"]
             ]
+        if isinstance(wire.get("lands"), list):
+            # A declared solder land's contact boundary and physical tail are
+            # sheet-absolute too (Issue #11294); an entry that is not an
+            # object, or whose points are malformed, is carried as written for
+            # the reader to report rather than guessed at.
+            moved["lands"] = [_shift_land(land, dx_mm, dy_mm) for land in wire["lands"]]
         out.append(moved)
     return sort_wires(out)
+
+
+def _shift_land(land: Any, dx_mm: float, dy_mm: float) -> Any:
+    """One ``lands`` entry moved by (``dx_mm``, ``dy_mm``), as far as it is readable."""
+    if not isinstance(land, dict):
+        return land
+    moved = dict(land)
+    if isinstance(land.get("contact"), list):
+        moved["contact"] = [_shift_point_or_same(p, dx_mm, dy_mm) for p in land["contact"]]
+    tail = land.get("tail")
+    if isinstance(tail, dict) and isinstance(tail.get("points"), list):
+        moved["tail"] = {
+            **tail,
+            "points": [_shift_point_or_same(p, dx_mm, dy_mm) for p in tail["points"]],
+        }
+    return moved
+
+
+def _shift_point_or_same(point: Any, dx_mm: float, dy_mm: float) -> Any:
+    """``point`` moved by (``dx_mm``, ``dy_mm``) when it is an ``{x, y}`` object, else as is."""
+    if (
+        not isinstance(point, dict)
+        or isinstance(point.get("x"), bool)
+        or isinstance(point.get("y"), bool)
+        or not isinstance(point.get("x"), (int, float))
+        or not isinstance(point.get("y"), (int, float))
+    ):
+        return point
+    return _shift_pt(point, dx_mm, dy_mm)
 
 
 def render_sidecar(wires: list[dict[str, Any]]) -> str:
@@ -760,6 +817,23 @@ def _check_points(path: Path, where: str, points: Any) -> None:
         _check_point(path, f"{where}[{index}]", point)
 
 
+def check_tail_points(tails: Any) -> None:
+    """Validate the sheet coordinates used by both the translator and the courtyard rule."""
+    if not isinstance(tails, list):
+        raise ValueError("formed_tails must be an array")
+    for index, tail in enumerate(tails):
+        where = f"formed_tails[{index}]"
+        points = tail.get("polyline") if isinstance(tail, dict) else None
+        if not isinstance(points, list) or len(points) < 2:
+            raise ValueError(f"{where}.polyline requires at least two points")
+        for i, point in enumerate(points):
+            if not isinstance(point, dict) or not all(
+                type(point.get(axis)) in (int, float) and math.isfinite(point[axis])
+                for axis in "xy"
+            ):
+                raise ValueError(f"{where}.polyline[{i}] requires finite numeric x and y")
+
+
 def _check_copy_segments(path: Path, where: str, segments: Any) -> None:
     """Refuse ``segments`` unless it is an array of objects with ``start`` and ``end`` points."""
     if not isinstance(segments, list):
@@ -842,6 +916,11 @@ def check_wire_records(path: Path, wires: Sequence[Any]) -> None:
         for field in ("polyline", "stitch_vias"):
             if field in wire:
                 _check_points(path, f"{where}.{field}", wire[field])
+        if "formed_tails" in wire:
+            try:
+                check_tail_points(wire["formed_tails"])
+            except ValueError as exc:
+                raise ValueError(f"{path}: {where}.{exc}") from exc
         if "copy_segments" in wire:
             _check_copy_segments(path, f"{where}.copy_segments", wire["copy_segments"])
 
@@ -1139,6 +1218,7 @@ def fitted_centerline_export(
     specs: Sequence[Any],
     wires: Sequence[dict[str, Any]],
     net: str | None = None,
+    design_rules: DesignRules | None = None,
 ) -> dict[str, Any]:
     """The fitted centreline of every recorded wire, recovered from the board (Issue #11192).
 
@@ -1149,7 +1229,10 @@ def fitted_centerline_export(
     consumer never re-parses the mask artwork and never reads a span ``kct check``
     does not. ``specs`` are the board's declared current paths (the recovery is
     active only with a ``reinforcement_eligible`` one), ``wires`` the sidecar
-    records and ``net`` an optional net filter. Nothing is written.
+    records and ``net`` an optional net filter. ``design_rules`` judges a declared
+    anchor (Issue #11290); ``None`` applies the completeness rule's fallback floor
+    (Issue #11341), which is what ``kct pcb reinforce --fitted-centerline`` -- no
+    profile in hand -- does. Nothing is written.
 
     Per wire ``status`` is one of:
 
@@ -1186,7 +1269,7 @@ def fitted_centerline_export(
     common = {"units": "mm", "datum": FITTED_CENTERLINE_DATUM}
     out: list[dict[str, Any]] = []
     matched: set[int] = set()
-    for leg in rule.fully_wired_legs(pcb):
+    for leg in rule.fully_wired_legs(pcb, design_rules):
         if net is not None and leg.net != net:
             continue
         span = fitted_span(leg)

@@ -173,7 +173,8 @@
     "output/voltage_divider_routed.kicad_pcb": "7932e07ff6b357533509194dd2affaea75c1038155efee3f516d114e3b7404d5",
     "output/voltage_divider_routed.kicad_pro": "6b45aa185f18f6916f7a1e81fb1524668649043b0000da98710f6073115bd2a1",
     "output/voltage_divider_routed.net_class_map.json": "f9c0f8d3f36d383c32d6a4c9a41df46b95a6ad30b47bba2a35b5b3bb38728bd7",
-    "project.kct": "b4aad17d636f37da049fdc9c0939a40f091a8d61a9b6f75c624ba62cee8486c4"
+    "project.kct": "b4aad17d636f37da049fdc9c0939a40f091a8d61a9b6f75c624ba62cee8486c4",
+    "output/readiness/known-issues.json": "b71389afaea7f7a2917f6f1cd9caff7d3f223387ee1ae41ef08c8b2c6089ae2d"
   },
   "source_pcb": "output/voltage_divider_routed.kicad_pcb",
   "report_sources": {
@@ -198,5 +199,36 @@
         "rotation": "0.0"
       }
     ]
-  }
+  },
+  "known_issues": [
+    {
+      "issue": 11381,
+      "kind": "advisory",
+      "summary": "Reviewed mask_to_copper warnings (pad openings against the GND zone, zero exposed area); source fix tracked in the cited issue",
+      "recorded": "2026-11-30",
+      "warnings": [
+        {
+          "rule": "mask_to_copper",
+          "at": [
+            137.95,
+            78.19
+          ]
+        },
+        {
+          "rule": "mask_to_copper",
+          "at": [
+            137.95,
+            96.19
+          ]
+        },
+        {
+          "rule": "mask_to_copper",
+          "at": [
+            160.95,
+            96.19
+          ]
+        }
+      ]
+    }
+  ]
 }

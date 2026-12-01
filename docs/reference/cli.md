@@ -36,6 +36,9 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `finished-width` | Screen nominal and maximum finished track widths for physical and voltage-dependent spacing, and re-resolve declared current paths across finished widths |
 | | `creepage-export-rules` | Export voltage-domain netclasses + pairwise HV clearance rules so kicad-cli DRC enforces creepage |
 | | `creepage-coverage` | Coverage preflight for a grouped creepage review of a board revision: changed-copper nets and the changed-net/peer pairs a `--pair-groups` selection never requests |
+| | `transient-pair-stress` | Time-aligned max \|dV\| per net pair from a CSV transient capture, with the witness row beside the independent range bound |
+| | `creepage-compare` | Diff two saved `kct creepage --format json` reports of a board revision: resolved, newly failing and worsened pairs per metric, with before/after layers and witness items |
+| | `transient-rearm-check` | Check a time-aligned transient capture for a fresh command edge on each channel after every fault re-arm (edge ordering, not level sampling) |
 | | `validate` | Validation tools (schematic-to-PCB sync) |
 | | `validate-footprints` | Validate footprints for pad spacing issues |
 | | `net-status` | Report net connectivity status for a PCB |
@@ -48,7 +51,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `place-silk-refs` | Move readable reference designators to clear silk/pad/drill/edge collisions; `--over-holes` moves only those over a drilled hole |
 | | `fix-footprints` | Fix footprint pad spacing issues |
 | | `repair-clearance` | Repair clearance violations by nudging traces |
-| | `repair-plane-split` | Rejoin a pour that signal tracks cut into several pieces by moving a span to the other outer layer |
+| | `repair-plane-split` | Rejoin a pour that signal tracks cut into several pieces by moving a span to the other outer layer, re-anchoring a run on its through-hole pad, relocating a layer-change via, or sliding a pair member's launch along its own track |
 | | `pipeline` | End-to-end repair pipeline for existing PCBs |
 | | `sync` | Reconcile schematic and PCB references |
 | **Manufacturing** | `bom` | Generate bill of materials |
@@ -193,6 +196,17 @@ annotated target reference and **pin number**, for example `U2.14`. A valid
 same-net designation can cross sheets or exceed the drawing distance and
 appears as `overridden`. An unresolved or wrong-net designation appears as
 `unassociated` with the original value in the reason.
+
+The JSON output also names the IC **ground** pin each cap returns to
+(`ground_net`, `return_pin`, `return_source`, `return_reason`; issue #11307).
+Without an override it is `derived` from the designated IC's power-typed pins
+on the cap's ground net, and only when exactly one remains; several candidates
+appear as `ambiguous` rather than guessing the nearest ground pad. Set the
+custom symbol field `KCT_Decouples_Return` on the capacitor instance to
+`REF.PAD` (for example `U3.2`) to name it explicitly: it must be a pin of the
+designated IC on the cap's ground net, otherwise the row is `unassociated`
+with the value in `return_reason`. `kct check --bypass-max-return-length MM`
+enforces a maximum length on the routed copper return to that pin.
 
 **Examples:**
 ```bash
@@ -471,7 +485,12 @@ owner wants no wire there, so it is not on the cut list, #8915). A leg
 reinforced by `--strategy parallel` is recorded whatever its length, with
 `strategy: "parallel"`, `copy_status`, `copy_layer`, `polyline`,
 `copy_segments`, `stitch_vias` and the via size; a record without `strategy`
-is a wire, so older sidecars read unchanged. `--clear` / `--replace` remove
+is a wire, so older sidecars read unchanged. An owner may add `lands` to a wire
+record: its hand-soldered contact lands (`ref`, `pad`, a bounded `contact`
+polygon and the physical `tail` polyline that terminates on it,
+sheet-absolute), which `kct check`'s `mask_to_copper` verifies against the
+native design and measures as their own contact (Issue #11294; see the
+mask-to-copper guide). `--clear` / `--replace` remove
 exactly the recorded copy tracks and stitching vias (under the same
 connectivity guard as anchors) and the record, and `reinforcement_incomplete`
 does not ask such a leg -- nor its copy -- for anchors or a mask opening, once
@@ -507,6 +526,37 @@ same-net anchor holes of a wire gauge's drill becomes a sidecar record, which
 both mask sides. Wires the sidecar already records are kept, so a re-run changes
 nothing; strips that cannot be resolved (branched, or an end with no anchor hole)
 are reported, never guessed.
+
+An installed wire that passes through the board and ends on surface solder
+lands can declare `formed_tails` in its wire record. Each tail names the
+opposite copper layer, its plated terminal and its paste-free surface land.
+Its ordered polyline starts at the hole and ends at the physical wire tip.
+Use sheet-absolute millimetres from the assembly drawing.
+
+```json
+{"layer":"F.Cu","terminal":{"ref":"WR1","pad":"1"},"land":{"ref":"WR1","pad":"3"},
+ "polyline":[{"x":87.4,"y":121.7},{"x":98.0,"y":121.7}]}
+```
+
+Put each such object in the record's `formed_tails` array. The courtyard rule
+verifies the net, plated hole, exposed solder contacts and supporting copper
+before checking the wire width plus soldering clearance along this projection.
+It also checks the terminal fillet on both faces. An invalid declaration is
+an error. Mask strips and independently recorded wires on continuation copper
+still receive their own checks. The declaration supplies courtyard geometry.
+Wire current capacity and recovery of the main fitted span use their existing
+board evidence.
+
+`formed_tails` and `lands` describe two different ends of a wire, not one tail
+declared twice. A `formed_tails` entry is the tail that emerges on the
+opposite copper face from the recorded wire and ends on a land there; a
+`lands` entry is a land on the recorded wire's own face. One pad is therefore
+never named by both: the courtyard rule resolves a tail's terminal and land on
+`tail.layer`, while `mask_to_copper` resolves a land on the record's `layer`
+and rejects one whose `side` differs. Both are drawing-sourced, and a
+`reinforce` re-scan that regenerates a record from board copper carries both
+over from the record it replaces, unless the new record supplies its own
+(Issue #11340).
 
 `kct pcb reinforce BOARD --fitted-centerline [--net NET] [--format json]`
 (Issue #11192) exports the as-installed centreline of every wire instead of
@@ -603,6 +653,108 @@ one that does not is stated as unproven. The measurements carry no verdict:
 they never fail the export, apply no threshold, earn the outline no ampacity,
 thermal or electrical credit, and leave `reinforcement_clearance`, the
 path-ampacity results and the wire sidecar unchanged. An unreadable sidecar is
+reported, never skipped.
+
+**Formed leads (#11181).** A formed lead is a round conductor whose stripped end
+enters a plated bore, is bent on the installed face and laid along the board's
+own reinforcement copper, where it is lap-soldered over a contact span. It is
+declared in a `<board>.formed-leads.json` sidecar next to the board and measured
+the same way, as one `formed_lead_clearance` preflight entry. The sidecar is
+`{"version": 1, "formed_leads": [...]}`, one record per lead, in sheet-absolute
+millimetres like the wire and flat-link sidecars:
+
+```json
+{"label": "J1-LOAD", "face": "B", "net": "LOAD_OUT",
+ "centerline_mm": [[10.0, 10.0, -2.6], [10.0, 10.0, 0.2], [11.0, 10.0, 1.2], [18.0, 10.0, 1.2]],
+ "prepared_mm": {"diameter_mm": 2.40, "tolerance_mm": 0.05},
+ "bore": {"x": 10.0, "y": 10.0, "finished_diameter_mm": 2.92, "depth_mm": 1.6},
+ "envelope_mm": {"height_mm": 3.0},
+ "min_bend_radius_mm": 5.0,
+ "contact_span": {"from_index": 2, "to_index": 3},
+ "bond": "closed",
+ "protrusions": [{"label": "C110", "x": 14.0, "y": 13.2, "height_mm": 2.5, "diameter_mm": 2.0, "net": "PGND"}],
+ "current": {"rms_load_a": 24.24, "foil_screen_a": 12.99},
+ "allowances_mm": {"solder": 0.3, "placement": 0.1, "board_edge": 1.0},
+ "films": {"max_width": "films/max-width.zip"}}
+```
+
+`centerline_mm` is the conductor's centreline as fitted, at least two
+`[x, y, z]` points. `x` and `y` are sheet-absolute; `z` is the centreline's
+height above the installed face's copper surface, positive away from the board:
+a bundle of radius `r` lying on the face has `z = r`, and the portion that
+passes through the bore is negative, so the centreline runs from beyond the far
+face, up the bore, to the lap's end. `prepared_mm` is the stripped bundle's
+gauge with its tolerance; `bore` is the plated hole it enters, with the owner's
+finished diameter and usable depth (the board thickness); `envelope_mm.height_mm`
+is the assembly envelope's height above the face, bounding the fitted lead and
+its solder together; `min_bend_radius_mm` is the gauge's minimum;
+`contact_span` names the two `centerline_mm` indices between which the lap is
+intended; `bond` is `closed` (the default) or `open`; `protrusions` lists the
+counter-conductor and any other body standing on the installed face near the
+lead, each with its position, height, plan diameter and optional net (an empty
+list declares none); `current` carries the unreinforced result beside the load;
+and `allowances_mm` holds the solder reach, the placement tolerance and the
+board-edge allowance, all required, a zero allowed. Optional
+`contact_resistance` and `terminations` objects record a measured or explicitly
+modelled contact resistance and conductor terminations; they are echoed as
+declared and never evaluated.
+
+The bore is placed exactly as a flat link's eye -- on a plated drill centre of
+the shipped Excellon members, on its net's plotted copper and on a plotted mask
+opening of the installed face -- and then measured for fit: the finished bore
+against the prepared bundle at tolerance (`fit_margin_mm`, on the diameter), the
+finished bore against the drill that made it (`drill_margin_mm`), the length of
+lead inside the bore's usable depth, its greatest plan offset from the bore
+centre and the radial room left (`bore_fit_margin_mm`), and whether it passes
+through to the far face. Engagement is read from the bore's own bounds: only the
+part of the centreline within the finished radius and the usable depth counts as
+in the bore, and `bore_fit_margin_mm` is stated at the maximum prepared diameter
+(`bore_fit_margin_nominal_mm` beside it). The lap keeps two lengths apart.
+`exposed_length_mm` is the contact span's centreline that is seated (at or below
+the seating height `r` plus the placement tolerance, and not past the far face)
+and lies on exposed copper of the common net on the installed face, less the
+finished hole. `wettable_length_mm` is the part of that within solder reach of a
+declared protrusion on the same net (the counter-conductor), by the fitted
+three-dimensional positions; with no such protrusion the lap is `incomplete`
+(`counter_conductor_missing`, or `protrusions_undeclared`) and the exposed figures
+are kept. A mask opening that stops short shortens the exposed length. The depth block sets the lead's rise (its greatest centreline
+height plus the prepared radius, with the vertex that reaches it) against the
+envelope height and reports what remains, negative when the lead rises beyond
+it. The bend block reports the tightest circumscribed radius over the
+centreline's interior vertices, the vertex that has it and any shortfall against
+the declared minimum; a vertex where the path doubles back on itself or repeats
+a point has no circle, and is reported `bend_not_measurable`, never straight.
+Each declared protrusion is measured from the lead's footprint -- plan distance
+and overlap -- and every centreline segment is tested against the protrusion's
+volume: the segment that comes nearest (its vertices, the `gap_mm`, negative when
+the lead enters the body, and the lead's height there) establishes the contact
+or the clearance, and the nearest protrusion is named, foreign to the lead's net
+or not. On both faces of each film the footprint (the plan projection of the
+lead's portion on that face, grown by the prepared radius, the solder reach and
+the placement tolerance) gets the flat link's two edge-to-edge minima. The far
+face stands at the bore's usable depth (the board thickness): only the part of
+the lead past it is on that face, and a lead that never reaches it has the
+installed face's footprint projected there. The distance to the finished edge,
+with the allowance's margin, is taken over the installed, in-board and far
+portions and names the one that sets the minimum (`set_by`). A record whose bore
+is not registered is `incomplete` with its reason and no face or edge minimum is
+taken. A bore refused only for `bore_not_open`, `bore_exceeds_drill` or
+`lead_not_in_bore` (no part of the centreline within the bore's finished radius
+and usable depth) is `incomplete` too, but its drill, copper and mask stand on
+the position, so its lap, faces and edge are still measured and kept. A record
+with no `protrusions` list or no `current` figures is
+`incomplete` with `protrusions_undeclared` or `current_undeclared`, never
+assumed; and a record missing its prepared gauge, bore, envelope, bend radius,
+allowances or a valid span is refused by name. The measurements carry no
+verdict: they never fail the export, apply no threshold, and leave
+`reinforcement_clearance`, `flat_link_clearance` and the path-ampacity results
+unchanged. The declared `current` figures are carried as written;
+`lead_minimum_a` is the declared load less the unreinforced foil screen, bounded
+at zero, when the bond is `closed` and null when it is `open`
+(`load_less_foil_screen_a` keeps the signed difference), and no current-sharing figure
+is derived: `current.sharing` is `not_established` (`bond_declared_open`, or
+`no_contact_model`) until a `contact_resistance` and a `terminations` object
+are both declared, and then `declared`, not evaluated. An unreadable sidecar is
 reported, never skipped.
 
 Declared current paths that do not resolve (moved/removed pad, ambiguous
@@ -1074,6 +1226,7 @@ state. See [Sign-off exit codes](#sign-off-exit-codes).
 | `--refill-zones` | Refill zone fills in-place via `kicad-cli pcb drc --refill-zones --save-board` before checking (mutates the board file; kills stale-fill clearance false positives, #4113) |
 | `--waivers PATH` | Path to a general `.kct_waivers.json` sidecar (schema v2) waiving findings for any rule (#4417). Auto-discovered next to the board when omitted |
 | `--courtyard-waivers PATH` | Path to a `.courtyard_waivers.json` sidecar waiving specific courtyard-overlap pairs (#4137). Auto-discovered next to the board when omitted |
+| `--body-envelopes PATH` | Path to a `.body_envelopes.json` sidecar declaring each part's maximum body (circle: centre, diameter, courtyard allowance, drawing ref); the `body_envelope` check reports how far the authored courtyard falls short of containing it (#11232). Entries may also carry optional `legends` (silk text that must stay visible beside the body) and `play_mm` (hole play), which drive `silk_body_visibility` in the `silkscreen` category (#11237). Auto-discovered next to the board when omitted |
 | `--require-routing-policy` | Opt-in gate for the `routing_policy` category (#6044): every sensitive net class in the net-class map (`length_critical`, `noise_sensitive`, `length_match_group` or `diffpair_partner` set; pour nets exempt) whose routed nets declare neither `max_vias_per_net` nor `length_constraint.max_length` is an error. Needs a net-class map; without one, or with `routing_policy` deselected, the command exits 1 with a usage error. See [Routing policies](../guides/drc-and-validation.md#cli-routing-policies-routing_policy) |
 | `--max-fragment-fraction F` | Opt-in routing-quality gate (#4651): fail (exit 2) when the share of copper segments shorter than 0.25 mm exceeds `F` (0.0–1.0; equal passes). Default: unset (advisory metrics only) |
 | `--max-staircase-fraction F` | Opt-in routing-quality gate (#4651): fail (exit 2) when the share of short H/V staircase steps exceeds `F` (0.0–1.0; equal passes). Default: unset (advisory metrics only) |
@@ -1359,6 +1512,35 @@ check`'s own rule set with `--mfr` -- and put back when any count rises.
 If a transfer exposes a track staircase at one of its endpoints, the command
 can repair that staircase and recheck both edits together. The action's
 `staircase_cleanup` field lists the tracks removed, trimmed and added.
+
+A chain that reaches the pour through a layer-change via with one track on
+each outer layer can also start at that via (Issue #11283): the via is
+relocated along its own track to where the span ends and its back track is
+re-routed from the via, pad or branch it is anchored to, so no stub is left
+where the via stood and no second via is needed. The via is never moved when
+it is locked, generator-owned or in a group, nor when either side is a
+junction. When the node it would land on is too tight, it slides on along
+its own track to the first point where it fits and that segment is cut
+there, its far part staying as the stub. Where the span ends at a node that
+already carries a same-net through via, the move lands on that via and adds
+none (Issue #11330). Such an action reports
+`action: relocate_via` and the via it removed in `removed_vias`.
+
+Two more moves come from the board itself when no span rejoins the pieces
+(Issue #11306). A signal run that leaves a *through-hole* pad -- the pad is on
+both outer layers -- can move whole, anchored on the pad: the new path leaves
+the pad centre with a straight escape leg before its 45-degree leg, and the
+one new via goes on the first node of the run where it fits, so the stubs to
+the far pad stay. And a differential-pair member's *layer-change via* may
+slide along its own track when the slide keeps the net's copper length
+exactly (a monotone 45-degree staircase is as long as the shortest path that
+replaces it), so the pair's skew is untouched; pair members are still never
+transferred. If the slide alone rejoins the pieces, the referee scores it.
+Otherwise the planner searches for a transfer on the staged board, and the
+referee scores both edits together. The `slide_via` action
+names the via's old and new position and `removed_vias` the vias it took off;
+a dry run reports the same moves with the input untouched, and positions are
+sheet coordinates as KiCad shows them.
 
 ```bash
 kct repair-plane-split board.kicad_pcb --dry-run
@@ -2599,6 +2781,118 @@ A warning identifies missing durations, ambiguous traversal, unequal
 coincident pulse edges, or an unknown split between parallel conductors.
 The per-path checks still run on every arm.
 
+##### Operating loops: a return through off-board conductors (`loops`)
+
+A load's neutral carries exactly what its line carries, but the return
+often leaves the board: two PCB spans on different nets, joined by a harness
+wire. No net matching can recover that topology, so a return declared at its
+continuous rating passes while the loop's pulsed RMS goes unchecked
+(issue #11176). The sidecar's object form takes an optional top-level
+`loops` list: a named operating load loop states **one** waveform and the
+chain of sections it flows through, and every PCB section is judged at that
+waveform.
+
+```json
+{
+  "paths": [
+    {"name": "OUTLET_LINE", "net": "/OUTLET",
+     "source": {"ref": "J1", "pad": "1"}, "sink": {"ref": "J2", "pad": "1"},
+     "continuous_a": 15.1, "pulsed_a": 45.0, "duty_cycle": 0.2, "pulse_duration_s": 0.0005},
+    {"name": "RET_OUT", "net": "/RETOUT",
+     "source": {"ref": "J2", "pad": "2"}, "sink": {"ref": "J2", "pad": "4"},
+     "continuous_a": 15.0},
+    {"name": "RET_MAIN", "net": "/RETMAIN",
+     "source": {"ref": "J1", "pad": "4"}, "sink": {"ref": "J1", "pad": "2"},
+     "continuous_a": 15.0},
+    {"name": "GEN_NEUTRAL", "net": "/RETMAIN",
+     "source": {"ref": "J1", "pad": "2"}, "sink": {"ref": "J1", "pad": "3"},
+     "continuous_a": 15.1},
+    {"name": "STORE_NEUTRAL", "net": "/RETMAIN",
+     "source": {"ref": "J1", "pad": "5"}, "sink": {"ref": "J1", "pad": "2"},
+     "continuous_a": 0.01, "pulsed_a": 29.9, "duty_cycle": 0.2, "pulse_duration_s": 0.0005}
+  ],
+  "loops": [
+    {
+      "name": "OUTLET",
+      "notes": "generator 15 A plus 30 A of stored-energy support at 20% duty",
+      "continuous_a": 15.1, "pulsed_a": 45.0,
+      "duty_cycle": 0.2, "pulse_duration_s": 0.0005,
+      "forward": [{"path": "OUTLET_LINE", "direction": "forward"}],
+      "return": [
+        {"path": "RET_OUT", "direction": "forward"},
+        {"conductor": "NEUTRAL_HARNESS"},
+        {"path": "RET_MAIN", "direction": "forward"}
+      ],
+      "division": {"at": {"ref": "J1", "pad": "2"},
+                   "branches": ["GEN_NEUTRAL", "STORE_NEUTRAL"]},
+      "conductors": [
+        {"name": "NEUTRAL_HARNESS",
+         "from": {"ref": "J2", "pad": "4"}, "to": {"ref": "J1", "pad": "4"},
+         "rating_a": 60.0,
+         "notes": "insulated 10 AWG wire, off-board"}
+      ]
+    }
+  ]
+}
+```
+
+- **Sections.** `forward` and `return` list the loop's sections in travel
+  order, from the source to the load and back. A `path` section names a
+  declared path and the `direction` the loop current crosses it in:
+  `"forward"` from that path's `source` to its `sink`, `"reverse"` the other
+  way. A `conductor` section names one of the loop's `conductors`. Each
+  section must begin where the previous one ended.
+- **External conductors.** A `conductors` entry is a named conductor off
+  the board -- a harness wire, bus bar or cable -- with the two pads it
+  joins (`from` the pad the loop current enters at, `to` the pad it leaves
+  at) and an optional continuous `rating_a`. The declaration is the only
+  thing that can connect two board nets: the check never infers it.
+- **What is judged.** Every PCB section of the loop is sized, under the
+  same IPC-2221 and Onderdonk checks as a path, at the **loop's** waveform:
+  `RET_OUT` and `RET_MAIN` above are each judged at the 24.24 A RMS of
+  45 A at 20 % duty over 15.1 A, not at their own 15 A. Copper the per-path
+  checks already judged at an equal or higher current is not reported twice.
+  The waveform arithmetic is the same one a path uses, so assigning the
+  waveform to every span by hand and declaring a loop give identical
+  per-section measurements.
+- **Distinct results.** A chain that does not connect is reported by cause:
+  two PCB sections with nothing declared between them is a *missing span*
+  (`nothing connects J2.4 ... to J1.4`); a section or conductor written the
+  wrong way round is a *polarity* error naming the `direction` to change or
+  the `from`/`to` to reverse; a conductor ending on the wrong pad is an
+  *endpoint* error naming both pads. A path declared below the loop's
+  thermal current is reported as *understated* (`carries 24.24A RMS ... but
+  path 'RET_OUT' is declared for 15A continuous`), and a path declaring a
+  different `duty_cycle` for the same pulse as a *conflict*. A path
+  declaring **more** than the loop is left alone: another loop may share the
+  section. The findings on sections that can be evaluated are kept when
+  another part of the chain is broken.
+- **Qualification.** A conductor with no `rating_a` is legal and reported
+  as `unqualified` (a `warning`): it was not checked. One rated below the
+  loop's thermal current is an `error`.
+- **The division.** An optional `division` names the pad the return reaches
+  before it splits (`at`) and the declared paths it splits into
+  (`branches`). The return chain must end at `at`, every branch must attach
+  there, and the branches' declared currents -- `continuous_a` between
+  pulses, `pulsed_a` (else `continuous_a`) at the peak -- must sum to the
+  loop's. A `division` that does not account for the loop is an `error`.
+- **What a sound loop reports.** An `info` finding states the waveform, each
+  section with the pads the current enters and leaves at, where the return
+  divides and into which branches, and a screening record per PCB section
+  carries the same figures (`loop_current_a`, `loop_basis`, `pulse_duration_s`,
+  `entry`, `exit`) for `--format json`. Its `pulse_fusing` entry is the
+  loop's own judgement of the section, in a path record's shape (issue
+  #11204): a span the path's declared pulse already reported is listed
+  with `duplicate_of_path: true` and adds no second error (issue #11329).
+  A loop with a pulse but no `pulse_duration_s` adds a `warning` that
+  fusing was not checked.
+- **Strict records.** A loop record carrying a key it does not define, a
+  section with both `path` and `conductor` (or neither), a `path` section
+  without a valid `direction`, a conductor whose `from` and `to` are the same
+  pad, a repeated loop or conductor name, or an incoherent waveform is
+  rejected when the sidecar loads -- never ignored. A sidecar without
+  `loops` is unchanged, and `kct route` re-emits `loops` next to the paths.
+
 ##### Shunt measurements: what a sense reading means (`measurements`)
 
 A declared path says which copper a branch is; it cannot say what a shunt
@@ -2797,12 +3091,74 @@ the wire gauge (`anchor_drill_for_awg`; 16 AWG when absent). Per single-layer le
 |---|---|
 | `a` | the leg does not have exactly two anchors (holes of the anchor drill on the leg), one within the end window of each leg end (distance to the edge of the end copper + end offset 1.0 mm + 2.0 mm nudge + anchor radius) |
 | `b` | the leg between the anchors is not covered by a continuous mask opening on its side (collinear pieces are unioned; 0.05 mm tolerance) |
-| `c` | an anchor via is tented on either side |
+| `c` | an anchor via is tented on either side, or a declared anchor pad's annulus is mask-covered on either side |
 | `d` | the path changes layer through a via whose drill is smaller than the anchor drill (layer-change record of `current-paths-audit`) |
 | `stray` | an anchor-sized via on the net is at no leg end |
+| `hole` | a declared anchor does not resolve to exactly one plated hole of its path's net, is at no leg end, or fails a physical check of its declared finished interval (#11290) |
 
 Inner-layer legs have no solder mask, so `b`/`c` are skipped for them. Each
 finding names the net, layer, leg and sub-check, with sheet-absolute coordinates.
+
+**Declared finished-hole anchors (#11290).** The anchor drill is the one
+slip-fit value `kct pcb reinforce` generates, so a wire terminating on native
+plated component pads -- whose finished diameter the fabricator controls by a
+pad-hole tolerance instead -- reported no anchors. A path may declare those
+holes as its anchors with `reinforcement_anchors`, each naming a component pad
+(`ref`/`pad`) or a via (`at`, a sheet `[x, y]` as the sidecar's `anchors`
+record it) and the `finished_hole_mm: [min, max]` interval the supplier holds
+it to:
+
+```json
+{
+  "paths": [
+    {
+      "name": "BATT_TRUNK",
+      "net": "/BATT",
+      "source": {"ref": "J1", "pad": "1"},
+      "sink": {"ref": "J2", "pad": "1"},
+      "continuous_a": 20.0,
+      "reinforcement_eligible": true,
+      "reinforcement_anchors": [
+        {"ref": "J1", "pad": "1", "finished_hole_mm": [1.52, 1.73],
+         "max_hole_gap_mm": 0.45},
+        {"ref": "J2", "pad": "1", "finished_hole_mm": [1.52, 1.73],
+         "max_hole_gap_mm": 0.45}
+      ]
+    }
+  ]
+}
+```
+
+The rule resolves each declaration against the board and, for one at a leg
+end, judges that interval instead of the generated drill -- the hole is
+matched by identity and position, never by drill, and never excluded for
+being the copper the leg ends on:
+
+* **gauge fit**: the interval's minimum must admit the bare wire;
+* **maximum allowed clearance**: its maximum must not exceed the wire by more
+  than `max_hole_gap_mm` (diametral); absent, the generated anchor's slip-fit
+  gap (0.125 mm) stands, so an oversized hole does not pass unless the
+  project allows it;
+* **exposed annulus**: the copper left around the maximum finished hole must
+  meet `min_annular_ring_mm`, and the pad must be mask-open on both faces
+  (sub-check `c`);
+* **remaining web**: the web to every other drill on the board, measured at
+  the maximum finished hole (the neighbour at its nominal drill), must meet
+  `min_hole_to_hole_mm`;
+* the board's nominal drill must lie inside the interval (a declaration that
+  describes another hole is stale), and no other drilled feature may share the
+  anchor's centre: a component pad exports as `ComponentDrill` and a via as
+  `ViaDrill`, and a fabricator that controls pad-hole diameter may resize the
+  latter.
+
+`hole_control` names what holds the diameter: `"component_pad"` (the default,
+a fabricator's pad-hole tolerance) or `"supplier_agreement"` with the
+`agreement` that names it -- the only control a via may be declared with, and
+the parser rejects anything else. A declaration that names no pad, matches
+more than one, sits on another net or at no leg end is a `hole` finding, never
+a silent skip; a declared anchor at an end supersedes the generated-anchor
+search there. Every `hole` finding records the control and the values each
+comparison used. A sidecar without declarations is checked exactly as before.
 
 **Severity / waiver rule.** A finding is an **error** when its net carries an
 `ampacity` or `path_ampacity` waiver in `.kct_waivers.json` whose `reason`
@@ -3546,6 +3902,36 @@ kct analyze signal-integrity <pcb_file> [options]
 
 ---
 
+### `analyze adjacent-overlap`
+
+Review a selected net's projected copper overlap and voltage stress across
+adjacent dielectrics (Issue #11297). The finished, X2-attributed copper of
+`--net` on a copper layer is intersected with foreign-net copper on each
+adjacent copper layer of the Gerber plots; each connected overlap reports its
+layer, net, area in mm², an interior point in mm and the potential difference
+in every operating state of the manifest. The dielectric between neighbours is
+read from the board stackup's explicit plies and reported as unknown when the
+board declares none. Same-net crossings, copper on non-adjacent layers and
+copper removed by a clear-polarity object contribute no overlap; missing
+potentials, unreadable plots and unattributed copper are listed explicitly.
+A design input for stackup review: it is not a same-face spacing check and not
+an insulation verdict -- the CAD stack gives nominal dimensions only.
+
+```bash
+kct analyze adjacent-overlap <pcb_file> <gerbers> --net NET --states MANIFEST [options]
+```
+
+`<gerbers>` is a directory of Gerber files or a ZIP of them.
+
+| Option | Description |
+|--------|-------------|
+| `--net NET` | Net whose finished copper is reviewed (required) |
+| `--layer LAYER` | Copper layer of the net to review (default: every layer carrying it) |
+| `--states MANIFEST` | Operating-state manifest declaring per-net node potentials (required) |
+| `--format {text,json}` | Output format |
+
+---
+
 ### `erc explain`
 
 ERC root cause analysis with fix suggestions.
@@ -3873,6 +4259,53 @@ machine consumers need not scrape stderr; failure paths emit
 > `kct audit` gate. Teaching the route consumers to difference intervals is
 > #4411 follow-up work.
 
+### `transient-pair-stress`
+
+Time-aligned pair voltage stress from a transient capture (Issue #11273). The
+per-net `{min, max}` voltage maps that `--voltage-map` consumes bound every
+net pair by independent interval differencing, which assumes each net hits its
+extreme at the same instant; nets that move together (common mode) are
+therefore overstated — a 120 V supercapacitor bank whose two connector pins'
+ranges allow 578.71 V while the largest simultaneous differential is
+120.03 V. This command reads a time-aligned CSV capture and reports, per net
+pair, the largest **simultaneous** |V(a) − V(b)| with the actual witness row,
+beside the range bound. It is descriptive only: no insulation rule is applied,
+and the `voltage-map-merge` / `--voltage-map` workflow is unchanged.
+
+```bash
+kct transient-pair-stress capture.csv \
+  --channel outer=BANK_OUTER --channel return=BANK_RETURN \
+  --reference-note "neutral (floating bank)" \
+  --class switching_transient --format json
+```
+
+| Option | Description |
+|--------|-------------|
+| `CAPTURE.csv` | One or more CSV captures: one row per sample, one column per channel, values in volts relative to the common reference. Several captures (channels split across files) must carry the same sample set; they are never resampled. |
+| `--channel` `CHANNEL=NET` | Map a capture column to a KiCad net (repeatable; each net from exactly one channel). |
+| `--reference` `NAME` | The common reference every value is measured against, as a capture column or a mapped net name. |
+| `--reference-note` `TEXT` | The common reference as a free-form label, recorded verbatim (when it is neither a column nor a net). Exactly one of `--reference` / `--reference-note` is required. |
+| `--class` `{fault,switching_transient,working_voltage}` | Required, caller-supplied capture class; recorded only. |
+| `--time-column` `NAME` | The shared time column, in seconds, strictly increasing (default `time_s`). |
+| `--case-column` `NAME` | The run/case id column: it must hold one value per capture and the captures must agree (default: the first column named `run` / `case` / `case_id` / `run_id` across all captures' headers, if any; every capture must then carry it, so one that lacks it is refused). |
+| `--pair` `A,B` | Restrict to the named net pair (repeatable; default: every pair of mapped nets, in sorted net order). The first spec's order fixes the sign of `dv_signed`. |
+| `-o`, `--output` `PATH` | Also write the JSON report to `PATH`. A refusal writes nothing. |
+| `--format` `{text,json}` | `json` emits the report as one document on stdout; text prints a per-pair table. |
+
+Per pair the report carries `max_abs_dv`, the `witness` (the first row
+attaining it: `row_index`, `time_s`, `dv_signed`, `tie_count`, `case_id` and
+the signed value, channel and source capture of each node), the `range_bound`
+(`max_a_minus_min_b`, `max_b_minus_min_a` and their largest magnitude, plus
+each net's min/max), and `range_bound_excess` (how far the range bound
+overstates the simultaneous peak). The document also states the units, the
+event coverage (first/last time, sample count, min/max step), the input
+provenance (each capture's path and sha256, the mapping, the reference) and the
+tie rule. Refused with exit 1 and nothing written: a mapped channel missing
+from every capture or present in more than one, a net mapped from two channels,
+mixed runs, differing sample sets between captures, non-numeric or non-finite
+samples, non-monotonic or duplicate time, fewer than two samples, and a
+missing or unknown reference.
+
 ### `creepage-coverage`
 
 Coverage preflight for a grouped creepage review of a board revision (Issue #10909). `kct creepage --pair-groups` measures exactly the comparisons its group file lists, so a net whose copper changed but which the file lists only as somebody else's peer is measured against nobody, and the screen keeps passing while that net's own spacing against the other peers and the board outline was never requested. The command measures nothing: it lists the nets whose copper changed between two revisions and the changed-net/peer pairs the selection never asks for.
@@ -3903,6 +4336,118 @@ Every required pair the selection leaves without a measurement is reported with 
 Repeat `--state NAME=FILE` to name each operating state (`kct creepage --voltage-map` format); a `missing_voltage` pair lists the states it applies to, the other reasons apply to every selected state. Without `--state` no potential is checked.
 
 Exit 0 means the check ran, also when pairs are missing, so an intentional partial screen keeps working; the text report says `COMPLETE` or `INCOMPLETE` either way. `--fail-on-missing` exits 2 instead when any pair is missing, for CI. Exit 1 means an input could not be read. `--format json` carries `changed_nets`, `required_pairs` and `missing_pairs` (see [Machine output](machine-output.md)).
+
+### `creepage-compare`
+
+Before/after comparison of two saved creepage reports (Issue #11268). `kct creepage --format json` is a per-run census, so a reviewer of a manual route edit who sees the same failing-pair count before and after has to diff the two documents pair by pair to learn that the edit resolved two failures and introduced two others. `kct creepage-compare BEFORE AFTER` is that diff: it reads the two reports of the same `kct creepage` invocation run on the two revisions and measures nothing. No board is read, no census is re-run (re-measuring would reintroduce the assumption drift the saved reports already pin), and nothing is written.
+
+```bash
+kct creepage board.kicad_pcb --voltage-map hv.json --standard iec60664 --pollution-degree 2 --format json > before.json
+kct creepage board.kicad_pcb --voltage-map hv.json --standard iec60664 --pollution-degree 2 --format json > after.json
+kct creepage-compare before.json after.json
+```
+
+Creepage and clearance are classified separately, because one pair can clear a slot-lengthened surface path and still fail its straight-line air gap. A pair is identified by its unordered net pair, its kind and its relationship; where several rows share that identity (per-pad-pair exception rows) the worst row per metric is compared. The binding copper layer is reported on each side rather than being part of the identity, because a revised pair often moves to another layer. `board` rows stay separate from `same_footprint` and `attach_zone` rows of the same nets: a component's own pin pitch is not a layout defect. Whole-row and per-metric waivers count exactly as the census exit code counts them, so a waived shortfall is never a failure.
+
+| List | Meaning |
+|---|---|
+| `resolved` | failed before, passes (or is no longer measured) after |
+| `newly_failing` | passed or was absent before, fails after |
+| `worsened` | fails on both sides and the shortfall grew |
+| `improved` | fails on both sides and the shortfall shrank; still failing |
+| `unavailable` | no verdict is possible; see below |
+
+Each entry names both sides' layer, measured and required distance, and witness items (the census `witness` `item_a` / `item_b`), so a new back-layer via or an internal sense trace can be located without re-reading the reports. Pairs that pass on both sides are not listed.
+
+Comparability is read from the reports. A differing standard context (standard, edition, pollution degree, material group, insulation, manual minimum, dimension X or routed-edge tolerance) or voltage map turns every failing pair `unavailable` with reason `standard_differs` or `voltage_map_differs` and sets the top-level `comparable` flag false: the same measured distance can pass one requirement and fail the other, so no verdict is guessed. With matching contexts, a pair whose governing requirement still differs between the reports is `requirement_differs`, and a pair present on one side only because the other report's pair selection (a --pair / --pair-groups diagnostic) never asked for it, or asked and could not measure it, is `not_measured_before` or `not_measured_after`. A pair absent on one side of two same-scope censuses has no copper left to fail, which is a resolution or a new failure.
+
+Exit 0 means no pair newly fails or worsened, also when comparisons are unavailable, so a partial comparison keeps working; `--fail-on-unavailable` exits 2 instead when any comparison is unavailable, for CI. Exit 2 on a regression lets a locally edited board use the same protection as an automated repair. Exit 1 means an input could not be read or is not a creepage report (a board file is refused: save its census first). `--format` with `json` carries `comparable`, `scope`, a `creepage` and a `clearance` block and `regression` (see [Machine output](machine-output.md)).
+
+---
+
+### `transient-rearm-check`
+
+Check a time-aligned transient capture for a **fresh command edge on each
+channel after every fault re-arm** (Issue #11278). Level checks at fixed
+offsets pass a capture in which a gate command was already high *before* the
+re-arm: the permit rises, both driver inputs reach 3.3 V, and nothing shows
+that one channel never produced its own edge. This command applies a declared
+rule to the order of transitions instead. It is read-only and applies no
+electrical judgement: thresholds, polarity, propagation budget and timing
+tolerance come only from the rule file, and the report records the sha256 of
+both inputs.
+
+```bash
+kct transient-rearm-check capture.csv rearm.json
+kct transient-rearm-check capture.csv rearm.json --format json
+```
+
+The capture is a CSV with a strictly increasing `time_s` column and one named
+column per signal (unreferenced columns are ignored). The rule has no optional
+fields:
+
+```json
+{
+  "fault": {"signal": "TRIP", "threshold": 1.5, "polarity": "active_high"},
+  "arm": {"signal": "PERMIT", "threshold": 1.5, "polarity": "active_high"},
+  "channels": [
+    {"name": "A",
+     "command": {"signal": "CMD_A", "threshold": 1.6, "polarity": "active_high"},
+     "output":  {"signal": "DRV_A", "threshold": 2.0, "polarity": "active_high"},
+     "max_propagation_s": 2e-07}
+  ],
+  "timing_tolerance_s": 2e-08
+}
+```
+
+Semantics:
+
+- A **crossing** is the sample pair across which a signal moves from the
+  inactive to the active side of its threshold (`>` for `active_high`, `<` for
+  `active_low`; a sample exactly at the threshold is inactive). The crossing
+  time is the **later** sample of the pair; nothing is interpolated. A signal
+  already active at the first sample has no crossing and is reported as held
+  from capture start.
+- An **epoch** begins at each arm crossing that follows a fault assertion (or
+  at the first arm crossing when the capture holds no fault). The next fault
+  assertion closes it, so a command seen in one epoch never counts for a
+  later one.
+- A channel is **enabled** in an epoch when its output crosses at or after the
+  arm inside the epoch. An output that never does is `not_enabled`, which is
+  not a failure.
+- An enabled channel needs a command crossing on its **own** command signal
+  inside the epoch, and its output must follow that crossing within
+  `max_propagation_s`.
+
+Per epoch and channel the report gives `fault_time_s`, `arm_time_s`,
+`command_time_s` and `output_time_s` (with row indices), a `verdict` in
+`pass` | `fail` | `indeterminate` | `not_enabled`, a `reason`, and a
+`witness`: the actual capture rows bracketing each crossing.
+
+| Verdict | Reason | Meaning |
+|---|---|---|
+| `pass` | `fresh_command` | The channel's own command crossed after the arm, outside the tolerance, and the output followed within `max_propagation_s` |
+| `fail` | `stale_command` | The command was already active at the arm (it crossed before the arm, or was high from capture start) and never rose again in the epoch; an edge on another channel does not clear it |
+| `fail` | `output_before_command` | The output went active with no command transition in the epoch, or before the fresh command edge |
+| `fail` | `output_late` | The output followed the command later than `max_propagation_s` |
+| `indeterminate` | `within_tolerance` | The command crossing is within `timing_tolerance_s` of the arm crossing, so their order cannot be resolved |
+| `indeterminate` | `sample_interval_exceeds_tolerance` | The median sample interval around the arm (`indeterminate_edge: "arm"`) or the command edge (`"command"`) is wider than `timing_tolerance_s`; capture finer or widen the tolerance |
+| `not_enabled` | `output_never_active` | The output was inactive at the arm and never went active in the epoch; it does not count toward the exit code |
+| `not_enabled` | `output_active_at_arm` | The output was already active at the arm and did not cross inactive-to-active in the epoch (e.g. a driver held on through the fault); it does not count toward the exit code |
+
+`indeterminate` is never a pass. Because a declared tolerance is a demand on
+resolution, a capture sampled coarser than the tolerance around either edge is
+reported `indeterminate` even when the command is obviously late; a tolerance
+of 0 therefore cannot be resolved by any sampled capture.
+
+Refusals -- an unknown or duplicate signal name, a non-numeric or non-finite
+value, a non-monotonic or duplicate `time_s`, fewer than two rows, any missing
+rule field, a negative tolerance or propagation budget, or a duplicate channel
+name -- exit 1 with `{"error": ..., "success": false}` and no report. Exit 0
+only when every enabled channel in every epoch passes; 1 on any `fail`;
+2 when nothing fails but a verdict is `indeterminate`. `--format json` emits
+the whole report as one document (see
+[Machine output](machine-output.md)).
 
 ---
 
@@ -4255,6 +4800,24 @@ own placement preview for that part (#10198, #9322).
 
 
 ### Reference placement safety
+
+To reuse reviewed reference positions after regenerating a board, record the
+visible labels and preview them against the new artwork.
+
+```bash
+kct place-silk-refs reviewed.kicad_pcb --record-positions refs.json
+kct place-silk-refs rebuilt.kicad_pcb --restore-positions refs.json --dry-run
+kct place-silk-refs rebuilt.kicad_pcb --restore-positions refs.json -o checked.kicad_pcb
+```
+
+The record stores the reference, footprint library ID, silk layer, footprint-local
+offset and KiCad text angle. Restore checks matching labels at their reviewed
+positions together, so labels can exchange places. A blocked label stays at its
+current position and the report names the obstacle. Missing references and changed
+footprints also return exit code 1. New references and possible renames appear
+in the report. The planner can suggest positions for unresolved labels, and only
+the validated reviewed placements are saved. Use `--format json` for a recipe
+and `--verify-drc` for a native check of the written PCB.
 
 `kct place-silk-refs board.kicad_pcb --dry-run --render review.svg` previews
 reference moves without writing the board. Text envelopes must fit inside closed

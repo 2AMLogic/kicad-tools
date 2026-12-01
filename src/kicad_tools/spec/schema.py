@@ -16,7 +16,7 @@ import datetime
 import re
 from decimal import Decimal
 from enum import Enum
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 try:
     from pydantic import (
@@ -72,9 +72,14 @@ __all__ = [
     "SmdLandPattern",
     "SmdPadTarget",
     "SmdPasteAperture",
+    "SmdCompoundPadTarget",
+    "SmdLandOutline",
+    "SmdLandRectangle",
+    "SmdStencilWindow",
     "MountingHoleDeclaration",
     "DimensionLimits",
     "FinishedHoleGuarantee",
+    "PinInPastePad",
     "Decision",
     "Progress",
     "PhaseProgress",
@@ -756,6 +761,65 @@ class HolePositionTolerance(SpecModel):
     )
 
 
+class PinInPastePad(SpecModel):
+    """A plated through-hole pad ordered for pin-in-paste reflow (Issue #11275).
+
+    The assembler fills the hole with the paste of the stencil window it sits
+    in and solders the lead during reflow, so the overlap the footprint's own
+    hole shares with that window is intended. ``kct export --via-land-overlap``
+    reports such an overlap as ``pin_in_paste`` instead of ``undeclared``. The
+    designer names the drilled pad by its exact KiCad reference and non-empty
+    pad number, plus a ``source`` recording where the pin-in-paste intent is
+    documented. A pad name or number alone is never a declaration. The
+    declaration records intent only: no hole size, paste volume or
+    manufacturer limit is checked against it.
+    """
+
+    ref: str = Field(
+        ...,
+        description="Exact KiCad reference designator of the drilled footprint (e.g. 'J1').",
+    )
+    pad: str = Field(
+        ..., description="Exact KiCad pad number of the drilled pad (e.g. '1' or 'A1')"
+    )
+    source: str = Field(
+        ...,
+        description=(
+            "Where the pin-in-paste intent is documented (e.g. assembly drawing "
+            "note, order remark)."
+        ),
+    )
+
+    @field_validator("ref")
+    @classmethod
+    def validate_reference(cls, ref: str) -> str:
+        if not ref.strip():
+            raise ValueError("a pin-in-paste pad declaration requires a reference designator")
+        return ref.strip()
+
+    @field_validator("pad", mode="before")
+    @classmethod
+    def normalize_pad(cls, value: Any) -> Any:
+        """Accept the pad number as a string or integer, like ``WireTermination.pad``."""
+        if type(value) is int:
+            value = str(value)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError(
+                "a pin-in-paste pad declaration requires a pad number (string or integer)"
+            )
+        return value.strip()
+
+    @field_validator("source")
+    @classmethod
+    def validate_source(cls, source: str) -> str:
+        if not source.strip():
+            raise ValueError(
+                "a pin-in-paste pad declaration requires a non-empty source "
+                "(assembly drawing note, order remark or design record)"
+            )
+        return source
+
+
 class ManufacturingRequirements(SpecModel):
     """Manufacturing requirements and constraints."""
 
@@ -970,6 +1034,18 @@ class ManufacturingRequirements(SpecModel):
             "general tolerance it applies only to the spec's target fab, "
             "and it is read by the ``assembly_mounting_hole_fit`` preflight "
             "check."
+        ),
+    )
+    pin_in_paste_pads: list[PinInPastePad] | None = Field(
+        default=None,
+        description=(
+            "Issue #11275: plated through-hole pads ordered for pin-in-paste "
+            "reflow, each named by its footprint's exact reference and pad "
+            "number. The ``footprint_hole_land_overlap`` result of "
+            "`kct export --via-land-overlap` reports a listed pad's stencil "
+            "overlap as `pin_in_paste` instead of `undeclared`. A listed pad "
+            "that matches nothing is ignored; the declaration checks no hole "
+            "size or paste volume."
         ),
     )
 
@@ -1422,6 +1498,58 @@ class SmdPasteAperture(SpecModel):
         return self
 
 
+class SmdLandRectangle(SpecModel):
+    """A rectangle in the front-side footprint frame, centred at (x_mm, y_mm)."""
+
+    x_mm: float = Field(strict=True, allow_inf_nan=False)
+    y_mm: float = Field(strict=True, allow_inf_nan=False)
+    width_mm: float = Field(gt=0, strict=True, allow_inf_nan=False)
+    height_mm: float = Field(gt=0, strict=True, allow_inf_nan=False)
+
+    @property
+    def bounds(self) -> tuple[float, float, float, float]:
+        return (
+            self.x_mm - self.width_mm / 2,
+            self.y_mm - self.height_mm / 2,
+            self.x_mm + self.width_mm / 2,
+            self.y_mm + self.height_mm / 2,
+        )
+
+
+class SmdLandOutline(SpecModel):
+    """Occupied copper is the union of the cited rectangles, including any interior gaps."""
+
+    source: str = Field(pattern=r"\S")
+    rectangles: list[SmdLandRectangle] = Field(min_length=1)
+
+
+class SmdStencilWindow(SmdLandRectangle):
+    """One independently dimensioned opening on a manufacturer's stencil drawing."""
+
+    source: str = Field(pattern=r"\S")
+    shape: Literal["rect", "circle", "oval", "roundrect"] = "rect"
+    corner_radius_mm: float | None = Field(default=None, gt=0, strict=True, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def _validate_shape(self) -> SmdStencilWindow:
+        if self.shape == "circle":
+            _require_equal_circle_axes(self.width_mm, self.height_mm, "paste window")
+        if self.shape == "roundrect":
+            if (
+                self.corner_radius_mm is None
+                or self.corner_radius_mm > min(self.width_mm, self.height_mm) / 2
+            ):
+                raise ValueError(
+                    "a roundrect window needs a corner_radius_mm within both half-extents"
+                )
+        elif self.corner_radius_mm is not None:
+            raise ValueError("corner_radius_mm is only valid for a roundrect window")
+        return self
+
+
+SmdPasteTarget = SmdPasteAperture | Annotated[list[SmdStencilWindow], Field(min_length=1)]
+
+
 class SmdPadTarget(SpecModel):
     """One numbered copper land of a multi-pad SMD part, in footprint-local millimetres (Issue #11021).
 
@@ -1462,7 +1590,7 @@ class SmdPadTarget(SpecModel):
         strict=True,
         description="Land extent along the footprint-local Y axis, in millimetres.",
     )
-    paste: SmdPasteAperture | None = Field(
+    paste: SmdPasteTarget | None = Field(
         default=None,
         description=(
             "Separate stencil aperture for this land; omitted when the drawing "
@@ -1474,9 +1602,44 @@ class SmdPadTarget(SpecModel):
     def _validate_target(self) -> SmdPadTarget:
         if self.shape == "circle":
             _require_equal_circle_axes(self.width_mm, self.height_mm, "pad target")
-        if self.paste is not None and self.paste.shape is None and self.shape == "circle":
+        if "outline" in (self.model_extra or {}):
+            raise ValueError("a compound outline supplies its own copper geometry")
+        if (
+            isinstance(self.paste, SmdPasteAperture)
+            and self.paste.shape is None
+            and self.shape == "circle"
+        ):
             _require_equal_circle_axes(self.paste.width_mm, self.paste.height_mm, "paste aperture")
         return self
+
+
+class SmdCompoundPadTarget(SpecModel):
+    """A single numbered land whose copper is described by the source outline."""
+
+    outline: SmdLandOutline
+    paste: SmdPasteTarget | None = None
+
+    @model_validator(mode="after")
+    def _validate_outline(self) -> SmdCompoundPadTarget:
+        if {"shape", "x_mm", "y_mm", "width_mm", "height_mm"}.intersection(self.model_extra or {}):
+            raise ValueError("declare the copper with either an outline or simple pad dimensions")
+        return self
+
+    def bounding_pad(self) -> SmdPadTarget:
+        """Bounding frame for the defaults of a legacy single-aperture declaration."""
+        bounds = [rectangle.bounds for rectangle in self.outline.rectangles]
+        left, top = min(b[0] for b in bounds), min(b[1] for b in bounds)
+        right, bottom = max(b[2] for b in bounds), max(b[3] for b in bounds)
+        return SmdPadTarget(
+            shape="rect",
+            x_mm=(left + right) / 2,
+            y_mm=(top + bottom) / 2,
+            width_mm=right - left,
+            height_mm=bottom - top,
+        )
+
+
+SmdNumberedPad = SmdPadTarget | SmdCompoundPadTarget
 
 
 def _require_equal_circle_axes(width_mm: float, height_mm: float, what: str) -> None:
@@ -1488,7 +1651,9 @@ def _require_equal_circle_axes(width_mm: float, height_mm: float, what: str) -> 
         )
 
 
-def _pad_boxes_overlap(a: SmdPadTarget, b: SmdPadTarget) -> bool:
+def _pad_boxes_overlap(
+    a: SmdPadTarget | SmdLandRectangle, b: SmdPadTarget | SmdLandRectangle
+) -> bool:
     """True when two lands' bounding boxes overlap by more than 0.001 mm on both axes."""
     tol = Decimal("0.001")
     ax0 = Decimal(str(a.x_mm)) - Decimal(str(a.width_mm)) / 2
@@ -1750,7 +1915,7 @@ class SmdLandPattern(SpecModel):
             "Derived as ``pitch_mm + pad_depth_mm`` when omitted."
         ),
     )
-    pads: dict[str, SmdPadTarget] | None = Field(
+    pads: dict[str, SmdNumberedPad] | None = Field(
         default=None,
         description=(
             "Issue #11021: numbered per-pad copper lands keyed by KiCad pad number, "
@@ -1851,8 +2016,8 @@ class SmdLandPattern(SpecModel):
     @field_validator("pads")
     @classmethod
     def _validate_pads_nonempty(
-        cls, pads: dict[str, SmdPadTarget] | None
-    ) -> dict[str, SmdPadTarget] | None:
+        cls, pads: dict[str, SmdNumberedPad] | None
+    ) -> dict[str, SmdNumberedPad] | None:
         if pads is not None and not pads:
             raise ValueError("SMD land pattern pads must declare at least one pad")
         return pads
@@ -2004,7 +2169,15 @@ class SmdLandPattern(SpecModel):
         items = list(pads.items())
         for index, (first_number, first) in enumerate(items):
             for second_number, second in items[index + 1 :]:
-                if _pad_boxes_overlap(first, second):
+                first_boxes = (
+                    first.outline.rectangles if isinstance(first, SmdCompoundPadTarget) else [first]
+                )
+                second_boxes = (
+                    second.outline.rectangles
+                    if isinstance(second, SmdCompoundPadTarget)
+                    else [second]
+                )
+                if any(_pad_boxes_overlap(a, b) for a in first_boxes for b in second_boxes):
                     raise ValueError(
                         f"SMD land pattern pads {first_number} and {second_number} overlap"
                     )
@@ -2014,7 +2187,12 @@ class SmdLandPattern(SpecModel):
         if (
             paste is not None
             and paste.shape is None
-            and any(target.paste is None and target.shape == "circle" for target in pads.values())
+            and any(
+                isinstance(target, SmdPadTarget)
+                and target.paste is None
+                and target.shape == "circle"
+                for target in pads.values()
+            )
         ):
             _require_equal_circle_axes(paste.width_mm, paste.height_mm, "paste aperture")
         return self
@@ -2034,7 +2212,8 @@ class SmdLandPattern(SpecModel):
         widths: list[tuple[str, Decimal]] = []
         lengths: list[tuple[str, Decimal]] = []
         boxes: list[tuple[str, LandBox]] = []
-        for number, target in ordered:
+        for number, member in ordered:
+            target = member if isinstance(member, SmdPadTarget) else member.bounding_pad()
             width, height = Decimal(str(target.width_mm)), Decimal(str(target.height_mm))
             widths.append((f"pad {number}", min(width, height)))
             lengths.append((f"pad {number}", max(width, height)))
@@ -2082,7 +2261,7 @@ class SmdLandPattern(SpecModel):
             target.paste is not None for target in (self.pads or {}).values()
         )
 
-    def effective_paste(self, pad_number: str) -> SmdPasteAperture | None:
+    def effective_paste(self, pad_number: str) -> SmdPasteTarget | None:
         """The stencil target for one numbered pad: its own, else the pattern default."""
         target = (self.pads or {}).get(pad_number)
         if target is not None and target.paste is not None:

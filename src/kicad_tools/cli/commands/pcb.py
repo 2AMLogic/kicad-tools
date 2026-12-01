@@ -37,7 +37,7 @@ def _sheet_reporters(
         for key in ("start", "end", "position"):
             if key in out:
                 out[key] = sheet(out[key])
-        for key in ("blocking_branches", "loop_branches"):
+        for key in ("blocking_branches", "loop_branches", "unmodeled_via_row_tracks"):
             if out.get(key):
                 out[key] = [
                     {
@@ -2585,6 +2585,7 @@ def _run_current_paths_audit_command(args, pcb_path: Path) -> int:
                     {
                         "position": _sheet(c.position),
                         "from_layer": c.from_layer,
+                        **({"plated_pad": c.plated_pad} if c.plated_pad else {}),
                         "to_layer": c.to_layer,
                         "via_count": c.count,
                         "tie_via_count": len(c.tie_vias),
@@ -2681,9 +2682,10 @@ def _run_current_paths_audit_command(args, pcb_path: Path) -> int:
                     )
                 for c in r.layer_changes:
                     cx, cy = _sheet(c.position)
+                    carrier = f"plated pad {c.plated_pad}" if c.plated_pad else f"{c.count} via(s)"
                     print(
                         f"      layer change {c.from_layer}->{c.to_layer} at "
-                        f"({cx:.3f}, {cy:.3f}): {c.count} via(s), "
+                        f"({cx:.3f}, {cy:.3f}): {carrier}, "
                         f"drill {c.drill:.3f} mm, capacity {c.current_capacity_a():.2f} A"
                     )
                 if r.spec.pulsed_a is not None and r.spec.pulse_duration_s is None:

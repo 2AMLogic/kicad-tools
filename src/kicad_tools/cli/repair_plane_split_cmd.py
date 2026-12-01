@@ -6,7 +6,9 @@ other outer layer (Issue #11100).
 tracks cut into several pad-bearing pieces.  This command repairs it from the
 board's own geometry (:mod:`kicad_tools.drc.repair_plane_split`): the shortest
 span of a foreign net's track that, moved to the other outer layer between two
-vias, joins pieces.  Nothing is hand-picked, and every transfer is refereed on
+vias, joins pieces -- or a layer-change via with one track on each outer layer,
+relocated along its own track with its back track re-routed from its anchor
+(Issue #11283).  Nothing is hand-picked, and every transfer is refereed on
 the saved, refilled board before it is kept:
 
 * native DRC (``kicad-cli pcb drc`` on the saved, refilled board): a transfer
@@ -17,10 +19,15 @@ the saved, refilled board before it is kept:
 * ``kct check``'s own rule set (``--mfr``, default ``jlcpcb``): a transfer that
   raises any rule's finding count is put back.
 
-Without a working kicad-cli nothing is edited.  The output board is saved
-with its zones refilled, and the report shows the contacts of every plotted
-region before and after, so the improvement is read off the fill KiCad will
-plot, not only off the geometric model.
+Two further moves are derived from the board when no span rejoins the pieces
+(Issue #11306): a signal run that leaves a through-hole pad moves whole,
+anchored on the pad, and a differential-pair member's layer-change via slides
+along its own track -- kept only when the slide leaves the net's copper length
+unchanged. The referee checks the slide alone if it joins the pieces, or
+together with the transfer it enables. Without a working kicad-cli nothing is edited.  The output
+board is saved with its zones refilled, and the report shows the contacts of
+every plotted region before and after, so the improvement is read off the
+fill KiCad will plot, not only off the geometric model.
 
 Exit status: 0 when every split is repaired (or there was none), 2 when
 splits remain or the board could not be refereed.
@@ -313,7 +320,9 @@ def _clean_transfer_staircases(
                 candidate._sexp.children.append(node)
                 candidate._segments.append(seg)
         candidate._invalidate_dedup_keys()
-        return [edit.to_dict() for edit in edits]
+        # The repair reports sheet coordinates (as KiCad shows them): to_dict
+        # moves each record's added legs and its detail points together.
+        return [edit.to_dict(before.board_origin) for edit in edits]
 
 
 # ---------------------------------------------------------------------------

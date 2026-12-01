@@ -52,9 +52,10 @@ from .rotation_overrides import placement_preview_instructions
 if TYPE_CHECKING:
     from pydantic_core import ErrorDetails
 
-    from ..spec.schema import PurchasingEntry
+    from ..spec.schema import PinInPastePad, PurchasingEntry
     from .exposed_space_screen import Tolerance
     from .harness import HarnessResolution
+    from .pad_pair_gap import PadPair
 
 logger = logging.getLogger(__name__)
 
@@ -72,9 +73,10 @@ HARNESS_FILENAME = "harness.json"
 class ManufacturingConfig(AssemblyConfig):
     """Configuration for manufacturing package generation.
 
-    ``via_land_overlap`` opts the export into the ``via_land_overlap`` preflight
-    measurement of the shipped archive (``kct export --via-land-overlap``, Issue
-    #10357); it is off by default.
+    ``via_land_overlap`` opts the export into the ``via_land_overlap`` and
+    ``footprint_hole_land_overlap`` preflight measurements of the shipped
+    archive (``kct export --via-land-overlap``, Issues #10357 and #11271); it
+    is off by default.
 
     ``verify_reviewed_copper`` opts the export into publishing only when every
     copper layer of the staged Gerber archive equals a native plot of the saved
@@ -186,6 +188,11 @@ class ManufacturingConfig(AssemblyConfig):
     # ``None`` when the exposed space screen was not asked for.
     exposed_space: Tolerance | None = None
 
+    # Issue #11280: the named pad pairs (``kct export --pad-pair``, repeatable)
+    # to measure on the shipped Gerbers, or empty when none was asked for.
+    # Appended last to preserve positional constructor order.
+    pad_pairs: tuple[PadPair, ...] = ()
+
 
 @dataclass
 class ManufacturingResult:
@@ -266,6 +273,12 @@ class ManufacturingResult:
     harness_path: Path | None = None
     harness_wires: int = 0
     assembly_variant: dict[str, str] | None = None
+    # Issue #11181: nominal geometry of the board's declared formed leads
+    # lap-soldered to the reinforcement, against the shipped films
+    # (``to_dict()`` of
+    # :class:`~kicad_tools.export.formed_lead_clearance.FormedLeadClearanceReport`),
+    # or ``None`` when the board has no formed-lead sidecar.
+    formed_lead_clearance: dict | None = None
 
     @property
     def success(self) -> bool:
@@ -1121,7 +1134,7 @@ def _build_manifest(
                 "size": fpath.stat().st_size,
             }
 
-    manifest = {
+    manifest: dict[str, Any] = {
         "version": "1.0",
         "kicad_tools_version": kicad_tools.__version__,
         "generated_at": _now_utc().isoformat(),
@@ -1135,6 +1148,10 @@ def _build_manifest(
 
     if result.assembly_variant is not None:
         manifest["assembly_variant"] = result.assembly_variant
+
+    assembly = result.assembly_result
+    if assembly and assembly.rotation_review and assembly.rotation_review.uncalibrated_centers:
+        manifest["uncalibrated_placement_centers"] = assembly.rotation_review.uncalibrated_centers
 
     # Include preflight results if available
     if result.preflight_results:
@@ -2288,6 +2305,7 @@ class ManufacturingPackage:
         # before the report, README and manifest are written from it.
         self._measure_reinforcement_clearance(result)
         self._measure_flat_link_clearance(result)
+        self._measure_formed_lead_clearance(result)
         if self.config.preflight is None or not self.config.preflight.skip_all:
             self._check_gerber_job_clearance(result)
         # Supplementary purchasing list (Issue #10431).  Staged, or
@@ -2300,6 +2318,8 @@ class ManufacturingPackage:
             self._measure_via_land_overlap(result)
         if self.config.exposed_space is not None:
             self._measure_exposed_space_screen(result)
+        if self.config.pad_pairs:
+            self._measure_pad_pair_gap(result)
 
         # Step 2: Report (optional)
         if self.config.include_report:
@@ -3002,18 +3022,83 @@ class ManufacturingPackage:
         result.flat_link_clearance = report.to_dict()
         result.preflight_results.append(report.preflight_result())
 
+    def _measure_formed_lead_clearance(self, result: ManufacturingResult) -> None:
+        """Step 1.8: measure the shipped films against the formed-lead sidecar (Issue #11181).
+
+        Only a board with a ``<board>.formed-leads.json`` sidecar is measured;
+        without one nothing is recorded and the package is byte-for-byte what
+        it was. A sidecar that cannot be read is reported as such, never
+        skipped. The measurements are nominal geometry with no verdict: they
+        become one preflight entry, whose status says only whether every lead
+        could be measured, so they never turn into an export error, a
+        clearance verdict, an ampacity credit or a current-sharing figure.
+        """
+        from .formed_lead_clearance import (
+            measure_formed_lead_clearance,
+            read_formed_lead_sidecar,
+        )
+
+        sidecar = read_formed_lead_sidecar(self._lookup_pcb_path)
+        if sidecar is None:
+            return
+        try:
+            assembly = result.assembly_result
+            report = measure_formed_lead_clearance(
+                assembly.gerber_path if assembly is not None else None,
+                sidecar,
+                plot_origin_mm=self._gerber_plot_origin(),
+            )
+        except Exception as e:  # noqa: BLE001 - a nominal measurement must never fail an export
+            logger.warning("Formed-lead clearance measurement skipped: %s", e)
+            return
+        result.formed_lead_clearance = report.to_dict()
+        result.preflight_results.append(report.preflight_result())
+
+    def _pin_in_paste_pads(self) -> list[PinInPastePad] | None:
+        """The selected project spec's pin-in-paste pad declarations (Issue #11275).
+
+        The spec is selected as the BOM overlay selects it: ``no_spec`` disables
+        it, ``spec_path`` names it and otherwise a ``.kct`` is discovered beside
+        the PCB. A spec that cannot be read, or a declaration dropped as
+        malformed beside valid ones, declares nothing for that pad, so its
+        overlap keeps reading ``undeclared``.
+        """
+        if self.config.no_spec:
+            return None
+        from .bom_spec_overlay import find_spec_file, load_assembly_spec
+
+        try:
+            spec_path = self.config.spec_path or find_spec_file(self.pcb_path.parent)
+            if spec_path is None:
+                return None
+            spec, errors = load_assembly_spec(spec_path)
+        except Exception as exc:  # noqa: BLE001 - an optional input never fails the export
+            logger.warning("Pin-in-paste pads not read from the project spec: %s", exc)
+            return None
+        for fault in errors.pin_in_paste:
+            logger.warning("Pin-in-paste pad not declared, %s: %s", spec_path, fault)
+        if spec.requirements is None or spec.requirements.manufacturing is None:
+            return None
+        return spec.requirements.manufacturing.pin_in_paste_pads
+
     def _measure_via_land_overlap(self, result: ManufacturingResult) -> None:
-        """Measure the shipped archive's plated via drills against same-face SMD lands.
+        """Measure the shipped archive's plated drills against same-face SMD lands.
 
         Opt-in through ``ManufacturingConfig.via_land_overlap`` (Issue #10357).
-        Runs once the archive exists and before the report and the manifest
-        read ``preflight_results``. A missing or unreadable archive, or a
-        failure of the measurement itself, is recorded as partial coverage and
-        never blocks the export.
+        Appends the ``via_land_overlap`` result for routed vias and then the
+        ``footprint_hole_land_overlap`` result for the footprints' own plated
+        holes (Issue #11271). Runs once the archive exists and before the report
+        and the manifest read ``preflight_results``. A missing or unreadable
+        archive, or a failure of a measurement itself, is recorded as partial
+        coverage for that result and never blocks the export.
         """
         from ..manufacturers import get_fab_family
         from ..schema.pcb import PCB
         from .assembly import plot_use_aux_origin
+        from .footprint_hole_land_overlap import (
+            measure_footprint_hole_land_overlap,
+            unmeasured_footprint_hole_land_overlap,
+        )
         from .via_land_overlap import measure_via_land_overlap, unmeasured_via_land_overlap
 
         assembly = result.assembly_result
@@ -3021,33 +3106,75 @@ class ManufacturingPackage:
         name = result.bundle_relpath(archive) if archive is not None else None
         use_aux_origin = plot_use_aux_origin(get_fab_family(self.manufacturer), self.config)
         sha256: str | None = None
+        measurements: tuple[
+            tuple[
+                str, Callable[..., PreflightResult], Callable[..., PreflightResult], dict[str, Any]
+            ],
+            ...,
+        ] = (
+            ("Via land overlap", measure_via_land_overlap, unmeasured_via_land_overlap, {}),
+            (
+                "Footprint hole land overlap",
+                measure_footprint_hole_land_overlap,
+                unmeasured_footprint_hole_land_overlap,
+                {"pin_in_paste_pads": self._pin_in_paste_pads()},
+            ),
+        )
 
-        def unmeasured(reason: str) -> PreflightResult:
-            return unmeasured_via_land_overlap(
-                [reason], archive=name, archive_sha256=sha256, use_aux_origin=use_aux_origin
-            )
+        def unmeasured(reason: str) -> list[PreflightResult]:
+            return [
+                unmeasured_one(
+                    [reason], archive=name, archive_sha256=sha256, use_aux_origin=use_aux_origin
+                )
+                for _, _, unmeasured_one, _ in measurements
+            ]
 
         if archive is None or not archive.is_file():
-            result.preflight_results.append(unmeasured("archive_missing"))
+            result.preflight_results.extend(unmeasured("archive_missing"))
             return
         try:
             sha256 = _sha256_file(archive)
             with zipfile.ZipFile(archive) as opened:
-                measurement = measure_via_land_overlap(
-                    PCB.load(str(self.pcb_path)),
-                    opened,
-                    use_aux_origin=use_aux_origin,
-                    fabrication_process=result.fabrication_process,
-                    archive_name=name,
-                    archive_sha256=sha256,
-                )
+                board = PCB.load(str(self.pcb_path))
+                for label, measure, unmeasured_one, extra in measurements:
+                    try:
+                        result.preflight_results.append(
+                            measure(
+                                board,
+                                opened,
+                                use_aux_origin=use_aux_origin,
+                                fabrication_process=result.fabrication_process,
+                                archive_name=name,
+                                archive_sha256=sha256,
+                                **extra,
+                            )
+                        )
+                    except (zipfile.BadZipFile, OSError) as exc:
+                        logger.warning("%s: archive %s is unreadable: %s", label, archive, exc)
+                        result.preflight_results.append(
+                            unmeasured_one(
+                                ["archive_unreadable"],
+                                archive=name,
+                                archive_sha256=sha256,
+                                use_aux_origin=use_aux_origin,
+                            )
+                        )
+                    except Exception as exc:
+                        logger.exception("%s measurement failed", label)
+                        result.preflight_results.append(
+                            unmeasured_one(
+                                [f"measurement_failed:{type(exc).__name__}"],
+                                archive=name,
+                                archive_sha256=sha256,
+                                use_aux_origin=use_aux_origin,
+                            )
+                        )
         except (zipfile.BadZipFile, OSError) as exc:
-            logger.warning("Via land overlap: archive %s is unreadable: %s", archive, exc)
-            measurement = unmeasured("archive_unreadable")
+            logger.warning("Land overlap: archive %s is unreadable: %s", archive, exc)
+            result.preflight_results.extend(unmeasured("archive_unreadable"))
         except Exception as exc:
-            logger.exception("Via land overlap measurement failed")
-            measurement = unmeasured(f"measurement_failed:{type(exc).__name__}")
-        result.preflight_results.append(measurement)
+            logger.exception("Land overlap measurement failed")
+            result.preflight_results.extend(unmeasured(f"measurement_failed:{type(exc).__name__}"))
 
     def _measure_exposed_space_screen(self, result: ManufacturingResult) -> None:
         """Screen the shipped archive's exposed copper at a conductor tolerance.
@@ -3095,6 +3222,69 @@ class ManufacturingPackage:
             measurement = unmeasured("archive_unreadable")
         except Exception as exc:
             logger.exception("Exposed space screen measurement failed")
+            measurement = unmeasured(f"measurement_failed:{type(exc).__name__}")
+        result.preflight_results.append(measurement)
+
+    def _measure_pad_pair_gap(self, result: ManufacturingResult) -> None:
+        """Measure the requested named pad pairs on the shipped archive's copper.
+
+        Opt-in through ``ManufacturingConfig.pad_pairs`` (Issue #11280). Each
+        pair without its own limit is held to the active profile's
+        ``tht_smd_warning_mm``, read from the rules the board's layer count,
+        copper weight and recognised construction select. Runs once the
+        archive exists and before the report and the manifest read
+        ``preflight_results``. A missing or unreadable archive, or a failure
+        of the measurement itself, is recorded as incomplete coverage and
+        never blocks the export: a spacing band is not an export error.
+        """
+        from .pad_pair_gap import (
+            CALIBRATED_SOURCE,
+            Limit,
+            measure_pad_pair_gap,
+            profile_limit,
+            unmeasured_pad_pair_gap,
+        )
+
+        pairs = tuple(self.config.pad_pairs)
+        if not pairs:
+            return
+        assembly = result.assembly_result
+        archive = Path(assembly.gerber_path) if assembly and assembly.gerber_path else None
+        name = result.bundle_relpath(archive) if archive is not None else None
+        origin = self._gerber_plot_origin()
+        try:
+            layers, copper_oz = self._detect_layer_config()
+            default = profile_limit(
+                self.manufacturer,
+                layers=layers,
+                copper_oz=copper_oz,
+                construction=self._named_construction(),
+            )
+        except Exception as exc:  # noqa: BLE001 - the limit is recorded, never assumed
+            logger.exception("Pad pair gap: profile limit not resolved")
+            from ..validate.rules.tht_smd_spacing import WARNING_MM
+
+            default = Limit(
+                WARNING_MM, f"limit not resolved ({type(exc).__name__}); {CALIBRATED_SOURCE}"
+            )
+
+        def unmeasured(reason: str) -> PreflightResult:
+            return unmeasured_pad_pair_gap(
+                [reason], pairs, default, archive_name=name, plot_origin_mm=origin
+            )
+
+        if archive is None or not archive.is_file():
+            result.preflight_results.append(unmeasured("archive_missing"))
+            return
+        try:
+            measurement = measure_pad_pair_gap(
+                archive, pairs, default, plot_origin_mm=origin, archive_name=name
+            )
+        except (zipfile.BadZipFile, OSError) as exc:
+            logger.warning("Pad pair gap: archive %s is unreadable: %s", archive, exc)
+            measurement = unmeasured("archive_unreadable")
+        except Exception as exc:
+            logger.exception("Pad pair gap measurement failed")
             measurement = unmeasured(f"measurement_failed:{type(exc).__name__}")
         result.preflight_results.append(measurement)
 
@@ -4932,6 +5122,21 @@ class ManufacturingPackage:
             lines.append(
                 "  Nominal geometry for engineering review, with no verdict: distances and "
                 "artwork digests are in manifest.json, preflight entry flat_link_clearance."
+            )
+            lines.append("")
+
+        if result.formed_lead_clearance:
+            from .formed_lead_clearance import summary_lines as formed_lead_lines
+
+            clearance = result.formed_lead_clearance
+            title = "Formed-lead clearance (nominal, measured on the shipped films):"
+            lines.append(title)
+            lines.append("-" * len(title))
+            lines.extend(formed_lead_lines(clearance))
+            lines.append(
+                "  Nominal geometry for engineering review, with no verdict and no "
+                "current-sharing figure: distances and artwork digests are in manifest.json, "
+                "preflight entry formed_lead_clearance."
             )
             lines.append("")
 

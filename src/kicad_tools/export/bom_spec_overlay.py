@@ -30,6 +30,8 @@ class AssemblySpecErrors:
     profiles: dict[tuple[int, str | None], str] = field(default_factory=dict)
     pad_containers: dict[int, str] = field(default_factory=dict)
     land_patterns: dict[int, str] = field(default_factory=dict)
+    limited_land_patterns: set[int] = field(default_factory=set)
+    """Rows whose dropped ``land_pattern`` declared ``drawing_limits`` or ``project_limits`` (Issue #11274)."""
     tolerance: str | None = None
     tolerance_upper: str | None = None
     slot_tolerance: str | None = None
@@ -44,6 +46,8 @@ class AssemblySpecErrors:
     """Wire declarations that name no usable pad, as ``wire_terminations[<row>]: <reason>``."""
     unattached_no_lead: list[str] = field(default_factory=list)
     """Malformed no-lead pad declarations dropped at load time, as ``no_lead_pads[<row>]: <reason>``."""
+    pin_in_paste: list[str] = field(default_factory=list)
+    """Malformed pin-in-paste pad declarations dropped at load time, as ``pin_in_paste_pads[<row>]: <reason>`` (Issue #11275)."""
 
 
 def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
@@ -52,10 +56,10 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
     Profile errors identify the BOM row and pad (None for the part-level lead).
     Land-pattern errors identify the BOM row. Wire errors identify the termination row.
     A malformed mounting declaration, upper finished-hole tolerance,
-    finished-hole guarantee (Issue #10476) or hole-to-hole pitch tolerance
-    and source pair (Issue #10825) is dropped alone, so the valid
-    declarations beside it keep their effect.  Other schema errors retain
-    the regular spec loader's strict behavior.
+    finished-hole guarantee (Issue #10476), hole-to-hole pitch tolerance
+    and source pair (Issue #10825) or pin-in-paste pad (Issue #11275)
+    is dropped alone, so the valid declarations beside it keep their effect.
+    Other schema errors retain the regular spec loader's strict behavior.
     """
     from pydantic import ValidationError
 
@@ -70,6 +74,7 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
         dropped_guarantees: set[int] = set()
         dropped: set[int] = set()
         dropped_no_lead: set[int] = set()
+        dropped_pin_in_paste: set[int] = set()
         for error in exc.errors():
             loc = error["loc"]
             if loc[:3] == ("requirements", "manufacturing", "hole_position_tolerance"):
@@ -153,6 +158,19 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
                         f"no_lead_pads[{row}]: {where + ': ' if where else ''}{error['msg']}"
                     )
                 continue
+            if loc[:3] == ("requirements", "manufacturing", "pin_in_paste_pads"):
+                manufacturing = data["requirements"]["manufacturing"]
+                if len(loc) == 3 or not isinstance(loc[3], int):
+                    # The list itself is unusable: none of it names a pad.
+                    manufacturing.pop("pin_in_paste_pads", None)
+                    errors.pin_in_paste.append(f"pin_in_paste_pads: {error['msg']}")
+                elif loc[3] not in dropped_pin_in_paste:
+                    dropped_pin_in_paste.add(loc[3])
+                    where = ".".join(map(str, loc[4:]))
+                    errors.pin_in_paste.append(
+                        f"pin_in_paste_pads[{loc[3]}]: {where + ': ' if where else ''}{error['msg']}"
+                    )
+                continue
             if len(loc) < 3 or loc[0] != "bom_entries" or not isinstance(loc[1], int):
                 raise
             row = loc[1]
@@ -160,7 +178,12 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
                 pad = None
                 data["bom_entries"][row].pop("lead", None)
             elif loc[2] == "land_pattern":
-                data["bom_entries"][row].pop("land_pattern", None)
+                dropped_pattern = data["bom_entries"][row].pop("land_pattern", None)
+                if isinstance(dropped_pattern, dict) and (
+                    dropped_pattern.get("drawing_limits") is not None
+                    or dropped_pattern.get("project_limits") is not None
+                ):
+                    errors.limited_land_patterns.add(row)
                 field_path = ".".join(map(str, loc[2:]))
                 msg = f"invalid {field_path}: {error['msg']}"
                 if row in errors.land_patterns:
@@ -221,6 +244,17 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
                 for row, declaration in enumerate(data["no_lead_pads"])
                 if row not in dropped_no_lead
             ]
+        if dropped_pin_in_paste:
+            manufacturing = data["requirements"]["manufacturing"]
+            kept_pin_in_paste = [
+                declaration
+                for row, declaration in enumerate(manufacturing.get("pin_in_paste_pads") or [])
+                if row not in dropped_pin_in_paste
+            ]
+            if kept_pin_in_paste:
+                manufacturing["pin_in_paste_pads"] = kept_pin_in_paste
+            else:
+                manufacturing.pop("pin_in_paste_pads", None)
     return ProjectSpec.model_validate(data), errors
 
 

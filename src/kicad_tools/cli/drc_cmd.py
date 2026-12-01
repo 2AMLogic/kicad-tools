@@ -274,7 +274,8 @@ def main(argv: list[str] | None = None) -> int:
         if any(v.type_str == "via_dangling" for v in report.violations):
             from ..drc.reinforcement import explain_wire_ends
 
-            explain_wire_ends(input_path, report.violations)
+            rules = get_profile(args.mfr).get_design_rules(args.layers) if args.mfr else None
+            explain_wire_ends(input_path, report.violations, design_rules=rules)
     elif input_path.suffix in (".json", ".rpt"):
         if args.schematic is not None:
             print(

@@ -475,3 +475,74 @@ def test_edit_dicts_round_trip_through_json(edit_kind):
     data = edit.to_dict()
     assert data["kind"] == edit_kind and data["net"] == "SIG"
     assert isinstance(data["removed"], list) and isinstance(data["added"], list)
+    # A detail that carries no point is passed through, origin or not.
+    assert edit.to_dict((108.5, 57.5)) == data
+
+
+def _path_text(points) -> str:
+    return " -> ".join(f"({x:.3f}, {y:.3f})" for x, y in points)
+
+
+def _planned(tmp_path: Path, segments, rule_id: str) -> CopperEdit:
+    repairer = _repairer(_write(tmp_path, segments))
+    return repairer.plan([v for v in _findings(repairer) if v.rule_id == rule_id]).edits[0]
+
+
+def test_record_moves_a_rewrite_detail_points_with_its_added_legs(tmp_path):
+    """Issue #11400: one record never carries a point in two coordinate systems."""
+    edit = _planned(tmp_path, _staircase(), "redundant_copper_staircase")
+    origin = (108.5, 57.5)
+    board, sheet = edit.to_dict(), edit.to_dict(origin)
+    # A zero origin is the identity, and only the points move.
+    assert edit.to_dict((0.0, 0.0)) == board
+    rest = ("added", "detail")
+    assert {k: v for k, v in sheet.items() if k not in rest} == {
+        k: v for k, v in board.items() if k not in rest
+    }
+    legs = [(s["start"], s["end"]) for s in sheet["added"]]
+    ends = [legs[0][0], *(end for _start, end in legs)]
+    prefix = f"replaced {len(edit.removed)} segment(s) with {len(legs)}: "
+    assert board["detail"] == prefix + _path_text(edit.legs)
+    # The detail's points are the added legs' ends, in sheet coordinates.
+    assert sheet["detail"] == prefix + _path_text(ends)
+    assert sheet["detail"] != board["detail"]
+    assert ends == [(x + origin[0], y + origin[1]) for x, y in edit.legs]
+
+
+def test_record_moves_a_covered_detail_points_with_the_origin(tmp_path):
+    edit = _planned(
+        tmp_path,
+        [Board._Seg((0, 0), (10, 0)), Board._Seg((2, 0), (5, 0))],
+        "redundant_copper_covered",
+    )
+    (hidden,) = edit.removed
+    prefix = f"removed {hidden.width:.3f} mm track hidden under a longer collinear one "
+    assert edit.to_dict()["detail"] == prefix + _path_text([hidden.start, hidden.end])
+    # No added legs to compare with: the hidden track's own ends move.
+    assert edit.to_dict((100.0, 50.0))["detail"] == prefix + _path_text(
+        [(102.0, 50.0), (105.0, 50.0)]
+    )
+
+
+def test_widened_edit_keeps_its_detail_points_movable(tmp_path):
+    segments = [
+        Board._Seg((0, 0), (10, 10), width=0.5),
+        Board._Seg((4, 4), (6, 6), width=0.5),
+        Board._Seg((6, 6), (6, 6.1), width=0.5),
+        Board._Seg((6, 6.1), (6, 11), width=0.5),
+    ]
+    repairer = _repairer(_write(tmp_path, segments))
+    (edit,) = repairer.plan(
+        [v for v in _findings(repairer) if v.rule_id == "redundant_copper_covered"]
+    ).edits
+    (stub,) = [
+        s.uuid for s in repairer.pcb.segments if s.start == (6.0, 6.0) and s.end == (6.0, 6.1)
+    ]
+    widened = repairer.widen(edit, [stub])
+    assert widened is not None
+    suffix = "; also removed 1 stub(s) left dangling"
+    assert widened.to_dict()["detail"] == edit.to_dict()["detail"] + suffix
+    assert widened.to_dict((1.0, 2.0))["detail"] == (
+        "removed 0.500 mm track hidden under a longer collinear one "
+        "(5.000, 6.000) -> (7.000, 8.000)" + suffix
+    )

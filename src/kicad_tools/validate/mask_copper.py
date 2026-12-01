@@ -157,6 +157,35 @@ clips, or a trace wholly under an unrelated opening elsewhere on the
 board) stays at its current severity: that is the hazard a strip can
 actually create. With no sidecar, or no matching record, nothing changes.
 
+A hand-soldered wire land (issue #11294)
+========================================
+
+A formed bus wire can end on a paste-free rectangular land -- copper and
+mask, no paste -- that a same-net trace widens at or passes through, and
+``mask_to_copper`` failed it as an ordinary pad entry: nothing exposed
+beyond the pad, yet copper beside the opening beyond one clean entry. The
+owner declares that land on the wire's sidecar record
+(``lands`` in ``<board>.reinforcement.json``, see
+:func:`solder_land_declarations`): the native pad by footprint reference and
+pad number, the face and net through the record, a bounded ``contact``
+polygon and the physical ``tail`` that terminates on it. A track that
+continues beyond the land is not the tail. The declaration is an inspection
+request, never an exemption on its word: ``_solder_lands`` verifies it
+against the native design -- one unambiguous pad on the record's net, face
+and copper; positive paste evidence from the native worker (``paste_layers``;
+a worker that reported none proves nothing); the plotted opening inside the
+declared contact; no copper of another net under it and same-net copper
+backing all of it; the tail's endpoint on the opening; the tail's swept
+envelope clearing every other net's copper by the policy clearance; and a
+mask web to every other opening on the face. A verified land's same-net
+routing (``segment``, ``arc``, ``via``, ``zone``) exposed inside the contact
+is ``within_solder_land`` at info, measured and kept as evidence, and its
+findings name the land and the run. Different-net copper, a pad, and copper
+outside the contact keep their verdict. A rejected declaration clears
+nothing and reports why (``mask_to_copper_solder_land``): an error when the
+board is at fault, a warning when the declaration is stale, ambiguous or
+otherwise does not hold. Undeclared pads are unchanged.
+
 A pad of the same footprint (issue #9420)
 =========================================
 
@@ -338,6 +367,10 @@ class MaskCopperMeasurement:
     # opening was attributed to a ``<board>.reinforcement.json`` record.
     # Optional, like the other triage fields, so a v1 payload loads unchanged.
     owner_run: str | None = None
+    # Issue #11294: the declared hand-soldered wire land (``pad:<ref>/<num>``)
+    # whose opening this measurement is taken on, when that land's
+    # declaration verified. Optional, like the other triage fields.
+    owner_land: str | None = None
     # Issue #9284: for an ``own_pour_thermal`` measurement, the number of
     # thermal spokes found crossing the examined band, and the pad's declared
     # effective relief gap and spoke width (mm). None otherwise.
@@ -369,6 +402,7 @@ class MaskCopperMeasurement:
             "warning",
             "within_own_pad",
             "within_reinforce_run",
+            "within_solder_land",
             "own_pour_thermal",
             "own_pour_solid",
             "within_own_footprint",
@@ -391,6 +425,7 @@ class MaskCopperMeasurement:
             self.conductor_kind,
             self.owner_ref,
             self.owner_run,
+            self.owner_land,
         ):
             if value is not None and not isinstance(value, str):
                 raise ValueError("Invalid mask measurement triage metadata")
@@ -1651,6 +1686,384 @@ def _conductor_on_reinforce_run(
     )
 
 
+#: Conductors a verified solder land excuses on its own opening (issue
+#: #11294): same-net routing whose copper the opening exposes inside the
+#: declared contact. A pad is not routing and keeps its verdict there.
+_SOLDER_LAND_CONDUCTOR_KINDS = ("segment", "arc", "via", "zone")
+
+#: The sidecar rounds every coordinate to four decimals, so a contact
+#: boundary declared point for point on a plotted edge can sit half a unit
+#: (0.05 um) inside it at each vertex. mm; a quantization allowance like
+#: ``_BOUNDARY_BAND_MM``, never a process clearance.
+_LAND_COORDINATE_TOLERANCE_MM = 1e-4
+
+#: Paste layers, by the mask side of the face they print on.
+_PASTE_LAYER_FOR_MASK_SIDE = {"F.Mask": "F.Paste", "B.Mask": "B.Paste"}
+
+
+@dataclass(frozen=True)
+class SolderLandDeclaration:
+    """One ``lands`` entry of a wire record, as written (issue #11294).
+
+    ``entry`` is the JSON value under its own key; a reader that is not a
+    JSON object is carried as written so the audit can name it. ``net``,
+    ``layer`` and ``run`` come from the wire record the entry sits on.
+    """
+
+    run: str
+    net: Any
+    layer: Any
+    record: dict[str, Any]
+    index: int
+    entry: Any
+
+    @property
+    def name(self) -> str:
+        """``<ref>/<pad>`` as declared, for findings that name the land."""
+        ref = self.entry.get("ref") if isinstance(self.entry, dict) else None
+        pad = self.entry.get("pad") if isinstance(self.entry, dict) else None
+        return f"{ref}/{pad}" if ref is not None and pad is not None else f"lands[{self.index}]"
+
+
+def _land_point_list(value, minimum: int):
+    """A declared point list as ``(x, y)`` tuples, or ``None`` when malformed.
+
+    Each point is an object with finite numeric ``x`` and ``y`` (a JSON
+    boolean is not a number here), in the sidecar's sheet-absolute frame.
+    """
+    if not isinstance(value, list) or len(value) < minimum:
+        return None
+    points = []
+    for point in value:
+        if not isinstance(point, dict):
+            return None
+        x = _finite_number(point.get("x"))
+        y = _finite_number(point.get("y"))
+        if x is None or y is None:
+            return None
+        points.append((x, y))
+    return tuple(points)
+
+
+def _finite_number(value) -> float | None:
+    """A finite number that is not a JSON boolean, else ``None``."""
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        return None
+    return float(value)
+
+
+def _positive_number(value) -> float | None:
+    """A finite positive number that is not a JSON boolean, else ``None``."""
+    number = _finite_number(value)
+    return number if number is not None and number > 0 else None
+
+
+def solder_land_declarations(wires: Any) -> list[SolderLandDeclaration]:
+    """Every ``lands`` entry of the board's wire records, in file order (#11294).
+
+    A wire record may carry ``lands``, a list of hand-soldered contact
+    declarations at its ends; a record without one declares nothing. Nothing
+    is validated here: each entry is returned as written, so the assessment
+    can audit a malformed one with its reason instead of dropping it.
+    """
+    declarations: list[SolderLandDeclaration] = []
+    for record in wires or ():
+        if not isinstance(record, dict) or not isinstance(record.get("lands"), list):
+            continue
+        for index, entry in enumerate(record["lands"]):
+            declarations.append(
+                SolderLandDeclaration(
+                    run=_reinforce_run_label(record),
+                    net=record.get("net"),
+                    layer=record.get("layer"),
+                    record=record,
+                    index=index,
+                    entry=entry,
+                )
+            )
+    return declarations
+
+
+@dataclass
+class SolderLand:
+    """One declared hand-soldered wire land resolved against the native design.
+
+    ``reason`` is ``None`` for a verified contact (``_solder_lands`` lists
+    every condition); otherwise it names the first one that failed, and
+    ``physical_defect`` says whether that is a board defect (an opening,
+    backing, foreign-copper, web or paste fault: an error) or a declaration
+    the board does not bear out (a stale or ambiguous pad, a mismatched net
+    or face, a tail that misses the land, a malformed entry or an unavailable
+    measurement: a warning, since nothing was cleared on its word). The
+    evidence fields hold what was measured before the failure, ``None`` for
+    what was never reached.
+    """
+
+    declaration: SolderLandDeclaration
+    label: str | None = None
+    pad_uuid: str | None = None
+    location_mm: tuple[float, float] | None = None
+    reason: str | None = None
+    physical_defect: bool = False
+    foreign_copper_band: str | None = None
+    opening_area_mm2: float | None = None
+    unsupported_area_mm2: float | None = None
+    foreign_copper_clearance_mm: float | None = None
+    mask_web_mm: float | None = None
+    paste_free: bool | None = None
+    tail_on_land: bool | None = None
+
+    def audit(self) -> dict[str, Any]:
+        """The ``intent_audit`` entry for this land, accepted or rejected."""
+        declaration = self.declaration
+        entry = {
+            "kind": "solder_land",
+            "declaration": {
+                "run": declaration.run,
+                "net": declaration.net,
+                "layer": declaration.layer,
+                "lands_index": declaration.index,
+                "land": declaration.entry,
+            },
+            "accepted": self.reason is None,
+            "reason": self.reason or "declared contact verified against the native design",
+            "land": self.label or declaration.name,
+            "pad_uuid": self.pad_uuid,
+            "location_mm": self.location_mm,
+            "physical_defect": self.physical_defect,
+            "foreign_copper_band": self.foreign_copper_band,
+            "opening_area_mm2": self.opening_area_mm2,
+            "unsupported_area_mm2": self.unsupported_area_mm2,
+            "foreign_copper_clearance_mm": self.foreign_copper_clearance_mm,
+            "mask_web_mm": self.mask_web_mm,
+            "paste_free": self.paste_free,
+            "tail_on_land": self.tail_on_land,
+        }
+        return entry
+
+
+def _solder_lands(geometry, policy, uncertainty, wires: Any) -> list[SolderLand]:
+    """Resolve every declared solder land against the native inventory (#11294).
+
+    A declaration is verified only when the board proves all of it, and the
+    first failure is the reason recorded on the returned land:
+
+    1. The wire record names a net and an outer copper layer, and the entry
+       names a footprint reference and pad number.
+    2. Exactly one native pad answers to that reference and number: none is a
+       stale declaration, several an ambiguous one (repeated pad numbers).
+    3. That pad carries the record's net, and its copper and mask on the
+       record's face (a declared ``side`` must agree with that face).
+    4. Positive paste evidence says the pad is authored on no paste layer of
+       that face; a worker that reported none proves nothing.
+    5. The declared contact is a valid polygon, and the pad's plotted mask
+       opening lies inside it.
+    6. The opening exposes no different-net copper, and same-net copper on the
+       layer backs all of it: the unsupported area is zero.
+    7. The declared physical tail terminates on the opening (an endpoint in
+       it) -- a track continuing beyond the land is not the tail.
+    8. The tail's swept envelope clears every conductor on the layer not on
+       the record's net by the policy clearance, outside the construction
+       budget.
+    9. The opening is not bridged: another opening on the face stands off by
+       more than the budget (the mask web).
+
+    An incomplete assessment verifies nothing. Nothing here edits the board
+    or the sidecar.
+    """
+    from shapely.geometry import LineString, Point, Polygon
+    from shapely.ops import unary_union
+
+    from kicad_tools.pcb.reinforce import MASK_LAYER_FOR_COPPER
+    from kicad_tools.physics.wire_gauge import bare_copper_diameter_mm
+
+    objects = geometry.objects
+    lands: list[SolderLand] = []
+    for declaration in solder_land_declarations(wires):
+        land = SolderLand(declaration=declaration)
+        lands.append(land)
+
+        def fail(reason: str, physical: bool = False):
+            land.reason = reason
+            land.physical_defect = physical
+
+        entry = declaration.entry
+        run = f" (reinforce run {declaration.run})"
+        net, layer = declaration.net, declaration.layer
+        if not isinstance(net, str) or not net or layer not in MASK_LAYER_FOR_COPPER:
+            fail(f"wire record names no net or outer copper layer{run}")
+            continue
+        if not isinstance(entry, dict):
+            fail(f"land entry is not a JSON object{run}")
+            continue
+        ref, pad = entry.get("ref"), entry.get("pad")
+        if isinstance(ref, bool) or isinstance(pad, bool) or ref is None or pad is None:
+            fail(f"land names no footprint reference or pad number{run}")
+            continue
+        if geometry.errors:
+            fail(f"mask assessment coverage is incomplete, so the land was not measured{run}")
+            continue
+        mask_side = MASK_LAYER_FOR_COPPER[layer]
+        label = f"{ref}/{pad}"
+        matches = [
+            (identity, item)
+            for identity, item in objects.items()
+            if item["kind"].startswith("pad:")
+            and item.get("footprint_ref") == str(ref)
+            and item.get("pad_number") == str(pad)
+        ]
+        if not matches:
+            fail(f"no native pad {label} on the board (stale declaration){run}")
+            continue
+        if len(matches) > 1:
+            fail(f"pad {label} is ambiguous: {len(matches)} native pads answer to it{run}")
+            continue
+        identity, item = matches[0]
+        land.pad_uuid = identity
+        land.label = f"pad:{label}"
+        side = entry.get("side")
+        if side is not None and side not in (mask_side[0], mask_side):
+            fail(f"land declares side {side!r}, not the record's {mask_side[0]!r}{run}")
+            continue
+        if item["net"] != net:
+            fail(f"{land.label} is on net {item['net'] or '(none)'}, the wire record on {net}{run}")
+            continue
+        shape = item["layers_geometry"].get(mask_side)
+        copper = item["layers_geometry"].get(layer)
+        native = geometry.exported.layers.get(mask_side)
+        if shape is None or shape.is_empty or native is None:
+            fail(f"{land.label} plots no mask material on {mask_side}{run}")
+            continue
+        if copper is None or copper.is_empty:
+            fail(f"{land.label} has no copper on {layer}{run}")
+            continue
+        opening = native.intersection(shape.buffer(uncertainty))
+        if opening.is_empty:
+            fail(f"{land.label} plots no mask material on {mask_side}{run}")
+            continue
+        land.location_mm = (opening.centroid.x, opening.centroid.y)
+        paste_layers = item.get("paste_layers")
+        if not isinstance(paste_layers, list):
+            fail(f"paste evidence unavailable for {land.label}{run}")
+            continue
+        paste_layer = _PASTE_LAYER_FOR_MASK_SIDE[mask_side]
+        land.paste_free = paste_layer not in paste_layers
+        if not land.paste_free:
+            fail(f"paste layer {paste_layer} is authored on the contact {land.label}", True)
+            continue
+        points = _land_point_list(entry.get("contact"), 3)
+        contact = Polygon(points) if points else Polygon()
+        if contact.is_empty or not contact.is_valid or contact.area <= _AREA_EPSILON_MM2:
+            fail(f"declared contact of {label} is not a valid polygon{run}")
+            continue
+        land.opening_area_mm2 = opening.area
+        excess = opening.difference(contact.buffer(_LAND_COORDINATE_TOLERANCE_MM + uncertainty))
+        if excess.area > _AREA_EPSILON_MM2:
+            fail(
+                f"plotted mask opening of {land.label} exceeds its declared contact by "
+                f"{excess.area:.6g} mm²",
+                True,
+            )
+            continue
+        same_net: list[Any] = []
+        foreign: list[Any] = []
+        for other in objects.values():
+            other_copper = other["layers_geometry"].get(layer)
+            if other_copper is None or other_copper.is_empty:
+                continue
+            (same_net if other["net"] == net else foreign).append(other_copper)
+        backing = unary_union(same_net) if same_net else Polygon()
+        foreign_copper = unary_union(foreign) if foreign else Polygon()
+        exposed_foreign = opening.intersection(foreign_copper).area
+        land.unsupported_area_mm2 = opening.difference(backing).area
+        if exposed_foreign > _AREA_EPSILON_MM2:
+            fail(
+                f"mask opening of {land.label} exposes copper not on net {net} "
+                f"({exposed_foreign:.6g} mm²)",
+                True,
+            )
+            continue
+        if opening.difference(backing.buffer(uncertainty)).area > _AREA_EPSILON_MM2:
+            fail(
+                f"mask opening of {land.label} extends beyond its same-net copper backing by "
+                f"{land.unsupported_area_mm2:.6g} mm²",
+                True,
+            )
+            continue
+        tail = entry.get("tail")
+        if not isinstance(tail, dict):
+            fail(f"declared tail of {label} is not a polyline of at least two points{run}")
+            continue
+        tail_points = _land_point_list(tail.get("points"), 2)
+        if tail_points is None:
+            fail(f"declared tail of {label} is not a polyline of at least two points{run}")
+            continue
+        width = _positive_number(tail.get("width_mm"))
+        if width is None:
+            width = _positive_number(declaration.record.get("bare_diameter_mm"))
+        if width is None and _record_awg(declaration.record) is not None:
+            width = bare_copper_diameter_mm(_record_awg(declaration.record))
+        if width is None:
+            fail(
+                f"tail width unavailable for {label} (no width_mm, bare_diameter_mm or gauge){run}"
+            )
+            continue
+        land.tail_on_land = any(
+            opening.buffer(_LAND_COORDINATE_TOLERANCE_MM).intersects(Point(p))
+            for p in (tail_points[0], tail_points[-1])
+        )
+        if not land.tail_on_land:
+            fail(f"declared tail of {label} does not terminate on the land{run}")
+            continue
+        envelope = LineString(tail_points).buffer(width / 2)
+        if not foreign_copper.is_empty:
+            clearance = envelope.distance(foreign_copper)
+            land.foreign_copper_clearance_mm = clearance
+            band = _clearance_band(clearance, policy, uncertainty)
+            land.foreign_copper_band = band
+            if band in ("violation", "uncertain"):
+                if band == "violation":
+                    relation = f"under the {policy.clearance_mm:.6g} mm clearance"
+                else:
+                    relation = (
+                        f"within the construction budget of the {policy.clearance_mm:.6g} mm "
+                        "clearance, which the measurement cannot separate from a violation"
+                    )
+                fail(
+                    f"wire envelope of {label} is {clearance:.6g} mm from copper not on net "
+                    f"{net}, {relation}",
+                    True,
+                )
+                continue
+        others = native.difference(shape)
+        if not others.is_empty:
+            web = opening.distance(others)
+            land.mask_web_mm = web
+            if web <= uncertainty:
+                fail(f"mask opening of {land.label} is bridged to another opening{run}", True)
+    return lands
+
+
+def _clearance_band(distance, policy, uncertainty) -> str:
+    """``violation`` / ``uncertain`` / ``warning`` / ``ok`` for a measured clearance.
+
+    The same three-way split the measurements use: under the clearance
+    outside the budget is a violation, within the budget of it uncertain,
+    between the clearance and the warning clearance a warning, beyond that
+    clean.
+    """
+    if distance < policy.clearance_mm - uncertainty:
+        return "violation"
+    if distance <= policy.clearance_mm + uncertainty:
+        return "uncertain"
+    if (
+        policy.warning_clearance_mm is not None
+        and distance <= policy.warning_clearance_mm + uncertainty
+    ):
+        return "warning"
+    return "ok"
+
+
 #: pcbnew ZONE_CONNECTION codes (black-box read on the pinned image, #9284).
 _ZONE_CONNECTION_INHERITED = -1
 _ZONE_CONNECTION_THERMAL = 1
@@ -2010,6 +2423,13 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
     inventory: dict[str, list[dict[str, Any]]] = {}
     result.aperture_inventory = inventory
     runs = _reinforce_runs(geometry.objects, reinforce_wires)
+    # Issue #11294: resolve the wire records' declared hand-soldered lands
+    # against the native design before measuring, so a verified one can
+    # clear the ordinary pad-entry errors on its own opening below. Every
+    # declaration, verified or not, is audited like an escape intent.
+    solder_lands = _solder_lands(geometry, policy, uncertainty, reinforce_wires)
+    result.intent_audit.extend(land.audit() for land in solder_lands)
+    verified_lands = {land.pad_uuid: land for land in solder_lands if land.reason is None}
     for side in ("F.Mask", "B.Mask"):
         layer = side.replace(".Mask", ".Cu")
         native = geometry.exported.layers.get(side)
@@ -2115,6 +2535,9 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                 continue
             # Only a single-owner, non-merged opening excludes its own UUID.
             excluded = owners[0] if kind != "merged_region" and len(owners) == 1 else None
+            # Issue #11294: this opening is a declared land whose declaration
+            # verified, so its same-net routing inside the contact is excused.
+            solder_land = verified_lands.get(excluded) if excluded is not None else None
             result.evaluated_pairs += len(conductors) - (
                 1 if excluded is not None and excluded in conductor_ids else 0
             )
@@ -2359,6 +2782,22 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                         kind,
                     ):
                         disposition = "within_reinforce_run"
+                # Issue #11294: same-net routing a verified solder land's
+                # opening exposes inside the declared contact is the land's
+                # own surface, measured and kept at info. Different-net
+                # copper, a pad, and copper outside the contact keep their
+                # verdict, and the finding names the land and its run.
+                owner_land = None
+                if solder_land is not None:
+                    owner_run = owner_run or solder_land.declaration.run
+                    owner_land = solder_land.label
+                    if (
+                        disposition in ("violation", "uncertain", "warning")
+                        and same_net
+                        and relation == "overlap"
+                        and item["kind"] in _SOLDER_LAND_CONDUCTOR_KINDS
+                    ):
+                        disposition = "within_solder_land"
                 point = (
                     intersection.representative_point()
                     if area > 0
@@ -2400,6 +2839,7 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                         outside_land_trace_clearance_mm=outside_clearance,
                         within_own_pad_failed_condition=within_own_pad_failed_condition,
                         owner_run=owner_run,
+                        owner_land=owner_land,
                         pour_spokes=pour_spokes,
                         pour_relief_gap_mm=pour_gap,
                         pour_spoke_width_mm=pour_spoke,
@@ -2504,6 +2944,57 @@ def _opening_owner_label(measurement) -> str:
     return kind
 
 
+def _solder_land_finding(entry: dict[str, Any]) -> tuple[str, str]:
+    """``(severity, message)`` of the finding for one audited solder land (#11294).
+
+    A verified land reports its evidence -- opening and unsupported area, the
+    foreign-copper clearance from the wire envelope, the mask web, the paste
+    and the tail checks -- at info, or at warning when that clearance sits
+    in the policy's warning band. A rejected one names the condition that
+    failed: an error for a board defect, a warning for a declaration the
+    board does not bear out; either way the pad keeps its ordinary findings.
+    """
+
+    def mm2(value):
+        return "unmeasured" if value is None else f"{value:.6g} mm²"
+
+    def mm(value):
+        return "unmeasured" if value is None else f"{value:.6g} mm"
+
+    declaration = entry["declaration"]
+    run = f" (reinforce run {declaration['run']})"
+    layer = declaration.get("layer") or "outer layer"
+    side = {"F.Cu": "F.Mask", "B.Cu": "B.Mask"}.get(layer, "that face")
+    if not entry["accepted"]:
+        message = (
+            f"Declared solder land {entry['land']}{run} not verified: {entry['reason']}; "
+            "its ordinary mask_to_copper findings stand"
+        )
+        return ("error" if entry["physical_defect"] else "warning"), message
+    if entry["foreign_copper_clearance_mm"] is None:
+        clearance = f"no copper of another net on {layer}"
+    else:
+        clearance = f"foreign copper clearance {mm(entry['foreign_copper_clearance_mm'])} from the wire envelope"
+        if entry["foreign_copper_band"] == "warning":
+            clearance += " (within the warning clearance)"
+    web = (
+        f"no other mask opening on {side}"
+        if entry["mask_web_mm"] is None
+        else f"mask web {mm(entry['mask_web_mm'])}"
+    )
+    parts = [
+        f"Solder land {entry['land']}{run} verified",
+        f"opening {mm2(entry['opening_area_mm2'])} within the declared contact",
+        f"unsupported {mm2(entry['unsupported_area_mm2'])}",
+        clearance,
+        web,
+        "paste-free" if entry["paste_free"] is True else "paste check unverified",
+        "tail on land" if entry["tail_on_land"] is True else "tail check unverified",
+    ]
+    severity = "warning" if entry["foreign_copper_band"] == "warning" else "info"
+    return severity, "; ".join(parts)
+
+
 def assessment_results(assessment: MaskCopperAssessment) -> DRCResults:
     from .violations import DRCResults, DRCViolation
 
@@ -2550,12 +3041,16 @@ def assessment_results(assessment: MaskCopperAssessment) -> DRCResults:
         # beside the opening is the pad's own thermal spokes.
         # ``own_pour_solid`` (issue #9436): the copper is the pour the pad is
         # solid-connected to; the fab reports nothing for that shape.
-        # ``within_own_footprint`` (issue #9420): the opening and the copper
-        # are same-net pads of one footprint -- its same-footprint pad exposure.
+        # ``within_own_footprint`` (issue #9420): the opening and the
+        # copper are same-net pads of one footprint -- its same-footprint pad exposure.
+        # ``within_solder_land`` (issue #11294): the opening is a declared,
+        # verified hand-soldered wire land, and the copper is its own
+        # net's routing inside the declared contact.
         if measurement.disposition in (
             "intentional",
             "within_own_pad",
             "within_reinforce_run",
+            "within_solder_land",
             "own_pour_thermal",
             "own_pour_solid",
             "within_own_footprint",
@@ -2604,6 +3099,10 @@ def assessment_results(assessment: MaskCopperAssessment) -> DRCResults:
         # run does not own inside its clearance band).
         if measurement.owner_run:
             parts.append(f"reinforce run {measurement.owner_run}")
+        # Issue #11294: the finding names the declared land whose contact
+        # the copper sits in, whether excused or still gated.
+        if measurement.owner_land:
+            parts.append(f"solder land {measurement.owner_land}")
         if measurement.pour_spokes is not None:
             parts.append(
                 f"{measurement.pour_spokes} thermal spokes "
@@ -2643,6 +3142,29 @@ def assessment_results(assessment: MaskCopperAssessment) -> DRCResults:
                         }
                     )
                 ),
+            )
+        )
+    # Issue #11294: one finding per declared hand-soldered land. A verified
+    # one is the inspection record at info; a declaration the board refutes
+    # is an error when what failed is a board defect (opening, backing,
+    # foreign copper, web, paste) and a warning when the declaration itself
+    # does not hold (stale or ambiguous pad, wrong net or face, tail off the
+    # land, unavailable measurement) -- nothing was cleared on it either way,
+    # so the pad keeps its ordinary findings above.
+    for entry in assessment.intent_audit:
+        if entry.get("kind") != "solder_land":
+            continue
+        declaration = entry["declaration"]
+        severity, message = _solder_land_finding(entry)
+        result.add(
+            DRCViolation(
+                rule_id="mask_to_copper_solder_land",
+                severity=severity,
+                message=message,
+                location=entry.get("location_mm"),
+                layer=declaration.get("layer"),
+                items=(entry["pad_uuid"],) if entry.get("pad_uuid") else (),
+                nets=(declaration["net"],) if isinstance(declaration.get("net"), str) else (),
             )
         )
     if assessment.measurements:

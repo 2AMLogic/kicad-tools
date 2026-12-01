@@ -1,0 +1,155 @@
+{
+    "$schema": "https://schemas.kicad.org/drc.v1.json",
+    "coordinate_units": "mm",
+    "date": "2026-12-01T09:22:08",
+    "ignored_checks": [
+        {
+            "description": "Footprint has no courtyard defined",
+            "key": "missing_courtyard"
+        },
+        {
+            "description": "Track endpoint not centered on via",
+            "key": "track_not_centered_on_via"
+        },
+        {
+            "description": "Tuning profile track geometries",
+            "key": "tuning_profile_track_geometries"
+        },
+        {
+            "description": "Footprint doesn't match symbol's footprint filters",
+            "key": "footprint_filters_mismatch"
+        },
+        {
+            "description": "Footprint component type doesn't match footprint pads",
+            "key": "footprint_type_mismatch"
+        }
+    ],
+    "included_severities": [
+        "error",
+        "warning",
+        "exclusion"
+    ],
+    "kicad_version": "10.0.8",
+    "schematic_parity": [],
+    "source": "case_a.kicad_pcb",
+    "unconnected_items": [
+        {
+            "description": "Missing connection between items",
+            "items": [
+                {
+                    "description": "PTH pad 1 [VCC] of J1",
+                    "pos": {
+                        "x": 141.0,
+                        "y": 86.23
+                    },
+                    "uuid": "233114a7-6b60-4508-a608-94f8cf2f1796"
+                },
+                {
+                    "description": "Pad 1 [VCC] of R1 on F.Cu",
+                    "pos": {
+                        "x": 147.5,
+                        "y": 85.5
+                    },
+                    "uuid": "335c5706-02f8-46f7-b80e-b6269712e5a3"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        },
+        {
+            "description": "Missing connection between items",
+            "items": [
+                {
+                    "description": "Pad 2 [LED_ANODE] of R1 on F.Cu",
+                    "pos": {
+                        "x": 149.5,
+                        "y": 85.5
+                    },
+                    "uuid": "0905eeed-d08c-4ef5-a3d5-e3fce4af926a"
+                },
+                {
+                    "description": "PTH pad 2 [LED_ANODE] of D1",
+                    "pos": {
+                        "x": 157.27,
+                        "y": 87.5
+                    },
+                    "uuid": "8e5275d4-9992-4de8-bda2-46b3f30448b7"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        },
+        {
+            "description": "Missing connection between items",
+            "items": [
+                {
+                    "description": "PTH pad 2 [GND] of J1",
+                    "pos": {
+                        "x": 141.0,
+                        "y": 88.77
+                    },
+                    "uuid": "0a239035-1294-4617-8960-76c0e3bb390c"
+                },
+                {
+                    "description": "PTH pad 1 [GND] of D1",
+                    "pos": {
+                        "x": 154.73,
+                        "y": 87.5
+                    },
+                    "uuid": "32c1d0d5-7a42-43ef-a8b2-8de9749cbe85"
+                }
+            ],
+            "severity": "error",
+            "type": "unconnected_items"
+        }
+    ],
+    "violations": [
+        {
+            "description": "Footprint 'R_0805_2012Metric' does not match copy in library 'Resistor_SMD'",
+            "items": [
+                {
+                    "description": "Footprint R1",
+                    "pos": {
+                        "x": 148.5,
+                        "y": 85.5
+                    },
+                    "uuid": "2cb404b0-3620-5d5f-865b-6219e2a40052"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_mismatch"
+        },
+        {
+            "description": "Footprint 'LED_D5.0mm' does not match copy in library 'LED_THT'",
+            "items": [
+                {
+                    "description": "Footprint D1",
+                    "pos": {
+                        "x": 156.0,
+                        "y": 87.5
+                    },
+                    "uuid": "43ca53bd-9665-50b3-b3df-e1fe375c580e"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_mismatch"
+        },
+        {
+            "comment": "",
+            "description": "Footprint 'PinHeader_1x02_P2.54mm_Vertical' does not match copy in library 'Connector_PinHeader_2.54mm'",
+            "excluded": true,
+            "items": [
+                {
+                    "description": "Footprint J1",
+                    "pos": {
+                        "x": 141.0,
+                        "y": 87.5
+                    },
+                    "uuid": "b2281a9a-5484-5f92-b7c3-38e5a4261e90"
+                }
+            ],
+            "severity": "warning",
+            "type": "lib_footprint_mismatch"
+        }
+    ]
+}
