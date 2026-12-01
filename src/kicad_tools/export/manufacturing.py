@@ -1121,7 +1121,7 @@ def _build_manifest(
                 "size": fpath.stat().st_size,
             }
 
-    manifest = {
+    manifest: dict[str, Any] = {
         "version": "1.0",
         "kicad_tools_version": kicad_tools.__version__,
         "generated_at": _now_utc().isoformat(),
