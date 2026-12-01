@@ -761,6 +761,16 @@ jobs:
 
       - name: Run native zone acceptance
         if: matrix.shard == 1
+        # Issue #11333: on PR #11323 (run 46640752706, bulk shard 1/2) this
+        # step consumed 47.7 min against a 3.9 min baseline and the job then
+        # died with no failed step, no log blob, no junit and no exit code.
+        # The per-test --timeout=60 cannot bound a lost runner, and
+        # `Retain native zone diagnostics` never ran because no step failed.
+        # A step-level bound turns the next silent hang into a failed step
+        # that still reaches that retention step, so the partial pytest.log
+        # is uploaded. This bounds and evidences the failure; it is not a
+        # root-cause fix.
+        timeout-minutes: 15
         env:
           KCT_OBSERVER_CONTAINER_ID: ${{ job.container.id }}
         # Issue #5452: native zone refills were OOM-killed in the 12 GiB
