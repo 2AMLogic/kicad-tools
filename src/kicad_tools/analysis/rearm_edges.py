@@ -80,6 +80,7 @@ STALE_COMMAND = "stale_command"
 OUTPUT_BEFORE_COMMAND = "output_before_command"
 OUTPUT_LATE = "output_late"
 OUTPUT_NEVER_ACTIVE = "output_never_active"
+OUTPUT_ACTIVE_AT_ARM = "output_active_at_arm"
 FRESH_COMMAND = "fresh_command"
 
 #: Exit code when nothing fails but at least one channel is indeterminate.
@@ -329,7 +330,7 @@ def load_capture(path: Path) -> tuple[Capture, str]:
             columns[name].append(value)
         index += 1
 
-    time_s = columns[TIME_COLUMN]
+    time_s = columns.get(TIME_COLUMN, [])
     if len(time_s) < 2:
         raise RuleError(f"capture {path}: needs at least two rows (got {len(time_s)})")
     for later in range(1, len(time_s)):
@@ -446,6 +447,12 @@ def _evaluate_channel(
     }
 
     if output_row is None:
+        if channel.output.is_active(capture.signals[output_signal][start]):
+            result["reason"] = OUTPUT_ACTIVE_AT_ARM
+            result["detail"] = (
+                f"output {output_signal!r} was already active at the arm and did not cross "
+                "inactive-to-active in the epoch"
+            )
         return _with_witness(result, capture, rule, channel, epoch)
 
     output_time = time_s[output_row]

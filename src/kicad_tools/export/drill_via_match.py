@@ -32,6 +32,10 @@ class DrillHit:
     tolerance_mm: Point
     plated: bool | None
     component: bool
+    # Whether the tool carried any TA.APERFUNCTION at all (Issue #11271). An
+    # unclassified tool reads as ``component`` false, which alone cannot tell a
+    # via drill from a footprint hole the writer never labelled.
+    classified: bool = False
 
 
 @dataclass(frozen=True)
@@ -96,7 +100,7 @@ class _Header:
     zeros: str | None = None  # Excellon names the zeros retained
     plating: str | None = None
     span: tuple[int, int] | None = None
-    tools: dict[int, tuple[float, str | None, bool]] = field(default_factory=dict)
+    tools: dict[int, tuple[float, str | None, bool, bool]] = field(default_factory=dict)
 
     @property
     def scale(self) -> float:
@@ -130,6 +134,7 @@ def _read_header(lines: list[str], filename: str, board_name: str = "") -> _Head
     header = _Header()
     tool_plating = None
     component = False
+    classified = False
     declared_units = None
     declared_zeros = None
     for line in lines:
@@ -164,6 +169,7 @@ def _read_header(lines: list[str], filename: str, board_name: str = "") -> _Head
                 attrs = line.split("TA.APERFUNCTION,", 1)[1].split(",")
                 tool_plating = attrs[0] if attrs[0] in _PLATING else None
                 component = "COMPONENTDRILL" in attrs or "MECHANICALDRILL" in attrs
+                classified = True
             continue
         if units := _UNITS.fullmatch(line):
             if header.units is not None:
@@ -179,8 +185,8 @@ def _read_header(lines: list[str], filename: str, board_name: str = "") -> _Head
             number, diameter = int(tool[1]), float(tool[2])
             if diameter <= 0 or number in header.tools:
                 raise ValueError("format_unknown")
-            header.tools[number] = diameter, tool_plating, component
-            tool_plating, component = None, False
+            header.tools[number] = diameter, tool_plating, component, classified
+            tool_plating, component, classified = None, False, False
         elif line not in ("FMAT,2", "ICI,OFF"):
             raise ValueError("registration_unknown" if line == "ICI,ON" else "format_unknown")
     if header.units is None or (header.digits and max(header.digits) > 12):
@@ -260,7 +266,7 @@ def parse_excellon(filename: str, content: str, board_name: str = "") -> ParsedD
         if x is None or y is None or selected is None:
             reasons.add("format_unknown")
             continue
-        diameter, tool_plating, component = selected
+        diameter, tool_plating, component, classified = selected
         plating = _PLATING.get(tool_plating or header.plating or "")
         if (
             tool_plating
@@ -271,7 +277,14 @@ def parse_excellon(filename: str, content: str, board_name: str = "") -> ParsedD
         if plating is None:
             reasons.add("plating_unknown")
         hits.append(
-            DrillHit((x[0], y[0]), diameter * header.scale, (x[1], y[1]), plating, component)
+            DrillHit(
+                (x[0], y[0]),
+                diameter * header.scale,
+                (x[1], y[1]),
+                plating,
+                component,
+                classified,
+            )
         )
     else:
         reasons.add("format_unknown")  # truncated program

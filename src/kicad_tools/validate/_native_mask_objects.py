@@ -156,6 +156,16 @@ def main():
                 "thermal_gap_mm": None if gap is None else gap / 1e6,
                 "thermal_spoke_width_mm": None if spoke is None else spoke / 1e6,
             }
+            # The paste layers the pad is authored on, resolved by pcbnew
+            # (issue #11294). A hand-soldered land must be paste-free, and
+            # only a positive answer proves that: an empty list is the pad
+            # carrying no paste layer at all, while the key's absence (an
+            # older worker) is no evidence either way.
+            entry["paste_layers"] = [
+                name
+                for name, layer in (("F.Paste", pcbnew.F_Paste), ("B.Paste", pcbnew.B_Paste))
+                if item.IsOnLayer(layer)
+            ]
         for name, layer in layers.items():
             on_layer = item.IsOnLayer(layer)
             if isinstance(item, pcbnew.PCB_VIA) and name.endswith(".Mask"):

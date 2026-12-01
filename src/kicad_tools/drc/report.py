@@ -8,7 +8,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from kicad_tools.validate.mask_copper import MaskCopperAssessment
 
@@ -44,6 +44,23 @@ def _parse_json_severity(raw: object, message: str) -> tuple[Severity, str]:
     logger.warning("Unrecognized DRC severity %r; treating finding as a warning", raw)
     note = f"[unrecognized severity {raw!r}; treated as warning]"
     return Severity.WARNING, f"{message} {note}".strip()
+
+
+def _text_severity(severity: str, excluded: str | None) -> Severity:
+    """Severity for a kicad-cli text-report severity line (Issue #11265).
+
+    kicad-cli keeps a finding the user excluded in its violations list and
+    appends the literal `` (excluded)`` to that finding's severity line, e.g.
+    ``Rule: <name>; error (excluded)`` or ``Local override; warning
+    (excluded)``.  Such a finding is informational -- the same non-gating value
+    ``_JSON_SEVERITIES`` gives KiCad's ``exclusion`` -- so it stays in the
+    report but adds nothing to ``error_count`` / ``warning_count`` / ``passed``.
+    """
+    if excluded:
+        return Severity.INFO
+    # ``SeverityMixin.from_string`` is annotated ``-> Any``; the token comes
+    # from an ``(error|warning)`` capture, so the narrowed type is exact.
+    return cast(Severity, Severity.from_string(severity))
 
 
 if TYPE_CHECKING:
@@ -451,7 +468,6 @@ def parse_text_report(content: str, source_file: str = "") -> DRCReport:
                 "type_str": violation_match.group(1),
                 "message": violation_match.group(2),
                 "rule": "",
-                "severity": Severity.ERROR,
                 "locations": [],
                 "items": [],
                 "nets": [],
@@ -464,20 +480,19 @@ def parse_text_report(content: str, source_file: str = "") -> DRCReport:
         if current_violation is None:
             continue
 
-        # Rule line: Rule: ...; severity
-        rule_match = re.match(r"\s+Rule:\s*(.+);\s*(error|warning)", line, re.IGNORECASE)
-        if rule_match:
-            current_violation["rule"] = rule_match.group(1)
-            current_violation["severity"] = Severity.from_string(rule_match.group(2))
-            continue
-
-        # Severity line without a rule: "Local override; warning" (kicad-cli 10
-        # writes it for e.g. via_dangling).  Without this the violation kept
-        # the default ERROR severity (Issue #7170).
-        override_match = re.match(r"\s+Local override;\s*(error|warning)", line, re.IGNORECASE)
-        if override_match:
-            current_violation["severity"] = Severity.from_string(override_match.group(1))
-            continue
+        # KiCad writes one severity line before the items. The free-text
+        # exclusion note after them can repeat exactly the same syntax.
+        if "severity" not in current_violation and not current_violation["locations"]:
+            severity_match = re.match(
+                r"\s+(?:Rule:\s*(.+)|Local override);\s*(error|warning)(\s*\(excluded\))?",
+                line,
+                re.IGNORECASE,
+            )
+            if severity_match:
+                rule, severity, excluded = severity_match.groups()
+                current_violation["rule"] = rule or ""
+                current_violation["severity"] = _text_severity(severity, excluded)
+                continue
 
         # Location line: @(x mm, y mm): description
         loc_match = re.match(r"\s+@\s*\(\s*([\d.]+)\s*mm\s*,\s*([\d.]+)\s*mm\s*\):\s*(.+)", line)
@@ -735,6 +750,14 @@ def _parse_kicad_cli_json(data: dict, source_file: str = "") -> DRCReport:
         type_str = item.get("type", "unknown")
         message = item.get("description", "")
         severity, message = _parse_json_severity(item.get("severity", "error"), message)
+        # A finding the board owner excluded in KiCad keeps its own severity
+        # and gains a boolean ``"excluded": true`` (absent otherwise).  It is
+        # informational, like the ``exclusion`` / ``ignore`` spellings above, so
+        # it stays listed without gating (Issue #11286).  Only the boolean
+        # ``True`` establishes an exclusion; ``False``, an absent key or a
+        # malformed value such as the string ``"false"`` keeps the severity.
+        if item.get("excluded") is True:
+            severity = Severity.INFO
         rule = item.get("rule", "")
 
         locations: list[Location] = []
@@ -911,7 +934,7 @@ def _build_violation(data: dict) -> DRCViolation:
     violation = DRCViolation(
         type=refined_type,
         type_str=data["type_str"],
-        severity=data["severity"],
+        severity=data.get("severity", Severity.ERROR),
         message=data["message"],
         rule=data.get("rule", ""),
         locations=data.get("locations", []),

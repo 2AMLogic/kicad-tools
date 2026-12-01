@@ -464,6 +464,13 @@ class TestChannelsAndEpochs:
         assert idle["crossing_rows"]["output"] is None
         assert report["summary"]["not_enabled"] == 1
 
+    def test_output_held_active_through_the_epoch_is_reported_honestly(self, tmp_path):
+        report = _run(tmp_path, _two_channel(DRV_A=_levels(12, (0, 3.296))))
+        held = _by_name(report, 1, "A")
+        assert (held["verdict"], held["reason"]) == (NOT_ENABLED, "output_active_at_arm")
+        assert "already active at the arm" in held["detail"]
+        assert "never went active" not in held["detail"]
+
     def test_not_enabled_channels_do_not_block_a_pass(self, tmp_path):
         report = _run(tmp_path, _two_channel(DRV_B=_levels(12), CMD_B=_levels(12)))
         assert (report["verdict"], report["exit_code"]) == (PASS, 0)
@@ -801,6 +808,9 @@ class TestRefusals:
     @pytest.mark.parametrize(
         ("text", "message"),
         [
+            ("", "needs at least two rows \\(got 0\\)"),
+            ("\n\n", "needs at least two rows \\(got 0\\)"),
+            ("\ufeff", "needs at least two rows \\(got 0\\)"),
             ("t,TRIP\n0,0\n1,0\n", "no time_s column"),
             ("time_s,TRIP,\n0,0,0\n1,0,0\n", "column 2 has an empty header"),
             ("time_s,TRIP\n0,0,0\n1,0\n", "row 0 has 3 values, header has 2"),

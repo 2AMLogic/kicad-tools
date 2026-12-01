@@ -763,6 +763,26 @@ def test_cross_domain_pair_matches_flat_voltage_lookup(tmp_path):
     assert pair.provenance["voltage"]["delta_v_v"] == 150.0
 
 
+@pytest.mark.parametrize(
+    ("voltages", "missing"),
+    [
+        ({"L_MAINS": 0, "GND": 0}, set()),
+        ({"L_MAINS": 0}, {"GND"}),
+        ({"GND": 0}, {"L_MAINS"}),
+        ({}, {"L_MAINS", "GND"}),
+    ],
+)
+def test_pair_provenance_identifies_implicit_zero(tmp_path, voltages, missing):
+    pcb = _load(tmp_path, board_source(with_slot=False))
+    hv = resolve_hv_nets(pcb, "HV", _hv_map())
+    report = _census_map(pcb, hv, voltages, edge=5.0)
+    pair = _conductor_pair(report, "GND")
+    assert pair.provenance["voltage"]["same_potential"]
+    assert set(pair.provenance["voltage"].get("defaulted_to_zero_v", [])) == missing
+    edge = next(p for p in report.pairs if p.kind == "edge")
+    assert set(edge.provenance["voltage"].get("defaulted_to_zero_v", [])) == missing & {"L_MAINS"}
+
+
 def test_pair_bound_lowers_census_requirement_and_is_listed(tmp_path):
     # #8043: a device bound caps the pair dV; provenance lists unbounded dV + why.
     from kicad_tools.creepage.engine import compute_creepage_census, voltage_map_from_dict

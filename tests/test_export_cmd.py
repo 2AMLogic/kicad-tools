@@ -8,6 +8,7 @@ import pytest
 from kicad_tools.cli import main as kct_main
 from kicad_tools.cli.export_cmd import _find_pcb_for_export
 from kicad_tools.cli.export_cmd import main as export_main
+from kicad_tools.export.pad_pair_gap import PadPair
 
 
 class TestExportCmdParsing:
@@ -1374,6 +1375,14 @@ _EXPORT_PASS_THROUGH_CASES = {
         "per_edge",
     ),
     "exposed_space_edge_source": (["--exposed-space-edge-source", "APCB matrix"], "APCB matrix"),
+    # Issue #11280: a named pad pair, repeatable; the standalone parser validates it.
+    "pad_pair": (
+        ["--pad-pair", "J2.1:R53.2:3.05", "--pad-pair", "J2.5:R64.2"],
+        [
+            PadPair(("J2", "1"), ("R53", "2"), 3.05),
+            PadPair(("J2", "5"), ("R64", "2")),
+        ],
+    ),
     "output_format": (["--format", "json"], "json"),
 }
 
