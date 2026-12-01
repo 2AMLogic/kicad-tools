@@ -34,6 +34,7 @@ class AssemblySpecErrors:
     tolerance_upper: str | None = None
     slot_tolerance: str | None = None
     pitch_tolerance: str | None = None
+    hole_position: str | None = None
     lead_pitch: dict[int, str] = field(default_factory=dict)
     mounting: dict[int, str] = field(default_factory=dict)
     guarantees: dict[str, str] = field(default_factory=dict)
@@ -71,6 +72,10 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
         dropped_no_lead: set[int] = set()
         for error in exc.errors():
             loc = error["loc"]
+            if loc[:3] == ("requirements", "manufacturing", "hole_position_tolerance"):
+                data["requirements"]["manufacturing"].pop("hole_position_tolerance", None)
+                errors.hole_position = f"invalid hole_position_tolerance: {error['msg']}"
+                continue
             if loc[:3] == ("requirements", "manufacturing", "finished_slot_tolerance"):
                 data["requirements"]["manufacturing"].pop("finished_slot_tolerance", None)
                 errors.slot_tolerance = f"invalid finished_slot_tolerance: {error['msg']}"

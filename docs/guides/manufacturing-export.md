@@ -79,6 +79,24 @@ hole-to-hole pitch tolerance for the selected fabrication process to assess the
 finished pair. An individual hole's position tolerance needs a separate
 engineering interpretation. Check insertion and solder fill on the physical assembly.
 
+For a radial part with a declared straight-lead pitch, an order can instead
+supply a sourced positional bound for each hole under
+`requirements.manufacturing.hole_position_tolerance`:
+
+```yaml
+hole_position_tolerance:
+  geometry: per_axis
+  maximum_mm: 0.075
+  source: "Selected fabricator's drilling-position specification, page and revision"
+```
+
+Use `per_axis` for an independent ± bound on each board axis, or `radial` for
+maximum displacement in any direction. When only that bound and the minimum
+finished diameter are available, the manifest reports the calculated interval and
+straight-lead fit in `position_model`. A passing model leaves the order's
+verified pair-pitch status unassessed. The export flags a modeled corner that
+cannot fit. A sourced relative-pitch tolerance takes precedence.
+
 ## SMD Land Pattern Drawing Limits and Etch Allowance
 
 A two-terminal `bom_entries[].land_pattern` compares the placed copper with the drawing's nominal land depth, width, pitch and outer span within `+/-0.001 mm`. When the drawing instead gives a permitted interval, declare it in `drawing_limits` and cite the drawing in `source`. Each declared nominal must sit inside its own limit. Preflight then checks both placed lands, the inner gap between them and the outer copper span against the limits, and keeps the nominal comparison for every dimension without one.

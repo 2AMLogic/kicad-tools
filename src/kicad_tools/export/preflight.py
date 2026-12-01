@@ -46,6 +46,7 @@ if TYPE_CHECKING:
         DimensionLimits,
         FinishedHoleGuarantee,
         FinishedSlotTolerance,
+        HolePositionTolerance,
         LeadProfile,
         MountingHoleDeclaration,
         NoLeadPad,
@@ -598,6 +599,8 @@ class _FinishedHoleOrder:
     pitch_source: str | None = None
     pitch_scope_error: str | None = None
     slot_tolerance: FinishedSlotTolerance | None = None
+    position: HolePositionTolerance | None = None
+    position_scope_error: str | None = None
 
     @property
     def applicable(self) -> bool:
@@ -776,6 +779,12 @@ def _lead_pair_margin(
     # can turn freely, so only the distance between centres constrains the pair.
     low = max(Decimal(0), hole_pitch - delta)
     high = hole_pitch + delta
+    return _lead_fit_interval(diametral_gaps, low, high, limits)
+
+
+def _lead_fit_interval(
+    diametral_gaps: list[Decimal], low: Decimal, high: Decimal, limits: DimensionLimits
+) -> dict:
     mismatch = max(high - _decimal_mm(limits.min_mm), _decimal_mm(limits.max_mm) - low)
     margin = sum(diametral_gaps, Decimal(0)) / 2 - mismatch
     return {
@@ -784,6 +793,27 @@ def _lead_pair_margin(
         "hole_pitch_interval_mm": [float(low), float(high)],
         "pitch_margin_mm": float(margin),
     }
+
+
+def _hole_position_interval(
+    dx: Decimal, dy: Decimal, rotation: float, bound: HolePositionTolerance
+) -> tuple[Decimal, Decimal]:
+    """Attainable distances when two hole centres can move independently."""
+    shift = 2 * _decimal_mm(bound.maximum_mm)
+    if bound.geometry == "radial":
+        pitch = (dx**2 + dy**2).sqrt()
+        return max(Decimal(0), pitch - shift), pitch + shift
+
+    # The positional tolerance is specified on board axes. Parsed pad positions
+    # already contain the mirror of a back-side footprint, before its rotation.
+    from ..core.geometry import rotate_pad_offset
+
+    ax, ay = abs(dx), abs(dy)
+    if rotation % 90:
+        x, y = rotate_pad_offset(float(dx), float(dy), rotation)
+        ax, ay = _decimal_mm(abs(x)), _decimal_mm(abs(y))
+    near_x, near_y = max(Decimal(0), ax - shift), max(Decimal(0), ay - shift)
+    return (near_x**2 + near_y**2).sqrt(), ((ax + shift) ** 2 + (ay + shift) ** 2).sqrt()
 
 
 def _straight_lead_pair(
@@ -837,6 +867,25 @@ def _straight_lead_pair(
             declaration.pitch,
         )
     finding["fabricated"] = fabricated
+    if order.pitch_tolerance is None and (order.position is not None or errors.hole_position):
+        position = order.position
+        reason = (
+            errors.hole_position
+            or order.fab_mismatch
+            or order.position_scope_error
+            or errors.tolerance
+        )
+        if position is None or reason or order.lower_mm is None:
+            screen = {
+                "status": "unassessed",
+                "reason": reason or "minimum finished diameter is required",
+            }
+        else:
+            low, high = _hole_position_interval(x2 - x1, y2 - y1, fp.rotation, position)
+            screen = _lead_fit_interval(
+                [gap + _decimal_mm(order.lower_mm) for gap in gaps], low, high, declaration.pitch
+            )
+        finding["position_model"] = {**screen, "bound": position.model_dump() if position else None}
     # A smaller hole can already fail at nominal centres when the order pitch
     # is unknown. Report that evidence independently of the full tolerance case.
     assessed = [nominal, fabricated]
@@ -852,6 +901,8 @@ def _straight_lead_pair(
         )
         finding["nominal_holes_at_finished_pitch"] = at_nominal_diameter
         assessed.append(at_nominal_diameter)
+    if finding.get("position_model", {}).get("status") == "fail":
+        assessed.append(finding["position_model"])
     finding["status"] = _combined_status(assessed)
     return finding
 
@@ -3343,6 +3394,7 @@ class PreflightChecker:
             return replace(
                 not_declared,
                 fab_mismatch=mismatch,
+                position=mfg.hole_position_tolerance,
                 pitch_scope_error=mismatch
                 if mfg.hole_to_hole_pitch_tolerance_mm is not None
                 else None,
@@ -3353,6 +3405,12 @@ class PreflightChecker:
         return replace(
             not_declared,
             slot_tolerance=mfg.finished_slot_tolerance,
+            position=mfg.hole_position_tolerance,
+            position_scope_error=(
+                "hole position tolerance requires a target_fab"
+                if mfg.hole_position_tolerance is not None and not mfg.target_fab
+                else None
+            ),
             lower_mm=mfg.finished_hole_tolerance_mm,
             upper_mm=mfg.finished_hole_tolerance_upper_mm,
             source=mfg.finished_hole_tolerance_source,
@@ -3671,6 +3729,7 @@ class PreflightChecker:
                     "nominal",
                     "minimum_holes_at_nominal_pitch",
                     "nominal_holes_at_finished_pitch",
+                    "position_model",
                     "fabricated",
                 )
                 if "pitch_margin_mm" in pair.get(k, {})

@@ -8237,6 +8237,89 @@ class TestPairedLeadPitch:
         assert r.status == "WARN" and "distinct" in r.details
         assert {p["reference"] for p in r.data["pairs"]} == {"C1", "C2"}
 
+    @pytest.mark.parametrize(
+        ("geometry", "hole", "expected_status", "low", "high"),
+        [
+            ("per_axis", 1.65, "WARN", 7.35, (7.65**2 + 0.15**2) ** 0.5),
+            ("radial", 1.65, "WARN", 7.35, 7.65),
+            ("per_axis", 1.57, "FAIL", 7.35, (7.65**2 + 0.15**2) ** 0.5),
+        ],
+    )
+    def test_per_hole_position_model(self, tmp_path, geometry, hole, expected_status, low, high):
+        order = _snap_in_order_yaml(pitch_mm=None) + (
+            f"    hole_position_tolerance: {{geometry: {geometry}, maximum_mm: 0.075, source: drill drawing}}\n"
+        )
+        r = self.check(
+            tmp_path, [_tht_pad_at("1", hole, 0), _tht_pad_at("2", hole, 7.5)], order=order
+        )
+        row = r.data["pairs"][0]
+        assert r.status == expected_status
+        assert row["fabricated"]["status"] == "unassessed"
+        screen = row["position_model"]
+        assert screen["bound"]["source"] == "drill drawing"
+        assert screen["hole_pitch_interval_mm"] == pytest.approx([low, high])
+        assert screen["pitch_margin_mm"] == pytest.approx(hole - 0.08 - 0.85 - (high - 7))
+        assert screen["status"] == ("fail" if expected_status == "FAIL" else "pass")
+
+    def test_rotated_per_axis_model(self, tmp_path):
+        from math import sqrt
+
+        order = _snap_in_order_yaml(pitch_mm=None) + (
+            "    hole_position_tolerance: {geometry: per_axis, maximum_mm: 0.075, source: drill drawing}\n"
+        )
+        self.check(tmp_path, [_tht_pad_at("1", 1.65, 0), _tht_pad_at("2", 1.65, 7.5)], order=order)
+        pcb = tmp_path / "board.kicad_pcb"
+        original = pcb.read_text()
+        assert "(at 10.0 25)" in original
+        pcb.write_text(original.replace("(at 10.0 25)", "(at 10.0 25 45)"))
+        checker = PreflightChecker(
+            pcb_path=pcb, config=PreflightConfig(skip_drc=True, skip_erc=True)
+        )
+        row = _find_result(checker.run_all(), "assembly_lead_pitch").data["pairs"][0]
+        assert row["position_model"]["hole_pitch_interval_mm"] == pytest.approx(
+            [7.5 - sqrt(2) * 0.15, 7.5 + sqrt(2) * 0.15]
+        )
+
+    def test_malformed_position_model_keeps_existing_hole_findings(self, tmp_path):
+        order = _snap_in_order_yaml(pitch_mm=None) + (
+            "    hole_position_tolerance: {geometry: ambiguous, maximum_mm: 0.075, source: drill drawing}\n"
+        )
+        r = self.check(
+            tmp_path, [_tht_pad_at("1", 1.2, 0), _tht_pad_at("2", 1.2, 7.5)], order=order
+        )
+        row = r.data["pairs"][0]
+        assert r.status == "FAIL" and row["nominal"]["status"] == "fail"
+        assert row["position_model"]["status"] == "unassessed"
+        assert "invalid hole_position_tolerance" in row["position_model"]["reason"]
+
+    @pytest.mark.parametrize(
+        "order",
+        [
+            _snap_in_order_yaml(pitch_mm=None).replace("target_fab: jlcpcb", "target_fab: pcbway"),
+            _snap_in_order_yaml(pitch_mm=None).replace("    target_fab: jlcpcb\n", ""),
+            "    target_fab: jlcpcb\n",
+        ],
+    )
+    def test_position_model_requires_applicable_order_and_diameter(self, tmp_path, order):
+        order += "    hole_position_tolerance: {geometry: radial, maximum_mm: 0.075, source: drill drawing}\n"
+        r = self.check(
+            tmp_path, [_tht_pad_at("1", 1.65, 0), _tht_pad_at("2", 1.65, 7.5)], order=order
+        )
+        row = r.data["pairs"][0]
+        assert row["position_model"]["status"] == "unassessed"
+        assert row["nominal"]["status"] == "pass"
+
+    def test_position_model_does_not_supersede_direct_pitch(self, tmp_path):
+        order = _snap_in_order_yaml(pitch_mm="0.05") + (
+            "    hole_position_tolerance: {geometry: radial, maximum_mm: 0.5, source: drill drawing}\n"
+        )
+        r = self.check(
+            tmp_path, [_tht_pad_at("1", 1.65, 0), _tht_pad_at("2", 1.65, 7.5)], order=order
+        )
+        row = r.data["pairs"][0]
+        assert r.status == "OK" and row["fabricated"]["status"] == "pass"
+        assert "position_model" not in row
+
     def test_tight_pitch_fails_even_without_finished_diameter(self, tmp_path):
         order = (
             "    target_fab: jlcpcb\n    hole_to_hole_pitch_tolerance_mm: 0.20\n"
