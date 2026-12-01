@@ -455,6 +455,7 @@ def _step(
     if uncertainty is not None:
         if uncertainty < 0:
             problems.append(f"{name}: uncertainty must be a nonnegative half-width")
+            uncertainty = None
         else:
             row["uncertainty"] = uncertainty
     faults_value = item.get("faults")
@@ -463,7 +464,6 @@ def _step(
         faults_value = {}
     for fault_id in sorted(set(faults_value) - set(declared_faults), key=repr):
         problems.append(f"{name}: fault {fault_id!r} is not a declared target fault")
-    assessable = not problems
     healthy_span: _Range | None = None
     healthy = _observation(item.get("healthy"), f"{name}: healthy", problems)
     if healthy is not None:
@@ -477,13 +477,16 @@ def _step(
         )
         healthy_row, healthy_span = _range_row(healthy, uncertainty or 0.0, problems)
         healthy_row.update(within_window=None, window_violations=[])
-        if assessable and healthy_span is not None and lower is not None and upper is not None:
+        if not problems and healthy_span is not None and lower is not None and upper is not None:
             violations = _window_violations(
                 healthy_span, f"{name}: healthy", lower, upper, problems
             )
             healthy_row["window_violations"] = violations
             healthy_row["within_window"] = not violations
         row["healthy"] = healthy_row
+    # Recomputed after the healthy observation is bound: a scope defect found there
+    # makes the whole step unassessable, so nothing below may assert on it.
+    assessable = not problems
     for fault_id in declared_faults:
         who = f"{name}: fault {fault_id!r}"
         fault_row = _fault_row()

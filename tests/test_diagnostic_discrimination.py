@@ -740,3 +740,28 @@ def test_missing_policy_file_is_unassessed(tmp_path, capsys):
     assert report["status"] == "unassessed"
     assert report["release_eligible"] is False
     assert report["issues"]
+
+
+# --- healthy scope defects never reach the window check (PR #11240 review) ----------
+
+
+@pytest.mark.parametrize(
+    "mutate",
+    [
+        lambda h: h.update(unit="mA"),
+        lambda h: h.update(operating_point={**POINT, "store_v": 48.0}),
+        lambda h: h.update(polarity="negative"),
+        lambda h: h.update(command_state="off"),
+        lambda h: h.update(polarity="   "),
+        lambda h: h.update(operating_point={}),
+    ],
+    ids=["unit", "operating_point", "polarity", "command_state", "blank_polarity", "empty_point"],
+)
+def test_healthy_scope_defect_outside_window_is_unassessed_not_failed(mutate):
+    data = one_step_policy([5.0], [0.5], (0.0, 1.0))
+    mutate(data["decisions"][0]["steps"][0]["healthy"])
+    report = evaluate_diagnostics(data)
+    assert report["status"] == "unassessed"
+    assert report["decisions"][0]["status"] == "unassessed"
+    healthy = report["decisions"][0]["steps"][0]["healthy"]
+    assert healthy["within_window"] is None
