@@ -8,7 +8,7 @@
     "warnings": 45,
     "infos": 106,
     "waived": 0,
-    "rules_checked": 85,
+    "rules_checked": 83,
     "rules_checked_by_rule": {
       "connectivity": 1,
       "copper_sliver": 1,
@@ -41,8 +41,6 @@
       "spec_conformance_dimensions": 1,
       "spec_conformance_layers": 1,
       "spec_conformance_min_trace": 1,
-      "spec_conformance_min_via": 1,
-      "spec_conformance_min_drill": 1,
       "spec_conformance_target_fab": 1,
       "mask_to_copper": 1,
       "mask_negative_expansion": 1,
@@ -3120,7 +3118,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.423174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 1; opening pad:C14/2; exposed copper segment (net GND); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.423174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 1; opening pad:C14/2; exposed copper segment (net GND); same-net own-pad entry",
       "location": [
         155.5,
         99.825
@@ -3179,7 +3177,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.151032257 mm\u00b2; beyond owner pad copper 2.36707193e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 3; opening pad:R2/1; exposed copper segment (net /BOOT0); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.151032257 mm\u00b2; beyond owner pad copper 2.36707193e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 3; opening pad:R2/1; exposed copper segment (net /BOOT0); same-net own-pad entry",
       "location": [
         164.28535504497938,
         89.28535506707641
@@ -3208,7 +3206,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.423174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 4; opening pad:R2/2; exposed copper segment (net GND); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.423174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 4; opening pad:R2/2; exposed copper segment (net GND); same-net own-pad entry",
       "location": [
         166.5,
         89.825
@@ -3266,7 +3264,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.348174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 6; opening pad:C13/2; exposed copper segment (net GND); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.348174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 6; opening pad:C13/2; exposed copper segment (net GND); same-net own-pad entry",
       "location": [
         150.6250005,
         99.5
@@ -3354,7 +3352,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.423174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 9; opening pad:C3/2; exposed copper segment (net GND); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.423174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 9; opening pad:C3/2; exposed copper segment (net GND); same-net own-pad entry",
       "location": [
         134.5,
         83.825
@@ -3442,7 +3440,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.423174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 12; opening pad:C16/2; exposed copper segment (net GND); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.423174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 12; opening pad:C16/2; exposed copper segment (net GND); same-net own-pad entry",
       "location": [
         140.5,
         86.275
@@ -3501,7 +3499,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0538916791 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 14; opening pad:C11/1; exposed copper segment (net /OSC_OUT); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0538916791 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 14; opening pad:C11/1; exposed copper segment (net /OSC_OUT); same-net own-pad entry",
       "location": [
         142.05142775000002,
         82.7735665
@@ -3530,7 +3528,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.151033037 mm\u00b2; beyond owner pad copper 2.36707189e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 15; opening pad:C11/1; exposed copper segment (net /OSC_OUT); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.151033037 mm\u00b2; beyond owner pad copper 2.36707189e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 15; opening pad:C11/1; exposed copper segment (net /OSC_OUT); same-net own-pad entry",
       "location": [
         142.71464459995389,
         82.38535535094132
@@ -3559,7 +3557,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.10441553 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 16; opening pad:C11/1; exposed copper segment (net /OSC_OUT); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.10441553 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; trace entirely on owner land; assessment measurement 16; opening pad:C11/1; exposed copper segment (net /OSC_OUT); same-net own-pad entry",
       "location": [
         142.3175,
         82.6
@@ -3588,7 +3586,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.348174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 17; opening pad:C11/2; exposed copper segment (net GND); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.348174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 17; opening pad:C11/2; exposed copper segment (net GND); same-net own-pad entry",
       "location": [
         144.6250005,
         82.6
@@ -3646,7 +3644,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.151033238 mm\u00b2; beyond owner pad copper 2.36707193e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 19; opening pad:R1/2; exposed copper segment (net /LED_K); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.151033238 mm\u00b2; beyond owner pad copper 2.36707193e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 19; opening pad:R1/2; exposed copper segment (net /LED_K); same-net own-pad entry",
       "location": [
         166.28535549999998,
         75.7146445
@@ -3734,7 +3732,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.348174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 22; opening pad:C1/2; exposed copper segment (net GND); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.348174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 22; opening pad:C1/2; exposed copper segment (net GND); same-net own-pad entry",
       "location": [
         123.6250005,
         85.5
@@ -3793,7 +3791,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.135707765 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 24; opening pad:D1/1; exposed copper segment (net /LED_K); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.135707765 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 24; opening pad:D1/1; exposed copper segment (net /LED_K); same-net own-pad entry",
       "location": [
         164.45,
         79.2
@@ -3822,7 +3820,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0298848151 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 25; opening pad:D1/2; exposed copper segment (net /USER_LED); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0298848151 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 25; opening pad:D1/2; exposed copper segment (net /USER_LED); same-net own-pad entry",
       "location": [
         166.64010074801809,
         80.02527
@@ -3851,7 +3849,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.12141553 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 26; opening pad:D1/2; exposed copper segment (net /USER_LED); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.12141553 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; trace entirely on owner land; assessment measurement 26; opening pad:D1/2; exposed copper segment (net /USER_LED); same-net own-pad entry",
       "location": [
         166.55,
         79.725
@@ -3880,7 +3878,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0535230784 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 27; opening pad:D1/2; exposed copper segment (net /USER_LED); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0535230784 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 27; opening pad:D1/2; exposed copper segment (net /USER_LED); same-net own-pad entry",
       "location": [
         166.58462927279498,
         79.97473
@@ -3938,7 +3936,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "warning",
-      "message": "Mask-to-copper disjoint: warning; exposed area 0 mm\u00b2; assessment measurement 29; opening pad:U2/5; exposed copper segment (net /OSC_IN); same-net pass-through",
+      "message": "Mask-to-copper disjoint: warning; exposed area 0 mm\u00b2; outside-land trace clearance 0.110001 mm; assessment measurement 29; opening pad:U2/5; exposed copper segment (net /OSC_IN); same-net pass-through",
       "location": [
         144.6,
         88.699553
@@ -3967,7 +3965,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.162000552 mm\u00b2; beyond owner pad copper 2.02884933e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 30; opening pad:U2/5; exposed copper segment (net /OSC_IN); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.162000552 mm\u00b2; beyond owner pad copper 2.02884933e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 30; opening pad:U2/5; exposed copper segment (net /OSC_IN); same-net own-pad entry",
       "location": [
         145.0187495,
         88.7
@@ -4026,7 +4024,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0999962009 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 32; opening pad:U2/6; exposed copper segment (net /OSC_OUT); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0999962009 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 32; opening pad:U2/6; exposed copper segment (net /OSC_OUT); same-net own-pad entry",
       "location": [
         145.0004995,
         89.25
@@ -4085,7 +4083,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "warning",
-      "message": "Mask-to-copper disjoint: warning; exposed area 0 mm\u00b2; assessment measurement 34; opening pad:U2/7; exposed copper segment (net /NRST); same-net pass-through",
+      "message": "Mask-to-copper disjoint: warning; exposed area 0 mm\u00b2; outside-land trace clearance 0.110001 mm; assessment measurement 34; opening pad:U2/7; exposed copper segment (net /NRST); same-net pass-through",
       "location": [
         144.6,
         89.799553
@@ -4114,7 +4112,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0345005522 mm\u00b2; beyond owner pad copper 2.0288493e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 35; opening pad:U2/7; exposed copper segment (net /NRST); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0345005522 mm\u00b2; beyond owner pad copper 2.0288493e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 35; opening pad:U2/7; exposed copper segment (net /NRST); same-net own-pad entry",
       "location": [
         144.6999995,
         89.8
@@ -4143,7 +4141,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0247874667 mm\u00b2; beyond owner pad copper 1.55341751e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 36; opening pad:U2/7; exposed copper segment (net /NRST); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0247874667 mm\u00b2; beyond owner pad copper 1.55341751e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 36; opening pad:U2/7; exposed copper segment (net /NRST); same-net own-pad entry",
       "location": [
         144.66803225,
         89.766876
@@ -4172,7 +4170,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.163001174 mm\u00b2; beyond owner pad copper 9.11067313e-09 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 37; opening pad:U2/7; exposed copper segment (net /NRST); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.163001174 mm\u00b2; beyond owner pad copper 9.11067313e-09 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 37; opening pad:U2/7; exposed copper segment (net /NRST); same-net own-pad entry",
       "location": [
         145.0187495,
         89.75
@@ -4231,7 +4229,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.163137081 mm\u00b2; beyond owner pad copper 1.13603807e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 39; opening pad:U2/8; exposed copper segment (net GND); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.163137081 mm\u00b2; beyond owner pad copper 1.13603807e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 39; opening pad:U2/8; exposed copper segment (net GND); same-net own-pad entry",
       "location": [
         145.6562505,
         90.25
@@ -4319,7 +4317,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.163137081 mm\u00b2; beyond owner pad copper 1.13603807e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 42; opening pad:U2/23; exposed copper segment (net GND); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.163137081 mm\u00b2; beyond owner pad copper 1.13603807e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 42; opening pad:U2/23; exposed copper segment (net GND); same-net own-pad entry",
       "location": [
         151.75,
         94.02910514832303
@@ -4407,7 +4405,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.163137081 mm\u00b2; beyond owner pad copper 1.13603807e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 45; opening pad:U2/25; exposed copper segment (net /USER_LED); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.163137081 mm\u00b2; beyond owner pad copper 1.13603807e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 45; opening pad:U2/25; exposed copper segment (net /USER_LED); same-net own-pad entry",
       "location": [
         153.9812505,
         92.25
@@ -4466,7 +4464,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0455577472 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 47; opening pad:U2/34; exposed copper segment (net /SWDIO); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0455577472 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; trace entirely on owner land; assessment measurement 47; opening pad:U2/34; exposed copper segment (net /SWDIO); same-net own-pad entry",
       "location": [
         153.68750040625002,
         87.725
@@ -4495,7 +4493,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.152000552 mm\u00b2; beyond owner pad copper 2.0288493e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 48; opening pad:U2/34; exposed copper segment (net /SWDIO); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.152000552 mm\u00b2; beyond owner pad copper 2.0288493e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 48; opening pad:U2/34; exposed copper segment (net /SWDIO); same-net own-pad entry",
       "location": [
         154.00625050000002,
         87.7
@@ -4554,7 +4552,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.163137081 mm\u00b2; beyond owner pad copper 1.13603807e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 50; opening pad:U2/35; exposed copper segment (net GND); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.163137081 mm\u00b2; beyond owner pad copper 1.13603807e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 50; opening pad:U2/35; exposed copper segment (net GND); same-net own-pad entry",
       "location": [
         153.9812505,
         87.25
@@ -4642,7 +4640,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.05813436 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 53; opening pad:U2/37; exposed copper segment (net /SWCLK); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.05813436 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 53; opening pad:U2/37; exposed copper segment (net /SWCLK); same-net own-pad entry",
       "location": [
         152.34482225,
         85.15643349999999
@@ -4701,7 +4699,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0999962009 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 55; opening pad:U2/39; exposed copper segment (net /SWO); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0999962009 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 55; opening pad:U2/39; exposed copper segment (net /SWO); same-net own-pad entry",
       "location": [
         151.25,
         84.96875
@@ -4760,7 +4758,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.163237081 mm\u00b2; beyond owner pad copper 1.13603807e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 57; opening pad:U2/44; exposed copper segment (net /BOOT0); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.163237081 mm\u00b2; beyond owner pad copper 1.13603807e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 57; opening pad:U2/44; exposed copper segment (net /BOOT0); same-net own-pad entry",
       "location": [
         148.75,
         84.97114485167697
@@ -4819,7 +4817,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.163137081 mm\u00b2; beyond owner pad copper 1.13603807e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 59; opening pad:U2/47; exposed copper segment (net GND); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.163137081 mm\u00b2; beyond owner pad copper 1.13603807e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 59; opening pad:U2/47; exposed copper segment (net GND); same-net own-pad entry",
       "location": [
         147.25,
         85.70410514832304
@@ -4936,7 +4934,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.185314352 mm\u00b2; beyond owner pad copper 2.20267904e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 63; opening pad:J1/2; exposed copper segment (net /SWDIO); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.185314352 mm\u00b2; beyond owner pad copper 2.20267904e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 63; opening pad:J1/2; exposed copper segment (net /SWDIO); same-net own-pad entry",
       "location": [
         173.20156639314655,
         85.98843357167405
@@ -4995,7 +4993,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.17512458 mm\u00b2; beyond owner pad copper 2.53234322e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 65; opening pad:J1/3; exposed copper segment (net /SWCLK); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.17512458 mm\u00b2; beyond owner pad copper 2.53234322e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 65; opening pad:J1/3; exposed copper segment (net /SWCLK); same-net own-pad entry",
       "location": [
         173.1516643202665,
         87.95166440546011
@@ -5024,7 +5022,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0454155302 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 66; opening pad:J1/3; exposed copper segment (net /SWCLK); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0454155302 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; trace entirely on owner land; assessment measurement 66; opening pad:J1/3; exposed copper segment (net /SWCLK); same-net own-pad entry",
       "location": [
         173.465,
         88.22999999999999
@@ -5112,7 +5110,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.173621045 mm\u00b2; beyond owner pad copper 2.58908947e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 69; opening pad:J1/4; exposed copper segment (net /SWO); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.173621045 mm\u00b2; beyond owner pad copper 2.58908947e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 69; opening pad:J1/4; exposed copper segment (net /SWO); same-net own-pad entry",
       "location": [
         173.14462156460536,
         90.49462159323313
@@ -5141,7 +5139,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0474155302 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 70; opening pad:J1/4; exposed copper segment (net /SWO); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0474155302 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; trace entirely on owner land; assessment measurement 70; opening pad:J1/4; exposed copper segment (net /SWO); same-net own-pad entry",
       "location": [
         173.45999999999998,
         90.77000000000001
@@ -5200,7 +5198,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.185314657 mm\u00b2; beyond owner pad copper 5.41318836e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 72; opening pad:J1/5; exposed copper segment (net /NRST); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.185314657 mm\u00b2; beyond owner pad copper 5.41318836e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 72; opening pad:J1/5; exposed copper segment (net /NRST); same-net own-pad entry",
       "location": [
         173.12499967070556,
         93.31022300000001
@@ -5259,7 +5257,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.516964364 mm\u00b2; beyond owner pad copper 1.28728746e-07 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 74; opening pad:J1/6; exposed copper segment (net GND); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.516964364 mm\u00b2; beyond owner pad copper 1.28728746e-07 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 74; opening pad:J1/6; exposed copper segment (net GND); same-net own-pad entry",
       "location": [
         173.80000022977995,
         95.850353
@@ -5347,7 +5345,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.598174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 77; opening pad:U1/2; exposed copper segment (net GND); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.598174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 77; opening pad:U1/2; exposed copper segment (net GND); same-net own-pad entry",
       "location": [
         123.7250005,
         77.5
@@ -5436,7 +5434,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 1.04817423 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 80; opening pad:U1/2; exposed copper segment (net GND); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 1.04817423 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 80; opening pad:U1/2; exposed copper segment (net GND); same-net own-pad entry",
       "location": [
         129.65,
         78.45
@@ -5553,7 +5551,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.423174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 84; opening pad:C2/2; exposed copper segment (net GND); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.423174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 84; opening pad:C2/2; exposed copper segment (net GND); same-net own-pad entry",
       "location": [
         134.5,
         77.825
@@ -5641,7 +5639,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.348174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 87; opening pad:C15/2; exposed copper segment (net GND); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.348174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 87; opening pad:C15/2; exposed copper segment (net GND); same-net own-pad entry",
       "location": [
         141.6749995,
         84.6
@@ -5729,7 +5727,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.348174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 90; opening pad:C12/2; exposed copper segment (net GND); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.348174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 90; opening pad:C12/2; exposed copper segment (net GND); same-net own-pad entry",
       "location": [
         145.6250005,
         99.5
@@ -5788,7 +5786,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.165261994 mm\u00b2; beyond owner pad copper 4.94664267e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 92; opening pad:Y1/1; exposed copper segment (net /OSC_IN); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.165261994 mm\u00b2; beyond owner pad copper 4.94664267e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 92; opening pad:Y1/1; exposed copper segment (net /OSC_IN); same-net own-pad entry",
       "location": [
         139.06,
         77.87165162377117
@@ -5817,7 +5815,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.165261994 mm\u00b2; beyond owner pad copper 4.94664267e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 93; opening pad:Y1/2; exposed copper segment (net /OSC_OUT); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.165261994 mm\u00b2; beyond owner pad copper 4.94664267e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 93; opening pad:Y1/2; exposed copper segment (net /OSC_OUT); same-net own-pad entry",
       "location": [
         143.94,
         77.87165162377117
@@ -5846,7 +5844,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0580918708 mm\u00b2; beyond owner pad copper 5.22415058e-09 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 94; opening pad:C10/1; exposed copper segment (net /OSC_IN); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.0580918708 mm\u00b2; beyond owner pad copper 5.22415058e-09 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 94; opening pad:C10/1; exposed copper segment (net /OSC_IN); same-net own-pad entry",
       "location": [
         136.46537024999998,
         84.02473
@@ -5875,7 +5873,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.151033104 mm\u00b2; beyond owner pad copper 2.36707193e-08 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 95; opening pad:C10/1; exposed copper segment (net /OSC_IN); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.151033104 mm\u00b2; beyond owner pad copper 2.36707193e-08 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 95; opening pad:C10/1; exposed copper segment (net /OSC_IN); same-net own-pad entry",
       "location": [
         136.71464455622404,
         83.28535541615449
@@ -5904,7 +5902,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.13141553 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 96; opening pad:C10/1; exposed copper segment (net /OSC_IN); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.13141553 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; trace entirely on owner land; assessment measurement 96; opening pad:C10/1; exposed copper segment (net /OSC_IN); same-net own-pad entry",
       "location": [
         136.5,
         83.75
@@ -5933,7 +5931,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "warning",
-      "message": "Mask-to-copper disjoint: warning; exposed area 0 mm\u00b2; assessment measurement 97; opening pad:C10/1; exposed copper segment (net /OSC_IN); same-net pass-through",
+      "message": "Mask-to-copper disjoint: warning; exposed area 0 mm\u00b2; outside-land trace clearance 0.112768841 mm; assessment measurement 97; opening pad:C10/1; exposed copper segment (net /OSC_IN); same-net pass-through",
       "location": [
         136.19515429358202,
         84.14390920696061
@@ -5962,7 +5960,7 @@
       "rule_id": "mask_to_copper",
       "type": "mask_to_copper",
       "severity": "info",
-      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.423174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; assessment measurement 98; opening pad:C10/2; exposed copper segment (net GND); same-net own-pad entry",
+      "message": "Mask-to-copper overlap: within_own_pad; exposed area 0.423174225 mm\u00b2; beyond owner pad copper 0 mm\u00b2; beside owner excess 0 mm\u00b2; outside-land trace clearance 0 mm; assessment measurement 98; opening pad:C10/2; exposed copper segment (net GND); same-net own-pad entry",
       "location": [
         138.5,
         83.825
@@ -6220,7 +6218,7 @@
   "meta_checks": {
     "drc": {
       "status": "FAILED",
-      "detail": "85 rules checked, 69 error(s), 45 warning(s)"
+      "detail": "83 rules checked, 69 error(s), 45 warning(s)"
     },
     "erc": {
       "status": "PASSED",

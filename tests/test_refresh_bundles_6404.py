@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import sys
 import zipfile
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
@@ -1357,8 +1358,6 @@ def test_parity_refusal_preserves_the_published_package(
 
 # --------------------------------------------------------------------------- Board 04 on the pinned toolchain
 BOARD04 = REPO / "boards" / "04-stm32-devboard"
-PARITY_FINDINGS_CLEAN = 52
-PARITY_TYPES_CLEAN = {"net_conflict": 51, "footprint_symbol_field_mismatch": 1}
 
 
 def _toolchain_refusal() -> str | None:
@@ -1372,50 +1371,17 @@ def _toolchain_refusal() -> str | None:
         return str(exc)
 
 
-def _finding_types(parity: list[dict]) -> dict[str, int]:
-    counts: dict[str, int] = {}
-    for finding in parity:
-        counts[finding["type"]] = counts.get(finding["type"], 0) + 1
-    return dict(sorted(counts.items()))
+@pytest.mark.parametrize(
+    "scenario", ["complete_project", "j1_value_changed", "swd_net_changed", "missing_sheet"]
+)
+def test_board04_parity_gate_sees_the_real_root_sheet(mod, monkeypatch, tmp_path, scenario):
+    """The reissued board passes the registered publisher with its matching root sheet.
 
-
-def _refuse_parity(
-    mod, monkeypatch, board: Path, real_run, mounts: list[Path]
-) -> tuple[str, list[dict]]:
-    """Run the real parity gate on *board*; return its refusal and the reports kicad-cli wrote.
-
-    *mounts* are bound into the pinned image under ``KCT_KICAD_DOCKER=1``: the gate
-    stages the board through symlinks, so every directory it reads must be visible.
+    A changed component value, a renamed PCB net and a missing schematic each
+    exercise a separate reason the original parity gate must refuse publication.
     """
     from kicad_tools.cli.kicad_toolchain import evidence_toolchain
 
-    reports: list[dict] = []
-
-    def run(cmd, **kwargs):
-        proc = real_run(cmd, **kwargs)
-        reports.append(json.loads(Path(cmd[cmd.index("--output") + 1]).read_text()))
-        return proc
-
-    monkeypatch.setattr(mod, "run", run)
-    cfg, bundle = mod.rr.BOARDS[board.name], mod.BUNDLES[board.name]
-    with evidence_toolchain(mounts=mounts), pytest.raises(mod.GateFailure) as refused:
-        mod.gate_parity_drc(board, cfg, bundle)
-    return str(refused.value), reports
-
-
-@pytest.mark.parametrize(
-    "scenario", ["complete_project", "j1_value_changed", "missing_sheet"], ids=str
-)
-def test_board04_parity_gate_sees_the_real_root_sheet(mod, monkeypatch, tmp_path, scenario):
-    """The registered publisher's parity gate, on the real Board 04 (Issue #10764).
-
-    Staged without its root sheet the gate read kicad-cli's skipped comparison
-    as ``0 parity``.  With the complete project pinned KiCad reports 52 parity
-    warnings -- 51 net assignments and one missing U1 manufacturer field; a
-    changed J1 value adds a 53rd naming J1; without the sheet the gate must
-    refuse rather than succeed.  Every run leaves the package as committed: the
-    existing finding-free policy is enforced, nothing published.
-    """
     refusal = _toolchain_refusal()
     if refusal is not None:
         pytest.skip(f"pinned evidence toolchain unavailable: {refusal}")
@@ -1434,33 +1400,58 @@ def test_board04_parity_gate_sees_the_real_root_sheet(mod, monkeypatch, tmp_path
             + window.replace('(property "Value" "SWD-6"', '(property "Value" "SWD-6-J1"')
             + text[end:]
         )
+    elif scenario == "swd_net_changed":
+        pcb = board / mod.rr.BOARDS[board.name].routed_pcb
+        text = pcb.read_text()
+        assert text.count('"/SWDIO"') >= 2
+        pcb.write_text(text.replace('"/SWDIO"', '"/WRONG_SWDIO"'))
     elif scenario == "missing_sheet":
         sheet.unlink()
+
     before = _tree(board)
-    message, reports = _refuse_parity(mod, monkeypatch, board, real_run, [tmp_path])
+    reports = []
+
+    def capture(cmd, **kwargs):
+        proc = real_run(cmd, **kwargs)
+        reports.append(json.loads(Path(cmd[cmd.index("--output") + 1]).read_text()))
+        return proc
+
+    monkeypatch.setattr(mod, "run", capture)
+    expected = nullcontext() if scenario == "complete_project" else pytest.raises(mod.GateFailure)
+    with evidence_toolchain(mounts=[tmp_path]), expected as refused:
+        mod.gate_parity_drc(board, mod.rr.BOARDS[board.name], mod.BUNDLES[board.name])
     assert _tree(board) == before
     if scenario == "missing_sheet":
         assert reports == []
-        assert "root schematic" in message
+        assert "root schematic" in str(refused.value)
         return
-    parity = reports[0]["schematic_parity"]
+
+    (report,) = reports
+    assert report["unconnected_items"] == []
+    parity = report["schematic_parity"]
     if scenario == "complete_project":
-        assert f"'parity': {PARITY_FINDINGS_CLEAN}" in message
-        assert len(parity) == PARITY_FINDINGS_CLEAN
-        assert _finding_types(parity) == PARITY_TYPES_CLEAN
-        return
-    baseline = tmp_path / "baseline" / BOARD04.name
-    shutil.copytree(BOARD04, baseline)
-    _, clean = _refuse_parity(mod, monkeypatch, baseline, real_run, [tmp_path])
-    clean_parity = clean[0]["schematic_parity"]
-    assert len(clean_parity) == PARITY_FINDINGS_CLEAN
-    known = {json.dumps(finding, sort_keys=True) for finding in clean_parity}
-    extra = [finding for finding in parity if json.dumps(finding, sort_keys=True) not in known]
-    assert len(parity) == PARITY_FINDINGS_CLEAN + 1
-    assert f"'parity': {PARITY_FINDINGS_CLEAN + 1}" in message
-    assert len(extra) == 1
-    assert "J1" in extra[0]["description"]
-    assert [item["description"] for item in extra[0]["items"]] == ["Footprint J1"]
+        assert parity == []
+        assert report["violations"] == []
+    elif scenario == "j1_value_changed":
+        assert report["violations"] == []
+        (finding,) = parity
+        assert finding["type"] == "footprint_symbol_mismatch"
+        assert [item["description"] for item in finding["items"]] == ["Footprint J1"]
+        assert "'parity': 1" in str(refused.value)
+    else:
+        # Renaming the PCB net also removes it from the board's local clearance rules.
+        clearance = report["violations"]
+        assert len(clearance) == 5
+        for violation in clearance:
+            assert violation["type"] == "clearance"
+            assert any("/WRONG_SWDIO" in item["description"] for item in violation["items"])
+        assert [finding["type"] for finding in parity] == ["net_conflict", "net_conflict"]
+        assert all("/WRONG_SWDIO" in finding["description"] for finding in parity)
+        assert {item["description"] for finding in parity for item in finding["items"]} == {
+            "PTH pad 2 [/WRONG_SWDIO] of J1",
+            "Pad 34 [/WRONG_SWDIO] of U2 on F.Cu",
+        }
+        assert "'parity': 2" in str(refused.value)
 
 
 # --------------------------------------------------------------------------- --check (#10692)

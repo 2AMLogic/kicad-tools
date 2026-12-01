@@ -126,7 +126,7 @@ def move_user_led_corner(board, new_corner):
     doc = parse_file(board)
     pcb = PCB(doc)
     ox, oy = pcb.board_origin
-    tracks = {s.uuid for s in pcb.segments if s.net_name == "USER_LED" and s.layer == "F.Cu"}
+    tracks = {s.uuid for s in pcb.segments if s.net_name == "/USER_LED" and s.layer == "F.Cu"}
     moved = 0
     for node in doc.find_children("segment"):
         if node.find_child("uuid").get_string(0) not in tracks:
