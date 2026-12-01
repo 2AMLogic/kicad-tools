@@ -157,6 +157,42 @@ bom_entries:
 The `assembly_smd_land_pattern` finding reports the pin-by-pin `copper` comparison and the `artwork` results. Adding `fab_edge_allowance_mm` produces a conditional `finished` range for each measurement. Each row names its source, limiting bound and signed margin. The nominal artwork above meets all five bounds. With 0.01 mm per edge the projected width and gap reach the project minima of 0.51 mm and 0.40 mm. At 0.02 mm per edge they fall to 0.49 mm and 0.38 mm. The nominal 1.10 mm length is already at the drawing maximum, so expansion by either allowance also exceeds that separate limit. The allowance remains an assumption until the fabricator confirms it.
 
 
+### Stepped copper lands and separate stencil windows
+
+In a numbered land pattern, use `outline.rectangles` for a stepped copper
+land and a `paste` list for its separate stencil openings. Give the copper
+outline and each window a drawing reference. Coordinates are centres in
+millimetres in the unflipped footprint frame, with positive Y pointing down.
+This example describes a two-step land on pad 2 of an illustrative footprint.
+
+```yaml
+bom_entries:
+  - ref: Q1
+    part: DEMO-3
+    land_pattern:
+      source: "Example assembly drawing, detail B"
+      pads:
+        "2":
+          outline:
+            source: "Example assembly drawing, detail B, copper"
+            rectangles:
+              - {x_mm: 0, y_mm: 0, width_mm: 1.0, height_mm: 1.2}
+              - {x_mm: 0, y_mm: 1, width_mm: 1.8, height_mm: 1.0}
+          paste:
+            - {x_mm: 0, y_mm: 0, width_mm: 0.8, height_mm: 0.9, source: "Detail B, stencil"}
+            - {x_mm: 0, y_mm: 1, width_mm: 1.5, height_mm: 0.7, source: "Detail B, stencil"}
+```
+
+Preflight compares the union of the placed copper with the declared outline,
+including interior holes. It compares the occupied stencil regions on the
+placed side with the windows in any order. A window list accepts rectangles
+by default, circles, ovals and rounded rectangles. A rounded rectangle also
+requires `corner_radius_mm`. The manufacturing manifest records the expected
+and measured window counts, their bounds and the missing and excess area.
+A single opening covering several declared windows fails. When preflight
+cannot measure a primitive or attribute a window to one pad, the record
+names the reason its geometry is unassessed.
+
 ## The Editable Project: One Basename, One Working Revision
 
 KiCad opens a project through one basename: `board.kicad_pro` pairs with
