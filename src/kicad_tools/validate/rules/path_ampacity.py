@@ -2222,7 +2222,7 @@ class PathAmpacityRule(DRCRule):
                 hottest = sharing.hottest
                 message = (
                     f"{head}: layer change {ref.from_layer} -> {ref.to_layer} through "
-                    f"{ref.count} via(s) meets the aggregate barrel rating "
+                    f"{self._carrier_clause(ref)} meets the aggregate barrel rating "
                     f"({failure['capacity_a']:.2f}A) for {current_clause}, which assumes the "
                     f"barrels share the current equally: the hottest barrel "
                     f"({hottest.drill_mm:.3f}mm drill) is estimated to carry "
@@ -2237,7 +2237,7 @@ class PathAmpacityRule(DRCRule):
             else:
                 message = (
                     f"{head}: layer change {ref.from_layer} -> {ref.to_layer} through "
-                    f"{ref.count} via(s) has capacity {failure['capacity_a']:.2f}A, below "
+                    f"{self._carrier_clause(ref)} has capacity {failure['capacity_a']:.2f}A, below "
                     f"{current_clause}{wire_clause}"
                 )
                 actual = failure["capacity_a"]
@@ -3154,6 +3154,11 @@ class PathAmpacityRule(DRCRule):
             "Qualify through-wire and solder-joint current capacity separately."
         )
 
+    @staticmethod
+    def _carrier_clause(change: LayerChange) -> str:
+        """Name what carries a layer change: the plated pad, else the via count (#11289)."""
+        return f"plated pad {change.plated_pad}" if change.plated_pad else f"{change.count} via(s)"
+
     def _layer_change_violation(
         self,
         spec: CurrentPathSpec,
@@ -3170,7 +3175,7 @@ class PathAmpacityRule(DRCRule):
         same-net vias it rejected are named with a reason so the reader can
         see why their stitching did not clear the finding.
         """
-        via_clause = f"{change.count} via(s)"
+        via_clause = self._carrier_clause(change)
         if change.tie_vias:
             via_clause += (
                 f" ({change.centreline_count} on the centreline, "
@@ -3241,8 +3246,8 @@ class PathAmpacityRule(DRCRule):
         }
         head = (
             f"Current path {spec.name!r} ({spec.source.label()} -> {spec.sink.label()}) "
-            f"layer change {change.from_layer} -> {change.to_layer} through {change.count} "
-            f"via(s) meets the aggregate barrel rating ({capacity_a:.2f}A for "
+            f"layer change {change.from_layer} -> {change.to_layer} through "
+            f"{self._carrier_clause(change)} meets the aggregate barrel rating ({capacity_a:.2f}A for "
             f"{thermal.description}), which assumes the barrels share the current equally"
         )
 

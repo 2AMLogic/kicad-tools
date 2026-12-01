@@ -332,6 +332,47 @@ def test_refuses_mixed_runs_with_an_explicit_case_column(tmp_path):
         _report(tmp_path, text, case_column="case_id")
 
 
+def test_refuses_when_only_a_later_capture_carries_the_case_column(tmp_path):
+    a = _write(tmp_path, "time_s,outer\n0,-120\n1e-6,80\n", "a.csv")
+    b = _write(tmp_path, "time_s,return,run\n0,0,r1\n1e-6,200,r2\n", "b.csv")
+    with pytest.raises(TransientStressError, match="missing column.*'run'") as excinfo:
+        build_pair_stress_report([a, b], ISSUE_MAP, reference_note="n", capture_class="fault")
+    assert str(a) in str(excinfo.value)
+
+
+def test_first_capture_with_the_case_column_still_refuses_mixed_runs(tmp_path):
+    a = _write(tmp_path, "time_s,outer\n0,-120\n1e-6,80\n", "a.csv")
+    b = _write(tmp_path, "time_s,return,run\n0,0,r1\n1e-6,200,r2\n", "b.csv")
+    with pytest.raises(TransientStressError, match="mixes runs.*'run'"):
+        build_pair_stress_report([b, a], ISSUE_MAP, reference_note="n", capture_class="fault")
+
+
+def test_case_column_in_the_first_capture_only_is_refused_as_missing(tmp_path):
+    a = _write(tmp_path, "time_s,outer,run\n0,-120,r1\n1e-6,80,r1\n", "a.csv")
+    b = _write(tmp_path, "time_s,return\n0,0\n1e-6,200\n", "b.csv")
+    with pytest.raises(TransientStressError, match="missing column.*'run'") as excinfo:
+        build_pair_stress_report([a, b], ISSUE_MAP, reference_note="n", capture_class="fault")
+    assert str(b) in str(excinfo.value)
+
+
+def test_case_column_in_every_capture_is_detected_and_the_report_succeeds(tmp_path):
+    a = _write(tmp_path, "time_s,outer,run\n0,-120,r1\n1e-6,80,r1\n", "a.csv")
+    b = _write(tmp_path, "time_s,return,run\n0,0,r1\n1e-6,200,r1\n", "b.csv")
+    doc = build_pair_stress_report([a, b], ISSUE_MAP, reference_note="n", capture_class="fault")
+    assert doc["success"] is True
+    assert doc["inputs"]["case_column"] == "run"
+    assert [cap["case_id"] for cap in doc["inputs"]["captures"]] == ["r1", "r1"]
+
+
+def test_no_case_column_in_any_capture_succeeds_with_a_null_case_column(tmp_path):
+    a = _write(tmp_path, "time_s,outer\n0,-120\n1e-6,80\n", "a.csv")
+    b = _write(tmp_path, "time_s,return\n0,0\n1e-6,200\n", "b.csv")
+    doc = build_pair_stress_report([a, b], ISSUE_MAP, reference_note="n", capture_class="fault")
+    assert doc["success"] is True
+    assert doc["inputs"]["case_column"] is None
+    assert [cap["case_id"] for cap in doc["inputs"]["captures"]] == [None, None]
+
+
 def test_refuses_differing_sample_sets_between_captures(tmp_path):
     a = _write(tmp_path, "time_s,outer\n0,-120\n1e-6,80\n", "a.csv")
     b = _write(tmp_path, "time_s,return\n0,0\n2e-6,200\n", "b.csv")

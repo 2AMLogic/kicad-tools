@@ -612,6 +612,52 @@ nearest side of the courtyard). Only `circle` is judged. Findings:
 is a hard error; a malformed auto-discovered one is ignored with a warning).
 With no sidecar the `body_envelope` category is `skipped:no_body_envelopes_declared`.
 
+### Silk visibility beside a declared body (Issue #11237)
+
+`silk_under_body` and `silk_ref_obscured` compare silk with the courtyard the
+footprint author drew, so a part whose legal maximum is larger than its
+courtyard hides ink without a finding: a 17.00 mm maximum sleeve over a
+16.50 mm authored circle covers a `+` that reaches 8.35 mm from the lead
+midpoint. When a `.body_envelopes.json` sidecar is present, the
+`silkscreen` category also runs `silk_body_visibility`, which measures the
+ink an assembler must read against each declared body. The same entry gains
+two optional keys:
+
+```json
+{
+  "ref": "C1",
+  "shape": "circle",
+  "center_mm": [0.0, 5.0],
+  "diameter_mm": 17.0,
+  "allowance_mm": 0.25,
+  "drawing": "Nichicon LGU2E471MELB p.1",
+  "legends": ["TP1", "V+"],
+  "play_mm": 0.25
+}
+```
+
+Required ink is reference text on the body's side (any footprint's), the `+`
+beside pad 1 that the radial polarity detector marks, and silk text whose
+content is listed in `legends` (service, test-point and pin labels). The body
+outline and polarity hatching are body art, not required ink. The body circle
+is resolved through the same rotation and back-side mirror as the courtyard
+rule, so the result is the same however the part is placed; `play_mm` is how
+far the fitted body may shift in its plated holes, and lowers the margin by
+exactly that much. The nearest (limiting) ink is reported once per body.
+Findings:
+
+- `silk_body_visibility`: the limiting ink is covered by `actual_value` mm;
+  `items` names the ink and `<ref> (body)`, and `closest_locations[0]` (JSON)
+  is the covered point on the ink. An error under `silk_under_body_is_error`
+  (the jlcpcb profiles), a warning elsewhere.
+- `silk_body_visibility_unverifiable` (warning): the entry was not judged --
+  a non-circular `shape`, a `ref` not on the board, or no required silk on
+  the body's side. Never reported as a pass.
+- `silk_body_visibility_summary` (info): `N declared / M evaluated` with the
+  per-outcome counts and `K required inks checked`.
+
+With no sidecar the rule is a no-op.
+
 ### Coverage: unknown is not pass
 
 The JSON report has a `coverage` map with one entry per check category. Each
@@ -1055,6 +1101,68 @@ run, and the coverage report lists it as `unknown (needs_input:schematic)`.
 they only fail `kct check` under `--strict`; the category is on by default, so
 a board that passed `--strict` before upgrading can newly fail. To opt out run
 `kct check --strict --skip bypass_distance`.
+
+### Bypass Capacitor Ground Return
+
+**Warning:** `bypass_return_length` — `C49 pad 2 returns to U3 pin 2 through 42.27mm of copper (layers F.Cu -> In1.Cu, 2 vias), the ground pin its schematic designates (derived); maximum 10mm ...`
+
+The supply distance above says nothing about the other half of the loop: the
+copper that carries the cap's ground pad back to the IC. On a design where
+several IC pins tie to ground (a `GND` pin, a grounded reference input, a
+reserved land), picking the *nearest* ground-net pad can credit the wrong pin,
+and a global ground connection survives the loss of the short local route.
+This check names the IC ground **pin** from the schematic and traces the
+shortest physical copper path to it, in the same `bypass_distance` category:
+
+- Without an override, the designated IC's pins on the cap's ground net are
+  reduced to the power-typed ones (`power_in` / `power_out`) when it has any,
+  and the pin is derived only when exactly one candidate remains
+  (`return_source: derived`). Several candidates are reported as `ambiguous`
+  and no length is enforced -- the nearest land is never guessed.
+- Set the custom symbol field `KCT_Decouples_Return` on the **capacitor
+  instance** to `REF.PAD` (for example `U3.2`) to name the return pin
+  explicitly, mirroring `KCT_Decouples`. It must be a pin of the designated IC
+  on the cap's ground net; a wrong-IC, wrong-net or unknown value is reported
+  as `unassociated` with the value in the reason, never silently repaired.
+
+`kct check --format json` (and `--output`) gains a `bypass_returns` section
+with one record per decoupling cap: `cap`, `cap_ground_pad`, `ic_reference`,
+`ic_ground_pad`, `ground_net`, `return_source`, `status`, the traversed
+`layers`, `via_count` with ordered `via_transitions` (`[from_layer,
+to_layer]`, ...), `path_length_mm` and a `detail` string. `status` is one of:
+
+| `status` | meaning | `path_length_mm` |
+|---|---|---|
+| `routed` | a track/via path joins the two pads | its centreline length |
+| `connected_plane` | the shortest path crosses a filled zone | `null` (undetermined) |
+| `disconnected` | no copper joins the pads, or they are on different PCB nets | `null` |
+| `ambiguous` / `unassociated` | the schematic names no usable ground pin | `null` |
+| `unplaced` | the cap or the pin's pad is not on the PCB | `null` |
+
+Without `--bypass-max-return-length` the records are reported but nothing is
+enforced, except that an explicitly designated (`KCT_Decouples_Return`) return
+which is `disconnected` warns. With `--bypass-max-return-length MM`:
+
+- `bypass_return_length` (warning) -- a `routed` return longer than `MM`.
+- `bypass_return_disconnected` (warning) -- no copper path to the designated
+  ground pin.
+- `bypass_return_unmeasured` (info) -- no length was enforced: the return
+  crosses a filled plane (length undetermined), or the target is `ambiguous`,
+  `unassociated` or `unplaced`. Info never fails `--strict`.
+
+The length is the sum of the track centrelines on the path (in-pad and
+in-annulus copper is a joint); vertical via travel is not charged. The ground
+net is matched by the PCB net of the two pads, so a hierarchical schematic
+name (`/GND`) and a board name (`GND`) agree. Repeated pad numbers are
+resolved to the shortest connected pair of lands, and `np_thru_hole` pads are
+ignored.
+
+**Fix:** Shorten the local ground return (move the via, drop the detour), or
+name the intended ground pin with `KCT_Decouples_Return` when the derivation
+is ambiguous. Waive in `.kct_waivers.json` with `"rule":
+"bypass_return_length", "items": ["C49", "U3"]`. All three rules are advisory
+and only fail `kct check` under `--strict`; to opt out of the whole category
+run `kct check --strict --skip bypass_distance`.
 
 ### Missing or Hidden Pin-1 Marker
 

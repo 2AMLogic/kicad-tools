@@ -29,6 +29,7 @@ from kicad_tools.physics.wire_gauge import bare_copper_diameter_mm
 SIDECAR_VERSION = 1
 SIDECAR_SUFFIX = ".reinforcement.json"
 INSTALLED_WIRE_STATUSES = ("full", "adopted")
+DRAWING_SOURCED_FIELDS = ("formed_tails", "lands")
 
 
 def sidecar_path(board: Path) -> Path:
@@ -561,7 +562,15 @@ def merge_wires(existing: list[dict[str, Any]], new: list[dict[str, Any]]) -> li
     """Replace wires whose key matches a new one; keep the rest; sort."""
     merged = {wire_key(w): w for w in existing}
     for w in new:
-        merged[wire_key(w)] = w
+        key = wire_key(w)
+        previous = merged.get(key, {})
+        # Tail and land coordinates come from the assembly drawing. A fresh
+        # scan of board copper cannot regenerate them. Keep them for
+        # revalidation.
+        for field in DRAWING_SOURCED_FIELDS:
+            if field in previous and field not in w:
+                w = {**w, field: previous[field]}
+        merged[key] = w
     return sort_wires(list(merged.values()))
 
 
@@ -654,6 +663,8 @@ def translate_sidecar_wires(
     translation-invariant and copied unchanged.
     The input is not modified; the result is re-sorted like every sidecar
     write.
+
+    A formed tail stores its surface polyline in the same sheet coordinates.
     """
     out: list[dict[str, Any]] = []
     for wire in wires:
@@ -664,6 +675,12 @@ def translate_sidecar_wires(
         for key in ("anchors", "polyline", "stitch_vias"):
             if isinstance(wire.get(key), list):
                 moved[key] = [_shift_pt(p, dx_mm, dy_mm) for p in wire[key]]
+        if "formed_tails" in wire:
+            check_tail_points(wire["formed_tails"])
+            moved["formed_tails"] = [
+                {**tail, "polyline": [_shift_pt(p, dx_mm, dy_mm) for p in tail["polyline"]]}
+                for tail in wire["formed_tails"]
+            ]
         if isinstance(wire.get("copy_segments"), list):
             moved["copy_segments"] = [
                 {
@@ -797,6 +814,23 @@ def _check_points(path: Path, where: str, points: Any) -> None:
         _check_point(path, f"{where}[{index}]", point)
 
 
+def check_tail_points(tails: Any) -> None:
+    """Validate the sheet coordinates used by both the translator and the courtyard rule."""
+    if not isinstance(tails, list):
+        raise ValueError("formed_tails must be an array")
+    for index, tail in enumerate(tails):
+        where = f"formed_tails[{index}]"
+        points = tail.get("polyline") if isinstance(tail, dict) else None
+        if not isinstance(points, list) or len(points) < 2:
+            raise ValueError(f"{where}.polyline requires at least two points")
+        for i, point in enumerate(points):
+            if not isinstance(point, dict) or not all(
+                type(point.get(axis)) in (int, float) and math.isfinite(point[axis])
+                for axis in "xy"
+            ):
+                raise ValueError(f"{where}.polyline[{i}] requires finite numeric x and y")
+
+
 def _check_copy_segments(path: Path, where: str, segments: Any) -> None:
     """Refuse ``segments`` unless it is an array of objects with ``start`` and ``end`` points."""
     if not isinstance(segments, list):
@@ -879,6 +913,11 @@ def check_wire_records(path: Path, wires: Sequence[Any]) -> None:
         for field in ("polyline", "stitch_vias"):
             if field in wire:
                 _check_points(path, f"{where}.{field}", wire[field])
+        if "formed_tails" in wire:
+            try:
+                check_tail_points(wire["formed_tails"])
+            except ValueError as exc:
+                raise ValueError(f"{path}: {where}.{exc}") from exc
         if "copy_segments" in wire:
             _check_copy_segments(path, f"{where}.copy_segments", wire["copy_segments"])
 

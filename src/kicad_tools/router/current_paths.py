@@ -230,6 +230,35 @@ half-declared waveform reads like modeled intent while leaving the
 consumer to guess. ``branch_check`` is optional as well: ``"conservative"``
 is its one accepted value, and anything else is rejected the same way.
 
+A path may also carry ``reinforcement_anchors`` (Issue #11290): finished
+holes the project declares as its wire's anchors in place of the one
+slip-fit drill ``kct pcb reinforce`` generates. Each entry names a
+component pad (``ref``/``pad``) or a via (``at``, a sheet ``[x, y]``) and
+the ``finished_hole_mm: [min, max]`` interval the supplier holds it to::
+
+    {
+      "name": "BATT_TRUNK",
+      "net": "/BATT",
+      "source": {"ref": "J1", "pad": "1"},
+      "sink": {"ref": "J2", "pad": "1"},
+      "continuous_a": 20.0,
+      "reinforcement_eligible": true,
+      "reinforcement_anchors": [
+        {"ref": "J1", "pad": "1", "finished_hole_mm": [1.52, 1.73],
+         "max_hole_gap_mm": 0.45},
+        {"ref": "J2", "pad": "1", "finished_hole_mm": [1.52, 1.73],
+         "max_hole_gap_mm": 0.45}
+      ]
+    }
+
+``max_hole_gap_mm`` is the largest finished-hole-minus-wire gap allowed at
+the interval's maximum; absent, the generated anchor's slip-fit gap stands,
+so an oversized hole does not pass unless the project allows it.
+``hole_control`` names what holds the diameter: ``"component_pad"`` (the
+default, a fabricator's pad-hole tolerance) or ``"supplier_agreement"``
+with the ``agreement`` that names it -- the only control a via may be
+declared with, since a fabricator may otherwise resize a via.
+
 A bare JSON list of path objects (no ``"paths"`` wrapper) is also
 accepted.
 
@@ -325,6 +354,9 @@ __all__ = [
     "LOOP_DIRECTION_FORWARD",
     "LOOP_DIRECTION_REVERSE",
     "EXCLUSIVE_STATE_DECLARED",
+    "HOLE_CONTROLS",
+    "HOLE_CONTROL_COMPONENT_PAD",
+    "HOLE_CONTROL_SUPPLIER_AGREEMENT",
     "MEASUREMENT_BRANCH",
     "MEASUREMENT_TOTAL",
     "MEASUREMENT_UNEVALUABLE",
@@ -350,6 +382,7 @@ __all__ = [
     "OperatingLoop",
     "PathEndpoint",
     "PathResolution",
+    "ReinforcementAnchorSpec",
     "ReinforcementPathResolutions",
     "ResolvedEndpoint",
     "ThermalDesignCurrent",
@@ -583,6 +616,233 @@ class PathEndpoint:
         return cls(ref=ref, pad=pad)
 
 
+#: ``hole_control`` of a declared anchor whose finished diameter is the
+#: supplier's component-pad hole tolerance: a fabricator that distinguishes
+#: pad holes from vias (JLCPCB does) controls the insertion-hole diameter of a
+#: component pad and may resize a via, so this control is only meaningful for
+#: a pad (Issue #11290).
+HOLE_CONTROL_COMPONENT_PAD = "component_pad"
+#: ``hole_control`` of a declared anchor whose finished diameter is held by an
+#: explicit agreement with the supplier, named by ``agreement``. The only
+#: control a via can be declared with (Issue #11290).
+HOLE_CONTROL_SUPPLIER_AGREEMENT = "supplier_agreement"
+HOLE_CONTROLS = (HOLE_CONTROL_COMPONENT_PAD, HOLE_CONTROL_SUPPLIER_AGREEMENT)
+
+
+@dataclass(frozen=True)
+class ReinforcementAnchorSpec:
+    """A project-declared finished hole that anchors a wire leg (Issue #11290).
+
+    ``kct pcb reinforce`` generates anchor vias of one slip-fit drill and
+    ``reinforcement_incomplete`` accepts a hole only within
+    ``DRILL_TOLERANCE_MM`` of it. A wire that terminates on native plated
+    component pads -- whose finished diameter the fabricator controls by a
+    pad-hole tolerance instead -- is declared here: the rule resolves the
+    declaration to the real pad or via on the board and judges the declared
+    finished interval against the wire, instead of the generated drill.
+
+    Attributes:
+        finished_hole_min_mm: Smallest finished hole the supplier's
+            tolerance admits. Must admit the bare wire.
+        finished_hole_max_mm: Largest finished hole the tolerance admits.
+            The copper annulus and the web to every other drill are judged
+            at this size.
+        ref: Footprint reference of the anchor component pad, with ``pad``.
+        pad: Pad number of the anchor component pad, with ``ref``.
+        at: Sheet position ``(x, y)`` of an anchor via, as the sidecar's
+            ``anchors`` record it. Exactly one of ``ref``/``pad`` or ``at``
+            is declared. A via is only controlled through
+            :data:`HOLE_CONTROL_SUPPLIER_AGREEMENT`.
+        max_hole_gap_mm: Largest allowed finished hole minus bare wire
+            diameter at :attr:`finished_hole_max_mm`. ``None`` keeps the
+            generated anchor's slip-fit gap
+            (:data:`kicad_tools.physics.wire_gauge.DEFAULT_SLIP_FIT_CLEARANCE_MM`),
+            so an oversized hole does not pass unless the project allows it.
+        hole_control: What holds the finished diameter: a supplier's
+            component-pad tolerance (the default) or an explicit agreement.
+        agreement: Names the supplier agreement behind
+            :data:`HOLE_CONTROL_SUPPLIER_AGREEMENT`; required with it.
+    """
+
+    finished_hole_min_mm: float
+    finished_hole_max_mm: float
+    ref: str = ""
+    pad: str = ""
+    at: tuple[float, float] | None = None
+    max_hole_gap_mm: float | None = None
+    hole_control: str = HOLE_CONTROL_COMPONENT_PAD
+    agreement: str = ""
+
+    def __post_init__(self) -> None:
+        """Reject a declaration the checker would have to guess at.
+
+        Every combination below is a declaration error its author can fix,
+        raised rather than reported as a board condition (the same
+        fail-closed rule :class:`CurrentPathSpec` applies to its waveform).
+        """
+        label = self.label()
+        if not math.isfinite(self.finished_hole_min_mm) or self.finished_hole_min_mm <= 0:
+            raise ValueError(
+                f"reinforcement anchor {label!r}: 'finished_hole_min_mm' must be positive, "
+                f"got {self.finished_hole_min_mm}"
+            )
+        if not math.isfinite(self.finished_hole_max_mm) or (
+            self.finished_hole_max_mm < self.finished_hole_min_mm
+        ):
+            raise ValueError(
+                f"reinforcement anchor {label!r}: 'finished_hole_max_mm' "
+                f"({self.finished_hole_max_mm}) is below 'finished_hole_min_mm' "
+                f"({self.finished_hole_min_mm}); the finished interval is inverted"
+            )
+        named = bool(self.ref or self.pad)
+        if named == (self.at is not None):
+            raise ValueError(
+                f"reinforcement anchor {label!r}: declare exactly one of 'ref'/'pad' "
+                f"(a component pad) or 'at' (a via)"
+            )
+        if named and not (
+            isinstance(self.ref, str) and self.ref and isinstance(self.pad, str) and self.pad
+        ):
+            raise ValueError(
+                f"reinforcement anchor {label!r}: a component pad needs both 'ref' and 'pad'"
+            )
+        if self.at is not None and len(self.at) != 2:
+            raise ValueError(
+                f"reinforcement anchor {label!r}: 'at' must be an [x, y] pair, got {self.at!r}"
+            )
+        if self.hole_control not in HOLE_CONTROLS:
+            raise ValueError(
+                f"reinforcement anchor {label!r}: 'hole_control' must be one of "
+                f"{', '.join(HOLE_CONTROLS)}, got {self.hole_control!r}"
+            )
+        if self.at is not None and self.hole_control != HOLE_CONTROL_SUPPLIER_AGREEMENT:
+            raise ValueError(
+                f"reinforcement anchor {label!r}: a via's finished diameter is not held by "
+                f"the supplier's component-pad tolerance (a via may be resized); declare "
+                f"'hole_control': {HOLE_CONTROL_SUPPLIER_AGREEMENT!r} with the agreement, "
+                f"or use a native component hole"
+            )
+        if self.hole_control == HOLE_CONTROL_SUPPLIER_AGREEMENT and not self.agreement.strip():
+            raise ValueError(
+                f"reinforcement anchor {label!r}: 'hole_control': "
+                f"{HOLE_CONTROL_SUPPLIER_AGREEMENT!r} needs 'agreement' naming the "
+                f"supplier agreement that holds the finished diameter"
+            )
+        if self.max_hole_gap_mm is not None and (
+            not math.isfinite(self.max_hole_gap_mm) or self.max_hole_gap_mm < 0
+        ):
+            raise ValueError(
+                f"reinforcement anchor {label!r}: 'max_hole_gap_mm' must not be negative, "
+                f"got {self.max_hole_gap_mm}"
+            )
+
+    @property
+    def is_via(self) -> bool:
+        """True when the anchor is a via at :attr:`at`, not a component pad."""
+        return self.at is not None
+
+    def label(self) -> str:
+        if self.at is not None:
+            return f"via at ({self.at[0]:g}, {self.at[1]:g})"
+        return f"{self.ref}.{self.pad}"
+
+    def hole_control_source(self) -> str:
+        """Where the finished diameter is held, for findings and records."""
+        if self.hole_control == HOLE_CONTROL_SUPPLIER_AGREEMENT:
+            return f"hole control supplier_agreement {self.agreement!r}"
+        return "hole control component_pad"
+
+    def to_dict(self) -> dict[str, object]:
+        out: dict[str, object] = {
+            "finished_hole_mm": [self.finished_hole_min_mm, self.finished_hole_max_mm]
+        }
+        if self.at is not None:
+            out["at"] = [self.at[0], self.at[1]]
+        else:
+            out["ref"] = self.ref
+            out["pad"] = self.pad
+        if self.max_hole_gap_mm is not None:
+            out["max_hole_gap_mm"] = self.max_hole_gap_mm
+        if self.hole_control != HOLE_CONTROL_COMPONENT_PAD:
+            out["hole_control"] = self.hole_control
+        if self.agreement:
+            out["agreement"] = self.agreement
+        return out
+
+    @classmethod
+    def from_dict(cls, data: object, spec_name: str) -> ReinforcementAnchorSpec:
+        where = f"current-path spec {spec_name!r} reinforcement_anchors"
+        if not isinstance(data, dict):
+            raise ValueError(f"{where}: expected an object, got {data!r}")
+        interval = data.get("finished_hole_mm")
+        if (
+            not isinstance(interval, (list, tuple))
+            or len(interval) != 2
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in interval)
+        ):
+            raise ValueError(
+                f"{where}: 'finished_hole_mm' must be a [min, max] pair of numbers, "
+                f"got {interval!r}"
+            )
+        ref = data.get("ref")
+        pad = data.get("pad")
+        for key, value in (("ref", ref), ("pad", pad)):
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"{where}: {key!r} must be a string, got {value!r}")
+        at = data.get("at")
+        if at is not None and (
+            not isinstance(at, (list, tuple))
+            or len(at) != 2
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in at)
+        ):
+            raise ValueError(f"{where}: 'at' must be an [x, y] pair of numbers, got {at!r}")
+        hole_control = data.get("hole_control", HOLE_CONTROL_COMPONENT_PAD)
+        if not isinstance(hole_control, str):
+            raise ValueError(f"{where}: 'hole_control' must be a string, got {hole_control!r}")
+        agreement = data.get("agreement", "")
+        if not isinstance(agreement, str):
+            raise ValueError(f"{where}: 'agreement' must be a string, got {agreement!r}")
+        return cls(
+            finished_hole_min_mm=float(interval[0]),
+            finished_hole_max_mm=float(interval[1]),
+            ref=ref or "",
+            pad=pad or "",
+            at=(float(at[0]), float(at[1])) if at is not None else None,
+            max_hole_gap_mm=_optional_number(data, "max_hole_gap_mm", spec_name),
+            hole_control=hole_control,
+            agreement=agreement,
+        )
+
+
+def _parse_reinforcement_anchors(
+    raw: object, spec_name: str
+) -> tuple[ReinforcementAnchorSpec, ...]:
+    anchors: list[ReinforcementAnchorSpec] = []
+    if raw is None:
+        return ()
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError(
+            f"current-path spec {spec_name!r}: 'reinforcement_anchors' must be an array, "
+            f"got {raw!r}"
+        )
+    seen: set[str] = set()
+    for i, item in enumerate(raw):
+        try:
+            anchor = ReinforcementAnchorSpec.from_dict(item, spec_name)
+        except ValueError as exc:
+            raise ValueError(
+                f"current-path spec {spec_name!r}: reinforcement_anchors[{i}]: {exc}"
+            ) from exc
+        if anchor.label() in seen:
+            raise ValueError(
+                f"current-path spec {spec_name!r}: reinforcement anchor {anchor.label()!r} "
+                f"is declared twice"
+            )
+        seen.add(anchor.label())
+        anchors.append(anchor)
+    return tuple(anchors)
+
+
 @dataclass(frozen=True)
 class CurrentPathSpec:
     """A user-declared current-path intent between two stable pad endpoints.
@@ -649,6 +909,13 @@ class CurrentPathSpec:
             screen can apply a fabricator-confirmed minimum for that class.
             Never validated at construction -- a class the sidecar does not
             declare is a visible finding of the check, not a silent skip.
+        reinforcement_anchors: Finished holes the project declares as the
+            wire's anchors (Issue #11290), instead of the one slip-fit
+            drill ``kct pcb reinforce`` generates. Each names a component
+            pad or a via and the finished interval the supplier holds it
+            to; ``reinforcement_incomplete`` resolves it against the board
+            and judges that interval, not the generated drill. Empty (the
+            default) leaves the generated-anchor inspection unchanged.
     """
 
     name: str
@@ -663,6 +930,7 @@ class CurrentPathSpec:
     notes: str = ""
     trace_class: str | None = None
     branch_check: str | None = None
+    reinforcement_anchors: tuple[ReinforcementAnchorSpec, ...] = ()
 
     def __post_init__(self) -> None:
         """Reject incoherent declarations at construction (fail closed).
@@ -692,6 +960,16 @@ class CurrentPathSpec:
             self.duty_cycle,
             self.pulse_duration_s,
         )
+        if self.reinforcement_anchors and not self.reinforcement_eligible:
+            raise ValueError(
+                f"current-path spec {self.name!r}: 'reinforcement_anchors' declared on a "
+                f"path that is not reinforcement_eligible; no wire is expected there"
+            )
+        labels = [anchor.label() for anchor in self.reinforcement_anchors]
+        if len(set(labels)) != len(labels):
+            raise ValueError(
+                f"current-path spec {self.name!r}: a reinforcement anchor is declared twice"
+            )
 
     def thermal_design_current(self) -> ThermalDesignCurrent:
         """The current the IPC-2221 continuous width check must be run at.
@@ -721,6 +999,13 @@ class CurrentPathSpec:
             "notes": self.notes,
             "branch_check": self.branch_check,
             "trace_class": self.trace_class,
+            # Absent when empty, so a sidecar without declared anchors
+            # re-emits exactly as before they existed.
+            **(
+                {"reinforcement_anchors": [a.to_dict() for a in self.reinforcement_anchors]}
+                if self.reinforcement_anchors
+                else {}
+            ),
         }
 
     @classmethod
@@ -768,6 +1053,9 @@ class CurrentPathSpec:
             notes=str(data.get("notes", "")),
             branch_check=branch_check,
             trace_class=trace_class,
+            reinforcement_anchors=_parse_reinforcement_anchors(
+                data.get("reinforcement_anchors"), name
+            ),
         )
 
 
@@ -2355,6 +2643,7 @@ class LayerChange:
             joined layer has one place where the path's current enters or
             leaves its rail. ``None`` for a single barrel and for a row
             outside that model -- see :attr:`row_unavailable_reason`.
+        plated_pad: Physical component pad responsible for a series plated-hole transfer.
         row_unavailable_reason: Why :attr:`row` is ``None`` for a change of
             two or more barrels; empty otherwise.
     """
@@ -2367,6 +2656,7 @@ class LayerChange:
     excluded_tie_vias: tuple[tuple[str, int], ...] = ()
     row: ViaRowGeometry | None = None
     row_unavailable_reason: str = ""
+    plated_pad: str | None = None
 
     @property
     def count(self) -> int:
@@ -2733,9 +3023,29 @@ class TraversedSpan:
     sign: int
 
 
+def _pad_side_copper(
+    edge: _GraphEdge,
+    fallback_layer: str,
+    group_by_seg: dict[int, ParallelGroup],
+) -> tuple[dict[str, float], bool]:
+    """Participating per-layer effective widths and uniformity on one side of a pad hub."""
+    seg = edge.segment
+    group = group_by_seg.get(id(seg)) if seg is not None else None
+    if group is None:
+        width = round(seg.width, 2) if seg is not None else 0.0
+        return {fallback_layer: width}, True
+    widths = {layer: round(w, 2) for layer, w in group.layer_widths().items()}
+    uniform = all(len({round(s.width, 2) for s in branch}) <= 1 for branch in group.branches)
+    return widths, uniform
+
+
 def _route_traversal(
     steps: Sequence[tuple[_Node, _Node, _GraphEdge]],
-) -> tuple[tuple[TraversedSpan, ...], list[tuple[tuple[float, float], str, str]]]:
+    graph: _CopperGraph | None = None,
+    parallel_groups: Sequence[ParallelGroup] = (),
+) -> tuple[
+    tuple[TraversedSpan, ...], list[tuple[tuple[float, float], str, str]], list[LayerChange], str
+]:
     """Directed track intervals and via-barrel hops of the BFS route.
 
     A step whose orientation cannot be recovered is left out; its copper then
@@ -2744,8 +3054,14 @@ def _route_traversal(
     """
     spans: list[TraversedSpan] = []
     barrels: list[tuple[tuple[float, float], str, str]] = []
+    pad_changes: list[LayerChange] = []
+    group_by_seg: dict[int, ParallelGroup] = {
+        id(seg): group for group in parallel_groups for seg in group.segments
+    }
+    previous: tuple[_Node, str, _GraphEdge] | None = None
     for node_from, node_to, edge in steps:
         if edge.ends is None or edge.roots is None:
+            previous = None
             continue
         (a, b), (ra, rb) = edge.ends, edge.roots
         if (node_from, node_to) == (ra, rb):
@@ -2753,7 +3069,70 @@ def _route_traversal(
         elif (node_from, node_to) == (rb, ra):
             entered, left = b, a
         else:
+            previous = None
             continue
+        # Pad contraction joins faces without emitting a barrel edge. Decide the
+        # transfer from all participating copper on both sides of the hub rather
+        # than whichever parallel branch BFS happened to walk first.
+        pads = graph.plated_pads.get(node_from) if graph else None
+        if previous and previous[0] == node_from and pads:
+            in_widths, in_uniform = _pad_side_copper(previous[2], previous[1], group_by_seg)
+            out_widths, out_uniform = _pad_side_copper(edge, entered[2], group_by_seg)
+            in_layers, out_layers = set(in_widths), set(out_widths)
+            if in_layers == out_layers:
+                if len(in_layers) > 1 and not (
+                    in_uniform and out_uniform and in_widths == out_widths
+                ):
+                    if len(pads) != 1:
+                        return (
+                            (),
+                            [],
+                            [],
+                            "layer transfer crosses overlapping plated component pads",
+                        )
+                    label = pads[0][0]
+                    return (
+                        (),
+                        [],
+                        [],
+                        f"layer transfer at {label} joins parallel branches; "
+                        "current split through the plated pad barrel cannot be established",
+                    )
+            elif len(in_layers) > 1 or len(out_layers) > 1:
+                if len(pads) != 1:
+                    return (), [], [], "layer transfer crosses overlapping plated component pads"
+                label = pads[0][0]
+                return (
+                    (),
+                    [],
+                    [],
+                    f"layer transfer at {label} joins parallel branches; "
+                    "current split through the plated pad barrel cannot be established",
+                )
+            else:
+                if len(pads) != 1:
+                    return (), [], [], "layer transfer crosses overlapping plated component pads"
+                label, position, pad = pads[0]
+                if pad.drill <= 0 or (pad.drill_size and pad.drill_size[0] != pad.drill_size[1]):
+                    return (
+                        (),
+                        [],
+                        [],
+                        f"layer transfer at {label} requires a supported round plated hole",
+                    )
+                from_layer = next(iter(in_layers))
+                to_layer = next(iter(out_layers))
+                pad_changes.append(
+                    LayerChange(
+                        position,
+                        from_layer,
+                        to_layer,
+                        ((position, pad.drill, min(pad.size)),),
+                        plated_pad=label,
+                    )
+                )
+                barrels.append((position, from_layer, to_layer))
+        previous = (node_to, left[2], edge)
         seg = edge.segment
         if seg is None:
             barrels.append((entered[:2], entered[2], left[2]))
@@ -2765,7 +3144,7 @@ def _route_traversal(
         spans.append(
             TraversedSpan(seg, min(t_in, t_out), max(t_in, t_out), 1 if t_out > t_in else -1)
         )
-    return tuple(spans), barrels
+    return tuple(spans), barrels, pad_changes, ""
 
 
 def _layer_change_directions(
@@ -3120,7 +3499,8 @@ class PathResolution:
         return tuple(
             change
             for change in self.layer_changes
-            if not all(
+            if change.plated_pad is not None
+            or not all(
                 stitching(pos, (change.from_layer, change.to_layer)) for pos, _, _ in change.vias
             )
         )
@@ -3199,6 +3579,10 @@ class _CopperGraph:
     # touches route copper AT the centre is a branch hanging off the
     # terminal, not copper the declared current rides (#9647).
     pad_centres: dict[_Node, set[tuple[float, float]]] = field(default_factory=dict)
+    # Plated holes at a contracted pad hub, retaining actual physical occurrences.
+    plated_pads: dict[_Node, list[tuple[str, tuple[float, float], Pad]]] = field(
+        default_factory=dict
+    )
 
 
 def _copper_node(point: tuple[float, float], layer: str) -> _Node:
@@ -3637,6 +4021,7 @@ def _build_graph(
         id(track): set() for _, _, edge in edges if edge.overlaid for track in edge.tracks()
     }
     pad_contacts: dict[tuple[str, str, int], list[_Node]] = {}
+    holes: dict[tuple[str, str, int], tuple[str, tuple[float, float], Pad]] = {}
     pad_nodes: set[_Node] = set()
     internal_edges: set[_GraphEdge] = set()
     for joint in cap_joints:
@@ -3696,7 +4081,10 @@ def _build_graph(
                         (fp.position[0] + offset[0], fp.position[1] + offset[1])
                     )
             graph.item_nodes[id(pad)] = set(nodes)
-            pad_contacts[(component_id, pad.number, occurrence)] = nodes
+            pad_key = (component_id, pad.number, occurrence)
+            pad_contacts[pad_key] = nodes
+            if pad.type == "thru_hole":
+                holes[pad_key] = (f"{component_id}.{pad.number}", _pad_centre(fp, pad), pad)
             pad_nodes.update(nodes)
 
     # Count contacts at the original via coordinates. A shared pad hub can
@@ -3724,7 +4112,10 @@ def _build_graph(
     for key, nodes in pad_contacts.items():
         hubs = {root(node) for node in nodes}
         if len(hubs) == 1:
-            graph.pads[key] = hubs.pop()
+            hub = hubs.pop()
+            graph.pads[key] = hub
+            if key in holes:
+                graph.plated_pads.setdefault(hub, []).append(holes[key])
     for a, b, edge in edges:
         ra, rb = root(a), root(b)
         edge.ends, edge.roots = (a, b), (ra, rb)
@@ -5736,7 +6127,7 @@ def _step_spans(steps: Sequence[tuple[_Node, _Node, _GraphEdge]]) -> tuple[Trave
     """
     out: list[TraversedSpan] = []
     for step in steps:
-        spans, _ = _route_traversal([step])
+        spans, _, _, _ = _route_traversal([step])
         if spans:
             out.extend(spans)
         elif step[2].segment is not None and step[2].ends is None:
@@ -5749,6 +6140,8 @@ class _ProvedBranch:
     proof: BranchProof
     #: The trunk's groups, exactly as the force path's own reduction finds them.
     groups: tuple[ParallelGroup, ...]
+    #: Every simple ``source -> takeoff -> sink`` step sequence (each arm + spur).
+    routes: tuple[tuple[tuple[_Node, _Node, _GraphEdge], ...], ...] = ()
 
 
 def _prove_branches(
@@ -5809,17 +6202,24 @@ def _prove_branches(
     if arms is None:
         return None, f"more than {_MAX_BRANCH_ARMS} rail arms reach the takeoff"
 
-    ordered = sorted(
-        (_step_spans(route) for route in arms),
-        key=lambda arm: (sum(span.hi - span.lo for span in arm), len(arm)),
+    ordered_pairs = sorted(
+        ((_step_spans(route), tuple(route) + tuple(spur_steps)) for route in arms),
+        key=lambda item: (sum(span.hi - span.lo for span in item[0]), len(item[0])),
     )
     proof = BranchProof(
         takeoff=takeoff[:2],
         takeoff_layer=takeoff[2],
-        arm_spans=tuple(ordered),
+        arm_spans=tuple(spans for spans, _ in ordered_pairs),
         spur_spans=_step_spans(spur_steps),
     )
-    return _ProvedBranch(proof=proof, groups=tuple(found)), None
+    return (
+        _ProvedBranch(
+            proof=proof,
+            groups=tuple(found),
+            routes=tuple(steps for _, steps in ordered_pairs),
+        ),
+        None,
+    )
 
 
 def _witness_point(point: object, origin: tuple[float, float]) -> str:
@@ -6534,7 +6934,7 @@ def resolve_current_path(
                     _unmodeled_track_witness(blocking)
                     for blocking in sorted(
                         blocking_tracks.values(),
-                        key=lambda t: (t.layer, t.start, t.end, t.uuid),
+                        key=lambda t: (t.layer, t.start, t.end, t.uuid or ""),
                     )
                 ]
         if witness and blockers:
@@ -6738,10 +7138,50 @@ def resolve_current_path(
         joint for joint in cap_joints if id(joint.first) in on_path and id(joint.second) in on_path
     )
     path_segments = [piece for s in path_segments for piece in partial_spans.get(id(s), (s,))]
-    traversal, barrel_hops = _route_traversal(route_steps)
+    if proved is None:
+        traversal, barrel_hops, pad_changes, pad_reason = _route_traversal(
+            route_steps, adjacency, parallel_groups
+        )
+    else:
+        traversal, barrel_hops, _, _ = _route_traversal(route_steps)
+        pad_changes = []
+        pad_reasons: list[str] = []
+        seen_pad_changes: dict[tuple[str | None, str, str], LayerChange] = {}
+        for arm_route in proved.routes:
+            _, _, arm_pads, arm_reason = _route_traversal(arm_route, adjacency)
+            if arm_reason:
+                pad_reasons.append(arm_reason)
+                continue
+            for change in arm_pads:
+                key = (change.plated_pad, change.from_layer, change.to_layer)
+                if key not in seen_pad_changes:
+                    seen_pad_changes[key] = change
+        pad_reason = min(pad_reasons) if pad_reasons else ""
+        if not pad_reason and seen_pad_changes:
+            pad_changes = sorted(
+                seen_pad_changes.values(),
+                key=lambda c: (c.plated_pad or "", c.from_layer, c.to_layer),
+            )
+            for change in pad_changes:
+                barrel_hops.append((change.position, change.from_layer, change.to_layer))
+    if pad_reason:
+        return PathResolution(
+            spec=spec, status=STATUS_AMBIGUOUS, source=source, sink=sink, reason=pad_reason
+        )
     layer_changes = _layer_changes(
         pcb, spec.net_name, path_segments, [*arrays, *on_path_groups], design_rules
     )
+    if pad_changes:
+        stations = {_node_key(pos): i for i, (pos, _, _) in enumerate(barrel_hops)}
+        layer_changes = tuple(
+            sorted(
+                (*layer_changes, *pad_changes),
+                key=lambda change: min(
+                    (stations.get(_node_key(v[0]), len(stations)) for v in change.vias),
+                    default=len(stations),
+                ),
+            )
+        )
     return PathResolution(
         spec=spec,
         status=STATUS_RESOLVED,

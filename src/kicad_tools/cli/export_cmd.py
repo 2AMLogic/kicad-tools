@@ -831,12 +831,18 @@ def run_export(args: argparse.Namespace) -> int:
 
     # Display preflight results
     if result.preflight_results and output_format == "text" and not quiet:
+        from kicad_tools.export.preflight import smd_edge_budget_report_lines
+
         print("Pre-flight checks:")
         for pr in result.preflight_results:
             status_tag = f"[{pr.status}]"
             print(f"  {status_tag:6s} {pr.name}: {pr.message}")
             if pr.details and pr.status != "OK":
                 print(f"         {pr.details}")
+            # Issue #11274: the derived edge budget matters most on a board
+            # that passes, where ``details`` is not printed.
+            for line in smd_edge_budget_report_lines(pr.data, sites=pr.status == "OK"):
+                print(f"         {line}")
         print()
 
     # Display preflight warnings (non-blocking failures) in text mode

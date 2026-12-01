@@ -379,8 +379,8 @@ land, in the sidecar's sheet-absolute coordinates like `anchors`:
 `ref`/`pad` name the native pad (an optional `side`, `"F"` or `"B"`, must agree
 with the record's `layer`, which with the record's `net` fixes the face and
 net); `contact` is the bounded surface the owner means to expose; `tail` is
-the physical wire that terminates on it — a polyline, swept to the record's
-`bare_diameter_mm` (else its gauge's bare diameter, else `tail.width_mm`). A
+the physical wire that terminates on it — a polyline, swept to `tail.width_mm`
+(else the record's `bare_diameter_mm`, else its gauge's bare diameter). A
 track continuing beyond the land is not the tail.
 
 The declaration is an inspection request, not an exemption on its word. It is
@@ -430,6 +430,19 @@ mismatched net or face, a tail that misses the land, a malformed entry, or an
 incomplete assessment, which verifies nothing). Either way the pad keeps its
 ordinary findings above. An undeclared pad of the same shape on the same board
 is unchanged.
+
+`lands` and `formed_tails` describe two different ends of a wire, not one land
+declared twice. A `lands` entry is a land on the recorded wire's own face,
+which is why its optional `side` must agree with the record's `layer`; a
+`formed_tails` entry (see `pcb reinforce` in the
+[CLI reference](../reference/cli.md#pcb)) is a tail that passes through the
+board and emerges on the *opposite* copper face, ending on a land there. One
+pad is therefore never named by both keys in one record: `mask_to_copper`
+resolves a land on the record's face, while the courtyard rule resolves a
+tail's terminal and land on `tail.layer`. Both are drawing-sourced, and a
+`reinforce` re-scan that regenerates a record from board copper carries both
+over from the record it replaces, unless the new record supplies its own
+(Issue #11340).
 
 ## Declare a particular connected escape
 

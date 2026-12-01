@@ -154,6 +154,14 @@ def run_sch_command(args) -> int:
                     "pin": f"{entry.pin.reference}.{entry.pin.pad}" if entry.pin else None,
                     "source": entry.source,
                     "reason": entry.reason,
+                    "ground_net": entry.ground_net,
+                    "return_pin": (
+                        f"{entry.return_pin.reference}.{entry.return_pin.pad}"
+                        if entry.return_pin
+                        else None
+                    ),
+                    "return_source": entry.return_source,
+                    "return_reason": entry.return_reason,
                 }
             )
         if args.format == "json":
