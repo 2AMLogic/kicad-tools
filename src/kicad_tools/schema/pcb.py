@@ -4933,7 +4933,11 @@ class PCB:
 
         This is a pure geometric transform: every item shifts together, so
         relative spacing -- and therefore routing and DRC validity -- is
-        preserved.  No re-routing is required.
+        preserved.  No re-routing is required.  An explicit drill/place
+        origin (``setup/aux_axis_origin``) is a datum on the board, so it
+        moves by the same delta and native CPL/drill exports taken relative
+        to it are unchanged; a board without one is given none, and
+        ``grid_origin`` is not moved (issue #11423).
 
         The transform operates directly on ``self._sexp`` (the authoritative
         tree that :meth:`save` serialises), then re-runs
@@ -4969,6 +4973,15 @@ class PCB:
             tag = child.tag
             if _is_footprint_tag(tag):
                 self._translate_footprint_sexp(child, dx_nm, dy_nm)
+            elif tag == "setup":
+                # The drill/place origin is a datum on the board, not on the
+                # sheet: move it with the artwork so native CPL/drill exports
+                # taken relative to it are unchanged (issue #11423).  It is
+                # not an item, and nothing else in ``setup`` is a coordinate
+                # (``grid_origin`` is a UI snap origin and stays put).
+                aux_origin = child.find_child("aux_axis_origin")
+                if aux_origin is not None:
+                    self._translate_coord_node(aux_origin, dx_nm, dy_nm)
             elif tag in (
                 "segment",
                 "via",
@@ -10170,11 +10183,10 @@ class PCB:
             placement_spacing: Spacing between footprints in mm
             columns: Number of footprints per row in the grid
             schematic_path: Optional path to the ``.kicad_sch``/``.kicad_pro``
-                the netlist was exported from. When given, it is handed to
-                ``add_footprint`` so the project's ``fp-lib-table`` is consulted
-                before the standard KiCad library search, letting project-local
-                library nicknames (``${KIPRJMOD}/X.pretty``) resolve. Omit it
-                and only the standard library search runs (Issue #11387).
+                the netlist was exported from. With this path, footprint lookup
+                tries the schematic's project table, then the table beside the
+                loaded or saved PCB, then the standard KiCad libraries. Omitting
+                the path keeps the standard-library lookup (Issue #11387).
 
         Returns:
             Dictionary with statistics:
@@ -10204,6 +10216,7 @@ class PCB:
         col = 0
 
         # Add footprints from netlist components
+        board_path = self.source_path if schematic_path is not None else None
         for comp in netlist.components:
             ref = comp.reference
             value = comp.value
@@ -10229,6 +10242,7 @@ class PCB:
                     layer="F.Cu",
                     value=value,
                     schematic_path=schematic_path,
+                    board_path=board_path,
                 )
                 stats["footprints_added"].append(ref)
 

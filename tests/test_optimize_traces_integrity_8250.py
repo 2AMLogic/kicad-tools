@@ -181,6 +181,80 @@ def test_keep_safe_regions_all_unsafe_keeps_nothing_8298():
     assert n_kept == 0 and kept == before
 
 
+def _reoriented_and_truncated_11360():
+    """Two pad-to-pad runs; the rewrite reverses one and cuts the other short.
+
+    ``optimize_segments`` hands chains back in ``sort_into_chains``
+    orientation even where no pass fired (Issue #8299), so a net with one
+    unsafe edit arrives here re-oriented everywhere else too.
+    """
+    before = [_seg(0, 0, 10, 0), _seg(20, 0, 30, 0)]
+    after = [_seg(10, 0, 0, 0), _seg(20, 0, 25, 0)]
+    anchors = [
+        (0.0, 0.0, (Layer.F_CU,)),
+        (10.0, 0.0, (Layer.F_CU,)),
+        (20.0, 0.0, (Layer.F_CU,)),
+        (30.0, 0.0, (Layer.F_CU,)),
+    ]
+    return before, after, anchors
+
+
+def test_changed_regions_matches_unchanged_segments_either_orientation_11360():
+    from kicad_tools.router.optimizer.pcb import _changed_regions
+
+    before, after, _ = _reoriented_and_truncated_11360()
+    regions = _changed_regions(before, after, 0.01)
+    assert [(rem, [s.end for s in added]) for rem, added in regions] == [([1], [(25.0, 0.0)])]
+
+
+def test_keep_safe_regions_does_not_count_reorientation_as_kept_11360():
+    from kicad_tools.router.optimizer.pcb import keep_safe_regions
+
+    before, after, anchors = _reoriented_and_truncated_11360()
+    assert not connectivity_preserved(before, after, [], anchors, 0.01)
+    kept, n_kept, n_regions = keep_safe_regions(before, after, [], anchors, 0.01)
+    assert (n_kept, n_regions) == (0, 1)
+    assert kept == before
+
+
+def test_optimize_pcb_keeps_input_verbatim_when_only_edit_is_unsafe_11360(tmp_path):
+    from dataclasses import replace
+
+    from kicad_tools.router.optimizer.pcb import optimize_pcb, parse_segments
+
+    board = (
+        '(kicad_pcb (net 0 "") (net 1 "N")\n'
+        '  (segment (start 0 0) (end 10 0) (width 0.2) (layer "F.Cu") (net 1))\n'
+        '  (segment (start 20 0) (end 30 0) (width 0.2) (layer "F.Cu") (net 1))\n'
+        ")\n"
+    )
+    pcb = tmp_path / "b.kicad_pcb"
+    pcb.write_text(board)
+    anchors = [(0.0, 0.0, (Layer.F_CU,)), (10.0, 0.0, (Layer.F_CU,))]
+    anchors += [(20.0, 0.0, (Layer.F_CU,)), (30.0, 0.0, (Layer.F_CU,))]
+
+    def rewrite(segs):
+        first, second = segs
+        return [
+            replace(first, x1=first.x2, y1=first.y2, x2=first.x1, y2=first.y1),
+            replace(second, x2=25.0),
+        ]
+
+    seen = []
+    stats = optimize_pcb(
+        str(pcb),
+        str(pcb),
+        rewrite,
+        OptimizationConfig(),
+        on_net_optimized=lambda net, before, kept: seen.append((net, before, kept)),
+        net_anchors_by_name={"N": anchors},
+    )
+    assert (stats.nets_connectivity_partial, stats.nets_connectivity_discarded) == (0, 1)
+    assert [net for net, _, _ in seen] == ["N"]
+    assert seen[0][1] == seen[0][2]
+    assert parse_segments(pcb.read_text())["N"] == parse_segments(board)["N"]
+
+
 def test_edge_entering_track_counts_as_pad_attached_8419():
     """A track ending at the pad edge (centre > w/2 away) is attached to the pad."""
     f = (Layer.F_CU,)

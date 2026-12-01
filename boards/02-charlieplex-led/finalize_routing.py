@@ -6,6 +6,7 @@ connected segment endpoints move with them. A changed route still has to pass
 native DRC; unmatched coordinates never silently certify a different board.
 """
 
+import functools
 import json
 import math
 import shutil
@@ -256,6 +257,66 @@ def _is_node_hard(ctx, node, own_pad, layer):
     return False
 
 
+@functools.lru_cache(maxsize=1)
+def _trace_slit_edge():
+    """Fab-view edge ``kct check --mfr jlcpcb`` grades a same-net via/trace slit at.
+
+    The router refuses a route whose leg opens such a slit against its own
+    via (``route_own_via_slit``, #9208); the escape passes below judge a
+    replacement only by its bends and other-net copper, so they could trade
+    the router's clean chain for a one-bend exit that passes over the rim
+    (Issue #11360).  Resolved from the profile table like ``_relocate_pad_edge``.
+    """
+    from kicad_tools.cli.stitch_cmd import _resolve_mfr_trace_gap_edge
+
+    edge = _resolve_mfr_trace_gap_edge("jlcpcb", 2)
+    if edge is None:
+        raise ValueError("Board02 could not resolve the jlcpcb 2-layer trace slit band")
+    return float(edge)
+
+
+def _opens_own_via_slit(pcb, route, width, layer_name, net_number):
+    """True when a candidate escape's copper opens a slit against a same-net via.
+
+    ``route`` is the candidate's vertex list; the vias are the net's own, so a
+    leg that ends at the via is one copper union and a leg that merely passes
+    over its rim is not.  The same measurement the router applies to a
+    finished route, so a replacement it would have refused is never written.
+    """
+    from kicad_tools.router.layers import Layer
+    from kicad_tools.router.primitives import Route, Segment, Via
+    from kicad_tools.router.route_via_gap import route_own_via_slit
+
+    vias = [
+        Via(
+            x=v.position[0],
+            y=v.position[1],
+            drill=v.drill,
+            diameter=v.size,
+            layers=(Layer.from_kicad_name(v.layers[0]), Layer.from_kicad_name(v.layers[-1])),
+            net=v.net_number,
+            net_name=v.net_name,
+            span_type=v.via_type if v.via_type in ("blind", "buried") else None,
+        )
+        for v in pcb.vias
+        if v.net_number == net_number
+    ]
+    if not vias:
+        return False
+    layer = Layer.from_kicad_name(layer_name)
+    segments = [
+        Segment(a[0], a[1], b[0], b[1], width, layer, net_number, vias[0].net_name)
+        for a, b in zip(route, route[1:], strict=False)
+    ]
+    return (
+        route_own_via_slit(
+            Route(net=net_number, net_name=vias[0].net_name, segments=segments, vias=vias),
+            _trace_slit_edge(),
+        )
+        is not None
+    )
+
+
 def _slide_ring_vias(pcb):
     """Slide same-net vias whose ring overlaps (or all but touches) their own pad.
 
@@ -428,6 +489,8 @@ def _reroute_spoke(pcb, ctx, pad, bbox, centre, layer, spoke, line_string):
                 continue
             shape = line_string(route).buffer(width / 2 + _ESCAPE_CLEARANCE_MM)
             if any(shape.intersects(o) for o in obstacles):
+                continue
+            if _opens_own_via_slit(pcb, route, width, layer, net):
                 continue
             length = _route_length(route)
             if best is None or length < best[0] - 1e-9:
@@ -678,6 +741,8 @@ def _minimal_escapes(pcb):
                         continue
                     shape = LineString(route).buffer(width / 2 + clearance)
                     if any(shape.intersects(o) for o in obstacles):
+                        continue
+                    if _opens_own_via_slit(pcb, route, width, layer, pad.net_number):
                         continue
                     key = (_bend_count(route), round(_route_length(route), 3))
                     if best is None or key < best[0]:
