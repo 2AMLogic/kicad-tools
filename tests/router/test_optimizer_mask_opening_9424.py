@@ -13,7 +13,7 @@ from kicad_tools.cli.route_cmd import (
 from kicad_tools.geometry.copper import standard_pad_polygon
 from kicad_tools.router.core import Autorouter
 from kicad_tools.router.layers import Layer
-from kicad_tools.router.optimizer.mask_entry import pad_entry_stubs
+from kicad_tools.router.optimizer.mask_entry import pad_entry_stubs, pad_exit_slides
 from kicad_tools.router.optimizer.pad_slits import mask_opening_check
 from kicad_tools.router.primitives import Route, Segment
 from kicad_tools.router.rules import DesignRules
@@ -625,3 +625,306 @@ def _points_route(segments):
     return [(round(s.x1, 6), round(s.y1, 6)) for s in segments] + [
         (round(segments[-1].x2, 6), round(segments[-1].y2, 6))
     ]
+
+
+# ---------------------------------------------------------------------------
+# pad_exit_slides: a 45 degree leg beside the opening of the pad its axis
+# stub enters, on the three board 05 shapes the entry stubs leave alone
+# ---------------------------------------------------------------------------
+
+#: The board's routing grid pitch (``coarse_grid_mm`` in the public gate's row).
+BOARD_PITCH = 0.065
+
+#: U2/13 on board 05: a 1.575 x 0.4 roundrect centred (135.6375, 103.575), the SENSE_IN chain's start.
+U2_13 = ((135.6375, 103.575), (1.575, 0.4), "roundrect")
+#: U3/7 on board 05: a 1.4 x 0.45 roundrect centred (163.7, 74.675), the PG_DELAY chain's start.
+U3_7 = ((163.7, 74.675), (1.4, 0.45), "roundrect")
+#: C13/1 on board 05: a 1.0 x 1.45 roundrect centred (160.55, 81.0), the PG_DELAY chain's end.
+C13_1 = ((160.55, 81.0), (1.0, 1.45), "roundrect")
+
+#: The PG_DELAY F.Cu chain as the optimizer left it (commit journal record 16):
+#: the stub ends on U3/7's end face and the 45 degree leg is 0.305 mm per axis.
+PG_DELAY = [
+    (163.7, 74.675),
+    (164.4, 74.675),
+    (164.705, 74.98),
+    (164.705, 76.865),
+    (160.57, 81.0),
+    (160.55, 81.0),
+]
+_MSOP_LAND = {"width": 1.4, "height": 0.45, "roundrect_rratio": 0.111111}
+PG_DELAY_PADS = [
+    ("U3", {"x": 163.7, "y": 74.675, **_MSOP_LAND}),
+    ("U3b", {"x": 163.7, "y": 75.325, "net": 40, "net_name": "U3_NC", **_MSOP_LAND}),
+    ("U3c", {"x": 163.7, "y": 74.025, "net": 41, "net_name": "VM", **_MSOP_LAND}),
+    ("C13", {"x": 160.55, "y": 81.0, "width": 1.0, "height": 1.45, **_ROUNDRECT}),
+]
+
+#: The HALL_A F.Cu chain that ends at J3/3 as the optimizer sorts it (record
+#: 41): the 45 degree leg that ends 0.1575 mm short of the circle opens the chain.
+HALL_A_J3 = [
+    (173.4125, 91.0),
+    (177.4925, 95.08),
+    (178.5, 95.08),
+]
+#: The same leg read with the 0.2975 mm leg the router left before it.
+HALL_A_J3_WITH_NEIGHBOUR = [
+    (172.18, 92.53),
+    (173.4125, 91.2975),
+    *HALL_A_J3,
+]
+
+
+def _pg_delay():
+    return _router((155, 70), PG_DELAY_PADS, PG_DELAY, 20, "PG_DELAY")
+
+
+def _hall_a_j3(points=HALL_A_J3):
+    return _router((170, 86), [HALL_A_PADS[1]], points, 15, "HALL_A")
+
+
+def _slides(router, chain, pitch=BOARD_PITCH):
+    guard = mask_opening_check(router.grid, JLCPCB_MASK_CLEARANCE, 0.0, JLCPCB_MASK_WARNING)
+    return [(copper, candidate) for copper, candidate in pad_exit_slides(chain, guard, pitch)]
+
+
+def _pieces(copper):
+    """Each piece of new copper as ``(x1, y1, x2, y2)``."""
+    return [(round(s.x1, 6), round(s.y1, 6), round(s.x2, 6), round(s.y2, 6)) for s in copper]
+
+
+def _on_chain(copper, candidate):
+    """Every piece of new copper lies on the chain it is spliced into."""
+    from shapely.geometry import LineString
+    from shapely.ops import unary_union
+
+    laid = unary_union(
+        [LineString([s.start, s.end]).buffer(s.width / 2, quad_segs=64) for s in candidate]
+    )
+    return all(laid.covers(LineString([s.start, s.end])) for s in copper)
+
+
+def _stays_on_the_45_lattice(segments):
+    """Every leg keeps a lattice direction, so every turn stays a multiple of 45 degrees."""
+    from kicad_tools.router.quantize import off_angle_degrees
+
+    return all(off_angle_degrees(s.x2 - s.x1, s.y2 - s.y1) <= 1e-6 for s in segments)
+
+
+def _is_connected(segments):
+    return all(a.end == b.start for a, b in zip(segments, segments[1:], strict=False))
+
+
+def test_sense_in_leaving_leg_is_slid_off_the_pin():
+    """The shape the entry stubs leave alone: the 45 degree leg leaves the end of the axis stub.
+
+    The joint backs off four grid steps, the 45 degree leg keeps its offset and
+    ends where its line meets the vertical leg, which grows by the same length.
+    """
+    router = _sense_in()
+    incoming = _chain(SENSE_IN, 32, "SENSE_IN")
+    proposals = _slides(router, incoming)
+    copper, candidate = proposals[0]
+    assert _points_route(candidate) == [
+        (135.6375, 103.575),
+        (134.55, 103.575),
+        (132.92, 105.205),
+        (132.92, 113.4925),
+        (132.4125, 114.0),
+    ]
+    # Only the copper the slide adds: the stub's growth, the diagonal, the vertical leg's growth.
+    assert _pieces(copper) == [
+        (134.81, 103.575, 134.55, 103.575),
+        (132.92, 105.205, 134.55, 103.575),
+        (132.92, 105.465, 132.92, 105.205),
+    ]
+    assert _on_chain(copper, candidate)
+    guard = mask_opening_check(router.grid, JLCPCB_MASK_CLEARANCE, 0.0, JLCPCB_MASK_WARNING)
+    # U2/13 is clear; R4/2 is the entry stub's own repair.
+    assert guard.defects(incoming) == 2 and guard.defects(candidate) == 1
+    assert _stays_on_the_45_lattice(candidate) and _is_connected(candidate)
+    # The slide is the whole offer: the chain's other end and the legs it did
+    # not touch survive.
+    assert len(proposals) == 1
+    assert (candidate[0].start, candidate[-1].end) == (incoming[0].start, incoming[-1].end)
+    assert any(s.start == (132.92, 113.4925) and s.end == (132.4125, 114.0) for s in candidate)
+
+
+def test_hall_a_short_neighbour_slides_with_the_arriving_leg():
+    """Keeping the vertical leg's line would leave it 0.1675 mm long, under the track width.
+
+    The vertical leg translates with the 45 degree leg instead and the diagonal
+    before it meets the translated line: the two legs change length, nothing
+    is shorter than the width.
+    """
+    router = _hall_a_j3(HALL_A_J3_WITH_NEIGHBOUR)
+    incoming = _chain(HALL_A_J3_WITH_NEIGHBOUR, 15, "HALL_A")
+    copper, candidate = _slides(router, incoming)[0]
+    assert _points_route(candidate) == [
+        (172.18, 92.53),
+        (173.2825, 91.4275),
+        (173.2825, 91.0),
+        (177.3625, 95.08),
+        (178.5, 95.08),
+    ]
+    # The diagonal before it shrank, so it adds no copper.
+    assert _pieces(copper) == [
+        (177.4925, 95.08, 177.3625, 95.08),
+        (173.2825, 91.0, 177.3625, 95.08),
+        (173.2825, 91.4275, 173.2825, 91.0),
+    ]
+    assert _on_chain(copper, candidate)
+    guard = mask_opening_check(router.grid, JLCPCB_MASK_CLEARANCE, 0.0, JLCPCB_MASK_WARNING)
+    assert guard.defects(incoming) == 1 and guard.defects(candidate) == 0
+    assert _stays_on_the_45_lattice(candidate) and _is_connected(candidate)
+
+
+def test_pg_delay_leaving_leg_translates_the_staircase_beside_it():
+    """The 45 degree leg is 0.305 mm per axis: it translates with the vertical leg.
+
+    Its line through the new joint meets the vertical leg's line behind the
+    joint, so the vertical leg moves 0.325 mm right, shortens by as much, and
+    the diagonal beyond it grows.
+    """
+    router = _pg_delay()
+    incoming = _chain(PG_DELAY, 20, "PG_DELAY")
+    copper, candidate = _slides(router, incoming)[0]
+    assert _points_route(candidate) == [
+        (163.7, 74.675),
+        (164.725, 74.675),
+        (165.03, 74.98),
+        (165.03, 76.54),
+        (160.57, 81.0),
+        (160.55, 81.0),
+    ]
+    assert _pieces(copper) == [
+        (164.4, 74.675, 164.725, 74.675),
+        (165.03, 74.98, 164.725, 74.675),
+        (165.03, 76.54, 165.03, 74.98),
+        (164.705, 76.865, 165.03, 76.54),
+    ]
+    assert _on_chain(copper, candidate)
+    guard = mask_opening_check(router.grid, JLCPCB_MASK_CLEARANCE, 0.0, JLCPCB_MASK_WARNING)
+    assert guard.defects(incoming) == 1 and guard.defects(candidate) == 0
+    assert _stays_on_the_45_lattice(candidate) and _is_connected(candidate)
+
+
+def test_hall_a_diagonal_that_opens_its_chain_swaps_its_legs():
+    """No leg precedes the 45 degree leg to slide it against: the stub leaves its far end.
+
+    The stub and the diagonal change places, so the diagonal enters the circle
+    at 45 degrees and the chain keeps its one bend and its length.
+    """
+    router = _hall_a_j3()
+    incoming = _chain(HALL_A_J3, 15, "HALL_A")
+    ((copper, candidate),) = _slides(router, incoming)
+    assert _points_route(candidate) == [
+        (173.4125, 91.0),
+        (174.42, 91.0),
+        (178.5, 95.08),
+    ]
+    assert _pieces(copper) == [
+        (173.4125, 91.0, 174.42, 91.0),
+        (174.42, 91.0, 178.5, 95.08),
+    ]
+    guard = mask_opening_check(router.grid, JLCPCB_MASK_CLEARANCE, 0.0, JLCPCB_MASK_WARNING)
+    assert guard.defects(incoming) == 1 and guard.defects(candidate) == 0
+    assert _stays_on_the_45_lattice(candidate) and _is_connected(candidate)
+    assert _length(type("R", (), {"segments": candidate})()) == pytest.approx(
+        _length(type("R", (), {"segments": incoming})())
+    )
+
+
+def test_reversed_chain_is_slid_at_its_end():
+    """The same geometry read from the other end: the pad closes the chain instead of opening it."""
+    router = _pg_delay()
+    incoming = _chain(list(reversed(PG_DELAY)), 20, "PG_DELAY")
+    copper, candidate = _slides(router, incoming)[0]
+    assert _points_route(candidate) == list(
+        reversed(
+            [
+                (163.7, 74.675),
+                (164.725, 74.675),
+                (165.03, 74.98),
+                (165.03, 76.54),
+                (160.57, 81.0),
+                (160.55, 81.0),
+            ]
+        )
+    )
+    assert _on_chain(copper, candidate)
+    assert (candidate[0].start, candidate[-1].end) == (incoming[0].start, incoming[-1].end)
+
+
+@pytest.mark.parametrize(
+    "points",
+    [
+        # the leg beyond the 45 degree leg is itself diagonal: no slide partner,
+        # and with a third leg no swap either
+        [
+            (163.7, 74.675),
+            (164.4, 74.675),
+            (164.705, 74.98),
+            (164.905, 75.18),
+            (165.5, 76.0),
+        ],
+        # the joint is strictly inside the pin: an own-pad entry, not copper beside the opening
+        [
+            (163.7, 74.675),
+            (164.3, 74.675),
+            (164.605, 74.98),
+            (164.605, 76.865),
+            (160.57, 81.0),
+            (160.55, 81.0),
+        ],
+        # the stub does not end inside the pad
+        [
+            (162.9, 74.675),
+            (164.4, 74.675),
+            (164.705, 74.98),
+            (164.705, 76.865),
+            (160.57, 81.0),
+            (160.55, 81.0),
+        ],
+        # the 45 degree leg already keeps the advisory tier from the opening
+        [
+            (163.7, 74.675),
+            (164.75, 74.675),
+            (165.055, 74.98),
+            (165.055, 76.515),
+            (160.57, 81.0),
+            (160.55, 81.0),
+        ],
+    ],
+)
+def test_shapes_that_are_not_a_leaving_leg_defect_yield_nothing(points):
+    assert _slides(_pg_delay(), _chain(points, 20, "PG_DELAY")) == []
+
+
+def test_sense_in_is_reseated_at_both_ends_by_the_optimizer():
+    """One optimizer pass: the R4/2 entry joint and the U2/13 leaving leg, each through the gates."""
+    route = _run(_sense_in(), guard=True)
+    assert _mask_defects(route, U2_13) == [] and _mask_defects(route, R4_2) == []
+    points = _points(route)
+    assert (points[0], points[-1]) == ((135.6375, 103.575), (132.4125, 114.0))
+    assert _stays_on_the_45_lattice(route.segments) and _is_connected(route.segments)
+
+
+@pytest.mark.parametrize(
+    ("factory", "pads"),
+    [
+        (_pg_delay, (U3_7, C13_1)),
+        (_hall_a_j3, (J3_3,)),
+        (lambda: _hall_a_j3(HALL_A_J3_WITH_NEIGHBOUR), (J3_3,)),
+    ],
+    ids=["pg_delay", "hall_a_j3", "hall_a_j3_neighbour"],
+)
+def test_leaving_legs_are_moved_by_the_optimizer(factory, pads):
+    """The new copper goes through the clearance gates with the neighbouring pins present."""
+    incoming = _points(factory().routes[0])
+    route = _run(factory(), guard=True)
+    points = _points(route)
+    assert (points[0], points[-1]) == (incoming[0], incoming[-1])
+    for pad in pads:
+        assert _mask_defects(route, pad) == []
+    assert _stays_on_the_45_lattice(route.segments) and _is_connected(route.segments)
