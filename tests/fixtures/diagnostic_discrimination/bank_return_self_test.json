@@ -1,0 +1,296 @@
+{
+  "schema_version": 1,
+  "decisions": [
+    {
+      "id": "bank_a_return_self_test",
+      "unit": "A",
+      "polarity": "positive",
+      "operating_point": {
+        "charge_resistor_ohm": 150.0,
+        "line_crest_v": 187.0,
+        "shunt_ohm": 0.002,
+        "store_v": 60.0
+      },
+      "measurement": "shunt_current_a",
+      "branch": "bank_a_return_copper",
+      "assumptions": [
+        "Two-bank softstart return self-test: back-to-back MOSFETs commanded off, then on, charging current observed through a 2 mOhm shunt",
+        "Circuit simulation at the +187 V line crest with a 60 V store; the 150 Ohm charge resistor is swept over its +/-5% tolerance",
+        "The selected bank carries the measured current and the other branch is off, so copper-branch attribution is already established",
+        "Healthy is a working back-to-back pair; q2_open_channel keeps the second MOSFET channel permanently open with its body diode intact",
+        "Declared measurement uncertainty is zero so the reported overlap is the raw corner overlap"
+      ],
+      "faults": ["q2_open_channel"],
+      "steps": [
+        {
+          "id": "off",
+          "command_state": "off",
+          "polarity": "positive",
+          "operating_point": {
+            "charge_resistor_ohm": 150.0,
+            "line_crest_v": 187.0,
+            "shunt_ohm": 0.002,
+            "store_v": 60.0
+          },
+          "acceptance_window": {"lower": 0.0, "upper": 0.001},
+          "uncertainty": 0.0,
+          "healthy": {
+            "command_state": "off",
+            "polarity": "positive",
+            "operating_point": {
+              "charge_resistor_ohm": 150.0,
+              "line_crest_v": 187.0,
+              "shunt_ohm": 0.002,
+              "store_v": 60.0
+            },
+            "unit": "A",
+            "source": "ngspice two-bank return self-test, off command, nominal charge resistor",
+            "corners": [{"corner": "nominal", "value": 0.0002}]
+          },
+          "faults": {
+            "q2_open_channel": {
+              "command_state": "off",
+              "polarity": "positive",
+              "operating_point": {
+                "charge_resistor_ohm": 150.0,
+                "line_crest_v": 187.0,
+                "shunt_ohm": 0.002,
+                "store_v": 60.0
+              },
+              "unit": "A",
+              "source": "ngspice two-bank return self-test, off command, nominal charge resistor",
+              "corners": [{"corner": "nominal", "value": 0.0002}]
+            }
+          }
+        },
+        {
+          "id": "on",
+          "command_state": "on",
+          "polarity": "positive",
+          "operating_point": {
+            "charge_resistor_ohm": 150.0,
+            "line_crest_v": 187.0,
+            "shunt_ohm": 0.002,
+            "store_v": 60.0
+          },
+          "acceptance_window": {"lower": 0.79, "upper": 0.88},
+          "uncertainty": 0.0,
+          "healthy": {
+            "command_state": "on",
+            "polarity": "positive",
+            "operating_point": {
+              "charge_resistor_ohm": 150.0,
+              "line_crest_v": 187.0,
+              "shunt_ohm": 0.002,
+              "store_v": 60.0
+            },
+            "unit": "A",
+            "source": "ngspice two-bank return self-test, on command, 150 Ohm charge resistor swept +/-5%",
+            "corners": [
+              {"corner": "charge_resistor_-5%", "value": 0.878372},
+              {"corner": "charge_resistor_nominal", "value": 0.834848},
+              {"corner": "charge_resistor_+5%", "value": 0.795435}
+            ]
+          },
+          "faults": {
+            "q2_open_channel": {
+              "command_state": "on",
+              "polarity": "positive",
+              "operating_point": {
+                "charge_resistor_ohm": 150.0,
+                "line_crest_v": 187.0,
+                "shunt_ohm": 0.002,
+                "store_v": 60.0
+              },
+              "unit": "A",
+              "source": "ngspice two-bank return self-test, on command, 150 Ohm charge resistor swept +/-5%",
+              "corners": [
+                {"corner": "charge_resistor_-5%", "value": 0.874773},
+                {"corner": "charge_resistor_nominal", "value": 0.831431},
+                {"corner": "charge_resistor_+5%", "value": 0.792183}
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "bank_b_return_self_test",
+      "unit": "A",
+      "polarity": "negative",
+      "operating_point": {
+        "charge_resistor_ohm": 150.0,
+        "line_crest_v": 187.0,
+        "shunt_ohm": 0.002,
+        "store_v": 60.0
+      },
+      "measurement": "shunt_current_a",
+      "branch": "bank_b_return_copper",
+      "assumptions": [
+        "Opposite bank of the same two-bank return self-test under its corresponding forward-body-diode polarity",
+        "Its shunt sits in the opposite return leg, so every reading is the sign-flipped mirror of bank A with the same magnitudes",
+        "The symmetric ambiguity falls on the first MOSFET: q1_open_channel keeps the first MOSFET channel permanently open with its body diode intact",
+        "Declared measurement uncertainty is zero so the reported overlap is the raw corner overlap"
+      ],
+      "faults": ["q1_open_channel"],
+      "steps": [
+        {
+          "id": "off",
+          "command_state": "off",
+          "polarity": "negative",
+          "operating_point": {
+            "charge_resistor_ohm": 150.0,
+            "line_crest_v": 187.0,
+            "shunt_ohm": 0.002,
+            "store_v": 60.0
+          },
+          "acceptance_window": {"lower": -0.001, "upper": 0.0},
+          "uncertainty": 0.0,
+          "healthy": {
+            "command_state": "off",
+            "polarity": "negative",
+            "operating_point": {
+              "charge_resistor_ohm": 150.0,
+              "line_crest_v": 187.0,
+              "shunt_ohm": 0.002,
+              "store_v": 60.0
+            },
+            "unit": "A",
+            "source": "ngspice two-bank return self-test, off command, nominal charge resistor",
+            "corners": [{"corner": "nominal", "value": -0.0002}]
+          },
+          "faults": {
+            "q1_open_channel": {
+              "command_state": "off",
+              "polarity": "negative",
+              "operating_point": {
+                "charge_resistor_ohm": 150.0,
+                "line_crest_v": 187.0,
+                "shunt_ohm": 0.002,
+                "store_v": 60.0
+              },
+              "unit": "A",
+              "source": "ngspice two-bank return self-test, off command, nominal charge resistor",
+              "corners": [{"corner": "nominal", "value": -0.0002}]
+            }
+          }
+        },
+        {
+          "id": "on",
+          "command_state": "on",
+          "polarity": "negative",
+          "operating_point": {
+            "charge_resistor_ohm": 150.0,
+            "line_crest_v": 187.0,
+            "shunt_ohm": 0.002,
+            "store_v": 60.0
+          },
+          "acceptance_window": {"lower": -0.88, "upper": -0.79},
+          "uncertainty": 0.0,
+          "healthy": {
+            "command_state": "on",
+            "polarity": "negative",
+            "operating_point": {
+              "charge_resistor_ohm": 150.0,
+              "line_crest_v": 187.0,
+              "shunt_ohm": 0.002,
+              "store_v": 60.0
+            },
+            "unit": "A",
+            "source": "ngspice two-bank return self-test, on command, 150 Ohm charge resistor swept +/-5%",
+            "corners": [
+              {"corner": "charge_resistor_-5%", "value": -0.878372},
+              {"corner": "charge_resistor_nominal", "value": -0.834848},
+              {"corner": "charge_resistor_+5%", "value": -0.795435}
+            ]
+          },
+          "faults": {
+            "q1_open_channel": {
+              "command_state": "on",
+              "polarity": "negative",
+              "operating_point": {
+                "charge_resistor_ohm": 150.0,
+                "line_crest_v": 187.0,
+                "shunt_ohm": 0.002,
+                "store_v": 60.0
+              },
+              "unit": "A",
+              "source": "ngspice two-bank return self-test, on command, 150 Ohm charge resistor swept +/-5%",
+              "corners": [
+                {"corner": "charge_resistor_-5%", "value": -0.874773},
+                {"corner": "charge_resistor_nominal", "value": -0.831431},
+                {"corner": "charge_resistor_+5%", "value": -0.792183}
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "id": "bank_a_open_return_lead",
+      "unit": "A",
+      "polarity": "positive",
+      "operating_point": {
+        "charge_resistor_ohm": 150.0,
+        "line_crest_v": 187.0,
+        "shunt_ohm": 0.002,
+        "store_v": 60.0
+      },
+      "measurement": "shunt_current_a",
+      "branch": "bank_a_return_copper",
+      "assumptions": [
+        "Separate open-lead fault on the same bank A shunt under the on command; the open return lead leaves only the leakage path through the shunt",
+        "The on-command acceptance window is the same window the body-diode self-test uses, so the two faults are compared against one window",
+        "Declared measurement uncertainty is zero so the reported gap is the raw corner gap"
+      ],
+      "faults": ["open_return_lead"],
+      "steps": [
+        {
+          "id": "on",
+          "command_state": "on",
+          "polarity": "positive",
+          "operating_point": {
+            "charge_resistor_ohm": 150.0,
+            "line_crest_v": 187.0,
+            "shunt_ohm": 0.002,
+            "store_v": 60.0
+          },
+          "acceptance_window": {"lower": 0.79, "upper": 0.88},
+          "uncertainty": 0.0,
+          "healthy": {
+            "command_state": "on",
+            "polarity": "positive",
+            "operating_point": {
+              "charge_resistor_ohm": 150.0,
+              "line_crest_v": 187.0,
+              "shunt_ohm": 0.002,
+              "store_v": 60.0
+            },
+            "unit": "A",
+            "source": "ngspice two-bank return self-test, on command, 150 Ohm charge resistor swept +/-5%",
+            "corners": [
+              {"corner": "charge_resistor_-5%", "value": 0.878372},
+              {"corner": "charge_resistor_nominal", "value": 0.834848},
+              {"corner": "charge_resistor_+5%", "value": 0.795435}
+            ]
+          },
+          "faults": {
+            "open_return_lead": {
+              "command_state": "on",
+              "polarity": "positive",
+              "operating_point": {
+                "charge_resistor_ohm": 150.0,
+                "line_crest_v": 187.0,
+                "shunt_ohm": 0.002,
+                "store_v": 60.0
+              },
+              "unit": "A",
+              "source": "ngspice two-bank return self-test, on command, open return lead, nominal charge resistor",
+              "corners": [{"corner": "nominal", "value": 0.000101}]
+            }
+          }
+        }
+      ]
+    }
+  ]
+}
