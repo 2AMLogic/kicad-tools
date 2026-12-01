@@ -189,6 +189,11 @@ class AssemblyPackageResult:
                 f"Unreviewed rotation (no correction matched): {refs}"
                 " -- check JLC's placement preview"
             )
+        for item in review.uncalibrated_centers:
+            lines.append(
+                f"Review placement center for {item['reference']} ({item['footprint']}, "
+                f"{item['lcsc']}). Another footprint for this part has a calibrated center."
+            )
         return lines
 
     def __str__(self) -> str:

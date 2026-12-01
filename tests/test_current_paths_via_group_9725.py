@@ -856,6 +856,131 @@ def test_barrel_missing_a_bar_contact_stays_ambiguous():
     assert result.status == "ambiguous"
 
 
+@pytest.mark.parametrize("start_x,expected", [(31.7, "ambiguous"), (33.0, "resolved")])
+def test_rejected_row_names_the_track_touching_its_bar(start_x, expected):
+    pcb = tripled(count=2, pitch=4.0)
+    pcb.add_trace((start_x, 42), (37, 42), width=1, layer="F.Cu", net="P")
+    track = pcb.segments[-1]
+    result = resolve_current_path(pcb, _spec())
+    assert result.status == expected
+    if expected == "ambiguous":
+        assert result.witness["loop_branches"]
+        assert result.witness["unmodeled_via_row_tracks"] == [
+            {
+                "kind": "segment",
+                "layer": "F.Cu",
+                "start": [31.7, 42],
+                "end": [37, 42],
+                "uuid": track.uuid,
+            }
+        ]
+        assert describe_witness(result.witness, (48.5, 55.0)).endswith(
+            " [unmodeled via-row track contact: segment (80.200, 97.000)->(85.500, 97.000)"
+            f" on F.Cu [track {track.uuid}]]"
+        )
+    else:
+        assert result.witness == {}
+        assert result.layer_changes[0].count == 2
+
+
+def test_rejected_row_witness_stays_on_its_connected_component():
+    pcb = tripled(count=2, pitch=4.0)
+    pcb.add_trace((31.7, 42), (37, 42), width=1, layer="F.Cu", net="P")
+    _add_pad_footprint(pcb, ref="J3", x=260, y=80, net="P")
+    _add_pad_footprint(pcb, ref="J4", x=280, y=80, net="P")
+    pcb.add_trace((260, 80), (280, 80), width=1, layer="F.Cu", net="P")
+    for a, b in [((260, 80), (260, 90)), ((260, 90), (280, 90)), ((280, 90), (280, 80))]:
+        pcb.add_trace(a, b, width=1, layer="F.Cu", net="P")
+    other = resolve_current_path(pcb, _spec(source="J3", sink="J4"))
+    assert other.status == "ambiguous"
+    assert other.witness["loop_branches"]
+    assert "unmodeled_via_row_tracks" not in other.witness
+
+
+def test_rejected_row_track_without_a_uuid_keeps_its_layer_and_endpoints():
+    pcb = tripled(count=2, pitch=4.0)
+    pcb.add_trace((31.7, 42), (37, 42), width=1, layer="F.Cu", net="P")
+    named = resolve_current_path(pcb, _spec()).witness
+    pcb.segments[-1].uuid = ""
+    result = resolve_current_path(pcb, _spec())
+    assert result.status == "ambiguous"
+    (track,) = result.witness["unmodeled_via_row_tracks"]
+    assert track == {"kind": "segment", "layer": "F.Cu", "start": [31.7, 42], "end": [37, 42]}
+    assert {k: v for k, v in result.witness.items() if k != "unmodeled_via_row_tracks"} == {
+        k: v for k, v in named.items() if k != "unmodeled_via_row_tracks"
+    }
+    assert describe_witness(result.witness).endswith(
+        " [unmodeled via-row track contact: segment (31.700, 42.000)->(37.000, 42.000) on F.Cu]"
+    )
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+@pytest.mark.parametrize("keep_uuid", [True, False])
+@pytest.mark.parametrize("output_format", ["json", "text"])
+def test_cli_audit_locates_the_blocking_track_in_the_sheet_frame(
+    tmp_path, capsys, output_format, keep_uuid, reverse
+):
+    """The public audit on a saved board whose sheet origin is not zero (#11281)."""
+    import argparse
+    import json
+    import re
+
+    from kicad_tools.cli.commands.pcb import run_pcb_command
+    from tests.test_pcb_reinforce import _write_single_pad_footprint_lib
+
+    pcb = PCB.create(width=220, height=100, layers=4, center=True)
+    footprint = _write_single_pad_footprint_lib(tmp_path)
+    for ref, x, pad_y in [("J1", 30, 10), ("J2", 200, 44.8)]:
+        pcb.add_footprint_from_file(footprint, ref, x, pad_y)
+        pcb.assign_net_to_footprint_pad(ref, "1", "P")
+    for barrel_y in (40, 42.4, 44.8):
+        pcb.add_via(30, barrel_y, size=PAD, drill=DRILL, net="P")
+    pcb.add_trace((30, 10), (30, 44.8), width=3, layer="F.Cu", net="P")
+    pcb.add_trace((30, 40), (30, 44.8), width=3, layer="B.Cu", net="P")
+    pcb.add_trace((30, 44.8), (200, 44.8), width=4, layer="B.Cu", net="P")
+    pcb.add_trace((31.7, 41.2), (37, 41.2), width=1, layer="F.Cu", net="P")
+    uuid = pcb.segments[-1].uuid
+    board = tmp_path / "row.kicad_pcb"
+    pcb.save(board)
+    if not keep_uuid:
+        text = board.read_text()
+        stripped = re.sub(rf'\s*\((?:uuid|tstamp) "?{re.escape(uuid)}"?\)', "", text)
+        assert stripped != text
+        board.write_text(stripped)
+    saved = PCB.load(board)
+    ox, oy = saved.board_origin
+    assert (ox, oy) != (0.0, 0.0)
+    (track,) = [s for s in saved.segments if s.width == 1]
+    assert bool(track.uuid) == keep_uuid
+    spec = _spec(source="J2", sink="J1") if reverse else _spec()
+    sidecar = tmp_path / "current_paths.json"
+    sidecar.write_text(json.dumps({"paths": [spec.to_dict()]}))
+    args = argparse.Namespace(
+        pcb_command="current-paths-audit",
+        pcb=str(board),
+        current_paths=str(sidecar),
+        format=output_format,
+    )
+    assert run_pcb_command(args) == 0
+    out = capsys.readouterr().out
+    located = (
+        f"[unmodeled via-row track contact: segment ({31.7 + ox:.3f}, {41.2 + oy:.3f})->"
+        f"({37 + ox:.3f}, {41.2 + oy:.3f}) on F.Cu" + (f" [track {uuid}]]" if keep_uuid else "]")
+    )
+    if output_format == "text":
+        assert located in " ".join(out.split())
+        return
+    (result,) = json.loads(out)["resolutions"]
+    assert result["status"] == "ambiguous"
+    assert located in result["reason"]
+    assert result["witness"]["loop_branches"]
+    (named,) = result["witness"]["unmodeled_via_row_tracks"]
+    assert named.get("uuid") == (uuid if keep_uuid else None)
+    assert named["layer"] == "F.Cu"
+    assert named["start"] == pytest.approx([31.7 + ox, 41.2 + oy])
+    assert named["end"] == pytest.approx([37 + ox, 41.2 + oy])
+
+
 def test_unmodeled_via_pad_on_the_bar_rejects_the_group():
     """A same-net barrel whose pad touches the bar without a modeled contact."""
     pcb = tripled(count=2, pitch=4.0)

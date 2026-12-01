@@ -6840,6 +6840,46 @@ class TestPreflightSmdLandPatternNumberedPads:
 
         assert result.data["undeclared_multi_pad_references"] == ["J12", "J13"]
 
+    def test_undeclared_multi_pad_references_are_in_natural_reference_order(self, tmp_path):
+        """The coverage list reads Q1, Q3, Q10 like the sibling ``components`` list (Issue #11241)."""
+        pads = [
+            _smd_chip_pad("1", -0.95, 1.1, 0.6, 0.7),
+            _smd_chip_pad("2", 0.95, 1.1, 0.6, 0.7),
+            _smd_chip_pad("3", 0.0, -1.1, 0.6, 0.7),
+        ]
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {"ref": ref, "lib_id": "Package_TO_SOT_SMD:SOT-23", "pads": pads}
+                for ref in ("Q10", "Q1", "Q3")
+            ],
+        )
+        _write_lead_spec(tmp_path)
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.data["undeclared_multi_pad_references"] == ["Q1", "Q3", "Q10"]
+
+    def test_undeclared_multi_pad_references_sort_mixed_prefixes_before_numbers(self, tmp_path):
+        """A different prefix sorts ahead of the Q parts instead of interleaving by string."""
+        pads = [
+            _smd_chip_pad("1", -0.95, 1.1, 0.6, 0.7),
+            _smd_chip_pad("2", 0.95, 1.1, 0.6, 0.7),
+            _smd_chip_pad("3", 0.0, -1.1, 0.6, 0.7),
+        ]
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {"ref": ref, "lib_id": "Package_TO_SOT_SMD:SOT-23", "pads": pads}
+                for ref in ("Q10", "C2", "Q3")
+            ],
+        )
+        _write_lead_spec(tmp_path)
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.data["undeclared_multi_pad_references"] == ["C2", "Q3", "Q10"]
+
     def test_two_terminal_declaration_on_a_six_land_footprint_stays_unassessed(self, tmp_path):
         """A scalar two-terminal drawing never verifies a six-land part."""
         pcb = _create_pcb_with_smd_footprints(tmp_path, [_header_footprint("J12", _header_pads())])

@@ -183,6 +183,42 @@ bom_entries:
 The `assembly_smd_land_pattern` finding reports the pin-by-pin `copper` comparison and the `artwork` results. Adding `fab_edge_allowance_mm` produces a conditional `finished` range for each measurement. Each row names its source, limiting bound and signed margin. The nominal artwork above meets all five bounds. With 0.01 mm per edge the projected width and gap reach the project minima of 0.51 mm and 0.40 mm. At 0.02 mm per edge they fall to 0.49 mm and 0.38 mm. The nominal 1.10 mm length is already at the drawing maximum, so expansion by either allowance also exceeds that separate limit. The allowance remains an assumption until the fabricator confirms it.
 
 
+### Stepped copper lands and separate stencil windows
+
+In a numbered land pattern, use `outline.rectangles` for a stepped copper
+land and a `paste` list for its separate stencil openings. Give the copper
+outline and each window a drawing reference. Coordinates are centres in
+millimetres in the unflipped footprint frame, with positive Y pointing down.
+This example describes a two-step land on pad 2 of an illustrative footprint.
+
+```yaml
+bom_entries:
+  - ref: Q1
+    part: DEMO-3
+    land_pattern:
+      source: "Example assembly drawing, detail B"
+      pads:
+        "2":
+          outline:
+            source: "Example assembly drawing, detail B, copper"
+            rectangles:
+              - {x_mm: 0, y_mm: 0, width_mm: 1.0, height_mm: 1.2}
+              - {x_mm: 0, y_mm: 1, width_mm: 1.8, height_mm: 1.0}
+          paste:
+            - {x_mm: 0, y_mm: 0, width_mm: 0.8, height_mm: 0.9, source: "Detail B, stencil"}
+            - {x_mm: 0, y_mm: 1, width_mm: 1.5, height_mm: 0.7, source: "Detail B, stencil"}
+```
+
+Preflight compares the union of the placed copper with the declared outline,
+including interior holes. It compares the occupied stencil regions on the
+placed side with the windows in any order. A window list accepts rectangles
+by default, circles, ovals and rounded rectangles. A rounded rectangle also
+requires `corner_radius_mm`. The manufacturing manifest records the expected
+and measured window counts, their bounds and the missing and excess area.
+A single opening covering several declared windows fails. When preflight
+cannot measure a primitive or attribute a window to one pad, the record
+names the reason its geometry is unassessed.
+
 ## The Editable Project: One Basename, One Working Revision
 
 KiCad opens a project through one basename: `board.kicad_pro` pairs with
@@ -1250,6 +1286,68 @@ The result is `OK` when coverage is complete and every intersection is
 declared, and `WARN` otherwise; it never blocks the export. A standard export
 does not run the measurement.
 
+### Footprint Holes Against the Mask, Stencil and Land
+
+The same opt-in appends a second result, `footprint_hole_land_overlap`, for
+the footprints' own plated holes (Issue #11271). `via_land_overlap` only
+observes drills matched to routed vias, so a plated hole the footprint itself
+drills inside an exposed land -- the five thermal holes numbered like pad 19
+on an ESP32-C3-WROOM-02 -- could sit wholly inside a shipped stencil window and
+never be reported. Each hole is paired with its `thru_hole` pad by drill
+position, never by proximity to a land, so the stencil windows may be separate
+unnumbered apertures and the mask opening may be the land's own:
+
+```json
+{
+  "name": "footprint_hole_land_overlap",
+  "status": "OK",
+  "data": {
+    "expected_holes": 12, "matched_holes": 12,
+    "distinct_holes": 5, "overlapping_holes": 5,
+    "dispositions": {"undeclared": 0, "filled_capped": 0, "exposed_thermal": 5},
+    "coverage": {"status": "complete", "reasons": []},
+    "faces": {"F": {"measured": true, "distinct_holes": 5, "overlapping_holes": 5,
+                    "observations": 5, "reasons": []}},
+    "observations": [
+      {"face": "F", "reference": "U1", "pad": "19", "hole_reference": "U1",
+       "hole_pad": "19", "drill_file": "board-PTH.drl",
+       "drill_center_mm": [12.7, -3.4], "drill_diameter_mm": 0.3,
+       "overlap_area_mm2": 0.070014, "stencil_clearance_mm": 0.0,
+       "process_disposition": "exposed_thermal",
+       "declarations": [{"source": "pad_property", "name": "pad_prop_heatsink"}]}
+    ]
+  }
+}
+```
+
+- `reference` and `pad` name the SMD land the hole sits in; `hole_reference`
+  and `hole_pad` the drilled pad. `drill_center_mm` is the coordinate as
+  printed in `drill_file`.
+- Every hole in a same-face SMD land is one observation per face and land, with
+  zero area included. `overlap_area_mm2` is what the drill shares with the
+  mask opening, the stencil opening and the land together;
+  `stencil_clearance_mm` is the distance from the drill edge to the nearest
+  stencil window: `0` once the drill meets one, `null` when the face has no
+  window at all. A hole centred in one aperture reads its full disk area and a
+  zero clearance; the same hole between four windows reads `0.0` and the gap to
+  the nearest corner.
+- `process_disposition` follows `via_land_overlap` (`filled_capped`,
+  `exposed_thermal` on a land or hole pad carrying `pad_prop_heatsink`,
+  `undeclared`). The fabrication-process model declares no pin-in-paste
+  process yet (#11275), so such an overlap reads `undeclared`.
+- `expected_holes` counts the board's plated round `thru_hole` pads and
+  `matched_holes` those paired with exactly one plated drill hit. Routed vias,
+  non-plated holes and holes with no same-face SMD land around them are never
+  in this population, and the `via_land_overlap` counts are unchanged.
+- `coverage.status` is `complete` only when every hole matched and no declared
+  component hit was left over, every tool of a plated drill member is
+  classified, and the mask and paste plots of every reached face were read and
+  line up with the board. Otherwise `reasons` names `registration_unknown`,
+  `classification_unknown`, `unmatched_hole`, `unmatched_hit`, `ambiguous_hit`,
+  a plot's `<Layer>:missing` / `:unsupported` / `:duplicate` / `:unregistered`,
+  or `ambiguous_land`; the observations of measured faces are kept, and a zero
+  is not a complete one.
+
 ## Exposed Copper Spacing at a Sourced Conductor Tolerance (`--exposed-space-*`)
 
 Native DRC measures the nominal artwork, so a gap that a fabrication
@@ -1403,6 +1501,85 @@ output is unchanged.
 The result is `OK` only with complete coverage and no finding, and `WARN`
 otherwise; it never blocks the export. A standard export does not run the
 screen.
+
+## Named Pad Pair Gaps on the Shipped Gerbers (`--pad-pair`)
+
+The board-wide `tht_smd_spacing` rule reports only the pairs *below* the
+profile's warning band, and it measures the board file. Once a layout clears
+the band those pairs disappear from the report, and there is no way to confirm
+the copper the package will actually ship without writing a Gerber parser.
+The opt-in `pad_pair_gap` result measures *named* physical lands on the
+exported Gerbers and reports them whether they pass or fail (Issue #11280):
+
+```bash
+kct export board.kicad_pcb --mfr jlcpcb --format json \
+  --pad-pair J2.1:R53.2 --pad-pair J2.1:R64.2:3.2
+```
+
+- `--pad-pair REF.PIN:REF.PIN[:MIN_MM]` is repeatable. Each land is selected
+  strictly by its X2 `%TO.P` reference and pin -- never by net -- so two
+  earth pins of one connector on the same net are measured independently and
+  the nearer one is never substituted for the one you named.
+- `MIN_MM` is the limit that pair is held to. Without it the limit is the
+  manufacturer profile's `tht_smd_warning_mm` (the band `kct check` grades
+  `tht_smd_spacing` against; JLCPCB's is 3.05 mm), or the rule's calibrated
+  3.05 mm where the profile sets none. Every pair records its limit and what
+  supplied it.
+- A land is measured on each copper face that plots both lands: a
+  through-hole land is on every face, an SMD land on one. A face that plots
+  only one of them is where the pair does not meet, not a finding.
+- A land that is missing from every face, or that matches more than one
+  plotted object on a face, is never guessed at: that pair is `unmeasured`
+  with a reason naming the requested pair and the side (`J9.1 not_found`,
+  `R53.2 ambiguous:2`), and `coverage.status` is `incomplete`. An unmeasured
+  pair is never reported as a pass.
+- A malformed pair, or a limit that is not positive and finite, is a usage
+  error (exit 2) before any output is written, never a silent default.
+
+```json
+{
+  "name": "pad_pair_gap",
+  "status": "WARN",
+  "data": {
+    "schema_version": 1,
+    "archive": "gerbers/gerbers.zip", "archive_sha256": "...",
+    "plot_origin_mm": [0.0, 0.0],
+    "default_limit_mm": 3.05, "default_limit_source": "jlcpcb profile tht_smd_warning_mm",
+    "pairs": [
+      {"request": "J2.1:R53.2",
+       "a": {"component": "J2", "pad": "1"}, "b": {"component": "R53", "pad": "2"},
+       "limit_mm": 3.05, "limit_source": "jlcpcb profile tht_smd_warning_mm",
+       "status": "pass", "reason": null,
+       "measurements": [
+         {"face": "F", "layer": "F.Cu", "member": "board-F_Cu.gtl", "sha256": "...",
+          "status": "pass", "reason": null,
+          "distance_mm": 3.275, "margin_mm": 0.225,
+          "closest_points_mm": [[110.0, 60.85], [110.0, 64.125]]}
+       ]}
+    ],
+    "summary": {"requested": 1, "pass": 1, "fail": 0, "unmeasured": 0},
+    "coverage": {"status": "complete", "reasons": []}
+  }
+}
+```
+
+- Each measurement records the face, the layer, the archive member and its
+  SHA-256, the edge-to-edge `distance_mm`, the signed `margin_mm`
+  (`distance_mm − limit_mm`; negative is below) and the closest points of
+  the two copper boundaries in the board's sheet frame. A margin within a
+  nanometre of zero is at the limit, the reading `tht_smd_spacing` gives
+  exactly 3.05 mm.
+- A pair's `status` is `fail` when any face fails, `unmeasured` when a face
+  could not be measured or none plots both lands, else `pass`. A failing pair
+  is measured, not incomplete.
+- The limit is a fabrication spacing band: not creepage, insulation
+  certification or order acceptance, and no voltage-based threshold is
+  applied.
+
+The result is `OK` only with complete coverage and no failing pair, and
+`WARN` otherwise; it never blocks the export. A standard export does not run
+it, and its output is unchanged. Pair files and config keys are deliberately
+out of scope: the flag is the whole interface.
 
 ## Publish Only Reviewed Copper (`--verify-reviewed-copper`)
 
