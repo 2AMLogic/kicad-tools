@@ -1242,3 +1242,191 @@ def test_exporter_and_handoff_agree_on_the_purchasing_file_name():
     from kicad_tools.export import manufacturing
 
     assert manufacturing.PURCHASING_FILENAME == sp.PURCHASING_FILENAME
+
+
+# --- Issue #11236: the plan records each catalog id's order minimum ---------------
+
+
+def record_stock_check(args, preflight):
+    """Give the bundle manifest the ``preflight`` list ``kct export`` records."""
+    refresh_manifest(args)
+    path = args["bundle_root"] / "manifest.json"
+    manifest = json.loads(path.read_text())
+    manifest["preflight"] = preflight
+    path.write_text(json.dumps(manifest))
+
+
+def stock_entry(parts):
+    """A ``bom_lcsc_stock`` entry in the shape ``check_bom_lcsc_stock`` records."""
+    return {
+        "name": "bom_lcsc_stock",
+        "status": "OK",
+        "message": "recorded",
+        "data": {
+            "order_boards": 1,
+            "inventory_covered": [],
+            "strict": False,
+            "parts": parts,
+            "unresolved": [],
+        },
+    }
+
+
+def republish(plan, edit, destination):
+    """Publish a copy of ``plan``'s handoff with ``edit`` applied to its core."""
+    core = json.loads(plan.plan_bytes)
+    edit(core)
+    plan_bytes = sp._json(core)
+    destination.mkdir()
+    for published in plan.directory.iterdir():
+        if published.name == "plan.json":
+            data = plan_bytes
+        elif published.name == "plan.sha256":
+            data = (digest(plan_bytes) + "  plan.json\n").encode("ascii")
+        else:
+            data = published.read_bytes()
+        target = destination / published.name
+        target.write_bytes(data)
+        target.chmod(0o444)
+    destination.chmod(0o555)
+    return sp.SubmissionPlan(destination, plan_bytes, plan.bundle_root, plan.source_root)
+
+
+def test_plan_without_a_recorded_stock_check_records_no_minimum(inputs):
+    core = json.loads(sp.prepare_submission(**inputs).plan_bytes)
+    assert {item["catalog_id"]: item["min_order"] for item in core["demand"]} == {
+        f"C{i}": None for i in range(1, 22)
+    }
+
+
+def test_plan_records_catalog_minimums_from_the_bundle_manifest(inputs, tmp_path):
+    record_stock_check(
+        inputs,
+        [
+            {"name": "drc", "status": "OK", "message": "clean"},
+            stock_entry(
+                [
+                    {"lcsc": "C4", "refs": ["R13"], "per_board": 4, "min_order": 10, "stock": 50},
+                    {
+                        "lcsc": "C1",
+                        "refs": ["R1"],
+                        "per_board": 7,
+                        "stock": 50,
+                    },  # pre-#11206 record
+                    {"lcsc": "C999", "refs": ["X1"], "per_board": 1, "min_order": 5, "stock": 50},
+                ]
+            ),
+        ],
+    )
+    core = json.loads(sp.prepare_submission(**inputs).plan_bytes)
+    rows = {item["catalog_id"]: item for item in core["demand"]}
+    assert {code: row["min_order"] for code, row in rows.items() if row["min_order"]} == {"C4": 10}
+    assert "C999" not in rows
+    # ``required`` stays the fitted demand; the minimum is neither scaled nor folded in.
+    assert all(row["required"] == row["per_board"] for row in rows.values())
+    ten = json.loads(
+        sp.prepare_submission(
+            **(inputs | {"destination": tmp_path / "ten", "board_quantity": 10})
+        ).plan_bytes
+    )
+    c4 = next(item for item in ten["demand"] if item["catalog_id"] == "C4")
+    assert (c4["required"], c4["min_order"]) == (40, 10)
+
+
+@pytest.mark.parametrize(
+    "preflight",
+    [
+        {"bom_lcsc_stock": {}},
+        [{"name": "bom_lcsc_stock"}],
+        [{"name": "bom_lcsc_stock", "data": {"parts": "C4"}}],
+        [{"name": "bom_lcsc_stock", "data": {"parts": ["C4"]}}],
+        [{"name": "bom_lcsc_stock", "data": {"parts": [{"lcsc": "C4", "min_order": None}]}}],
+    ],
+)
+def test_malformed_stock_record_reads_as_no_minimum(inputs, preflight):
+    record_stock_check(inputs, preflight)
+    core = json.loads(sp.prepare_submission(**inputs).plan_bytes)
+    assert all(item["min_order"] is None for item in core["demand"])
+
+
+@pytest.mark.parametrize("minimum", ["10", 0, -1, 1.5, True])
+def test_malformed_recorded_minimum_refuses_the_handoff(inputs, minimum):
+    record_stock_check(inputs, [stock_entry([{"lcsc": "C4", "min_order": minimum}])])
+    with pytest.raises(sp.SubmissionError, match="catalog order minimum"):
+        sp.prepare_submission(**inputs)
+    assert not inputs["destination"].exists()
+
+
+def test_refresh_carries_recorded_minimums_into_the_snapshot(inputs, tmp_path):
+    record_stock_check(inputs, [stock_entry([{"lcsc": "C4", "min_order": 10}])])
+    plan = sp.prepare_submission(**inputs)
+    snapshot = sp.refresh_inventory(
+        plan,
+        source=FakeSource(),
+        destination=tmp_path / "inv.json",
+        observed_at="2026-01-01T00:00:00Z",
+    )
+    demand = json.loads(snapshot.snapshot_bytes)["demand"]
+    assert demand == json.loads(plan.plan_bytes)["demand"]
+    assert next(item for item in demand if item["catalog_id"] == "C4")["min_order"] == 10
+    assert sp.verify_inventory_snapshot(snapshot.path, snapshot.sha256, plan) == snapshot
+
+
+def _lower_minimum(core):
+    core["demand"][3]["min_order"] = 2
+
+
+def _strip_one_minimum(core):
+    del core["demand"][3]["min_order"]
+
+
+def _malform_one_minimum(core):
+    core["demand"][3]["min_order"] = 0
+
+
+@pytest.mark.parametrize(
+    ("edit", "message"),
+    [
+        (_lower_minimum, "disagree with frozen CSVs"),
+        (_strip_one_minimum, "disagree with frozen CSVs"),
+        (_malform_one_minimum, "Malformed plan demand entry"),
+    ],
+)
+def test_refresh_refuses_a_plan_whose_minimum_disagrees_with_its_manifest(
+    inputs, tmp_path, edit, message
+):
+    record_stock_check(inputs, [stock_entry([{"lcsc": "C4", "min_order": 10}])])
+    plan = sp.prepare_submission(**inputs)
+    edited = republish(plan, edit, tmp_path / "edited")
+    with pytest.raises(sp.SubmissionError, match=message):
+        sp.refresh_inventory(
+            edited,
+            source=FailIfInvokedSource(),
+            destination=tmp_path / "inv.json",
+            observed_at="2026-01-01T00:00:00Z",
+        )
+    assert not (tmp_path / "inv.json").exists()
+
+
+def _strip_every_minimum(core):
+    for item in core["demand"]:
+        del item["min_order"]
+
+
+def test_legacy_plan_without_minimums_still_refreshes(inputs, tmp_path):
+    record_stock_check(inputs, [stock_entry([{"lcsc": "C4", "min_order": 10}])])
+    plan = sp.prepare_submission(**inputs)
+    legacy = republish(plan, _strip_every_minimum, tmp_path / "legacy")
+    snapshot = sp.refresh_inventory(
+        legacy,
+        source=FakeSource(),
+        destination=tmp_path / "inv.json",
+        observed_at="2026-01-01T00:00:00Z",
+    )
+    demand = json.loads(snapshot.snapshot_bytes)["demand"]
+    assert all("min_order" not in item for item in demand)
+    assert demand == [
+        {key: value for key, value in item.items() if key != "min_order"}
+        for item in json.loads(plan.plan_bytes)["demand"]
+    ]
+    assert sp.verify_inventory_snapshot(snapshot.path, snapshot.sha256, legacy) == snapshot
