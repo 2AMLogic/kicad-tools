@@ -15,6 +15,7 @@ import json
 import sys
 from collections import Counter
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 #: Rule classes ``--check`` evaluates, reported in the JSON ``check`` block.
 CHECK_RULE_CLASSES = ("clearance", "hole_clearance", "hole_to_hole")
@@ -91,11 +92,14 @@ def run_move_via(
         new_pos = (old_pos[0] + by[0], old_pos[1] + by[1])  # type: ignore[index]
     delta = (new_pos[0] - old_pos[0], new_pos[1] - old_pos[1])
     net_label = via.net_name or via.net_number
-    touched = {n for n in (via.net_name, str(via.net_number)) if n and n != "0"}
 
     before: Counter | None = None
+    verified_text: str | None = None
     if check:
-        before = _violation_counter(pcb, touched, manufacturer, layers, via, pcb_path)
+        try:
+            before, _ = _checked_geometry(pcb, via, pcb_path, manufacturer, layers, original=True)
+        except (OSError, RuntimeError, ValueError, KeyError) as e:
+            return _fail(f"Could not check baseline geometry: {e}", output_format)
 
     # Drag attached endpoints first (matched against the OLD via position).
     net_filter = via.net_number or None
@@ -123,7 +127,10 @@ def run_move_via(
     }
 
     if check and before is not None:
-        after = _violation_counter(pcb, touched, manufacturer, layers, via, pcb_path)
+        try:
+            after, verified_text = _checked_geometry(pcb, via, pcb_path, manufacturer, layers)
+        except (OSError, RuntimeError, ValueError, KeyError) as e:
+            return _fail(f"Could not check candidate geometry: {e}", output_format, extra=result)
         new = after - before
         result["check"] = {
             "new_violations": sum(new.values()),
@@ -131,13 +138,19 @@ def run_move_via(
         }
         if new:
             result["check"]["details"] = [
-                {"rule_id": k[0], "layer": k[1], "nets": list(k[2]), "items": list(k[3])}
+                {
+                    "rule_id": k[0],
+                    "layer": k[1] or "*",
+                    "nets": list(k[2]),
+                    "items": list(k[3]),
+                    **({"source": "native_project_rules"} if not k[1] else {}),
+                }
                 for k in new
             ]
             return _fail(
                 f"--check: move introduces {sum(new.values())} new clearance "
                 "violation(s) (copper clearance, hole_clearance, hole_to_hole) "
-                "on the touched net(s); nothing written",
+                "on checked copper; nothing written",
                 output_format,
                 extra=result,
             )
@@ -146,7 +159,12 @@ def run_move_via(
         save_path = output_path or pcb_path
         result["output"] = str(save_path)
         try:
-            pcb.save(save_path)
+            if verified_text is None:
+                pcb.save(save_path)
+            else:
+                from kicad_tools.core.atomic_write import atomic_write_text
+
+                atomic_write_text(save_path, verified_text, newline="")
         except Exception as e:
             return _fail(f"Failed to save PCB: {e}", output_format)
         result["moved"] = True
@@ -170,9 +188,53 @@ def run_move_via(
     return 0
 
 
-def _violation_counter(
-    pcb, touched: set[str], manufacturer: str, layers: int, via, pcb_path: Path
-) -> Counter:
+def _checked_geometry(pcb, via, source: Path, manufacturer: str, layers: int, *, original=False):
+    """Measure the saved plane copper for this geometry, in its own project context."""
+    from .route_link_cmd import _native_refill, _stage_project_files
+    from .runner import run_drc
+
+    if not any(
+        z.keepout is None and any(layer.endswith(".Cu") for layer in z.layers or [z.layer])
+        for z in pcb.zones
+    ):
+        return _violation_counter(pcb, manufacturer, layers, via, source), None
+
+    with TemporaryDirectory(prefix="kct-move-via-") as tmp:
+        staged = Path(tmp) / source.name
+        _stage_project_files(source, staged)
+        if original:
+            staged.write_bytes(source.read_bytes())
+        else:
+            pcb.save(staged)
+        board = _native_refill(staged)
+        if via.uuid:
+            matches = [v for v in board.vias if v.uuid == via.uuid]
+        else:
+            # Native KiCad assigns a UUID to legacy items on save.
+            matches = [
+                v for v in board.vias if v.position == via.position and v.net_name == via.net_name
+            ]
+        if len(matches) != 1:
+            raise ValueError("cannot locate the selected via after zone refill")
+        counts = _violation_counter(board, manufacturer, layers, matches[0], source)
+        # Keep project clearances in force when a fresh plane clears the drill.
+        report = Path(tmp) / "drc.json"
+        result = run_drc(
+            staged, report, format="json", schematic_parity=False, all_track_errors=True
+        )
+        if not result.success:
+            raise RuntimeError(result.stderr or "could not check refilled copper")
+        for finding in json.loads(report.read_bytes())["violations"]:
+            if finding["type"] in CHECK_RULE_CLASSES and finding["severity"] in (
+                "warning",
+                "error",
+            ):
+                ids = tuple(sorted(item["uuid"] for item in finding["items"]))
+                counts[(finding["type"], "", (), ids)] += 1
+        return counts, staged.read_bytes().decode("utf-8")
+
+
+def _violation_counter(pcb, manufacturer: str, layers: int, via, pcb_path: Path) -> Counter:
     """Violations for the moved via on ``touched`` nets, as a location-free multiset.
 
     Locations shift with the move, so violations are compared by
@@ -182,6 +244,7 @@ def _violation_counter(
     """
     from kicad_tools.validate.checker import DRCChecker
 
+    touched = {n for n in (via.net_name, str(via.net_number)) if n and n != "0"}
     results = DRCChecker(pcb, manufacturer=manufacturer, layers=layers).check_clearances()
     counter: Counter = Counter()
     for viol in results:
