@@ -143,6 +143,67 @@ def rows(findings):
         pytest.param(DEFAULT_NETS, DEFAULT_PCB, NC10, None, id="marked-and-unused-passes"),
         pytest.param(
             DEFAULT_NETS,
+            [("U2", {"10": UNCONNECTED_PA0})],
+            NC10,
+            None,
+            id="isolated-native-no-connect-net",
+        ),
+        pytest.param(
+            ((UNCONNECTED_PA0, [PA0_FLOATING]),),
+            [("U2", {"10": UNCONNECTED_PA0})],
+            NC10,
+            [
+                (
+                    "U2",
+                    "10",
+                    "PA0",
+                    "no-connect",
+                    UNCONNECTED_PA0,
+                    False,
+                    UNCONNECTED_PA0,
+                    "floating_unmarked",
+                )
+            ],
+            id="isolated-name-cannot-replace-native-marker",
+        ),
+        pytest.param(
+            DEFAULT_NETS,
+            [("U2", {"10": UNCONNECTED_PA0, "11": UNCONNECTED_PA0})],
+            NC10,
+            [
+                (
+                    "U2",
+                    "10",
+                    "PA0",
+                    "no-connect",
+                    UNCONNECTED_PA0,
+                    True,
+                    UNCONNECTED_PA0,
+                    "net_mismatch",
+                )
+            ],
+            id="no-connect-net-used-by-another-board-pad",
+        ),
+        pytest.param(
+            ((UNCONNECTED_PA1, [PA0_MARKED]),),
+            [("U2", {"10": UNCONNECTED_PA1})],
+            NC10,
+            [
+                (
+                    "U2",
+                    "10",
+                    "PA0",
+                    "no-connect",
+                    UNCONNECTED_PA1,
+                    True,
+                    UNCONNECTED_PA1,
+                    "net_mismatch",
+                )
+            ],
+            id="native-sentinel-belongs-to-another-pad",
+        ),
+        pytest.param(
+            DEFAULT_NETS,
             [("U2", {"10": SIG})],
             NC10,
             [("U2", "10", "PA0", "no-connect", UNCONNECTED_PA0, True, SIG, "net_mismatch")],
@@ -245,6 +306,23 @@ def test_diagnoses(tmp_path, capsys, nets, pcb, declared, expected):
     spec = write_spec(tmp_path / "p.kct", {"t": [declared]})
     findings = check(spec, "t", capsys, int(expected is not None), *paths)
     assert rows(findings) == (expected or [])
+
+
+@pytest.mark.parametrize(
+    "copper",
+    [
+        '(segment (start 25 50) (end 26 50) (width 0.25) (layer "F.Cu") (net 1))',
+        '(arc (start 25 50) (mid 26 49) (end 27 50) (width 0.25) (layer "F.Cu") (net 1))',
+        '(via (at 25 50) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1))',
+        '(zone (net 1) (layer "F.Cu") (hatch edge 0.5) (polygon (pts (xy 25 50) (xy 26 50) (xy 26 51))))',
+    ],
+)
+def test_copper_assigned_to_a_single_pad_sentinel_is_reported(tmp_path, capsys, copper):
+    netlist, pcb = design(tmp_path, pcb=[("U2", {"10": UNCONNECTED_PA0})])
+    pcb.write_text(pcb.read_text().rstrip()[:-1] + copper + ")\n")
+    spec = write_spec(tmp_path / "p.kct", {"t": [NC10]})
+    (finding,) = check(spec, "t", capsys, 1, netlist, pcb)
+    assert (finding["reason"], finding["pcb"]) == ("net_mismatch", UNCONNECTED_PA0)
 
 
 def test_stacked_pads_that_agree_pass(tmp_path, capsys):

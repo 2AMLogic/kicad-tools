@@ -11,6 +11,7 @@ whose pad ``pintype`` is a stale copy of the schematic's.
 
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -19,6 +20,7 @@ from tempfile import TemporaryDirectory
 from kicad_tools.operations.netlist import Netlist, export_netlist
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.spec.schema import FirmwarePin, ProjectSpec
+from kicad_tools.validate.netlist import is_unconnected_pad_net
 
 MISSING_SYMBOL = "missing_symbol"
 MISSING_PIN = "missing_pin"
@@ -56,6 +58,7 @@ class _SchematicPin:
 class _BoardPad:
     # Stacked pads share a number; each distinct net they carry is kept.
     nets: tuple[str, ...]
+    isolated_net: str | None
 
 
 def _index_netlist(netlist: Netlist) -> dict[str, dict[str, _SchematicPin]]:
@@ -72,15 +75,29 @@ def _index_netlist(netlist: Netlist) -> dict[str, dict[str, _SchematicPin]]:
 
 
 def _index_board(pcb: PCB) -> dict[str, dict[str, _BoardPad]]:
-    by_ref: dict[str, dict[str, list[str]]] = {}
+    by_ref: dict[str, dict[str, set[str]]] = {}
     for fp in pcb.footprints:
         by_number = by_ref.setdefault(fp.reference, {})
         for pad in fp.pads:
-            by_number.setdefault(pad.number, [])
+            names = by_number.setdefault(pad.number, set())
             if pad.net_name:
-                by_number[pad.number].append(pad.net_name)
+                names.add(pad.net_name)
+    # Count logical pads once even when their copper is split across several lands.
+    owners = Counter(
+        name for numbers in by_ref.values() for names in numbers.values() for name in names
+    )
+    routed = {s.net_name for s in pcb.segments} | {a.net_name for a in pcb.arcs}
+    routed.update(v.net_name for v in pcb.vias)
+    routed.update(z.net_name for z in pcb.zones if z.keepout is None)
+
+    def describe(names: set[str]) -> _BoardPad:
+        nets = tuple(sorted(names))
+        if len(nets) == 1 and owners[nets[0]] == 1 and nets[0] not in routed:
+            return _BoardPad(nets, nets[0])
+        return _BoardPad(nets, None)
+
     return {
-        ref: {number: _BoardPad(tuple(sorted(set(names)))) for number, names in numbers.items()}
+        ref: {number: describe(names) for number, names in numbers.items()}
         for ref, numbers in by_ref.items()
     }
 
@@ -122,13 +139,17 @@ def _diagnose(
         if pin.net != decl.net or pad.nets != (decl.net,):
             return finding(NET_MISMATCH, board_net)
         return None
+    # KiCad may retain the native single-pin net on a pad with no external copper.
+    board_unused = board_net is None or (
+        pad.isolated_net == pin.net and is_unconnected_pad_net(pin.net, decl.ref, decl.pin)
+    )
     if pin.no_connect:
         # A marked pin that still reaches other pins, or that the board wires, is not unused.
-        if not pin.floating or board_net is not None:
+        if not pin.floating or not board_unused:
             return finding(NET_MISMATCH, board_net, no_connect=True)
         return None
-    if pin.floating and board_net is None:
-        return finding(FLOATING_UNMARKED)
+    if pin.floating and board_unused:
+        return finding(FLOATING_UNMARKED, board_net)
     return finding(NET_MISMATCH, board_net)
 
 

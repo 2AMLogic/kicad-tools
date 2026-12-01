@@ -1167,7 +1167,10 @@ Each pin declares a `net` or `no_connect: true`, never both. Net names are
 exact KiCad strings, including a leading `/` for a root-sheet local label.
 An intentional no-connect is established only by the native node's electrical
 type carrying `no_connect`; a generated `unconnected-(...)` net name, or the
-board pad's copied `pintype`, never establishes one. Exit code 0 means every
+board pad's copied `pintype`, never establishes one. KiCad may assign the
+isolated PCB pad the same generated no-connect net as the schematic. The
+check accepts that representation when the net belongs to that pad alone
+and has no assigned tracks, arcs, vias or copper pours. Exit code 0 means every
 declared pin agreed on both artifacts, 1 means mismatches, and 2 means an
 input or declaration error. Each finding reports the target, reference, pin,
 native pin function, expected net or `no-connect`, the separately observed
