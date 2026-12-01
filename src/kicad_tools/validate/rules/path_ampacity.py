@@ -2288,7 +2288,9 @@ class PathAmpacityRule(DRCRule):
         same-net vias it rejected are named with a reason so the reader can
         see why their stitching did not clear the finding.
         """
-        via_clause = f"{change.count} via(s)"
+        via_clause = (
+            f"plated pad {change.plated_pad}" if change.plated_pad else f"{change.count} via(s)"
+        )
         if change.tie_vias:
             via_clause += (
                 f" ({change.centreline_count} on the centreline, "

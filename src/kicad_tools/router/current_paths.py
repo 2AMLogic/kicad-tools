@@ -1939,6 +1939,7 @@ class LayerChange:
             joined layer has one place where the path's current enters or
             leaves its rail. ``None`` for a single barrel and for a row
             outside that model -- see :attr:`row_unavailable_reason`.
+        plated_pad: Physical component pad responsible for a series plated-hole transfer.
         row_unavailable_reason: Why :attr:`row` is ``None`` for a change of
             two or more barrels; empty otherwise.
     """
@@ -1951,6 +1952,7 @@ class LayerChange:
     excluded_tie_vias: tuple[tuple[str, int], ...] = ()
     row: ViaRowGeometry | None = None
     row_unavailable_reason: str = ""
+    plated_pad: str | None = None
 
     @property
     def count(self) -> int:
@@ -2319,7 +2321,10 @@ class TraversedSpan:
 
 def _route_traversal(
     steps: Sequence[tuple[_Node, _Node, _GraphEdge]],
-) -> tuple[tuple[TraversedSpan, ...], list[tuple[tuple[float, float], str, str]]]:
+    graph: _CopperGraph | None = None,
+) -> tuple[
+    tuple[TraversedSpan, ...], list[tuple[tuple[float, float], str, str]], list[LayerChange], str
+]:
     """Directed track intervals and via-barrel hops of the BFS route.
 
     A step whose orientation cannot be recovered is left out; its copper then
@@ -2328,8 +2333,11 @@ def _route_traversal(
     """
     spans: list[TraversedSpan] = []
     barrels: list[tuple[tuple[float, float], str, str]] = []
+    pad_changes: list[LayerChange] = []
+    previous: tuple[_Node, str] | None = None
     for node_from, node_to, edge in steps:
         if edge.ends is None or edge.roots is None:
+            previous = None
             continue
         (a, b), (ra, rb) = edge.ends, edge.roots
         if (node_from, node_to) == (ra, rb):
@@ -2337,7 +2345,33 @@ def _route_traversal(
         elif (node_from, node_to) == (rb, ra):
             entered, left = b, a
         else:
+            previous = None
             continue
+        # Pad contraction joins faces without emitting a barrel edge. Only a
+        # change of face between consecutive route steps consumes that barrel.
+        pads = graph.plated_pads.get(node_from) if graph else None
+        if previous and previous[0] == node_from and previous[1] != entered[2] and pads:
+            if len(pads) != 1:
+                return (), [], [], "layer transfer crosses overlapping plated component pads"
+            label, position, pad = pads[0]
+            if pad.drill <= 0 or (pad.drill_size and pad.drill_size[0] != pad.drill_size[1]):
+                return (
+                    (),
+                    [],
+                    [],
+                    f"layer transfer at {label} requires a supported round plated hole",
+                )
+            pad_changes.append(
+                LayerChange(
+                    position,
+                    previous[1],
+                    entered[2],
+                    ((position, pad.drill, min(pad.size)),),
+                    plated_pad=label,
+                )
+            )
+            barrels.append((position, previous[1], entered[2]))
+        previous = (node_to, left[2])
         seg = edge.segment
         if seg is None:
             barrels.append((entered[:2], entered[2], left[2]))
@@ -2349,7 +2383,7 @@ def _route_traversal(
         spans.append(
             TraversedSpan(seg, min(t_in, t_out), max(t_in, t_out), 1 if t_out > t_in else -1)
         )
-    return tuple(spans), barrels
+    return tuple(spans), barrels, pad_changes, ""
 
 
 def _layer_change_directions(
@@ -2781,6 +2815,10 @@ class _CopperGraph:
     # touches route copper AT the centre is a branch hanging off the
     # terminal, not copper the declared current rides (#9647).
     pad_centres: dict[_Node, set[tuple[float, float]]] = field(default_factory=dict)
+    # Plated holes at a contracted pad hub, retaining actual physical occurrences.
+    plated_pads: dict[_Node, list[tuple[str, tuple[float, float], Pad]]] = field(
+        default_factory=dict
+    )
 
 
 def _copper_node(point: tuple[float, float], layer: str) -> _Node:
@@ -3219,6 +3257,7 @@ def _build_graph(
         id(track): set() for _, _, edge in edges if edge.overlaid for track in edge.tracks()
     }
     pad_contacts: dict[tuple[str, str, int], list[_Node]] = {}
+    holes: dict[tuple[str, str, int], tuple[str, tuple[float, float], Pad]] = {}
     pad_nodes: set[_Node] = set()
     internal_edges: set[_GraphEdge] = set()
     for joint in cap_joints:
@@ -3278,7 +3317,10 @@ def _build_graph(
                         (fp.position[0] + offset[0], fp.position[1] + offset[1])
                     )
             graph.item_nodes[id(pad)] = set(nodes)
-            pad_contacts[(component_id, pad.number, occurrence)] = nodes
+            pad_key = (component_id, pad.number, occurrence)
+            pad_contacts[pad_key] = nodes
+            if pad.type == "thru_hole":
+                holes[pad_key] = (f"{component_id}.{pad.number}", _pad_centre(fp, pad), pad)
             pad_nodes.update(nodes)
 
     # Count contacts at the original via coordinates. A shared pad hub can
@@ -3306,7 +3348,10 @@ def _build_graph(
     for key, nodes in pad_contacts.items():
         hubs = {root(node) for node in nodes}
         if len(hubs) == 1:
-            graph.pads[key] = hubs.pop()
+            hub = hubs.pop()
+            graph.pads[key] = hub
+            if key in holes:
+                graph.plated_pads.setdefault(hub, []).append(holes[key])
     for a, b, edge in edges:
         ra, rb = root(a), root(b)
         edge.ends, edge.roots = (a, b), (ra, rb)
@@ -5292,7 +5337,7 @@ def _step_spans(steps: Sequence[tuple[_Node, _Node, _GraphEdge]]) -> tuple[Trave
     """
     out: list[TraversedSpan] = []
     for step in steps:
-        spans, _ = _route_traversal([step])
+        spans, _, _, _ = _route_traversal([step])
         if spans:
             out.extend(spans)
         elif step[2].segment is not None and step[2].ends is None:
@@ -6249,10 +6294,24 @@ def resolve_current_path(
         joint for joint in cap_joints if id(joint.first) in on_path and id(joint.second) in on_path
     )
     path_segments = [piece for s in path_segments for piece in partial_spans.get(id(s), (s,))]
-    traversal, barrel_hops = _route_traversal(route_steps)
+    traversal, barrel_hops, pad_changes, pad_reason = _route_traversal(route_steps, adjacency)
+    if pad_reason:
+        return PathResolution(
+            spec=spec, status=STATUS_AMBIGUOUS, source=source, sink=sink, reason=pad_reason
+        )
     layer_changes = _layer_changes(
         pcb, spec.net_name, path_segments, [*arrays, *on_path_groups], design_rules
     )
+    if pad_changes:
+        stations = {pos: i for i, (pos, _, _) in enumerate(barrel_hops)}
+        layer_changes = tuple(
+            sorted(
+                (*layer_changes, *pad_changes),
+                key=lambda change: min(
+                    (stations.get(v[0], len(stations)) for v in change.vias), default=len(stations)
+                ),
+            )
+        )
     return PathResolution(
         spec=spec,
         status=STATUS_RESOLVED,
