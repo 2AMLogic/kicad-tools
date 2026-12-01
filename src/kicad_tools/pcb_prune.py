@@ -2436,6 +2436,66 @@ def _plan_net(
     simplify: bool = False,
     net_name: str = "",
 ) -> NetPlan:
+    """Plan one net's cuts, snaps and stubs.
+
+    Issue #11360: the loop pass may cut a pad-centre stub the snap pass below
+    then re-ties -- the plan removes and re-adds the same copper, so the file
+    never settles (``cleanup_copper`` runs out of passes).  A stub queued for
+    a segment the same plan removes is kept instead: the net is replanned with
+    that segment protected, so the snap pass sees it present and queues nothing.
+    """
+    while True:
+        plan = _plan_net_once(
+            model,
+            net_number,
+            declared=declared,
+            wide=wide,
+            required=required,
+            zones=zones,
+            simplify=simplify,
+            net_name=net_name,
+        )
+        removed = set(plan.remove)
+        clash = [
+            k
+            for k, node in enumerate(model.nodes)
+            if node.kind == "seg"
+            and node.index in removed
+            and any(_node_is_stub(node, stub) for stub in plan.stubs)
+        ]
+        if not clash:
+            return plan
+        for k in clash:
+            model.hard_protected[k] = model.protected[k] = True
+
+
+def _node_is_stub(
+    node: _Node, stub: tuple[str, tuple[float, float], tuple[float, float], float]
+) -> bool:
+    """True when segment ``node`` is exactly the stub ``(layer, a, b, width)``, either way round."""
+    layer, a, b, width = stub
+    if (
+        node.kind != "seg"
+        or layer not in node.layers
+        or abs(node.radius * 2.0 - width) > CENTRE_TOL
+    ):
+        return False
+    return (math.dist(node.a, a) <= CENTRE_TOL and math.dist(node.b, b) <= CENTRE_TOL) or (
+        math.dist(node.a, b) <= CENTRE_TOL and math.dist(node.b, a) <= CENTRE_TOL
+    )
+
+
+def _plan_net_once(
+    model: _NetModel,
+    net_number: int,
+    *,
+    declared: bool = False,
+    wide: float = DEFAULT_WIDE_MM,
+    required: Required = 0.0,
+    zones: Sequence[PadMaskZone] = (),
+    simplify: bool = False,
+    net_name: str = "",
+) -> NetPlan:
     plan = NetPlan(net_number=net_number)
     baseline = model.partition(set())
     removed: set[int] = set()

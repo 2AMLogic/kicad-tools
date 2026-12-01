@@ -726,6 +726,14 @@ def _pad_violations_grew(
     return any(after.get(key, 0) > before.get(key, 0) for key in _protected_keys(after))
 
 
+def _segment_key(seg: Segment) -> tuple:
+    """Order- and orientation-insensitive identity of ``seg`` (Issue #8299)."""
+    p1 = (round(seg.x1, 6), round(seg.y1, 6))
+    p2 = (round(seg.x2, 6), round(seg.y2, 6))
+    a, b = (p1, p2) if p1 <= p2 else (p2, p1)
+    return (seg.net, seg.layer, round(seg.width, 6), a, b)
+
+
 def _segment_multiset(segs: list[Segment]) -> Counter:
     """Order- and orientation-insensitive multiset of ``segs`` (Issue #8299).
 
@@ -735,10 +743,7 @@ def _segment_multiset(segs: list[Segment]) -> Counter:
     """
     keys: Counter = Counter()
     for seg in segs:
-        p1 = (round(seg.x1, 6), round(seg.y1, 6))
-        p2 = (round(seg.x2, 6), round(seg.y2, 6))
-        a, b = (p1, p2) if p1 <= p2 else (p2, p1)
-        keys[(seg.net, seg.layer, round(seg.width, 6), a, b)] += 1
+        keys[_segment_key(seg)] += 1
     return keys
 
 
@@ -1060,13 +1065,21 @@ def _changed_regions(
     Returns ``(removed_indices_into_before, added_segments)`` per region.
     Changed items (segments only in ``before`` or only in ``after``) are
     grouped when they touch on the same layer; regions are ordered by their
-    first removed segment's position in ``before`` (file order).
+    first removed segment's position in ``before`` (file order).  A segment
+    is unchanged -- and in no region -- whichever way it points
+    (Issue #11360): ``optimize_segments`` hands chains back in
+    ``sort_into_chains`` orientation, and counting a reversed-but-identical
+    segment as removed-and-re-added let the salvage keep a geometry-neutral
+    region as an edit, so the net left the guard re-oriented and the
+    optimizer never reached a fixed point.
     """
     remaining = list(after)
     removed: list[int] = []
     for i, s in enumerate(before):
-        if s in remaining:
-            remaining.remove(s)
+        key = _segment_key(s)
+        match = next((j for j, t in enumerate(remaining) if _segment_key(t) == key), None)
+        if match is not None:
+            remaining.pop(match)
         else:
             removed.append(i)
     # ``remaining`` now holds the added segments (multiset difference).

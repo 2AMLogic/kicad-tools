@@ -2200,6 +2200,30 @@ def test_prune_converges_on_sub_tenth_mm_in_pad_segments(tmp_path, shape, length
         pcb.save(p)
 
 
+def test_prune_keeps_the_pad_centre_stub_it_added_11360(tmp_path):
+    """Issue #11360: a 45-degree track ending off-centre inside its pad gets a
+    stub from the pad centre (Board 02's D9.1 after optimize-traces).  The next
+    pass must not cut that stub as a redundant branch and re-add it in the same
+    plan -- an add/remove cycle whose file never settles."""
+    pads = [("A", 110, 100, 0.975, 1.4), ("B", 116.85, 108.0)]
+    segs = [
+        ((109.0375, 99.5), (109.5375, 99.5)),
+        ((109.5375, 99.5), (116.85, 106.8125)),
+        ((116.85, 106.8125), (116.85, 108.0)),
+    ]
+    p = _board(tmp_path, pads, segs, vias=[(109.0375, 99.5)])
+    pcb, res = _run(p)
+    assert res.stats.get("stubs_added") == 1
+    pcb.save(p)
+    settled = _keys(pcb)
+    assert len(settled) == 4
+    for _ in range(2):
+        pcb, res = _run(p)
+        assert res.accepted == []
+        assert _keys(pcb) == settled
+        pcb.save(p)
+
+
 def test_only_the_missing_stub_piece_is_queued(tmp_path):
     from kicad_tools.pcb_prune import plan_prune
 
