@@ -851,6 +851,13 @@ def _add_creepage_parser(subparsers) -> None:
             "Requires --standard (and --pollution-degree)."
         ),
     )
+    creepage_parser.add_argument(
+        "--open-shunt-faults",
+        metavar="FILE",
+        help="Check declared open-element polarities of four-terminal shunts against their "
+        "schematic, routed copper and comparison nets. Requires --standard and "
+        "--pollution-degree. The creepage CLI reference documents the JSON format.",
+    )
     # Voltage-derived census membership (issue #4401): a high-|V| net whose
     # routing class is not HV must still enter the census.
     creepage_parser.add_argument(

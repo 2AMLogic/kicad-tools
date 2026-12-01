@@ -907,9 +907,38 @@ In `isolation.json`, each group names board nets. Each comparison expands to all
 {"groups":{"supply":["LINE","NEUTRAL"],"control":["GND"]},"comparisons":[["supply","control"]]}
 ```
 
+For an open four-terminal shunt, use `--open-shunt-faults FILE` with the routed PCB, `--standard` and `--pollution-degree`. Declare the two polarities independently. For each polarity, give the force pin and its Kelvin sense pin, their common fault potential, and the reference nets to measure. Include `<board edge>` to measure the edge at its stated reference voltage. A potential is a number in volts or an object with `min` and `max` in volts. The board edge takes a fixed potential.
+
+This example uses **synthetic 307 V fault inputs** to exercise RSH1 on the public Board 09. Save the declaration beside its schematic, or set `schematic` to a path relative to the declaration.
+
+```json
+{
+  "schematic": "usbc_pd_power.kicad_sch",
+  "shunts": [{
+    "ref": "RSH1",
+    "polarities": [
+      {"name": "input-side open", "force_pin": "1", "sense_pin": "2",
+       "sense_net": "/KELVIN_P", "fault_voltage_v": {"min": 0, "max": 307},
+       "compare_to_v": {"GND": 0, "<board edge>": 0}},
+      {"name": "output-side open", "force_pin": "4", "sense_pin": "3",
+       "sense_net": "/KELVIN_N", "fault_voltage_v": 307,
+       "compare_to_v": {"GND": 0, "<board edge>": 0}}
+    ]
+  }]
+}
+```
+
+```bash
+kct creepage usbc_pd_power.kicad_pcb --standard iec60664 --pollution-degree 2 \
+  --open-shunt-faults faults.json --format json
+```
+
+The report gives the schematic and PCB net for each pin. Optional `force_net` and `sense_net` check the caller's intended assignment. For each polarity, the checker verifies routed pad connectivity and reports gaps, governing voltages, requirements and copper or edge witnesses. An unresolved terminal or comparison makes that case return a failing gate. The other verified comparisons remain in the report. Ordinary current-path declarations supply no fault voltage.
+
 | Option | Effect |
 | --- | --- |
 | `--pair`, `--pair-groups` | Repeat either option. Explicit pairs come first, followed by group files in command-line order. Each unordered pair is measured once. The receipt names unresolved pairs and the command exits nonzero. |
+| `--open-shunt-faults` | Read the fault declaration from a JSON file. Evaluate each declared force/sense polarity against its comparison nets and optional board edge. The report includes both terminal bindings and a spacing census per polarity. |
 | `--net-class`, `--net-class-map` | Set the high-voltage class for the census (default `HV`) and optionally supply net-to-class assignments. |
 | `--min` | Set a creepage minimum in mm. When combined with a standard, the higher creepage requirement governs each pair. |
 | `--standard`, `--pollution-degree` | Select `iec60664` or `iec62368` and pollution degree 1, 2 or 3 for table-derived requirements. |

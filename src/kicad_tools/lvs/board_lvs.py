@@ -725,6 +725,13 @@ def compare_netlists(sch_path: str | Path, pcb_path: str | Path) -> LVSResult:
 
     sch_map = _schematic_pin_to_net(sch_path)
     pcb_map = _pcb_pin_to_net(pcb_path)
+    return compare_pin_bindings(sch_map, pcb_map)
+
+
+def compare_pin_bindings(
+    sch_map: dict[tuple[str, str], str | None], pcb_map: dict[tuple[str, str], str | None]
+) -> LVSResult:
+    """Compare extracted per-pin net identities using the board LVS alias and partition rules."""
 
     # --- Vacuity guard (issue #4681, mirroring the copper leg's #4005
     #     guard): when the PCB side supplies **zero** net bindings — every
