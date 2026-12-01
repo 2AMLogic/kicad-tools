@@ -71,6 +71,73 @@ def test_opt_in_and_resources_and_artifact_retention():
     assert artifact["with"]["path"] == "${{ runner.temp }}/native-observer/"
 
 
+def test_bulk_shards_retain_timings_and_gate_the_release_check():
+    assert JOB["strategy"] == {"fail-fast": False, "matrix": {"shard": [1, 2]}}
+    assert JOB["env"]["KCT_BULK_SHARD"] == "${{ matrix.shard }}"
+    steps = {s.get("name"): s for s in JOB["steps"]}
+    assert "if" not in steps["Run tests"]
+    serial_steps = {"Run clearance conformance corpus", *GROUPS.values()} - {"Run tests"}
+    for name in serial_steps:
+        assert steps[name]["if"] in ("matrix.shard == 1", "matrix.shard == 2")
+    for name in ("Retain test timings", "Retain native workload observations"):
+        assert "${{ matrix.shard }}" in steps[name]["with"]["name"]
+    assert steps["Retain test timings"]["if"] == "${{ always() }}"
+    gate = WORKFLOW["jobs"]["test-result"]
+    assert gate["name"] == "Test" and gate["needs"] == "test"
+    assert gate["if"] == "${{ always() && needs.test.result != 'skipped' }}"
+    check = gate["steps"][0]
+    assert check["env"]["SHARD_RESULT"] == "${{ needs.test.result }}"
+    for result in ("success", "failure", "cancelled"):
+        proc = subprocess.run(["bash", "-c", check["run"]], env={"SHARD_RESULT": result})
+        assert (proc.returncode == 0) == (result == "success")
+
+
+def test_bulk_shards_partition_the_collection_and_preserve_cross_module_groups(tmp_path):
+    for index in range(6):
+        (tmp_path / f"test_module_{index}.py").write_text(
+            "import pytest\n"
+            "def test_first(): pass\n"
+            "def test_second(): pass\n"
+            "@pytest.mark.xdist_group(name='shared_fixture')\n"
+            "def test_shared(): pass\n"
+        )
+    config = tmp_path / "pytest.ini"
+    config.write_text("[pytest]\nmarkers = xdist_group(name)\n")
+
+    def collect(*args):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-m",
+                "pytest",
+                "-p",
+                "tests.ci_bulk_shard",
+                "-c",
+                str(config),
+                "--collect-only",
+                "-q",
+                *args,
+                str(tmp_path),
+            ],
+            cwd=ROOT,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return {line for line in result.stdout.splitlines() if "::test_" in line}
+
+    full = collect()
+    first = collect("--bulk-shard", "1")
+    second = collect("--bulk-shard", "2")
+    assert len(full) == 18 and first and second
+    assert first.isdisjoint(second) and first | second == full
+    shared = {node for node in full if node.endswith("::test_shared")}
+    assert len(shared) == 6 and (shared <= first or shared <= second)
+    for node in full:
+        if node.endswith("::test_first"):
+            assert (node in first) == (node.replace("::test_first", "::test_second") in first)
+
+
 def test_board05_recipe_staging_group_and_timeout():
     from tests import test_board05_recipe_dru_reproduces_8357 as recipe
 
@@ -259,6 +326,7 @@ def test_existing_workflow_command_and_failure_propagation(tmp_path, group, boar
         RUNNER_TEMP=str(tmp_path),
         KCT_NATIVE_DIAGNOSTICS="false",
         BOARD_07_CI_ENABLED=board07,
+        KCT_BULK_SHARD="2",
     )
     result = subprocess.run(
         ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", step["run"]],
@@ -325,7 +393,11 @@ def test_existing_workflow_command_and_failure_propagation(tmp_path, group, boar
         ],
         "bulk": [
             "run",
+            "python",
+            "-m",
             "pytest",
+            "-p",
+            "tests.ci_bulk_shard",
             "-n",
             "auto",
             "--dist",
@@ -369,8 +441,10 @@ def test_existing_workflow_command_and_failure_propagation(tmp_path, group, boar
             ],
             # Issue #9340: the shared script owns the selection; the workflow
             # step forwards the artifact path, which lands last.
+            "--bulk-shard",
+            "2",
             "--junitxml",
-            str(tmp_path / "junit/bulk.xml"),
+            str(tmp_path / "junit/bulk-2.xml"),
         ],
         "extended": [
             "run",
@@ -392,8 +466,10 @@ def test_existing_workflow_command_and_failure_propagation(tmp_path, group, boar
     }[group]
     if group == "bulk" and board07 != "true":
         # The conditional ignore sits with the script's own ignore list,
-        # before the workflow-forwarded junitxml pair.
-        expected.insert(-2, "--ignore=tests/test_board_07_matchgroup_test.py")
+        # before the workflow-forwarded shard and JUnit arguments.
+        expected.insert(
+            expected.index("--bulk-shard"), "--ignore=tests/test_board_07_matchgroup_test.py"
+        )
     assert actual == expected
     assert not (tmp_path / "native-observer").exists()
 
