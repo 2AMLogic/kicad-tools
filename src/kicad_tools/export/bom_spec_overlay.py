@@ -34,6 +34,7 @@ class AssemblySpecErrors:
     tolerance_upper: str | None = None
     slot_tolerance: str | None = None
     pitch_tolerance: str | None = None
+    hole_position: str | None = None
     lead_pitch: dict[int, str] = field(default_factory=dict)
     mounting: dict[int, str] = field(default_factory=dict)
     guarantees: dict[str, str] = field(default_factory=dict)
@@ -71,6 +72,10 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
         dropped_no_lead: set[int] = set()
         for error in exc.errors():
             loc = error["loc"]
+            if loc[:3] == ("requirements", "manufacturing", "hole_position_tolerance"):
+                data["requirements"]["manufacturing"].pop("hole_position_tolerance", None)
+                errors.hole_position = f"invalid hole_position_tolerance: {error['msg']}"
+                continue
             if loc[:3] == ("requirements", "manufacturing", "finished_slot_tolerance"):
                 data["requirements"]["manufacturing"].pop("finished_slot_tolerance", None)
                 errors.slot_tolerance = f"invalid finished_slot_tolerance: {error['msg']}"
@@ -226,26 +231,40 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
 _REF_RE = re.compile(r"^([A-Za-z]+)(\d+)([A-Za-z]*)$")
 
 
-def expand_ref_range(ref_spec: str, *, preserve_spelling: bool = False) -> list[str]:
-    """Expand a reference designator or dash-separated range.
+def expand_ref_range(
+    ref_spec: str, *, preserve_spelling: bool = False, allow_groups: bool = True
+) -> list[str]:
+    """Expand reference groups and ranges, preserving their first occurrence.
 
     Examples::
 
-        expand_ref_range("U1")        -> ["U1"]
-        expand_ref_range("Q1-Q4")     -> ["Q1", "Q2", "Q3", "Q4"]
-        expand_ref_range("Q1A-Q3A")   -> ["Q1A", "Q2A", "Q3A"]
-        expand_ref_range("Q09A-Q10A") -> ["Q09A", "Q10A"]
-        expand_ref_range("Q01A-Q1A")  -> ["Q01A-Q1A"]  (mixed spelling: literal)
-        expand_ref_range("R01-R02")   -> ["R1", "R2"]
-        expand_ref_range("R10-R12")   -> ["R10", "R11", "R12"]
+        expand_ref_range("U1")              -> ["U1"]
+        expand_ref_range("Q1-Q4")           -> ["Q1", "Q2", "Q3", "Q4"]
+        expand_ref_range("Q1A-Q3A")         -> ["Q1A", "Q2A", "Q3A"]
+        expand_ref_range("Q09A-Q10A")       -> ["Q09A", "Q10A"]
+        expand_ref_range("Q01A-Q1A")        -> ["Q01A-Q1A"]  (mixed spelling: literal)
+        expand_ref_range("R01-R02")         -> ["R1", "R2"]
+        expand_ref_range("R10-R12")         -> ["R10", "R11", "R12"]
+        expand_ref_range("R30,R32,R36-R38") -> ["R30", "R32", "R36", "R37", "R38"]
+        expand_ref_range("R1,,R4,")         -> ["R1", "R4"]
 
-    If the string cannot be parsed as a range it is returned as-is in a
-    single-element list.
+    Empty comma-separated members are skipped unless all members are empty.
+    A range that cannot be parsed selects its literal spelling.
+    Callers that accept only a single selector can disable comma grouping.
 
     With ``preserve_spelling=True`` unsuffixed ranges keep the starting digit
     width as well (``TP01-TP02`` -> ``["TP01", "TP02"]``), so the expansion
     names the literal designators written, never their normalised forms.
     """
+    if allow_groups and "," in ref_spec:
+        refs: dict[str, None] = {}
+        for member in ref_spec.split(","):
+            if not member.strip():
+                continue
+            for ref in expand_ref_range(member, preserve_spelling=preserve_spelling):
+                refs[ref] = None
+        return list(refs) if refs else [ref_spec.strip()]
+
     if "-" not in ref_spec:
         return [ref_spec.strip()]
 

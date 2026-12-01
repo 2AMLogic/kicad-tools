@@ -1884,6 +1884,25 @@ class TestPreflightLeadFit:
                 f"{bad_ref} pad 1: no matching plated through-hole pad on PCB"
             ]
 
+    def test_no_lead_does_not_expand_a_comma_separated_bom_selector(self, tmp_path):
+        selector = "TP01-TP02,TP01"
+        pcb = _create_pcb_with_lead_pads(
+            tmp_path,
+            {ref: [_tht_pad("1", 1.00)] for ref in ("TP1", "TP2", "TP01", "TP02")},
+        )
+        _write_lead_spec(
+            tmp_path,
+            "",
+            _LEAD_FIT_TOLERANCE_YAML,
+            no_lead=f"  - ref: '{selector}'\n    pad: 1\n    source: published test plan\n",
+        )
+        result = _run_lead_fit(pcb)
+        assert result.data["summary"]["no_lead"] == 0
+        assert result.data["summary"]["unassessed"] == 4
+        assert result.data["no_lead_pads_not_applied"] == [
+            f"{selector} pad 1: no matching plated through-hole pad on PCB"
+        ]
+
     def test_no_lead_range_preserves_literal_zero_padded_spelling(self, tmp_path):
         """TP01-TP02 covers TP01/TP02 only; a board with TP1/TP2 reports the declaration missing."""
         source = "test plan section 3"
@@ -3612,6 +3631,34 @@ def _round_pad_pair(*, pad2_height: float = 1.50) -> list[str]:
     ]
 
 
+_SOT23_LIB_ID = "Package_TO_SOT_SMD:SOT-23"
+
+
+def _sot23_pads() -> list[str]:
+    """Three copper SMD pads of a SOT-23 (a multi-pad part no drawing covers)."""
+    return [
+        _smd_chip_pad("1", -0.95, 1.1, 0.6, 0.7),
+        _smd_chip_pad("2", 0.95, 1.1, 0.6, 0.7),
+        _smd_chip_pad("3", 0.0, -1.1, 0.6, 0.7),
+    ]
+
+
+def _hybrid_tht_footprint(ref: str) -> dict:
+    """A through-hole connector with two numbered pins beside three SMD shield pads."""
+    return {
+        "ref": ref,
+        "lib_id": "Connector:USB_A",
+        "attr": "through_hole",
+        "pads": [
+            _tht_pad_at("1", 1.0, 0.0),
+            _tht_pad_at("2", 1.0, 2.5),
+            _smd_chip_pad("S1", -4.0, 0.0, 1.2, 1.8),
+            _smd_chip_pad("S2", 4.0, 0.0, 1.2, 1.8),
+            _smd_chip_pad("S3", 0.0, 5.0, 1.2, 1.8),
+        ],
+    }
+
+
 def _create_pcb_with_smd_footprints(
     directory: Path,
     footprints: list[dict],
@@ -3701,6 +3748,20 @@ def _run_smd_land_pattern(pcb_path: Path, *, manufacturer: str = "jlcpcb"):
 
 class TestPreflightSmdLandPattern:
     """MPN-specific two-terminal SMD land-pattern checks (Issue #10505)."""
+
+    @pytest.mark.parametrize("selector", ["R40,R42", "R40,R42,"])
+    def test_discrete_reference_group_assigns_only_the_listed_lands(self, tmp_path, selector):
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [{"ref": ref, "pads": _stackpole_rhc2512_pads()} for ref in ("R40", "R41", "R42")],
+        )
+        _write_lead_spec(tmp_path, _STACKPOLE_RHC2512_YAML.replace("R40-R41", selector))
+        result = _run_smd_land_pattern(pcb)
+        assert {c["reference"]: c["status"] for c in result.data["components"]} == {
+            "R40": "pass",
+            "R41": "unassessed",
+            "R42": "pass",
+        }
 
     def test_stock_2512_fails_and_is_invariant_to_rotation_and_back_flip(self, tmp_path):
         """Stock KiCad R_2512_6332Metric fails Stackpole RHC2512FT4K70 at 0, 90 and B.Cu."""
@@ -3996,19 +4057,28 @@ class TestPreflightSmdLandPattern:
         assert "axis-aligned" in by_ref["R41"]["reason"]
 
     def test_dnp_tht_and_multi_terminal_footprints_excluded(self, tmp_path):
-        """DNP, through-hole and >2-terminal SMD parts do not create chip findings."""
+        """DNP, through-hole and >2-terminal SMD parts do not create chip findings.
+
+        Excluded multi-pad parts also stay out of the land-coverage list: it
+        names the undeclared multi-pad SMD part and nothing else (Issue #11242).
+        """
         pcb = _create_pcb_with_smd_footprints(
             tmp_path,
             [
                 {"ref": "R40", "attr": "smd dnp", "pads": _stock_2512_pads()},
+                {"ref": "Q1", "lib_id": _SOT23_LIB_ID, "pads": _sot23_pads()},
+                {"ref": "Q2", "lib_id": _SOT23_LIB_ID, "attr": "smd dnp", "pads": _sot23_pads()},
                 {
-                    "ref": "Q1",
-                    "lib_id": "Package_TO_SOT_SMD:SOT-23",
-                    "pads": [
-                        _smd_chip_pad("1", -0.95, 1.1, 0.6, 0.7),
-                        _smd_chip_pad("2", 0.95, 1.1, 0.6, 0.7),
-                        _smd_chip_pad("3", 0.0, -1.1, 0.6, 0.7),
-                    ],
+                    "ref": "Q3",
+                    "lib_id": _SOT23_LIB_ID,
+                    "attr": "smd board_only",
+                    "pads": _sot23_pads(),
+                },
+                {
+                    "ref": "Q4",
+                    "lib_id": _SOT23_LIB_ID,
+                    "attr": "smd exclude_from_bom",
+                    "pads": _sot23_pads(),
                 },
                 {
                     "ref": "J1",
@@ -4016,6 +4086,7 @@ class TestPreflightSmdLandPattern:
                     "attr": "through_hole",
                     "pads": [_tht_pad("1", 1.0), _tht_pad("2", 1.0)],
                 },
+                _hybrid_tht_footprint("J2"),
             ],
         )
         _write_lead_spec(tmp_path, _STACKPOLE_RHC2512_YAML)
@@ -4024,6 +4095,54 @@ class TestPreflightSmdLandPattern:
 
         assert result.status == "OK"
         assert result.data["components"] == []
+        assert result.data["undeclared_multi_pad_references"] == ["Q1"]
+        assert (
+            result.message == "No SMD land patterns assessed. "
+            "1 multi-pad SMD component(s) had no applicable land-pattern declaration"
+        )
+
+    @pytest.mark.parametrize(
+        "footprint",
+        [
+            pytest.param(
+                {"ref": "Q1", "lib_id": _SOT23_LIB_ID, "attr": "smd dnp", "pads": _sot23_pads()},
+                id="dnp",
+            ),
+            pytest.param(
+                {
+                    "ref": "Q2",
+                    "lib_id": _SOT23_LIB_ID,
+                    "attr": "smd board_only",
+                    "pads": _sot23_pads(),
+                },
+                id="board_only",
+            ),
+            pytest.param(
+                {
+                    "ref": "Q3",
+                    "lib_id": _SOT23_LIB_ID,
+                    "attr": "smd exclude_from_bom",
+                    "pads": _sot23_pads(),
+                },
+                id="exclude_from_bom",
+            ),
+            pytest.param(_hybrid_tht_footprint("J1"), id="through_hole"),
+        ],
+    )
+    def test_excluded_multi_pad_footprint_adds_no_land_coverage_entry(self, tmp_path, footprint):
+        """An excluded multi-pad part on its own leaves the coverage list key absent."""
+        pcb = _create_pcb_with_smd_footprints(tmp_path, [footprint])
+        _write_lead_spec(tmp_path, _STACKPOLE_RHC2512_YAML)
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "OK"
+        assert result.data["components"] == []
+        assert "undeclared_multi_pad_references" not in result.data
+        assert (
+            result.message
+            == "No populated two-terminal SMD chips; SMD land-pattern check not applicable"
+        )
 
     @pytest.mark.parametrize(("delta", "expected_status"), [(0.001, "pass"), (0.002, "fail")])
     def test_numerical_comparison_precision_boundary(self, tmp_path, delta, expected_status):
@@ -6783,6 +6902,34 @@ class TestPreflightERC:
         )
         assert checker._check_erc().status == "OK"
 
+    # -- Issue #11225: exclusions in a text report -------------------------------
+
+    @pytest.mark.parametrize(
+        ("severity_line", "status", "message"),
+        [
+            ("    ; error (excluded)", "OK", "ERC: 0 errors, 0 warnings"),
+            ("    ; warning (excluded)", "OK", "ERC: 0 errors, 0 warnings"),
+            ("    ; error", "FAIL", "ERC has 1 error(s)"),
+            ("    ; warning", "WARN", "ERC passed with 1 warning(s)"),
+        ],
+    )
+    def test_text_report_exclusions(self, tmp_path, severity_line, status, message):
+        """kicad-cli marks an excluded entry by suffixing its severity line."""
+        report = tmp_path / "erc_report.rpt"
+        report.write_text(
+            "ERC report (2026-12-01T02:53:33, Encoding UTF8)\n"
+            "Report includes: Errors, Warnings, Exclusions\n"
+            "\n"
+            "***** Sheet /\n"
+            "[footprint_link_issues]: Footprint link issue\n"
+            f"{severity_line}\n"
+            "    @(25.40 mm, 160.02 mm): Symbol J1 [Conn_01x02]\n"
+        )
+
+        result = self._erc(tmp_path, "board.kicad_sch", report)
+
+        assert (result.status, result.message) == (status, message), result
+
 
 # ---------------------------------------------------------------------------
 # PreflightChecker -- BOM/PCB match severity
@@ -8241,6 +8388,89 @@ class TestPairedLeadPitch:
         )
         assert r.status == "WARN" and "distinct" in r.details
         assert {p["reference"] for p in r.data["pairs"]} == {"C1", "C2"}
+
+    @pytest.mark.parametrize(
+        ("geometry", "hole", "expected_status", "low", "high"),
+        [
+            ("per_axis", 1.65, "WARN", 7.35, (7.65**2 + 0.15**2) ** 0.5),
+            ("radial", 1.65, "WARN", 7.35, 7.65),
+            ("per_axis", 1.57, "FAIL", 7.35, (7.65**2 + 0.15**2) ** 0.5),
+        ],
+    )
+    def test_per_hole_position_model(self, tmp_path, geometry, hole, expected_status, low, high):
+        order = _snap_in_order_yaml(pitch_mm=None) + (
+            f"    hole_position_tolerance: {{geometry: {geometry}, maximum_mm: 0.075, source: drill drawing}}\n"
+        )
+        r = self.check(
+            tmp_path, [_tht_pad_at("1", hole, 0), _tht_pad_at("2", hole, 7.5)], order=order
+        )
+        row = r.data["pairs"][0]
+        assert r.status == expected_status
+        assert row["fabricated"]["status"] == "unassessed"
+        screen = row["position_model"]
+        assert screen["bound"]["source"] == "drill drawing"
+        assert screen["hole_pitch_interval_mm"] == pytest.approx([low, high])
+        assert screen["pitch_margin_mm"] == pytest.approx(hole - 0.08 - 0.85 - (high - 7))
+        assert screen["status"] == ("fail" if expected_status == "FAIL" else "pass")
+
+    def test_rotated_per_axis_model(self, tmp_path):
+        from math import sqrt
+
+        order = _snap_in_order_yaml(pitch_mm=None) + (
+            "    hole_position_tolerance: {geometry: per_axis, maximum_mm: 0.075, source: drill drawing}\n"
+        )
+        self.check(tmp_path, [_tht_pad_at("1", 1.65, 0), _tht_pad_at("2", 1.65, 7.5)], order=order)
+        pcb = tmp_path / "board.kicad_pcb"
+        original = pcb.read_text()
+        assert "(at 10.0 25)" in original
+        pcb.write_text(original.replace("(at 10.0 25)", "(at 10.0 25 45)"))
+        checker = PreflightChecker(
+            pcb_path=pcb, config=PreflightConfig(skip_drc=True, skip_erc=True)
+        )
+        row = _find_result(checker.run_all(), "assembly_lead_pitch").data["pairs"][0]
+        assert row["position_model"]["hole_pitch_interval_mm"] == pytest.approx(
+            [7.5 - sqrt(2) * 0.15, 7.5 + sqrt(2) * 0.15]
+        )
+
+    def test_malformed_position_model_keeps_existing_hole_findings(self, tmp_path):
+        order = _snap_in_order_yaml(pitch_mm=None) + (
+            "    hole_position_tolerance: {geometry: ambiguous, maximum_mm: 0.075, source: drill drawing}\n"
+        )
+        r = self.check(
+            tmp_path, [_tht_pad_at("1", 1.2, 0), _tht_pad_at("2", 1.2, 7.5)], order=order
+        )
+        row = r.data["pairs"][0]
+        assert r.status == "FAIL" and row["nominal"]["status"] == "fail"
+        assert row["position_model"]["status"] == "unassessed"
+        assert "invalid hole_position_tolerance" in row["position_model"]["reason"]
+
+    @pytest.mark.parametrize(
+        "order",
+        [
+            _snap_in_order_yaml(pitch_mm=None).replace("target_fab: jlcpcb", "target_fab: pcbway"),
+            _snap_in_order_yaml(pitch_mm=None).replace("    target_fab: jlcpcb\n", ""),
+            "    target_fab: jlcpcb\n",
+        ],
+    )
+    def test_position_model_requires_applicable_order_and_diameter(self, tmp_path, order):
+        order += "    hole_position_tolerance: {geometry: radial, maximum_mm: 0.075, source: drill drawing}\n"
+        r = self.check(
+            tmp_path, [_tht_pad_at("1", 1.65, 0), _tht_pad_at("2", 1.65, 7.5)], order=order
+        )
+        row = r.data["pairs"][0]
+        assert row["position_model"]["status"] == "unassessed"
+        assert row["nominal"]["status"] == "pass"
+
+    def test_position_model_does_not_supersede_direct_pitch(self, tmp_path):
+        order = _snap_in_order_yaml(pitch_mm="0.05") + (
+            "    hole_position_tolerance: {geometry: radial, maximum_mm: 0.5, source: drill drawing}\n"
+        )
+        r = self.check(
+            tmp_path, [_tht_pad_at("1", 1.65, 0), _tht_pad_at("2", 1.65, 7.5)], order=order
+        )
+        row = r.data["pairs"][0]
+        assert r.status == "OK" and row["fabricated"]["status"] == "pass"
+        assert "position_model" not in row
 
     def test_tight_pitch_fails_even_without_finished_diameter(self, tmp_path):
         order = (

@@ -232,6 +232,20 @@ is its one accepted value, and anything else is rejected the same way.
 
 A bare JSON list of path objects (no ``"paths"`` wrapper) is also
 accepted.
+
+The object form also carries optional ``cases`` (Issue #10361),
+``trace_width_tolerance`` (Issue #10803) and ``measurements``
+(Issue #11165) sections; a sidecar without them parses, audits and
+re-emits exactly as before they existed. A ``measurements`` entry says
+what a shunt and its sense amplifier are declared to measure -- the
+*total* current through a force pad, or one named *branch* alone -- and
+:func:`analyze_measurements` reports what that claim rests on: another
+declared branch reaching the same pad with no exclusive operating state
+declared for it is a topological ambiguity, an ``exclusive_with`` entry
+without a justification or aimed at a path that does not reach the pad is
+missing evidence, and a ``total`` simply lists its expected contributors.
+Nothing is inferred: polarity and operating state are the project's to
+declare, and no measurement finding is ever a trace ampacity finding.
 """
 
 from __future__ import annotations
@@ -268,13 +282,23 @@ if TYPE_CHECKING:
 __all__ = [
     "BRANCH_CHECK_CONSERVATIVE",
     "CURRENT_PATHS_SIDECAR_BASENAME",
+    "EXCLUSIVE_STATE_DECLARED",
+    "MEASUREMENT_BRANCH",
+    "MEASUREMENT_TOTAL",
+    "MEASUREMENT_UNEVALUABLE",
+    "MISSING_OPERATING_STATE_EVIDENCE",
+    "SHARED_SHUNT_AMBIGUITY",
     "THERMAL_BASIS_CONTINUOUS",
     "THERMAL_BASIS_PEAK_AS_CONTINUOUS",
     "THERMAL_BASIS_RMS",
+    "TOTAL_CURRENT",
     "BranchProof",
     "CurrentPathAudit",
     "CurrentPathSidecar",
     "CurrentPathSpec",
+    "ExclusiveWith",
+    "MeasurementFinding",
+    "MeasurementSpec",
     "OperatingCase",
     "PathEndpoint",
     "PathResolution",
@@ -287,6 +311,7 @@ __all__ = [
     "MinimumWidth",
     "ViaRowGeometry",
     "ViaRowRail",
+    "analyze_measurements",
     "audit_current_paths",
     "current_paths_sidecar_candidates",
     "describe_witness",
@@ -848,6 +873,222 @@ def _parse_trace_width_tolerance_overrides(raw: object) -> TraceWidthToleranceOv
     return TraceWidthToleranceOverrides(default=default, trace_classes=trace_classes)
 
 
+# ---------------------------------------------------------------------------
+# Shunt measurements (Issue #11165)
+# ---------------------------------------------------------------------------
+#
+# A declared path says which copper a branch is. It cannot say what a sense
+# measurement *means*. When two independently switched branches terminate on
+# one shunt force pad, a control design that reads that shunt as "bank 3
+# current" is wrong whenever bank 4 conducts, and no wiring report can infer
+# the operating state that would make the reading true (a DC model of the
+# reported case showed ~0.82 A of apparent discharge through the shunt while
+# an independent probe in the unplugged branch measured under 1 uA). So the
+# project declares the meaning, and the check reports what the declaration
+# rests on. Nothing here infers polarity or an operating state, sizes copper,
+# or judges the sense tap's geometry: a measurement finding is about
+# topology and evidence, never about trace ampacity.
+
+#: Allowed ``quantity`` values of a :class:`MeasurementSpec`.
+MEASUREMENT_TOTAL = "total"
+MEASUREMENT_BRANCH = "branch"
+MEASUREMENT_QUANTITIES = (MEASUREMENT_TOTAL, MEASUREMENT_BRANCH)
+
+#: What a measurement finding is about (the ``measurement_kind`` of its
+#: ``path_ampacity`` finding). A label only -- never part of the finding's
+#: key, so waiver identity is unaffected.
+#:
+#: :data:`SHARED_SHUNT_AMBIGUITY`: a ``branch`` claim on a force pad another
+#: declared path also reaches, with no declared exclusive state for it. The
+#: problem is topology: the author may not know the other branch exists.
+#: :data:`MISSING_OPERATING_STATE_EVIDENCE`: an ``exclusive_with`` entry that
+#: names an unknown or non-reaching path, or carries no justification. The
+#: author accounted for the other branch; what is missing is the evidence.
+#: :data:`MEASUREMENT_UNEVALUABLE`: the declaration cannot be judged at all
+#: (unknown ``branch``, a shunt or sense pad that does not resolve).
+#: :data:`TOTAL_CURRENT` and :data:`EXCLUSIVE_STATE_DECLARED`: the passing
+#: records -- which paths a ``total`` expects, and which declared exclusive
+#: state a ``branch`` claim was accepted on.
+SHARED_SHUNT_AMBIGUITY = "shared_shunt_ambiguity"
+MISSING_OPERATING_STATE_EVIDENCE = "missing_operating_state_evidence"
+MEASUREMENT_UNEVALUABLE = "measurement_unevaluable"
+TOTAL_CURRENT = "total_current"
+EXCLUSIVE_STATE_DECLARED = "exclusive_state_declared"
+
+
+@dataclass(frozen=True)
+class ExclusiveWith:
+    """One declared mutually exclusive operating state of a branch measurement.
+
+    Attributes:
+        path: Name of the declared :class:`CurrentPathSpec` that never
+            conducts while the measured branch does. Never validated at
+            parse time -- an unknown, shared or non-reaching reference is a
+            visible finding of the check, not a silent skip.
+        justification: Why the two paths cannot conduct together. Free text;
+            a blank justification is reported as missing evidence and never
+            accepted as a waiver.
+    """
+
+    path: str
+    justification: str
+
+    def to_dict(self) -> dict[str, object]:
+        return {"path": self.path, "justification": self.justification}
+
+    @classmethod
+    def from_dict(cls, data: object, where: str) -> ExclusiveWith:
+        if not isinstance(data, dict):
+            raise ValueError(f"{where}: 'exclusive_with' entry must be an object, got {data!r}")
+        path = data.get("path")
+        if not isinstance(path, str) or not path:
+            raise ValueError(f"{where}: 'exclusive_with' entry missing 'path'")
+        justification = data.get("justification", "")
+        if not isinstance(justification, str):
+            raise ValueError(
+                f"{where}: 'exclusive_with' entry for {path!r} has non-string "
+                f"'justification': {justification!r}"
+            )
+        return cls(path=path, justification=justification)
+
+
+@dataclass(frozen=True)
+class MeasurementSpec:
+    """What a shunt and its sense amplifier are declared to measure (Issue #11165).
+
+    Attributes:
+        name: Stable identifier used in findings.
+        shunt: The shunt's force pad every measured branch terminates on.
+        sense_ref: Reference of the sense amplifier whose inputs read the shunt.
+        sense_pads: That amplifier's two input pads. Declared for the record
+            and resolved for existence only: gain, range and Kelvin-tap
+            geometry are other checks's business.
+        quantity: :data:`MEASUREMENT_TOTAL` (the sum of every branch through
+            the shunt) or :data:`MEASUREMENT_BRANCH` (one named branch alone).
+        branch: The declared path a ``branch`` measurement reads; ``None``
+            for a ``total`` one.
+        exclusive_with: Declared operating states that keep every *other*
+            branch off the pad while the measured one conducts. Meaningful
+            only for a ``branch`` measurement.
+    """
+
+    name: str
+    shunt: PathEndpoint
+    sense_ref: str
+    sense_pads: tuple[str, str]
+    quantity: str
+    branch: str | None = None
+    exclusive_with: tuple[ExclusiveWith, ...] = ()
+
+    def __post_init__(self) -> None:
+        """Reject incoherent declarations at construction (fail closed).
+
+        A half-declared measurement reads like modeled intent while leaving
+        the checker to guess, so these are declaration errors the author can
+        fix, raised rather than reported as findings -- the same contract as
+        :meth:`CurrentPathSpec.__post_init__`.
+        """
+        if len(set(self.sense_pads)) != 2 or len(self.sense_pads) != 2:
+            raise ValueError(
+                f"current-paths measurement {self.name!r}: sense requires two distinct pads"
+            )
+        if self.quantity not in MEASUREMENT_QUANTITIES:
+            raise ValueError(
+                f"current-paths measurement {self.name!r}: 'quantity' must be one of "
+                f"{', '.join(MEASUREMENT_QUANTITIES)}, got {self.quantity!r}"
+            )
+        if self.quantity == MEASUREMENT_BRANCH and (
+            not isinstance(self.branch, str) or not self.branch
+        ):
+            raise ValueError(
+                f"current-paths measurement {self.name!r}: a 'branch' measurement needs a "
+                f"'branch' path name"
+            )
+        if self.quantity == MEASUREMENT_TOTAL and self.branch is not None:
+            raise ValueError(
+                f"current-paths measurement {self.name!r}: a 'total' measurement takes no 'branch'"
+            )
+        if self.quantity == MEASUREMENT_TOTAL and self.exclusive_with:
+            raise ValueError(
+                f"current-paths measurement {self.name!r}: a 'total' measurement takes no "
+                f"'exclusive_with'"
+            )
+        for entry in self.exclusive_with:
+            if entry.path == self.branch:
+                raise ValueError(
+                    f"current-paths measurement {self.name!r}: 'exclusive_with' entry names "
+                    f"{entry.path!r}, the branch this measurement reads; a path cannot be "
+                    f"declared mutually exclusive with itself"
+                )
+        names = [entry.path for entry in self.exclusive_with]
+        for path in sorted({p for p in names if names.count(p) > 1}):
+            raise ValueError(
+                f"current-paths measurement {self.name!r}: 'exclusive_with' names {path!r} "
+                f"more than once"
+            )
+
+    def to_dict(self) -> dict[str, object]:
+        data: dict[str, object] = {
+            "name": self.name,
+            "shunt": self.shunt.to_dict(),
+            "sense": {"ref": self.sense_ref, "pads": list(self.sense_pads)},
+            "quantity": self.quantity,
+        }
+        if self.branch is not None:
+            data["branch"] = self.branch
+        if self.exclusive_with:
+            data["exclusive_with"] = [entry.to_dict() for entry in self.exclusive_with]
+        return data
+
+    @classmethod
+    def from_dict(cls, data: object) -> MeasurementSpec:
+        """Parse one ``measurements`` entry.
+
+        Extracts and type-checks each field; the cross-field coherence rules
+        live in :meth:`__post_init__`. A path *reference* that does not
+        resolve is left to the check, exactly like a case's contributions.
+        """
+        if not isinstance(data, dict):
+            raise ValueError(f"current-paths measurement must be an object, got {data!r}")
+        name = data.get("name")
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"current-paths measurement missing 'name': {data!r}")
+        where = f"current-paths measurement {name!r}"
+        shunt_data = data.get("shunt")
+        if not isinstance(shunt_data, dict):
+            raise ValueError(f"{where} needs a 'shunt' object with 'ref' and 'pad'")
+        sense_data = data.get("sense")
+        if not isinstance(sense_data, dict):
+            raise ValueError(f"{where} needs a 'sense' object with 'ref' and 'pads'")
+        sense_ref = sense_data.get("ref")
+        if not isinstance(sense_ref, str) or not sense_ref:
+            raise ValueError(f"{where}: 'sense' missing 'ref'")
+        raw_pads = sense_data.get("pads")
+        if (
+            not isinstance(raw_pads, list)
+            or len(raw_pads) != 2
+            or not all(isinstance(pad, str) and pad for pad in raw_pads)
+        ):
+            raise ValueError(f"{where}: 'sense.pads' must be exactly two 'pads' (a list of two)")
+        branch = data.get("branch")
+        if branch is not None and (not isinstance(branch, str) or not branch):
+            raise ValueError(f"{where}: 'branch' must be a non-empty path name, got {branch!r}")
+        raw_exclusive = data.get("exclusive_with")
+        if raw_exclusive is None:
+            raw_exclusive = []
+        if not isinstance(raw_exclusive, list):
+            raise ValueError(f"{where}: 'exclusive_with' must be a list")
+        return cls(
+            name=name,
+            shunt=PathEndpoint.from_dict(shunt_data),
+            sense_ref=sense_ref,
+            sense_pads=(raw_pads[0], raw_pads[1]),
+            quantity=cast(str, data.get("quantity")),
+            branch=branch,
+            exclusive_with=tuple(ExclusiveWith.from_dict(entry, where) for entry in raw_exclusive),
+        )
+
+
 @dataclass(frozen=True)
 class CurrentPathSidecar:
     """A parsed current-paths sidecar: declared paths plus optional sections."""
@@ -858,6 +1099,8 @@ class CurrentPathSidecar:
     trace_width_tolerances: TraceWidthToleranceOverrides = field(
         default_factory=TraceWidthToleranceOverrides
     )
+    # Issue #11165: what each shunt and sense amplifier is declared to measure.
+    measurements: list[MeasurementSpec] = field(default_factory=list)
 
 
 def parse_current_path_specs(data: object) -> list[CurrentPathSpec]:
@@ -889,6 +1132,25 @@ def parse_current_path_specs(data: object) -> list[CurrentPathSpec]:
     return specs
 
 
+class MeasurementDeclarationError(ValueError):
+    """A malformed shunt declaration blocks even an auto-discovered sidecar."""
+
+
+def _parse_measurements(raw: object) -> list[MeasurementSpec]:
+    if not isinstance(raw, list):
+        raise MeasurementDeclarationError("current-paths sidecar 'measurements' key must be a list")
+    try:
+        measurements = [MeasurementSpec.from_dict(entry) for entry in raw]
+    except ValueError as exc:
+        raise MeasurementDeclarationError(str(exc)) from exc
+    names = [measurement.name for measurement in measurements]
+    for name in sorted({n for n in names if names.count(n) > 1}):
+        raise MeasurementDeclarationError(
+            f"current-paths sidecar declares measurement {name!r} more than once"
+        )
+    return measurements
+
+
 def parse_current_path_sidecar(data: object) -> CurrentPathSidecar:
     """Parse already-loaded JSON into paths and optional operating cases.
 
@@ -897,8 +1159,16 @@ def parse_current_path_sidecar(data: object) -> CurrentPathSidecar:
     (Issue #10361). Duplicate case names are a declaration error. The
     optional ``trace_width_tolerance`` section (Issue #10803) holds an
     order-level ``default`` and per-``trace_classes`` overrides; a malformed
-    or unattributed entry is a declaration error.
+    or unattributed entry is a declaration error. The optional
+    ``measurements`` list (Issue #11165) says what each shunt and sense
+    amplifier is declared to measure; a structurally malformed measurement,
+    or a repeated measurement name, is a declaration error.
     """
+    measurements = (
+        _parse_measurements(data["measurements"])
+        if isinstance(data, dict) and "measurements" in data
+        else []
+    )
     specs = parse_current_path_specs(data)
     cases: list[OperatingCase] = []
     tolerances = TraceWidthToleranceOverrides()
@@ -913,7 +1183,12 @@ def parse_current_path_sidecar(data: object) -> CurrentPathSidecar:
                 raise ValueError(f"current-paths sidecar declares case {name!r} more than once")
         if data.get("trace_width_tolerance") is not None:
             tolerances = _parse_trace_width_tolerance_overrides(data["trace_width_tolerance"])
-    return CurrentPathSidecar(specs=specs, cases=cases, trace_width_tolerances=tolerances)
+    return CurrentPathSidecar(
+        specs=specs,
+        cases=cases,
+        trace_width_tolerances=tolerances,
+        measurements=measurements,
+    )
 
 
 def load_current_path_specs(path: str | Path) -> list[CurrentPathSpec]:
@@ -931,8 +1206,13 @@ def dump_current_path_specs(
     specs: Sequence[CurrentPathSpec],
     cases: Sequence[OperatingCase] = (),
     trace_width_tolerances: TraceWidthToleranceOverrides | None = None,
+    measurements: Sequence[MeasurementSpec] = (),
 ) -> dict[str, object]:
-    """Serialize specs (and any operating cases / tolerances) back to the sidecar form."""
+    """Serialize specs (and any optional sections) back to the sidecar form.
+
+    An empty section is omitted, so a sidecar without it re-emits exactly as
+    before the section existed.
+    """
     payload: dict[str, object] = {"paths": [spec.to_dict() for spec in specs]}
     if cases:
         payload["cases"] = [case.to_dict() for case in cases]
@@ -940,6 +1220,8 @@ def dump_current_path_specs(
         section = trace_width_tolerances.to_dict()
         if section:
             payload["trace_width_tolerance"] = section
+    if measurements:
+        payload["measurements"] = [measurement.to_dict() for measurement in measurements]
     return payload
 
 
@@ -4530,7 +4812,10 @@ def _loop_branches(
     return route. Each branch is ``{"start", "end", "layers", "segments",
     "vias"}``: its end junctions (board-relative), the copper layers it
     runs on, and how many routed segments and via barrels it holds.
+    A track-bearing branch also names the physical layer at each displayed end.
     The segment_uuids list identifies its source tracks when the board supplies IDs.
+    Each barrel record keeps its physical XY and contacted layer pair before
+    junction contraction, which can map distinct barrels to one displayed point.
     """
     roots, ends = _contracted_component(graph, start, arrays)
     if closing not in ends:
@@ -4572,23 +4857,54 @@ def _loop_branches(
             return point(node, nxt)
         return [node[0], node[1]]
 
+    def endpoint_layer(edge: _GraphEdge, junction: _Node) -> str | None:
+        if edge.segment is not None:
+            return edge.segment.layer
+        if edge.ends is not None and edge.roots is not None:
+            # A barrel can meet a pad or a via array on a different layer
+            # from its representative node. Follow both contractions.
+            for copper, hub in zip(edge.ends, edge.roots, strict=True):
+                if roots.get(hub, hub) == junction:
+                    return copper[2]
+        return None
+
+    start_junction, end_junction = ring[first][0], ring[second][0]
     out: list[dict[str, object]] = []
     for index, arc in enumerate(arcs):
         segments = {id(e.segment): e.segment for _, e in arc if e.segment is not None}
         layers = list(dict.fromkeys(s.layer for s in segments.values()))
-        a, b = arc[0][0], (ring + ring)[ring.index(arc[-1]) + 1][0]
-        if index:
-            a, b = b, a  # both branches read from the same junction
-        out.append(
-            {
-                "start": junction_point(a),
-                "end": junction_point(b),
-                "layers": layers,
-                "segments": len(segments),
-                "segment_uuids": [s.uuid for s in segments.values() if s.uuid],
-                "vias": sum(1 for _, e in arc if e.segment is None),
-            }
-        )
+        barrels = []
+        for _, edge in arc:
+            if edge.segment is None and edge.ends is not None:
+                first_end, last_end = edge.ends
+                if first_end[2] != last_end[2]:
+                    barrels.append(
+                        {
+                            "position": [first_end[0], first_end[1]],
+                            "layers": [first_end[2], last_end[2]],
+                        }
+                    )
+        branch: dict[str, object] = {
+            "start": junction_point(start_junction),
+            "end": junction_point(end_junction),
+            "layers": layers,
+            "barrels": barrels,
+            "segments": len(segments),
+            "segment_uuids": [s.uuid for s in segments.values() if s.uuid],
+            "vias": sum(1 for _, e in arc if e.segment is None),
+        }
+        if segments:
+            start_edge, end_edge = arc[0][1], arc[-1][1]
+            if index:
+                start_edge, end_edge = end_edge, start_edge  # second arc runs back to the start
+            for key, edge, node in (
+                ("start_layer", start_edge, start_junction),
+                ("end_layer", end_edge, end_junction),
+            ):
+                layer = endpoint_layer(edge, node)
+                if layer is not None:
+                    branch[key] = layer
+        out.append(branch)
     return out
 
 
@@ -5138,13 +5454,20 @@ def describe_witness(witness: dict[str, object], origin: tuple[float, float] = (
             detail = f"{b['segments']} segment(s)"
             if b.get("vias"):
                 detail += f", {b['vias']} via barrel(s)"
-            parts.append(
-                f"{_witness_point(b['start'], origin)}->{_witness_point(b['end'], origin)}"
-                f" {location} ({detail})"
-            )
+            start = _witness_point(b["start"], origin)
+            end = _witness_point(b["end"], origin)
+            if b.get("start_layer"):
+                start += f" [{b['start_layer']}]"
+            if b.get("end_layer"):
+                end += f" [{b['end_layer']}]"
+            parts.append(f"{start}->{end} {location} ({detail})")
             track_ids = cast("list[str]", b.get("segment_uuids") or [])
             if b["segments"] == 1 and track_ids:
                 parts[-1] += f" [track {track_ids[0]}]"
+            if not b["segments"]:
+                for barrel in cast("list[dict[str, object]]", b.get("barrels") or []):
+                    span = "/".join(cast("list[str]", barrel["layers"]))
+                    parts[-1] += f" [barrel {_witness_point(barrel['position'], origin)} {span}]"
         out += f" [loop branches: {'; '.join(parts)}]"
     return out
 
@@ -5347,8 +5670,14 @@ def _physical_pad_covers(fp: Footprint, pad: Pad, point: tuple[float, float]) ->
 
 
 def _resolve_endpoint(
-    pcb: PCB, endpoint: PathEndpoint, expected_net: str
+    pcb: PCB, endpoint: PathEndpoint, expected_net: str | None
 ) -> tuple[ResolvedEndpoint | None, str | None]:
+    """Resolve a declared pad against the board.
+
+    ``expected_net`` is the net the declaration says the pad must sit on. A
+    measurement's shunt and sense pads (Issue #11165) declare no net, so
+    ``None`` accepts whichever net the pad carries and reports it back.
+    """
     footprints = [fp for fp in pcb.footprints if fp.reference == endpoint.ref]
     if len(footprints) > 1:
         return None, f"component {endpoint.ref!r} is ambiguous: multiple physical footprints"
@@ -5364,7 +5693,7 @@ def _resolve_endpoint(
     pad = matches[0] if matches else None
     if pad is None:
         return None, f"pad {endpoint.label()} not found on component {endpoint.ref!r}"
-    if pad.net_name != expected_net:
+    if expected_net is not None and pad.net_name != expected_net:
         return None, (
             f"pad {endpoint.label()} resolves to net {pad.net_name!r}, expected {expected_net!r}"
         )
@@ -6063,6 +6392,282 @@ def audit_current_paths(
             unmodeled[net_name] = found
 
     return CurrentPathAudit(resolutions=resolutions, uncovered=uncovered, unmodeled=unmodeled)
+
+
+@dataclass(frozen=True)
+class MeasurementFinding:
+    """One verdict of :func:`analyze_measurements` on a declared measurement.
+
+    Attributes:
+        measurement: The :class:`MeasurementSpec`'s name.
+        kind: One of :data:`SHARED_SHUNT_AMBIGUITY`,
+            :data:`MISSING_OPERATING_STATE_EVIDENCE`,
+            :data:`MEASUREMENT_UNEVALUABLE`, :data:`TOTAL_CURRENT` or
+            :data:`EXCLUSIVE_STATE_DECLARED`.
+        severity: ``error`` for the three problem kinds, ``info`` for a
+            passing record, ``warning`` for a ``total`` nothing reaches.
+        message: Human-readable explanation.
+        contributors: Names of the declared paths reaching the force pad, in
+            declaration order; what a ``total`` lists as expected.
+        items: Stable references for the finding's key: the measurement, the
+            shunt pad and each path the finding names.
+        shunt_label: The declared shunt pad's ``RefDes.pad``.
+        location: The resolved shunt pad's board-relative position, or
+            ``None`` when the pad did not resolve.
+    """
+
+    measurement: str
+    kind: str
+    severity: str
+    message: str
+    contributors: tuple[str, ...]
+    items: tuple[str, ...]
+    shunt_label: str
+    location: tuple[float, float] | None
+
+
+def _reaches(spec: CurrentPathSpec, endpoint: PathEndpoint) -> bool:
+    return spec.source == endpoint or spec.sink == endpoint
+
+
+def _describe(spec: CurrentPathSpec) -> str:
+    return f"{spec.name} ({spec.source.label()} -> {spec.sink.label()})"
+
+
+def _analyze_measurement(
+    pcb: PCB,
+    measurement: MeasurementSpec,
+    specs: Sequence[CurrentPathSpec],
+) -> list[MeasurementFinding]:
+    label = measurement.shunt.label()
+
+    def finding(
+        kind: str,
+        severity: str,
+        message: str,
+        contributors: Sequence[CurrentPathSpec],
+        *named: str,
+        location: tuple[float, float] | None,
+    ) -> MeasurementFinding:
+        return MeasurementFinding(
+            measurement=measurement.name,
+            kind=kind,
+            severity=severity,
+            message=message,
+            contributors=tuple(spec.name for spec in contributors),
+            items=(measurement.name, label, *named),
+            shunt_label=label,
+            location=location,
+        )
+
+    def unevaluable(
+        reason: str, location: tuple[float, float] | None = None
+    ) -> list[MeasurementFinding]:
+        return [
+            finding(
+                MEASUREMENT_UNEVALUABLE,
+                "error",
+                f"Shunt measurement {measurement.name!r} cannot be evaluated: {reason}.",
+                (),
+                location=location,
+            )
+        ]
+
+    shunt, reason = _resolve_endpoint(pcb, measurement.shunt, None)
+    if shunt is None:
+        return unevaluable(f"shunt pad {label}: {reason}")
+    for pad in measurement.sense_pads:
+        sense, sense_reason = _resolve_endpoint(pcb, PathEndpoint(measurement.sense_ref, pad), None)
+        if sense is None:
+            return unevaluable(
+                f"sense pad {measurement.sense_ref}.{pad}: {sense_reason}", shunt.position
+            )
+    location = shunt.position
+    contributors = [
+        spec
+        for spec in specs
+        if spec.net_name == shunt.net_name and _reaches(spec, measurement.shunt)
+    ]
+
+    if measurement.quantity == MEASUREMENT_TOTAL:
+        sense_label = (
+            f"{measurement.sense_ref}.{measurement.sense_pads[0]}/{measurement.sense_pads[1]}"
+        )
+        if not contributors:
+            return [
+                finding(
+                    TOTAL_CURRENT,
+                    "warning",
+                    f"Shunt pad {label} is declared by measurement {measurement.name!r} to "
+                    f"measure total current through it (sense {sense_label}), but no declared path "
+                    f"reaches the force pad.",
+                    (),
+                    location=location,
+                )
+            ]
+        count = len(contributors)
+        return [
+            finding(
+                TOTAL_CURRENT,
+                "info",
+                f"Shunt pad {label} is declared by measurement {measurement.name!r} to measure "
+                f"total current through it (sense {sense_label}); {count} declared "
+                f"path{'s' if count != 1 else ''} reach the force pad and all are expected as "
+                f"contributors: {', '.join(_describe(spec) for spec in contributors)}.",
+                contributors,
+                *(spec.name for spec in contributors),
+                location=location,
+            )
+        ]
+
+    branch = measurement.branch
+    if branch is None:
+        return unevaluable("a 'branch' measurement names no branch", location)
+    matches = [spec for spec in specs if spec.name == branch]
+    if not matches:
+        return unevaluable(f"unknown path {branch!r}", location)
+    if len(matches) > 1:
+        return unevaluable(
+            f"path name {branch!r} is ambiguous ({len(matches)} declarations share it)", location
+        )
+    (measured,) = matches
+    if not any(spec is measured for spec in contributors):
+        return unevaluable(
+            f"path {branch!r} does not reach shunt pad {label} "
+            f"({measured.source.label()} -> {measured.sink.label()})",
+            location,
+        )
+    others = [spec for spec in contributors if spec is not measured]
+
+    findings: list[MeasurementFinding] = []
+    claimed: list[tuple[CurrentPathSpec, str]] = []
+    claimed_ids: set[int] = set()
+    for entry in measurement.exclusive_with:
+        named = [spec for spec in specs if spec.name == entry.path]
+        if not named:
+            findings.append(
+                finding(
+                    MISSING_OPERATING_STATE_EVIDENCE,
+                    "error",
+                    f"Measurement {measurement.name!r} declares an exclusive operating state "
+                    f"with path {entry.path!r}, which is not a declared path.",
+                    (),
+                    entry.path,
+                    location=location,
+                )
+            )
+            continue
+        if len(named) > 1:
+            findings.append(
+                finding(
+                    MISSING_OPERATING_STATE_EVIDENCE,
+                    "error",
+                    f"Measurement {measurement.name!r} declares an exclusive operating state "
+                    f"with path {entry.path!r}, which {len(named)} declarations share; which "
+                    f"one is meant is not established.",
+                    (),
+                    entry.path,
+                    location=location,
+                )
+            )
+            continue
+        (named_spec,) = named
+        if not any(spec is named_spec for spec in others):
+            findings.append(
+                finding(
+                    MISSING_OPERATING_STATE_EVIDENCE,
+                    "error",
+                    f"Measurement {measurement.name!r} declares path {entry.path!r} mutually "
+                    f"exclusive with branch {branch!r}, but that path does not reach shunt pad "
+                    f"{label} ({named_spec.source.label()} -> {named_spec.sink.label()}).",
+                    (),
+                    entry.path,
+                    location=location,
+                )
+            )
+            continue
+        claimed.append((named_spec, entry.justification))
+        claimed_ids.add(id(named_spec))
+        if not entry.justification.strip():
+            findings.append(
+                finding(
+                    MISSING_OPERATING_STATE_EVIDENCE,
+                    "error",
+                    f"Measurement {measurement.name!r} declares path {entry.path!r} mutually "
+                    f"exclusive with branch {branch!r} at shunt pad {label} without a "
+                    f"justification: the branch reading rests on an unevidenced operating state.",
+                    (),
+                    entry.path,
+                    location=location,
+                )
+            )
+
+    unaccounted = [spec for spec in others if id(spec) not in claimed_ids]
+    if unaccounted:
+        count = len(unaccounted)
+        findings.append(
+            finding(
+                SHARED_SHUNT_AMBIGUITY,
+                "error",
+                f"Shunt pad {label} is declared by measurement {measurement.name!r} to measure "
+                f"branch {branch!r} alone, but {count} other declared "
+                f"path{'s' if count != 1 else ''} reach{'es' if count == 1 else ''} the same "
+                f"force pad with no mutually exclusive operating state declared for "
+                f"{'it' if count == 1 else 'them'}: "
+                f"{', '.join(_describe(spec) for spec in unaccounted)}. The shunt reads every "
+                f"branch through it, not the named branch alone.",
+                contributors,
+                *(spec.name for spec in unaccounted),
+                location=location,
+            )
+        )
+    elif claimed and not findings:
+        count = len(claimed)
+        justifications = ", ".join(f"{spec.name} ({reason!r})" for spec, reason in claimed)
+        findings.append(
+            finding(
+                EXCLUSIVE_STATE_DECLARED,
+                "info",
+                f"Shunt pad {label} is declared by measurement {measurement.name!r} to measure "
+                f"branch {branch!r} alone; {count} other declared "
+                f"path{'s' if count != 1 else ''} reach{'es' if count == 1 else ''} it and "
+                f"{'is' if count == 1 else 'are'} declared mutually exclusive with a "
+                f"justification: {justifications}.",
+                contributors,
+                *(spec.name for spec, _ in claimed),
+                location=location,
+            )
+        )
+    return findings
+
+
+def analyze_measurements(
+    pcb: PCB, measurements: Sequence[MeasurementSpec], specs: Sequence[CurrentPathSpec]
+) -> list[MeasurementFinding]:
+    """Judge every declared shunt measurement against the declared paths.
+
+    A measurement is judged on which declared paths *name* the shunt's force
+    pad as an endpoint on its net. Copper resolution belongs to each
+    branch's own ``path_ampacity`` verdict, and a sibling
+    the author declared onto the pad must be accounted for whatever its
+    copper did. The shunt pad and both sense pads are resolved for
+    existence; a pad that does not resolve makes the measurement
+    :data:`MEASUREMENT_UNEVALUABLE` rather than skipped.
+
+    Args:
+        pcb: A loaded :class:`~kicad_tools.schema.pcb.PCB`.
+        measurements: Declared measurements, judged in order.
+        specs: Every declared path, whether or not it resolved.
+
+    Returns:
+        One or more :class:`MeasurementFinding` per measurement. Empty when
+        nothing is declared, or for a ``branch`` measurement no other
+        declared path reaches (there is nothing to report).
+    """
+    findings: list[MeasurementFinding] = []
+    for measurement in measurements:
+        findings.extend(_analyze_measurement(pcb, measurement, specs))
+    return findings
 
 
 def reinforcement_eligible_segment_ids(pcb: PCB, specs: Sequence[CurrentPathSpec]) -> set[int]:

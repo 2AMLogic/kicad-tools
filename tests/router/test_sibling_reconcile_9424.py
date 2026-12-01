@@ -417,26 +417,23 @@ def _tap_route() -> Route:
     return _route([_seg(JOIN, TAP), _seg(TAP, FAR)])
 
 
-def _sexp(seg: Segment) -> str:
-    return (
-        f"(segment (start {seg.x1:.4f} {seg.y1:.4f}) (end {seg.x2:.4f} {seg.y2:.4f}) "
-        f'(width {seg.width}) (layer "F.Cu") (net 1))'
-    )
-
-
-def _corners(tmp_path, *legs: list[Segment]) -> list:
+def _board(tmp_path, *items: Segment | Via):
     from kicad_tools.schema.pcb import PCB
-    from kicad_tools.validate.rules.sharp_trace_corner import SharpTraceCornerRule
 
-    body = "".join(_sexp(seg) for group in legs for seg in group)
     path = tmp_path / "vm.kicad_pcb"
     path.write_text(
         '(kicad_pcb (version 20240108) (generator "test")\n'
         '  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))\n'
-        '  (net 0 "") (net 1 "VM")\n'
-        f"  {body})\n"
+        f'  (net 0 "") (net {NET} "{NAME}")\n' + "\n".join(item.to_sexp() for item in items) + ")\n"
     )
-    return SharpTraceCornerRule().check(PCB.load(str(path)), None).violations
+    return PCB.load(str(path))
+
+
+def _corners(tmp_path, *legs: list[Segment]) -> list:
+    from kicad_tools.validate.rules.sharp_trace_corner import SharpTraceCornerRule
+
+    pcb = _board(tmp_path, *(seg for group in legs for seg in group))
+    return SharpTraceCornerRule().check(pcb, None).violations
 
 
 def _flat(points: list[tuple[float, ...]]) -> list[float]:
@@ -445,6 +442,105 @@ def _flat(points: list[tuple[float, ...]]) -> list[float]:
 
 def _points(segments: list[Segment]) -> list[float]:
     return _flat([(s.x1, s.y1, s.x2, s.y2) for s in segments])
+
+
+class TestViaBesideTheTrunkBend:
+    """The two VM routes that leave C1.1 together on the unattended Board 05."""
+
+    join = (8.300, 21.000)
+    tap = (8.300, 25.440)
+    bend = (8.300, 25.850)
+    landing = (9.865, 27.005)
+    foot = (9.660, 27.210)
+    pad = Pad(x=join[0], y=join[1], width=1.2, height=1.2, net=NET, net_name=NAME, layer=Layer.F_CU)
+
+    def routes(self):
+        trunk = _route([_seg(self.join, self.bend), _seg(self.bend, (17.950, 35.500))])
+        via = _route(
+            [_seg(self.join, self.tap), _seg(self.landing, self.tap)], vias=[_via(self.landing)]
+        )
+        return trunk, via
+
+    def test_via_meets_the_continuation_without_a_parallel_slit(self, tmp_path):
+        from kicad_tools.validate.rules.physical_gap import check_physical_copper_gap
+
+        trunk, via = self.routes()
+
+        def gaps(legs):
+            pcb = _board(tmp_path, *trunk.segments, *legs, *via.vias)
+            return [
+                v.actual_value
+                for v in check_physical_copper_gap(pcb, 0.1016).violations
+                if v.rule_id == "physical_copper_gap"
+            ]
+
+        before = gaps(via.segments)
+        assert before and all(value == pytest.approx(0.08991, abs=1e-4) for value in before)
+        plan = _plan([trunk, via], pads=[self.pad], validate=lambda old, new, kept: True)
+
+        (entry,) = plan.rewrites[1]
+        assert entry.start == pytest.approx(self.landing)
+        assert entry.end == pytest.approx(self.foot)
+        assert entry.width == via.segments[-1].width
+        assert 0 not in plan.rewrites
+        assert plan.dropped == plan.squared == 1
+        assert gaps([entry]) == []
+
+    @pytest.mark.parametrize(
+        "control", ["narrow", "other-layer", "other-net", "disconnected", "small-via"]
+    )
+    def test_only_a_connected_full_width_continuation_under_the_via_qualifies(self, control):
+        trunk, via = self.routes()
+        continuation = trunk.segments[1]
+        if control == "narrow":
+            continuation.width = 0.15
+        elif control == "other-layer":
+            continuation.layer = Layer.B_CU
+        elif control == "other-net":
+            continuation.net += 1
+        elif control == "disconnected":
+            continuation.x1 += 0.5
+            continuation.y1 += 0.5
+        else:
+            via.vias[0].diameter = 0.5
+        plan = _plan([trunk, via], pads=[self.pad], validate=lambda old, new, kept: True)
+        assert len(plan.rewrites[1]) == 2
+        assert plan.squared == 1
+
+    def test_contact_on_the_parallel_branch_survives(self):
+        trunk, via = self.routes()
+        tap = (9.1, 26.24)
+        third = _route([_seg(tap, (11.1, 26.24))])
+        plan = _plan([trunk, via, third], pads=[self.pad], validate=lambda old, new, kept: True)
+        remainder, _stub = plan.rewrites[1]
+        assert _coords([remainder]) == [(*self.landing, 8.5, 25.64)]
+        assert 2 not in plan.rewrites
+
+    def test_fabrication_veto_keeps_the_ordinary_squared_tap(self):
+        trunk, via = self.routes()
+        lengths = []
+
+        def validate(old, new, kept):
+            lengths.append(len(new))
+            return len(new) == 2
+
+        plan = _plan([trunk, via], pads=[self.pad], validate=validate)
+        assert lengths == [1, 2]
+        assert len(plan.rewrites[1]) == 2
+
+    def test_an_earlier_squared_tap_keeps_its_attachment(self):
+        from shapely.geometry import LineString, Point
+
+        trunk, via = self.routes()
+        tap = (8.95, 26.09)
+        third = _route([_seg(self.tap, tap), _seg(tap, (11.0, 26.09))])
+        plan = _plan([trunk, third, via], pads=[self.pad], validate=lambda old, new, kept: True)
+
+        stub, _ = plan.rewrites[1]
+        attachment = Point(stub.start)
+        assert any(
+            LineString([s.start, s.end]).distance(attachment) < 1e-6 for s in plan.rewrites[2]
+        )
 
 
 class TestAcuteStraightTapEntersSquarely:

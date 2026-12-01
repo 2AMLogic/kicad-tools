@@ -1,0 +1,80 @@
+Board 03 test input from the BTN2/VBUS stage of #8900.
+Source: https://github.com/2AMLogic/kicad-tools/issues/8900#issuecomment-7287368229
+Rebased onto routing_plan.save_plan() of board03_plane_split_11100.tar.xz.
+Applying it reproduces every copper record and silkscreen entry of plan
+658e8568a1a68f92a4706dd82ddde2d416402607a11acc68d0f2487816e5015f.
+
+--- a/routing-plan.json
++++ b/routing-plan.json
+@@ -66,3 +66,2 @@
+     "(segment\n\t(start 144.5 88.7)\n\t(end 152.9 97.1)\n\t(width 0.2)\n\t(layer \"B.Cu\")\n\t(net \"BTN1\")\n\t(uuid \"cc5f72c7-167a-4011-a79e-e14827b973f6\")\n)",
+-    "(segment\n\t(start 140.9 95.1)\n\t(end 141.7 95.9)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"13e46314-aaf1-539c-8aa5-d9c2376fd93f\")\n)",
+     "(segment\n\t(start 138.7894 90.0106)\n\t(end 139.1894 90.4106)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"185c4f99-e2a2-5ff9-842d-ba4fa66d1e52\")\n)",
+@@ -71,12 +70,6 @@
+     "(segment\n\t(start 141.7 95.5)\n\t(end 141.5 95.7)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"37d8a8ef-d0f1-5ddf-b957-16de529fb903\")\n)",
+-    "(segment\n\t(start 139.7 92.085)\n\t(end 140.565 92.95)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"41400766-cf0a-5d6d-93d9-99925e5cd381\")\n)",
+     "(segment\n\t(start 146.8 100.7)\n\t(end 146.85 100.7)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"43a6e9a9-7d56-5240-9f6f-501b1dcdf92e\")\n)",
+-    "(segment\n\t(start 140.565 95.1)\n\t(end 140.9 95.1)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"5345ac69-f3e3-52e5-9239-311aba9d18d3\")\n)",
+-    "(segment\n\t(start 139.7 91.9)\n\t(end 139.7 92.085)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"539c6610-9212-5d82-84ad-5c3a44a6319b\")\n)",
+     "(segment\n\t(start 150.1 103.5)\n\t(end 150.3 103.3)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"5ba36cdd-5707-5369-8b1c-6965c78f42a6\")\n)",
+-    "(segment\n\t(start 139.3 90.7)\n\t(end 139.7 91.1)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"65c1892a-1003-51cb-bcfc-040a1165a4bd\")\n)",
+     "(segment\n\t(start 173.2951 97.9549)\n\t(end 173.65 97.6)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"6b87f8df-77e0-55fc-b087-f37662ad21e9\")\n)",
+     "(segment\n\t(start 139.43 87.5)\n\t(end 139.3 87.5)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"6f8088b2-be9d-5d6e-9043-1d042dd53ec5\")\n)",
+-    "(segment\n\t(start 140.565 92.95)\n\t(end 140.565 95.1)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"7b315f5b-bb00-5a7a-9382-298c4e65ff13\")\n)",
+-    "(segment\n\t(start 139.7 91.1)\n\t(end 139.7 91.9)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"7cb7500e-0427-5cc0-a2b4-c08e2194e904\")\n)",
+     "(segment\n\t(start 167.05 97.9)\n\t(end 166.9 97.9)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"855cfb43-eaae-4838-aa18-0ba465f7e2d9\")\n)",
+@@ -106,3 +99,2 @@
+     "(segment\n\t(start 167.35 97.6)\n\t(end 167.05 97.9)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"e9cbd908-3185-5298-9ece-4e662a573c5c\")\n)",
+-    "(segment\n\t(start 139.1894 90.5894)\n\t(end 139.3 90.7)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"ecaaeeec-921f-5062-88ad-d85844336f04\")\n)",
+     "(segment\n\t(start 166.9 97.9)\n\t(end 167.1 97.7)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"f24e8542-dbef-5998-bd4c-09d40896bf99\")\n)",
+@@ -129,2 +121,8 @@
+     "(segment\n\t(start 171.9993 98.3)\n\t(end 172.3444 97.9549)\n\t(width 0.2)\n\t(layer \"B.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"c2fab2ed-11a3-598b-b7e7-67f90de6faa8\")\n)",
++    "(segment\n\t(start 139.7 93.9)\n\t(end 141.7 95.9)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"0a673ad2-f977-55ab-926a-2fa4129a0e85\")\n)",
++    "(segment\n\t(start 139.7 91.9)\n\t(end 139.7 93.9)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"7c06d137-71a0-5975-b423-f9d32e61ca58\")\n)",
++    "(via\n\t(at 139.1894 90.5894)\n\t(size 0.6)\n\t(drill 0.3)\n\t(layers \"F.Cu\" \"B.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"1667de2f-156c-5ab0-9dd7-9a055556462a\")\n)",
++    "(via\n\t(at 139.7 91.9)\n\t(size 0.6)\n\t(drill 0.3)\n\t(layers \"F.Cu\" \"B.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"c08e10a7-e154-5966-bd4d-bd92d6e862e1\")\n)",
++    "(segment\n\t(start 139.1894 91.3894)\n\t(end 139.1894 90.5894)\n\t(width 0.2)\n\t(layer \"B.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"99cfc161-08ca-5740-987d-d7d15083f658\")\n)",
++    "(segment\n\t(start 139.7 91.9)\n\t(end 139.1894 91.3894)\n\t(width 0.2)\n\t(layer \"B.Cu\")\n\t(net \"BTN2\")\n\t(uuid \"b06094bf-27b1-55b5-b770-8e74f121b0e9\")\n)",
+     "(segment\n\t(start 156.525 104.3)\n\t(end 157.325 103.5)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"BTN3\")\n\t(uuid \"9493db6e-9804-51b6-8b87-e9e7fc3ff2a1\")\n)",
+@@ -627,6 +625,2 @@
+     "(segment\n\t(start 148.625 63.3)\n\t(end 148.625 61.95)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"a680bdf8-41e0-4ec9-b083-62dbcea9b51d\")\n)",
+-    "(segment\n\t(start 146.1 73.9)\n\t(end 146.5 73.5)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"aa095775-b553-5356-950a-54b742ac06c6\")\n)",
+-    "(segment\n\t(start 146.5 73.5)\n\t(end 146.9 73.5)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"abe8a861-2ef0-578c-828d-cb76d6ac251d\")\n)",
+-    "(segment\n\t(start 146.9 73.5)\n\t(end 147.7 72.7)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"ae44f320-4d39-553f-b85e-19b64e468737\")\n)",
+-    "(segment\n\t(start 147.7 72.7)\n\t(end 150.1 72.7)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"af3647e6-3324-556a-afcd-5e5f3cf6dcd9\")\n)",
+     "(segment\n\t(start 148.625 63.8867)\n\t(end 148.625 63.3)\n\t(width 0.2)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"b27fa178-3301-5487-b2f3-64007b4ed4be\")\n)",
+@@ -635,15 +629,3 @@
+     "(segment\n\t(start 148.3577 70.4423)\n\t(end 148.3577 69.8673)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"d322267c-7470-5b49-9b4b-575d27be396f\")\n)",
+-    "(segment\n\t(start 150.1 72.7)\n\t(end 150.9 71.9)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"d9ba5f9e-e090-565c-b7a9-1f25e2a9c2fb\")\n)",
+-    "(segment\n\t(start 150.9 71.9)\n\t(end 154.9 71.9)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"e01f619e-5adf-560b-a52d-8aac5b06870e\")\n)",
+-    "(segment\n\t(start 154.9 71.9)\n\t(end 157.3 69.5)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"ee91ff87-d5e3-5f9f-85d9-a268114cc5b1\")\n)",
+     "(segment\n\t(start 144.5 73.9)\n\t(end 143.7 73.9)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"f2081053-793c-50a0-9c62-fd14d0362858\")\n)",
+-    "(segment\n\t(start 157.3 69.5)\n\t(end 157.7 69.5)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"f604c763-6b03-539c-8dc0-e1accc3e6010\")\n)",
+-    "(segment\n\t(start 157.7 69.5)\n\t(end 158.1 69.1)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"f626b185-bbd2-528b-aa09-7def1cd74827\")\n)",
+-    "(segment\n\t(start 158.1 69.1)\n\t(end 159.7 69.1)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"f7231c65-184d-5e8f-8a55-e1db765e803f\")\n)",
+-    "(segment\n\t(start 159.7 69.1)\n\t(end 160.1 68.7)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"f781d677-7bbc-5fca-bdf5-67b50d4bfbbb\")\n)",
+-    "(segment\n\t(start 160.1 68.7)\n\t(end 160.5 68.7)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"f7f55811-aff0-59d6-9319-c8ad33669e7b\")\n)",
+-    "(segment\n\t(start 160.5 68.7)\n\t(end 161.1338 68.0662)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"fada5439-2c99-5a05-9308-38cffcf21d76\")\n)",
+-    "(segment\n\t(start 161.1338 68.0662)\n\t(end 161.9338 68.0662)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"fb03c3fd-ee30-5e59-b7da-7690240a5e58\")\n)",
+-    "(segment\n\t(start 161.9338 68.0662)\n\t(end 162.5 67.5)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"fb8e4079-3431-5eee-a9cb-51b5070ad575\")\n)",
+-    "(segment\n\t(start 162.5 67.5)\n\t(end 162.725 67.5)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"fd72055f-0ab1-53bf-b095-b87830dab56b\")\n)",
+     "(via\n\t(at 144.5 65.9)\n\t(size 0.6)\n\t(drill 0.3)\n\t(layers \"F.Cu\" \"B.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"779df453-9302-56a2-82fb-6e48b2bd213a\")\n)",
+@@ -652,2 +634,8 @@
+     "(segment\n\t(start 144.37 62.25)\n\t(end 144.37 63)\n\t(width 0.5)\n\t(layer \"B.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"5530b951-2a66-5a81-851d-e1c1e54d683e\")\n)",
++    "(segment\n\t(start 150.1 72.7)\n\t(end 157.525 72.7)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"698edd6a-fc2e-567f-8afc-27a2b7219edd\")\n)",
++    "(segment\n\t(start 157.525 72.7)\n\t(end 162.725 67.5)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"9f79b98f-7d51-541a-b64b-a99a772852bd\")\n)",
++    "(via\n\t(at 146.1 73.9)\n\t(size 0.6)\n\t(drill 0.3)\n\t(layers \"F.Cu\" \"B.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"44d1dc41-a137-5620-aa1f-54c8135c720b\")\n)",
++    "(via\n\t(at 150.1 72.7)\n\t(size 0.6)\n\t(drill 0.3)\n\t(layers \"F.Cu\" \"B.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"c5d73219-f445-5c58-be6b-4b7fbc20ae8f\")\n)",
++    "(segment\n\t(start 147.3 72.7)\n\t(end 150.1 72.7)\n\t(width 0.5)\n\t(layer \"B.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"4ecfea78-3dc0-5587-8a0b-d17aafeaf2a4\")\n)",
++    "(segment\n\t(start 146.1 73.9)\n\t(end 147.3 72.7)\n\t(width 0.5)\n\t(layer \"B.Cu\")\n\t(net \"VBUS\")\n\t(uuid \"d3356183-4255-5260-b4fb-d9ae2f236e2e\")\n)",
+     "(segment\n\t(start 127.5 102.35)\n\t(end 127.5 104.6)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VCC\")\n\t(uuid \"02062c57-1c4d-5d4b-8858-0033c03186c1\")\n)",
+@@ -754,3 +742,3 @@
+     "R4": [
+-      "(property\n\t\"Reference\"\n\t\"R4\"\n\t(at -1.93 1.47 0)\n\t(layer \"F.SilkS\")\n\t(uuid \"eaeeb866-7f01-4b86-9822-f4bd1691e1d4\")\n\t(effects\n\t\t(font\n\t\t\t(size 1 1)\n\t\t\t(thickness 0.15)\n\t\t)\n\t)\n)",
++      "(property\n\t\"Reference\"\n\t\"R4\"\n\t(at -2.43 0 0)\n\t(layer \"F.SilkS\")\n\t(uuid \"eaeeb866-7f01-4b86-9822-f4bd1691e1d4\")\n\t(effects\n\t\t(font\n\t\t\t(size 1 1)\n\t\t\t(thickness 0.15)\n\t\t)\n\t)\n)",
+       "(property\n\t\"KiLib_Generator\"\n\t\"SMD_2terminal_chip_molded\"\n\t(at 0 0 0)\n\t(layer \"F.SilkS\")\n\t(hide yes)\n\t(uuid \"e1f6a6d2-955b-446e-9f1f-f78a3c9785bc\")\n\t(effects\n\t\t(font\n\t\t\t(size 1 1)\n\t\t\t(thickness 0.15)\n\t\t)\n\t)\n)"
+@@ -848,3 +836,3 @@
+     "R3": [
+-      "(property\n\t\"Reference\"\n\t\"R3\"\n\t(at -2.43 -1.97 0)\n\t(layer \"F.SilkS\")\n\t(uuid \"54da70c5-7593-44d1-bc0a-789dab09b5db\")\n\t(effects\n\t\t(font\n\t\t\t(size 1 1)\n\t\t\t(thickness 0.15)\n\t\t)\n\t)\n)",
++      "(property\n\t\"Reference\"\n\t\"R3\"\n\t(at -2.93 -2.47 0)\n\t(layer \"F.SilkS\")\n\t(uuid \"54da70c5-7593-44d1-bc0a-789dab09b5db\")\n\t(effects\n\t\t(font\n\t\t\t(size 1 1)\n\t\t\t(thickness 0.15)\n\t\t)\n\t)\n)",
+       "(property\n\t\"KiLib_Generator\"\n\t\"SMD_2terminal_chip_molded\"\n\t(at 0 0 0)\n\t(layer \"F.SilkS\")\n\t(hide yes)\n\t(uuid \"ca8a254f-b46f-4647-b06b-fadd72159f18\")\n\t(effects\n\t\t(font\n\t\t\t(size 1 1)\n\t\t\t(thickness 0.15)\n\t\t)\n\t)\n)"
