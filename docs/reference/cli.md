@@ -2478,11 +2478,11 @@ shunt:
 ```
 
 `shunt` is the force pad every measured branch terminates on; `sense` is
-the sense amplifier and its two input pads, recorded and resolved for
+the sense amplifier and its two distinct input pads, recorded and resolved for
 existence only. `quantity` is `total` (the sum of every branch through the
 shunt) or `branch` (one named declared path alone). `path_ampacity` judges
 each measurement on which declared paths name the force pad as an
-endpoint -- never on resolved copper, which is each branch's own verdict --
+endpoint on its net -- never on resolved copper, which is each branch's own verdict --
 and labels every finding with a `measurement_kind`:
 
 | `measurement_kind` | Severity | Finding |
@@ -2519,7 +2519,8 @@ state that keeps it off the pad, with the reason:
   measurement naming no path, a `total` carrying a `branch` or an
   `exclusive_with`, an entry naming the measured branch itself or listed
   twice, a `sense` without exactly two `pads`, and a repeated measurement
-  name are rejected when the sidecar loads, like any other malformed path.
+  name are rejected when the sidecar loads. A malformed measurement blocks
+  the check or route even when the sidecar was auto-discovered.
   A path *reference* that does not resolve is a finding of the check, never
   a silent skip, exactly like a case's contributions.
 - **Where it is judged.** `kct route` (post-route DRC) and `kct check`

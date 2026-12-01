@@ -66,6 +66,7 @@ from kicad_tools.pcb.reinforcement_sidecar import load_wires_if_present
 from kicad_tools.physics.stackup import stackup_copper_oz
 from kicad_tools.router.current_paths import (
     CurrentPathSpec,
+    MeasurementDeclarationError,
     MeasurementSpec,
     OperatingCase,
     TraceWidthToleranceOverrides,
@@ -2519,9 +2520,8 @@ def main(argv: list[str] | None = None) -> int:
 
     # Load optional current-paths sidecar (Issue #4980/#5124).  When
     # supplied, path_ampacity checks each declared branch-specific
-    # current-path against its OWN declared current.  Same
-    # explicit-wins / auto-discover / degrade-gracefully-on-auto-discovered-
-    # malformed-file contract as --net-class-map above.
+    # current-path against its OWN declared current. Invalid measurement
+    # declarations block the audit even when the sidecar is auto-discovered.
     current_path_specs: list[CurrentPathSpec] = []
     current_path_cases: list[OperatingCase] = []
     # Issue #11165: the sidecar's declared shunt measurements (empty when
@@ -2553,7 +2553,7 @@ def main(argv: list[str] | None = None) -> int:
             current_path_measurements = sidecar.measurements
             trace_width_tolerances = sidecar.trace_width_tolerances
         except (OSError, ValueError) as e:
-            if cp_explicit:
+            if cp_explicit or isinstance(e, MeasurementDeclarationError):
                 print(f"Error: parsing current-paths JSON: {e}", file=sys.stderr)
                 return 1
             print(
@@ -3808,7 +3808,8 @@ def build_check_rule_set(
             written elsewhere) to check *its* copper under the project's
             rules.
 
-    A sidecar that fails to load is skipped (with a note), as ``kct check``
+    Invalid shunt measurements raise MeasurementDeclarationError. Other
+    sidecars that fail to load are skipped (with a note), as ``kct check``
     does for auto-discovered sidecars.
     """
     from kicad_tools.manufacturers import resolve_pcb_fabrication_overrides
@@ -3862,6 +3863,8 @@ def build_check_rule_set(
             current_path_specs, current_path_cases = sidecar.specs, sidecar.cases
             current_path_measurements = sidecar.measurements
             trace_width_tolerances = sidecar.trace_width_tolerances
+        except MeasurementDeclarationError:
+            raise
         except (OSError, ValueError) as exc:
             notes.append(f"ignoring malformed current-paths sidecar {cp_path}: {exc}")
 

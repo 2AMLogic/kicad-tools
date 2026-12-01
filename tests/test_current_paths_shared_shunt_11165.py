@@ -22,6 +22,7 @@ board from disk.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -317,6 +318,7 @@ def test_to_dict_omits_what_was_not_declared() -> None:
             "non-string 'justification'",
         ),
         ({"exclusive_with": "Q4B_to_R9"}, "'exclusive_with' must be a list"),
+        ({"sense": {"ref": "U3", "pads": ["3", "3"]}}, "distinct"),
         ({"sense": {"ref": "U3", "pads": ["3"]}}, "exactly two 'pads'"),
         ({"sense": {"ref": "U3", "pads": ["3", 4]}}, "exactly two 'pads'"),
         ({"sense": {"ref": "U3"}}, "exactly two 'pads'"),
@@ -338,6 +340,7 @@ def test_to_dict_omits_what_was_not_declared() -> None:
         "exclusive-without-path",
         "exclusive-justification-type",
         "exclusive-not-a-list",
+        "repeated-sense-pad",
         "sense-one-pad",
         "sense-pad-type",
         "sense-without-pads",
@@ -466,6 +469,37 @@ def test_total_measurement_expects_and_lists_both_contributors() -> None:
     assert "Q3B_to_R9 (Q3B.2 -> R9.1)" in record.message
     assert "Q4B_to_R9 (Q4B.2 -> R9.1)" in record.message
     assert record.items == ("R9_TOTAL", "R9.1", "Q3B_to_R9", "Q4B_to_R9")
+
+
+def test_wrong_net_path_is_excluded_from_contributors() -> None:
+    findings = analyze_measurements(
+        _two_branch_pcb(), [_total()], [_q3(), replace(_q4(), net_name="/WRONG_NET")]
+    )
+    (record,) = findings
+    assert record.contributors == ("Q3B_to_R9",)
+
+
+def test_positional_waived_argument_remains_compatible() -> None:
+    from kicad_tools.validate.violations import DRCViolation
+
+    finding = DRCViolation(
+        "path_ampacity",
+        "error",
+        "test",
+        None,
+        None,
+        None,
+        None,
+        (),
+        (),
+        None,
+        None,
+        None,
+        None,
+        True,
+    )
+    assert finding.waived and not finding.is_error
+    assert finding.measurement_kind is None
 
 
 def test_both_a_total_and_a_branch_declaration_on_one_shunt_are_judged_apart() -> None:
@@ -752,33 +786,78 @@ def test_cli_malformed_measurement_fails_closed_for_an_explicit_sidecar(
     assert "'quantity' must be one of total, branch" in err
 
 
-def test_cli_auto_discovered_malformed_measurements_degrade_to_no_paths(
+def test_malformed_discovered_measurement_blocks_an_overloaded_path(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """An auto-discovered sidecar a user cannot fix must not half-apply (the existing contract)."""
+    import argparse
+
+    from kicad_tools.cli import check_cmd, route_cmd
+
     pcb = _write_board(tmp_path / "board.kicad_pcb")
-    bad = _measurement().to_dict()
-    bad["quantity"] = "rail"
-    _write_sidecar(tmp_path / "current_paths.json", [bad])
-    report = tmp_path / "report.json"
+    sidecar = tmp_path / "current_paths.json"
+    payload = dump_current_path_specs([replace(_q3(), continuous_a=100), _q4()])
+    sidecar.write_text(json.dumps(payload))
+    args = [
+        str(pcb),
+        "--mfr",
+        "jlcpcb",
+        "--only",
+        "path_ampacity",
+        "--format",
+        "json",
+        "--allow-incomplete",
+    ]
+    assert check_cmd.main(args) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert len(report["path_ampacity_screenings"]) == 2
+    assert any(v["rule_id"] == "path_ampacity" for v in report["violations"])
+
+    payload["measurements"] = [{**_measurement().to_dict(), "quantity": "rail"}]
+    sidecar.write_text(json.dumps(payload))
+    assert check_cmd.main(args) == 1
+    assert "quantity" in capsys.readouterr().err
+    with pytest.raises(ValueError, match="quantity"):
+        check_cmd.build_check_rule_set(pcb)
+    route_args = argparse.Namespace(current_paths=None, no_current_paths=False, quiet=True)
+    assert route_cmd._preload_current_paths(route_args, pcb) == 1
+    assert "quantity" in capsys.readouterr().err
+
+
+def test_cli_measurement_waiver_goes_stale_when_kind_changes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     from kicad_tools.cli.check_cmd import main
 
-    code = main(
-        [
-            str(pcb),
-            "--mfr",
-            "jlcpcb",
-            "--only",
-            "path_ampacity",
-            "--output",
-            str(report),
-            "--format",
-            "json",
-            "--allow-incomplete",
-        ]
+    pcb = _write_board(tmp_path / "board.kicad_pcb")
+    sidecar = tmp_path / "current_paths.json"
+    measurement = _measurement(exclusive_with=({"path": "Q4B_to_R9", "justification": ""},))
+    _write_sidecar(sidecar, [measurement.to_dict()])
+    args = [str(pcb), "--only", "path_ampacity", "--format", "json", "--allow-incomplete"]
+    assert main(args) == 2
+    (before,) = json.loads(capsys.readouterr().out)["violations"]
+    assert before["measurement_kind"] == MISSING_OPERATING_STATE_EVIDENCE
+    assert (
+        main(
+            [
+                *args,
+                "--waive",
+                before["key"],
+                "--waive-reason",
+                "reviewed state",
+                "--waive-reviewer",
+                "pytest",
+            ]
+        )
+        == 0
     )
-    assert code == 0
-    assert "WARNING: ignoring malformed current-paths sidecar" in capsys.readouterr().err
+    (waived,) = json.loads(capsys.readouterr().out)["violations"]
+    assert waived["waived"]
+    _write_sidecar(sidecar, [_measurement().to_dict()])
+    assert main(args) == 2
+    findings = json.loads(capsys.readouterr().out)["violations"]
+    ambiguity = next(v for v in findings if v.get("measurement_kind") == SHARED_SHUNT_AMBIGUITY)
+    assert not ambiguity["waived"]
+    assert ambiguity["waiver_status"] == "stale"
 
 
 # --------------------------------------------------------------------------

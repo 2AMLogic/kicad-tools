@@ -988,6 +988,10 @@ class MeasurementSpec:
         fix, raised rather than reported as findings -- the same contract as
         :meth:`CurrentPathSpec.__post_init__`.
         """
+        if len(set(self.sense_pads)) != 2 or len(self.sense_pads) != 2:
+            raise ValueError(
+                f"current-paths measurement {self.name!r}: sense requires two distinct pads"
+            )
         if self.quantity not in MEASUREMENT_QUANTITIES:
             raise ValueError(
                 f"current-paths measurement {self.name!r}: 'quantity' must be one of "
@@ -1120,6 +1124,25 @@ def parse_current_path_specs(data: object) -> list[CurrentPathSpec]:
     return [CurrentPathSpec.from_dict(entry) for entry in raw]
 
 
+class MeasurementDeclarationError(ValueError):
+    """A malformed shunt declaration blocks even an auto-discovered sidecar."""
+
+
+def _parse_measurements(raw: object) -> list[MeasurementSpec]:
+    if not isinstance(raw, list):
+        raise MeasurementDeclarationError("current-paths sidecar 'measurements' key must be a list")
+    try:
+        measurements = [MeasurementSpec.from_dict(entry) for entry in raw]
+    except ValueError as exc:
+        raise MeasurementDeclarationError(str(exc)) from exc
+    names = [measurement.name for measurement in measurements]
+    for name in sorted({n for n in names if names.count(n) > 1}):
+        raise MeasurementDeclarationError(
+            f"current-paths sidecar declares measurement {name!r} more than once"
+        )
+    return measurements
+
+
 def parse_current_path_sidecar(data: object) -> CurrentPathSidecar:
     """Parse already-loaded JSON into paths and optional operating cases.
 
@@ -1133,10 +1156,14 @@ def parse_current_path_sidecar(data: object) -> CurrentPathSidecar:
     amplifier is declared to measure; a structurally malformed measurement,
     or a repeated measurement name, is a declaration error.
     """
+    measurements = (
+        _parse_measurements(data["measurements"])
+        if isinstance(data, dict) and "measurements" in data
+        else []
+    )
     specs = parse_current_path_specs(data)
     cases: list[OperatingCase] = []
     tolerances = TraceWidthToleranceOverrides()
-    measurements: list[MeasurementSpec] = []
     if isinstance(data, dict):
         if data.get("cases") is not None:
             raw = data["cases"]
@@ -1148,16 +1175,6 @@ def parse_current_path_sidecar(data: object) -> CurrentPathSidecar:
                 raise ValueError(f"current-paths sidecar declares case {name!r} more than once")
         if data.get("trace_width_tolerance") is not None:
             tolerances = _parse_trace_width_tolerance_overrides(data["trace_width_tolerance"])
-        if data.get("measurements") is not None:
-            raw_measurements = data["measurements"]
-            if not isinstance(raw_measurements, list):
-                raise ValueError("current-paths sidecar 'measurements' key must be a list")
-            measurements = [MeasurementSpec.from_dict(entry) for entry in raw_measurements]
-            names = [measurement.name for measurement in measurements]
-            for name in sorted({n for n in names if names.count(n) > 1}):
-                raise ValueError(
-                    f"current-paths sidecar declares measurement {name!r} more than once"
-                )
     return CurrentPathSidecar(
         specs=specs,
         cases=cases,
@@ -6417,7 +6434,11 @@ def _analyze_measurement(
                 f"sense pad {measurement.sense_ref}.{pad}: {sense_reason}", shunt.position
             )
     location = shunt.position
-    contributors = [spec for spec in specs if _reaches(spec, measurement.shunt)]
+    contributors = [
+        spec
+        for spec in specs
+        if spec.net_name == shunt.net_name and _reaches(spec, measurement.shunt)
+    ]
 
     if measurement.quantity == MEASUREMENT_TOTAL:
         sense_label = (
@@ -6577,8 +6598,8 @@ def analyze_measurements(
     """Judge every declared shunt measurement against the declared paths.
 
     A measurement is judged on which declared paths *name* the shunt's force
-    pad as an endpoint, never on resolved copper: whether a branch's copper
-    resolves is that branch's own ``path_ampacity`` verdict, and a sibling
+    pad as an endpoint on its net. Copper resolution belongs to each
+    branch's own ``path_ampacity`` verdict, and a sibling
     the author declared onto the pad must be accounted for whatever its
     copper did. The shunt pad and both sense pads are resolved for
     existence; a pad that does not resolve makes the measurement

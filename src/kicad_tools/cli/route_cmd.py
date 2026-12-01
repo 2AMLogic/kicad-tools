@@ -6364,9 +6364,8 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
 
     * ``--current-paths FILE`` is **strict** -- a missing file or malformed
       JSON returns exit 1 before any routing work happens.
-    * An **auto-discovered** sidecar degrades to a stderr warning when it
-      is malformed: a board that merely sits next to someone else's broken
-      file must still route.
+    * Invalid measurement declarations return exit 1 even on discovery.
+      Other malformed auto-discovered sidecars produce a stderr warning.
     * ``--no-current-paths`` suppresses discovery entirely, and pairing it
       with an explicit ``--current-paths`` is a usage error.
 
@@ -6385,6 +6384,7 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
         reported on stderr).
     """
     from kicad_tools.router.current_paths import (
+        MeasurementDeclarationError,
         discover_current_paths_sidecar,
         load_current_path_sidecar,
     )
@@ -6451,7 +6451,7 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
         args._loaded_trace_width_tolerances = sidecar.trace_width_tolerances
         args._loaded_current_path_measurements = sidecar.measurements
     except (OSError, ValueError) as e:
-        if explicit is not None:
+        if explicit is not None or isinstance(e, MeasurementDeclarationError):
             print(f"Error: parsing current-paths JSON: {e}", file=sys.stderr)
             return 1
         print(

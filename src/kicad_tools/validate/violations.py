@@ -153,9 +153,9 @@ class DRCViolation:
     # judged), ``"total_current"`` or ``"exclusive_state_declared"`` (the
     # passing records). ``None`` for every other finding, including a width
     # finding of the same rule: a measurement finding is never an ampacity
-    # finding. Like ``margin_status`` this only labels the population -- it
-    # never enters :attr:`key`, so existing waivers keep matching.
-    measurement_kind: str | None = None
+    # finding. The evidence hash includes the kind so a changed condition
+    # requires a fresh waiver review.
+    measurement_kind: str | None = field(default=None, kw_only=True)
     waived: bool = False
     waiver_reason: str | None = None
     waiver_issue: str | None = None
