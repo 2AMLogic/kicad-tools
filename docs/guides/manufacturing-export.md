@@ -1305,7 +1305,7 @@ unnumbered apertures and the mask opening may be the land's own:
   "data": {
     "expected_holes": 12, "matched_holes": 12,
     "distinct_holes": 5, "overlapping_holes": 5,
-    "dispositions": {"undeclared": 0, "filled_capped": 0, "exposed_thermal": 5},
+    "dispositions": {"undeclared": 0, "filled_capped": 0, "exposed_thermal": 5, "pin_in_paste": 0},
     "coverage": {"status": "complete", "reasons": []},
     "faces": {"F": {"measured": true, "distinct_holes": 5, "overlapping_holes": 5,
                     "observations": 5, "reasons": []}},
@@ -1334,8 +1334,10 @@ unnumbered apertures and the mask opening may be the land's own:
   the nearest corner.
 - `process_disposition` follows `via_land_overlap` (`filled_capped`,
   `exposed_thermal` on a land or hole pad carrying `pad_prop_heatsink`,
-  `undeclared`). The fabrication-process model declares no pin-in-paste
-  process yet (#11275), so such an overlap reads `undeclared`.
+  `undeclared`) and adds `pin_in_paste` for a hole the project spec lists for
+  pin-in-paste reflow (Issue #11275, below). The explicit pad selection
+  outranks the other declarations for the reported disposition; they stay
+  listed beside it in `declarations`, whose first entry is the one reported.
 - `expected_holes` counts the board's plated round `thru_hole` pads and
   `matched_holes` those paired with exactly one plated drill hit. Routed vias,
   non-plated holes and holes with no same-face SMD land around them are never
@@ -1348,6 +1350,35 @@ unnumbered apertures and the mask opening may be the land's own:
   a plot's `<Layer>:missing` / `:unsupported` / `:duplicate` / `:unregistered`,
   or `ambiguous_land`; the observations of measured faces are kept, and a zero
   is not a complete one.
+
+#### Declaring a Pin-in-Paste Pad
+
+A hole the assembler fills with paste from the stencil window it sits in and
+solders during reflow is an intended overlap. Listing its pad in the project's
+`.kct` spec turns the `undeclared` reading into a declared one (Issue #11275).
+Each entry names the drilled pad by its footprint's exact reference and pad
+number -- the row's `hole_reference` and `hole_pad` -- and says where the
+intent is documented:
+
+```yaml
+requirements:
+  manufacturing:
+    pin_in_paste_pads:
+      - ref: J1
+        pad: "1"
+        source: assembly drawing note 4, pin-in-paste reflow
+```
+
+The row's `declarations` then lead with a `project_spec` entry carrying the
+matched `ref` and `pad` and the `declaration_source` you wrote, so the bundle
+explains the disposition by itself.
+
+The spec is the one the export already selects for the BOM overlay: `--spec`
+names it, `--no-spec` disables it, and otherwise the `.kct` beside the board is
+discovered. The declaration records intent only -- no hole size, paste volume
+or manufacturer limit is checked against it. A listed pad that matches no
+observed hole changes nothing, and a malformed entry is dropped alone, so its
+pad keeps reading `undeclared`.
 
 ## Exposed Copper Spacing at a Sourced Conductor Tolerance (`--exposed-space-*`)
 

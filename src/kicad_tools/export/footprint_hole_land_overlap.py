@@ -32,9 +32,16 @@ Where the geometry comes from
     the copper, never the hole.
 
 Declared process disposition
-    Each observation carries the declaration that applies to it and is kept
+    Each observation carries every declaration that applies to it and is kept
     either way:
 
+    ``pin_in_paste``
+        The project spec lists this very hole for pin-in-paste reflow
+        (Issue #11275): ``requirements.manufacturing.pin_in_paste_pads`` names
+        it by footprint reference and pad number, matched against
+        ``hole_reference`` and ``hole_pad``. The selection records intent only
+        and outranks the declarations below for the reported disposition; they
+        stay listed beside it.
     ``filled_capped``
         The bundle's declared via-in-pad
         :class:`~kicad_tools.manufacturers.fabrication_process.FabricationProcess`
@@ -43,8 +50,7 @@ Declared process disposition
         The land or the hole's own pad carries KiCad's ``pad_prop_heatsink``
         pad property. A pad number or name such as ``EP`` is not a declaration.
     ``undeclared``
-        Neither applies. The fabrication-process model declares no pin-in-paste
-        process, so such an overlap reads ``undeclared`` until one exists.
+        None applies.
 
 Coverage
     ``coverage.status`` is ``complete`` only when every plated footprint hole
@@ -79,10 +85,14 @@ Record
              "hole_pad": "19", "drill_file": "board-PTH.drl",
              "drill_center_mm": [12.7, -3.4], "drill_diameter_mm": 0.3,
              "overlap_area_mm2": 0.070014, "stencil_clearance_mm": 0.0,
-             "process_disposition": "exposed_thermal",
-             "declarations": [{"source": "pad_property", "name": "pad_prop_heatsink"}]}
+             "process_disposition": "pin_in_paste",
+             "declarations": [
+               {"source": "project_spec", "name": "pin_in_paste_pads", "ref": "U1", "pad": "19",
+                "declaration_source": "assembly drawing note 4"},
+               {"source": "pad_property", "name": "pad_prop_heatsink"}]}
           ],
-          "dispositions": {"undeclared": 0, "filled_capped": 0, "exposed_thermal": 5},
+          "dispositions": {"undeclared": 0, "filled_capped": 0, "exposed_thermal": 0,
+                           "pin_in_paste": 5},
           "faces": {"F": {"measured": true, "distinct_holes": 5,
                           "overlapping_holes": 5, "observations": 5, "reasons": []}},
           "coverage": {"status": "complete", "reasons": []}
@@ -91,6 +101,9 @@ Record
     ``reference`` and ``pad`` name the SMD land the hole sits in;
     ``hole_reference`` and ``hole_pad`` the drilled pad, whose number may be
     empty. ``drill_center_mm`` is the coordinate as printed in ``drill_file``.
+    A ``project_spec`` declaration names the matched pad (``ref``, ``pad``) and
+    carries its spec entry's ``source`` as ``declaration_source``; the first
+    declaration is the one the disposition reports.
     ``expected_holes`` counts the board's plated round ``thru_hole`` pads and
     ``matched_holes`` those paired with exactly one plated hit. A hole is
     counted once in ``distinct_holes`` however many faces or lands observe it,
@@ -118,6 +131,8 @@ from .via_land_overlap import (
     DISPOSITIONS,
     FACE_LAYERS,
     HEATSINK_PAD_PROPERTY,
+    PIN_IN_PASTE,
+    PROJECT_SPEC,
     UNDECLARED,
     _certain_disk,
     _disposition,
@@ -140,6 +155,7 @@ from .via_land_overlap import (
 
 if TYPE_CHECKING:
     from kicad_tools.schema.pcb import PCB
+    from kicad_tools.spec.schema import PinInPastePad
 
 CHECK_NAME = "footprint_hole_land_overlap"
 SCHEMA_VERSION = 1
@@ -148,6 +164,8 @@ CLASSIFICATION_UNKNOWN = "classification_unknown"
 UNMATCHED_HIT = "unmatched_hit"
 UNMATCHED_HOLE = "unmatched_hole"
 AMBIGUOUS_HIT = "ambiguous_hit"
+FOOTPRINT_DISPOSITIONS = (*DISPOSITIONS, PIN_IN_PASTE)
+PIN_IN_PASTE_PADS = "pin_in_paste_pads"
 _HEATSINK: dict[str, str] = {"source": "pad_property", "name": HEATSINK_PAD_PROPERTY}
 _DETAIL_ROWS = 20
 
@@ -327,7 +345,7 @@ def _record(
         "distinct_holes": None,
         "overlapping_holes": None,
         "observations": [],
-        "dispositions": dict.fromkeys(DISPOSITIONS, 0),
+        "dispositions": dict.fromkeys(FOOTPRINT_DISPOSITIONS, 0),
         "faces": {},
         "coverage": {"status": "partial", "reasons": []},
     }
@@ -393,7 +411,9 @@ def _finish(data: dict[str, Any]) -> PreflightResult:
             )
         else:
             message += "no plated footprint hole lies in an SMD land"
-        declared = [f"{dispositions[name]} {name}" for name in DISPOSITIONS if dispositions[name]]
+        declared = [
+            f"{dispositions[name]} {name}" for name in FOOTPRINT_DISPOSITIONS if dispositions[name]
+        ]
         if declared:
             message += ": " + ", ".join(declared)
     message += f" (coverage partial: {', '.join(reasons)})" if partial else " (coverage complete)"
@@ -464,11 +484,47 @@ def _stencil_clearance(disk: Any, paste: _Opening) -> float | None:
     return round(float(disk.distance(geometry.boundary)), 9)
 
 
-def _declarations(match: HoleMatch, land: _Land, process: Any | None) -> list[dict[str, str]]:
-    """The declarations that apply to one footprint hole in ``land``, strongest first."""
+def _pin_in_paste(
+    pads: Iterable[PinInPastePad] | None,
+) -> dict[tuple[str, str], dict[str, str]]:
+    """Index the project's pin-in-paste pad declarations by (reference, pad number).
+
+    The declaration a row carries names the matched pad and carries the spec
+    entry's ``source`` as ``declaration_source``, so the bundle explains the
+    disposition by itself. A pair declared twice keeps its first declaration.
+    """
+    indexed: dict[tuple[str, str], dict[str, str]] = {}
+    for pad in pads or ():
+        indexed.setdefault(
+            (pad.ref, pad.pad),
+            {
+                "source": PROJECT_SPEC,
+                "name": PIN_IN_PASTE_PADS,
+                "ref": pad.ref,
+                "pad": pad.pad,
+                "declaration_source": pad.source,
+            },
+        )
+    return indexed
+
+
+def _declarations(
+    match: HoleMatch,
+    land: _Land,
+    process: Any | None,
+    pin_in_paste: Mapping[tuple[str, str], dict[str, str]],
+) -> list[dict[str, str]]:
+    """The declarations that apply to one footprint hole in ``land``, strongest first.
+
+    The project's explicit pad selection names this very hole, so it leads;
+    the process and the land's own property follow and stay listed.
+    """
     declarations = _disposition(match.diameter_mm, land, process)
     if match.heatsink and _HEATSINK not in declarations:
         declarations.append(_HEATSINK)
+    selected = pin_in_paste.get((match.reference, match.pad))
+    if selected is not None:
+        declarations.insert(0, selected)
     return declarations
 
 
@@ -482,6 +538,7 @@ def _observe_hole(
     tree: Any,
     shift: tuple[float, float],
     process: Any | None,
+    pin_in_paste: Mapping[tuple[str, str], dict[str, str]],
 ) -> tuple[list[dict[str, Any]], bool]:
     """Attribute one footprint hole on ``face`` to the SMD lands it sits in.
 
@@ -515,7 +572,7 @@ def _observe_hole(
             window = window.difference(other)
         if inside.area <= 0.0:
             continue
-        declarations = _declarations(match, land, process)
+        declarations = _declarations(match, land, process, pin_in_paste)
         rows.append(
             {
                 "face": face,
@@ -541,6 +598,7 @@ def measure_footprint_hole_land_overlap(
     *,
     use_aux_origin: bool | None,
     fabrication_process: Mapping[str, Any] | None = None,
+    pin_in_paste_pads: Iterable[PinInPastePad] | None = None,
     archive_name: str | None = None,
     archive_sha256: str | None = None,
 ) -> PreflightResult:
@@ -554,6 +612,10 @@ def measure_footprint_hole_land_overlap(
             plotted with. ``None`` leaves the drill frame unregistered.
         fabrication_process: ``ManufacturingResult.fabrication_process`` of the
             same export, the bundle's declared via-in-pad process.
+        pin_in_paste_pads: ``requirements.manufacturing.pin_in_paste_pads`` of
+            the project spec the export selected (Issue #11275). A hole whose
+            drilled pad a declaration names by reference and pad number reads
+            ``pin_in_paste``; ``None`` declares nothing.
         archive_name: Bundle-relative archive name for the record.
         archive_sha256: SHA-256 of the archive for the record.
 
@@ -594,6 +656,7 @@ def measure_footprint_hole_land_overlap(
     if reached:
         claims = _identify_plots(texts)
         process = _filled_capped_process(fabrication_process)
+        pin_in_paste = _pin_in_paste(pin_in_paste_pads)
         shift = _plot_shift(board, use_aux_origin)
         for face in (name for name in FACE_LAYERS if name in reached):
             openings, unreadable = _face_openings(face, texts, claims, shift)
@@ -618,6 +681,7 @@ def measure_footprint_hole_land_overlap(
                         tree=tree,
                         shift=shift,
                         process=process,
+                        pin_in_paste=pin_in_paste,
                     )
                     ambiguous |= unsure
                     if found:
