@@ -25402,9 +25402,10 @@ def _budget_retry_argv(
         out.extend(["--grid", f"{grid_mm:g}"])
     if not output_set:
         out.extend(["-o", str(staged)])
-    # ``extra`` and anything after an end-of-options delimiter: the extra
-    # options go BEFORE the delimiter, which (with everything after it) is
-    # preserved verbatim.
+    # The single positional PCB may follow ``--``. A local retry reads
+    # the first pass's board there too. Extra options belong before ``--``.
+    if pcb is not None and not pcb_set and len(tail) > 1:
+        tail[1] = str(pcb)
     return out + list(extra or ()) + tail
 
 

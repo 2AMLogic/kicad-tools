@@ -298,7 +298,10 @@ def _promoting_retry(monkeypatch, routed: Path, calls: list, *, local_fails: boo
     monkeypatch.setattr(route_cmd, "_main_impl", retry)
 
 
-def test_stranded_pad_blockers_are_rerouted_locally_before_any_replay(board, monkeypatch):
+@pytest.mark.parametrize("after_delimiter", [False, True], ids=["positional", "after-delimiter"])
+def test_stranded_pad_blockers_are_rerouted_locally_before_any_replay(
+    board, monkeypatch, after_delimiter
+):
     """Board 03 arm C: the whole-board replay costs a second full route to move
     one 0.8 mm jog on one net.  The nets whose copper boxes the pad in are
     re-routed on the board just written, every other net a fixed obstacle, and
@@ -315,15 +318,16 @@ def test_stranded_pad_blockers_are_rerouted_locally_before_any_replay(board, mon
     args = _args(board, route_engine="lattice", _exhausted_mixed_plane_pads=frozenset({"R1.1"}))
     Path(args.pcb).write_bytes(initial.read_bytes())
 
-    status = route_cmd._chain_stranded_plane_pass(
-        args, [args.pcb, "--seed", "42"], 3, time.monotonic()
+    source_argv = (
+        ["--seed", "42", "--", args.pcb] if after_delimiter else [args.pcb, "--seed", "42"]
     )
+    status = route_cmd._chain_stranded_plane_pass(args, source_argv, 3, time.monotonic())
 
     assert status == 0
     assert len(calls) == 1, calls
     (argv,) = calls
     assert argv[argv.index("--nets") + 1] == "NODE_A"
-    assert argv[0] == str(board)  # the board the first pass wrote, not its input
+    assert route_cmd._route_parser().parse_args(argv).pcb == str(board)
     staged = Path(argv[argv.index("-o") + 1])
     assert staged.parent != board.parent and staged.name == board.name
     assert argv[argv.index("--seed") + 1] == "42"  # the operator's recipe verbatim
