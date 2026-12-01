@@ -794,6 +794,92 @@ same assignments apply to every board.
 The list is for purchasing only. Nothing in it is placed, matched or
 stock-checked by the factory, and it never reaches the JLCPCB stock gate.
 
+## Working, Comparison and Archived Assemblies: the Variant Designation
+
+Two controllers can share one revision letter and one KiCad basename: the
+Rev D relay-free board you are taking forward and the Rev D relay board kept
+for comparison. The manifest's `board` entry records only the PCB file name,
+so once the bundles have left their project directories nothing in them says
+which assembly is which. Which one is the working assembly is also a separate
+fact from its release status: both candidates can be on hold at the same time.
+
+Declare it under `project` in the `.kct` spec. `role` is one of `working`,
+`comparison` or `archived`, and `label` is an optional display name:
+
+```yaml
+project:
+  name: Controller
+  revision: D
+  variant:
+    role: working          # working, comparison or archived
+    label: Relay-free      # optional display name
+```
+
+`kct spec validate` names `project.variant.role` when the role is missing or
+is anything else. `kct spec status` shows the designation in its project
+panel and leaves the revision letter, the phase and the blockers as they
+were:
+
+```text
+╭───────────────────────────────────── Project Specification ──────────────────────────────────────╮
+│ Controller vD                                                                                    │
+│ No description                                                                                   │
+│ Assembly variant: working (Relay-free)                                                           │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+Its JSON form (`--format json`) carries it as `project.variant` beside the
+name and revision:
+
+```json
+"project": {
+  "name": "Controller",
+  "revision": "D",
+  "variant": {
+    "label": "Relay-free",
+    "role": "working"
+  }
+},
+```
+
+`kct export` reads the designation from the same spec as the BOM enrichment
+and the purchasing list: the `.kct` found upward from the PCB directory, the
+one named by `--spec`, or none under `--no-spec`. It records the role and
+label together with the project name and revision under a top-level
+`assembly_variant` key in `manifest.json`:
+
+```json
+"assembly_variant": {
+  "name": "Controller",
+  "revision": "D",
+  "role": "working",
+  "label": "Relay-free"
+},
+```
+
+The record is self-contained: it carries the name, revision and designation
+rather than a path back to the project, so a bundle copied out of its
+project directory, the project since deleted, still verifies by checksum and
+still names its assembly. `label` is left out when none is declared, and a
+spec with no `variant` omits the key altogether, so bundles exported without
+the designation are unchanged.
+
+The designation never gates an export. A board selected by explicit path
+exports under every role exactly as it would without the designation, with
+the same preflight verdicts, and nothing in the bundle changes besides the
+manifest. The role states which assembly you are taking forward, not whether
+it is released: an `archived` board still exports, and a `working` one still
+has to pass the preflight. A role outside the three values fails
+`kct spec validate` and the export, naming the spec, before the previous
+package's manifest is replaced:
+
+```text
+1 error(s) during export:
+  - Invalid assembly variant in project.kct: 1 validation error for ProjectMetadata
+variant.role
+  Input should be 'working', 'comparison' or 'archived' [type=literal_error, input_value='released', input_type=str]
+```
+
 ## CLI Commands
 
 ### Export Gerbers
