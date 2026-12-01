@@ -2,6 +2,7 @@
 
 import csv
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -11,6 +12,7 @@ from kicad_tools.export.preflight import (
     PreflightConfig,
     PreflightResult,
     _smd_edge_budget,
+    smd_edge_budget_report_lines,
 )
 
 # ---------------------------------------------------------------------------
@@ -5557,7 +5559,7 @@ _BOUNDARY_ENTRY = {
     "reason": None,
 }
 _BOUNDARY_SEGMENT = (
-    "edge budget: <= 0.0125 mm per edge (derived design budget, not a fabricator "
+    "edge budget: <= 0.012500 mm per edge (derived design budget, not a fabricator "
     "capability) limited by pad 1 depth_mm >= 0.6000 mm, pad 2 depth_mm >= 0.6000 mm, "
     "inner_gap_mm >= 0.8500 mm, outer_span_mm <= 2.1500 mm"
 )
@@ -5834,7 +5836,7 @@ class TestPreflightSmdEdgeBudget:
             {"feature": "pad 2 width_mm", "bound": "min", "limit_mm": 0.75},
         ]
         assert result.data["edge_budget"]["max_edge_allowance_mm"] == 0.0
-        assert "edge budget: <= 0.0000 mm per edge (derived design budget" in result.details
+        assert "edge budget: <= 0.000000 mm per edge (derived design budget" in result.details
 
     @pytest.mark.parametrize(
         ("layer", "rotation"), [("F.Cu", 0), ("F.Cu", 90), ("B.Cu", 0), ("B.Cu", 90)]
@@ -5886,6 +5888,203 @@ class TestPreflightSmdEdgeBudget:
         assert "edge_budget" not in finding
         assert "edge_budget" not in result.data
         assert "edge budget" not in result.details
+
+    # A width-only window whose exact budget, (0.825155 - 0.800) / 2 = 0.0125775 mm,
+    # is not representable in the record's six decimals: rounding to nearest
+    # publishes 0.012578 mm (and four decimals 0.0126 mm), both of which the
+    # inclusive finished check rejects.
+    @staticmethod
+    def _width_window_yaml(allowance: float | None = None) -> str:
+        return _boundary_yaml(
+            "R1",
+            limits={"pad_width": (0.75, 0.8252)},
+            allowance=None if allowance is None else (allowance, "Assumption"),
+        ).replace("max_mm: 0.8252", "max_mm: 0.825155")
+
+    def _width_window_result(self, root: Path, allowance: float | None = None):
+        root.mkdir()
+        pcb = _create_pcb_with_smd_footprints(
+            root, [{"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500)}]
+        )
+        _write_lead_spec(root, self._width_window_yaml(allowance))
+        return _run_smd_land_pattern(pcb)
+
+    def test_every_published_budget_passes_the_finished_check_when_supplied_back(self, tmp_path):
+        """Site JSON, board JSON and the text figure are each a usable ``fab_edge_allowance_mm``."""
+        result = self._width_window_result(tmp_path / "derive")
+
+        assert result.status == "OK"
+        (finding,) = result.data["components"]
+        site = finding["edge_budget"]["max_edge_allowance_mm"]
+        board = result.data["edge_budget"]["max_edge_allowance_mm"]
+        # Rounded down from 0.0125775, never to the nearest 0.012578.
+        assert site == board == 0.012577
+        assert finding["edge_budget"]["limiting"] == [
+            {"feature": "pad 1 width_mm", "bound": "max", "limit_mm": 0.825155},
+            {"feature": "pad 2 width_mm", "bound": "max", "limit_mm": 0.825155},
+        ]
+        (text,) = re.findall(r"edge budget: <= (\d+\.\d+) mm per edge", result.details)
+        assert text == "0.012577"
+        report = smd_edge_budget_report_lines(result.data)
+        (board_text,) = re.findall(r"board edge budget: <= (\d+\.\d+) mm", report[0])
+        assert board_text == "0.012577"
+
+        for name, copied in (
+            ("site", site),
+            ("board", board),
+            ("text", float(text)),
+            ("report", float(board_text)),
+        ):
+            supplied = self._width_window_result(tmp_path / name, copied)
+            (again,) = supplied.data["components"]
+            assert supplied.status == "OK", name
+            assert again["finished"]["status"] == "pass", name
+            assert all(r["margin_mm"] >= 0 for r in again["finished"]["features"]), name
+            assert again["edge_budget"] == finding["edge_budget"]
+
+        # The budget is tight: the next representable step is already outside the window.
+        beyond = self._width_window_result(tmp_path / "beyond", 0.012578)
+        (over,) = beyond.data["components"]
+        assert beyond.status == "FAIL"
+        assert over["mismatched_fields"] == [
+            "pad 1 width_mm (finished)",
+            "pad 2 width_mm (finished)",
+        ]
+
+    def test_the_budget_is_derived_from_exact_margins_not_the_display_rounded_ones(self):
+        """Display margins of 0.025155 mm hide an exact 0.0251546 mm: the budget rounds down from the latter."""
+        from decimal import Decimal
+
+        from kicad_tools.export.preflight import _SmdLimitCheck
+
+        artwork = _SmdLimitCheck(
+            {
+                "status": "pass",
+                "features": [
+                    {
+                        "feature": "pad 1 width_mm",
+                        "status": "pass",
+                        "bound": "max",
+                        "limit_mm": 0.825155,
+                        "margin_mm": 0.025155,
+                    }
+                ],
+            }
+        )
+        artwork.exact_margins = [Decimal("0.0251546")]
+
+        assert _smd_edge_budget(artwork)["max_edge_allowance_mm"] == 0.012577
+        # A hand-built record without exact margins still never rounds up.
+        assert _smd_edge_budget(dict(artwork))["max_edge_allowance_mm"] == 0.012577
+
+    def test_text_report_lines_carry_the_budget_of_a_passing_board(self, tmp_path):
+        """``kct export`` prints no ``details`` for an OK check; these lines are what it prints instead."""
+        result = self._width_window_result(tmp_path / "pass")
+
+        assert result.status == "OK"
+        assert smd_edge_budget_report_lines(result.data) == [
+            "board edge budget: <= 0.012577 mm per edge (derived design budget, not a "
+            "fabricator capability) limited by R1",
+            f"R1 [{_BOUNDARY_MPN}]: edge budget: <= 0.012577 mm per edge (derived design "
+            "budget, not a fabricator capability) limited by pad 1 width_mm <= 0.8252 mm, "
+            "pad 2 width_mm <= 0.8252 mm",
+        ]
+        assert smd_edge_budget_report_lines(result.data, sites=False) == [
+            "board edge budget: <= 0.012577 mm per edge (derived design budget, not a "
+            "fabricator capability) limited by R1"
+        ]
+
+    def test_text_report_lines_are_empty_without_design_limits(self):
+        assert smd_edge_budget_report_lines(None) == []
+        assert smd_edge_budget_report_lines({"components": [{"reference": "R1"}]}) == []
+
+    def test_an_unassessed_site_states_its_budget_status_in_details_and_the_report(self, tmp_path):
+        """A 45-degree land: the detail line and the report both say the budget is unassessed."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {
+                    "ref": "R1",
+                    "pads": [
+                        _smd_chip_pad("1", -0.75, 0.0, 0.625, 0.800, rotation=45.0),
+                        _smd_chip_pad("2", 0.75, 0.0, 0.625, 0.800),
+                    ],
+                }
+            ],
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1"))
+
+        result = _run_smd_land_pattern(pcb)
+
+        (finding,) = result.data["components"]
+        line = result.details.splitlines()[0]
+        assert line.startswith(f"R1 [{_BOUNDARY_MPN}]: unassessed: {finding['reason']}")
+        assert line.endswith("; edge budget unassessed: same reason")
+        report = smd_edge_budget_report_lines(result.data)
+        assert report[0] == "board edge budget: none (unassessed: R1)"
+        assert report[1] == f"R1 [{_BOUNDARY_MPN}]: edge budget unassessed: {finding['reason']}"
+
+    def test_a_failing_site_withholds_the_board_budget_in_the_report(self, tmp_path):
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500)},
+                {"ref": "R2", "pads": _chip_pads(0.590, 0.800, 1.500)},
+            ],
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1") + _boundary_yaml("R2"))
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert smd_edge_budget_report_lines(result.data, sites=False) == [
+            "board edge budget: none (nominal artwork outside its declared limits: R2)"
+        ]
+
+    @pytest.mark.parametrize("limited", [True, False])
+    def test_kct_export_text_prints_the_budget_on_a_passing_board(
+        self, tmp_path, monkeypatch, capsys, limited
+    ):
+        """The public text report shows the budget when the check is OK, and nothing new without limits."""
+        from kicad_tools.cli.export_cmd import main as export_main
+        from kicad_tools.export import manufacturing
+
+        root = tmp_path / "board"
+        root.mkdir()
+        pcb = _create_pcb_with_smd_footprints(
+            root, [{"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500)}]
+        )
+        _write_lead_spec(
+            root,
+            self._width_window_yaml()
+            if limited
+            else _limited_land_pattern_yaml(
+                "R1",
+                _BOUNDARY_MPN,
+                depth=0.625,
+                width=0.800,
+                pitch=1.500,
+                source=_BOUNDARY_SOURCE,
+                limits=None,
+            ),
+        )
+        result = _run_smd_land_pattern(pcb)
+        assert result.status == "OK"
+
+        def fake_export(self, output_dir=None):
+            return manufacturing.ManufacturingResult(
+                output_dir=Path(output_dir), preflight_results=[result]
+            )
+
+        monkeypatch.setattr(manufacturing.ManufacturingPackage, "export", fake_export)
+
+        rc = export_main([str(pcb), "--mfr", "jlcpcb", "-o", str(tmp_path / "out"), "--no-report"])
+
+        console = capsys.readouterr().out
+        assert rc == 0
+        assert f"[OK]   assembly_smd_land_pattern: {result.message}" in console
+        budget_lines = [line.strip() for line in console.splitlines() if "edge budget" in line]
+        assert budget_lines == (smd_edge_budget_report_lines(result.data) if limited else [])
+        assert bool(budget_lines) is limited
 
     def test_a_min_bound_at_or_below_zero_cannot_bind(self):
         """The span is floored at zero, so a ``min`` bound of 0 mm never constrains an edge."""

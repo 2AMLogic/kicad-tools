@@ -28,7 +28,7 @@ import re
 from collections.abc import Iterable
 from dataclasses import dataclass, field, replace
 from datetime import datetime
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -1548,10 +1548,25 @@ def _smd_limit_float(value: Decimal) -> float:
     return round(float(value), _SMD_LIMIT_DECIMALS)
 
 
+class _SmdLimitCheck(dict):
+    """A limit-check record that also keeps each feature's exact margin.
+
+    The ``features`` records are rounded for display (``_SMD_LIMIT_DECIMALS``),
+    so anything derived from a margin -- the Issue #11274 edge budget -- reads
+    ``exact_margins`` instead, one ``Decimal`` per ``features`` record in the
+    same order.  It is an attribute, not a key, so the serialised record is
+    unchanged.
+    """
+
+    exact_margins: list[Decimal]
+
+
 def _smd_limit_record(
     feature: str, value: Decimal, limit: DimensionLimits | SmdLandDimensionLimit, band: Decimal
-) -> dict:
+) -> tuple[dict, Decimal]:
     """One feature's fit inside a drawing limit, with its limiting bound and signed margin.
+
+    Returns the display record and the exact, unrounded margin it was judged on.
 
     The checked copper spans ``value +/- band``: zero for the artwork itself,
     twice the edge allowance for finished copper.  The span is floored at zero
@@ -1570,7 +1585,7 @@ def _smd_limit_record(
     if limit.max_mm is not None:
         margins.append(("max", limit.max_mm, Decimal(str(limit.max_mm)) - high))
     bound, limit_mm, margin = min(margins, key=lambda candidate: candidate[2])
-    return {
+    record = {
         "feature": feature,
         "status": "pass" if margin >= 0 else "fail",
         "value_mm": _smd_limit_float(value),
@@ -1580,6 +1595,7 @@ def _smd_limit_record(
         "limit_mm": limit_mm,
         "margin_mm": _smd_limit_float(margin),
     }
+    return record, margin
 
 
 def _smd_limit_check(
@@ -1588,18 +1604,25 @@ def _smd_limit_check(
     *,
     band: Decimal = Decimal(0),
     **context: object,
-) -> dict:
+) -> _SmdLimitCheck:
     """Fit of every limited feature inside its drawing limit, as one check record."""
-    records = []
+    records: list[dict] = []
+    exact_margins: list[Decimal] = []
     for feature, dimension, value in features:
         limit = getattr(limits, dimension)
         if limit is not None:
-            records.append(_smd_limit_record(feature, value, limit, band))
-    return {
-        "status": "fail" if any(record["status"] == "fail" for record in records) else "pass",
-        **context,
-        "features": records,
-    }
+            record, margin = _smd_limit_record(feature, value, limit, band)
+            records.append(record)
+            exact_margins.append(margin)
+    check = _SmdLimitCheck(
+        {
+            "status": "fail" if any(record["status"] == "fail" for record in records) else "pass",
+            **context,
+            "features": records,
+        }
+    )
+    check.exact_margins = exact_margins
+    return check
 
 
 def _smd_numbered_features(local: dict[str, _SmdLocalPad]) -> list[tuple[str, str, Decimal]]:
@@ -1631,7 +1654,7 @@ def _smd_numbered_limit_check(
     *,
     band: Decimal = Decimal(0),
     **context: object,
-) -> dict:
+) -> _SmdLimitCheck:
     """Fit of every limited feature inside each declared limit block, records tagged by origin.
 
     Each record carries ``origin`` -- ``"drawing"`` for the manufacturer's
@@ -1641,8 +1664,11 @@ def _smd_numbered_limit_check(
     """
     dimensions = {feature: dimension for feature, dimension, _value in features}
     records: list[dict] = []
+    exact_margins: list[Decimal] = []
     for origin, limits, source in blocks:
-        for record in _smd_limit_check(features, limits, band=band)["features"]:
+        block = _smd_limit_check(features, limits, band=band)
+        exact_margins.extend(block.exact_margins)
+        for record in block["features"]:
             records.append(
                 {
                     **record,
@@ -1651,11 +1677,15 @@ def _smd_numbered_limit_check(
                     "source": source,
                 }
             )
-    return {
-        "status": "fail" if any(record["status"] == "fail" for record in records) else "pass",
-        **context,
-        "features": records,
-    }
+    check = _SmdLimitCheck(
+        {
+            "status": "fail" if any(record["status"] == "fail" for record in records) else "pass",
+            **context,
+            "features": records,
+        }
+    )
+    check.exact_margins = exact_margins
+    return check
 
 
 # The Issue #11274 ``edge_budget`` record is the engineer's derived design
@@ -1665,6 +1695,14 @@ def _smd_numbered_limit_check(
 # verifies) nor a supplier's accepted process, which nothing here models.
 _SMD_EDGE_BUDGET_BASIS = "derived_design_budget"
 _SMD_EDGE_BUDGET_NOTE = "derived design budget, not a fabricator capability"
+# Per-site budget lines ``kct export`` prints for a passing check, as ``details`` caps components.
+_SMD_EDGE_BUDGET_SITE_LINES = 40
+
+
+def _smd_edge_budget_floor(value: Decimal) -> float:
+    """*value* rounded down to the limit records' six decimals: an upper limit is never rounded up."""
+    quantum = Decimal(1).scaleb(-_SMD_LIMIT_DECIMALS)
+    return float(value.quantize(quantum, rounding=ROUND_FLOOR))
 
 
 def _smd_edge_budget_entry(record: dict) -> dict:
@@ -1688,6 +1726,13 @@ def _smd_edge_budget(artwork: dict) -> dict:
     features that were.  A ``min`` bound at or below zero cannot bind, since
     the span is floored at zero, and is skipped.  Derived from the artwork
     check alone, so a declared ``fab_edge_allowance_mm`` never changes it.
+
+    The published figure is an upper limit a reader copies into
+    ``fab_edge_allowance_mm``, so it must itself pass the inclusive finished
+    check: it is computed from the check's exact margins (not the
+    display-rounded ``margin_mm``) and rounded *down* to the record's six
+    decimals, never to nearest.  A hand-built record with no exact margins
+    falls back to its ``margin_mm``.
     """
     budget: dict = {
         "basis": _SMD_EDGE_BUDGET_BASIS,
@@ -1709,22 +1754,22 @@ def _smd_edge_budget(artwork: dict) -> dict:
             record["feature"] for record in failed
         )
         return budget
+    exact = getattr(artwork, "exact_margins", None)
+    if exact is None:
+        exact = [Decimal(str(record["margin_mm"])) for record in artwork["features"]]
     bindable = [
-        record
-        for record in artwork["features"]
+        (record, margin)
+        for record, margin in zip(artwork["features"], exact, strict=True)
         if not (record["bound"] == "min" and record["limit_mm"] <= 0)
     ]
     if not bindable:
         budget["status"] = "unassessed"
         budget["reason"] = "no declared limit can constrain a copper edge"
         return budget
-    margins = [Decimal(str(record["margin_mm"])) for record in bindable]
-    smallest = min(margins)
-    budget["max_edge_allowance_mm"] = _smd_limit_float(smallest / 2)
+    smallest = min(margin for _record, margin in bindable)
+    budget["max_edge_allowance_mm"] = _smd_edge_budget_floor(smallest / 2)
     budget["limiting"] = [
-        _smd_edge_budget_entry(record)
-        for record, margin in zip(bindable, margins, strict=True)
-        if margin == smallest
+        _smd_edge_budget_entry(record) for record, margin in bindable if margin == smallest
     ]
     return budget
 
@@ -1752,8 +1797,9 @@ def _smd_board_edge_budget(findings: list[dict]) -> dict | None:
     }
     if failed or unassessed or not passing:
         return budget
+    # Each site's figure is already rounded down; the smallest is republished as is.
     smallest = min(Decimal(str(f["edge_budget"]["max_edge_allowance_mm"])) for f in passing)
-    budget["max_edge_allowance_mm"] = _smd_limit_float(smallest)
+    budget["max_edge_allowance_mm"] = float(smallest)
     budget["limiting_references"] = [
         f["reference"]
         for f in passing
@@ -2730,7 +2776,14 @@ def _format_smd_land_pattern_finding(f: dict) -> str:
             if f.get("measured") is not None
             else ""
         )
-        return f"{tag}: unassessed: {f['reason']}{measured_text}"
+        line = f"{tag}: unassessed: {f['reason']}{measured_text}"
+        budget = f.get("edge_budget")
+        if budget is None:
+            return line
+        # The budget is withheld for the finding's own reason; say so without repeating it.
+        if budget["status"] == "unassessed" and budget["reason"] == f["reason"]:
+            return f"{line}; edge budget unassessed: same reason"
+        return f"{line}; {_format_smd_edge_budget(f)}"
 
     exp = f["expected"]
     fmt = f".{_SMD_DIM_DECIMALS}f"
@@ -2799,9 +2852,60 @@ def _format_smd_edge_budget(f: dict) -> str | None:
         return f"edge budget: none (nominal artwork outside its declared limits: {failed})"
     limiting = ", ".join(_format_smd_budget_bound(entry) for entry in budget["limiting"])
     return (
-        f"edge budget: <= {budget['max_edge_allowance_mm']:.4f} mm per edge "
-        f"({_SMD_EDGE_BUDGET_NOTE}) limited by {limiting}"
+        f"edge budget: <= {_format_smd_edge_budget_mm(budget['max_edge_allowance_mm'])} mm "
+        f"per edge ({_SMD_EDGE_BUDGET_NOTE}) limited by {limiting}"
     )
+
+
+def _format_smd_edge_budget_mm(value: float) -> str:
+    """The budget exactly as the JSON record publishes it, so the text can be copied too.
+
+    Four decimals (the other ``details`` figures) would round a budget such as
+    0.012577 mm up to 0.0126 mm, which the finished check rejects.
+    """
+    return f"{value:.{_SMD_LIMIT_DECIMALS}f}"
+
+
+def smd_edge_budget_report_lines(data: dict | None, *, sites: bool = True) -> list[str]:
+    """Human-readable lines for the Issue #11274 edge budget of an ``assembly_smd_land_pattern`` result.
+
+    ``kct export`` prints a check's ``details`` only when it is not ``OK``, and
+    a board that passes is exactly where the engineer needs the budget to quote
+    a tolerance.  The first line is the board budget; with *sites*, one line
+    per finding that declares limits follows.  Empty when the result carries no
+    ``edge_budget``, so reports without design limits are unchanged.
+    """
+    board = (data or {}).get("edge_budget")
+    if not isinstance(board, dict) or board.get("basis") != _SMD_EDGE_BUDGET_BASIS:
+        return []
+    if board["max_edge_allowance_mm"] is not None:
+        head = (
+            f"board edge budget: <= {_format_smd_edge_budget_mm(board['max_edge_allowance_mm'])} "
+            f"mm per edge ({_SMD_EDGE_BUDGET_NOTE}) limited by "
+            f"{', '.join(board['limiting_references'])}"
+        )
+    else:
+        why = [
+            f"{label}: {', '.join(refs)}"
+            for label, refs in (
+                ("nominal artwork outside its declared limits", board["failed_references"]),
+                ("unassessed", board["unassessed_references"]),
+            )
+            if refs
+        ]
+        head = f"board edge budget: none ({'; '.join(why)})"
+    lines = [head]
+    if not sites:
+        return lines
+    limited = [f for f in (data or {}).get("components", []) if "edge_budget" in f]
+    limited.sort(key=_smd_finding_sort_key)
+    for f in limited[:_SMD_EDGE_BUDGET_SITE_LINES]:
+        lines.append(f"{_smd_finding_tag(f)}: {_format_smd_edge_budget(f)}")
+    if len(limited) > _SMD_EDGE_BUDGET_SITE_LINES:
+        lines.append(
+            f"(and {len(limited) - _SMD_EDGE_BUDGET_SITE_LINES} more sites in data.components)"
+        )
+    return lines
 
 
 def _format_smd_limit_checks(f: dict) -> list[str]:

@@ -717,7 +717,7 @@ class TestNumberedLandPatternEdgeBudget:
         }
         (line,) = result.details.splitlines()[:1]
         assert (
-            "; edge budget: <= 0.0100 mm per edge (derived design budget, not a fabricator "
+            "; edge budget: <= 0.010000 mm per edge (derived design budget, not a fabricator "
             "capability) limited by pad 1 width <= 0.5500 mm (drawing), pad 2 width <= 0.5500 mm "
             "(drawing), pad 3 width <= 0.5500 mm (drawing), pad 4 width <= 0.5500 mm (drawing), "
             "pad 5 width <= 0.5500 mm (drawing), pad 1 width >= 0.5100 mm (project), "
@@ -906,6 +906,28 @@ class TestNumberedLandPatternEdgeBudget:
             "failed_references": [],
             "unassessed_references": [],
         }
+
+    def test_a_published_numbered_budget_passes_the_finished_check_when_supplied_back(
+        self, tmp_path
+    ):
+        """A 0.540155 mm ceiling on 0.53 mm lands is 0.0050775 mm per edge: published as 0.005077, never 0.005078."""
+        drawing = {"land_width": {"max_mm": 0.540155}}
+        (tmp_path / "derive").mkdir()
+        result = _run(tmp_path / "derive", _yaml(drawing=drawing, project=None))
+
+        assert result.status == "OK"
+        site = _one(result)["edge_budget"]["max_edge_allowance_mm"]
+        board = result.data["edge_budget"]["max_edge_allowance_mm"]
+        assert site == board == 0.005077
+        assert "edge budget: <= 0.005077 mm per edge" in result.details.splitlines()[0]
+
+        for name, allowance, status in (("copied", site, "pass"), ("beyond", 0.005078, "fail")):
+            (tmp_path / name).mkdir()
+            supplied = _run(
+                tmp_path / name, _yaml(drawing=drawing, project=None, allowance=allowance)
+            )
+            assert _one(supplied)["checks"]["finished"]["status"] == status, name
+            assert _one(supplied)["edge_budget"] == _one(result)["edge_budget"]
 
     def test_a_declaration_without_limits_emits_no_edge_budget(self, tmp_path):
         result = _run(tmp_path, _yaml(drawing=None, project=None))
