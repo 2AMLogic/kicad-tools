@@ -18,6 +18,40 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-01
 
+- **PR #11332**: docs(changelog): add upgrade note for the wire-run courtyard check on tapped trees
+- **PR #11324**: fix: count abutting stencil windows as one opening in SMD preflight
+- **PR #11322**: fix(current-paths): sort uuid-less via-row track offenders without crashing
+- **PR #11321**: feat: report each bypass capacitor's routed ground return to its IC ground pin
+- **PR #11317**: feat: flag silk hidden under a declared maximum body
+- **PR #11311**: fix: measure declared hand-soldered wire lands apart from pad-entry mask errors
+- **PR #11308**: feat(repair): relocate a layer-change via with its two tracks in plane-split repair
+- **PR #11304**: Show absent voltage inputs on creepage witnesses
+- **PR #11302**: Verify a recorded wire through multiple copper taps
+- **PR #11296**: Identify both owners of duplicate PCB source UUIDs
+- **PR #11291**: feat(export): measure named pad pair gaps on the shipped Gerbers with --pad-pair
+- **PR #11282**: feat: derive the per-edge copper budget from SMD land artwork margins
+- **PR #11277**: feat: add kct transient-pair-stress for time-aligned pair stress with witness rows (#11273)
+- **PR #11269**: fix(export): apply recorded catalog order minimums in the submit-jlcpcb stock gate
+- **PR #11240**: feat: add diagnostic discrimination analyzer for healthy-vs-fault corner overlap
+- **PR #11224**: feat(export): verify stepped SMD lands and separate stencil windows
+- **PR #11190**: feat: judge operating load loops with off-board return conductors in path_ampacity
+- **Issue #11327** (closed): Add changelog.d/11301.upgrade.md: the wire-run courtyard check can newly fail on tapped trees
+- **Issue #11315** (closed): SMD stencil preflight: two abutting (zero-gap) declared windows always fail, with missing and excess area both 0.000 mm²
+- **Issue #11313** (closed): Harden the unmodeled via-row track witness: offender sort key crashes on a mixed-UUID pair
+- **Issue #11307** (closed): Report the routed return to the designated IC ground pin for bypass capacitors
+- **Issue #11303** (closed): Creepage census should identify implicit zero-voltage inputs in pair provenance
+- **Issue #11301** (closed): Preserve verified wire credit when a second tee splits the reinforced trunk
+- **Issue #11295** (closed): Identify both PCB objects when a repeated UUID blocks solder-mask attribution
+- **Issue #11294** (closed): Measure intentionally exposed wire solder lands separately from ordinary pad-entry mask errors
+- **Issue #11283** (closed): Let plane-split repair relocate an existing signal via and its two connected tracks
+- **Issue #11280** (closed): Report passing named THT-to-SMD pad gaps from assembly Gerbers
+- **Issue #11274** (closed): Derive the allowable finished-copper edge tolerance from measured SMD lands for fabrication quotations
+- **Issue #11273** (closed): Report time-aligned pair voltage stress from transient captures with witness samples
+- **Issue #11237** (closed): Check visibility of assembly polarity marks and service legends against maximum fitted bodies
+- **Issue #11236** (closed): Submission stock gate ignores catalog order minimums that export and readiness now enforce
+- **Issue #11228** (closed): Check whether a diagnostic measurement distinguishes healthy and fault cases across tolerances
+- **Issue #11215** (closed): Verify stepped SMD lands and multiple stencil windows on one numbered pad
+- **Issue #11176** (closed): Check load current on the return path through off-board harness connections
 - **PR #11305**: fix(drc): honor kicad-cli's `excluded: true` flag in native JSON reports
 - **PR #11300**: Flag uncalibrated placement variants of calibrated parts
 - **PR #11298**: fix(router): slide a 45-degree leg off the mask opening of the pad its axis stub enters
