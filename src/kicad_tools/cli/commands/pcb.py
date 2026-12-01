@@ -98,6 +98,8 @@ def run_pcb_command(args) -> int:
             dry_run=args.dry_run,
             drc=args.drc,
             fmt=args.format,
+            circuit=args.circuit,
+            force=args.force,
         )
 
     pcb_path = Path(args.pcb)

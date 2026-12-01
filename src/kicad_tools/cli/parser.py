@@ -275,6 +275,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_place_silk_refs_parser(subparsers)
     _add_repair_clearance_parser(subparsers)
     _add_repair_creepage_parser(subparsers)
+    _add_repair_plane_split_parser(subparsers)
     _add_fix_drc_parser(subparsers)
     _add_fix_erc_parser(subparsers)
     _add_parts_parser(subparsers)
@@ -850,6 +851,13 @@ def _add_creepage_parser(subparsers) -> None:
             "instead of hand-writing ranges + _pair_bounds (issue #9582).  "
             "Requires --standard (and --pollution-degree)."
         ),
+    )
+    creepage_parser.add_argument(
+        "--open-shunt-faults",
+        metavar="FILE",
+        help="Check declared open-element polarities of four-terminal shunts against their "
+        "schematic, routed copper and comparison nets. Requires --standard and "
+        "--pollution-degree. The creepage CLI reference documents the JSON format.",
     )
     # Voltage-derived census membership (issue #4401): a high-|V| net whose
     # routing class is not HV must still enter the census.
@@ -4320,24 +4328,42 @@ def _add_pcb_parser(subparsers) -> None:
         help="Also write an SVG overlay (removed red, added green, changed amber)",
     )
 
-    # pcb transplant (issue #8311)
+    # pcb transplant (issues #8311, #11166)
     pcb_transplant = pcb_subparsers.add_parser(
         "transplant",
-        help="Copy the tracks/vias of named nets from one board revision onto another",
+        help="Copy copper from one board revision onto another, by net or by circuit",
         description="Replace DST's tracks and vias on the named nets with SRC's "
         "(nets match by name; net numbers are remapped). All other DST content is "
         "untouched and DST is never modified: the result is written to -o. Refused "
         "when the pads of a named net sit at different positions in SRC and DST. "
-        "SRC and DST accept a path or a REV:path git spec.",
+        "SRC and DST accept a path or a REV:path git spec. "
+        "--circuit spec.json instead moves bounded pieces of a circuit: each "
+        "selection names its footprints, a SRC->DST net_map and a boundary "
+        "rectangle [x_min, y_min, x_max, y_max] in mm; tracks are clipped at the "
+        "boundary, nothing in DST is removed, and incoming copper closer than DST's "
+        "clearance to DST copper on another net refuses the write unless --force.",
     )
     pcb_transplant.add_argument("src", help="SRC board: .kicad_pcb path or REV:path")
     pcb_transplant.add_argument("dst", help="DST board: .kicad_pcb path or REV:path")
     pcb_transplant.add_argument(
         "--nets",
         action="append",
-        required=True,
+        default=[],
         metavar="A,B",
         help="Comma-separated net names to transplant (repeatable)",
+    )
+    pcb_transplant.add_argument(
+        "--circuit",
+        metavar="SPEC.json",
+        help="Circuit mode: a JSON list of selections, each with 'footprints' "
+        "(references), 'net_map' (SRC net -> DST net) and 'boundary' "
+        "([x_min, y_min, x_max, y_max] mm, SRC coordinates); optional 'name'",
+    )
+    pcb_transplant.add_argument(
+        "--force",
+        action="store_true",
+        help="With --circuit: write even though incoming copper conflicts with DST "
+        "copper on another net (the conflicts are still listed)",
     )
     pcb_transplant.add_argument("-o", "--output", help="Output .kicad_pcb path")
     pcb_transplant.add_argument(
@@ -5924,6 +5950,27 @@ def _add_repair_creepage_parser(subparsers) -> None:
         ),
     )
     add_repair_creepage_args(parser)
+
+
+def _add_repair_plane_split_parser(subparsers) -> None:
+    """Add repair-plane-split subcommand parser (Issue #11100)."""
+    from .repair_plane_split_cmd import add_repair_plane_split_args
+
+    parser = subparsers.add_parser(
+        "repair-plane-split",
+        help="Join a split copper pour by moving a signal span to the other outer layer",
+        description=(
+            "Repair the `plane_split` advisory: a pour that other nets' tracks cut into "
+            "several pad-bearing pieces is rejoined by moving the shortest eligible span "
+            "of a signal track to the other outer layer between two vias placed on the "
+            "span's own endpoints. Every transfer is checked on the saved, refilled board "
+            "(native DRC and `kct check`'s rule set) and put back if it raises any "
+            "finding. Without kicad-cli nothing is edited. Without -o the input board is "
+            "overwritten, with its zones refilled (exit 0 when every split is repaired, "
+            "2 when splits remain)."
+        ),
+    )
+    add_repair_plane_split_args(parser)
 
 
 def _add_fix_drc_parser(subparsers) -> None:
@@ -10939,7 +10986,7 @@ def _add_export_parser(subparsers) -> None:
         "--no-spec",
         dest="export_no_spec",
         action="store_true",
-        help="Disable BOM enrichment from .kct project spec",
+        help="Ignore the .kct spec for the BOM, purchasing list and assembly variant",
     )
     export_parser.add_argument(
         "--project-root",
@@ -10953,8 +11000,9 @@ def _add_export_parser(subparsers) -> None:
         metavar="PATH",
         default=None,
         help=(
-            "Use this .kct project spec for BOM enrichment instead of walking up from the "
-            "PCB directory (--no-spec takes precedence; a missing PATH is still an error)"
+            "Use this .kct spec for BOM enrichment, the purchasing list and the assembly variant. "
+            "The default searches upward from the PCB directory. "
+            "--no-spec takes precedence. A missing PATH is an error."
         ),
     )
     export_parser.add_argument(

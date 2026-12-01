@@ -50,6 +50,7 @@ from .schema import (
     ProjectArtifacts,
     ProjectMetadata,
     ProjectSpec,
+    ProjectVariant,
     Requirements,
     Suggestions,
     Validation,
@@ -61,6 +62,7 @@ __all__ = [
     # Main types
     "ProjectSpec",
     "ProjectMetadata",
+    "ProjectVariant",
     "ProjectArtifacts",
     "BuildConfig",
     "DesignIntent",
