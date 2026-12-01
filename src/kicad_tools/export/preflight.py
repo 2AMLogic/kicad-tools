@@ -2142,7 +2142,7 @@ def _smd_numbered_limit_checks(
     checks: dict[str, dict],
     pattern: SmdLandPattern,
     local: dict[str, _SmdLocalPad],
-    order: list[tuple[str, SmdPadTarget]],
+    order: list[tuple[str, SmdNumberedPad]],
     copper_reasons: dict[str, str],
 ) -> None:
     """Add the Issue #11122-style limit checks of a numbered declaration to *checks*.

@@ -281,3 +281,16 @@ def test_generated_stencil_window_matches_native_aperture(
     )
     result = _run_smd_land_pattern(pcb)
     assert result.status == "OK", result.details
+
+
+@pytest.mark.parametrize("field", ["drawing_limits", "project_limits"])
+def test_compound_land_is_checked_against_numbered_limits(field):
+    """The compound land's bounding frame (2.0 x 4.0 mm) is what the limits see."""
+    extra = {"project_limits_source": "Project note"} if field == "project_limits" else {}
+    ok = pattern()
+    ok.update(extra, **{field: {"land_width": {"max_mm": 2.1}, "land_length": {"max_mm": 4.1}}})
+    SmdLandPattern.model_validate(ok)
+    bad = pattern()
+    bad.update(extra, **{field: {"land_length": {"max_mm": 3.0}}})
+    with pytest.raises(ValidationError, match="land_length"):
+        SmdLandPattern.model_validate(bad)

@@ -2070,7 +2070,8 @@ class SmdLandPattern(SpecModel):
         widths: list[tuple[str, Decimal]] = []
         lengths: list[tuple[str, Decimal]] = []
         boxes: list[tuple[str, LandBox]] = []
-        for number, target in ordered:
+        for number, member in ordered:
+            target = member if isinstance(member, SmdPadTarget) else member.bounding_pad()
             width, height = Decimal(str(target.width_mm)), Decimal(str(target.height_mm))
             widths.append((f"pad {number}", min(width, height)))
             lengths.append((f"pad {number}", max(width, height)))
