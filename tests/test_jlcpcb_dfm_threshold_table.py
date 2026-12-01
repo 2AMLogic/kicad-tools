@@ -783,6 +783,22 @@ def test_inner_pair_with_exported_project(
             checked = json.loads(output[output.index("{") :])
             assert checked["verdict"] == ("pass" if expected_clearance is None else "fail")
 
+        # Check the exported project through the normal command as well. The
+        # clearance-only path omits both the fab-view and netclass checks.
+        capsys.readouterr()
+        main([str(path), "--mfr", "jlcpcb", "--format", "json"])
+        output = capsys.readouterr().out
+        checked = json.loads(output[output.index("{") :])
+        errors = [v for v in checked["violations"] if v["severity"] == "error"]
+        assert not any(v["rule_id"] == "netclass_clearance" for v in errors)
+        fab_gaps = [v for v in errors if v["rule_id"] == "physical_copper_gap"]
+        if construction == "JLC041622-3313":
+            assert [(v["layer"], v["required_value"]) for v in fab_gaps] == [("In1.Cu", 0.15)]
+        else:
+            assert not fab_gaps
+            if authored is None:
+                assert not errors
+
 
 @pytest.mark.timeout(300)
 def test_0_1275_mm_inner_pair_fails_on_the_2_2_construction(tmp_path, capsys):
