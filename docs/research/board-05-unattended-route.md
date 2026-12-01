@@ -1695,6 +1695,7 @@ keep-out the negotiation ran against is the base's.
 | --- | ---: | ---: | --- | --- | --- | ---: | --- | ---: | ---: | ---: | ---: |
 | `df0c9146f` (base, mask skipped) | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 696.7 | 0 | 0 / 1 / 257 (the `+5V` U2/16 warning) |
 | weld's least step (mask skipped) | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 598.1 | 0 | **0 / 0 / 257** |
+| weld's least step, skip removed | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | **0 / 0** | 120 | 533.0 | 0 | the gate's own full check (0 / 0 / 257) |
 | weld's least step, skip removed | 7 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | **0 / 0** | 120 | 522.2 | 0 | the gate's own full check |
 | weld's least step, skip removed | 1337 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | **0 / 0** | 120 | 509.6 | 0 | the gate's own full check |
 
@@ -1702,8 +1703,9 @@ Both seed-42 boards carry 120 vias and 363 segments, identical as sets
 except the `+5V` via (142.60 → 142.63, 103.58) and the end of its stub; the
 footprints are unchanged, and the two pours that retreat around that via
 are the only fills that differ. The oracle converged 43 → 0 links on both,
-and the three seeds' boards on the weld row are byte-identical (SHA-256
-`1ba388b3…`), as the base's were. Each route log carries the same four
+and every board on the weld rows -- seed 42 twice, then seeds 42, 7 and 1337
+under the skip-free gate -- is byte-identical (SHA-256 `1ba388b3…`), as the
+base's three were. Each route log carries the same four
 `[deterministic-budget]` notice lines as the base's; no bound fired
 otherwise. The mask pass's wall-time cost on this board, measured twice in
 one process at 1-minute load 10 to 16: `kct check --mfr jlcpcb --skip
