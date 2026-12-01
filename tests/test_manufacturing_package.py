@@ -4049,6 +4049,880 @@ class TestPurchasingList:
         assert not fresh.exists()
 
 
+#: Board 00's R1.1 (VCC) and R1.2 (LED_ANODE) stand in for the controller's two
+#: landings (Issue #11188); SW1 is a wire land a terminal map still checks.
+HARNESS_LAND = """\
+(kicad_pcb
+  (version 20241229)
+  (generator "kct")
+  (general (thickness 1.6))
+  (paper "A4")
+  (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (setup (pad_to_mask_clearance 0))
+  (net 0 "")
+  (net 1 "VCC")
+  (net 2 "LED_ANODE")
+  (net 3 "VDD_CTRL")
+  (footprint "Resistor_SMD:R_0603"
+    (layer "F.Cu")
+    (uuid "00000000-0000-0000-0000-00000000000c1")
+    (at 25 20)
+    (property "Reference" "R1" (at 0 -1.5 0) (layer "F.SilkS") (uuid "00000000-0000-0000-0000-00000000000c2"))
+    (pad "1" smd roundrect (at -0.75 0) (size 0.8 0.75) (layers "F.Cu" "F.Paste" "F.Mask") (net 1 "VCC"))
+    (pad "2" smd roundrect (at 0.75 0) (size 0.8 0.75) (layers "F.Cu" "F.Paste" "F.Mask") (net 2 "LED_ANODE"))
+  )
+  (footprint "Connector:WireLand_2pin"
+    (layer "F.Cu")
+    (uuid "00000000-0000-0000-0000-00000000000c3")
+    (at 45 20)
+    (property "Reference" "SW1" (at 0 -1.5 0) (layer "F.SilkS") (uuid "00000000-0000-0000-0000-00000000000c4"))
+    (pad "1" thru_hole rect (at -2.5 0) (size 1.7 1.7) (drill 1)
+      (layers "*.Cu" "*.Mask") (net 3 "VDD_CTRL"))
+  )
+)
+"""
+
+
+def harness_wire(first, second):
+    """One ``harness.wires`` entry as YAML, for the Issue #11188 declarations below."""
+    return f"    - ends:\n        - {{{first}}}\n        - {{{second}}}\n"
+
+
+class TestHarnessWireList:
+    """The point-to-point wire list between purchased parts (Issue #11188)."""
+
+    # Synthetic purchasing identifiers only: nothing here names a real product.
+    CUTOUT_ROW = (
+        "  - id: cutout\n"
+        "    description: Normally closed manual-reset thermal cutout\n"
+        "    quantity: 1\n"
+        "    manufacturer: Example Thermal Co\n"
+        "    mpn: SYN-THERMO-1\n"
+        "    terminals:\n"
+        '      - {terminal: "1", harness: true}\n'
+        '      - {terminal: "2", harness: true}\n'
+    )
+    RESISTOR_ROW = (
+        "  - id: resistor\n"
+        "    description: Chassis resistor, wire wound\n"
+        "    quantity: 1\n"
+        "    manufacturer: Example Resistor Co\n"
+        "    mpn: SYN-CHASSIS-R-1\n"
+        "    terminals:\n"
+        '      - {terminal: "1", harness: true}\n'
+        '      - {terminal: "2", harness: true}\n'
+    )
+    HEATSINK_ROW = (
+        "  - id: heatsink\n"
+        "    description: Heatsink for the controller\n"
+        "    quantity: 1\n"
+        "    manufacturer: Example Thermal Co\n"
+        "    mpn: SYN-HS-1\n"
+        "    terminals:\n"
+        "      - {terminal: earth, harness: true}\n"
+    )
+    RECEPTACLE_ROW = "  - description: Receptacle housing\n    quantity: 2\n    pending: keying still to be chosen\n"
+    ROWS = CUTOUT_ROW + RESISTOR_ROW + HEATSINK_ROW + RECEPTACLE_ROW
+    #: The same four purchases with no harness terminals: the control.
+    PLAIN_ROWS = (
+        "  - description: Normally closed manual-reset thermal cutout\n"
+        "    quantity: 1\n    manufacturer: Example Thermal Co\n    mpn: SYN-THERMO-1\n"
+        "  - description: Chassis resistor, wire wound\n"
+        "    quantity: 1\n    manufacturer: Example Resistor Co\n    mpn: SYN-CHASSIS-R-1\n"
+        "  - description: Heatsink for the controller\n"
+        "    quantity: 1\n    manufacturer: Example Thermal Co\n    mpn: SYN-HS-1\n"
+        + RECEPTACLE_ROW
+    )
+
+    TO_CUTOUT = harness_wire('ref: R1, pad: "1", net: VCC', 'item: cutout, terminal: "1"')
+    MIDDLE = harness_wire('item: cutout, terminal: "2"', 'item: resistor, terminal: "1"')
+    FROM_RESISTOR = harness_wire(
+        'item: resistor, terminal: "2"', 'ref: R1, pad: "2", net: LED_ANODE'
+    )
+    EARTH_BOND = harness_wire("item: heatsink, terminal: earth", "chassis: protective-earth")
+    CHASSIS = "  chassis:\n    - name: protective-earth\n      description: M4 earth stud on the chassis\n"
+    SERIES = (
+        "  series:\n    - name: Fused line through the cutout and the resistor\n      path:\n"
+        '        - {ref: R1, pad: "1"}\n        - {item: cutout}\n'
+        '        - {item: resistor}\n        - {ref: R1, pad: "2"}\n'
+    )
+    PATH_NAME = "series path 'Fused line through the cutout and the resistor'"
+    #: What the export freezes, in the declaration's order (minus its checksum).
+    PER_BOARD = {
+        "schema_version": 1,
+        "parts": [
+            {
+                "item": "cutout",
+                "description": "Normally closed manual-reset thermal cutout",
+                "per_board": 1,
+                "refs": [],
+                "status": "selected",
+                "manufacturer": "Example Thermal Co",
+                "mpn": "SYN-THERMO-1",
+                "terminals": ["1", "2"],
+            },
+            {
+                "item": "resistor",
+                "description": "Chassis resistor, wire wound",
+                "per_board": 1,
+                "refs": [],
+                "status": "selected",
+                "manufacturer": "Example Resistor Co",
+                "mpn": "SYN-CHASSIS-R-1",
+                "terminals": ["1", "2"],
+            },
+            {
+                "item": "heatsink",
+                "description": "Heatsink for the controller",
+                "per_board": 1,
+                "refs": [],
+                "status": "selected",
+                "manufacturer": "Example Thermal Co",
+                "mpn": "SYN-HS-1",
+                "terminals": ["earth"],
+            },
+        ],
+        "chassis": [{"name": "protective-earth", "description": "M4 earth stud on the chassis"}],
+        "wires": [
+            {
+                "ends": [
+                    {"kind": "pcb", "ref": "R1", "pad": "1", "net": "VCC"},
+                    {"kind": "purchased", "item": "cutout", "terminal": "1"},
+                ]
+            },
+            {
+                "ends": [
+                    {"kind": "purchased", "item": "cutout", "terminal": "2"},
+                    {"kind": "purchased", "item": "resistor", "terminal": "1"},
+                ]
+            },
+            {
+                "ends": [
+                    {"kind": "purchased", "item": "resistor", "terminal": "2"},
+                    {"kind": "pcb", "ref": "R1", "pad": "2", "net": "LED_ANODE"},
+                ]
+            },
+            {
+                "ends": [
+                    {"kind": "purchased", "item": "heatsink", "terminal": "earth"},
+                    {"kind": "chassis", "name": "protective-earth"},
+                ]
+            },
+        ],
+        "series": [
+            {
+                "name": "Fused line through the cutout and the resistor",
+                "path": [
+                    {"kind": "pcb", "ref": "R1", "pad": "1"},
+                    {"kind": "purchased", "item": "cutout"},
+                    {"kind": "purchased", "item": "resistor"},
+                    {"kind": "pcb", "ref": "R1", "pad": "2"},
+                ],
+            }
+        ],
+    }
+
+    @classmethod
+    def _harness(cls, wires=(TO_CUTOUT, MIDDLE, FROM_RESISTOR, EARTH_BOND), series=True):
+        return (
+            "harness:\n"
+            + cls.CHASSIS
+            + "  wires:\n"
+            + "".join(wires)
+            + (cls.SERIES if series else "")
+        )
+
+    @classmethod
+    def _write_spec(cls, pcb, purchasing="", harness=""):
+        (pcb.parent / "project.kct").write_text(
+            "kct_version: '1.0'\nproject:\n  name: Charge controller\n" + purchasing + harness
+        )
+
+    @classmethod
+    def _land(cls, pcb, purchasing="", harness=""):
+        pcb.write_text(HARNESS_LAND)
+        cls._write_spec(pcb, purchasing, harness)
+
+    @staticmethod
+    def _export(monkeypatch, pcb, out_dir, **config):
+        from kicad_tools.export import assembly
+
+        monkeypatch.setattr(assembly.AssemblyPackage, "export", _fuse_assembly_export)
+        config = ManufacturingConfig(
+            include_report=False, preflight=PreflightConfig(skip_all=True), **config
+        )
+        pkg = ManufacturingPackage(pcb_path=pcb, manufacturer="jlcpcb", config=config)
+        return pkg, pkg.export(out_dir)
+
+    @staticmethod
+    def _manifest(result):
+        return json.loads(result.manifest_path.read_text())["files"]
+
+    @staticmethod
+    def _read_wire_list(path):
+        from kicad_tools.export.submission_plan import export_document_digest
+
+        document = json.loads(path.read_bytes())
+        checksum = document.pop("kct_export_sha256")
+        assert checksum == export_document_digest(document)
+        return document
+
+    @staticmethod
+    def _fabricator_files(result):
+        assembly_result = result.assembly_result
+        return [
+            (path.read_bytes(), TestHarnessWireList._manifest(result)[name])
+            for name, path in (
+                ("bom_jlcpcb.csv", assembly_result.bom_path),
+                ("cpl_jlcpcb.csv", assembly_result.pnp_path),
+            )
+        ]
+
+    def test_export_stages_the_wire_list_beside_the_purchasing_list(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness())
+        out = tmp_path / "out"
+        _, result = self._export(monkeypatch, local_symbol_project, out)
+
+        assert result.success, result.errors
+        path = out / "harness.json"
+        assert result.harness_path == path and result.harness_wires == 4
+        assert self._read_wire_list(path) == self.PER_BOARD
+        assert path in result.all_files
+        assert self._manifest(result)["harness.json"] == {
+            "sha256": _sha256_file(path),
+            "size": path.stat().st_size,
+        }
+        assert verify_manifest(result.manifest_path) == []
+        # The purchasing list is unchanged by the harness: it carries the four
+        # rows, and the harness terminals, which land nowhere, stay out of it.
+        assert TestPurchasingList._read_exported_list(result.purchasing_path) == {
+            "schema_version": 1,
+            "items": [
+                {
+                    "description": description,
+                    "per_board": 1,
+                    "refs": [],
+                    "status": "selected",
+                    "manufacturer": manufacturer,
+                    "mpn": mpn,
+                }
+                for description, manufacturer, mpn in (
+                    (
+                        "Normally closed manual-reset thermal cutout",
+                        "Example Thermal Co",
+                        "SYN-THERMO-1",
+                    ),
+                    ("Chassis resistor, wire wound", "Example Resistor Co", "SYN-CHASSIS-R-1"),
+                    ("Heatsink for the controller", "Example Thermal Co", "SYN-HS-1"),
+                )
+            ]
+            + [
+                {
+                    "description": "Receptacle housing",
+                    "per_board": 2,
+                    "refs": [],
+                    "status": "pending",
+                    "pending": "keying still to be chosen",
+                }
+            ],
+        }
+        readme = result.readme_path.read_text()
+        assert "harness.json" in readme and "Harness wire list" in readme
+        assert "4 wire(s)" in readme
+        summary = str(result)
+        assert "harness.json" in summary and "4 wire(s)" in summary
+
+    def test_off_board_wire_identifies_both_purchased_ends(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        """The assembler's instructions name each end of the cutout-to-resistor wire."""
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness())
+        _, result = self._export(monkeypatch, local_symbol_project, tmp_path / "out")
+        assert result.success, result.errors
+
+        middle = self._read_wire_list(result.harness_path)["wires"][1]["ends"]
+        assert middle == [
+            {"kind": "purchased", "item": "cutout", "terminal": "2"},
+            {"kind": "purchased", "item": "resistor", "terminal": "1"},
+        ]
+        parts = {part["item"]: part for part in self._read_wire_list(result.harness_path)["parts"]}
+        assert parts["cutout"]["mpn"] == "SYN-THERMO-1"
+        assert parts["resistor"]["mpn"] == "SYN-CHASSIS-R-1"
+        for supplementary in ("cutout", "resistor", "heatsink", "SYN-THERMO-1"):
+            for path in (
+                result.assembly_result.bom_path,
+                result.assembly_result.pnp_path,
+            ):
+                assert supplementary not in path.read_text(encoding="utf-8-sig").lower()
+
+    def test_harness_leaves_bom_and_cpl_byte_identical(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        self._land(local_symbol_project, "purchasing:\n" + self.PLAIN_ROWS)
+        _, control = self._export(monkeypatch, local_symbol_project, tmp_path / "control")
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness())
+        _, treated = self._export(monkeypatch, local_symbol_project, tmp_path / "treated")
+        assert control.success and treated.success, (control.errors, treated.errors)
+
+        assert self._fabricator_files(treated) == self._fabricator_files(control)
+        assert control.harness_path is None and not (tmp_path / "control" / "harness.json").exists()
+        assert "harness.json" not in self._manifest(control)
+
+    @pytest.mark.parametrize("project_zip", [False, True], ids=["direct", "published"])
+    def test_series_path_faults_identify_the_broken_requirement(
+        self, tmp_path, monkeypatch, local_symbol_project, project_zip
+    ):
+        """Removing the middle wire, or bypassing the cutout, each names the path."""
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness())
+        _, control = self._export(
+            monkeypatch, local_symbol_project, tmp_path / "control", include_project_zip=project_zip
+        )
+        assert control.success, control.errors
+
+        missing_middle = self._harness(wires=(self.TO_CUTOUT, self.FROM_RESISTOR, self.EARTH_BOND))
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, missing_middle)
+        _, broken = self._export(
+            monkeypatch, local_symbol_project, tmp_path / "missing", include_project_zip=project_zip
+        )
+        assert not broken.success
+        [error] = broken.errors
+        assert "project.kct" in error and "harness wire list" in error
+        assert (
+            f"{self.PATH_NAME} is broken between cutout and resistor: no harness wire joins them"
+            in error
+        )
+        assert not (tmp_path / "missing").exists()
+
+        bypass = harness_wire('ref: R1, pad: "1", net: VCC', 'ref: R1, pad: "2", net: LED_ANODE')
+        self._land(
+            local_symbol_project,
+            "purchasing:\n" + self.ROWS,
+            self._harness(
+                wires=(self.TO_CUTOUT, self.MIDDLE, self.FROM_RESISTOR, self.EARTH_BOND, bypass)
+            ),
+        )
+        _, shorted = self._export(
+            monkeypatch, local_symbol_project, tmp_path / "bypass", include_project_zip=project_zip
+        )
+        assert not shorted.success
+        # One fault: the earth bond beside the path is a separate connection.
+        [error] = shorted.errors
+        assert (
+            f"harness wire 5 (R1 pad 1 (VCC) to R1 pad 2 (LED_ANODE)) bypasses cutout, resistor "
+            f"in {self.PATH_NAME}" in error
+        )
+        assert not (tmp_path / "bypass").exists()
+
+    @pytest.mark.parametrize(
+        ("wires", "fault"),
+        [
+            (
+                (
+                    TO_CUTOUT,
+                    MIDDLE,
+                    FROM_RESISTOR,
+                    EARTH_BOND,
+                    harness_wire('item: cutout, terminal: "3"', "chassis: protective-earth"),
+                ),
+                "harness wire 5 ends at terminal '3' of item 'cutout' (purchasing row 1, "
+                "Normally closed manual-reset thermal cutout), which declares no such terminal",
+            ),
+            (
+                (
+                    TO_CUTOUT,
+                    MIDDLE,
+                    FROM_RESISTOR,
+                    EARTH_BOND,
+                    harness_wire("item: cutoff, terminal: 1", "chassis: protective-earth"),
+                ),
+                "harness wire 5 ends at item 'cutoff', which no purchasing row declares as its id",
+            ),
+            (
+                (
+                    TO_CUTOUT,
+                    MIDDLE,
+                    FROM_RESISTOR,
+                    EARTH_BOND,
+                    harness_wire("item: heatsink, terminal: earth", "chassis: pe"),
+                ),
+                "harness wire 5 ends at chassis point 'pe', which harness.chassis does not declare",
+            ),
+        ],
+        ids=["unknown-tab", "unknown-item", "unknown-chassis-point"],
+    )
+    def test_wire_that_names_nothing_declared_refuses_the_export_and_names_the_wire(
+        self, tmp_path, monkeypatch, local_symbol_project, wires, fault
+    ):
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness(wires=wires))
+        out = tmp_path / "out"
+        _, result = self._export(monkeypatch, local_symbol_project, out)
+
+        assert not result.success
+        [error] = result.errors
+        assert "harness wire list cannot be read" in error and fault in error
+        assert not out.exists()
+
+    def test_ambiguous_identifier_refuses_the_export_and_names_the_wire(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        twice = self.RECEPTACLE_ROW.replace(
+            "  - description: Receptacle housing\n",
+            "  - id: cutout\n    description: Receptacle housing\n",
+        )
+        self._land(
+            local_symbol_project,
+            "purchasing:\n" + self.CUTOUT_ROW + self.RESISTOR_ROW + self.HEATSINK_ROW + twice,
+            self._harness(),
+        )
+        out = tmp_path / "out"
+        _, result = self._export(monkeypatch, local_symbol_project, out)
+
+        assert not result.success
+        [error] = result.errors
+        assert (
+            "harness wire 1 ends at item 'cutout', declared by purchasing row 1 (Normally closed "
+            "manual-reset thermal cutout) and purchasing row 4 (Receptacle housing); the id is ambiguous"
+            in error
+        )
+        assert "harness wire 2 ends at item 'cutout'" in error
+        assert not out.exists()
+
+    @pytest.mark.parametrize(
+        ("end", "fault"),
+        [
+            ('ref: SW9, pad: "1", net: VCC', "harness wire 1: SW9 is not on the board"),
+            ('ref: R1, pad: "3", net: VCC', "harness wire 1: R1 has no pad 3"),
+            (
+                'ref: R1, pad: "1", net: LED_ANODE',
+                "harness wire 1: R1 pad 1 carries VCC on the board, not LED_ANODE",
+            ),
+            (
+                'ref: SW1, pad: "1", net: VCC',
+                "harness wire 1: SW1 pad 1 carries VDD_CTRL on the board, not VCC",
+            ),
+        ],
+        ids=["unknown-reference", "unknown-pad", "other-net", "through-hole-other-net"],
+    )
+    def test_wire_end_that_disagrees_with_the_board_refuses_the_export(
+        self, tmp_path, monkeypatch, local_symbol_project, end, fault
+    ):
+        first = harness_wire(end, 'item: cutout, terminal: "1"')
+        # No series path here: with one, moving wire 1 off R1 pad 1 would
+        # break the path first, which is the path's own diagnostic.
+        self._land(
+            local_symbol_project,
+            "purchasing:\n" + self.ROWS,
+            self._harness(
+                wires=(first, self.MIDDLE, self.FROM_RESISTOR, self.EARTH_BOND), series=False
+            ),
+        )
+        out = tmp_path / "out"
+        _, result = self._export(monkeypatch, local_symbol_project, out)
+
+        assert not result.success
+        [error] = result.errors
+        assert "project.kct" in error and "harness wire list cannot be read" in error
+        assert fault in error
+        assert not out.exists()
+
+    def test_harness_terminal_without_a_wire_list_refuses_the_export(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS)
+        out = tmp_path / "out"
+        _, result = self._export(monkeypatch, local_symbol_project, out)
+
+        assert not result.success
+        [error] = result.errors
+        assert "purchasing list cannot be read" in error
+        assert (
+            "purchasing row 1 (Normally closed manual-reset thermal cutout) terminal '1' is declared "
+            "for the harness but no wire ends there" in error
+        )
+        assert not out.exists()
+
+    def test_invalid_harness_declaration_names_the_wire(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        self._land(
+            local_symbol_project,
+            "purchasing:\n" + self.ROWS,
+            self._harness(wires=(harness_wire("item: cutout", "chassis: protective-earth"),)),
+        )
+        out = tmp_path / "out"
+        _, result = self._export(monkeypatch, local_symbol_project, out)
+
+        assert not result.success
+        [error] = result.errors
+        assert "the harness wire list cannot be read" in error
+        assert "harness wire 1 ends.0: a wire end on a purchased part names its terminal" in error
+        assert not out.exists()
+
+    def test_invalid_spec_elsewhere_refuses_only_when_a_harness_is_declared(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        broken = "decisions:\n  - topic: unfinished\n"
+        self._land(local_symbol_project, broken)
+        _, control = self._export(monkeypatch, local_symbol_project, tmp_path / "control")
+        assert control.success, control.errors
+
+        self._land(local_symbol_project, broken + "purchasing:\n" + self.ROWS, self._harness())
+        _, refused = self._export(monkeypatch, local_symbol_project, tmp_path / "treated")
+
+        assert not refused.success
+        [error] = refused.errors
+        assert (
+            "purchasing list and harness wire list cannot be read" in error and "decisions" in error
+        )
+        assert not (tmp_path / "treated").exists()
+
+    def test_refused_harness_keeps_the_previous_bundle(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness())
+        out = tmp_path / "bundle"
+        _, first = self._export(monkeypatch, local_symbol_project, out)
+        assert first.success, first.errors
+        before = {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()}
+
+        bypass = harness_wire('item: cutout, terminal: "1"', 'item: cutout, terminal: "2"')
+        self._land(
+            local_symbol_project,
+            "purchasing:\n" + self.ROWS,
+            self._harness(
+                wires=(self.TO_CUTOUT, self.MIDDLE, self.FROM_RESISTOR, self.EARTH_BOND, bypass)
+            ),
+        )
+        _, refused = self._export(monkeypatch, local_symbol_project, out)
+
+        assert not refused.success and f"shorts cutout in {self.PATH_NAME}" in str(refused.errors)
+        assert {p.relative_to(out): p.read_bytes() for p in out.rglob("*") if p.is_file()} == before
+        assert verify_manifest(out / "manifest.json") == []
+        assert self._read_wire_list(out / "harness.json") == self.PER_BOARD
+
+    @pytest.mark.parametrize("project_zip", [False, True], ids=["direct", "published"])
+    def test_rerun_without_the_harness_withdraws_the_list(
+        self, tmp_path, monkeypatch, local_symbol_project, project_zip
+    ):
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness())
+        out = tmp_path / "bundle"
+        _, first = self._export(
+            monkeypatch, local_symbol_project, out, include_project_zip=project_zip
+        )
+        assert first.success, first.errors
+        assert (out / "harness.json").is_file()
+
+        self._land(local_symbol_project, "purchasing:\n" + self.PLAIN_ROWS)
+        _, second = self._export(
+            monkeypatch, local_symbol_project, out, include_project_zip=project_zip
+        )
+
+        assert second.success, second.errors
+        assert second.harness_path is None and second.harness_wires == 0
+        assert not (out / "harness.json").exists()
+        assert "harness.json" not in self._manifest(second)
+        assert verify_manifest(second.manifest_path) == []
+        assert (out / "purchasing.json").is_file() and (out / "bom_jlcpcb.csv").is_file()
+
+    def test_dry_run_lists_the_wire_list_and_refuses_a_broken_one(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        from kicad_tools.export import assembly
+
+        monkeypatch.setattr(assembly.AssemblyPackage, "export", _fuse_assembly_export)
+        config = ManufacturingConfig(include_report=False)
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness())
+        pkg = ManufacturingPackage(
+            pcb_path=local_symbol_project, manufacturer="jlcpcb", config=config
+        )
+        out = tmp_path / "out"
+
+        planned = pkg.export(out, dry_run=True)
+
+        assert planned.success, planned.errors
+        assert planned.harness_path == out / "harness.json" and planned.harness_wires == 4
+        assert planned.harness_path in planned.all_files
+        assert not out.exists()
+
+        self._land(
+            local_symbol_project,
+            "purchasing:\n" + self.ROWS,
+            self._harness(wires=(self.TO_CUTOUT, self.FROM_RESISTOR, self.EARTH_BOND)),
+        )
+        refused = pkg.export(out, dry_run=True)
+
+        assert not refused.success and "is broken between cutout and resistor" in str(
+            refused.errors
+        )
+        assert not out.exists()
+
+    @pytest.mark.parametrize("project_zip", [False, True])
+    @pytest.mark.parametrize("declared", [False, True])
+    def test_buyer_file_keeps_its_bytes(
+        self, tmp_path, monkeypatch, local_symbol_project, project_zip, declared
+    ):
+        self._land(
+            local_symbol_project,
+            "purchasing:\n" + (self.ROWS if declared else self.PLAIN_ROWS),
+            self._harness() if declared else "",
+        )
+        out = tmp_path / "bundle"
+        out.mkdir()
+        buyer = out / "harness.json"
+        buyer.write_bytes(b'{"buyer_note":"retain"}')
+        _, result = self._export(
+            monkeypatch, local_symbol_project, out, include_project_zip=project_zip
+        )
+        assert buyer.read_bytes() == b'{"buyer_note":"retain"}'
+        if declared:
+            assert not result.success and "harness.json" in str(result.errors)
+            assert list(out.iterdir()) == [buyer]
+        else:
+            assert result.success, result.errors
+            assert "harness.json" not in self._manifest(result)
+
+    @pytest.mark.parametrize("manifest", [False, True])
+    def test_edited_wire_list_keeps_last_bundle(
+        self, tmp_path, monkeypatch, local_symbol_project, manifest
+    ):
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness())
+        out = tmp_path / "bundle"
+        _, first = self._export(monkeypatch, local_symbol_project, out, include_manifest=manifest)
+        assert first.success, first.errors
+        path = out / "harness.json"
+        data = path.read_text().replace("SYN-THERMO-1", "BUYER-THERMO-1")
+        path.write_text(data)
+        self._land(local_symbol_project, "purchasing:\n" + self.PLAIN_ROWS)
+        _, refused = self._export(monkeypatch, local_symbol_project, out, include_manifest=manifest)
+        assert not refused.success and "harness.json" in str(refused.errors)
+        assert path.read_text() == data
+
+    @pytest.mark.parametrize(
+        ("field", "value"),
+        [
+            ("bom_filename", "harness.json"),
+            ("pnp_filename", "nested/../harness.json"),
+            ("project_zip_name", "harness.json"),
+            ("manifest_name", "harness.json"),
+            ("manifest_name", "Harness.JSON"),
+            ("gerbers_subdir", "harness.json"),
+            ("pnp_filename", "harness.json/placement.csv"),
+        ],
+    )
+    def test_harness_path_conflict_is_reported_before_writing(
+        self, tmp_path, monkeypatch, local_symbol_project, field, value
+    ):
+        self._land(local_symbol_project, "purchasing:\n" + self.ROWS, self._harness())
+        out = tmp_path / "bundle"
+        _, result = self._export(monkeypatch, local_symbol_project, out, **{field: value})
+        assert not result.success
+        assert "harness.json" in str(result.errors) and field in str(result.errors)
+        assert not out.exists()
+
+    def test_mapped_terminals_and_harness_wires_coexist(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        """A part may land one terminal on the board and wire another by the harness."""
+        # The receptacle: terminal 1 lands on SW1 pad 1, terminal 2 is wired to
+        # the resistor's lug by the harness, terminal 3 is unused.
+        receptacle = (
+            "  - id: receptacle\n"
+            "    description: Panel receptacle\n"
+            "    quantity: 1\n"
+            "    refs: [SW1]\n"
+            "    manufacturer: Example Connector Co\n"
+            "    mpn: SYN-RECEPT-1\n"
+            "    terminals:\n"
+            '      - {terminal: "1", ref: SW1, pad: "1", net: VDD_CTRL}\n'
+            '      - {terminal: "2", harness: true}\n'
+            '      - {terminal: "3", unused: true}\n'
+        )
+        rows = self.CUTOUT_ROW + self.RESISTOR_ROW + self.HEATSINK_ROW + receptacle
+        tap = harness_wire('item: resistor, terminal: "2"', 'item: receptacle, terminal: "2"')
+        # The resistor's other lug goes to the receptacle; R1.2 is not wired.
+        harness = self._harness(
+            wires=(self.TO_CUTOUT, self.MIDDLE, tap, self.EARTH_BOND), series=False
+        )
+        self._land(local_symbol_project, "purchasing:\n" + rows, harness)
+        out = tmp_path / "out"
+        _, result = self._export(monkeypatch, local_symbol_project, out)
+
+        assert result.success, result.errors
+        items = TestPurchasingList._read_exported_list(result.purchasing_path)["items"]
+        assert items[3]["terminals"] == [
+            {"terminal": "1", "ref": "SW1", "pad": "1", "net": "VDD_CTRL"},
+            {"terminal": "3", "unused": True},
+        ]
+        wire_list = self._read_wire_list(result.harness_path)
+        assert wire_list["wires"][2]["ends"][1] == {
+            "kind": "purchased",
+            "item": "receptacle",
+            "terminal": "2",
+        }
+        # Parts follow the purchasing rows' order: the receptacle is the fourth.
+        assert wire_list["parts"][3] == {
+            "item": "receptacle",
+            "description": "Panel receptacle",
+            "per_board": 1,
+            "refs": ["SW1"],
+            "status": "selected",
+            "manufacturer": "Example Connector Co",
+            "mpn": "SYN-RECEPT-1",
+            "terminals": ["2"],
+        }
+        assert "series" not in wire_list
+
+        # The landed terminal keeps its board check: a wrong net still refuses.
+        self._land(
+            local_symbol_project,
+            "purchasing:\n" + rows.replace("net: VDD_CTRL}", "net: VCC}"),
+            harness,
+        )
+        _, refused = self._export(monkeypatch, local_symbol_project, tmp_path / "refused")
+        assert not refused.success
+        [error] = refused.errors
+        assert "purchasing list cannot be read" in error
+        assert (
+            "purchasing row 4 (Panel receptacle) terminal '1': SW1 pad 1 carries VDD_CTRL "
+            "on the board, not VCC" in error
+        )
+        assert not (tmp_path / "refused").exists()
+
+    def test_only_a_harness_with_board_ends_reads_the_board(
+        self, tmp_path, monkeypatch, local_symbol_project
+    ):
+        """A harness with no board end adds no board read; one with a board end reads it once."""
+        from kicad_tools.exceptions import ParseError
+        from kicad_tools.schema.pcb import PCB
+
+        reads = []
+        load = PCB.load
+        monkeypatch.setattr(
+            PCB, "load", lambda path: (reads.append(Path(path).name), load(path))[1]
+        )
+        local_symbol_project.write_text(HARNESS_LAND)
+
+        def export(label, purchasing, harness):
+            self._write_spec(local_symbol_project, purchasing, harness)
+            before = len(reads)
+            _, result = self._export(monkeypatch, local_symbol_project, tmp_path / label)
+            assert result.success, result.errors
+            return reads[before:]
+
+        # Off the board alone: every harness terminal is reached by a wire
+        # between two purchased parts or a chassis point.
+        off_board_rows = (
+            "  - id: cutout\n    description: Cutout\n    quantity: 1\n"
+            "    manufacturer: Example\n    mpn: SYN-T\n"
+            '    terminals:\n      - {terminal: "2", harness: true}\n'
+            "  - id: resistor\n    description: Resistor\n    quantity: 1\n"
+            "    manufacturer: Example\n    mpn: SYN-R\n"
+            '    terminals:\n      - {terminal: "1", harness: true}\n'
+            "  - id: heatsink\n    description: Heatsink\n    quantity: 1\n"
+            "    manufacturer: Example\n    mpn: SYN-HS\n"
+            "    terminals:\n      - {terminal: earth, harness: true}\n"
+        )
+        lug_to_lug = harness_wire('item: cutout, terminal: "2"', 'item: resistor, terminal: "1"')
+        earth = harness_wire("item: heatsink, terminal: earth", "chassis: protective-earth")
+        plain = export("plain", "purchasing:\n" + self.PLAIN_ROWS, "")
+        no_board = export(
+            "off-board",
+            "purchasing:\n" + off_board_rows,
+            self._harness(wires=(lug_to_lug, earth), series=False),
+        )
+        on_board = export("on-board", "purchasing:\n" + self.ROWS, self._harness())
+
+        assert len(no_board) == len(plain)
+        assert len(on_board) == len(plain) + 1
+
+        def unreadable(path):
+            raise ParseError("Unexpected end of input")
+
+        monkeypatch.setattr(PCB, "load", unreadable)
+        _, refused = self._export(monkeypatch, local_symbol_project, tmp_path / "refused")
+
+        assert not refused.success
+        [error] = refused.errors
+        assert "harness wire list" in error and "board.kicad_pcb" in error
+        assert not (tmp_path / "refused").exists()
+
+    @pytest.mark.skipif(find_kicad_cli() is None, reason="Native KiCad CLI is not installed")
+    def test_real_assembly_output_is_untouched_by_harness_wires(self, tmp_path):
+        """The real BOM/CPL pipeline sees no harness wire; the real board still checks its ends."""
+        design = tmp_path / "board" / "output"
+        shutil.copytree(Path(__file__).parent / "fixtures" / "project_archive_10108", design)
+        spec = design.parent / "project.kct"
+        # R1.1 is on VCC and R1.2 on GND on this board.
+        plain_rows = (
+            "purchasing:\n"
+            "  - description: Normally closed thermal cutout\n"
+            "    quantity: 1\n    manufacturer: Example\n    mpn: SYN-THERMO-1\n"
+            "  - description: Chassis resistor\n"
+            "    quantity: 1\n    manufacturer: Example\n    mpn: SYN-CHASSIS-R-1\n"
+        )
+        rows = (
+            "purchasing:\n"
+            "  - id: cutout\n"
+            "    description: Normally closed thermal cutout\n"
+            "    quantity: 1\n    manufacturer: Example\n    mpn: SYN-THERMO-1\n"
+            '    terminals:\n      - {terminal: "1", harness: true}\n      - {terminal: "2", harness: true}\n'
+            "  - id: resistor\n"
+            "    description: Chassis resistor\n"
+            "    quantity: 1\n    manufacturer: Example\n    mpn: SYN-CHASSIS-R-1\n"
+            '    terminals:\n      - {terminal: "1", harness: true}\n      - {terminal: "2", harness: true}\n'
+        )
+        to_cutout = harness_wire('ref: R1, pad: "1", net: VCC', 'item: cutout, terminal: "1"')
+        middle = harness_wire('item: cutout, terminal: "2"', 'item: resistor, terminal: "1"')
+        from_resistor = harness_wire('item: resistor, terminal: "2"', 'ref: R1, pad: "2", net: GND')
+        harness = "harness:\n  wires:\n" + to_cutout + middle + from_resistor
+        harness += (
+            "  series:\n    - name: Fused line\n      path:\n"
+            '        - {ref: R1, pad: "1"}\n        - {item: cutout}\n        - {item: resistor}\n'
+            '        - {ref: R1, pad: "2"}\n'
+        )
+
+        def export(label, purchasing):
+            spec.write_text("kct_version: '1.0'\nproject:\n  name: t\n" + purchasing)
+            config = ManufacturingConfig(
+                output_dir=tmp_path / label,
+                include_gerbers=False,
+                include_report=False,
+                silk_fix=False,
+                emit_drc_constraints=False,
+                auto_lcsc=False,
+                preflight=PreflightConfig(skip_all=True),
+            )
+            return ManufacturingPackage(
+                design / "board_v07.kicad_pcb", design / "board.kicad_sch", config=config
+            ).export()
+
+        control = export("control", plain_rows)
+        wired = export("wired", rows + harness)
+        assert control.success and wired.success, (control.errors, wired.errors)
+
+        for name in ("bom_jlcpcb.csv", "cpl_jlcpcb.csv"):
+            assert (tmp_path / "wired" / name).read_bytes() == (
+                tmp_path / "control" / name
+            ).read_bytes()
+        rows_out = list(
+            csv.reader(io.StringIO(wired.assembly_result.pnp_path.read_text("utf-8-sig")))
+        )
+        assert [row[0] for row in rows_out[1:]] == ["R1", "R2"]
+        assert verify_manifest(wired.manifest_path) == []
+        assert self._read_wire_list(wired.harness_path)["wires"][1]["ends"] == [
+            {"kind": "purchased", "item": "cutout", "terminal": "2"},
+            {"kind": "purchased", "item": "resistor", "terminal": "1"},
+        ]
+        assert control.harness_path is None and not (tmp_path / "control" / "harness.json").exists()
+
+        refused = export("refused", rows + harness.replace("net: VCC", "net: GND", 1))
+        assert not refused.success
+        assert "harness wire 1: R1 pad 1 carries VCC on the board, not GND" in str(refused.errors)
+        assert not (tmp_path / "refused").exists()
+
+
 class TestSimulationEvidence:
     """Issue #10468: revision-bound simulation limits and fault-case evidence."""
 

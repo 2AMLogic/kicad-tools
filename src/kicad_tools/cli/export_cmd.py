@@ -871,6 +871,10 @@ def run_export(args: argparse.Namespace) -> int:
                 print(f"  {len(result.purchasing_pending)} purchasing selection(s) still pending:")
                 for description in result.purchasing_pending:
                     print(f"    - {description}")
+        # Issue #11188: the harness wire list between purchased parts.
+        if result.harness_path:
+            print(f"  [ok] Harness wire list: {result.bundle_relpath(result.harness_path)}")
+            print(f"  {result.harness_wires} wire(s) to assemble by hand")
         if result.report_path:
             print(f"  [ok] Report: {result.report_path.name}")
         if result.project_zip_path:
