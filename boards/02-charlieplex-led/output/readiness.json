@@ -73,23 +73,65 @@
   "manufacturer": "jlcpcb",
   "known_issues": [
     {
-      "issue": 8399,
+      "issue": 11381,
       "kind": "advisory",
-      "summary": "Genuine routing detours (obstacle-avoiding) that dedupe and DRC-verified prune cannot remove; removing them needs a re-route",
-      "recorded": "2026-11-04",
+      "summary": "Reviewed kct check warnings (THT-to-SMD gaps under the 3.05 mm observed JLC band, same-net mask pass-throughs, one 45 deg trace corner); source fix tracked in the cited issue",
+      "recorded": "2026-11-30",
       "warnings": [
         {
-          "rule": "redundant_copper_detour",
+          "rule": "mask_to_copper",
           "at": [
-            132.7,
-            122.8
+            157.07,
+            105.5
           ]
         },
         {
-          "rule": "redundant_copper_detour",
+          "rule": "mask_to_copper",
           "at": [
-            152.59,
-            113.5
+            169.04,
+            128.43
+          ]
+        },
+        {
+          "rule": "sharp_trace_corner",
+          "at": [
+            137.56,
+            86.61
+          ]
+        },
+        {
+          "rule": "tht_smd_spacing",
+          "at": [
+            129.35,
+            121.44
+          ]
+        },
+        {
+          "rule": "tht_smd_spacing",
+          "at": [
+            130.21,
+            121.42
+          ]
+        },
+        {
+          "rule": "tht_smd_spacing",
+          "at": [
+            141.81,
+            118.95
+          ]
+        },
+        {
+          "rule": "tht_smd_spacing",
+          "at": [
+            152.38,
+            119.03
+          ]
+        },
+        {
+          "rule": "tht_smd_spacing",
+          "at": [
+            164.32,
+            127.54
           ]
         }
       ]
@@ -229,7 +271,7 @@
     "output/readiness/fill-saved/charlieplex_3x3_routed.kicad_pcb": "8a9f6e650ee35db869f62c603ea2654c0edf28b36556fdd3ee942b611859289f",
     "output/readiness/fill-saved/charlieplex_3x3_routed.kicad_pro": "5ea235d2344128ba7d00b691dc988b000f7ab4da9e0853ebce3eef4b4f765f32",
     "output/readiness/kct-check.json": "501e422d91376683f2233dbe0b47a60dbe82e20f2c6b08cbbe32bf0210a4fe4f",
-    "output/readiness/known-issues.json": "927f73935d73651e68be7a88d0009acfb6c39a3fa84f247ce518737da35c8328",
+    "output/readiness/known-issues.json": "9e27e80e91c7826aff6097f968a6193672aad68e0f82df60bd552560d8deb006",
     "output/readiness/native-drc-raw.json": "6ebded2f66c19a75b573846e8885d7762e10d5e7da339bd9df889a940095b918",
     "output/readiness/native-drc.json": "30f490ba0f0d7004a2bc0d9a5f295c1417bfaa2483ce69b30be568e16490778a",
     "output/readiness/native-erc.json": "c0c7e934064a0bb7399a8fd65664539582b9a3347494d53ca2e5f35596e570c5",

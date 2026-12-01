@@ -52,7 +52,7 @@ from .rotation_overrides import placement_preview_instructions
 if TYPE_CHECKING:
     from pydantic_core import ErrorDetails
 
-    from ..spec.schema import PurchasingEntry
+    from ..spec.schema import PinInPastePad, PurchasingEntry
     from .exposed_space_screen import Tolerance
     from .harness import HarnessResolution
     from .pad_pair_gap import PadPair
@@ -3054,6 +3054,33 @@ class ManufacturingPackage:
         result.formed_lead_clearance = report.to_dict()
         result.preflight_results.append(report.preflight_result())
 
+    def _pin_in_paste_pads(self) -> list[PinInPastePad] | None:
+        """The selected project spec's pin-in-paste pad declarations (Issue #11275).
+
+        The spec is selected as the BOM overlay selects it: ``no_spec`` disables
+        it, ``spec_path`` names it and otherwise a ``.kct`` is discovered beside
+        the PCB. A spec that cannot be read, or a declaration dropped as
+        malformed beside valid ones, declares nothing for that pad, so its
+        overlap keeps reading ``undeclared``.
+        """
+        if self.config.no_spec:
+            return None
+        from .bom_spec_overlay import find_spec_file, load_assembly_spec
+
+        try:
+            spec_path = self.config.spec_path or find_spec_file(self.pcb_path.parent)
+            if spec_path is None:
+                return None
+            spec, errors = load_assembly_spec(spec_path)
+        except Exception as exc:  # noqa: BLE001 - an optional input never fails the export
+            logger.warning("Pin-in-paste pads not read from the project spec: %s", exc)
+            return None
+        for fault in errors.pin_in_paste:
+            logger.warning("Pin-in-paste pad not declared, %s: %s", spec_path, fault)
+        if spec.requirements is None or spec.requirements.manufacturing is None:
+            return None
+        return spec.requirements.manufacturing.pin_in_paste_pads
+
     def _measure_via_land_overlap(self, result: ManufacturingResult) -> None:
         """Measure the shipped archive's plated drills against same-face SMD lands.
 
@@ -3079,12 +3106,18 @@ class ManufacturingPackage:
         name = result.bundle_relpath(archive) if archive is not None else None
         use_aux_origin = plot_use_aux_origin(get_fab_family(self.manufacturer), self.config)
         sha256: str | None = None
-        measurements = (
-            ("Via land overlap", measure_via_land_overlap, unmeasured_via_land_overlap),
+        measurements: tuple[
+            tuple[
+                str, Callable[..., PreflightResult], Callable[..., PreflightResult], dict[str, Any]
+            ],
+            ...,
+        ] = (
+            ("Via land overlap", measure_via_land_overlap, unmeasured_via_land_overlap, {}),
             (
                 "Footprint hole land overlap",
                 measure_footprint_hole_land_overlap,
                 unmeasured_footprint_hole_land_overlap,
+                {"pin_in_paste_pads": self._pin_in_paste_pads()},
             ),
         )
 
@@ -3093,7 +3126,7 @@ class ManufacturingPackage:
                 unmeasured_one(
                     [reason], archive=name, archive_sha256=sha256, use_aux_origin=use_aux_origin
                 )
-                for _, _, unmeasured_one in measurements
+                for _, _, unmeasured_one, _ in measurements
             ]
 
         if archive is None or not archive.is_file():
@@ -3103,7 +3136,7 @@ class ManufacturingPackage:
             sha256 = _sha256_file(archive)
             with zipfile.ZipFile(archive) as opened:
                 board = PCB.load(str(self.pcb_path))
-                for label, measure, unmeasured_one in measurements:
+                for label, measure, unmeasured_one, extra in measurements:
                     try:
                         result.preflight_results.append(
                             measure(
@@ -3113,6 +3146,7 @@ class ManufacturingPackage:
                                 fabrication_process=result.fabrication_process,
                                 archive_name=name,
                                 archive_sha256=sha256,
+                                **extra,
                             )
                         )
                     except (zipfile.BadZipFile, OSError) as exc:

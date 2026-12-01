@@ -120,6 +120,8 @@ UNDECLARED = "undeclared"
 FILLED_CAPPED = "filled_capped"
 EXPOSED_THERMAL = "exposed_thermal"
 DISPOSITIONS = (UNDECLARED, FILLED_CAPPED, EXPOSED_THERMAL)
+PIN_IN_PASTE = "pin_in_paste"
+PROJECT_SPEC = "project_spec"
 HEATSINK_PAD_PROPERTY = "pad_prop_heatsink"
 AMBIGUOUS_LAND = "ambiguous_land"
 
@@ -527,7 +529,13 @@ def _disposition(drill_mm: float, land: _Land, process: Any | None) -> list[dict
 
 
 def _disposition_name(declarations: list[dict[str, str]]) -> str:
-    """The one disposition a row reports for the declarations that apply to it."""
+    """The one disposition a row reports for the declarations that apply to it.
+
+    The project's explicit pin-in-paste pad selection (Issue #11275) outranks
+    the others: it names this very hole, where they name a process or a land.
+    """
+    if any(declaration["source"] == PROJECT_SPEC for declaration in declarations):
+        return PIN_IN_PASTE
     if any(declaration["source"] == "fabrication_process" for declaration in declarations):
         return FILLED_CAPPED
     return EXPOSED_THERMAL if declarations else UNDECLARED

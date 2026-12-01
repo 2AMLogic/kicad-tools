@@ -1352,6 +1352,118 @@ class TestNoLeadPadDeclarations:
         assert "bom_entries" not in path.read_text()
 
 
+class TestPinInPastePadDeclarations:
+    """Plated through-hole pads ordered for pin-in-paste reflow (Issue #11275)."""
+
+    def test_pin_in_paste_pads_parse_under_requirements_manufacturing(self, tmp_path):
+        from kicad_tools.spec.parser import collect_unknown_keys, load_spec
+
+        spec_file = tmp_path / "project.kct"
+        spec_file.write_text(
+            "kct_version: '1.0'\n"
+            "project:\n"
+            "  name: T\n"
+            "requirements:\n"
+            "  manufacturing:\n"
+            "    target_fab: jlcpcb\n"
+            "    pin_in_paste_pads:\n"
+            "      - ref: J1\n"
+            '        pad: "1"\n'
+            "        source: assembly drawing note 4, pin-in-paste reflow\n"
+        )
+        spec = load_spec(spec_file)
+        assert spec.bom_entries is None
+        assert spec.requirements is not None
+        assert spec.requirements.manufacturing is not None
+        assert spec.requirements.manufacturing.target_fab == "jlcpcb"
+        (decl,) = spec.requirements.manufacturing.pin_in_paste_pads
+        assert decl.ref == "J1"
+        assert decl.pad == "1"
+        assert decl.source == "assembly drawing note 4, pin-in-paste reflow"
+        assert collect_unknown_keys(spec) == []
+
+    def test_absent_by_default(self):
+        from kicad_tools.spec.schema import ManufacturingRequirements
+
+        assert ManufacturingRequirements(target_fab="jlcpcb").pin_in_paste_pads is None
+
+    def test_pad_accepts_integer_or_string(self):
+        from kicad_tools.spec.schema import PinInPastePad
+
+        decl = PinInPastePad(ref=" J1 ", pad=1, source="order remark")
+        assert decl.ref == "J1"
+        assert decl.pad == "1"
+        assert PinInPastePad(ref="U1", pad="19", source="order remark").pad == "19"
+        assert PinInPastePad(ref="U1", pad="A1", source="order remark").pad == "A1"
+
+    @pytest.mark.parametrize("pad", [None, True, 2.5, "", "  "])
+    def test_invalid_pad_rejected(self, pad):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import PinInPastePad
+
+        with pytest.raises(ValidationError, match="pad number"):
+            PinInPastePad(ref="J1", pad=pad, source="order remark")
+
+    @pytest.mark.parametrize("ref", ["", "  "])
+    def test_blank_reference_rejected(self, ref):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import PinInPastePad
+
+        with pytest.raises(ValidationError, match="reference designator"):
+            PinInPastePad(ref=ref, pad="1", source="order remark")
+
+    def test_missing_source_rejected(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import PinInPastePad
+
+        with pytest.raises(ValidationError, match="source"):
+            PinInPastePad(ref="J1", pad="1")
+
+    @pytest.mark.parametrize("source", [None, "", "   "])
+    def test_blank_or_null_source_rejected(self, source):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import PinInPastePad
+
+        with pytest.raises(ValidationError, match="source"):
+            PinInPastePad(ref="J1", pad="1", source=source)
+
+    def test_pin_in_paste_pads_round_trip(self, tmp_path):
+        """save_spec -> load_spec preserves pin_in_paste_pads."""
+        from kicad_tools.spec.parser import load_spec, save_spec
+        from kicad_tools.spec.schema import (
+            ManufacturingRequirements,
+            PinInPastePad,
+            ProjectMetadata,
+            ProjectSpec,
+            Requirements,
+        )
+
+        spec = ProjectSpec(
+            project=ProjectMetadata(name="T"),
+            requirements=Requirements(
+                manufacturing=ManufacturingRequirements(
+                    pin_in_paste_pads=[
+                        PinInPastePad(ref="J1", pad=1, source="assembly drawing note 4"),
+                        PinInPastePad(ref="U1", pad="19", source="order remark"),
+                    ]
+                )
+            ),
+        )
+        path = tmp_path / "project.kct"
+        save_spec(spec, path)
+        loaded = load_spec(path)
+        assert loaded.requirements is not None
+        assert loaded.requirements.manufacturing is not None
+        assert loaded.requirements.manufacturing.pin_in_paste_pads == [
+            PinInPastePad(ref="J1", pad="1", source="assembly drawing note 4"),
+            PinInPastePad(ref="U1", pad="19", source="order remark"),
+        ]
+
+
 class TestSmdLandPattern:
     """Verified SMD land-pattern declarations on a BOM entry (Issue #10505)."""
 
