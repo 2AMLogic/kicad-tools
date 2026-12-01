@@ -420,6 +420,118 @@ class TestTranslatePcbText:
 
 
 # --------------------------------------------------------------------------
+# Drill/place origin follows the artwork (Issue #11411)
+# --------------------------------------------------------------------------
+
+
+def make_origin_pcb(
+    setup: str = "(setup (pad_to_mask_clearance 0) (aux_axis_origin 20 30))",
+) -> str:
+    """The issue's repro board: 40x20 outline at (20, 30), U1 at (27, 39)."""
+    return f"""(kicad_pcb (version 20241229) (generator pcbnew)
+  (general (thickness 1.6)) (paper "A4")
+  (layers (0 "F.Cu" signal) (2 "B.Cu" signal) (37 "F.SilkS" user "F.Silkscreen") (5 "F.Paste" user "F.Paste") (1 "F.Mask" user "F.Mask") (25 "Edge.Cuts" user))
+  {setup}
+  (gr_rect (start 20 30) (end 60 50) (stroke (width 0.05) (type default)) (fill none) (layer "Edge.Cuts"))
+  (footprint "Test:Mark" (layer "F.Cu") (at 27 39) (attr smd)
+    (property "Reference" "U1" (at 0 -1) (layer "F.SilkS") (effects (font (size 1 1) (thickness 0.15))))
+    (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Paste" "F.Mask")))
+)
+"""
+
+
+def cpl_with_drill_origin(board: Path) -> str:
+    """CPL in the frame of ``kicad-cli pcb export pos --use-drill-file-origin``."""
+    from kicad_tools.export.pnp import export_pnp
+    from kicad_tools.schema.pcb import PCB
+
+    pcb = PCB.load(board)
+    return export_pnp(pcb.footprints, pcb_path=board)
+
+
+class TestDrillPlaceOrigin:
+    def test_explicit_origin_shifts_by_the_artwork_delta(self):
+        new_text, report = center_pcb_text(make_origin_pcb(), paper="keep")
+        assert (report.dx_mm, report.dy_mm) == (108.5, 47.5)
+        assert "(aux_axis_origin 128.5 77.5)" in new_text
+        assert "(at 135.5 86.5)" in new_text
+
+    def test_translate_pcb_text_shifts_origin_by_explicit_delta(self):
+        moved = translate_pcb_text(make_origin_pcb(), -7.25, 3.5)
+        assert "(aux_axis_origin 12.75 33.5)" in moved
+        assert "(at 19.75 42.5)" in moved
+
+    def test_only_the_origin_node_changes_inside_setup(self):
+        setup = (
+            "(setup (pad_to_mask_clearance 0.05) (grid_origin 1 2)\n"
+            '  (pcbplotparams (plotframeref no) (gerberprecision 6) (outputdirectory ""))\n'
+            "  (aux_axis_origin 20 30))"
+        )
+        new_text, _ = center_pcb_text(make_origin_pcb(setup=setup), paper="keep")
+        assert "(pad_to_mask_clearance 0.05) (grid_origin 1 2)" in new_text
+        assert (
+            '(pcbplotparams (plotframeref no) (gerberprecision 6) (outputdirectory ""))' in new_text
+        )
+        assert "(aux_axis_origin 128.5 77.5)" in new_text
+
+    @pytest.mark.parametrize(
+        "origin, expected",
+        [
+            ("(aux_axis_origin -3.75 1.2)", "(aux_axis_origin 104.75 48.7)"),
+            ("(aux_axis_origin 0 0)", "(aux_axis_origin 108.5 47.5)"),
+            ("(aux_axis_origin 20 30.0)", "(aux_axis_origin 128.5 77.5)"),
+        ],
+    )
+    def test_negative_and_fractional_origins(self, origin, expected):
+        new_text, _ = center_pcb_text(make_origin_pcb(setup=f"(setup {origin})"), paper="keep")
+        assert expected in new_text
+
+    def test_no_origin_leaves_setup_byte_identical(self):
+        setup = "(setup (pad_to_mask_clearance 0) (grid_origin 1 2))"
+        new_text, _ = center_pcb_text(make_origin_pcb(setup=setup), paper="keep")
+        assert setup in new_text
+        assert "aux_axis_origin" not in new_text
+
+    def test_legacy_module_board_origin_shifts(self):
+        text = make_origin_pcb().replace('(footprint "Test:Mark"', '(module "Test:Mark"')
+        new_text, _ = center_pcb_text(text, paper="keep")
+        assert "(aux_axis_origin 128.5 77.5)" in new_text
+        assert "(at 135.5 86.5)" in new_text
+
+    def test_second_run_is_noop_with_origin(self):
+        first, r1 = center_pcb_text(make_origin_pcb(), paper="keep")
+        second, r2 = center_pcb_text(first, paper="keep")
+        assert r1.changed
+        assert not r2.changed
+        assert second == first
+
+    def test_round_trip_with_origin_is_byte_exact(self):
+        text = make_origin_pcb()
+        there = translate_pcb_text(text, 108.5, 47.5)
+        assert translate_pcb_text(there, -108.5, -47.5) == text
+        centered, report = center_pcb_text(text, paper="keep")
+        assert translate_pcb_text(centered, -report.dx_mm, -report.dy_mm) == text
+
+    def test_in_place_centering_keeps_drill_origin_cpl(self, tmp_path: Path):
+        board = tmp_path / "origin.kicad_pcb"
+        board.write_text(make_origin_pcb())
+        before = cpl_with_drill_origin(board)
+        assert "U1,,Test:Mark,7.0000,-9.0000" in before
+        report = center_on_sheet(board, paper="keep")
+        assert report.changed
+        assert cpl_with_drill_origin(board) == before
+
+    def test_output_copy_centering_keeps_drill_origin_cpl(self, tmp_path: Path):
+        src = tmp_path / "origin.kicad_pcb"
+        dst = tmp_path / "centered.kicad_pcb"
+        src.write_text(make_origin_pcb())
+        before = cpl_with_drill_origin(src)
+        center_on_sheet(src, paper="keep", output_path=dst)
+        assert src.read_text() == make_origin_pcb()
+        assert cpl_with_drill_origin(dst) == before
+
+
+# --------------------------------------------------------------------------
 # Reinforcement sidecar follows the board (Issue #10250)
 # --------------------------------------------------------------------------
 

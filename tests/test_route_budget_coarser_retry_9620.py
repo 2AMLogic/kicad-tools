@@ -189,11 +189,16 @@ def test_plane_retry_cannot_replay_an_overwritten_input(board, monkeypatch):
 
 
 def test_plane_retry_skipped_while_signal_nets_still_open(board, monkeypatch, capsys):
-    """The replay publishes only a fully connected board (exit 0, nothing left
-    in ``remaining``) and a reserved pour site cannot close a signal net, so
-    with a signal net open on the first pass the replay is doomed to be
-    discarded.  Board 03's default grid route spent longer than its first
-    pass on exactly such a replay; it must not be launched at all."""
+    """A measured trade, not a proof (Issue #11408): the replay publishes only
+    a fully connected board (exit 0, nothing left in ``remaining``), so to be
+    published it would have to close both the pour link through the reserved
+    site and every open signal net -- which, on the grid engine, its own
+    chained ``--complete`` pass could in principle do.  On board 03 it closed
+    neither and cost longer than the first pass, so with a signal net open on
+    the first pass the replay is not launched and the net is left to the outer
+    completion pass.  On non-grid engines that inner completion pass is a
+    no-op, so there the skip is exact.  The diagnostic must say that, never
+    the refuted "cannot be published" proof."""
     _published(monkeypatch, board)
     monkeypatch.setattr(route_cmd, "_main_impl", lambda *a, **k: pytest.fail("unexpected retry"))
     monkeypatch.setattr(route_cmd, "_open_signal_nets", lambda args, path: ["USB_CC1"])
@@ -210,9 +215,11 @@ def test_plane_retry_skipped_while_signal_nets_still_open(board, monkeypatch, ca
     assert status == 4
     assert board.read_text() == "negotiated"
     assert not list(board.parent.glob(f".{board.stem}.plane-sites-*"))
-    assert (
-        "Plane-site retry skipped: 1 signal net(s) still open (USB_CC1)" in capsys.readouterr().out
-    )
+    out = capsys.readouterr().out
+    assert "Plane-site retry skipped: 1 signal net(s) still open (USB_CC1)" in out
+    assert "whole second route" in out and "pour link" in out
+    assert "completion pass" in out and "non-grid" in out
+    assert "doomed" not in out and "cannot be published" not in out
 
 
 def test_plane_retry_skip_is_silent_under_quiet(board, monkeypatch, capsys):
@@ -280,6 +287,93 @@ def test_open_signal_nets_is_the_completion_pass_probe(monkeypatch, tmp_path, _n
     assert seen["excluded_nets"] == frozenset({"VCC", "GND", "OFFBOARD"})
     broken = _args(board, manufacturer="broken", complete_exclude_nets="")
     assert _no_open_signal_nets(broken, board) is None
+
+
+def test_complete_excluded_nets_unions_flag_with_placement_invalid(board):
+    """``--complete-exclude-nets`` plus the placement-invalid nets, the outer
+    run's initial disposition (Issue #7922) winning over its final one."""
+    final = SimpleNamespace(invalid_nets=["OFFBOARD", "U9"])
+    args = _args(board, complete_exclude_nets=" VCC, GND ,,", _placement_disposition=final)
+    assert route_cmd._complete_excluded_nets(args) == frozenset({"VCC", "GND", "OFFBOARD", "U9"})
+    args = _args(
+        board,
+        _initial_placement_disposition=SimpleNamespace(invalid_nets=["EARLY"]),
+        _placement_disposition=final,
+    )
+    assert route_cmd._complete_excluded_nets(args) == frozenset({"EARLY"})
+    assert route_cmd._complete_excluded_nets(_args(board)) == frozenset()
+
+
+def test_chain_passes_share_one_open_signal_probe(board, monkeypatch, _no_open_signal_nets):
+    """Issue #11408: the chained completion pass and the plane-site replay's
+    skip gate both probe through ``_open_signal_nets``, so one exclusion set
+    (``--complete-exclude-nets`` plus the placement-invalid nets) decides
+    "open" for both and the two cannot drift."""
+    real = _no_open_signal_nets
+    probed = []
+
+    def spy(ns, path):
+        probed.append((ns, path))
+        return real(ns, path)
+
+    monkeypatch.setattr(route_cmd, "_open_signal_nets", spy)
+    seen = []
+    answers = iter([["USB_CC1"], []])
+
+    def fake(board_path, **kwargs):
+        seen.append({"board": board_path, **kwargs})
+        return next(answers)
+
+    monkeypatch.setattr("kicad_tools.router.partial_rescue.partially_connected_signal_nets", fake)
+    disposition = SimpleNamespace(invalid_nets=["OFFBOARD"])
+    args = _args(
+        board,
+        complete_exclude_nets=" VCC, GND ,",
+        _placement_disposition=disposition,
+        _exhausted_mixed_plane_pads=frozenset({"C10.2"}),
+    )
+    Path(args.pcb).write_text("input")
+    _published(monkeypatch, board)
+
+    assert route_cmd._chain_stranded_plane_pass(args, None, 3, time.monotonic()) == 3
+    assert route_cmd._chain_complete_pass(args, None, 2) == 2
+
+    assert probed == [(args, board), (args, board)]
+    assert len(seen) == 2 and seen[0] == seen[1]
+    assert seen[0]["board"] == board
+    assert seen[0]["excluded_nets"] == frozenset({"VCC", "GND", "OFFBOARD"})
+    assert seen[0]["manufacturer"] == "jlcpcb"
+    assert seen[0]["include_unrouted"] is True and seen[0]["strict"] is True
+
+
+def test_chain_complete_pass_keeps_result_when_open_nets_are_unknown(board, monkeypatch):
+    """An unreadable connectivity report on the negotiated board is "unknown,
+    never zero" (Issue #9620 review): there is nothing to compare a staged
+    board against, so the inner ``--complete`` must not launch."""
+    monkeypatch.setattr(route_cmd, "_open_signal_nets", lambda args, path: None)
+    monkeypatch.setattr(route_cmd, "_main_impl", lambda a: pytest.fail("must not run"))
+    assert route_cmd._chain_complete_pass(_args(board), None, 2) == 2
+    assert board.read_text() == "negotiated"
+
+
+def test_chain_complete_pass_keeps_negotiated_output_when_after_is_unknown(board, monkeypatch):
+    """The staged board's connectivity report unreadable: never promote an
+    unassessed board over the negotiated one, even though the inner pass
+    exited 0 and wrote a board."""
+    answers = iter([["VCP"], None])
+    monkeypatch.setattr(route_cmd, "_open_signal_nets", lambda args, path: next(answers))
+    calls = []
+
+    def fake_main(argv):
+        calls.append(argv)
+        Path(argv[argv.index("-o") + 1]).write_text("completed")
+        return 0
+
+    monkeypatch.setattr(route_cmd, "_main_impl", fake_main)
+    assert route_cmd._chain_complete_pass(_args(board), None, 2) == 2
+    assert len(calls) == 1
+    assert board.read_text() == "negotiated"
+    assert not list(board.parent.glob(f".{board.stem}.chain*"))
 
 
 def test_retry_on_budget_only_failure(board, monkeypatch):

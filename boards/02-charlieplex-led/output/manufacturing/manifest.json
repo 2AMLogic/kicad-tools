@@ -53,15 +53,15 @@
       "size": 5328
     },
     "README.txt": {
-      "sha256": "4a52909b1381283bc792df3fdd6459af1c98e507fa1511d20078501fe89af837",
-      "size": 4128
+      "sha256": "fe7ad6d80ae70625ce5882fddc4f40c8357e64a4e82bff342cb895e937ea4058",
+      "size": 4140
     },
     "assembly-back.pdf": {
-      "sha256": "3330d4d668b80f11ed1a0ec04170f32be62f80919168e5104d1b2b5ad2f0051d",
+      "sha256": "cb6bd7afb3401c10fe7217aefbb456c919e143304c0829645fcc1e085313da42",
       "size": 19965
     },
     "assembly-front.pdf": {
-      "sha256": "cad366c5189422887c2531e5208935cbcc84e6251694ce0c9e9d8dcc7b961d9f",
+      "sha256": "e69c508b7d1f25be1ce7e4bc8ef30476dbc4324c9fe959f397d07aa8395f3372",
       "size": 38206
     },
     "bom_jlcpcb.csv": {
@@ -69,16 +69,16 @@
       "size": 512
     },
     "check-report.json": {
-      "sha256": "501e422d91376683f2233dbe0b47a60dbe82e20f2c6b08cbbe32bf0210a4fe4f",
-      "size": 521689
+      "sha256": "51f855d26399c2cc556f8786e7f6fc5d4a97ff6507aa8f4a3c19b59574d86de6",
+      "size": 536260
     },
     "cpl_jlcpcb.csv": {
       "sha256": "22d4873578c1cf13bec2985c0f85ee25b9628ca767c44a06aa2c74ed36e153ab",
       "size": 1423
     },
     "design-source.zip": {
-      "sha256": "d2f799ef2e1523ccc94239785643a4967864fb70bffe34e3c2896303de398e72",
-      "size": 51143
+      "sha256": "7919428a84261f61cd9de83cbc1c5e2e487f3d9650a61db9f500bc3f421488e5",
+      "size": 51674
     },
     "fill-consistency.json": {
       "sha256": "5614004dadf3c12147ae1d4b88c495c6fa4adfb96a2a086606c13e03e5537608",
@@ -125,12 +125,12 @@
       "size": 295980
     },
     "images/schematic_charlieplex_3x3.png": {
-      "sha256": "f5847921cad05d82fe2f86088dc9376f905bbbc9c36f262b78f23a34d1dfb6ec",
-      "size": 277628
+      "sha256": "3fc41dbd279b466326dc7960c912eb589cb17d17dc511f78962842ef38772193",
+      "size": 277629
     },
     "kct-check.json": {
-      "sha256": "501e422d91376683f2233dbe0b47a60dbe82e20f2c6b08cbbe32bf0210a4fe4f",
-      "size": 521689
+      "sha256": "51f855d26399c2cc556f8786e7f6fc5d4a97ff6507aa8f4a3c19b59574d86de6",
+      "size": 536260
     },
     "kicad_project.zip": {
       "sha256": "cbb1e5e618c03f4fed20c5d5852d21cec49274c83303c49520613b6f8505909f",
@@ -145,7 +145,7 @@
       "size": 252
     },
     "native-erc.json": {
-      "sha256": "c0c7e934064a0bb7399a8fd65664539582b9a3347494d53ca2e5f35596e570c5",
+      "sha256": "d2f26cbc7c6a65f1eeae6650716892213eb71c70f6ceabd7f03c5fdc4cd0bbcb",
       "size": 988
     },
     "project.kct": {
@@ -173,25 +173,33 @@
       "size": 532
     },
     "report.md": {
-      "sha256": "49fad9ee2f9a2c609e9e492a7dcc6e3e2fda8a80efbff817d2e5c75cf02ccfdf",
+      "sha256": "daa24042d9bf8a4f0d916cc5cbe5af9b59f67498960b3d09d67a251803ada67f",
       "size": 3147
     },
     "report.pdf": {
-      "sha256": "0c54875dea474b5146d11da6f0183bcac574aca7e62d227015ab8cafa8590184",
-      "size": 1719618
+      "sha256": "731a08b887696ad0437fc7224b9458158a0935ad132ed35cfef3d3af3c22966d",
+      "size": 1756319
     },
     "schematic.pdf": {
-      "sha256": "3589d6a886b1b97d98d93ee57d18329ad5c44a45ba1a6c74b9213d338a092784",
+      "sha256": "e8c2be899f7bb342ddac1b452d4e97f39e613b6d473cb309780615061b32dfa9",
       "size": 86059
     }
   },
-  "generated_at": "2026-11-30T09:25:00Z",
+  "generated_at": "2026-12-01T19:03:17.754534+00:00",
   "kicad_tools_version": "0.29.0",
   "manufacturer": "jlcpcb",
   "mode": "assembly",
   "native_rule_source": "existing_project_files",
   "ordered_copper": {
     "board_thickness_mm": 1.6,
+    "construction": null,
+    "dfm_table": {
+      "construction": null,
+      "entry": "2layer_1oz",
+      "resolved_by": "weight",
+      "unsourced": [],
+      "version": 5
+    },
     "layers": 2,
     "ordered_inner_oz": 0.0,
     "ordered_outer_oz": 1.0,
@@ -248,6 +256,7 @@
     },
     {
       "data": {
+        "no_lead_pads_not_applied": [],
         "pads": [
           {
             "hole": {
@@ -256,6 +265,7 @@
             },
             "lead": null,
             "mpn": "ATTINY85-20PU",
+            "no_lead": null,
             "pad": "1",
             "reason": "no verified lead dimensions declared for pad 1 of ATTINY85-20PU",
             "reference": "U1",
@@ -269,6 +279,7 @@
             },
             "lead": null,
             "mpn": "ATTINY85-20PU",
+            "no_lead": null,
             "pad": "2",
             "reason": "no verified lead dimensions declared for pad 2 of ATTINY85-20PU",
             "reference": "U1",
@@ -282,6 +293,7 @@
             },
             "lead": null,
             "mpn": "ATTINY85-20PU",
+            "no_lead": null,
             "pad": "3",
             "reason": "no verified lead dimensions declared for pad 3 of ATTINY85-20PU",
             "reference": "U1",
@@ -295,6 +307,7 @@
             },
             "lead": null,
             "mpn": "ATTINY85-20PU",
+            "no_lead": null,
             "pad": "4",
             "reason": "no verified lead dimensions declared for pad 4 of ATTINY85-20PU",
             "reference": "U1",
@@ -308,6 +321,7 @@
             },
             "lead": null,
             "mpn": "ATTINY85-20PU",
+            "no_lead": null,
             "pad": "5",
             "reason": "no verified lead dimensions declared for pad 5 of ATTINY85-20PU",
             "reference": "U1",
@@ -321,6 +335,7 @@
             },
             "lead": null,
             "mpn": "ATTINY85-20PU",
+            "no_lead": null,
             "pad": "6",
             "reason": "no verified lead dimensions declared for pad 6 of ATTINY85-20PU",
             "reference": "U1",
@@ -334,6 +349,7 @@
             },
             "lead": null,
             "mpn": "ATTINY85-20PU",
+            "no_lead": null,
             "pad": "7",
             "reason": "no verified lead dimensions declared for pad 7 of ATTINY85-20PU",
             "reference": "U1",
@@ -347,6 +363,7 @@
             },
             "lead": null,
             "mpn": "ATTINY85-20PU",
+            "no_lead": null,
             "pad": "8",
             "reason": "no verified lead dimensions declared for pad 8 of ATTINY85-20PU",
             "reference": "U1",
@@ -360,6 +377,7 @@
             },
             "lead": null,
             "mpn": "ZX-PZ2.54-1-2PZZ",
+            "no_lead": null,
             "pad": "1",
             "reason": "no verified lead dimensions declared for pad 1 of ZX-PZ2.54-1-2PZZ",
             "reference": "J1",
@@ -373,6 +391,7 @@
             },
             "lead": null,
             "mpn": "ZX-PZ2.54-1-2PZZ",
+            "no_lead": null,
             "pad": "2",
             "reason": "no verified lead dimensions declared for pad 2 of ZX-PZ2.54-1-2PZZ",
             "reference": "J1",
@@ -386,6 +405,7 @@
             },
             "lead": null,
             "mpn": "2.54-2*3P",
+            "no_lead": null,
             "pad": "1",
             "reason": "no verified lead dimensions declared for pad 1 of 2.54-2*3P",
             "reference": "J2",
@@ -399,6 +419,7 @@
             },
             "lead": null,
             "mpn": "2.54-2*3P",
+            "no_lead": null,
             "pad": "2",
             "reason": "no verified lead dimensions declared for pad 2 of 2.54-2*3P",
             "reference": "J2",
@@ -412,6 +433,7 @@
             },
             "lead": null,
             "mpn": "2.54-2*3P",
+            "no_lead": null,
             "pad": "3",
             "reason": "no verified lead dimensions declared for pad 3 of 2.54-2*3P",
             "reference": "J2",
@@ -425,6 +447,7 @@
             },
             "lead": null,
             "mpn": "2.54-2*3P",
+            "no_lead": null,
             "pad": "4",
             "reason": "no verified lead dimensions declared for pad 4 of 2.54-2*3P",
             "reference": "J2",
@@ -438,6 +461,7 @@
             },
             "lead": null,
             "mpn": "2.54-2*3P",
+            "no_lead": null,
             "pad": "5",
             "reason": "no verified lead dimensions declared for pad 5 of 2.54-2*3P",
             "reference": "J2",
@@ -451,6 +475,7 @@
             },
             "lead": null,
             "mpn": "2.54-2*3P",
+            "no_lead": null,
             "pad": "6",
             "reason": "no verified lead dimensions declared for pad 6 of 2.54-2*3P",
             "reference": "J2",
@@ -462,6 +487,7 @@
           "failed": 0,
           "finished_hole_tolerance_mm": null,
           "finished_hole_tolerance_source": null,
+          "no_lead": 0,
           "pads": 16,
           "tolerance_unassessed": 0,
           "unassessed": 16
@@ -1035,6 +1061,7 @@
           {
             "age_days": null,
             "lcsc": "C131244",
+            "min_order": 1,
             "per_board": 9,
             "refs": [
               "D1",
@@ -1052,19 +1079,21 @@
             "verified": false
           },
           {
-            "age_days": 1,
+            "age_days": 3,
             "lcsc": "C17414",
+            "min_order": 1,
             "per_board": 1,
             "refs": [
               "R5"
             ],
             "source": "live",
-            "stock": 43010792,
+            "stock": 43026808,
             "verified": false
           },
           {
             "age_days": null,
             "lcsc": "C17630",
+            "min_order": 1,
             "per_board": 4,
             "refs": [
               "R1",
@@ -1077,30 +1106,33 @@
             "verified": false
           },
           {
-            "age_days": 1,
+            "age_days": 3,
             "lcsc": "C1779",
+            "min_order": 1,
             "per_board": 1,
             "refs": [
               "C2"
             ],
             "source": "live",
-            "stock": 2497516,
+            "stock": 2501342,
             "verified": false
           },
           {
-            "age_days": 1,
+            "age_days": 3,
             "lcsc": "C49678",
+            "min_order": 1,
             "per_board": 1,
             "refs": [
               "C1"
             ],
             "source": "live",
-            "stock": 19399067,
+            "stock": 19424779,
             "verified": false
           },
           {
             "age_days": null,
             "lcsc": "C65114",
+            "min_order": 1,
             "per_board": 1,
             "refs": [
               "J2"
@@ -1112,6 +1144,7 @@
           {
             "age_days": null,
             "lcsc": "C7501260",
+            "min_order": 1,
             "per_board": 1,
             "refs": [
               "J1"
@@ -1121,14 +1154,15 @@
             "verified": false
           },
           {
-            "age_days": 1,
+            "age_days": null,
             "lcsc": "C965497",
+            "min_order": 1,
             "per_board": 1,
             "refs": [
               "U1"
             ],
-            "source": "live",
-            "stock": 421,
+            "source": "offline_catalog",
+            "stock": 119,
             "verified": false
           }
         ],
