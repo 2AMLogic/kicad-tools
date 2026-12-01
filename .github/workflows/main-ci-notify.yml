@@ -37,6 +37,13 @@ on:
   workflow_run:
     workflows: ["CI"]
     types: [completed]
+    # ci.yml also runs on pull_request, and an unfiltered workflow_run starts
+    # this workflow for every completed PR run: the job gate below then skips
+    # it, but for the second or so it exists the run holds the concurrency
+    # group, where cancel-in-progress: false cancels a *pending* run when a
+    # further run queues (#11390). Filtering on the same head_branch the gate
+    # checks creates no such run; the gate still owns event and conclusion.
+    branches: [main]
 
 permissions:
   contents: read
