@@ -60,6 +60,12 @@ __all__ = [
     "BOMEntry",
     "PurchasingEntry",
     "TerminalAssignment",
+    "ChassisEndpoint",
+    "HarnessNode",
+    "HarnessEndpoint",
+    "HarnessWire",
+    "SeriesPath",
+    "HarnessSpec",
     "LeadProfile",
     "WireTermination",
     "NoLeadPad",
@@ -740,9 +746,23 @@ class FinishedSlotTolerance(SpecModel):
     source: str = Field(pattern=r"\S", description="Fabricator specification or order guarantee.")
 
 
+class HolePositionTolerance(SpecModel):
+    """Source and interpretation of the position limit for each finished PTH centre."""
+
+    geometry: Literal["per_axis", "radial"]
+    maximum_mm: float = Field(ge=0, strict=True, allow_inf_nan=False)
+    source: str = Field(
+        pattern=r"\S", description="Fabricator drawing or published position limit."
+    )
+
+
 class ManufacturingRequirements(SpecModel):
     """Manufacturing requirements and constraints."""
 
+    hole_position_tolerance: HolePositionTolerance | None = Field(
+        default=None,
+        description="Optional independent per-hole position bound for modeling straight-lead pair fit.",
+    )
     finished_slot_tolerance: FinishedSlotTolerance | None = Field(
         default=None, description="Finished plated-slot tolerance on both axes for this order."
     )
@@ -886,6 +906,56 @@ class ManufacturingRequirements(SpecModel):
             and not (source or "").strip()
         ):
             raise ValueError("hole-to-hole pitch tolerance requires a non-empty process source")
+        return source
+
+    outline_process: Literal["cnc_regular", "cnc_precision", "vcut"] | None = Field(
+        default=None,
+        description=(
+            "Issue #10929: the ordered board-outline process. Declaring it "
+            "activates contracted-perimeter screening in `kct creepage`: the "
+            "fabricator's published overall-dimension tolerance for that "
+            "process is applied as an inward displacement of the external "
+            "Edge.Cuts profile, and every conductor-to-edge row must clear its "
+            "requirement at both the artwork and the contracted outline. "
+            "Internal slots and cutouts stay at artwork geometry. `kct "
+            "finished-width` applies the screen whenever a `<board edge>` pair "
+            "is requested, defaulting to cnc_regular."
+        ),
+    )
+    copper_to_profile_registration_mm: float | None = Field(
+        default=None,
+        ge=0,
+        strict=True,
+        allow_inf_nan=False,
+        description=(
+            "Issue #10929: a documented copper-to-profile registration "
+            "guarantee, in millimetres -- the most the routed outside edge may "
+            "lie inward of the artwork copper. Replaces the process tolerance "
+            "as the contracted-perimeter displacement. Requires "
+            "``copper_to_profile_registration_source``."
+        ),
+    )
+    copper_to_profile_registration_source: str | None = Field(
+        default=None,
+        validate_default=True,
+        description=(
+            "Issue #10929: citation for ``copper_to_profile_registration_mm`` "
+            "-- the fabricator document, order or ticket that guarantees it. "
+            "Required (non-empty) whenever the guarantee is set."
+        ),
+    )
+
+    @field_validator("copper_to_profile_registration_source")
+    @classmethod
+    def validate_registration_source(cls, source: str | None, info: ValidationInfo) -> str | None:
+        if (
+            info.data.get("copper_to_profile_registration_mm") is not None
+            and not (source or "").strip()
+        ):
+            raise ValueError(
+                "a declared copper-to-profile registration requires a non-empty "
+                "copper_to_profile_registration_source"
+            )
         return source
 
     finished_hole_guarantees: list[FinishedHoleGuarantee] | None = Field(
@@ -2135,11 +2205,11 @@ class BOMEntry(SpecModel):
     for specific reference designators, overriding whatever the schematic
     symbol properties may (or may not) contain.
 
-    The ``ref`` field accepts single references (``"U1"``) or dash-separated
-    ranges (``"Q1-Q4"``) which are expanded into individual designators.
+    The ``ref`` field accepts comma-separated designators and ranges, such
+    as ``"R30,R32,R36-R38"``.
     """
 
-    ref: str = Field(..., description="Reference designator or range (e.g. 'U1' or 'Q1-Q4')")
+    ref: str = Field(..., description="Reference designators or ranges (e.g. 'R30,R32,R36-R38')")
     part: str = Field(..., description="Manufacturer Part Number (MPN)")
     source: str = Field(default="LCSC", description="Supplier name (e.g. 'LCSC', 'Digikey')")
     lcsc: str | None = Field(default=None, description="Explicit LCSC part number if known")
@@ -2222,14 +2292,16 @@ class BOMEntry(SpecModel):
 
 
 class TerminalAssignment(SpecModel):
-    """One terminal of a purchased part and the board landing it wires to (Issue #10514).
+    """One terminal of a purchased part and where it wires to (Issue #10514).
 
     ``terminal`` is the project's own declaration of the part's terminal
     number, read by hand from the datasheet; nothing derives it from the part
     number. ``ref``, ``pad`` and ``net`` name the landing on the board and the
     net it is expected to carry, which ``kct export`` checks against the PCB. A
     terminal that is deliberately left unconnected sets ``unused`` and names no
-    landing.
+    landing. A terminal wired to another purchased part or to a chassis point
+    rather than to the board sets ``harness`` (Issue #11188); the project's
+    ``harness`` wire list names it, and it names no landing either.
     """
 
     terminal: str = Field(
@@ -2246,6 +2318,10 @@ class TerminalAssignment(SpecModel):
     )
     unused: bool = Field(
         default=False, description="True when the terminal is deliberately left unconnected"
+    )
+    harness: bool = Field(
+        default=False,
+        description="True when a harness wire, not a board landing, ends at this terminal",
     )
 
     @field_validator("terminal", "ref", "pad", "net", mode="before")
@@ -2268,19 +2344,25 @@ class TerminalAssignment(SpecModel):
 
     @model_validator(mode="after")
     def _landing_or_unused(self) -> TerminalAssignment:
-        if self.unused:
-            if self.ref is not None or self.pad is not None or self.net is not None:
-                raise ValueError(
-                    f"terminal '{self.terminal}' is both mapped to a landing and unused"
-                )
-            return self
-        if self.ref is None or self.pad is None or self.net is None:
-            raise ValueError(f"terminal '{self.terminal}' needs ref, pad and net, or unused: true")
+        landed = self.ref is not None or self.pad is not None or self.net is not None
+        named = [label for label, on in (("unused", self.unused), ("harness", self.harness)) if on]
+        if landed and named:
+            raise ValueError(
+                f"terminal '{self.terminal}' is both mapped to a landing and {named[0]}"
+            )
+        if len(named) > 1:
+            raise ValueError(f"terminal '{self.terminal}' is both unused and wired by the harness")
+        if not named and not (
+            self.ref is not None and self.pad is not None and self.net is not None
+        ):
+            raise ValueError(
+                f"terminal '{self.terminal}' needs ref, pad and net, unused: true or harness: true"
+            )
         return self
 
     @property
     def landing(self) -> tuple[str, str, str] | None:
-        """The ``(ref, pad, net)`` this terminal wires to; ``None`` for an unused one."""
+        """The ``(ref, pad, net)`` this terminal wires to; ``None`` for any other terminal."""
         if self.ref is None or self.pad is None or self.net is None:
             return None
         return self.ref, self.pad, self.net
@@ -2297,9 +2379,15 @@ class PurchasingEntry(SpecModel):
     quantity.
 
     A selected row may add ``terminals`` when the part wires to board landings
-    and its terminal numbers differ from the pad numbers (Issue #10514).
+    and its terminal numbers differ from the pad numbers (Issue #10514). A row
+    the project's ``harness`` wire list names (Issue #11188) carries a stable
+    ``id`` for that purpose.
     """
 
+    id: str | None = Field(
+        default=None,
+        description="Stable identifier a harness wire names this row by; omit when none does",
+    )
     description: str = Field(..., description="What to buy")
     quantity: int = Field(
         ...,
@@ -2360,7 +2448,7 @@ class PurchasingEntry(SpecModel):
             refs.append(ref)
         return refs
 
-    @field_validator("manufacturer", "mpn", "pending")
+    @field_validator("id", "manufacturer", "mpn", "pending")
     @classmethod
     def _optional_text_not_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
         if value is None:
@@ -2394,11 +2482,12 @@ class PurchasingEntry(SpecModel):
             raise ValueError("terminals must list at least one terminal of the part")
         seen: dict[str, str] = {}
         for assignment in value:
-            landing = (
-                "unused"
-                if assignment.unused
-                else f"{assignment.ref} pad {assignment.pad} ({assignment.net})"
-            )
+            if assignment.harness:
+                landing = "harness"
+            elif assignment.unused:
+                landing = "unused"
+            else:
+                landing = f"{assignment.ref} pad {assignment.pad} ({assignment.net})"
             if assignment.terminal in seen:
                 raise ValueError(
                     f"terminal '{assignment.terminal}' is declared more than once: "
@@ -2438,6 +2527,244 @@ class PurchasingEntry(SpecModel):
                 f"or add {landing[0]} to refs"
             )
         return self
+
+
+class ChassisEndpoint(SpecModel):
+    """A named point on the chassis a harness wire ends at (Issue #11188)."""
+
+    name: str = Field(..., description="Name a harness wire's end refers to")
+    description: str | None = Field(
+        default=None, description="Where on the chassis the point is, for the assembler"
+    )
+
+    @field_validator("name", "description")
+    @classmethod
+    def _text_not_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError(f"{info.field_name} must be non-blank when set")
+        return value
+
+
+class HarnessNode(SpecModel):
+    """One point a harness wire or an ordered series path names (Issue #11188).
+
+    Exactly one of: a copper pad on the board being exported (``ref`` and
+    ``pad``), a purchased part (``item``, the stable ``id`` of a purchasing row)
+    or a declared chassis point (``chassis``). Nothing is inferred: a wire end
+    on the board declares its ``net`` and one on a purchased part its
+    ``terminal`` (:class:`HarnessEndpoint`); a series path point names the place
+    alone.
+    """
+
+    ref: str | None = Field(
+        default=None, description="Board designator of a copper pad on the board being exported"
+    )
+    pad: str | None = Field(default=None, description="Pad number of that landing")
+    item: str | None = Field(
+        default=None, description="Stable id of the purchased part, as its purchasing row declares"
+    )
+    chassis: str | None = Field(
+        default=None, description="Name of a declared chassis point (harness.chassis)"
+    )
+
+    @field_validator("ref", "pad", "item", "chassis", mode="before")
+    @classmethod
+    def _number_as_text(cls, value: Any) -> Any:
+        """Keep a pad number written as a bare YAML integer as text."""
+        if type(value) is int:
+            return str(value)
+        return value
+
+    @field_validator("ref", "pad", "item", "chassis")
+    @classmethod
+    def _text_not_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError(f"{info.field_name} must be non-blank when set")
+        return value
+
+    @model_validator(mode="after")
+    def _one_kind(self) -> HarnessNode:
+        kinds = [
+            label
+            for label, named in (
+                ("a board landing (ref and pad)", self.ref is not None or self.pad is not None),
+                ("a purchased part (item)", self.item is not None),
+                ("a chassis point (chassis)", self.chassis is not None),
+            )
+            if named
+        ]
+        if len(kinds) != 1:
+            raise ValueError(
+                "a harness point names exactly one of a board landing (ref and pad), "
+                "a purchased part (item) or a chassis point (chassis); this names "
+                + ("none of them" if not kinds else " and ".join(kinds))
+            )
+        if (self.ref is None) != (self.pad is None):
+            raise ValueError("a harness point on the board names both ref and pad")
+        details = sorted(key for key in ("net", "terminal") if key in (self.model_extra or {}))
+        if details:
+            raise ValueError(
+                f"a harness point carries no {', '.join(details)}; "
+                "those belong on a wire end (harness.wires)"
+            )
+        return self
+
+
+class HarnessEndpoint(HarnessNode):
+    """One end of a harness wire: a point plus what the wire establishes there (Issue #11188)."""
+
+    net: str | None = Field(
+        default=None,
+        description="Net the board landing is expected to carry; compared with the PCB at export",
+    )
+    terminal: str | None = Field(
+        default=None,
+        description="Terminal of the purchased part, as its row declares it for the harness",
+    )
+
+    @field_validator("net", "terminal", mode="before")
+    @classmethod
+    def _detail_as_text(cls, value: Any) -> Any:
+        if type(value) is int:
+            return str(value)
+        return value
+
+    @field_validator("net", "terminal")
+    @classmethod
+    def _detail_not_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError(f"{info.field_name} must be non-blank when set")
+        return value
+
+    @model_validator(mode="after")
+    def _detail_matches_point(self) -> HarnessEndpoint:
+        if self.ref is not None and self.net is None:
+            raise ValueError("a wire end on the board names its net")
+        if self.item is not None and self.terminal is None:
+            raise ValueError("a wire end on a purchased part names its terminal")
+        if self.ref is None and self.net is not None:
+            raise ValueError("net belongs on a wire end that names ref and pad")
+        if self.item is None and self.terminal is not None:
+            raise ValueError("terminal belongs on a wire end that names item")
+        return self
+
+
+class HarnessWire(SpecModel):
+    """One point-to-point wire of the harness (Issue #11188)."""
+
+    ends: list[HarnessEndpoint] = Field(
+        ...,
+        min_length=2,
+        max_length=2,
+        description="The two ends of the wire, each naming one harness point",
+    )
+
+
+class SeriesPath(SpecModel):
+    """An ordered path the wires must establish through harness points in turn (Issue #11188).
+
+    Consecutive points must be joined by a wire; a purchased part in the middle
+    of the path must be entered and left at different terminals; and no wire may
+    join two of the path's points that are not consecutive, which would bypass
+    what lies between them.
+    """
+
+    name: str = Field(
+        ..., description="The requirement this path establishes; its diagnostics name it"
+    )
+    path: list[HarnessNode] = Field(
+        ..., min_length=2, description="The points in the order the current takes them"
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("a series path needs a non-blank name")
+        return value
+
+    @field_validator("path")
+    @classmethod
+    def _points_distinct(cls, value: list[HarnessNode]) -> list[HarnessNode]:
+        seen: list[HarnessNode] = []
+        for point in value:
+            for earlier in seen:
+                if earlier == point:
+                    raise ValueError(f"series path names {_describe_node(earlier)} twice")
+            seen.append(point)
+        return value
+
+
+class HarnessSpec(SpecModel):
+    """The project's opt-in point-to-point wire list between purchased parts (Issue #11188).
+
+    The terminal map of a purchasing row can only land a terminal on the board
+    or leave it unused. A wire whose both ends are populated off the board --
+    a thermal cutout's tab to a chassis resistor's lug -- is declared here
+    instead: every purchased end names a row by its stable ``id`` and one of
+    the terminals that row declares with ``harness: true``. ``kct export``
+    checks each end against the purchasing rows and each board end against the
+    PCB, validates the ordered ``series`` paths, and writes the list beside
+    ``purchasing.json``.
+    """
+
+    chassis: list[ChassisEndpoint] | None = Field(
+        default=None, description="Named points on the chassis a wire may end at"
+    )
+    wires: list[HarnessWire] = Field(..., description="One entry per wire, each with two ends")
+    series: list[SeriesPath] | None = Field(
+        default=None, description="Ordered paths the wires must establish"
+    )
+
+    @field_validator("wires")
+    @classmethod
+    def _wires_present(cls, value: list[HarnessWire]) -> list[HarnessWire]:
+        if not value:
+            raise ValueError("harness wires must list at least one wire")
+        return value
+
+    @field_validator("chassis")
+    @classmethod
+    def _chassis_distinct(cls, value: list[ChassisEndpoint] | None) -> list[ChassisEndpoint] | None:
+        if value is None:
+            return None
+        seen: set[str] = set()
+        for point in value:
+            if point.name in seen:
+                raise ValueError(f"chassis points must not repeat a name: {point.name}")
+            seen.add(point.name)
+        return value
+
+    @field_validator("series")
+    @classmethod
+    def _series_distinct(cls, value: list[SeriesPath] | None) -> list[SeriesPath] | None:
+        if value is None:
+            return None
+        seen: set[str] = set()
+        for path in value:
+            if path.name in seen:
+                raise ValueError(f"series paths must not repeat a name: {path.name}")
+            seen.add(path.name)
+        return value
+
+
+def _describe_node(node: HarnessNode) -> str:
+    """Name a harness point the way its author wrote it, for diagnostics."""
+    if node.ref is not None:
+        return f"{node.ref} pad {node.pad}"
+    if node.item is not None:
+        return f"item '{node.item}'"
+    return f"chassis point '{node.chassis}'"
 
 
 class Suggestions(SpecModel):
@@ -2533,6 +2860,13 @@ class ProjectSpec(SpecModel):
     purchasing: list[PurchasingEntry] | None = Field(
         default=None,
         description="Supplementary per-board procurement rows for accessories and off-board parts",
+    )
+    harness: HarnessSpec | None = Field(
+        default=None,
+        description=(
+            "Issue #11188: opt-in point-to-point wire list between purchased parts, "
+            "chassis points and verified board landings, with ordered series paths."
+        ),
     )
     decisions: list[Decision] | None = Field(default=None, description="Design decisions")
     wire_terminations: list[WireTermination] | None = Field(

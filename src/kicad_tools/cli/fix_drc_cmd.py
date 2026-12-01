@@ -61,6 +61,7 @@ from kicad_tools.cli.fix_drc_creepage import (
     MaskCreepageAudit,
     add_mask_creepage_args,
 )
+from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.core.atomic_write import atomic_write_text
 from kicad_tools.core.types import Severity
 from kicad_tools.drc.mask_trace_angles import MaskTraceAngleError
@@ -480,6 +481,7 @@ Examples:
     parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default="jlcpcb",
         help=(

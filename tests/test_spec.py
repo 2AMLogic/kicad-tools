@@ -636,6 +636,61 @@ def test_finished_pitch_tolerance_requires_finite_width_and_source(width, source
         )
 
 
+class TestOutlineProcess:
+    """Ordered outline process and copper-to-profile registration (Issue #10929)."""
+
+    def test_outline_process_accepts_the_three_processes(self):
+        from kicad_tools.spec.schema import ManufacturingRequirements
+
+        for process in ("cnc_regular", "cnc_precision", "vcut"):
+            assert ManufacturingRequirements(outline_process=process).outline_process == process
+        assert ManufacturingRequirements().outline_process is None
+
+    @pytest.mark.parametrize("process", ["laser", "CNC_REGULAR", "cnc", 1, True])
+    def test_outline_process_rejects_unknown_processes(self, process):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import ManufacturingRequirements
+
+        with pytest.raises(ValidationError):
+            ManufacturingRequirements(outline_process=process)
+
+    def test_registration_requires_a_citation(self):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import ManufacturingRequirements
+
+        declared = ManufacturingRequirements(
+            copper_to_profile_registration_mm=0.01,
+            copper_to_profile_registration_source="JLCPCB order 4815 registration note",
+        )
+        assert declared.copper_to_profile_registration_mm == 0.01
+        zero = ManufacturingRequirements(
+            copper_to_profile_registration_mm=0, copper_to_profile_registration_source="order note"
+        )
+        assert zero.copper_to_profile_registration_mm == 0
+        for source in (None, "", "   "):
+            with pytest.raises(ValidationError, match="copper_to_profile_registration_source"):
+                ManufacturingRequirements(
+                    copper_to_profile_registration_mm=0.01,
+                    copper_to_profile_registration_source=source,
+                )
+
+    @pytest.mark.parametrize(
+        "registration", [-0.01, float("nan"), float("inf"), True, "0.01", False]
+    )
+    def test_registration_must_be_a_finite_nonnegative_number(self, registration):
+        from pydantic import ValidationError
+
+        from kicad_tools.spec.schema import ManufacturingRequirements
+
+        with pytest.raises(ValidationError):
+            ManufacturingRequirements(
+                copper_to_profile_registration_mm=registration,
+                copper_to_profile_registration_source="order note",
+            )
+
+
 class TestFinishedHoleTolerance:
     """Fabricator lower finished-hole tolerance (Issue #10299)."""
 
@@ -2660,6 +2715,392 @@ class TestPurchasingEntries:
 
         assert "a pending row must not declare terminals" in str(refused.value)
         assert "purchasing.0" in str(refused.value)
+
+
+class TestHarnessSpec:
+    """The opt-in point-to-point wire list between purchased parts (Issue #11188)."""
+
+    # The controller of the issue: a thermal cutout and a chassis resistor in
+    # series between two board landings, and a heatsink bonded to earth.
+    # Synthetic identifiers only: nothing here names a real product.
+    CUTOUT_ROW = (
+        "  - id: cutout\n"
+        "    description: Normally closed manual-reset thermal cutout\n"
+        "    quantity: 1\n"
+        "    manufacturer: Example Thermal Co\n"
+        "    mpn: SYN-THERMO-1\n"
+        "    terminals:\n"
+        '      - {terminal: "1", harness: true}\n'
+        '      - {terminal: "2", harness: true}\n'
+    )
+    RESISTOR_ROW = (
+        "  - id: resistor\n"
+        "    description: Chassis resistor, wire wound\n"
+        "    quantity: 1\n"
+        "    manufacturer: Example Resistor Co\n"
+        "    mpn: SYN-CHASSIS-R-1\n"
+        "    terminals:\n"
+        '      - {terminal: "1", harness: true}\n'
+        '      - {terminal: "2", harness: true}\n'
+    )
+    HEATSINK_ROW = (
+        "  - id: heatsink\n"
+        "    description: Heatsink for the controller\n"
+        "    quantity: 1\n"
+        "    manufacturer: Example Thermal Co\n"
+        "    mpn: SYN-HS-1\n"
+        "    terminals:\n"
+        "      - {terminal: earth, harness: true}\n"
+    )
+    RECEPTACLE_ROW = (
+        "  - description: Receptacle housing\n"
+        "    quantity: 2\n"
+        "    pending: keying still to be chosen\n"
+    )
+    ROWS = "purchasing:\n" + CUTOUT_ROW + RESISTOR_ROW + HEATSINK_ROW + RECEPTACLE_ROW
+    CHASSIS = (
+        "  chassis:\n"
+        "    - name: protective-earth\n"
+        "      description: M4 earth stud on the chassis\n"
+    )
+
+    @staticmethod
+    def _wire(first, second):
+        return f"    - ends:\n        - {{{first}}}\n        - {{{second}}}\n"
+
+    WIRES = (
+        "  wires:\n"
+        + _wire('ref: R1, pad: "1", net: VCC', 'item: cutout, terminal: "1"')
+        + _wire('item: cutout, terminal: "2"', 'item: resistor, terminal: "1"')
+        + _wire('item: resistor, terminal: "2"', 'ref: R1, pad: "2", net: LED_ANODE')
+        + _wire("item: heatsink, terminal: earth", "chassis: protective-earth")
+    )
+    SERIES = (
+        "  series:\n"
+        "    - name: Fused line through the cutout and the resistor\n"
+        "      path:\n"
+        '        - {ref: R1, pad: "1"}\n'
+        "        - {item: cutout}\n"
+        "        - {item: resistor}\n"
+        '        - {ref: R1, pad: "2"}\n'
+    )
+    HARNESS = "harness:\n" + CHASSIS + WIRES + SERIES
+
+    def _load(self, tmp_path, text):
+        from kicad_tools.spec.parser import load_spec
+
+        path = tmp_path / "project.kct"
+        path.write_text(f"kct_version: '1.0'\nproject:\n  name: T\n{text}")
+        return load_spec(path)
+
+    def test_unset_by_default(self):
+        from kicad_tools.spec.schema import ProjectMetadata, ProjectSpec, TerminalAssignment
+
+        assert ProjectSpec(project=ProjectMetadata(name="T")).harness is None
+        landed = TerminalAssignment(terminal="1", ref="R1", pad="1", net="VCC")
+        assert landed.harness is False and landed.landing == ("R1", "1", "VCC")
+
+    def test_controller_example_parses_and_round_trips(self, tmp_path):
+        from kicad_tools.spec.parser import load_spec, save_spec
+
+        spec = self._load(tmp_path, self.ROWS + self.HARNESS)
+        cutout, resistor, heatsink, receptacle = spec.purchasing
+        assert [row.id for row in spec.purchasing] == ["cutout", "resistor", "heatsink", None]
+        assert [(a.terminal, a.harness, a.unused, a.landing) for a in cutout.terminals] == [
+            ("1", True, False, None),
+            ("2", True, False, None),
+        ]
+        assert receptacle.terminals is None
+
+        harness = spec.harness
+        assert harness is not None
+        assert [(p.name, p.description) for p in harness.chassis] == [
+            ("protective-earth", "M4 earth stud on the chassis")
+        ]
+        first, second, third, bond = [wire.ends for wire in harness.wires]
+        assert (first[0].ref, first[0].pad, first[0].net, first[0].item) == (
+            "R1",
+            "1",
+            "VCC",
+            None,
+        )
+        assert (first[1].item, first[1].terminal, first[1].ref) == ("cutout", "1", None)
+        assert (second[0].item, second[1].item) == ("cutout", "resistor")
+        assert (third[1].ref, third[1].pad, third[1].net) == ("R1", "2", "LED_ANODE")
+        assert (bond[0].item, bond[0].terminal, bond[1].chassis) == (
+            "heatsink",
+            "earth",
+            "protective-earth",
+        )
+        [path] = harness.series
+        assert path.name == "Fused line through the cutout and the resistor"
+        assert [(p.ref, p.pad, p.item, p.chassis) for p in path.path] == [
+            ("R1", "1", None, None),
+            (None, None, "cutout", None),
+            (None, None, "resistor", None),
+            ("R1", "2", None, None),
+        ]
+        assert not any(hasattr(point, "net") for point in path.path)
+
+        path = tmp_path / "project.kct"
+        for exclude_none in (True, False):
+            save_spec(spec, path, exclude_none=exclude_none)
+            assert load_spec(path) == spec
+
+    def test_harness_section_needs_no_series_path_or_chassis(self, tmp_path):
+        three_wires = (
+            "  wires:\n"
+            + self._wire('ref: R1, pad: "1", net: VCC', 'item: cutout, terminal: "1"')
+            + self._wire('item: cutout, terminal: "2"', 'item: resistor, terminal: "1"')
+            + self._wire('item: resistor, terminal: "2"', 'ref: R1, pad: "2", net: LED_ANODE')
+        )
+        rows = self.CUTOUT_ROW + self.RESISTOR_ROW + self.RECEPTACLE_ROW
+        harness = self._load(tmp_path, "purchasing:\n" + rows + "harness:\n" + three_wires).harness
+
+        assert harness is not None
+        assert harness.chassis is None and harness.series is None
+        assert len(harness.wires) == 3
+
+    @pytest.mark.parametrize("id", ["  ", ""], ids=["blank", "empty"])
+    def test_id_must_be_non_blank(self, tmp_path, id):
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError) as refused:
+            self._load(tmp_path, self.ROWS.replace("  - id: cutout\n", f'  - id: "{id}"\n'))
+
+        assert "purchasing.0.id" in str(refused.value)
+        assert "id must be non-blank" in str(refused.value)
+
+    @pytest.mark.parametrize(
+        ("terminals", "message"),
+        [
+            (
+                '      - {terminal: "2", harness: true, unused: true}\n',
+                "terminal '2' is both unused and wired by the harness",
+            ),
+            (
+                '      - {terminal: "2", harness: true, ref: R1, pad: "1", net: VCC}\n',
+                "terminal '2' is both mapped to a landing and harness",
+            ),
+            (
+                '      - {terminal: "2", harness: true, ref: R1}\n',
+                "terminal '2' is both mapped to a landing and harness",
+            ),
+            (
+                '      - {terminal: "1", harness: true}\n      - {terminal: "1", harness: true}\n',
+                "terminal '1' is declared more than once: harness and harness",
+            ),
+            ('      - {terminal: "2"}\n', "needs ref, pad and net"),
+        ],
+        ids=[
+            "harness-and-unused",
+            "harness-and-landed",
+            "harness-and-partial-landing",
+            "same-harness-terminal-twice",
+            "neither-landed-nor-unused-nor-harness",
+        ],
+    )
+    def test_harness_terminal_has_exactly_one_disposition(self, tmp_path, terminals, message):
+        from pydantic import ValidationError
+
+        rows = self.ROWS.replace('      - {terminal: "2", harness: true}\n', terminals)
+        with pytest.raises(ValidationError) as refused:
+            self._load(tmp_path, rows)
+
+        assert "purchasing.0.terminals" in str(refused.value)
+        assert message in str(refused.value)
+
+    @pytest.mark.parametrize(
+        ("wire", "message"),
+        [
+            ("item: cutout", "a wire end on a purchased part names its terminal"),
+            ('ref: R1, pad: "1"', "a wire end on the board names its net"),
+            (
+                "chassis: protective-earth, net: VCC",
+                "net belongs on a wire end that names ref and pad",
+            ),
+            (
+                'ref: R1, pad: "1", net: VCC, terminal: "1"',
+                "terminal belongs on a wire end that names item",
+            ),
+            (
+                "item: cutout, chassis: protective-earth",
+                "this names a purchased part (item) and a chassis point (chassis)",
+            ),
+            ("", "this names none of them"),
+            ("ref: R1, net: VCC", "names both ref and pad"),
+            (
+                'ref: R1, pad: 2, item: cutout, terminal: "1"',
+                "this names a board landing (ref and pad) and a purchased part (item)",
+            ),
+        ],
+        ids=[
+            "purchased-without-terminal",
+            "board-without-net",
+            "net-on-chassis",
+            "terminal-on-board",
+            "two-kinds",
+            "no-kind",
+            "pad-without-ref",
+            "board-and-purchased",
+        ],
+    )
+    def test_wire_end_that_names_no_one_thing_is_refused(self, tmp_path, wire, message):
+        from pydantic import ValidationError
+
+        broken = self.WIRES.replace(
+            '        - {ref: R1, pad: "1", net: VCC}\n', f"        - {{{wire}}}\n"
+        )
+        with pytest.raises(ValidationError) as refused:
+            self._load(tmp_path, self.ROWS + "harness:\n" + broken)
+
+        assert "harness.wires.0.ends.0" in str(refused.value)
+        assert message in str(refused.value)
+
+    @pytest.mark.parametrize(
+        ("ends", "message"),
+        [
+            ('        - {item: cutout, terminal: "1"}\n', "at least 2"),
+            (
+                '        - {item: cutout, terminal: "1"}\n'
+                '        - {item: cutout, terminal: "2"}\n'
+                '        - {item: resistor, terminal: "1"}\n',
+                "at most 2",
+            ),
+        ],
+        ids=["one-end", "three-ends"],
+    )
+    def test_wire_has_exactly_two_ends(self, tmp_path, ends, message):
+        from pydantic import ValidationError
+
+        broken = self.WIRES.replace(
+            '        - {ref: R1, pad: "1", net: VCC}\n        - {item: cutout, terminal: "1"}\n',
+            ends,
+        )
+        with pytest.raises(ValidationError) as refused:
+            self._load(tmp_path, self.ROWS + "harness:\n" + broken)
+
+        assert "harness.wires.0.ends" in str(refused.value)
+        assert message in str(refused.value)
+
+    @pytest.mark.parametrize(
+        ("point", "message"),
+        [
+            ('{ref: R1, pad: "1", net: VCC}', "carries no net"),
+            ('{item: cutout, terminal: "1"}', "carries no terminal"),
+            ("{item: cutout, chassis: protective-earth}", "exactly one of"),
+            ("{}", "this names none of them"),
+            ("{ref: R1}", "names both ref and pad"),
+        ],
+        ids=["net-on-point", "terminal-on-point", "two-kinds", "no-kind", "pad-without-ref"],
+    )
+    def test_series_path_point_names_a_place_alone(self, tmp_path, point, message):
+        from pydantic import ValidationError
+
+        broken = self.SERIES.replace("        - {item: cutout}\n", f"        - {point}\n")
+        with pytest.raises(ValidationError) as refused:
+            self._load(tmp_path, self.ROWS + "harness:\n" + self.CHASSIS + self.WIRES + broken)
+
+        assert "harness.series.0.path.1" in str(refused.value)
+        assert message in str(refused.value)
+
+    def test_series_path_needs_two_distinct_points_and_a_name(self, tmp_path):
+        from pydantic import ValidationError
+
+        base = self.ROWS + "harness:\n" + self.CHASSIS + self.WIRES
+        same_part_twice = self.SERIES.replace(
+            "        - {item: resistor}\n", "        - {item: cutout}\n"
+        )
+        one_point = (
+            self.SERIES.replace("        - {item: cutout}\n", "")
+            .replace("        - {item: resistor}\n", "")
+            .replace('        - {ref: R1, pad: "2"}\n', "")
+        )
+        blank_name = self.SERIES.replace(
+            "    - name: Fused line through the cutout and the resistor\n", '    - name: "  "\n'
+        )
+        for broken, location, message in (
+            (same_part_twice, "harness.series.0.path", "series path names item 'cutout' twice"),
+            (one_point, "harness.series.0.path", "at least 2"),
+            (blank_name, "harness.series.0.name", "non-blank name"),
+        ):
+            with pytest.raises(ValidationError) as refused:
+                self._load(tmp_path, base + broken)
+            assert location in str(refused.value), (location, str(refused.value))
+            assert message in str(refused.value)
+
+    def test_series_paths_and_chassis_points_do_not_repeat_a_name(self, tmp_path):
+        from pydantic import ValidationError
+
+        base = self.ROWS + "harness:\n"
+        twice_chassis = (
+            base
+            + "  chassis:\n    - name: protective-earth\n    - name: protective-earth\n"
+            + self.WIRES
+        )
+        with pytest.raises(ValidationError) as refused:
+            self._load(tmp_path, twice_chassis)
+        assert "chassis points must not repeat a name: protective-earth" in str(refused.value)
+
+        # One ``series:`` key listing the same path twice.
+        path = self.SERIES[len("  series:\n") :]
+        twice_series = "  series:\n" + path + path
+        with pytest.raises(ValidationError) as refused:
+            self._load(tmp_path, base + self.CHASSIS + self.WIRES + twice_series)
+        assert (
+            "series paths must not repeat a name: Fused line through the cutout and the resistor"
+            in str(refused.value)
+        )
+
+    def test_harness_needs_a_wire_and_a_chassis_point_needs_a_name(self, tmp_path):
+        from pydantic import ValidationError
+
+        with pytest.raises(ValidationError) as refused:
+            self._load(tmp_path, self.ROWS + "harness:\n  wires: []\n")
+        assert "harness wires must list at least one wire" in str(refused.value)
+
+        with pytest.raises(ValidationError) as refused:
+            self._load(
+                tmp_path, self.ROWS + 'harness:\n  chassis:\n    - name: "  "\n' + self.WIRES
+            )
+        assert "harness.chassis.0.name" in str(refused.value)
+        assert "name must be non-blank" in str(refused.value)
+
+    def test_pad_and_terminal_numbers_may_be_bare_integers(self, tmp_path):
+        wires = (
+            "  wires:\n"
+            + self._wire("ref: R1, pad: 1, net: VCC", "item: cutout, terminal: 1")
+            + self._wire("item: cutout, terminal: 2", "item: resistor, terminal: 1")
+            + self._wire("item: resistor, terminal: 2", "ref: R1, pad: 2, net: LED_ANODE")
+            + self._wire("item: heatsink, terminal: earth", "chassis: protective-earth")
+        )
+        series = (
+            "  series:\n    - name: Path\n      path:\n        - {ref: R1, pad: 1}\n        - {item: cutout}\n"
+            "        - {item: resistor}\n        - {ref: R1, pad: 2}\n"
+        )
+        harness = self._load(
+            tmp_path, self.ROWS + "harness:\n" + self.CHASSIS + wires + series
+        ).harness
+
+        assert harness is not None
+        board_end, purchased_end = harness.wires[0].ends
+        assert (board_end.pad, purchased_end.terminal) == ("1", "1")
+        assert [point.pad for point in harness.series[0].path] == ["1", None, None, "2"]
+
+    def test_unknown_keys_on_a_wire_survive_save(self, tmp_path):
+        from kicad_tools.spec.parser import load_spec, save_spec
+
+        noted = self.WIRES.replace(
+            '        - {item: cutout, terminal: "1"}\n',
+            '        - {item: cutout, terminal: "1", note: hand}\n',
+            1,
+        )
+        spec = self._load(tmp_path, self.ROWS + "harness:\n" + self.CHASSIS + noted)
+        path = tmp_path / "project.kct"
+        save_spec(spec, path)
+
+        again = load_spec(path)
+        assert again.harness.wires[0].ends[1].model_extra == {"note": "hand"}
 
 
 class TestMountingHoleGroupSpec:

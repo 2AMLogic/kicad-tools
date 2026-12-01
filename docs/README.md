@@ -29,6 +29,7 @@ Step-by-step guides for common tasks:
 | [Hybrid Figure-of-Merit (FOM)](guides/fom.md) | Layered routability/quality scoring function |
 | [LCSC/EasyEDA 3D Models](guides/lcsc-3d-models.md) | Fetch-on-demand 3D models for LCSC parts |
 | [Parametric 3D Models](guides/parametric-3d-models.md) | Generate missing STEP bodies with `kct models generate` |
+| [Package Envelopes](guides/package-envelopes.md) | Check 3D body height against declared worst-case package envelopes |
 | [Routing Benchmark Suite](guides/benchmarking.md) | Measure router quality and detect regressions |
 | [MCP Server](mcp/README.md) | Enable AI agents to interact via Model Context Protocol |
 | [Stackup Presets](guides/stackup-presets.md) | Named JLCPCB stackups and legacy migration |
