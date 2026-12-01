@@ -38,6 +38,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `creepage-coverage` | Coverage preflight for a grouped creepage review of a board revision: changed-copper nets and the changed-net/peer pairs a `--pair-groups` selection never requests |
 | | `transient-pair-stress` | Time-aligned max \|dV\| per net pair from a CSV transient capture, with the witness row beside the independent range bound |
 | | `creepage-compare` | Diff two saved `kct creepage --format json` reports of a board revision: resolved, newly failing and worsened pairs per metric, with before/after layers and witness items |
+| | `transient-rearm-check` | Check a time-aligned transient capture for a fresh command edge on each channel after every fault re-arm (edge ordering, not level sampling) |
 | | `validate` | Validation tools (schematic-to-PCB sync) |
 | | `validate-footprints` | Validate footprints for pad spacing issues |
 | | `net-status` | Report net connectivity status for a PCB |
@@ -545,6 +546,17 @@ an error. Mask strips and independently recorded wires on continuation copper
 still receive their own checks. The declaration supplies courtyard geometry.
 Wire current capacity and recovery of the main fitted span use their existing
 board evidence.
+
+`formed_tails` and `lands` describe two different ends of a wire, not one tail
+declared twice. A `formed_tails` entry is the tail that emerges on the
+opposite copper face from the recorded wire and ends on a land there; a
+`lands` entry is a land on the recorded wire's own face. One pad is therefore
+never named by both: the courtyard rule resolves a tail's terminal and land on
+`tail.layer`, while `mask_to_copper` resolves a land on the record's `layer`
+and rejects one whose `side` differs. Both are drawing-sourced, and a
+`reinforce` re-scan that regenerates a record from board copper carries both
+over from the record it replaces, unless the new record supplies its own
+(Issue #11340).
 
 `kct pcb reinforce BOARD --fitted-centerline [--net NET] [--format json]`
 (Issue #11192) exports the as-installed centreline of every wire instead of
@@ -1509,7 +1521,9 @@ where the via stood and no second via is needed. The via is never moved when
 it is locked, generator-owned or in a group, nor when either side is a
 junction. When the node it would land on is too tight, it slides on along
 its own track to the first point where it fits and that segment is cut
-there, its far part staying as the stub. Such an action reports
+there, its far part staying as the stub. Where the span ends at a node that
+already carries a same-net through via, the move lands on that via and adds
+none (Issue #11330). Such an action reports
 `action: relocate_via` and the via it removed in `removed_vias`.
 
 ```bash
@@ -4298,6 +4312,92 @@ Each entry names both sides' layer, measured and required distance, and witness 
 Comparability is read from the reports. A differing standard context (standard, edition, pollution degree, material group, insulation, manual minimum, dimension X or routed-edge tolerance) or voltage map turns every failing pair `unavailable` with reason `standard_differs` or `voltage_map_differs` and sets the top-level `comparable` flag false: the same measured distance can pass one requirement and fail the other, so no verdict is guessed. With matching contexts, a pair whose governing requirement still differs between the reports is `requirement_differs`, and a pair present on one side only because the other report's pair selection (a --pair / --pair-groups diagnostic) never asked for it, or asked and could not measure it, is `not_measured_before` or `not_measured_after`. A pair absent on one side of two same-scope censuses has no copper left to fail, which is a resolution or a new failure.
 
 Exit 0 means no pair newly fails or worsened, also when comparisons are unavailable, so a partial comparison keeps working; `--fail-on-unavailable` exits 2 instead when any comparison is unavailable, for CI. Exit 2 on a regression lets a locally edited board use the same protection as an automated repair. Exit 1 means an input could not be read or is not a creepage report (a board file is refused: save its census first). `--format` with `json` carries `comparable`, `scope`, a `creepage` and a `clearance` block and `regression` (see [Machine output](machine-output.md)).
+
+---
+
+### `transient-rearm-check`
+
+Check a time-aligned transient capture for a **fresh command edge on each
+channel after every fault re-arm** (Issue #11278). Level checks at fixed
+offsets pass a capture in which a gate command was already high *before* the
+re-arm: the permit rises, both driver inputs reach 3.3 V, and nothing shows
+that one channel never produced its own edge. This command applies a declared
+rule to the order of transitions instead. It is read-only and applies no
+electrical judgement: thresholds, polarity, propagation budget and timing
+tolerance come only from the rule file, and the report records the sha256 of
+both inputs.
+
+```bash
+kct transient-rearm-check capture.csv rearm.json
+kct transient-rearm-check capture.csv rearm.json --format json
+```
+
+The capture is a CSV with a strictly increasing `time_s` column and one named
+column per signal (unreferenced columns are ignored). The rule has no optional
+fields:
+
+```json
+{
+  "fault": {"signal": "TRIP", "threshold": 1.5, "polarity": "active_high"},
+  "arm": {"signal": "PERMIT", "threshold": 1.5, "polarity": "active_high"},
+  "channels": [
+    {"name": "A",
+     "command": {"signal": "CMD_A", "threshold": 1.6, "polarity": "active_high"},
+     "output":  {"signal": "DRV_A", "threshold": 2.0, "polarity": "active_high"},
+     "max_propagation_s": 2e-07}
+  ],
+  "timing_tolerance_s": 2e-08
+}
+```
+
+Semantics:
+
+- A **crossing** is the sample pair across which a signal moves from the
+  inactive to the active side of its threshold (`>` for `active_high`, `<` for
+  `active_low`; a sample exactly at the threshold is inactive). The crossing
+  time is the **later** sample of the pair; nothing is interpolated. A signal
+  already active at the first sample has no crossing and is reported as held
+  from capture start.
+- An **epoch** begins at each arm crossing that follows a fault assertion (or
+  at the first arm crossing when the capture holds no fault). The next fault
+  assertion closes it, so a command seen in one epoch never counts for a
+  later one.
+- A channel is **enabled** in an epoch when its output crosses at or after the
+  arm inside the epoch. An output that never does is `not_enabled`, which is
+  not a failure.
+- An enabled channel needs a command crossing on its **own** command signal
+  inside the epoch, and its output must follow that crossing within
+  `max_propagation_s`.
+
+Per epoch and channel the report gives `fault_time_s`, `arm_time_s`,
+`command_time_s` and `output_time_s` (with row indices), a `verdict` in
+`pass` | `fail` | `indeterminate` | `not_enabled`, a `reason`, and a
+`witness`: the actual capture rows bracketing each crossing.
+
+| Verdict | Reason | Meaning |
+|---|---|---|
+| `pass` | `fresh_command` | The channel's own command crossed after the arm, outside the tolerance, and the output followed within `max_propagation_s` |
+| `fail` | `stale_command` | The command was already active at the arm (it crossed before the arm, or was high from capture start) and never rose again in the epoch; an edge on another channel does not clear it |
+| `fail` | `output_before_command` | The output went active with no command transition in the epoch, or before the fresh command edge |
+| `fail` | `output_late` | The output followed the command later than `max_propagation_s` |
+| `indeterminate` | `within_tolerance` | The command crossing is within `timing_tolerance_s` of the arm crossing, so their order cannot be resolved |
+| `indeterminate` | `sample_interval_exceeds_tolerance` | The median sample interval around the arm (`indeterminate_edge: "arm"`) or the command edge (`"command"`) is wider than `timing_tolerance_s`; capture finer or widen the tolerance |
+| `not_enabled` | `output_never_active` | The output was inactive at the arm and never went active in the epoch; it does not count toward the exit code |
+| `not_enabled` | `output_active_at_arm` | The output was already active at the arm and did not cross inactive-to-active in the epoch (e.g. a driver held on through the fault); it does not count toward the exit code |
+
+`indeterminate` is never a pass. Because a declared tolerance is a demand on
+resolution, a capture sampled coarser than the tolerance around either edge is
+reported `indeterminate` even when the command is obviously late; a tolerance
+of 0 therefore cannot be resolved by any sampled capture.
+
+Refusals -- an unknown or duplicate signal name, a non-numeric or non-finite
+value, a non-monotonic or duplicate `time_s`, fewer than two rows, any missing
+rule field, a negative tolerance or propagation budget, or a duplicate channel
+name -- exit 1 with `{"error": ..., "success": false}` and no report. Exit 0
+only when every enabled channel in every epoch passes; 1 on any `fail`;
+2 when nothing fails but a verdict is `indeterminate`. `--format json` emits
+the whole report as one document (see
+[Machine output](machine-output.md)).
 
 ---
 

@@ -19,7 +19,9 @@ the split, as Board 03's inner planes do, so native DRC opens nothing.
 * :data:`VIA_SPLIT` -- the cut reaches the pour through a layer-change via
   with one track on each outer layer (Issue #11283), so the repair relocates
   the via instead of adding a pair; :data:`VIA_SPLIT_STEPPED` adds a node
-  halfway down its chain.
+  halfway down its chain.  :data:`VIA_SPLIT_END_VIA` puts a ``SIG`` through
+  via at the chain's end node already, taking a branch on to a B.Cu pad
+  (Issue #11330), so the relocation lands on it and adds none.
 
 Native DRC on each (pinned image) reports no clearance or connectivity
 finding, so the baseline is clean apart from the ``lib_footprint_issues`` a
@@ -199,3 +201,41 @@ VIA_SPLIT_STEPPED = VIA_SPLIT.replace(
     '\t(segment (start 15 10) (end 15 15.5) (width 0.2) (layer "F.Cu")'
     ' (uuid "00000000-0000-0000-0000-00000000001a") (net 2))\n',
 )
+
+#: :data:`VIA_SPLIT` with a ``SIG`` through via already at the chain's end
+#: node, taking a branch on to a B.Cu pad (Issue #11330): the relocation
+#: lands on that via and adds none.
+END_VIA = (15.0, 15.5)
+BRANCH_END = (19.5, 15.5)
+END_VIA_UUID = "00000000-0000-0000-0000-00000000001f"
+END_VIA_LINE = f'(net 2) (uuid "{END_VIA_UUID}"))'
+_R3 = """	(footprint "Reduction:R3"
+		(layer "B.Cu")
+		(uuid "00000000-0000-0000-0000-000000000005")
+		(at 20 15.5)
+		(property "Reference" "R3" (at 2 0) (layer "B.SilkS") (uuid "00000000-0000-0000-0000-0000000000a9") (effects (font (size 1 1) (thickness 0.15)) (justify mirror)))
+		(property "Value" "SIG_C" (at 0 0) (layer "B.Fab") (uuid "00000000-0000-0000-0000-0000000000aa") (effects (font (size 1 1) (thickness 0.15)) (justify mirror)))
+		(attr smd)
+		(pad "1" smd rect (at 0 0) (size 1 1) (layers "B.Cu" "B.Paste" "B.Mask") (net 2 "SIG") (uuid "00000000-0000-0000-0000-0000000000b5"))
+	)
+"""
+_END_VIA = (
+    '\t(via (at 15 15.5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 2)'
+    f' (uuid "{END_VIA_UUID}"))\n'
+    '\t(segment (start 15 15.5) (end 19.5 15.5) (width 0.2) (layer "B.Cu")'
+    ' (uuid "00000000-0000-0000-0000-000000000020") (net 2))\n'
+)
+
+
+def _with_end_via(text: str) -> str:
+    """``text`` with the branch via at the chain's end node and its B.Cu branch."""
+    return text.replace("\t(gr_rect", _R3 + "\t(gr_rect").replace(
+        "\t(zone\n", _END_VIA + "\t(zone\n"
+    )
+
+
+VIA_SPLIT_END_VIA = _with_end_via(VIA_SPLIT)
+
+#: :data:`VIA_SPLIT_STEPPED` with the same end via: the move onto it needs no
+#: via, so it ranks ahead of the one-via move to the halfway node.
+VIA_SPLIT_STEPPED_END_VIA = _with_end_via(VIA_SPLIT_STEPPED)
