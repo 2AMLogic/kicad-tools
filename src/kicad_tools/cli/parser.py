@@ -1402,8 +1402,8 @@ def _add_transient_pair_stress_parser(subparsers) -> None:
         metavar="NAME",
         help=(
             "Run/case id column: it must hold one value per capture, and captures "
-            "must agree (default: a column named "
-            f"{' / '.join(DEFAULT_CASE_COLUMNS)}, if any)"
+            "must agree (default: the first column named "
+            f"{' / '.join(DEFAULT_CASE_COLUMNS)} across all captures' headers, if any)"
         ),
     )
     p.add_argument(

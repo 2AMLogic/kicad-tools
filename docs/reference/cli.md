@@ -4141,7 +4141,7 @@ kct transient-pair-stress capture.csv \
 | `--reference-note` `TEXT` | The common reference as a free-form label, recorded verbatim (when it is neither a column nor a net). Exactly one of `--reference` / `--reference-note` is required. |
 | `--class` `{fault,switching_transient,working_voltage}` | Required, caller-supplied capture class; recorded only. |
 | `--time-column` `NAME` | The shared time column, in seconds, strictly increasing (default `time_s`). |
-| `--case-column` `NAME` | The run/case id column: it must hold one value per capture and the captures must agree (default: a column named `run` / `case` / `case_id` / `run_id`, if any). |
+| `--case-column` `NAME` | The run/case id column: it must hold one value per capture and the captures must agree (default: the first column named `run` / `case` / `case_id` / `run_id` across all captures' headers, if any; every capture must then carry it, so one that lacks it is refused). |
 | `--pair` `A,B` | Restrict to the named net pair (repeatable; default: every pair of mapped nets, in sorted net order). The first spec's order fixes the sign of `dv_signed`. |
 | `-o`, `--output` `PATH` | Also write the JSON report to `PATH`. A refusal writes nothing. |
 | `--format` `{text,json}` | `json` emits the report as one document on stdout; text prints a per-pair table. |
