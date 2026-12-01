@@ -30,6 +30,7 @@ import sys
 from pathlib import Path
 
 from kicad_tools.audit import AuditResult, AuditVerdict, ManufacturingAudit
+from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.manufacturers import get_all_manufacturer_names, get_profile
 
 from ._gate import gate_exit_code
@@ -56,6 +57,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default="jlcpcb",
         help="Target manufacturer (default: jlcpcb)",

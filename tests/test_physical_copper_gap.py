@@ -961,6 +961,49 @@ def _one_oz():
     )
 
 
+@pytest.mark.parametrize(
+    ("layer", "expected"), [("F.Cu", True), ("In1.Cu", False), ("In2.Cu", False), ("B.Cu", True)]
+)
+def test_fab_gap_uses_named_construction_layer(layer, expected):
+    from kicad_tools.manufacturers import get_profile
+    from kicad_tools.validate.rules.physical_gap import fab_gap_policy_from_entry
+
+    entry = get_profile("jlcpcb").get_dfm_entry(4, 2.0, 1.0, construction="JLC041621-3313")
+    policy = fab_gap_policy_from_entry(entry)
+    pcb = board4(
+        track((0, 0), (4, 0), "a", layer=layer),
+        track((0, 0.3275), (4, 0.3275), "b", net=2, layer=layer),
+    )
+    gaps = _fab(pcb, policy)
+    assert [(v.layer, v.required_value, v.same_net) for v in gaps] == (
+        [(layer, 0.15, False)] if expected else []
+    )
+
+
+def test_split_fab_policy_measures_through_hole_lands_on_each_foil():
+    from kicad_tools.validate.rules.physical_gap import FabGapPolicy, GapBand
+
+    policy = FabGapPolicy(GapBand(0.15, None), GapBand(0.15, None), inner_trace=GapBand(0.09, None))
+    close = board4(_tht_pad("U1", 0, 0, "p0"), _tht_pad("U2", 1.085, 0, "p1", net=2))
+    assert {(v.layer, v.fab_band, v.required_value) for v in _fab(close, policy)} == {
+        ("F.Cu", "pad", 0.15),
+        ("B.Cu", "pad", 0.15),
+        ("In1.Cu", "trace", 0.09),
+        ("In2.Cu", "trace", 0.09),
+    }
+
+
+def test_wider_inner_band_is_included_in_gap_search():
+    from kicad_tools.validate.rules.physical_gap import FabGapPolicy, GapBand
+
+    policy = FabGapPolicy(GapBand(0.10, None), GapBand(0.12, None), inner_trace=GapBand(0.14, 0.18))
+    pcb = board4(
+        track((0, 0), (4, 0), "a", layer="In2.Cu"),
+        track((0, 0.36), (4, 0.36), "b", net=2, layer="In2.Cu"),
+    )
+    assert [(v.severity, v.required_value) for v in _fab(pcb, policy)] == [("warning", 0.18)]
+
+
 def test_fab_view_same_net_via_at_pad_edge_is_error():
     """The #8938 board's measured danger geometry: a via 0.08 mm from a
     same-net pad edge.  The fab flags it (it cannot see nets); kct must too."""

@@ -326,7 +326,8 @@ class SchematicElementsMixin:
             snap: Whether to apply grid snapping (default: True)
             auto_layout: If True, automatically adjust position to avoid overlaps
             auto_footprint: If True, automatically select footprint for passive
-                components based on value and the configured profile
+                components based on value and the configured profile. Warns if a
+                recognizable MPN property specifies a different chip package.
             properties: Optional dict of custom symbol properties (e.g.,
                 {"Thermal_Rth_JC": "0.5", "Power_Dissipation": "5W"}).
                 These are stored as hidden KiCad symbol properties.
@@ -406,6 +407,21 @@ class SchematicElementsMixin:
             if auto_fp:
                 effective_footprint = auto_fp
                 _log_debug(f"  Auto-selected footprint for {ref}: {auto_fp}")
+                if properties:
+                    from ...schema.bom import purchasing_field
+
+                    mpn = purchasing_field(properties, "MPN")
+                    if mpn:
+                        from ...export.lcsc_value_check import find_package_mismatch
+
+                        mismatch = find_package_mismatch(auto_fp, ref, part_mfr=mpn)
+                        if mismatch:
+                            warnings.warn(
+                                f"{ref} ({mpn}): auto-selected {auto_fp}, but {mismatch.describe()}. "
+                                "Set the footprint explicitly for the sourced part.",
+                                UserWarning,
+                                stacklevel=2,
+                            )
 
         instance = SymbolInstance(
             symbol_def=sym_def,

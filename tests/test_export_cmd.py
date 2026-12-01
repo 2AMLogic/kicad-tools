@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 
+from kicad_tools.cli import main as kct_main
 from kicad_tools.cli.export_cmd import _find_pcb_for_export
 from kicad_tools.cli.export_cmd import main as export_main
 
@@ -43,6 +44,20 @@ class TestExportCmdParsing:
         assert "cpl_jlcpcb.csv" in captured.out
         assert "manifest.json" in captured.out
         assert "kicad_project.zip" in captured.out
+
+    @pytest.mark.parametrize(
+        ("entrypoint", "prefix"),
+        [(kct_main, ["export"]), (export_main, [])],
+        ids=["unified", "standalone"],
+    )
+    def test_padded_manufacturer_alias_in_dry_run(self, tmp_path, capsys, entrypoint, prefix):
+        pcb = tmp_path / "board.kicad_pcb"
+        pcb.write_text("(kicad_pcb)")
+
+        assert entrypoint([*prefix, str(pcb), "--mfr", " JLC ", "--dry-run"]) == 0
+        output = capsys.readouterr().out
+        assert "bom_jlc.csv" in output
+        assert "cpl_jlc.csv" in output
 
 
 class TestExportCmdIntegration:

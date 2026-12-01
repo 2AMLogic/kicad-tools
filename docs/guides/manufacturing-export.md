@@ -79,6 +79,83 @@ hole-to-hole pitch tolerance for the selected fabrication process to assess the
 finished pair. An individual hole's position tolerance needs a separate
 engineering interpretation. Check insertion and solder fill on the physical assembly.
 
+For a radial part with a declared straight-lead pitch, an order can instead
+supply a sourced positional bound for each hole under
+`requirements.manufacturing.hole_position_tolerance`:
+
+```yaml
+hole_position_tolerance:
+  geometry: per_axis
+  maximum_mm: 0.075
+  source: "Selected fabricator's drilling-position specification, page and revision"
+```
+
+Use `per_axis` for an independent ± bound on each board axis, or `radial` for
+maximum displacement in any direction. When only that bound and the minimum
+finished diameter are available, the manifest reports the calculated interval and
+straight-lead fit in `position_model`. A passing model leaves the order's
+verified pair-pitch status unassessed. The export flags a modeled corner that
+cannot fit. A sourced relative-pitch tolerance takes precedence.
+
+## SMD Land Pattern Drawing Limits and Etch Allowance
+
+A two-terminal `bom_entries[].land_pattern` compares the placed copper with the drawing's nominal land depth, width, pitch and outer span within `+/-0.001 mm`. When the drawing instead gives a permitted interval, declare it in `drawing_limits` and cite the drawing in `source`. Each declared nominal must sit inside its own limit. Preflight then checks both placed lands, the inner gap between them and the outer copper span against the limits, and keeps the nominal comparison for every dimension without one.
+
+```yaml
+bom_entries:
+  - ref: R23
+    part: 201007F6802T4E
+    land_pattern:
+      pad_shape: rect
+      pad_depth_mm: 1.30
+      pad_width_mm: 2.60
+      pitch_mm: 4.90
+      source: "UNI-ROYAL 2010 land pattern, section 8"
+      drawing_limits:
+        pad_depth: {min_mm: 1.20, max_mm: 1.40}
+        pad_width: {min_mm: 2.50, max_mm: 2.70}
+        inner_gap: {min_mm: 3.50, max_mm: 3.70}
+        outer_span: {min_mm: 6.10, max_mm: 6.30}
+      fab_edge_allowance_mm: 0.0254
+      fab_edge_allowance_source: "<the quotation, fabricator capability or engineer's assumption>"
+```
+
+The `assembly_smd_land_pattern` result then reports three distinct things per component: the nominal drawing fit (the manufacturer's recommended CAD geometry), the artwork against the drawing limits, and, when `fab_edge_allowance_mm` is set, the finished copper. A limit is compared exactly and inclusively, and each failure names the limiting feature, which bound applies, that drawing limit and the signed margin. For the 1.30 x 2.55 mm lands of the R23 control on 4.90 mm centres the artwork clears the 2.50 mm lower bound by 0.0500 mm while the nominal fit still reports the 0.05 mm width deviation.
+
+`fab_edge_allowance_mm` is the most each copper edge may move, inward or outward, during fabrication. It is the engineer's board-order assumption until the supplier accepts it, so the finished-copper result is labelled conditional and never replaces the artwork result. With 0.0254 mm per edge the R23 width finishes between 2.4992 and 2.6008 mm and misses the 2.50 mm limit by 0.0008 mm; corrected 2.60 mm artwork finishes between 2.5492 and 2.6508 mm with 0.0492 mm to spare. Verify finished copper on the physical boards according to the order's inspection requirements. [UNI-ROYAL 2010 land pattern, section 8](https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf#page=5)
+
+### Numbered lands and finished copper
+
+A numbered `pads` declaration can set a minimum, a maximum, or both for each dimension. `land_width` and `land_length` measure the shorter and longer extents of each land’s bounding box. `adjacent_gap` measures the distance between facing edges with an unobstructed stretch longer than 0.001 mm. A land can screen off all or part of an edge. The same rule applies to the nominal declaration and the placed copper.
+
+Use `drawing_limits` for the manufacturer’s dimensions and `project_limits` with `project_limits_source` for the design’s own requirements. In this MCP6001T-I/OT example the 0.53 mm lands at pins 1, 2 and 3 have a 0.95 mm pitch and two 0.42 mm gaps. Pin 2 occupies the space between pins 1 and 3. The drawing supplies the maximum land width and length and the minimum GX gap. The project supplies its own minimum finished width and gap. [Microchip drawing C04-2091-OT Rev F, page 26](https://ww1.microchip.com/downloads/en/DeviceDoc/MCP6001-1R-1U-2-4-1-MHz-Low-Power-Op-Amp-DS20001733L.pdf#page=26)
+
+```yaml
+bom_entries:
+  - ref: U3
+    part: MCP6001T-I/OT
+    land_pattern:
+      source: "Microchip drawing C04-2091-OT Rev F, page 26"
+      pads:
+        1: {shape: rect, x_mm: -1.40, y_mm: -0.95, width_mm: 1.10, height_mm: 0.53}
+        2: {shape: rect, x_mm: -1.40, y_mm: 0.00, width_mm: 1.10, height_mm: 0.53}
+        3: {shape: rect, x_mm: -1.40, y_mm: 0.95, width_mm: 1.10, height_mm: 0.53}
+        4: {shape: rect, x_mm: 1.40, y_mm: 0.95, width_mm: 1.10, height_mm: 0.53}
+        5: {shape: rect, x_mm: 1.40, y_mm: -0.95, width_mm: 1.10, height_mm: 0.53}
+      drawing_limits:
+        land_width: {max_mm: 0.60}
+        land_length: {max_mm: 1.10}
+        adjacent_gap: {min_mm: 0.35}
+      project_limits:
+        land_width: {min_mm: 0.51}
+        adjacent_gap: {min_mm: 0.40}
+      project_limits_source: "Design review: 0.51 mm finished width and 0.40 mm gap"
+      fab_edge_allowance_mm: 0.02
+      fab_edge_allowance_source: "<the quotation, fabricator capability or engineer's assumption>"
+```
+
+The `assembly_smd_land_pattern` finding reports the pin-by-pin `copper` comparison and the `artwork` results. Adding `fab_edge_allowance_mm` produces a conditional `finished` range for each measurement. Each row names its source, limiting bound and signed margin. The nominal artwork above meets all five bounds. With 0.01 mm per edge the projected width and gap reach the project minima of 0.51 mm and 0.40 mm. At 0.02 mm per edge they fall to 0.49 mm and 0.38 mm. The nominal 1.10 mm length is already at the drawing maximum, so expansion by either allowance also exceeds that separate limit. The allowance remains an assumption until the fabricator confirms it.
+
 
 ## The Editable Project: One Basename, One Working Revision
 
@@ -714,6 +791,131 @@ Invalid project spec; the purchasing list cannot be read from project.kct: purch
 The part stays out of the fabricator BOM and CPL, and adding or changing a map
 leaves both byte-identical to the export without it.
 
+### Harness wires: between two purchased parts
+
+A terminal map can only land a terminal on the board or leave it unused. A
+chassis harness also wires purchased parts to each other: a controller's
+`R6.1` goes to a normally closed manual-reset thermal cutout, the cutout's
+other tab to a chassis resistor's lug, the resistor's other lug back to `R6.2`,
+and the heatsink is bonded separately to protective earth. The cutout-to-
+resistor wire has two populated off-board ends, so neither terminal is unused
+and neither lands on a pad; calling it either would give assembly the wrong
+instructions.
+
+Declare such wires in an opt-in `harness` section. Give each purchased part
+the harness wires a stable `id` on its `purchasing` row, mark the terminals the
+harness reaches with `harness: true`, and name the chassis points a wire may
+end at:
+
+```yaml
+purchasing:
+  - id: cutout
+    description: Normally closed manual-reset thermal cutout
+    quantity: 1
+    manufacturer: Example Thermal Co
+    mpn: "SYN-THERMO-1"
+    terminals:
+      - {terminal: "1", harness: true}
+      - {terminal: "2", harness: true}
+  - id: resistor
+    description: Chassis resistor, wire wound
+    quantity: 1
+    manufacturer: Example Resistor Co
+    mpn: "SYN-CHASSIS-R-1"
+    terminals:
+      - {terminal: "1", harness: true}
+      - {terminal: "2", harness: true}
+  - id: heatsink
+    description: Heatsink for the controller
+    quantity: 1
+    manufacturer: Example Thermal Co
+    mpn: "SYN-HS-1"
+    terminals:
+      - {terminal: earth, harness: true}
+
+harness:
+  chassis:
+    - name: protective-earth
+      description: M4 earth stud on the chassis
+  wires:
+    - ends:
+        - {ref: R6, pad: "1", net: FUSED_LINE}
+        - {item: cutout, terminal: "1"}
+    - ends:
+        - {item: cutout, terminal: "2"}
+        - {item: resistor, terminal: "1"}
+    - ends:
+        - {item: resistor, terminal: "2"}
+        - {ref: R6, pad: "2", net: CHG}
+    - ends:
+        - {item: heatsink, terminal: earth}
+        - {chassis: protective-earth}
+  series:
+    - name: Fused line through the cutout and the resistor
+      path:
+        - {ref: R6, pad: "1"}
+        - {item: cutout}
+        - {item: resistor}
+        - {ref: R6, pad: "2"}
+```
+
+Each wire has exactly two `ends`, and each end names one of three things:
+
+- a copper pad on the board being exported, by `ref`, `pad` and the `net` it is
+  expected to carry -- checked against the PCB exactly as a terminal map's
+  landing is;
+- a purchased part, by the `item` id of its purchasing row and the `terminal`
+  that row declares with `harness: true`;
+- a `chassis` point the section declares by name.
+
+A `harness: true` terminal is a third disposition beside a landed and an
+unused one; a terminal cannot be more than one of the three, and every harness
+terminal must have a wire ending at it. A part may land one terminal on the
+board and wire another by the harness: the landed one keeps its board check
+and stays in `purchasing.json`, the harness one travels in the wire list.
+
+`kct export` resolves every end before anything is written and refuses the
+export, naming the wire, when an end names an `item` no purchasing row
+declares, an `id` two rows share, a terminal the row does not declare as
+`harness: true`, or a chassis point the section does not declare:
+
+```text
+Invalid project spec; the harness wire list cannot be read from project.kct: harness wire 2 ends at terminal '3' of item 'cutout' (purchasing row 1, Normally closed manual-reset thermal cutout), which declares no such terminal
+```
+
+A `series` path is a requirement the wires must establish, named so its
+diagnostic can cite it. Consecutive points must be joined by a wire, a
+purchased part in the middle of the path must be entered and left at different
+terminals, and no wire may join two of the path's points that are not
+consecutive. Removing the middle wire, or adding a wire that jumps across the
+cutout, each identifies the broken requirement:
+
+```text
+Invalid project spec; the harness wire list cannot be read from project.kct: series path 'Fused line through the cutout and the resistor' is broken between cutout and resistor: no harness wire joins them; purchasing row 1 (Normally closed manual-reset thermal cutout) terminal '2' is declared for the harness but no wire ends there; …
+Invalid project spec; the harness wire list cannot be read from project.kct: harness wire 5 (R6 pad 1 (FUSED_LINE) to R6 pad 2 (CHG)) bypasses cutout, resistor in series path 'Fused line through the cutout and the resistor'
+```
+
+The protective-earth bond is a separate connection: it is neither part of the
+series path nor a bypass of it, and it may have a two-point path of its own.
+
+The resolved list is written as `harness.json` beside `purchasing.json`, with
+its SHA-256 and size in `manifest.json`. It reads on its own: every purchased
+part a wire ends at is spelled out once with what to buy and the terminals the
+harness wires, and each wire names both of its ends.
+
+```text
+  [ok] Purchasing list: purchasing.json
+  [ok] Harness wire list: harness.json
+  4 wire(s) to assemble by hand
+```
+
+The fabricator BOM and CPL are byte-for-byte what they would be without the
+declaration. As with the purchasing list, removing the `harness` section
+withdraws `harness.json` on the next export, and a hand-edited list is refused
+rather than overwritten. A `harness.json` the exporter did not write is never
+touched: a declared harness that would overwrite it is reported as a conflict
+before anything is written.
+
 ### For the buyer
 
 `kct submit-jlcpcb` reads the frozen list, multiplies each row by the ordered
@@ -734,6 +936,92 @@ same assignments apply to every board.
 
 The list is for purchasing only. Nothing in it is placed, matched or
 stock-checked by the factory, and it never reaches the JLCPCB stock gate.
+
+## Working, Comparison and Archived Assemblies: the Variant Designation
+
+Two controllers can share one revision letter and one KiCad basename: the
+Rev D relay-free board you are taking forward and the Rev D relay board kept
+for comparison. The manifest's `board` entry records only the PCB file name,
+so once the bundles have left their project directories nothing in them says
+which assembly is which. Which one is the working assembly is also a separate
+fact from its release status: both candidates can be on hold at the same time.
+
+Declare it under `project` in the `.kct` spec. `role` is one of `working`,
+`comparison` or `archived`, and `label` is an optional display name:
+
+```yaml
+project:
+  name: Controller
+  revision: D
+  variant:
+    role: working          # working, comparison or archived
+    label: Relay-free      # optional display name
+```
+
+`kct spec validate` names `project.variant.role` when the role is missing or
+is anything else. `kct spec status` shows the designation in its project
+panel and leaves the revision letter, the phase and the blockers as they
+were:
+
+```text
+╭───────────────────────────────────── Project Specification ──────────────────────────────────────╮
+│ Controller vD                                                                                    │
+│ No description                                                                                   │
+│ Assembly variant: working (Relay-free)                                                           │
+╰──────────────────────────────────────────────────────────────────────────────────────────────────╯
+```
+
+Its JSON form (`--format json`) carries it as `project.variant` beside the
+name and revision:
+
+```json
+"project": {
+  "name": "Controller",
+  "revision": "D",
+  "variant": {
+    "label": "Relay-free",
+    "role": "working"
+  }
+},
+```
+
+`kct export` reads the designation from the same spec as the BOM enrichment
+and the purchasing list: the `.kct` found upward from the PCB directory, the
+one named by `--spec`, or none under `--no-spec`. It records the role and
+label together with the project name and revision under a top-level
+`assembly_variant` key in `manifest.json`:
+
+```json
+"assembly_variant": {
+  "name": "Controller",
+  "revision": "D",
+  "role": "working",
+  "label": "Relay-free"
+},
+```
+
+The record is self-contained: it carries the name, revision and designation
+rather than a path back to the project, so a bundle copied out of its
+project directory, the project since deleted, still verifies by checksum and
+still names its assembly. `label` is left out when none is declared, and a
+spec with no `variant` omits the key altogether, so bundles exported without
+the designation are unchanged.
+
+The designation never gates an export. A board selected by explicit path
+exports under every role exactly as it would without the designation, with
+the same preflight verdicts, and nothing in the bundle changes besides the
+manifest. The role states which assembly you are taking forward, not whether
+it is released: an `archived` board still exports, and a `working` one still
+has to pass the preflight. A role outside the three values fails
+`kct spec validate` and the export, naming the spec, before the previous
+package's manifest is replaced:
+
+```text
+1 error(s) during export:
+  - Invalid assembly variant in project.kct: 1 validation error for ProjectMetadata
+variant.role
+  Input should be 'working', 'comparison' or 'archived' [type=literal_error, input_value='released', input_type=str]
+```
 
 ## CLI Commands
 
@@ -1071,7 +1359,9 @@ output is unchanged.
 - `coverage.status` is `complete` only when both faces' copper members were
   read, no copper without an X2 net attribute lies within the reach, and no
   named net of a measured pair resolves to no class while classes are in use.
-  Otherwise `reasons` names `<Layer>:missing_artwork`,
+  A face that plots a named net but too few objects for a pair is held to the
+  same rule: with no target to judge against, it is `incomplete` too (Issue
+  #11064). Otherwise `reasons` names `<Layer>:missing_artwork`,
   `<Layer>:unattributed_copper` or `<Layer>:unresolved_class`, and the
   findings of the measured faces are kept; a zero is only a measured zero
   under complete coverage.

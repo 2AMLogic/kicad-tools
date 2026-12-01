@@ -54,7 +54,9 @@ from .geometry import (
     total_length,
 )
 from .kelvin_gate import kelvin_branch_gate
+from .mask_entry import pad_entry_stubs
 from .pad_slits import (
+    MaskOpeningGuard,
     ReplacementCheck,
     adds_trace_gap,
     covered_via_elbow,
@@ -856,7 +858,7 @@ class TraceOptimizer:
         self.collision_checker = collision_checker
         self._pad_gap_check = pad_gap_check(getattr(collision_checker, "grid", None))
         self._via_gap_check: ReplacementCheck | None = None
-        self._mask_opening_check: ReplacementCheck | None = None
+        self._mask_opening_check: MaskOpeningGuard | None = None
         self.net_anchors = net_anchors
         # Endpoints of the *other* chains in the current optimize_segments call
         # (same net and layer). A branch can end on a chain's body (a T-join
@@ -943,7 +945,9 @@ class TraceOptimizer:
         self._pad_zones = zones
         self._pad_zone_clearance = danger_clearance
 
-    def set_mask_opening_guard(self, clearance: float, mask_margin: float = 0.0) -> None:
+    def set_mask_opening_guard(
+        self, clearance: float, mask_margin: float = 0.0, advisory_clearance: float | None = None
+    ) -> None:
         """Register the fab mask-to-copper *clearance* (Issue #9424).
 
         While set, each pass's rewrite of a chain is declined when it adds
@@ -954,9 +958,16 @@ class TraceOptimizer:
         so a rewrite that leaves the chain's defects unchanged or fewer is kept.
         *mask_margin* is the board's solder-mask expansion.  Callers that never
         call this get the previous behaviour.
+
+        *advisory_clearance*, the policy's warning tier, is how far
+        :meth:`_seat_mask_entries` keeps a re-seated entry joint from the
+        opening it enters, so the joint is neither an error nor a warning.
         """
         self._mask_opening_check = mask_opening_check(
-            getattr(self.collision_checker, "grid", None), clearance, mask_margin
+            getattr(self.collision_checker, "grid", None),
+            clearance,
+            mask_margin,
+            advisory_clearance,
         )
 
     def optimize_segments(self, segments: list[Segment]) -> list[Segment]:
@@ -1053,6 +1064,7 @@ class TraceOptimizer:
                         result = rewritten
 
             result = self._keep_via_clearance(chain, result)
+            result = self._seat_mask_entries(chain, result)
             current[index] = result
             all_optimized.extend(result)
 
@@ -1117,6 +1129,34 @@ class TraceOptimizer:
             ):
                 return candidate
         return original
+
+    def _seat_mask_entries(self, original: list[Segment], result: list[Segment]) -> list[Segment]:
+        """Re-seat an entry joint the router parked inside its own pad's mask clearance.
+
+        Issue #9424.  The veto in :meth:`_accepts_chain_rewrite` only declines a
+        rewrite that grows the chain's mask defects, so a joint the router's own
+        path left within the clearance of the pad it enters survives every pass
+        (board 05's SPEED exit at RV1/2, 0.014 mm from the opening).  Each
+        candidate :func:`~.mask_entry.pad_entry_stubs` proposes goes through the
+        same gates as any rewrite -- the chain's anchors, the net's own copper,
+        the clearance model and the veto -- and is kept only when the chain
+        carries strictly fewer defects than it does now.
+        """
+        guard = self._mask_opening_check
+        grid = getattr(self.collision_checker, "grid", None)
+        if guard is None or grid is None or len(result) < 2:
+            return result
+        before = guard.defects(result)
+        if not before:
+            return result
+        for legs, candidate in pad_entry_stubs(result, guard, grid.resolution):
+            if (
+                guard.defects(candidate) < before
+                and all(self._path_is_clear(leg) for leg in legs)
+                and self._accepts_chain_rewrite(original, candidate)
+            ):
+                return candidate
+        return result
 
     def _accepts_chain_rewrite(self, old: list[Segment], new: list[Segment]) -> bool:
         return (

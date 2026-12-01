@@ -61,6 +61,7 @@ from kicad_tools.cli.fix_drc_creepage import (
     MaskCreepageAudit,
     add_mask_creepage_args,
 )
+from kicad_tools.cli.manufacturer_options import normalize_manufacturer_name
 from kicad_tools.core.atomic_write import atomic_write_text
 from kicad_tools.core.types import Severity
 from kicad_tools.drc.mask_trace_angles import MaskTraceAngleError
@@ -480,6 +481,7 @@ Examples:
     parser.add_argument(
         "--mfr",
         "-m",
+        type=normalize_manufacturer_name,
         choices=get_all_manufacturer_names(),
         default="jlcpcb",
         help=(
@@ -3303,7 +3305,11 @@ def _get_drc_report(
 
 
 def _board_gap_policy(pcb, manufacturer, layers):
-    from kicad_tools.cli.check_cmd import _resolve_fab_gap_policy, stackup_copper_oz
+    from kicad_tools.cli.check_cmd import (
+        _named_construction,
+        _resolve_fab_gap_policy,
+        stackup_copper_oz,
+    )
 
     outer, inner = stackup_copper_oz(pcb)
     return outer, _resolve_fab_gap_policy(
@@ -3313,6 +3319,7 @@ def _board_gap_policy(pcb, manufacturer, layers):
         inner,
         outer if outer is not None else 1.0,
         len(pcb.copper_layers),
+        construction=_named_construction(pcb, manufacturer),
     )
 
 

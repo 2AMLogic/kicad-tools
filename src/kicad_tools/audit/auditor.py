@@ -364,6 +364,7 @@ def check_isolation(
     waive_same_footprint: bool = False,
     waive_attach_zone: bool = False,
     census_threshold: float = 30.0,
+    project_board: Path | None = None,
 ) -> IsolationStatus:
     """Standalone HV creepage/clearance isolation check (issue #4333, phase 3).
 
@@ -606,7 +607,7 @@ def check_isolation(
             hv_min_mm,
             net_class=hv_net_class,
             board=str(pcb_path) if pcb_path is not None else "",
-            project_board=pcb_path,
+            project_board=project_board if project_board is not None else pcb_path,
             required_creepage_mm=required_creepage_mm,
             required_clearance_mm=required_clearance_mm,
             standard=hv_standard,
@@ -949,10 +950,12 @@ class ManufacturingAudit:
         hv_insulation: str = "basic",
         schematic_path: str | Path | None = None,
         design_rules: DesignRules | None = None,
+        project_board: Path | None = None,
     ):
         """Initialize the audit.
 
         Args:
+            project_board: Source PCB whose purchase specification applies to staged geometry.
             project_or_pcb: Path to .kicad_pro or .kicad_pcb file
             manufacturer: Target manufacturer ID (default: jlcpcb)
             layers: Layer count (auto-detected if None)
@@ -1004,6 +1007,7 @@ class ManufacturingAudit:
         self.net_class_map_path = (
             Path(net_class_map_path) if net_class_map_path is not None else None
         )
+        self.project_board = project_board
         self.design_rules_override = design_rules
         # HV / isolation (creepage) audit configuration (issue #4333).
         self.hv_net_class = hv_net_class or "HV"
@@ -1785,6 +1789,7 @@ class ManufacturingAudit:
             hv_material_group=self.hv_material_group,
             hv_overvoltage_category=self.hv_overvoltage_category,
             hv_insulation=self.hv_insulation,
+            project_board=self.project_board,
         )
 
     def _check_compatibility(self, pcb: PCB) -> ManufacturerCompatibility:

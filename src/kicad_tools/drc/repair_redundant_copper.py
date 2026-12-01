@@ -310,6 +310,8 @@ class RedundantCopperRepairer:
         design_rules: The checker's manufacturer rules, for the rule.
         allow_junction_paths: Consider two-bend paths around existing copper.
             The fix-drc pass verifies the saved board before keeping these edits.
+        only_reported: Limit edits to the rule and witness identities passed to
+            :meth:`plan`, for a caller repairing one local change.
     """
 
     def __init__(
@@ -319,11 +321,13 @@ class RedundantCopperRepairer:
         rule: RedundantCopperRule,
         design_rules: DesignRules | None = None,
         allow_junction_paths: bool = False,
+        only_reported: bool = False,
     ) -> None:
         self.path = Path(pcb_path)
         self._rule = rule
         self._design_rules = design_rules
         self._allow_junction_paths = allow_junction_paths
+        self._only_reported = only_reported
         self._edits: list[CopperEdit] = []
         self._rejected: dict[tuple[str, tuple[str, ...]], dict[tuple[Point2, ...], str]] = {}
         self.pcb: PCB = PCB.load(self.path)
@@ -494,13 +498,18 @@ class RedundantCopperRepairer:
                 nets = list(getattr(violation, "nets", ()) or ())
                 result.skip(rule_id, "", nets[0] if nets else "", "unsupported_rule")
         pairs = _pair_partners(self.pcb)
+        selected = (
+            {(_rule_id(v), tuple(v.witnesses or ())) for v in violations}
+            if self._only_reported
+            else None
+        )
         declined: dict[tuple[str, tuple[str, ...]], str] = {}
         for _round in range(_MAX_PLAN_ROUNDS):
             progressed = False
             for finding in self._live_findings(selected):
                 rule_id = finding.rule_id
                 witnesses = tuple(finding.witnesses)
-                if not witnesses:
+                if not witnesses or (selected is not None and (rule_id, witnesses) not in selected):
                     continue
                 # A finding declined last round is tried again: another net's
                 # edit since then may have moved what blocked it.

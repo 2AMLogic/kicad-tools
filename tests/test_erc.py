@@ -21,6 +21,86 @@ def sample_erc_report(fixtures_dir: Path) -> Path:
 class TestERCReportParsing:
     """Tests for ERC report parsing."""
 
+    @pytest.mark.parametrize(
+        ("severity_lines", "errors", "warnings"),
+        [
+            (["; warning"], 0, 1),
+            (["; warning", "; error", "severity: warning", None, "; unexpected"], 3, 2),
+        ],
+    )
+    def test_load_text_severities(self, tmp_path, severity_lines, errors, warnings):
+        lines = ["***** Sheet /"]
+        for index, severity in enumerate(severity_lines):
+            lines.append("[pin_not_connected]: Unconnected pin")
+            if severity is not None:
+                lines.append(f"    {severity}")
+            lines.append(f"    @(1.00 mm, 2.00 mm): Pin {index} of J1")
+        path = tmp_path / "erc.rpt"
+        path.write_text("\n".join(lines))
+
+        report = ERCReport.load(path)
+        assert (report.error_count, report.warning_count) == (errors, warnings)
+        assert [v.items for v in report.violations] == [
+            [f"Pin {index} of J1"] for index in range(len(severity_lines))
+        ]
+
+    # Verbatim kicad-cli 10.0.8 text-report entry (issue #11225), captured by
+    # excluding symbol J1 of boards/05-bldc-motor-controller: an excluded entry
+    # keeps its severity token and gains a literal " (excluded)" suffix.
+    _EXCLUDED_ENTRY = (
+        "[footprint_link_issues]: Footprint link issue\n"
+        "{severity_line}"
+        "    @(25.40 mm, 160.02 mm): Symbol J1 [Conn_01x02]\n"
+    )
+
+    @pytest.mark.parametrize(
+        ("severity_line", "severity", "excluded"),
+        [
+            ("    ; warning (excluded)\n", Severity.WARNING, True),
+            ("    ; error (excluded)\n", Severity.ERROR, True),
+            ("    ;warning(excluded)\n", Severity.WARNING, True),
+            ("  ; warning (excluded)  \n", Severity.WARNING, True),
+            ("    ; warning\n", Severity.WARNING, False),
+            ("    ; error\n", Severity.ERROR, False),
+            ("    severity: warning\n", Severity.WARNING, False),
+        ],
+    )
+    def test_load_text_exclusions(self, tmp_path, severity_line, severity, excluded):
+        path = tmp_path / "erc.rpt"
+        path.write_text(
+            "ERC report (2026-12-01T02:53:33, Encoding UTF8)\n"
+            "Report includes: Errors, Warnings, Exclusions\n"
+            "\n"
+            "***** Sheet /\n" + self._EXCLUDED_ENTRY.format(severity_line=severity_line)
+        )
+
+        report = ERCReport.load(path)
+
+        assert [(v.severity, v.excluded) for v in report.violations] == [(severity, excluded)]
+        if excluded:
+            counts = (0, 0, 1)
+        elif severity is Severity.ERROR:
+            counts = (1, 0, 0)
+        else:
+            counts = (0, 1, 0)
+        assert (report.error_count, report.warning_count, report.exclusion_count) == counts
+
+    def test_load_text_report_with_exclusions(self, fixtures_dir: Path):
+        """A real kicad-cli 10.0.8 report counts excluded entries as exclusions.
+
+        ``kicad10_exclusions_11225.rpt`` is the unmodified text report for
+        ``boards/05-bldc-motor-controller`` with two ERC exclusions configured:
+        83 plain warnings plus 2 excluded warnings.
+        """
+        report = ERCReport.load(fixtures_dir / "erc" / "kicad10_exclusions_11225.rpt")
+
+        assert len(report.violations) == 85
+        assert (report.error_count, report.warning_count, report.exclusion_count) == (0, 83, 2)
+        assert [(v.severity, v.type_str, v.items) for v in report.exclusions] == [
+            (Severity.WARNING, "footprint_link_issues", ["Symbol J1 [Conn_01x02]"]),
+            (Severity.WARNING, "lib_symbol_issues", ["Symbol J1 [Conn_01x02]"]),
+        ]
+
     def test_load_json_report(self, sample_erc_report: Path):
         """Test loading a JSON format ERC report."""
         report = ERCReport.load(sample_erc_report)

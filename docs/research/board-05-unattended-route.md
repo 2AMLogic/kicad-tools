@@ -1062,3 +1062,336 @@ infos on each board. It reported `passed: false` and listed `mask_to_copper`
 under `coverage_blocking_unknown`. The endpoint guard for a separate aperture
 is in the router. Removing the nightly mask skip still requires a passing
 full-mask check under the November 23 decision on #9424.
+
+### Via rings across their own pads' mask openings, 2026-11-29 UTC
+
+Host `loom-crew-1` (16 vCPU shared with other work, 1-minute load 16 to 36),
+pinned kicad-cli 10.0.6 through `KCT_KICAD_DOCKER=1`, C++ router build 80
+built in the measured checkout. Seed 42 only; seeds 7 and 1337 were not run.
+
+On `origin/main` @ `c651c5f54` the public gate saves the per-side board
+(SHA-256 `cabc77c7…`), exits 0 with the mask pass skipped (0 errors / 0
+warnings, 122 vias, wall 560.3 s) and grades 10 errors, 3 warnings and 259
+infos under the full JLCPCB check. Four of the ten errors are `VM` via
+annuli seated across their own pads C2/1, U3/5 and C1/1 (twice): the slit
+band accepts each seat as one copper union, and no guard held the ring off the
+pad's opening.
+
+The change is the mask twin of that slit-band block, in the A* via check of
+both engines (`cpp/include/types.hpp` `same_net_pad_mask_ring_exposed`,
+`router.via_clearance.same_net_pad_mask_ring_clear`). A ring must sit wholly
+inside its own SMD pad's copper or keep `DesignRules.same_net_pad_mask_
+clearance_mm` from the opening, the pad copper grown by `solder_mask_margin_
+mm`. `kct route` resolves both beside the optimizer's mask guard: the cited
+policy's advisory tier (0.15 mm on jlcpcb, the distance `fix-drc` prefers)
+and `_uniform_board_mask_margin`; without a manufacturer, a cited policy or
+one board margin the guard is off and nothing changes. On this board the
+mask margin is 0.
+
+Held against the base board's 122 vias at their saved seats, the guard
+refuses exactly the four `VM` seats on both engines and accepts every other,
+including the clean pad-escape seats 0.15 to 0.42 mm from their openings. A
+via-only rule area around each opening was measured first and set aside: the
+engines add their ordinary via clearance (0.155 mm here) to an area's edge,
+so an opening grown by the advisory clearance refuses 37 of the 122 vias.
+
+| Revision | Seed | Route exit | Nets | Connections | Native DRC err / warn / open | ERC | Nightly errors / warnings | Vias | Gate exit | Wall (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `c651c5f54` (base) | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 122 | 0 | 560.3 |
+| guard, native build 80 | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 2 | 120 | 1 | 588.7 |
+
+The guarded board (SHA-256 `36c52817…`) keeps clean copper and label LVS,
+and no route log carries a wall-clock bound. Its full JLCPCB check reports
+5 errors, 3 warnings and 257 infos. Five mask errors are gone (the four
+`VM` vias and the `nFAULT` approach at U2/18) and so are the two `nFAULT`
+mask warnings at U2/19; the five that remain are track entries at U2/13,
+J3/3, U3/7, RV1/2 and R4/2, and the `+5V` weld-via warning at U2/16 stays.
+
+The reroutes leave two warnings under the nightly rule set, so the mask-skipped
+gate goes from 0 / 0 to 0 / 2 and the change is not landable on its own:
+
+* `sharp_trace_corner`: `VM` on F.Cu at (120.245, 82.555). With both C1/1
+  seats refused, the `VM` trunk from (121.8, 81.0) runs 45 degrees to
+  (119.725, 83.075) and a branch leaves it there straight down to (120.245,
+  93.635): a three-way junction whose wedge is 45 degrees. The #10746
+  reconcile turns only an acute branch that ends in its own via.
+* `redundant_copper_staircase`: `nFAULT` on B.Cu from (144.69, 102.34) to
+  (151.31, 108.52), two parallel diagonals joined by a 0.26 mm jog. The
+  simplifier's one-bend replacement is (144.69, 102.34) to (150.86, 108.52);
+  the optimizer declined it.
+
+Each is its own source repair, to land with the guard or before it.
+
+### The acute straight tap squared, 2026-11-30 UTC
+
+Host `loom-crew-1` (16 vCPU shared with other work, 1-minute load 12 to 19),
+pinned kicad-cli 10.0.6 through `KCT_KICAD_DOCKER=1`, C++ router build 80.
+Seed 42 only; seeds 7 and 1337 were not run.
+
+`origin/main` @ `4cdab8175` merged into the guard branch (102 commits, none
+under `boards/05-bldc-motor-controller/`). The public gate on that merge
+saves the 2026-11-29 board byte for byte (SHA-256 `36c52817…`), exits 1 with
+the mask pass skipped (0 errors / 2 warnings, 120 vias, wall 639.5 s) and
+grades the same two warnings, so the base for this increment did not move.
+
+Where the `VM` junction comes from (commit journal of that board): two
+connections leave pad (121.8, 81.0) south-west along one diagonal, and the
+trace optimizer slides each connection's jog into the corner (records 745,
+747), so both diagonals lie on one line and the second connection's vertical
+leg starts at (120.245, 82.555), on the first connection's longer trunk. The
+reconcile then drops the covered diagonal (record 907), which leaves the
+vertical leg tapping the trunk at 45 degrees. The via entry the reconcile
+already squares does not apply: the vertical leg ends in its own via 11 mm
+away, whose perpendicular foot lies far past the 2.9 mm trunk.
+
+The change is in `_square_acute_entries` (`router/optimizer/sibling.py`).
+When the via entry yields nothing, or the branch ends in no via, a route that
+shared a covered escape leg may square a straight tap on a kept trunk of
+another route: the tap moves along the trunk toward the open wedge and the
+branch leaves through a perpendicular stub as long as the wider leg, then
+rejoins its own line. The stub foot keeps half the trunk width from both
+trunk ends; a tap under pad or via copper is left alone, as the rule does not
+report it. The stub and the remainder pass the same gates as the via entry:
+the optimizer's clearance, fab pad gap, mask-opening and pad-escape checks,
+the via gap check, the covered-copper test, and the stationary and contact
+tests over the piece the rewrite removes. On this board the vertical leg
+(120.245, 82.555) to (120.245, 93.635) becomes the stub (120.104, 82.696) to
+(120.245, 82.838) and the remainder (120.245, 82.838) to (120.245, 93.635);
+no other segment or via differs from the guard board.
+
+| Revision | Seed | Route exit | Nets | Connections | Native DRC err / warn / open | ERC | Nightly errors / warnings | Vias | Gate exit |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| guard on `4cdab8175` | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 2 | 120 | 1 |
+| guard + squared tap | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 1 | 120 | 1 |
+
+The second row was routed with the harness's exact `kct route` command
+(`--no-cache`, the protocol flags, `--mfr jlcpcb`, `--seed 42`, the
+unattended net-class map), then prepared and graded with the gate's own
+`prepare_for_grading` and `--grade-only` on the pinned toolchain; it is not a
+whole-gate run, so it has no harness wall time (the route log's own total is
+406.7 s and no wall-clock bound fired). Copper and label LVS are clean. Its
+full JLCPCB check reports 5 errors, 2 warnings and 257 infos with complete
+coverage: the five mask errors are unchanged (track entries at U2/13, J3/3,
+U3/7, RV1/2 and R4/2), the `+5V` weld-via warning at U2/16 stays, and the
+`sharp_trace_corner` is gone.
+
+The `nFAULT` B.Cu staircase remains, and the guard with this repair is still
+not landable alone (0 / 1 against main's 0 / 0). Its geometry, measured on
+the same board: the one-bend diagonal lies on the first leg's own line and
+passes 0.1515 mm from the `DRIVER_SLEEP` via at (144.945, 103.385) and
+0.2137 mm from `EN_C`'s parallel diagonal, both at or above the route's
+0.15 mm trace clearance, which is why `kct check` accepts the shortcut. The
+standalone `kct optimize-traces --net nFAULT` leaves the staircase: its grid
+resolves a 0.2 mm trace clearance on a 0.1 mm raster and its exact
+routed-copper check refuses that leg. Which gate refuses it inside the route
+was not isolated here; that needs the live route grid.
+
+### The seam staircase compressed, 2026-11-30 UTC
+
+Host `loom-crew-1` (16 vCPU shared with other work, 1-minute load 11 to 30),
+pinned kicad-cli 10.0.6 through `KCT_KICAD_DOCKER=1`, C++ router build 80.
+The revision is `feature/issue-9424` at `fe02da7e0` plus the change below.
+
+Which gate refuses the `nFAULT` one-bend diagonal inside the route: none.
+The live pass was read with a logging wrapper around every staircase
+candidate (`compress_staircase`, `TraceOptimizer.optimize_segments` and the
+collision checker's four sub-gates), run on the harness's exact `kct route`
+command; the wrapper reproduces the `fe02da7e0` board byte for byte
+(SHA-256 `d6aaabe6…`). The chain enters the optimizer as the A* path,
+`diag, step, diag, step, diag, step, diag` from (144.49, 102.34), and
+`compress_staircase` makes one pass over it:
+
+| Run offered | Candidate | Refused by |
+| --- | --- | --- |
+| 7 legs, diagonal first | (144.49, 102.34) to (150.665, 108.52) | `_routed_copper_clear`: 0.0137 mm from the `DRIVER_SLEEP` via at (144.945, 103.385) |
+| 7 legs, step first | step (144.49, 102.34) to (145.14, 102.34) | `_routed_copper_clear`: 0.108 mm into `EN_C`'s diagonal |
+| 3 legs, diagonal first | (144.49, 102.34) to (146.05, 103.905) | the via, as above |
+| 3 legs, step first | step (144.49, 102.34) to (144.685, 102.34), diagonal to (146.245, 103.905) | accepted |
+
+The scan then resumes at the step and never looks at the diagonal it just
+emitted, so `diag, step, diag` is never offered: the strict prefix was
+replaced while the longer monotone run was refused, and the new staircase
+opens on the replacement's own last leg. The tail `diag, step, diag` is
+compressed on its own, and the later passes (`convert_corners_45`,
+`pull_tight`, `remove_jogs`, `shorten_detours`) leave the five-leg chain
+unchanged. The standalone `kct optimize-traces` reading in the previous
+section was the default 0.2 mm clearance, not the route's 0.15 mm.
+
+The change is in `compress_staircase` (`router/optimizer/algorithms.py`).
+When the strict run is what got replaced and a monotone tail remains, the
+emitted leg is read as the first leg of a run with the legs that follow
+(`_compress_seam_staircase`), and the run is replaced through the same gates
+as any other staircase: the monotone run first, then the strict one; no leg
+on kept copper; every leg clear; the fabrication checks with the emitted leg
+counted as copper the rewrite removes. The look continues only while the scan
+still resumes inside a monotone tail, so a turn back after a replaced run is
+left to the ordinary scan. On this board the one-bend diagonal
+(144.685, 102.345) to (150.86, 108.52) is accepted (`VectorCollisionChecker`,
+0.15 mm: 0.1515 mm from the via, 0.2138 mm from `EN_C`) and the chain becomes
+step, diagonal, step: the path `kct check` proposes. Board 02's routed
+summary is unchanged by it (22, 80, 16, 317.94 with and without).
+
+| Revision | Seed | Route exit | Nets | Connections | Native DRC err / warn / open | ERC | Nightly errors / warnings | Vias | Gate exit | Wall (s) |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| guard + squared tap, `fe02da7e0` | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 1 | 120 | 1 | 639.5 |
+| + seam staircase | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 596.9 |
+| + seam staircase | 7 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 547.5 |
+| + seam staircase | 1337 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 597.2 |
+
+The three rows are whole public-gate runs
+(`scripts/ci/board_05_unattended.py --seeds 42,7,1337`): generation, the
+harness's `kct route`, its own preparation (fiducials, board ID, silkscreen
+references) and every gate on the pinned toolchain. The three prepared boards
+are byte-identical (SHA-256 `1906ff52…`), the prepared seed-42 board equals an
+independent route plus `--grade-only` of the same tree, copper and label LVS
+are clean, and no route log carries a wall-clock bound. **On that revision (`fe02da7e0` + the seam change, build 80, Linux
+`loom-crew-1`) the mask-skipped nightly gate read 0 errors / 0 warnings on
+every seed and exited 0. That result was not reproduced at the head of this
+branch; see "Re-run at the branch head" below.**
+
+On that same Linux revision, the full JLCPCB check (mask pass on, complete
+coverage) on the seed-42 board reported 5 errors, 1 warning and 257 infos; against the `fe02da7e0` board the
+only difference is the `nFAULT` staircase warning, which is gone. The five
+mask errors (track entries at U2/13, J3/3, U3/7, RV1/2 and R4/2) and the `+5V`
+weld-via warning at U2/16 are unchanged. The skip stays and no allowance was
+added (operator ruling, option a).
+
+Board 02 (`tests/router/test_board02_manufacturable_baseline.py`) moves under
+the via guard, not under the seam: routing its gate command with only
+`_resolve_route_mask_via_clearance` returning `None` measures the old pin
+(22, 90, 20, 318.87) exactly, and the guard on at this tree measures
+(22, 80, 16, 317.94) on seeds 42, 43 and 44. Five of the eight signal nets
+re-route around refused via seats (`NODE_A` 8 to 4 vias, `NODE_B` 2 to 4,
+`NODE_D` 2 to 0, `NODE_C` +2.061 mm, `LINE_A`'s seat moves; `LINE_B`, `LINE_C`
+and `LINE_D` identical). Native DRC on the pinned image is 0 violations and
+0 unconnected on both boards, 10/10 nets and 24/24 connections, and
+`kct check --mfr jlcpcb-tier1` reports `mask_to_copper` errors 9 to 1 and
+warnings 4 to 0 (31 to 26 warnings overall, none added). The pin follows the
+guard; the note under `EXPECTED_LENGTH` carries the measurements.
+
+The other from-scratch regression gates on the same tree, each run as its CI
+job script (`scripts/ci/jobs/*.sh`, `KCT_KICAD_DOCKER=1`, seed 42):
+
+| Gate | Result | Reading |
+| --- | --- | --- |
+| Board 06, `diffpair-routing-regression.sh` | exit 0 | DRC error count 0 (allowed 0), reach 21/21, the three diff-pair rules exercised, 0 identity-allowed, 0 unallowed; re-route 674.6 s |
+| Board 07, `matchgroup-routing-regression.sh` | exit 0 | DRC error count 0 (allowed 0), reach 31/31, the match-group rule exercised, 0 identity-allowed, 0 unallowed |
+| Board 03, `board-03-end-to-end.sh` | exit 1 | the recipe's preflight DRC fails on `mask_to_copper` 71 errors / 79 warnings / 314 infos (`Overall: FAIL`) |
+
+Board 03's failure is main's, not this tree's: the `Board 03 End-to-End
+(LVS-only)` job of main's CI run 46313082171 (head `bffc2e42f`) fails with the
+same line, `mask_to_copper: 71 errors, 79 warnings, 314 infos`. The same run
+also fails `Routed PCB DRC Check` and `Test (extended)`; both diff-pair and
+match-group regression jobs pass there, as they do here.
+
+#### Re-run at the branch head, 2026-11-30 UTC (maintainer measurement)
+
+The maintainer re-ran `scripts/ci/board_05_unattended.py --seeds 42,7,1337`
+on exactly `5a5c5a25c516d04d669bec6aa039f282902edc33` (the rotated-pad
+correction merged with main), native router build 81, pinned KiCad 10.0.6, on
+Apple silicon ([PR comment](https://github.com/2AMLogic/kicad-tools/pull/10997#issuecomment-7284725765),
+[issue note](https://github.com/2AMLogic/kicad-tools/issues/9424#issuecomment-7284843475)).
+Every seed produced the same 341 tracks and 106 vias, completed 46/46 nets and
+143/143 connections, and passed native DRC, ERC and copper/label LVS, but
+**the gate failed on every seed**: two 0.0899 mm physical copper gaps against
+the 0.1016 mm minimum plus three sharp-corner warnings. The separate full-mask
+check found seven errors and two warnings on all three outputs. A seed-42
+control on the same host with only the rotated-pad change reversed (build 80)
+produced identical geometry and identical findings, so the rotated-pad
+correction is not the cause. The Linux 120-via, 0 / 0 result above did not
+reproduce there; the source of the difference (host or platform, or the 100+
+main commits between the two revisions) is not isolated. Issue #9424's
+zero-error, zero-warning criterion remains open and needs a reproducing run
+at the revision under review. The two 0.0899 mm `physical_copper_gap` errors
+are a finding class this branch does not address.
+
+### Entry joints inside their own pad's mask clearance, 2026-11-30 UTC (issue #9424)
+
+Host `loom-crew-8` (shared, 1-minute load 9 to 13 across the three routes),
+pinned kicad-cli 10.0.6 through `KCT_KICAD_DOCKER=1`, C++ router build 81
+built in the measured checkout, `origin/main` @ `0bc1e923f` plus the change
+below. The baseline is the same host and toolchain on `0bc1e923f` itself.
+
+The baseline reproduces the Linux face the maintainer recorded at the branch
+head: the mask-skipped gate exits 0 on seed 42 with 0 errors / 0 warnings
+(46/46 nets, 143/143 connections, native DRC 0 / 0 / 0, ERC 0, copper and
+label LVS clean, 120 vias, wall 291.7 s), the prepared board is byte for byte
+the `1906ff52…` board of the seam-staircase section, no wall-clock bound fired,
+and the full JLCPCB check reports **5 errors, 1 warning and 257 infos** with
+complete coverage. All five errors are F.Cu track segments against openings of
+their own net, and the commit journal dates every one of them to the trace
+optimizer's `post` rewrite of a chain whose router path already carried one:
+SENSE_IN (records 15 to 683; U2/13 and R4/2), PG_DELAY (16 to 685; U3/7),
+HALL_A (41 to 757; J3/3) and SPEED (50 to 771; RV1/2).
+
+Why the optimizer's mask-opening veto let them through. The veto declines a
+rewrite only when the chain's `(segment, opening)` defect count *grows*
+(`mask_opening_check`: `defects(candidate) <= defects(original)`), and each
+router path already carried one at the pad it enters. HALL_A's router path
+ended its horizontal leg 0.046 mm from the J3/3 opening and the shortcut moved
+the defect to the long diagonal's end (0.0575 mm); SPEED's, SENSE_IN's and
+PG_DELAY's paths parked the joint between the straight leg and the 45 degree
+entry leg on or just outside the pad edge, and the optimizer kept the count.
+The A* search has no mask term, so the shape is its own.
+
+The five split by the two legs that close the chain:
+
+* **`straight, 45 degrees, pad centre`** -- SPEED at RV1/2 (the vertical leg
+  ends 0.834 mm from the wiper's centre, 0.0144 mm from the opening) and
+  SENSE_IN at R4/2 (the vertical leg ends inside the roundrect's rounded
+  corner, outside the true opening). The 45 degree leg is the entry; the
+  straight leg's rounded end is copper beside the opening it does not enter.
+* **`45 degrees, axis stub out of the pad`** -- PG_DELAY at U3/7 (the stub runs
+  the pin's axis to its end face and the diagonal starts on the boundary, an
+  own-pad entry that is not strictly inside), SENSE_IN at U2/13 (the same
+  shape, the diagonal starting 0.04 mm past the end face) and HALL_A at J3/3
+  (the diagonal ends 0.1575 mm short of the circle, a disjoint pass-through).
+
+The change repairs the first arrangement only. For the closing legs the
+optimizer backs the joint off along the straight leg by whole grid steps until
+the 45 degree leg's end keeps the cited policy's warning tier (0.15 mm, plus
+the construction budget) from the opening, translates the 45 degree leg with
+it, and lays an axis-aligned stub of that length into the pad: a straight
+entry at 90 degrees with an authored end strictly inside, which the rule
+reports as `within_own_pad` info. Every turn stays 45 degrees and the chain is
+no longer (the 45 degree leg is translated, not resized). The rewrite goes
+through the same gates as any pass -- the chain's anchors, the net's own
+copper, the clearance model and the mask veto -- and is kept only when the
+chain carries strictly fewer defects than it does now. The veto's defect model
+is now a `MaskOpeningGuard` the repair reads, so the two cannot disagree about
+what a defect is. On this board the SPEED chain becomes (170.55, 126.0) to
+(170.55, 129.37), (170.55, 129.37) to (169.96, 129.96) and (169.96, 129.96) to
+(169.96, 131.0): a 1.04 mm stub (16 grid steps), the diagonal ending 0.22 mm
+from the opening. The SENSE_IN chain becomes (132.92, 105.465) to (132.92,
+112.5175), (132.92, 112.5175) to (132.4125, 113.025) and (132.4125, 113.025) to
+(132.4125, 114.0): a 0.975 mm stub (15 steps), the diagonal ending 0.175 mm
+from the opening. No other segment differs from the baseline board (361 to 363
+segments).
+
+| Revision | Seed | Route exit | Nets | Connections | Native DRC err / warn / open | ERC | Nightly errors / warnings | Vias | Gate exit | Wall (s) | Full JLCPCB err / warn / info |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `0bc1e923f` (base) | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 291.7 | 5 / 1 / 257 |
+| + entry stub | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 299.0 | 3 / 1 / 257 |
+| + entry stub | 7 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 283.3 | 3 / 1 / 257 |
+| + entry stub | 1337 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 302.0 | 3 / 1 / 257 |
+
+Whole public-gate runs (`scripts/ci/board_05_unattended.py --seeds 42`, then
+`--seeds 7,1337`); the full JLCPCB column is `kct check --mfr jlcpcb` with the
+mask pass on, run on each prepared seed-42 and seed-7 board (the three prepared
+boards are byte-identical, SHA-256 `61f7670d…`, so seed 1337's is the same
+bytes). No route log carries a wall-clock bound. Copper and label LVS are
+clean on every seed. The SPEED at RV1/2 and SENSE_IN at R4/2 errors are gone;
+no finding was added. The three that remain are the other arrangement -- the
+track entries at U2/13, J3/3 and U3/7 -- with their measurements unchanged,
+and the `+5V` weld-via warning at U2/16 stays. The skip stays and no allowance
+was added (operator ruling, option a).
+
+The other arrangement is not addressed here, and the obvious repair for it
+does not fit the 45 degree discipline: lengthening the axis stub out of a
+roundrect's end face moves the 45 degree leg's start with it, and reconnecting
+that leg to its far end leaves a leg shorter than the track width (U2/13 needs
+0.16 mm, HALL_A's connector would be 0.09 to 0.1 mm). That repair has to move
+the leg's far end too, which is the router's own path.
+
+Board 02 (`tests/router/test_board02_manufacturable_baseline.py`) is unchanged
+by it: seeds 42, 43 and 44 still pin (22, 16, 317.94) with the repair on.

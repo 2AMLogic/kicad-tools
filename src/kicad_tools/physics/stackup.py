@@ -103,6 +103,21 @@ class StackupLayer:
         return name.endswith(".cu") and self.copper_role != "power"
 
 
+#: JLCPCB's published four-layer, 1.6 mm constructions, keyed by factory id:
+#: ``(prepreg total mm, prepreg Er, core mm, prepreg material)``.  Prepreg totals
+#: combine the plies between each outer layer and the core.  The one record
+#: behind ``Stackup.jlcpcb_named`` (Issue #10924) that construction recognition
+#: iterates (Issue #10925).  The CLI's ``--stackup-id`` choices stay literal
+#: in ``cli/export_cmd.py`` to keep physics out of CLI start-up;
+#: ``tests/test_export_cmd.py`` asserts the two agree.
+_JLCPCB_NAMED_DIELECTRICS: dict[str, tuple[float, float, float, str]] = {
+    "JLC04161H-3313": (0.0994, 4.1, 1.265, "FR4 3313"),
+    "JLC04161H-7628": (0.2104, 4.4, 1.065, "FR4 7628"),
+    "JLC041621-3313": (0.092, 4.1, 1.23, "FR4 3313"),
+    "JLC041622-3313": (0.1835, 4.1, 0.96, "FR4 3313"),
+}
+
+
 @dataclass
 class Stackup:
     """Complete PCB layer stackup for electromagnetic calculations.
@@ -359,6 +374,11 @@ class Stackup:
         return cls.jlcpcb_4layer_legacy()
 
     @classmethod
+    def jlcpcb_named_identifiers(cls) -> tuple[str, ...]:
+        """Every factory construction id :meth:`jlcpcb_named` accepts."""
+        return tuple(_JLCPCB_NAMED_DIELECTRICS)
+
+    @classmethod
     def jlcpcb_named(cls, identifier: str) -> Stackup:
         """Factory four-layer, 1.6 mm constructions.
 
@@ -366,16 +386,9 @@ class Stackup:
         Nominal board thickness is distinct from the summed layer thickness.
         Loss tangent retains a model assumption, not a sourced factory limit.
         """
-        # Prepreg totals combine the plies between each outer layer and the core.
-        dielectrics = {
-            "JLC04161H-3313": (0.0994, 4.1, 1.265, "FR4 3313"),
-            "JLC04161H-7628": (0.2104, 4.4, 1.065, "FR4 7628"),
-            "JLC041621-3313": (0.092, 4.1, 1.23, "FR4 3313"),
-            "JLC041622-3313": (0.1835, 4.1, 0.96, "FR4 3313"),
-        }
-        if identifier not in dielectrics:
+        if identifier not in _JLCPCB_NAMED_DIELECTRICS:
             raise ValueError(f"Unsupported factory stackup: {identifier}")
-        height, epsilon, core, material = dielectrics[identifier]
+        height, epsilon, core, material = _JLCPCB_NAMED_DIELECTRICS[identifier]
         # Order weights (oz) and the published, finished inner dimension (mm).
         outer_oz, inner_oz, inner_mm, verified = {
             "JLC041621-3313": (2.0, 1.0, 0.030, "2026-11-29"),

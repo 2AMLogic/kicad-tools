@@ -1478,6 +1478,76 @@ class TestFleetStatusSourceDrift:
     current schematic produces 11/13.
     """
 
+    @pytest.mark.parametrize(
+        ("label_kind", "label_text", "pcb_name", "stale"),
+        [
+            ("label", "SIG1", "/SIG1", False),
+            ("label", "SIG1", "SIG1", False),
+            ("label", "SIG1", "/RENAMED", True),
+            ("label", "SIG1", "/MCU/SIG1", True),
+            ("hierarchical_label", "SIG1", "/SIG1", False),
+            ("global_label", "SIG1", "SIG1", False),
+            ("global_label", "SIG1", "/SIG1", True),
+            ("global_label", "MCU/SIG1", "MCU{slash}SIG1", False),
+            ("label", "MCU/SIG1", "/MCU{slash}SIG1", False),
+            ("label", "MCU/SIG1", "/MCU/SIG1", True),
+        ],
+    )
+    def test_root_label_identity(self, tmp_path, capsys, label_kind, label_text, pcb_name, stale):
+        boards = tmp_path / "boards"
+        _make_board_with_schematic(
+            boards,
+            "root-label",
+            sch_text=THREE_NET_SCH.replace('(label "SIG1"', f'({label_kind} "{label_text}"'),
+            pcb_text=MATCHING_NETS_PCB.replace('"SIG1"', f'"{pcb_name}"'),
+        )
+
+        main(["status", "--boards-dir", str(boards), "--format", "json"])
+        board = json.loads(capsys.readouterr().out)["boards"][0]
+        routing = board["routing"]
+        assert routing["source_stale"] is stale
+        assert routing["schematic_net_count"] == routing["pcb_net_count"] == 3
+        assert any("routed PCB stale" in b for b in board["blockers"]) is stale
+        if stale:
+            assert routing["drift_added"] == [pcb_name]
+            assert routing["drift_removed"]
+
+    @pytest.mark.parametrize(("pcb_name", "stale"), [("SIG1", False), ("/SIG1", True)])
+    def test_global_label_names_a_same_named_root_local(self, tmp_path, capsys, pcb_name, stale):
+        boards = tmp_path / "boards"
+        _make_board_with_schematic(
+            boards,
+            "global-and-local",
+            sch_text=THREE_NET_SCH.replace(
+                '(label "SIG1"', '(global_label "SIG1" (at 20 20 0))\n  (label "SIG1"'
+            ),
+            pcb_text=MATCHING_NETS_PCB.replace('"SIG1"', f'"{pcb_name}"'),
+        )
+
+        main(["status", "--boards-dir", str(boards), "--format", "json"])
+        routing = json.loads(capsys.readouterr().out)["boards"][0]["routing"]
+        assert routing["source_stale"] is stale
+        assert routing["schematic_net_count"] == 3
+
+    @pytest.mark.parametrize("paired_root", [True, False])
+    def test_child_labels_cannot_stand_in_for_the_root(self, tmp_path, capsys, paired_root):
+        boards = tmp_path / "boards"
+        _, root = _make_board_with_schematic(
+            boards,
+            "root-and-child",
+            sch_text=THREE_NET_SCH.replace('"SIG1"', '"ROOT_ONLY"'),
+            pcb_text=MATCHING_NETS_PCB.replace('"SIG1"', '"/SIG1"'),
+        )
+        (root.parent / "a-child.kicad_sch").write_text(THREE_NET_SCH)
+        if not paired_root:
+            root.rename(root.parent / "z-unpaired.kicad_sch")
+
+        main(["status", "--boards-dir", str(boards), "--format", "json"])
+        routing = json.loads(capsys.readouterr().out)["boards"][0]["routing"]
+        assert routing["source_stale"]
+        assert routing["drift_added"] == ["/SIG1"]
+        assert routing["drift_removed"] == (["ROOT_ONLY"] if paired_root else ["SIG1"])
+
     def test_drift_suppresses_incomplete_routing_blocker(self, tmp_path: Path, capsys):
         """Drift detected -> no ``incomplete routing`` blocker."""
         boards = tmp_path / "boards"

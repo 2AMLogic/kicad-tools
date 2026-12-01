@@ -151,6 +151,12 @@ class TestSerialization:
         parsed = parse_current_path_specs(dumped)
         assert parsed == specs
 
+    @pytest.mark.parametrize("wrapped", [False, True])
+    def test_duplicate_path_names(self, wrapped: bool) -> None:
+        paths = [_trunk_spec(name="FEED").to_dict(), _sense_spec(name="FEED").to_dict()]
+        with pytest.raises(ValueError, match="declares path 'FEED' more than once"):
+            parse_current_path_specs({"paths": paths} if wrapped else paths)
+
     def test_load_from_file(self, tmp_path: Path) -> None:
         specs = [_trunk_spec(), _sense_spec()]
         sidecar = tmp_path / "current_paths.json"

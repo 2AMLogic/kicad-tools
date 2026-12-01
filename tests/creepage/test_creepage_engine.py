@@ -35,6 +35,8 @@ from .fixtures import (
     board_net0_island_source,
     board_net0_npth_source,
     board_no_hv_source,
+    board_open_outline_source,
+    board_routed_edge_source,
     board_same_footprint_attach_residual_source,
     board_same_footprint_fail_source,
     board_same_footprint_hides_board_source,
@@ -1208,6 +1210,25 @@ def test_relationship_serialized_always_and_waived_only_when_true(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def test_report_counts_distinct_measured_pairs_and_raw_failures():
+    from kicad_tools.creepage.engine import CreepagePair, CreepageReport
+
+    report = CreepageReport(net_class="HV", min_mm=1.0)
+    assert report.to_dict()["measured_net_pair_count"] == 0
+    report.pairs = [
+        CreepagePair("A", "B", "conductor", "F.Cu", 0.5, 0.5, min_mm=1.0, waived=True),
+        CreepagePair("B", "A", "conductor", "B.Cu", 2.0, 2.0, min_mm=1.0),
+        CreepagePair("A", BOARD_EDGE_LABEL, "edge", "*", 2.0, 2.0, min_mm=1.0),
+    ]
+    report.selected_pairs = [("A", "B"), ("A", BOARD_EDGE_LABEL), ("A", "MISSING")]
+    report.unresolved_pairs = [{"net_a": "A", "net_b": "MISSING"}]
+    result = report.to_dict()
+    assert result["pair_count"] == 3
+    assert result["measured_net_pair_count"] == 2
+    assert result["failing_measured_net_pair_count"] == 1
+    assert result["unresolved_pairs"] == report.unresolved_pairs
+
+
 def test_to_dict_phase1_serializes_gate_passed_and_waived_count(tmp_path):
     # The phase-1 (no standard) schema always carries BOTH verdicts plus the
     # waived count -- gate_passed is what the CLI exit code follows.
@@ -1713,6 +1734,73 @@ def test_classified_rings_assign_stable_contour_ids():
     assert roles == ["cutout", "exterior", "exterior"]
 
 
+def test_contracted_perimeter_keeps_board_nested_in_panel_window():
+    """A board inside a panel window keeps its own contracted exterior (#10929)."""
+    from shapely.geometry import Point, box
+    from shapely.ops import unary_union
+
+    from kicad_tools.creepage.engine import _contracted_perimeter
+
+    frame = box(100, 100, 150, 130).exterior
+    window = box(104, 104, 146, 126).exterior
+    board = box(115, 108, 135, 122).exterior
+    result = _contracted_perimeter(unary_union([frame, window, board]), 0.2)
+    assert result is not None
+    contracted, rings = result
+
+    # The window is not board material, so the nested board is not absorbed.
+    assert not contracted.contains(Point(110, 115))
+    assert contracted.contains(Point(125, 115))
+    # The nested board's own edge is inset: a pad at 2.05 mm artwork gap is 1.85 mm away.
+    pad = box(116.05, 114, 118.05, 116)
+    gap = pad.distance(box(115.2, 108.2, 134.8, 121.8).exterior)
+    assert pad.distance(contracted.boundary) == pytest.approx(gap, abs=1e-6)
+    # Copper crossing the contracted nested edge is not covered by the body.
+    crossing = box(115.1, 114, 117.1, 116)
+    assert not crossing.covered_by(contracted)
+
+    # Frame-side control: copper on the frame is measured to the contracted
+    # external ring (0.2 mm inset), never to the window wall.
+    frame_pad = box(101, 114, 103, 116)
+    assert frame_pad.distance(rings) == pytest.approx(
+        frame_pad.distance(box(100.2, 100.2, 149.8, 129.8).exterior), abs=1e-6
+    )
+    assert frame_pad.distance(rings) < frame_pad.distance(window)
+    # The window wall bounds the body but is not one of the external rings.
+    assert not rings.intersects(window)
+
+    # A plain slot (no nested body) stays an obstacle, not a hole in the body.
+    slotted = _contracted_perimeter(
+        unary_union([box(0, 0, 40, 30).exterior, box(10, 10, 20, 20).exterior]), 0.2
+    )
+    assert slotted is not None and slotted[0].contains(Point(15, 15))
+
+
+def test_concentric_contour_ids_survive_outline_reordering():
+    from shapely.geometry import box
+    from shapely.ops import unary_union
+
+    from kicad_tools.creepage.engine import _classified_rings
+
+    # Two nested board bodies, each with a hole. All four centres are (30, 30).
+    rings = [box(lo, lo, 60 - lo, 60 - lo).exterior for lo in (0, 5, 15, 25)]
+
+    def identities(outline):
+        return {
+            ring.bounds[0]: (role, cid)
+            for role, cid, ring in _classified_rings(unary_union(outline))
+        }
+
+    expected = {
+        0: ("external_perimeter", "exterior@(30.0,30.0)#1"),
+        5: ("interior_contour", "cutout@(30.0,30.0)#1"),
+        15: ("external_perimeter", "exterior@(30.0,30.0)#2"),
+        25: ("interior_contour", "cutout@(30.0,30.0)#2"),
+    }
+    assert identities(rings) == expected
+    assert identities([ring.reverse() for ring in reversed(rings)]) == expected
+
+
 @pytest.mark.parametrize("second", [(20, 15, 28, 20)])
 def test_edge_witness_two_cutouts_sharing_a_vertex_is_unclassified(tmp_path, second):
     """Two interior rings touching at the witness point must not pick one ID."""
@@ -1739,6 +1827,277 @@ def test_edge_witness_two_cutouts_sharing_a_vertex_is_unclassified(tmp_path, sec
     assert "external_perimeter_point_a_mm" not in witness
     assert "several contours" in witness["edge_boundary_note"]
     assert witness["edge_boundary_note"] in _witness_cell(row)
+
+
+# ---------------------------------------------------------------------------
+# Routed-edge tolerance: contracted external perimeter (Issue #10929)
+# ---------------------------------------------------------------------------
+
+
+def _outline(**overrides):
+    from kicad_tools.creepage.engine import OutlineUncertainty
+
+    fields = {
+        "process": "cnc_regular",
+        "displacement_assumption": "full_dimensional_tolerance_inward",
+        "inward_displacement_mm": 0.2,
+        "dimensional_tolerance_mm": 0.2,
+        "basis": "capability_page",
+        "source": "https://jlcpcb.com/capabilities/pcb-capabilities/",
+        "retrieved": "2026-11-30",
+    }
+    return OutlineUncertainty(**{**fields, **overrides})
+
+
+def _edge_census(pcb, outline, *, pairs=None):
+    from kicad_tools.creepage.engine import voltage_map_from_dict
+
+    std = _std()
+    parsed, _edge = voltage_map_from_dict({"SRC": 170})
+    return compute_creepage_census(
+        pcb,
+        {},
+        None,
+        standard="iec60664",
+        standard_edition=std.edition,
+        pollution_degree=2,
+        material_group="IIIa",
+        voltage_map=parsed,
+        standard_obj=std,
+        selected_pairs=pairs if pairs is not None else [("SRC", BOARD_EDGE_LABEL)],
+        outline_uncertainty=outline,
+    )
+
+
+def _edge_row(report):
+    (row,) = [p for p in report.pairs if p.kind == "edge"]
+    return row
+
+
+def test_contracted_perimeter_reports_artwork_and_contracted_verdicts(tmp_path):
+    pcb = _load(tmp_path, board_routed_edge_source(track_x=102.311))
+    report = _edge_census(pcb, _outline())
+    row = _edge_row(report)
+    data = row.to_dict()
+    # Artwork: 2.311 - 0.25 - 2.0 = 2.061 mm nominal, clearing the 2.0 mm bound.
+    assert data["clearance_mm"] == pytest.approx(2.061)
+    assert data["creepage_mm"] == pytest.approx(2.061)
+    assert data["artwork_margin_mm"] == pytest.approx(0.061)
+    assert data["artwork_pass"] is True
+    # Contracted cnc_regular: the outer profile moves 0.2 mm inward to x=100.2.
+    contracted = data["contracted_perimeter"]
+    assert contracted["clearance_mm"] == pytest.approx(1.861)
+    assert contracted["creepage_mm"] == pytest.approx(1.861)
+    assert contracted["margin_mm"] == pytest.approx(-0.139)
+    assert contracted["pass"] is False
+    assert contracted["witness"]["item_b"].startswith("Edge.Cuts")
+    # Census witnesses are board-relative (the parser subtracts the (100,100)
+    # sheet origin), in the same frame as the artwork witness beside them.
+    ax, ay = contracted["witness"]["point_a_mm"]
+    bx, by = contracted["witness"]["point_b_mm"]
+    assert (ax, bx) == (2.061, 0.2) and ay == by and 17 <= ay <= 23
+    assert (
+        data["witness"]["point_b_mm"][0] == 0.0
+    )  # the artwork witness stays on the artwork profile
+    # The row gates on both, so it fails and its margin is the binding one.
+    assert data["pass"] is False
+    assert data["margin_mm"] == pytest.approx(-0.139)
+    assert report.passed is False and report.gate_passed is False
+    assert report.to_dict()["outline"] == {
+        "process": "cnc_regular",
+        "dimensional_tolerance_mm": 0.2,
+        "displacement_assumption": "full_dimensional_tolerance_inward",
+        "inward_displacement_mm": 0.2,
+        "basis": "capability_page",
+        "source": "https://jlcpcb.com/capabilities/pcb-capabilities/",
+        "retrieved": "2026-11-30",
+    }
+
+
+def test_regular_and_precision_displacements_screen_differently(tmp_path):
+    precision = _outline(
+        process="cnc_precision", inward_displacement_mm=0.1, dimensional_tolerance_mm=0.1
+    )
+    # At the issue's position the artwork clears 2.0 mm and both processes fail.
+    tight = _load(tmp_path, board_routed_edge_source(track_x=102.311))
+    regular = _edge_row(_edge_census(tight, _outline())).to_dict()["contracted_perimeter"]
+    fine = _edge_row(_edge_census(tight, precision)).to_dict()["contracted_perimeter"]
+    assert (regular["pass"], regular["margin_mm"]) == (False, pytest.approx(-0.139))
+    assert (fine["pass"], fine["margin_mm"]) == (False, pytest.approx(-0.039))
+    # 0.089 mm further out, the high-precision screen clears where regular fails.
+    loose = _load(tmp_path, board_routed_edge_source(track_x=102.4))
+    regular = _edge_row(_edge_census(loose, _outline())).to_dict()["contracted_perimeter"]
+    fine = _edge_row(_edge_census(loose, precision)).to_dict()
+    assert (regular["clearance_mm"], regular["pass"]) == (pytest.approx(1.95), False)
+    assert (fine["contracted_perimeter"]["clearance_mm"], fine["pass"]) == (
+        pytest.approx(2.05),
+        True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("track_x", "slot_left_x", "slot_gap", "perimeter_gap", "contracted_gap"),
+    [
+        (110.3, 112.65, 2.05, 10.0, 9.8),  # interior slot farther from the perimeter
+        (102.35, 104.7, 2.05, 2.05, 1.85),  # equal slot and perimeter gaps
+        (102.35, 103.49, 0.84, 2.05, 1.85),  # closer slot, failing perimeter
+    ],
+)
+def test_interior_slot_stays_at_artwork_while_outer_profile_contracts(
+    tmp_path, track_x, slot_left_x, slot_gap, perimeter_gap, contracted_gap
+):
+    pcb = _load(tmp_path, board_routed_edge_source(track_x=track_x, slot_left_x=slot_left_x))
+    report = _edge_census(pcb, _outline())
+    row = _edge_row(report)
+    data = row.to_dict()
+    artwork = min(slot_gap, perimeter_gap) + 0.05  # the 0.5 mm artwork track is 0.05 wider per side
+    # The artwork row still measures every Edge.Cuts contour, slot included.
+    assert data["clearance_mm"] == pytest.approx(artwork)
+    if slot_gap != perimeter_gap:  # an exact tie has no single nearest contour
+        assert data["witness"]["edge_boundary"] == (
+            "interior_contour" if slot_gap < perimeter_gap else "external_perimeter"
+        )
+    assert data["witness"]["external_perimeter_clearance_mm"] == pytest.approx(perimeter_gap + 0.05)
+    # Only the outer profile contracts: the slot is neither widened nor allowed
+    # to mask the contracted outer-perimeter spacing.
+    contracted = data["contracted_perimeter"]
+    assert contracted["clearance_mm"] == pytest.approx(contracted_gap + 0.05)
+    assert contracted["creepage_mm"] == pytest.approx(contracted_gap + 0.05)
+    assert contracted["pass"] is (contracted_gap + 0.05 >= 2.0)
+    bx, by = contracted["witness"]["point_b_mm"]
+    assert bx == 0.2 and 17 <= by <= 23  # contracted profile, not the slot
+    assert contracted["witness"]["item_b"].startswith("Edge.Cuts")
+    assert data["pass"] is (slot_gap >= 2.0 - 0.05 and contracted_gap + 0.05 >= 2.0)
+
+
+def test_copper_crossing_contracted_perimeter_reports_zero(tmp_path):
+    pcb = _load(tmp_path, board_routed_edge_source(track_x=100.4))
+    report = _edge_census(pcb, _outline())
+    data = _edge_row(report).to_dict()
+    # Artwork: copper spans x in [100.15, 100.65], so 0.15 mm remains.
+    assert data["clearance_mm"] == pytest.approx(0.15)
+    # The contracted profile at x=100.2 lies inside the copper: never a
+    # positive distance measured back out to the ring.
+    contracted = data["contracted_perimeter"]
+    assert contracted["clearance_mm"] == 0.0
+    assert contracted["creepage_mm"] == 0.0
+    assert contracted["pass"] is False
+    assert "crosses" in contracted["note"]
+    assert contracted["witness"]["item_a"].startswith("segment")
+
+
+def test_unclosed_outline_fails_closed_when_outline_uncertainty_is_active(tmp_path):
+    pcb = _load(tmp_path, board_open_outline_source())
+    report = _edge_census(pcb, _outline())
+    row = _edge_row(report)
+    assert row.clearance_mm == pytest.approx(2.061)
+    assert row.witness["edge_boundary"] == "unclassified"
+    contracted = row.to_dict()["contracted_perimeter"]
+    assert contracted["clearance_mm"] == 0.0
+    assert contracted["creepage_mm"] == 0.0
+    assert contracted["pass"] is False
+    assert contracted["witness"] is None
+    assert "does not close" in contracted["note"]
+    assert row.passed is False
+
+
+def test_missing_perimeter_segment_fails_closed_when_outline_uncertainty_is_active(tmp_path):
+    pcb = _load(tmp_path, board_open_outline_source(missing_edge=True))
+    report = _edge_census(pcb, _outline())
+    row = _edge_row(report)
+    assert row.to_dict()["contracted_perimeter"]["pass"] is False
+    assert row.passed is False
+
+
+def test_without_outline_uncertainty_edge_rows_are_unchanged(tmp_path):
+    pcb = _load(tmp_path, board_routed_edge_source(track_x=102.311, slot_left_x=103.49))
+    report = _edge_census(pcb, None)
+    data = _edge_row(report).to_dict()
+    assert "contracted_perimeter" not in data
+    assert "artwork_margin_mm" not in data and "artwork_pass" not in data
+    assert data["clearance_mm"] == pytest.approx(0.929)  # the nearer, uncontracted slot
+    assert data["margin_mm"] == pytest.approx(0.929 - 2.0)
+    assert "outline" not in report.to_dict()
+    assert report.passed is False  # the 0.929 mm slot gap still fails on its own
+
+
+def test_registered_guarantee_replaces_process_tolerance(tmp_path):
+    pcb = _load(tmp_path, board_routed_edge_source(track_x=102.311))
+    report = _edge_census(
+        pcb,
+        _outline(
+            process="cnc_precision",
+            displacement_assumption="documented_registration_guarantee",
+            inward_displacement_mm=0.05,
+            dimensional_tolerance_mm=0.1,
+            basis="project_declared",
+            source="JLCPCB order 4815 registration note",
+            retrieved=None,
+        ),
+    )
+    contracted = _edge_row(report).to_dict()["contracted_perimeter"]
+    assert contracted["clearance_mm"] == pytest.approx(2.011)
+    assert contracted["pass"] is True
+    assert report.passed is True
+
+
+def test_full_census_edge_rows_carry_the_contracted_verdict(tmp_path):
+    pcb = _load(tmp_path, board_source(with_slot=False))
+    hv = resolve_hv_nets(pcb, "HV", _hv_map())
+    report = compute_creepage_census(pcb, hv, min_mm=8.5, outline_uncertainty=_outline())
+    row = _edge_row(report)
+    # The 2x2 L_MAINS pad at x=110 has its edge 9 mm from x=100; contracted 8.8.
+    assert row.to_dict()["contracted_perimeter"]["clearance_mm"] == pytest.approx(8.8)
+    assert row.passed is True
+    strict = compute_creepage_census(pcb, hv, min_mm=8.9, outline_uncertainty=_outline())
+    assert _edge_row(strict).passed is False
+    assert strict.gate_passed is False
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"process": "laser"},
+        {"displacement_assumption": "guess"},
+        {"inward_displacement_mm": -0.1},
+        {"inward_displacement_mm": True},
+        {"inward_displacement_mm": float("nan")},
+        {"basis": "wiki"},
+        {"source": " "},
+        {"retrieved": "20261130"},
+        {"retrieved": None},
+        {"dimensional_tolerance_mm": -1},
+        {"dimensional_tolerance_mm": None},
+        {"dimensional_tolerance_mm": 0.4},
+        {"displacement_assumption": "documented_registration_guarantee"},
+    ],
+)
+def test_outline_uncertainty_rejects_inconsistent_declarations(overrides):
+    with pytest.raises(ValueError):
+        _outline(**overrides)
+
+
+def test_outline_uncertainty_accepts_a_project_declared_registration():
+    # A registration guarantee is the one declaration allowed to differ from
+    # the published figure and to carry no retrieval date (project.kct has none).
+    resolved = _outline(
+        process="cnc_precision",
+        displacement_assumption="documented_registration_guarantee",
+        inward_displacement_mm=0.05,
+        dimensional_tolerance_mm=0.1,
+        basis="project_declared",
+        source="JLCPCB order 4815 registration note",
+        retrieved=None,
+    )
+    assert resolved.to_dict() == {
+        "process": "cnc_precision",
+        "dimensional_tolerance_mm": 0.1,
+        "displacement_assumption": "documented_registration_guarantee",
+        "inward_displacement_mm": 0.05,
+        "basis": "project_declared",
+        "source": "JLCPCB order 4815 registration note",
+        "retrieved": None,
+    }
 
 
 @pytest.mark.parametrize("faces", [("F.Cu", "B.Cu"), ("B.Cu",), ()])

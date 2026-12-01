@@ -38,6 +38,7 @@ __all__ = [
     "SpecModel",
     "ProjectSpec",
     "ProjectMetadata",
+    "ProjectVariant",
     "ProjectArtifacts",
     "BuildConfig",
     "DesignIntent",
@@ -59,6 +60,12 @@ __all__ = [
     "BOMEntry",
     "PurchasingEntry",
     "TerminalAssignment",
+    "ChassisEndpoint",
+    "HarnessNode",
+    "HarnessEndpoint",
+    "HarnessWire",
+    "SeriesPath",
+    "HarnessSpec",
     "LeadProfile",
     "WireTermination",
     "NoLeadPad",
@@ -164,6 +171,17 @@ class BuildConfig(SpecModel):
     )
 
 
+class ProjectVariant(SpecModel):
+    """Designate an assembly independently of its design phase or release status."""
+
+    role: Literal["working", "comparison", "archived"]
+    label: str | None = Field(default=None, description="Display name for this assembly")
+
+    def designation(self) -> dict[str, str]:
+        """Fields shared by the status display and the portable manufacturing record."""
+        return self.model_dump(include={"role", "label"}, exclude_none=True)
+
+
 class ProjectMetadata(SpecModel):
     """Project metadata and identification."""
 
@@ -173,6 +191,13 @@ class ProjectMetadata(SpecModel):
     author: str | None = Field(default=None, description="Author name or email")
     description: str | None = Field(default=None, description="Brief project description")
     artifacts: ProjectArtifacts | None = Field(default=None, description="Project file paths")
+    variant: ProjectVariant | None = Field(default=None, description="Assembly designation")
+
+    def assembly_variant_record(self) -> dict[str, str] | None:
+        """Identify the assembly after its bundle leaves the project directory."""
+        if self.variant is None:
+            return None
+        return {"name": self.name, "revision": self.revision, **self.variant.designation()}
 
 
 class Interface(SpecModel):
@@ -721,9 +746,23 @@ class FinishedSlotTolerance(SpecModel):
     source: str = Field(pattern=r"\S", description="Fabricator specification or order guarantee.")
 
 
+class HolePositionTolerance(SpecModel):
+    """Source and interpretation of the position limit for each finished PTH centre."""
+
+    geometry: Literal["per_axis", "radial"]
+    maximum_mm: float = Field(ge=0, strict=True, allow_inf_nan=False)
+    source: str = Field(
+        pattern=r"\S", description="Fabricator drawing or published position limit."
+    )
+
+
 class ManufacturingRequirements(SpecModel):
     """Manufacturing requirements and constraints."""
 
+    hole_position_tolerance: HolePositionTolerance | None = Field(
+        default=None,
+        description="Optional independent per-hole position bound for modeling straight-lead pair fit.",
+    )
     finished_slot_tolerance: FinishedSlotTolerance | None = Field(
         default=None, description="Finished plated-slot tolerance on both axes for this order."
     )
@@ -867,6 +906,56 @@ class ManufacturingRequirements(SpecModel):
             and not (source or "").strip()
         ):
             raise ValueError("hole-to-hole pitch tolerance requires a non-empty process source")
+        return source
+
+    outline_process: Literal["cnc_regular", "cnc_precision", "vcut"] | None = Field(
+        default=None,
+        description=(
+            "Issue #10929: the ordered board-outline process. Declaring it "
+            "activates contracted-perimeter screening in `kct creepage`: the "
+            "fabricator's published overall-dimension tolerance for that "
+            "process is applied as an inward displacement of the external "
+            "Edge.Cuts profile, and every conductor-to-edge row must clear its "
+            "requirement at both the artwork and the contracted outline. "
+            "Internal slots and cutouts stay at artwork geometry. `kct "
+            "finished-width` applies the screen whenever a `<board edge>` pair "
+            "is requested, defaulting to cnc_regular."
+        ),
+    )
+    copper_to_profile_registration_mm: float | None = Field(
+        default=None,
+        ge=0,
+        strict=True,
+        allow_inf_nan=False,
+        description=(
+            "Issue #10929: a documented copper-to-profile registration "
+            "guarantee, in millimetres -- the most the routed outside edge may "
+            "lie inward of the artwork copper. Replaces the process tolerance "
+            "as the contracted-perimeter displacement. Requires "
+            "``copper_to_profile_registration_source``."
+        ),
+    )
+    copper_to_profile_registration_source: str | None = Field(
+        default=None,
+        validate_default=True,
+        description=(
+            "Issue #10929: citation for ``copper_to_profile_registration_mm`` "
+            "-- the fabricator document, order or ticket that guarantees it. "
+            "Required (non-empty) whenever the guarantee is set."
+        ),
+    )
+
+    @field_validator("copper_to_profile_registration_source")
+    @classmethod
+    def validate_registration_source(cls, source: str | None, info: ValidationInfo) -> str | None:
+        if (
+            info.data.get("copper_to_profile_registration_mm") is not None
+            and not (source or "").strip()
+        ):
+            raise ValueError(
+                "a declared copper-to-profile registration requires a non-empty "
+                "copper_to_profile_registration_source"
+            )
         return source
 
     finished_hole_guarantees: list[FinishedHoleGuarantee] | None = Field(
@@ -1415,8 +1504,189 @@ def _pad_boxes_overlap(a: SmdPadTarget, b: SmdPadTarget) -> bool:
     return overlap_x > tol and overlap_y > tol
 
 
+LandBox = tuple[Decimal, Decimal, Decimal, Decimal]
+"""A land's axis-aligned bounding box in the footprint-local frame: ``(x0, x1, y0, y1)``."""
+
+_LAND_ADJACENT_TOL = Decimal("0.001")
+
+
+def land_box(x: Decimal, y: Decimal, width: Decimal, height: Decimal) -> LandBox:
+    """The bounding box of a land centred at ``(x, y)`` with extents ``width x height``."""
+    return (x - width / 2, x + width / 2, y - height / 2, y + height / 2)
+
+
+def adjacent_land_gap(a: LandBox, b: LandBox) -> Decimal | None:
+    """Edge-to-edge gap, in millimetres, between two axis-aligned lands that face each other (Issue #11162).
+
+    Two lands are adjacent when their bounding-box projections overlap on one
+    axis by more than 0.001 mm while the lands are separated on the other; the
+    gap is the distance between the facing edges along the axis they are
+    separated on.  Lands that overlap on both axes report their overlap as a
+    negative gap so any positive lower bound fails.  Corner-diagonal pairs --
+    separated on both axes, or overlapping by no more than the tolerance --
+    are not adjacent and return ``None``.
+    """
+    sep_x = max(a[0], b[0]) - min(a[1], b[1])
+    sep_y = max(a[2], b[2]) - min(a[3], b[3])
+    if sep_x <= 0 and sep_y <= 0:
+        return max(sep_x, sep_y)
+    if -sep_x > _LAND_ADJACENT_TOL:
+        return sep_y
+    if -sep_y > _LAND_ADJACENT_TOL:
+        return sep_x
+    return None
+
+
+def adjacent_land_gaps(boxes: list[tuple[str, LandBox]]) -> list[tuple[str, str, Decimal]]:
+    """Measure pairs with an unobstructed stretch of facing edges, in pad order."""
+    visible: set[tuple[int, int]] = set()
+    for axis, cross in ((0, 2), (2, 0)):
+        # Look from each pad's positive edge towards the nearest lands first.
+        ordered = sorted(range(len(boxes)), key=lambda index: boxes[index][1][axis])
+        for i, (_, origin) in enumerate(boxes):
+            edge = origin[axis + 1]
+            open_runs = [(origin[cross], origin[cross + 1])]
+            near_plane: Decimal | None = None
+            plane_runs = open_runs
+            for j in ordered:
+                target = boxes[j][1]
+                if i == j or target[axis + 1] <= edge:
+                    continue
+                if target[axis] != near_plane:
+                    if not open_runs:
+                        break
+                    near_plane, plane_runs = target[axis], open_runs
+                low, high = target[cross], target[cross + 1]
+                if high <= origin[cross] or low >= origin[cross + 1]:
+                    continue
+                if target[axis] > edge and any(
+                    min(end, high) - max(start, low) > _LAND_ADJACENT_TOL
+                    for start, end in plane_runs
+                ):
+                    visible.add((min(i, j), max(i, j)))
+                # A nearer pad blocks only the part of the face that it covers.
+                remaining = []
+                for start, end in open_runs:
+                    if start < low:
+                        remaining.append((start, min(end, low)))
+                    if high < end:
+                        remaining.append((max(start, high), end))
+                open_runs = remaining
+
+    gaps = []
+    for i, (first_number, first) in enumerate(boxes):
+        for j in range(i + 1, len(boxes)):
+            second_number, second = boxes[j]
+            gap = adjacent_land_gap(first, second)
+            if gap is not None and (gap <= 0 or (i, j) in visible):
+                gaps.append((first_number, second_number, gap))
+    return gaps
+
+
+SMD_LIMITED_DIMENSIONS = ("pad_depth", "pad_width", "inner_gap", "outer_span")
+SMD_NUMBERED_DIMENSIONS = ("land_width", "land_length", "adjacent_gap")
+
+
+class SmdDrawingLimits(SpecModel):
+    """Per-dimension inclusive limits a manufacturer drawing gives for a two-terminal land pattern (Issue #11122).
+
+    Each optional entry is the window, in millimetres, the drawing permits for
+    that copper dimension, cited by the owning pattern's ``source``.  A
+    dimension without an entry stays nominal-only: assembly preflight keeps
+    comparing it with the pattern's nominal within ``+/-0.001 mm``.
+    """
+
+    pad_depth: DimensionLimits | None = Field(
+        default=None,
+        description="Allowed land extent along the terminal axis, in millimetres (inclusive).",
+    )
+    pad_width: DimensionLimits | None = Field(
+        default=None,
+        description=(
+            "Allowed transverse land width perpendicular to the terminal axis, "
+            "in millimetres (inclusive)."
+        ),
+    )
+    inner_gap: DimensionLimits | None = Field(
+        default=None,
+        description=(
+            "Allowed copper-to-copper gap between the two lands along the terminal axis, "
+            "in millimetres (inclusive)."
+        ),
+    )
+    outer_span: DimensionLimits | None = Field(
+        default=None,
+        description=(
+            "Allowed outer copper-to-copper extent along the terminal axis, "
+            "in millimetres (inclusive)."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _validate_declares_one_dimension(self) -> SmdDrawingLimits:
+        if all(getattr(self, name) is None for name in SMD_LIMITED_DIMENSIONS):
+            raise ValueError(
+                "SMD land pattern drawing_limits must declare at least one of "
+                "pad_depth, pad_width, inner_gap and outer_span"
+            )
+        return self
+
+
+class SmdLandDimensionLimit(SpecModel):
+    """The inclusive bounds a source specifies for a numbered-land dimension."""
+
+    min_mm: float | None = Field(default=None, gt=0, allow_inf_nan=False, strict=True)
+    max_mm: float | None = Field(default=None, gt=0, allow_inf_nan=False, strict=True)
+
+    @model_validator(mode="after")
+    def _validate_bounds(self) -> SmdLandDimensionLimit:
+        if self.min_mm is None and self.max_mm is None:
+            raise ValueError("a land dimension limit requires min_mm or max_mm")
+        if self.min_mm is not None and self.max_mm is not None and self.min_mm > self.max_mm:
+            raise ValueError("limits require min_mm <= max_mm")
+        return self
+
+
+class SmdNumberedLimits(SpecModel):
+    """Per-dimension inclusive limits for a numbered land pattern (Issue #11162).
+
+    ``land_width`` limits each land's shorter bounding-box extent and
+    ``land_length`` its longer one, both in the footprint-local frame.
+    ``adjacent_gap`` limits the edge-to-edge copper gap of every adjacent pair
+    of lands with an exposed stretch of facing edges, measured along their
+    separation axis (see :func:`adjacent_land_gaps`). The same model serves a numbered pattern's
+    ``drawing_limits`` (the manufacturer's windows, cited by the pattern's
+    ``source``) and its ``project_limits`` (the design's own constraint, cited
+    by ``project_limits_source``); the two are never merged.
+    """
+
+    land_width: SmdLandDimensionLimit | None = Field(
+        default=None,
+        description="Allowed shorter bounding-box extent of each land, in millimetres (inclusive).",
+    )
+    land_length: SmdLandDimensionLimit | None = Field(
+        default=None,
+        description="Allowed longer bounding-box extent of each land, in millimetres (inclusive).",
+    )
+    adjacent_gap: SmdLandDimensionLimit | None = Field(
+        default=None,
+        description=(
+            "Allowed gap between unobstructed facing land edges, in millimetres (inclusive)."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _validate_declares_one_dimension(self) -> SmdNumberedLimits:
+        if all(getattr(self, name) is None for name in SMD_NUMBERED_DIMENSIONS):
+            raise ValueError(
+                "SMD land pattern numbered limits must declare at least one of "
+                "land_width, land_length and adjacent_gap"
+            )
+        return self
+
+
 class SmdLandPattern(SpecModel):
-    """Source-attributed SMD land pattern for an exact BOM MPN (Issues #10505, #11021).
+    """Source-attributed SMD land pattern for an exact BOM MPN (Issues #10505, #11021, #11122).
 
     Two mutually exclusive forms exist:
 
@@ -1424,14 +1694,19 @@ class SmdLandPattern(SpecModel):
       ``pad_width_mm`` and ``pitch_mm`` (center-to-center spacing) and/or
       ``outer_span_mm`` (outer copper-to-copper extent along the terminal
       axis).  For two equal pads along the terminal axis,
-      ``outer_span_mm = pitch_mm + pad_depth_mm``.
+      ``outer_span_mm = pitch_mm + pad_depth_mm``.  Issue #11122 lets it
+      also declare the drawing's per-dimension ``drawing_limits`` and a
+      conditional ``fab_edge_allowance_mm``.
     * **Numbered pads** (Issue #11021): ``pads`` keyed by normalized
       non-empty KiCad pad number (string or integer YAML key), each with an
       expected ``shape``, footprint-local centre ``x_mm``/``y_mm`` and local
       extents ``width_mm``/``height_mm``, for parts whose pin-number-to-land
       association a scalar pitch cannot express.  An optional pattern-level
       ``paste`` aperture is the stencil default for every pad that declares
-      none of its own.
+      none of its own.  Issue #11162 lets it also declare numbered-form
+      ``drawing_limits`` (``land_width``, ``land_length``, ``adjacent_gap``),
+      a separately sourced ``project_limits`` block of the same shape and a
+      conditional ``fab_edge_allowance_mm``.
 
     Mixing the two forms is rejected.  ``source`` must identify the
     manufacturer drawing and page.
@@ -1489,6 +1764,61 @@ class SmdLandPattern(SpecModel):
             "declares its own ``paste``."
         ),
     )
+    drawing_limits: SmdDrawingLimits | SmdNumberedLimits | None = Field(
+        default=None,
+        description=(
+            "Issue #11122: the per-dimension inclusive limits the manufacturer "
+            "drawing gives for the two-terminal lands (``pad_depth``, "
+            "``pad_width``, ``inner_gap``, ``outer_span``), cited by ``source``. "
+            "Each declared nominal must sit inside its limit.  Assembly preflight "
+            "checks the placed copper of both lands against each declared limit "
+            "and keeps the nominal comparison for the others.  Issue #11162: a "
+            "numbered pattern declares the numbered-form dimensions "
+            "``land_width``, ``land_length`` and ``adjacent_gap`` instead."
+        ),
+    )
+    project_limits: SmdNumberedLimits | None = Field(
+        default=None,
+        description=(
+            "Issue #11162: a numbered pattern's own design or assembly "
+            "constraint on the same dimensions as its ``drawing_limits``, "
+            "cited by ``project_limits_source``.  Kept as separate records "
+            "from the manufacturer's limits: a drawing maximum and a project "
+            "minimum on one dimension are both checked.  Numbered form only."
+        ),
+    )
+    project_limits_source: str | None = Field(
+        default=None,
+        description=(
+            "Issue #11162: where ``project_limits`` comes from, e.g. the design "
+            "review note or assembly guideline.  Required when ``project_limits`` "
+            "is set."
+        ),
+    )
+    fab_edge_allowance_mm: float | None = Field(
+        default=None,
+        gt=0,
+        allow_inf_nan=False,
+        strict=True,
+        description=(
+            "Issue #11122: the most each copper land edge may be assumed to move, "
+            "inward or outward, during fabrication, in millimetres.  A board-order "
+            "assumption until the supplier accepts it, never a verified guarantee: "
+            "every finished land extent and the outer span then spans artwork "
+            "+/- 2x this value, and so does the inner gap.  Assembly preflight "
+            "reports a second, conditional finished-copper result against the "
+            "``drawing_limits`` (and, for a numbered pattern, its "
+            "``project_limits``).  Requires ``fab_edge_allowance_source``."
+        ),
+    )
+    fab_edge_allowance_source: str | None = Field(
+        default=None,
+        description=(
+            "Issue #11122: where the edge allowance comes from: a quotation, a "
+            "fabricator capability, or the engineer's assumption pending quotation. "
+            "Required when ``fab_edge_allowance_mm`` is set."
+        ),
+    )
     source: str = Field(
         ...,
         description=(
@@ -1536,6 +1866,8 @@ class SmdLandPattern(SpecModel):
             )
         if self.pads is not None:
             return self._validate_numbered_pads()
+        if self.project_limits is not None:
+            raise ValueError("project_limits requires a numbered pads declaration")
 
         if self.paste is not None:
             raise ValueError("a pattern-level paste aperture requires a numbered pads declaration")
@@ -1579,7 +1911,54 @@ class SmdLandPattern(SpecModel):
                 "pitch_mm must exceed pad_depth_mm (outer_span_mm must exceed "
                 "2 * pad_depth_mm) so the two pads do not overlap"
             )
+        self._validate_fab_edge_allowance()
+        self._validate_drawing_limits(depth, width, pitch)
         return self
+
+    def _validate_fab_edge_allowance_source(self) -> None:
+        """An edge allowance names where it comes from."""
+        if (
+            self.fab_edge_allowance_mm is not None
+            and not (self.fab_edge_allowance_source or "").strip()
+        ):
+            raise ValueError("fab_edge_allowance_mm requires a non-empty fab_edge_allowance_source")
+
+    def _validate_fab_edge_allowance(self) -> None:
+        """An allowance is sourced, and has drawing limits to test the finished copper against."""
+        self._validate_fab_edge_allowance_source()
+        if self.fab_edge_allowance_mm is not None and self.drawing_limits is None:
+            raise ValueError(
+                "fab_edge_allowance_mm requires drawing_limits: finished copper can only "
+                "be checked against declared drawing limits"
+            )
+
+    def _validate_drawing_limits(self, depth: Decimal, width: Decimal, pitch: Decimal) -> None:
+        """Each declared limit must contain the nominal it limits."""
+        limits = self.drawing_limits
+        if limits is None:
+            return
+        if isinstance(limits, SmdNumberedLimits):
+            raise ValueError(
+                "SMD land pattern drawing_limits for a two-terminal land pattern may only "
+                "declare pad_depth, pad_width, inner_gap and outer_span; land_width, "
+                "land_length and adjacent_gap require a numbered pads declaration"
+            )
+        nominals: dict[str, Decimal] = {
+            "pad_depth": depth,
+            "pad_width": width,
+            "inner_gap": pitch - depth,
+            "outer_span": self.resolved_outer_span_decimal_mm(),
+        }
+        for name in SMD_LIMITED_DIMENSIONS:
+            limit = getattr(limits, name)
+            if limit is None:
+                continue
+            nominal = nominals[name]
+            if not Decimal(str(limit.min_mm)) <= nominal <= Decimal(str(limit.max_mm)):
+                raise ValueError(
+                    f"drawing_limits.{name} ({limit.min_mm}-{limit.max_mm} mm) must contain "
+                    f"the declared nominal ({float(nominal):g} mm)"
+                )
 
     def _validate_numbered_pads(self) -> SmdLandPattern:
         pads = self.pads
@@ -1600,6 +1979,28 @@ class SmdLandPattern(SpecModel):
                 "SMD land pattern declares numbered pads; two-terminal fields must be "
                 f"omitted: {', '.join(two_terminal)}"
             )
+        drawing = self.drawing_limits
+        if drawing is not None and not isinstance(drawing, SmdNumberedLimits):
+            declared = [
+                name for name in SMD_LIMITED_DIMENSIONS if getattr(drawing, name) is not None
+            ]
+            raise ValueError(
+                "SMD land pattern declares numbered pads; drawing_limits may only declare "
+                "land_width, land_length and adjacent_gap, not the two-terminal dimensions "
+                f"({', '.join(declared)})"
+            )
+        if self.project_limits is not None and not (self.project_limits_source or "").strip():
+            raise ValueError("project_limits requires a non-empty project_limits_source")
+        self._validate_fab_edge_allowance_source()
+        if (
+            self.fab_edge_allowance_mm is not None
+            and drawing is None
+            and self.project_limits is None
+        ):
+            raise ValueError(
+                "fab_edge_allowance_mm requires drawing_limits or project_limits: finished "
+                "copper can only be checked against declared limits"
+            )
         items = list(pads.items())
         for index, (first_number, first) in enumerate(items):
             for second_number, second in items[index + 1 :]:
@@ -1607,6 +2008,8 @@ class SmdLandPattern(SpecModel):
                     raise ValueError(
                         f"SMD land pattern pads {first_number} and {second_number} overlap"
                     )
+        self._validate_numbered_limits(drawing, "drawing_limits")
+        self._validate_numbered_limits(self.project_limits, "project_limits")
         paste = self.paste
         if (
             paste is not None
@@ -1615,6 +2018,57 @@ class SmdLandPattern(SpecModel):
         ):
             _require_equal_circle_axes(paste.width_mm, paste.height_mm, "paste aperture")
         return self
+
+    def _validate_numbered_limits(self, limits: SmdNumberedLimits | None, field: str) -> None:
+        """Each declared numbered-form limit must contain every nominal it limits (Issue #11162).
+
+        Nominals come from the declared lands: each pad's shorter and longer
+        extent, and the gap of every adjacent pair computed by the same rule
+        the placed copper is measured with.
+        """
+        if limits is None:
+            return
+        pads = self.pads
+        assert pads is not None
+        ordered = list(pads.items())
+        widths: list[tuple[str, Decimal]] = []
+        lengths: list[tuple[str, Decimal]] = []
+        boxes: list[tuple[str, LandBox]] = []
+        for number, target in ordered:
+            width, height = Decimal(str(target.width_mm)), Decimal(str(target.height_mm))
+            widths.append((f"pad {number}", min(width, height)))
+            lengths.append((f"pad {number}", max(width, height)))
+            boxes.append(
+                (
+                    number,
+                    land_box(Decimal(str(target.x_mm)), Decimal(str(target.y_mm)), width, height),
+                )
+            )
+        gaps = [(f"gap {first}-{second}", gap) for first, second, gap in adjacent_land_gaps(boxes)]
+        for name, nominals in (
+            ("land_width", widths),
+            ("land_length", lengths),
+            ("adjacent_gap", gaps),
+        ):
+            limit: SmdLandDimensionLimit | None = getattr(limits, name)
+            if limit is None:
+                continue
+            lower = Decimal(str(limit.min_mm)) if limit.min_mm is not None else None
+            upper = Decimal(str(limit.max_mm)) if limit.max_mm is not None else None
+            for label, nominal in nominals:
+                if (lower is not None and nominal < lower) or (
+                    upper is not None and nominal > upper
+                ):
+                    if lower is None:
+                        window = f"<= {upper}"
+                    elif upper is None:
+                        window = f">= {lower}"
+                    else:
+                        window = f"{lower}-{upper}"
+                    raise ValueError(
+                        f"{field}.{name} ({window} mm) must contain "
+                        f"the declared nominal of {label} ({float(nominal):g} mm)"
+                    )
 
     @property
     def mode(self) -> Literal["pads", "two_terminal"]:
@@ -1751,11 +2205,11 @@ class BOMEntry(SpecModel):
     for specific reference designators, overriding whatever the schematic
     symbol properties may (or may not) contain.
 
-    The ``ref`` field accepts single references (``"U1"``) or dash-separated
-    ranges (``"Q1-Q4"``) which are expanded into individual designators.
+    The ``ref`` field accepts comma-separated designators and ranges, such
+    as ``"R30,R32,R36-R38"``.
     """
 
-    ref: str = Field(..., description="Reference designator or range (e.g. 'U1' or 'Q1-Q4')")
+    ref: str = Field(..., description="Reference designators or ranges (e.g. 'R30,R32,R36-R38')")
     part: str = Field(..., description="Manufacturer Part Number (MPN)")
     source: str = Field(default="LCSC", description="Supplier name (e.g. 'LCSC', 'Digikey')")
     lcsc: str | None = Field(default=None, description="Explicit LCSC part number if known")
@@ -1838,14 +2292,16 @@ class BOMEntry(SpecModel):
 
 
 class TerminalAssignment(SpecModel):
-    """One terminal of a purchased part and the board landing it wires to (Issue #10514).
+    """One terminal of a purchased part and where it wires to (Issue #10514).
 
     ``terminal`` is the project's own declaration of the part's terminal
     number, read by hand from the datasheet; nothing derives it from the part
     number. ``ref``, ``pad`` and ``net`` name the landing on the board and the
     net it is expected to carry, which ``kct export`` checks against the PCB. A
     terminal that is deliberately left unconnected sets ``unused`` and names no
-    landing.
+    landing. A terminal wired to another purchased part or to a chassis point
+    rather than to the board sets ``harness`` (Issue #11188); the project's
+    ``harness`` wire list names it, and it names no landing either.
     """
 
     terminal: str = Field(
@@ -1862,6 +2318,10 @@ class TerminalAssignment(SpecModel):
     )
     unused: bool = Field(
         default=False, description="True when the terminal is deliberately left unconnected"
+    )
+    harness: bool = Field(
+        default=False,
+        description="True when a harness wire, not a board landing, ends at this terminal",
     )
 
     @field_validator("terminal", "ref", "pad", "net", mode="before")
@@ -1884,19 +2344,25 @@ class TerminalAssignment(SpecModel):
 
     @model_validator(mode="after")
     def _landing_or_unused(self) -> TerminalAssignment:
-        if self.unused:
-            if self.ref is not None or self.pad is not None or self.net is not None:
-                raise ValueError(
-                    f"terminal '{self.terminal}' is both mapped to a landing and unused"
-                )
-            return self
-        if self.ref is None or self.pad is None or self.net is None:
-            raise ValueError(f"terminal '{self.terminal}' needs ref, pad and net, or unused: true")
+        landed = self.ref is not None or self.pad is not None or self.net is not None
+        named = [label for label, on in (("unused", self.unused), ("harness", self.harness)) if on]
+        if landed and named:
+            raise ValueError(
+                f"terminal '{self.terminal}' is both mapped to a landing and {named[0]}"
+            )
+        if len(named) > 1:
+            raise ValueError(f"terminal '{self.terminal}' is both unused and wired by the harness")
+        if not named and not (
+            self.ref is not None and self.pad is not None and self.net is not None
+        ):
+            raise ValueError(
+                f"terminal '{self.terminal}' needs ref, pad and net, unused: true or harness: true"
+            )
         return self
 
     @property
     def landing(self) -> tuple[str, str, str] | None:
-        """The ``(ref, pad, net)`` this terminal wires to; ``None`` for an unused one."""
+        """The ``(ref, pad, net)`` this terminal wires to; ``None`` for any other terminal."""
         if self.ref is None or self.pad is None or self.net is None:
             return None
         return self.ref, self.pad, self.net
@@ -1913,9 +2379,15 @@ class PurchasingEntry(SpecModel):
     quantity.
 
     A selected row may add ``terminals`` when the part wires to board landings
-    and its terminal numbers differ from the pad numbers (Issue #10514).
+    and its terminal numbers differ from the pad numbers (Issue #10514). A row
+    the project's ``harness`` wire list names (Issue #11188) carries a stable
+    ``id`` for that purpose.
     """
 
+    id: str | None = Field(
+        default=None,
+        description="Stable identifier a harness wire names this row by; omit when none does",
+    )
     description: str = Field(..., description="What to buy")
     quantity: int = Field(
         ...,
@@ -1976,7 +2448,7 @@ class PurchasingEntry(SpecModel):
             refs.append(ref)
         return refs
 
-    @field_validator("manufacturer", "mpn", "pending")
+    @field_validator("id", "manufacturer", "mpn", "pending")
     @classmethod
     def _optional_text_not_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
         if value is None:
@@ -2010,11 +2482,12 @@ class PurchasingEntry(SpecModel):
             raise ValueError("terminals must list at least one terminal of the part")
         seen: dict[str, str] = {}
         for assignment in value:
-            landing = (
-                "unused"
-                if assignment.unused
-                else f"{assignment.ref} pad {assignment.pad} ({assignment.net})"
-            )
+            if assignment.harness:
+                landing = "harness"
+            elif assignment.unused:
+                landing = "unused"
+            else:
+                landing = f"{assignment.ref} pad {assignment.pad} ({assignment.net})"
             if assignment.terminal in seen:
                 raise ValueError(
                     f"terminal '{assignment.terminal}' is declared more than once: "
@@ -2054,6 +2527,244 @@ class PurchasingEntry(SpecModel):
                 f"or add {landing[0]} to refs"
             )
         return self
+
+
+class ChassisEndpoint(SpecModel):
+    """A named point on the chassis a harness wire ends at (Issue #11188)."""
+
+    name: str = Field(..., description="Name a harness wire's end refers to")
+    description: str | None = Field(
+        default=None, description="Where on the chassis the point is, for the assembler"
+    )
+
+    @field_validator("name", "description")
+    @classmethod
+    def _text_not_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError(f"{info.field_name} must be non-blank when set")
+        return value
+
+
+class HarnessNode(SpecModel):
+    """One point a harness wire or an ordered series path names (Issue #11188).
+
+    Exactly one of: a copper pad on the board being exported (``ref`` and
+    ``pad``), a purchased part (``item``, the stable ``id`` of a purchasing row)
+    or a declared chassis point (``chassis``). Nothing is inferred: a wire end
+    on the board declares its ``net`` and one on a purchased part its
+    ``terminal`` (:class:`HarnessEndpoint`); a series path point names the place
+    alone.
+    """
+
+    ref: str | None = Field(
+        default=None, description="Board designator of a copper pad on the board being exported"
+    )
+    pad: str | None = Field(default=None, description="Pad number of that landing")
+    item: str | None = Field(
+        default=None, description="Stable id of the purchased part, as its purchasing row declares"
+    )
+    chassis: str | None = Field(
+        default=None, description="Name of a declared chassis point (harness.chassis)"
+    )
+
+    @field_validator("ref", "pad", "item", "chassis", mode="before")
+    @classmethod
+    def _number_as_text(cls, value: Any) -> Any:
+        """Keep a pad number written as a bare YAML integer as text."""
+        if type(value) is int:
+            return str(value)
+        return value
+
+    @field_validator("ref", "pad", "item", "chassis")
+    @classmethod
+    def _text_not_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError(f"{info.field_name} must be non-blank when set")
+        return value
+
+    @model_validator(mode="after")
+    def _one_kind(self) -> HarnessNode:
+        kinds = [
+            label
+            for label, named in (
+                ("a board landing (ref and pad)", self.ref is not None or self.pad is not None),
+                ("a purchased part (item)", self.item is not None),
+                ("a chassis point (chassis)", self.chassis is not None),
+            )
+            if named
+        ]
+        if len(kinds) != 1:
+            raise ValueError(
+                "a harness point names exactly one of a board landing (ref and pad), "
+                "a purchased part (item) or a chassis point (chassis); this names "
+                + ("none of them" if not kinds else " and ".join(kinds))
+            )
+        if (self.ref is None) != (self.pad is None):
+            raise ValueError("a harness point on the board names both ref and pad")
+        details = sorted(key for key in ("net", "terminal") if key in (self.model_extra or {}))
+        if details:
+            raise ValueError(
+                f"a harness point carries no {', '.join(details)}; "
+                "those belong on a wire end (harness.wires)"
+            )
+        return self
+
+
+class HarnessEndpoint(HarnessNode):
+    """One end of a harness wire: a point plus what the wire establishes there (Issue #11188)."""
+
+    net: str | None = Field(
+        default=None,
+        description="Net the board landing is expected to carry; compared with the PCB at export",
+    )
+    terminal: str | None = Field(
+        default=None,
+        description="Terminal of the purchased part, as its row declares it for the harness",
+    )
+
+    @field_validator("net", "terminal", mode="before")
+    @classmethod
+    def _detail_as_text(cls, value: Any) -> Any:
+        if type(value) is int:
+            return str(value)
+        return value
+
+    @field_validator("net", "terminal")
+    @classmethod
+    def _detail_not_blank(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is None:
+            return None
+        value = value.strip()
+        if not value:
+            raise ValueError(f"{info.field_name} must be non-blank when set")
+        return value
+
+    @model_validator(mode="after")
+    def _detail_matches_point(self) -> HarnessEndpoint:
+        if self.ref is not None and self.net is None:
+            raise ValueError("a wire end on the board names its net")
+        if self.item is not None and self.terminal is None:
+            raise ValueError("a wire end on a purchased part names its terminal")
+        if self.ref is None and self.net is not None:
+            raise ValueError("net belongs on a wire end that names ref and pad")
+        if self.item is None and self.terminal is not None:
+            raise ValueError("terminal belongs on a wire end that names item")
+        return self
+
+
+class HarnessWire(SpecModel):
+    """One point-to-point wire of the harness (Issue #11188)."""
+
+    ends: list[HarnessEndpoint] = Field(
+        ...,
+        min_length=2,
+        max_length=2,
+        description="The two ends of the wire, each naming one harness point",
+    )
+
+
+class SeriesPath(SpecModel):
+    """An ordered path the wires must establish through harness points in turn (Issue #11188).
+
+    Consecutive points must be joined by a wire; a purchased part in the middle
+    of the path must be entered and left at different terminals; and no wire may
+    join two of the path's points that are not consecutive, which would bypass
+    what lies between them.
+    """
+
+    name: str = Field(
+        ..., description="The requirement this path establishes; its diagnostics name it"
+    )
+    path: list[HarnessNode] = Field(
+        ..., min_length=2, description="The points in the order the current takes them"
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _name_not_blank(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("a series path needs a non-blank name")
+        return value
+
+    @field_validator("path")
+    @classmethod
+    def _points_distinct(cls, value: list[HarnessNode]) -> list[HarnessNode]:
+        seen: list[HarnessNode] = []
+        for point in value:
+            for earlier in seen:
+                if earlier == point:
+                    raise ValueError(f"series path names {_describe_node(earlier)} twice")
+            seen.append(point)
+        return value
+
+
+class HarnessSpec(SpecModel):
+    """The project's opt-in point-to-point wire list between purchased parts (Issue #11188).
+
+    The terminal map of a purchasing row can only land a terminal on the board
+    or leave it unused. A wire whose both ends are populated off the board --
+    a thermal cutout's tab to a chassis resistor's lug -- is declared here
+    instead: every purchased end names a row by its stable ``id`` and one of
+    the terminals that row declares with ``harness: true``. ``kct export``
+    checks each end against the purchasing rows and each board end against the
+    PCB, validates the ordered ``series`` paths, and writes the list beside
+    ``purchasing.json``.
+    """
+
+    chassis: list[ChassisEndpoint] | None = Field(
+        default=None, description="Named points on the chassis a wire may end at"
+    )
+    wires: list[HarnessWire] = Field(..., description="One entry per wire, each with two ends")
+    series: list[SeriesPath] | None = Field(
+        default=None, description="Ordered paths the wires must establish"
+    )
+
+    @field_validator("wires")
+    @classmethod
+    def _wires_present(cls, value: list[HarnessWire]) -> list[HarnessWire]:
+        if not value:
+            raise ValueError("harness wires must list at least one wire")
+        return value
+
+    @field_validator("chassis")
+    @classmethod
+    def _chassis_distinct(cls, value: list[ChassisEndpoint] | None) -> list[ChassisEndpoint] | None:
+        if value is None:
+            return None
+        seen: set[str] = set()
+        for point in value:
+            if point.name in seen:
+                raise ValueError(f"chassis points must not repeat a name: {point.name}")
+            seen.add(point.name)
+        return value
+
+    @field_validator("series")
+    @classmethod
+    def _series_distinct(cls, value: list[SeriesPath] | None) -> list[SeriesPath] | None:
+        if value is None:
+            return None
+        seen: set[str] = set()
+        for path in value:
+            if path.name in seen:
+                raise ValueError(f"series paths must not repeat a name: {path.name}")
+            seen.add(path.name)
+        return value
+
+
+def _describe_node(node: HarnessNode) -> str:
+    """Name a harness point the way its author wrote it, for diagnostics."""
+    if node.ref is not None:
+        return f"{node.ref} pad {node.pad}"
+    if node.item is not None:
+        return f"item '{node.item}'"
+    return f"chassis point '{node.chassis}'"
 
 
 class Suggestions(SpecModel):
@@ -2149,6 +2860,13 @@ class ProjectSpec(SpecModel):
     purchasing: list[PurchasingEntry] | None = Field(
         default=None,
         description="Supplementary per-board procurement rows for accessories and off-board parts",
+    )
+    harness: HarnessSpec | None = Field(
+        default=None,
+        description=(
+            "Issue #11188: opt-in point-to-point wire list between purchased parts, "
+            "chassis points and verified board landings, with ordered series paths."
+        ),
     )
     decisions: list[Decision] | None = Field(default=None, description="Design decisions")
     wire_terminations: list[WireTermination] | None = Field(

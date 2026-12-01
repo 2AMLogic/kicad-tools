@@ -298,10 +298,18 @@ def parse_text_report(content: str, source_file: str = "") -> ERCReport:
             current_violation["items"].append(loc_match.group(3))
             continue
 
-        # Severity line: severity: error/warning
-        severity_match = re.match(r"\s+severity:\s*(\w+)", line, re.IGNORECASE)
+        # Native KiCad uses "; warning", and appends " (excluded)" to an
+        # excluded entry's severity line. Older reports may spell out
+        # "severity:".
+        severity_match = re.fullmatch(
+            r"\s*;\s*(error|warning)\s*(\(excluded\))?\s*", line, re.IGNORECASE
+        )
+        excluded = severity_match is not None and severity_match.group(2) is not None
+        if severity_match is None:
+            severity_match = re.match(r"\s+severity:\s*(\w+)", line, re.IGNORECASE)
         if severity_match:
             current_violation["severity"] = Severity.from_string(severity_match.group(1))
+            current_violation["excluded"] = excluded
             continue
 
         # Sheet line

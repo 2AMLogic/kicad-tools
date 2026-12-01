@@ -16,8 +16,119 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ## Entries
 
+### 2026-12-01
+
+- **PR #11153**: fix: derive DRCViolationDetail.id from violation identity in MCP session delta
+- **PR #11221**: docs: document project.variant and the assembly_variant manifest key in the manufacturing-export guide
+- **PR #11173**: feat: check finished copper and adjacent-pad gaps on numbered SMD land patterns
+- **PR #11098**: Retain the screened upper-width PCB for Gerber inspection
+- **PR #11196**: fix(erc): preserve native text report warnings in preflight
+- **PR #11198**: fix: reject ambiguous duplicate current path declarations
+- **PR #11200**: feat(pcb): export the fitted wire centreline via reinforce --fitted-centerline
+- **PR #11193**: test(cost): cover supplier identity in partial availability results
+- **PR #11199**: feat(transplant): add bounded circuit mode to `kct pcb transplant --circuit`
+- **PR #11167**: feat(spec): identify the assembly variant in status and manufacturing exports
+- **PR #11169**: Report distinct measured and failing creepage net pairs
+- **PR #11191**: feat(creepage): evaluate declared four-terminal shunt fault polarities
+- **PR #11096**: fix(pour-slots): keep the pour clearance in the pad-run reroute search
+- **PR #11151**: fix(router): re-seat an entry joint parked inside its own pad's mask clearance
+- **PR #11186**: test: cover outside-land trace clearance validation and legacy reports
+- **PR #11148**: fix: round the profile preset key half-up so half-oz weights select one preset
+- **PR #11180**: docs: list check-fit in the footprint subcommand reference
+- **PR #11120**: feat: add kct repair-plane-split to rejoin pours split by signal tracks
+- **PR #11161**: fix: compare root-local net identities in fleet status
+- **PR #11135**: Retain nested list spans on position-tracked S-expressions
+- **Issue #11142** (closed): MCP apply_move / query_move crash with AttributeError when a move creates a real DRC violation (`_convert_drc_delta` reads .id off kicad_tools.drc.Violation)
+- **Issue #11216** (closed): Document project.variant and manifest assembly_variant in the manufacturing-export guide
+- **Issue #11162** (closed): Check finished copper width and adjacent-pad gaps on numbered SMD land patterns
+- **Issue #11097** (closed): Let finished-width retain the exact upper-width board for Gerber inspection
+- **Issue #11195** (closed): ERC text report reader promotes native KiCad warnings to errors in manufacturing preflight
+- **Issue #11197** (closed): Reject duplicate current path names before auditing routes and applying operating cases
+- **Issue #11192** (closed): Export the fitted centerline of a bent reinforcement wire for assembly and enclosure checks
+- **Issue #11187** (closed): Pin the remaining availability catalog-identity cases from #11145's test plan
+- **Issue #11166** (closed): Support transferring a routed circuit between revisions with local net remapping
+- **Issue #11157** (closed): Identify the working assembly and comparison variants that share a KiCad revision
+- **Issue #11168** (closed): Report distinct measured and failing net pairs in creepage JSON
+- **Issue #11172** (closed): Support declared open-element voltage states for four-terminal shunts in spacing checks
+- **Issue #11171** (closed): Cover the outside-land trace clearance validation paths in MaskCopperMeasurement.__post_init__
+- **Issue #11138** (closed): Profile design-rule key selection flips at the half-oz boundary (`f"{copper_oz:.0f}"`)
+- **Issue #11175** (closed): docs: `kct footprint` subcommand table in cli.md omits `check-fit`
+- **Issue #11100** (closed): Repair an existing ground-plane split by transferring an eligible signal between layers
+- **Issue #11158** (closed): Fleet status mistakes KiCad root-local net names for schematic drift
+- **Issue #11133** (closed): Expose exact source spans for nested schematic symbols when position tracking is enabled
+
 ### 2026-11-30
 
+- **PR #11137**: test: throttle the xdist guard's per-report idle_report and correct its total-stall docs
+- **PR #11146**: Expose matched catalog identity in BOM availability JSON
+- **PR #11139**: test: gate the via-mask cross-engine cases on requires_router_cpp
+- **PR #11134**: fix(export): flag a targetless single-object face as incomplete in the exposed space screen
+- **PR #11112**: feat: check assembly fit for a quoted fabrication order
+- **Issue #11132** (closed): Throttle the xdist guard's per-report idle_report (quadratic on the controller) and correct its total-stall claim
+- **Issue #11145** (closed): Include the matched catalog manufacturer and MPN in BOM availability JSON
+- **Issue #11040** (closed): test_via_own_pad_mask_9424: two cases need router_cpp without the requires_router_cpp marker
+- **Issue #11064** (closed): exposed_space_screen reports OK/complete when a sub-two-feature face has no resolvable target
+- **Issue #11110** (closed): Expose assembly fit checks for project-specific fabrication quotes
+- **PR #11131**: fix: strip surrounding whitespace from the ManufacturingPackage manufacturer id
+- **PR #11129**: feat: measure mask clearance to trace copper outside its land
+- **PR #11155**: Count only executed project specification comparisons
+- **PR #11143**: fix(mcp): hold the session lock across the undo, commit, rollback and status tools
+- **PR #11152**: Expose schematic pin functions and electrical types in pcb padmap
+- **PR #11119**: fix: preserve KiCad native netlist component properties
+- **PR #11144**: Use supplier minimums when checking BOM stock
+- **Issue #11125** (closed): Export manifest records the raw --mfr spelling, including whitespace padding
+- **Issue #11127** (closed): Report mask-opening clearance to trace copper outside its owning land
+- **Issue #11154** (closed): Spec conformance counts six checks even when the board is skipped
+- **Issue #11130** (closed): MCP undo_move / commit_session / rollback_session / session_status read PlacementSession state outside the session lock
+- **Issue #11150** (closed): Expose native pad pin functions and electrical types in kct pcb padmap
+- **Issue #11118** (closed): Native netlist JSON export loses component properties from KiCad 10
+- **Issue #11141** (closed): Availability reports sufficient stock when catalog inventory is below the minimum order
+- **PR #11140**: fix: resolve add_symbol auto-footprint MPN through purchasing_field aliases
+- **PR #11128**: feat: add SMD land drawing limits and conditional etch allowance
+- **PR #11126**: fix: refuse colliding flat-link film keys; an empty declaration is OK
+- **PR #11107**: fix: preserve ordered board thickness in staged manufacturing reports
+- **PR #11105**: fix(router): round a host-end junction goal onto its route grid
+- **PR #11091**: fix(creepage): distinguish concentric contours and show the governing wall point
+- **PR #11121**: fix: name the fallback preset by key in the finished-width unmatched-stack warning
+- **PR #10997**: fix(router): keep via rings off own-pad mask openings and clear board 05's last warnings
+- **PR #11116**: fix: report sourced package conflicts during footprint selection
+- **PR #11114**: fix(pour-slots): refuse edits whose refilled pour loses area or leaves the gap empty
+- **PR #11073**: ci: keep the bulk Test job finishing after an xdist worker crash
+- **PR #11104**: fix(fix-drc): repair overlapping pass-through chamfers on connected tracks
+- **PR #11113**: fix: serialize predictive analysis and MCP move responses on the placement session lock
+- **PR #11050**: feat: screen exposed copper against an absolute edge allowance and net-class targets
+- **PR #10813**: feat(export): support no_lead_pads in assembly lead-fit preflight
+- **PR #11109**: fix: accept JLCPCB manufacturer aliases for named-stackup export
+- **PR #11101**: feat: measure declared flat links against the shipped films
+- **PR #11087**: chore(boards): refresh Board 01 ordered-copper manifest
+- **PR #11089**: chore(boards): refresh Board 05 ordered-copper manifest
+- **PR #11090**: chore(boards): refresh Board 00 ordered-copper manifest
+- **PR #11088**: chore(boards): refresh Board 02 ordered-copper manifest
+- **PR #11015**: Use the native copper stack for finished-width path proofs
+- **PR #11106**: docs: document creepage outer-face keys, fix default-output claim
+- **Issue #11136** (closed): Sourced-footprint MPN guard misses the repo's other MPN property spellings
+- **Issue #11124** (closed): flat_link_clearance: a second record naming the same film key with a different path is silently dropped
+- **Issue #11122** (closed): Check two-terminal SMD lands against manufacturer drawing intervals and quoted etch tolerance
+- **Issue #11117** (closed): finished-width: unmatched-stack warning under-identifies the fallback preset on an off-layer-count stack, and the new provenance fields are undocumented
+- **Issue #11115** (closed): Report auto-selected passive footprints that conflict with the specified MPN during schematic generation
+- **Issue #11108** (closed): PredictiveAnalyzer reads live component positions outside the PlacementSession lock
+- **Issue #11103** (closed): Accept registered JLCPCB manufacturer aliases when exporting an explicitly named stackup
+- **Issue #11102** (closed): Preserve the source board’s order thickness in the reviewed-export isolation audit
+- **Issue #11099** (closed): machine-output.md does not document the creepage outer-face copper gap keys, and its 'table output is unchanged by default' claim is now false
+- **Issue #11095** (closed): fix(route-link): a host-end junction goal misses the route grid on boards with a sheet offset
+- **Issue #11094** (closed): pour-slot reroute: gate acceptance on the refilled pour, not the slot census alone
+- **Issue #11092** (closed): Repair overlapping pass-through chamfers on the existing perpendicular runs
+- **Issue #11086** (closed): Disambiguate concentric creepage contours and show the governing wall point
+- **Issue #11083** (closed): Regenerate Board 05 ordered-copper manifest via its package producer
+- **Issue #11082** (closed): Regenerate Board 02 ordered-copper manifest via its package producer
+- **Issue #11081** (closed): Regenerate Board 01 ordered-copper manifest via its package producer
+- **Issue #11080** (closed): Regenerate Board 00 ordered-copper manifest via its package producer
+- **Issue #11078** (closed): Measure installed flat bus-link clearance against PCB films, holes and finished edge
+- **Issue #11065** (closed): Diagnose the 99% bulk Test job timeout after an xdist worker crash
+- **Issue #11014** (closed): Use declared copper weights for current-path proofs in finished-width
+- **Issue #10914** (closed): creepage edge contour: open Edge.Cuts linework around a closed board reports "outline does not close"
+- **Issue #10891** (closed): Distinguish perimeter and internal cutout in creepage edge witnesses
+- **Issue #10812** (closed): Distinguish bare plated probe points from unverified component leads in assembly preflight
 - **PR #11077**: fix: serialise PlacementSession and SpatialIndex against concurrent callers
 - **PR #11067**: fix(spec): reject a pattern-level paste with unequal axes inherited by a circular pad
 - **PR #11075**: chore(deps): bump the uv-minor-patch group across 1 directory with 3 updates

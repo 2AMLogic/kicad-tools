@@ -2138,6 +2138,30 @@ def padmap_pcb(tmp_path: Path) -> Path:
 class TestPcbPadmap:
     """Tests for the 'pcb padmap' command."""
 
+    @pytest.mark.parametrize("selector", [[], ["--ref", "U5"], ["--net", "VCC"]])
+    def test_pin_info_from_pcb(self, selector, padmap_pcb, capsys, monkeypatch):
+        from kicad_tools.cli.pcb_query import main
+
+        content = padmap_pcb.read_text().replace(
+            '(net 2 "VCC"))', '(net 2 "VCC") (pinfunction "VDD") (pintype "power_in"))', 1
+        )
+        padmap_pcb.write_text(content)
+        args = ["pcb-query", str(padmap_pcb), "padmap", *selector, "--pin-info"]
+        monkeypatch.setattr("sys.argv", args + ["--format", "json"])
+        main()
+        data = json.loads(capsys.readouterr().out)
+        if "--net" in selector:
+            pads = data["pads"]
+        else:
+            pads = next(fp["pads"] for fp in data if fp["reference"] == "U5")
+        assert any(p["pinfunction"] == "VDD" and p["pintype"] == "power_in" for p in pads)
+        assert any(p["pinfunction"] is None and p["pintype"] is None for p in pads)
+        monkeypatch.setattr("sys.argv", args)
+        main()
+        output = capsys.readouterr().out
+        assert "[function: VDD, type: power_in]" in output
+        assert "[function: unknown, type: unknown]" in output
+
     def test_full_dump_text(self, padmap_pcb: Path, capsys, monkeypatch):
         """Full dump lists every footprint and pad, natural-ref-sorted."""
         from kicad_tools.cli.pcb_query import main
@@ -2357,7 +2381,8 @@ class TestPcbPadmap:
         for pad in data["pads"]:
             assert set(pad.keys()) == {"ref", "pad"}
 
-    def test_dispatch_via_run_pcb_command(self, padmap_pcb: Path, capsys):
+    @pytest.mark.parametrize("pin_info", [False, True])
+    def test_dispatch_via_run_pcb_command(self, padmap_pcb: Path, capsys, pin_info):
         """padmap is reachable through run_pcb_command dispatch."""
         from argparse import Namespace
 
@@ -2369,6 +2394,7 @@ class TestPcbPadmap:
             format="json",
             ref="R10",
             net=None,
+            pin_info=pin_info,
         )
         result = run_pcb_command(args)
         assert result == 0
@@ -2376,3 +2402,4 @@ class TestPcbPadmap:
         captured = capsys.readouterr()
         data = json.loads(captured.out)
         assert data[0]["reference"] == "R10"
+        assert ("pintype" in data[0]["pads"][0]) == pin_info

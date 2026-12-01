@@ -46,11 +46,16 @@ if TYPE_CHECKING:
         DimensionLimits,
         FinishedHoleGuarantee,
         FinishedSlotTolerance,
+        HolePositionTolerance,
+        LandBox,
         LeadProfile,
         MountingHoleDeclaration,
         NoLeadPad,
         ProjectSpec,
+        SmdDrawingLimits,
+        SmdLandDimensionLimit,
         SmdLandPattern,
+        SmdNumberedLimits,
         SmdPadTarget,
         SmdPasteAperture,
         StraightLeadPitch,
@@ -161,6 +166,54 @@ def _fmt_oz(oz: float | None) -> str:
     return "n/a" if oz is None else f"{oz:g} oz"
 
 
+def resolve_dfm_table(
+    manufacturer: str,
+    layers: int,
+    outer_oz: float | None,
+    inner_oz: float | None,
+    construction: str | None,
+) -> dict:
+    """The DFM threshold entry an export of this stackup resolves (Issue #10925).
+
+    Mirrors ``kct check``'s lookup: a recognised ``construction`` is tried first
+    and exactly, otherwise the declared weights snap as before.  The receipt
+    names the construction and the resolved entry key so the package says
+    which process table its floors came from; ``entry`` is ``None`` for a
+    stackup the table does not cover.  Never raises.
+    """
+    receipt: dict = {"version": None, "construction": construction, "entry": None}
+    try:
+        from ..manufacturers import get_profile
+
+        profile = get_profile(manufacturer)
+        table = profile.dfm_thresholds
+        if table is None:
+            receipt["reason"] = f"no table for {manufacturer}"
+            return receipt
+        receipt["version"] = table.version
+        # Same key ``kct check`` builds (``_dfm_stackup_args``): an undeclared
+        # outer weight is 1 oz, a two-layer board has no inner copper, and an
+        # undeclared multilayer inner weight is the profile's default for that
+        # layer count (not 0), so check and export resolve the same entry.
+        eff_outer = outer_oz if outer_oz is not None else 1.0
+        if layers <= 2:
+            eff_inner = 0.0
+        elif inner_oz is not None:
+            eff_inner = inner_oz
+        else:
+            eff_inner = profile.get_design_rules(layers, eff_outer).inner_copper_oz
+        entry = profile.get_dfm_entry(layers, eff_outer, eff_inner, construction=construction)
+        if entry is not None:
+            receipt["entry"] = entry.key
+            receipt["resolved_by"] = "construction" if entry.construction else "weight"
+            receipt["unsourced"] = list(entry.unsourced_thresholds)
+        elif construction is not None:
+            receipt["resolved_by"] = "weight"
+    except Exception as e:  # noqa: BLE001 - a receipt must never block an export
+        logger.debug("Could not resolve the DFM table entry: %s", e)
+    return receipt
+
+
 def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
     """Compare the board's declared stackup copper with what the fab provides.
 
@@ -174,10 +227,12 @@ def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
     ``copper_orders_by_size`` builds), ``board_thickness_mm``,
     ``ordered_outer_oz`` / ``ordered_inner_oz`` (the matched option, else
     ``None``) and ``status``: ``match`` | ``mismatch`` | ``undeclared`` |
-    ``unknown``.  When the matched option is a thickness-keyed order, ``source``
-    / ``source_verified`` cite where and when its capability was read; both
-    keys are omitted when it records no provenance (Issue #10983).  Never
-    raises.
+    ``unknown``.  ``construction`` (Issue #10925) is the factory construction
+    the board's explicit stackup recognises as (``None`` for any other board),
+    and ``dfm_table`` the DFM threshold entry that construction resolves.  When
+    the matched option is a thickness-keyed order, ``source`` /
+    ``source_verified`` cite where and when its capability was read; both keys
+    are omitted when it records no provenance (Issue #10983).  Never raises.
     """
     info: dict = {
         "layers": None,
@@ -188,6 +243,8 @@ def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
         "ordered_outer_oz": None,
         "ordered_inner_oz": None,
         "status": "unknown",
+        "construction": None,
+        "dfm_table": None,
     }
     try:
         from ..manufacturers import get_profile
@@ -203,6 +260,23 @@ def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
     except Exception as e:  # noqa: BLE001 - preflight must not crash on a stackup quirk
         logger.debug("Could not resolve stackup copper: %s", e)
         return info
+
+    # ``--mfr jlc`` is an alias of ``jlcpcb``: gate on the canonical id so both
+    # spellings record the same construction and DFM entry (Issue #10925).
+    from ..manufacturers import canonical_manufacturer_id
+
+    manufacturer = canonical_manufacturer_id(manufacturer)
+    if manufacturer in ("jlcpcb", "jlcpcb-tier1"):
+        from .stackup import recognize_named_construction
+
+        info["construction"] = recognize_named_construction(pcb)
+    info["dfm_table"] = resolve_dfm_table(
+        manufacturer,
+        layers,
+        derived[0] if derived else None,
+        derived[1] if derived else None,
+        info["construction"],
+    )
 
     def _cite_source(option: tuple[float, float]) -> None:
         entry = profile.copper_order_entry(layers, option, info["board_thickness_mm"])
@@ -597,6 +671,8 @@ class _FinishedHoleOrder:
     pitch_source: str | None = None
     pitch_scope_error: str | None = None
     slot_tolerance: FinishedSlotTolerance | None = None
+    position: HolePositionTolerance | None = None
+    position_scope_error: str | None = None
 
     @property
     def applicable(self) -> bool:
@@ -775,6 +851,12 @@ def _lead_pair_margin(
     # can turn freely, so only the distance between centres constrains the pair.
     low = max(Decimal(0), hole_pitch - delta)
     high = hole_pitch + delta
+    return _lead_fit_interval(diametral_gaps, low, high, limits)
+
+
+def _lead_fit_interval(
+    diametral_gaps: list[Decimal], low: Decimal, high: Decimal, limits: DimensionLimits
+) -> dict:
     mismatch = max(high - _decimal_mm(limits.min_mm), _decimal_mm(limits.max_mm) - low)
     margin = sum(diametral_gaps, Decimal(0)) / 2 - mismatch
     return {
@@ -783,6 +865,27 @@ def _lead_pair_margin(
         "hole_pitch_interval_mm": [float(low), float(high)],
         "pitch_margin_mm": float(margin),
     }
+
+
+def _hole_position_interval(
+    dx: Decimal, dy: Decimal, rotation: float, bound: HolePositionTolerance
+) -> tuple[Decimal, Decimal]:
+    """Attainable distances when two hole centres can move independently."""
+    shift = 2 * _decimal_mm(bound.maximum_mm)
+    if bound.geometry == "radial":
+        pitch = (dx**2 + dy**2).sqrt()
+        return max(Decimal(0), pitch - shift), pitch + shift
+
+    # The positional tolerance is specified on board axes. Parsed pad positions
+    # already contain the mirror of a back-side footprint, before its rotation.
+    from ..core.geometry import rotate_pad_offset
+
+    ax, ay = abs(dx), abs(dy)
+    if rotation % 90:
+        x, y = rotate_pad_offset(float(dx), float(dy), rotation)
+        ax, ay = _decimal_mm(abs(x)), _decimal_mm(abs(y))
+    near_x, near_y = max(Decimal(0), ax - shift), max(Decimal(0), ay - shift)
+    return (near_x**2 + near_y**2).sqrt(), ((ax + shift) ** 2 + (ay + shift) ** 2).sqrt()
 
 
 def _straight_lead_pair(
@@ -836,6 +939,25 @@ def _straight_lead_pair(
             declaration.pitch,
         )
     finding["fabricated"] = fabricated
+    if order.pitch_tolerance is None and (order.position is not None or errors.hole_position):
+        position = order.position
+        reason = (
+            errors.hole_position
+            or order.fab_mismatch
+            or order.position_scope_error
+            or errors.tolerance
+        )
+        if position is None or reason or order.lower_mm is None:
+            screen = {
+                "status": "unassessed",
+                "reason": reason or "minimum finished diameter is required",
+            }
+        else:
+            low, high = _hole_position_interval(x2 - x1, y2 - y1, fp.rotation, position)
+            screen = _lead_fit_interval(
+                [gap + _decimal_mm(order.lower_mm) for gap in gaps], low, high, declaration.pitch
+            )
+        finding["position_model"] = {**screen, "bound": position.model_dump() if position else None}
     # A smaller hole can already fail at nominal centres when the order pitch
     # is unknown. Report that evidence independently of the full tolerance case.
     assessed = [nominal, fabricated]
@@ -851,6 +973,8 @@ def _straight_lead_pair(
         )
         finding["nominal_holes_at_finished_pitch"] = at_nominal_diameter
         assessed.append(at_nominal_diameter)
+    if finding.get("position_model", {}).get("status") == "fail":
+        assessed.append(finding["position_model"])
     finding["status"] = _combined_status(assessed)
     return finding
 
@@ -1102,6 +1226,8 @@ def _smd_numbered_pads_in_order(pattern: SmdLandPattern) -> list[tuple[str, SmdP
 
 def _smd_expected_record(pattern: SmdLandPattern) -> dict:
     """Serialized form of a declared SMD land pattern, in either declaration form."""
+    from ..spec.schema import SMD_LIMITED_DIMENSIONS
+
     if pattern.pads is not None:
         pads = []
         for number, target in _smd_numbered_pads_in_order(pattern):
@@ -1117,10 +1243,21 @@ def _smd_expected_record(pattern: SmdLandPattern) -> dict:
                     "paste": _smd_paste_record(paste, target) if paste is not None else None,
                 }
             )
-        return {"pads": pads, "source": pattern.source}
+        record: dict = {"pads": pads, "source": pattern.source}
+        drawing = _smd_numbered_drawing_limits(pattern)
+        if drawing is not None:
+            record["drawing_limits"] = _smd_declared_limits(drawing, _smd_numbered_dimensions())
+        if pattern.project_limits is not None:
+            record["project_limits"] = _smd_declared_limits(
+                pattern.project_limits, _smd_numbered_dimensions()
+            )
+            record["project_limits_source"] = pattern.project_limits_source
+        if pattern.fab_edge_allowance_mm is not None:
+            record["fab_edge_allowance_mm"] = pattern.fab_edge_allowance_mm
+        return record
     pad_depth, pad_width = pattern.pad_depth_mm, pattern.pad_width_mm
     assert pad_depth is not None and pad_width is not None  # validated two-terminal form
-    return {
+    record = {
         "pad_shape": pattern.pad_shape,
         "pad_depth_mm": round(pad_depth, _SMD_DIM_DECIMALS),
         "pad_width_mm": round(pad_width, _SMD_DIM_DECIMALS),
@@ -1128,6 +1265,54 @@ def _smd_expected_record(pattern: SmdLandPattern) -> dict:
         "outer_span_mm": round(float(pattern.resolved_outer_span_decimal_mm()), _SMD_DIM_DECIMALS),
         "source": pattern.source,
     }
+    if pattern.drawing_limits is not None:
+        record["drawing_limits"] = _smd_declared_limits(
+            pattern.drawing_limits, SMD_LIMITED_DIMENSIONS
+        )
+    if pattern.fab_edge_allowance_mm is not None:
+        record["fab_edge_allowance_mm"] = pattern.fab_edge_allowance_mm
+    return record
+
+
+def _smd_numbered_dimensions() -> tuple[str, ...]:
+    """The numbered-form limit dimensions (Issue #11162)."""
+    from ..spec.schema import SMD_NUMBERED_DIMENSIONS
+
+    return SMD_NUMBERED_DIMENSIONS
+
+
+def _smd_numbered_drawing_limits(pattern: SmdLandPattern) -> SmdNumberedLimits | None:
+    """A numbered pattern's numbered-form ``drawing_limits``; ``None`` when it declares none."""
+    from ..spec.schema import SmdNumberedLimits
+
+    limits = pattern.drawing_limits
+    return limits if isinstance(limits, SmdNumberedLimits) else None
+
+
+def _smd_declared_limits(
+    limits: SmdDrawingLimits | SmdNumberedLimits, names: tuple[str, ...]
+) -> dict[str, dict[str, float]]:
+    """Serialized form of a limit block, by dimension."""
+
+    declared: dict[str, dict[str, float]] = {}
+    for name in names:
+        limit = getattr(limits, name)
+        if limit is not None:
+            declared[name] = limit.model_dump(include={"min_mm", "max_mm"}, exclude_none=True)
+    return declared
+
+
+def _smd_limits_signature(
+    limits: SmdDrawingLimits | SmdNumberedLimits | None, names: tuple[str, ...]
+) -> tuple | None:
+    """Canonical form of a limit block for :func:`_smd_pattern_signature`."""
+    if limits is None:
+        return None
+    return tuple(
+        (name, limit.min_mm, limit.max_mm)
+        for name in names
+        if (limit := getattr(limits, name)) is not None
+    )
 
 
 def _smd_paste_signature(aperture: SmdPasteAperture | None) -> tuple | None:
@@ -1144,7 +1329,18 @@ def _smd_paste_signature(aperture: SmdPasteAperture | None) -> tuple | None:
 
 def _smd_pattern_signature(pattern: SmdLandPattern) -> tuple:
     """Canonical key for checking whether two rows declare the same pattern."""
+    from ..spec.schema import SMD_LIMITED_DIMENSIONS
+
+    allowance = (
+        None
+        if pattern.fab_edge_allowance_mm is None
+        else (
+            Decimal(str(pattern.fab_edge_allowance_mm)),
+            (pattern.fab_edge_allowance_source or "").strip(),
+        )
+    )
     if pattern.pads is not None:
+        names = _smd_numbered_dimensions()
         return (
             "pads",
             tuple(
@@ -1161,6 +1357,12 @@ def _smd_pattern_signature(pattern: SmdLandPattern) -> tuple:
             ),
             _smd_paste_signature(pattern.paste),
             pattern.source.strip(),
+            _smd_limits_signature(_smd_numbered_drawing_limits(pattern), names),
+            _smd_limits_signature(pattern.project_limits, names),
+            None
+            if pattern.project_limits is None
+            else (pattern.project_limits_source or "").strip(),
+            allowance,
         )
     return (
         pattern.pad_shape,
@@ -1169,6 +1371,8 @@ def _smd_pattern_signature(pattern: SmdLandPattern) -> tuple:
         pattern.resolved_pitch_decimal_mm(),
         pattern.resolved_outer_span_decimal_mm(),
         pattern.source.strip(),
+        _smd_limits_signature(pattern.drawing_limits, SMD_LIMITED_DIMENSIONS),
+        allowance,
     )
 
 
@@ -1317,6 +1521,143 @@ def _dim_matches(measured_mm: float, expected_mm: Decimal) -> bool:
     return abs(Decimal(f"{measured_mm:.9f}") - expected_mm) <= _SMD_DIM_TOLERANCE_DEC
 
 
+_SMD_LIMIT_DECIMALS = 6
+
+
+def _smd_measured_features(raw: dict) -> list[tuple[str, str, Decimal]]:
+    """``(feature, dimension, value)`` of every dimension a drawing can limit, from placed copper.
+
+    Both lands appear separately so an unequal pair is checked land by land, and
+    the inner gap is ``pitch - (d1 + d2) / 2`` of those two actual lands.
+    """
+    pads = raw["pads"]
+    features: list[tuple[str, str, Decimal]] = []
+    for pad in pads:
+        for key, dimension in (("depth_mm", "pad_depth"), ("width_mm", "pad_width")):
+            features.append((f"pad {pad['pad']} {key}", dimension, Decimal(f"{pad[key]:.9f}")))
+    depth1 = Decimal(f"{pads[0]['depth_mm']:.9f}")
+    depth2 = Decimal(f"{pads[1]['depth_mm']:.9f}")
+    features.append(
+        ("inner_gap_mm", "inner_gap", Decimal(f"{raw['pitch_mm']:.9f}") - (depth1 + depth2) / 2)
+    )
+    features.append(("outer_span_mm", "outer_span", Decimal(f"{raw['outer_span_mm']:.9f}")))
+    return features
+
+
+def _smd_limit_float(value: Decimal) -> float:
+    return round(float(value), _SMD_LIMIT_DECIMALS)
+
+
+def _smd_limit_record(
+    feature: str, value: Decimal, limit: DimensionLimits | SmdLandDimensionLimit, band: Decimal
+) -> dict:
+    """One feature's fit inside a drawing limit, with its limiting bound and signed margin.
+
+    The checked copper spans ``value +/- band``: zero for the artwork itself,
+    twice the edge allowance for finished copper.  The span is floored at zero
+    because copper has no negative extent.  The comparison is exact and
+    inclusive, and the margin is the distance from the span to the nearer,
+    limiting bound, negative when the span lies outside it: a drawing limit is a
+    requirement, not a nominal to be matched within a tolerance, and margins
+    such as -0.0008 mm are what the check exists to report.  Records keep six
+    decimals (``_SMD_LIMIT_DECIMALS``) for that reason.
+    """
+    low = max(Decimal(0), value - band)
+    high = value + band
+    margins = []
+    if limit.min_mm is not None:
+        margins.append(("min", limit.min_mm, low - Decimal(str(limit.min_mm))))
+    if limit.max_mm is not None:
+        margins.append(("max", limit.max_mm, Decimal(str(limit.max_mm)) - high))
+    bound, limit_mm, margin = min(margins, key=lambda candidate: candidate[2])
+    return {
+        "feature": feature,
+        "status": "pass" if margin >= 0 else "fail",
+        "value_mm": _smd_limit_float(value),
+        "min_mm": _smd_limit_float(low),
+        "max_mm": _smd_limit_float(high),
+        "bound": bound,
+        "limit_mm": limit_mm,
+        "margin_mm": _smd_limit_float(margin),
+    }
+
+
+def _smd_limit_check(
+    features: list[tuple[str, str, Decimal]],
+    limits: SmdDrawingLimits | SmdNumberedLimits,
+    *,
+    band: Decimal = Decimal(0),
+    **context: object,
+) -> dict:
+    """Fit of every limited feature inside its drawing limit, as one check record."""
+    records = []
+    for feature, dimension, value in features:
+        limit = getattr(limits, dimension)
+        if limit is not None:
+            records.append(_smd_limit_record(feature, value, limit, band))
+    return {
+        "status": "fail" if any(record["status"] == "fail" for record in records) else "pass",
+        **context,
+        "features": records,
+    }
+
+
+def _smd_numbered_features(local: dict[str, _SmdLocalPad]) -> list[tuple[str, str, Decimal]]:
+    """``(feature, dimension, value)`` of every dimension a numbered limit can declare, from placed copper.
+
+    Each land's shorter and longer bounding-box extent is reported land by
+    land, and each adjacent pair's gap is the edge-to-edge distance between the
+    two placed lands (Issue #11162), so unequal artwork is caught land by land.
+    """
+    from ..spec.schema import adjacent_land_gaps, land_box
+
+    features: list[tuple[str, str, Decimal]] = []
+    boxes: list[tuple[str, LandBox]] = []
+    for number, pad in local.items():
+        width, height = Decimal(f"{pad.width:.9f}"), Decimal(f"{pad.height:.9f}")
+        features.append((f"pad {number} width", "land_width", min(width, height)))
+        features.append((f"pad {number} length", "land_length", max(width, height)))
+        boxes.append(
+            (number, land_box(Decimal(f"{pad.x:.9f}"), Decimal(f"{pad.y:.9f}"), width, height))
+        )
+    for first, second, gap in adjacent_land_gaps(boxes):
+        features.append((f"gap {first}-{second}", "adjacent_gap", gap))
+    return features
+
+
+def _smd_numbered_limit_check(
+    features: list[tuple[str, str, Decimal]],
+    blocks: list[tuple[str, SmdNumberedLimits, str]],
+    *,
+    band: Decimal = Decimal(0),
+    **context: object,
+) -> dict:
+    """Fit of every limited feature inside each declared limit block, records tagged by origin.
+
+    Each record carries ``origin`` -- ``"drawing"`` for the manufacturer's
+    ``drawing_limits``, ``"project"`` for the project's own constraint -- and
+    the ``source`` it is cited by, so a drawing maximum and a project minimum
+    on one dimension stay separate results.
+    """
+    dimensions = {feature: dimension for feature, dimension, _value in features}
+    records: list[dict] = []
+    for origin, limits, source in blocks:
+        for record in _smd_limit_check(features, limits, band=band)["features"]:
+            records.append(
+                {
+                    **record,
+                    "dimension": dimensions[record["feature"]],
+                    "origin": origin,
+                    "source": source,
+                }
+            )
+    return {
+        "status": "fail" if any(record["status"] == "fail" for record in records) else "pass",
+        **context,
+        "features": records,
+    }
+
+
 def _smd_mpn_source(mpn: str | None, pcb_mpn: str | None) -> str | None:
     """Where a finding's part-number evidence comes from; ``None`` when it has none."""
     if mpn:
@@ -1332,6 +1673,12 @@ def _smd_mpn_source(mpn: str | None, pcb_mpn: str | None) -> str | None:
 # compares the placed copper lands; ``stencil`` compares the paste apertures
 # and is requested only by a declaration that names a paste target.
 _SMD_PASTE_CHECKS = ("copper", "stencil")
+# The Issue #11162 limit checks a numbered declaration adds when it declares
+# ``drawing_limits`` or ``project_limits``: the placed artwork's fit inside each
+# declared limit, and with a ``fab_edge_allowance_mm`` the conditional
+# finished-copper fit.  They never enter ``coverage``, which names the copper
+# and stencil evidence the supplied board and preset can bear on.
+_SMD_NUMBERED_LIMIT_CHECKS = ("artwork", "finished")
 _SMD_PASTE_ZERO_INHERITS_BEFORE = 20240202
 _SMD_DETAIL_PAD_LIMIT = 8
 
@@ -1700,16 +2047,106 @@ def _smd_finalize_numbered(finding: dict, checks: dict[str, dict], measured: dic
             # absent and which placed pads the drawing does not name.
             "missing_pads": list(checks.get("copper", {}).get("missing_pads", ())),
             "extra_pads": list(checks.get("copper", {}).get("extra_pads", ())),
+            # Every check contributes its own offending fields, in check order.
             "mismatched_fields": [
-                field
-                for name in _SMD_PASTE_CHECKS
-                for field in checks.get(name, {}).get("mismatched_fields", ())
+                field for check in checks.values() for field in check.get("mismatched_fields", ())
             ],
             "status": status,
             "reason": reason,
         }
     )
     return finding
+
+
+def _smd_numbered_limit_blocks(pattern: SmdLandPattern) -> list[tuple[str, SmdNumberedLimits, str]]:
+    """``(origin, limits, source)`` for each numbered-form limit block the pattern declares."""
+    blocks: list[tuple[str, SmdNumberedLimits, str]] = []
+    drawing = _smd_numbered_drawing_limits(pattern)
+    if drawing is not None:
+        blocks.append(("drawing", drawing, pattern.source))
+    if pattern.project_limits is not None:
+        blocks.append(("project", pattern.project_limits, pattern.project_limits_source or ""))
+    return blocks
+
+
+def _smd_numbered_limit_checks(
+    checks: dict[str, dict],
+    pattern: SmdLandPattern,
+    local: dict[str, _SmdLocalPad],
+    order: list[tuple[str, SmdPadTarget]],
+    copper_reasons: dict[str, str],
+) -> None:
+    """Add the Issue #11122-style limit checks of a numbered declaration to *checks*.
+
+    Both are computed from the placed lands in the footprint-local frame: the
+    artwork's fit inside every declared limit (band zero) and, only with a
+    ``fab_edge_allowance_mm``, the conditional finished-copper fit (band
+    ``2 x`` the allowance, so a gap finishes at the minimum of its interval).
+    Without an allowance there is no finished-copper result at all.  A declared
+    land without measured copper leaves a passing check ``unassessed``; an
+    evaluated feature that fails is still a failure.
+    """
+    blocks = _smd_numbered_limit_blocks(pattern)
+    if not blocks:
+        return
+    features = _smd_numbered_features(local)
+    stages: list[tuple[str, Decimal, dict]] = [("artwork", Decimal(0), {})]
+    allowance = pattern.fab_edge_allowance_mm
+    if allowance is not None:
+        stages.append(
+            (
+                "finished",
+                2 * Decimal(str(allowance)),
+                {
+                    "conditional": True,
+                    "edge_allowance_mm": allowance,
+                    "edge_allowance_source": pattern.fab_edge_allowance_source,
+                },
+            )
+        )
+    unmeasured = [number for number, _target in order if number not in local]
+    declared = {
+        name
+        for _origin, limits, _source in blocks
+        for name in _smd_numbered_dimensions()
+        if getattr(limits, name) is not None
+    }
+    for stage, band, context in stages:
+        check = _smd_numbered_limit_check(features, blocks, band=band, **context)
+        check["mismatched_fields"] = [
+            f"{record['feature']} ({stage}, {record['origin']})"
+            for record in check["features"]
+            if record["status"] == "fail"
+        ]
+        if check["status"] == "pass":
+            reasons = [
+                copper_reasons.get(number) or f"pad {number} is not placed" for number in unmeasured
+            ]
+            if "adjacent_gap" in declared and not any(
+                dimension == "adjacent_gap" for _feature, dimension, _value in features
+            ):
+                reasons.append("adjacent_gap is declared but no two lands face each other")
+            if reasons:
+                check["status"] = "unassessed"
+                check["reason"] = f"land limits cannot be fully measured: {'; '.join(reasons)}"
+        checks[stage] = check
+
+
+def _smd_numbered_limits_unassessed(
+    checks: dict[str, dict], pattern: SmdLandPattern, reason: str
+) -> None:
+    """Mark a numbered declaration's limit checks unassessed when its lands cannot be attributed."""
+    if not _smd_numbered_limit_blocks(pattern):
+        return
+    for stage in _SMD_NUMBERED_LIMIT_CHECKS:
+        if stage == "finished" and pattern.fab_edge_allowance_mm is None:
+            continue
+        checks[stage] = {
+            "status": "unassessed",
+            "reason": f"land limits cannot be measured: {reason}",
+            "features": [],
+            "mismatched_fields": [],
+        }
 
 
 def _smd_numbered_pads_finding(
@@ -1757,6 +2194,7 @@ def _smd_numbered_pads_finding(
             checks["stencil"] = _smd_unassessed_check(
                 f"paste apertures cannot be attributed: {reason}"
             )
+        _smd_numbered_limits_unassessed(checks, pattern, reason)
         return _smd_finalize_numbered(finding, checks, measured)
 
     layer_sets = [
@@ -1773,6 +2211,7 @@ def _smd_numbered_pads_finding(
             checks["stencil"] = _smd_unassessed_check(
                 f"paste apertures cannot be attributed: {reason}"
             )
+        _smd_numbered_limits_unassessed(checks, pattern, reason)
         return _smd_finalize_numbered(finding, checks, measured)
 
     by_number = {p.number: p for p in copper_pads}
@@ -1888,6 +2327,7 @@ def _smd_numbered_pads_finding(
             checks["stencil"] = _smd_check_record(
                 paste_mismatched, paste_records, paste_missing, extra
             )
+    _smd_numbered_limit_checks(checks, pattern, local, order, copper_reasons)
     return _smd_finalize_numbered(finding, checks, measured)
 
 
@@ -1902,15 +2342,29 @@ def _smd_land_pattern_finding(
     preset_plots_paste: bool = True,
     preset_name: str = "",
 ) -> dict:
-    """Build one per-component SMD land-pattern finding (Issues #10505, #11021).
+    """Build one per-component SMD land-pattern finding (Issues #10505, #11021, #11122).
 
     ``mpn`` is always the reviewed ``bom_entries`` part and never comes from
     the board.  ``pcb_mpn`` is the placed footprint's own MPN property, carried
     for references with no assignment so the part still awaiting a drawing is
     named (Issue #10830); it never selects a pattern.  A numbered ``pads``
     declaration is measured pad by pad (Issue #11021), which needs the board
-    for its paste-clearance defaults and layer table.
+    for its paste-clearance defaults and layer table, and with numbered-form
+    ``drawing_limits``/``project_limits`` additionally checks every placed
+    land's extents and each adjacent pair's gap against both limit blocks
+    (Issue #11162).
+
+    A two-terminal pattern without ``drawing_limits`` is decided by its
+    nominals alone, exactly as before Issue #11122.  With limits, three results
+    are kept apart: the nominal drawing fit (the manufacturer's recommended CAD
+    geometry) still runs, but a limited dimension is decided by the placed
+    artwork's fit inside its limit instead; and with a ``fab_edge_allowance_mm``
+    a finished-copper result is added as the engineer's conditional sensitivity
+    calculation, since the allowance is a board-order assumption until the
+    supplier accepts it and never replaces the artwork result.
     """
+    from ..spec.schema import SmdDrawingLimits
+
     if pattern is not None and pattern.pads is not None:
         return _smd_numbered_pads_finding(
             fp, pattern, mpn, pcb_mpn, _smd_paste_context(fp, pcb, preset_plots_paste, preset_name)
@@ -1941,22 +2395,60 @@ def _smd_land_pattern_finding(
     expected_width = Decimal(str(pattern.pad_width_mm))
     expected_pitch = pattern.resolved_pitch_decimal_mm()
     expected_outer = pattern.resolved_outer_span_decimal_mm()
+    limits = pattern.drawing_limits
+    assert limits is None or isinstance(limits, SmdDrawingLimits)  # validated two-terminal form
 
     mismatched: list[str] = []
+    nominal_mismatched: list[str] = []
     for pad_rec in raw["pads"]:
         pad_id = pad_rec["pad"]
         if pad_rec["shape"] != pattern.pad_shape:
             mismatched.append(f"pad {pad_id} shape")
-        if not _dim_matches(pad_rec["depth_mm"], expected_depth):
-            mismatched.append(f"pad {pad_id} depth_mm")
-        if not _dim_matches(pad_rec["width_mm"], expected_width):
-            mismatched.append(f"pad {pad_id} width_mm")
+        for key, nominal_value, limited in (
+            ("depth_mm", expected_depth, limits is not None and limits.pad_depth is not None),
+            ("width_mm", expected_width, limits is not None and limits.pad_width is not None),
+        ):
+            if not _dim_matches(pad_rec[key], nominal_value):
+                entry = f"pad {pad_id} {key}"
+                nominal_mismatched.append(entry)
+                if not limited:
+                    mismatched.append(entry)
     if not _dim_matches(raw["pitch_mm"], expected_pitch):
-        mismatched.append("pitch_mm")
+        nominal_mismatched.append("pitch_mm")
+        if limits is None or limits.inner_gap is None:
+            mismatched.append("pitch_mm")
     if not _dim_matches(raw["outer_span_mm"], expected_outer):
-        mismatched.append("outer_span_mm")
+        nominal_mismatched.append("outer_span_mm")
+        if limits is None or limits.outer_span is None:
+            mismatched.append("outer_span_mm")
 
-    return {
+    artwork: dict | None = None
+    finished: dict | None = None
+    if limits is not None:
+        features = _smd_measured_features(raw)
+        artwork = _smd_limit_check(features, limits)
+        mismatched += [
+            f"{record['feature']} (artwork)"
+            for record in artwork["features"]
+            if record["status"] == "fail"
+        ]
+        allowance = pattern.fab_edge_allowance_mm
+        if allowance is not None:
+            finished = _smd_limit_check(
+                features,
+                limits,
+                band=2 * Decimal(str(allowance)),
+                conditional=True,
+                edge_allowance_mm=allowance,
+                edge_allowance_source=pattern.fab_edge_allowance_source,
+            )
+            mismatched += [
+                f"{record['feature']} (finished)"
+                for record in finished["features"]
+                if record["status"] == "fail"
+            ]
+
+    finding: dict = {
         "reference": fp.reference,
         "mpn": mpn,
         "pcb_mpn": pcb_mpn,
@@ -1968,6 +2460,15 @@ def _smd_land_pattern_finding(
         "mismatched_fields": mismatched,
         "status": "fail" if mismatched else "pass",
     }
+    if artwork is not None:
+        finding["nominal"] = {
+            "status": "fail" if nominal_mismatched else "pass",
+            "mismatched_fields": nominal_mismatched,
+        }
+        finding["artwork"] = artwork
+    if finished is not None:
+        finding["finished"] = finished
+    return finding
 
 
 def _format_measured_smd(measured: dict | None) -> str:
@@ -2026,6 +2527,44 @@ def _format_smd_pad_records(
     return phrases
 
 
+def _format_smd_numbered_limit_checks(f: dict) -> list[str]:
+    """The Issue #11162 segments of a numbered ``details`` line, each limit origin kept apart.
+
+    The artwork fit comes first and, only with an allowance, the conditional
+    finished-copper fit after it; within each, the manufacturer's drawing
+    limits and the project's own limits are reported separately so a drawing
+    maximum and a project minimum on one dimension never read as one result.
+    """
+    parts: list[str] = []
+    for stage in _SMD_NUMBERED_LIMIT_CHECKS:
+        check = f["checks"].get(stage)
+        if check is None:
+            continue
+        if check["status"] == "unassessed":
+            parts.append(f"{stage} within declared limits unassessed: {check['reason']}")
+            continue
+        head = "artwork"
+        if stage == "finished":
+            head = (
+                f"finished copper (conditional on +/-{check['edge_allowance_mm']:.4f} mm "
+                f"per edge per '{check['edge_allowance_source']}')"
+            )
+        for origin, label in (
+            ("drawing", "within drawing limits"),
+            ("project", "within project limits"),
+        ):
+            records = [record for record in check["features"] if record["origin"] == origin]
+            if not records:
+                continue
+            if origin == "project":
+                label += f" (per '{records[0]['source']}')"
+            status = "fail" if any(record["status"] == "fail" for record in records) else "pass"
+            parts.append(
+                _format_smd_limit_check({"status": status, "features": records}, f"{head} {label}")
+            )
+    return parts
+
+
 def _format_smd_numbered_pads_finding(f: dict) -> str:
     """One ``details`` line for a numbered multi-pad finding, naming its evidence coverage."""
     src = f" per '{f['source']}'" if f.get("source") else ""
@@ -2042,7 +2581,7 @@ def _format_smd_numbered_pads_finding(f: dict) -> str:
     if f["status"] == "pass":
         matched = sum(record["status"] == "pass" for record in f["measured"]["pads"])
         return f"{_smd_finding_tag(f)}: pass{src}; " + "; ".join(
-            parts + [f"{matched} numbered pad(s) match"]
+            parts + _format_smd_numbered_limit_checks(f) + [f"{matched} numbered pad(s) match"]
         )
     if f["status"] == "fail":
         parts.insert(1, f"mismatches: {', '.join(f['mismatched_fields'])}")
@@ -2055,6 +2594,7 @@ def _format_smd_numbered_pads_finding(f: dict) -> str:
                 f["measured"][key], label, skip_unassessed=check["status"] == "unassessed"
             )
         )
+    parts.extend(_format_smd_numbered_limit_checks(f))
     return f"{_smd_finding_tag(f)}: {f['status']}{src}; " + "; ".join(parts)
 
 
@@ -2079,12 +2619,64 @@ def _format_smd_land_pattern_finding(f: dict) -> str:
         if f["status"] == "fail"
         else "pass"
     )
-    return (
+    line = (
         f"{tag}: {verdict}{src}; "
         f"expected {exp['pad_shape']} {exp['pad_depth_mm']:{fmt}} x {exp['pad_width_mm']:{fmt}} mm, "
         f"pitch {exp['pitch_mm']:{fmt}} mm, outer span {exp['outer_span_mm']:{fmt}} mm; "
         f"measured {_format_measured_smd(f['measured'])}"
     )
+    if "artwork" not in f:
+        return line
+    return line + "; " + "; ".join(_format_smd_limit_checks(f))
+
+
+def _format_smd_limit_phrase(record: dict) -> str:
+    """``<feature> <span> mm vs <op> <limit> mm, margin <signed> mm`` for one limit record."""
+    span = (
+        f"{record['min_mm']:.4f}-{record['max_mm']:.4f}"
+        if record["min_mm"] != record["max_mm"]
+        else f"{record['value_mm']:.4f}"
+    )
+    op = ">=" if record["bound"] == "min" else "<="
+    return (
+        f"{record['feature']} {span} mm vs {op} {record['limit_mm']:.4f} mm, "
+        f"margin {record['margin_mm']:+.4f} mm"
+    )
+
+
+def _format_smd_limit_check(check: dict, label: str) -> str:
+    """One ``details`` segment for an artwork or finished-copper limit check."""
+    failed = [record for record in check["features"] if record["status"] == "fail"]
+    if failed:
+        evidence = "; ".join(_format_smd_limit_phrase(record) for record in failed)
+    else:
+        worst = min(check["features"], key=lambda record: record["margin_mm"])
+        evidence = f"worst {_format_smd_limit_phrase(worst)}"
+    return f"{label}: {check['status']} ({evidence})"
+
+
+def _format_smd_limit_checks(f: dict) -> list[str]:
+    """The Issue #11122 segments of a two-terminal ``details`` line, in report order.
+
+    The three results stay distinct: the manufacturer's recommended CAD geometry
+    (nominal fit, then the artwork against the drawing's limits) and the
+    engineer's conditional finished-copper calculation.
+    """
+    nominal = f["nominal"]
+    nominal_fit = f"nominal drawing fit: {nominal['status']}"
+    if nominal["mismatched_fields"]:
+        nominal_fit += f" ({', '.join(nominal['mismatched_fields'])})"
+    parts = [nominal_fit, _format_smd_limit_check(f["artwork"], "artwork within drawing limits")]
+    finished = f.get("finished")
+    if finished is not None:
+        parts.append(
+            _format_smd_limit_check(
+                finished,
+                f"finished copper (conditional on +/-{finished['edge_allowance_mm']:.4f} mm "
+                f"per edge per '{finished['edge_allowance_source']}')",
+            )
+        )
+    return parts
 
 
 def _smd_finding_sort_key(f: dict) -> tuple[int, tuple]:
@@ -2254,8 +2846,8 @@ class PreflightConfig:
     assembly_tier: str = "auto"
 
     # Boards ordered, for the ``bom_lcsc_stock`` check (Issue #8121): each
-    # assigned LCSC part needs ``placements per board x order_boards`` in
-    # stock.  Defaults to JLCPCB's minimum PCBA order.
+    # assigned part needs enough stock for the fitted quantity and the catalog
+    # purchase minimum. Defaults to JLCPCB's minimum PCBA order.
     order_boards: int = 5
 
     # LCSC catalog ids the operator holds in their own parts inventory
@@ -2275,8 +2867,7 @@ def parse_inventory_covered(raw: str | Iterable[str] | None) -> frozenset[str]:
     return frozenset(p.strip().upper() for p in parts if p.strip())
 
 
-def _describe_stock_record(rec: dict, boards: int) -> str:
-    needed = int(rec["per_board"]) * boards
+def _describe_stock_record(rec: dict, fitted: int, needed: int) -> str:
     if rec.get("verified"):
         when = "live"
     else:
@@ -2284,7 +2875,10 @@ def _describe_stock_record(rec: dict, boards: int) -> str:
         when = f"unverified {rec.get('source', 'unknown')}" + (
             f", {age}d old" if age is not None else ""
         )
-    return f"needs {needed}, stock {rec['stock']} ({when})"
+    demand = f"needs {needed}"
+    if needed > fitted:
+        demand += f" (catalog minimum, {fitted} fitted)"
+    return f"{demand}, stock {rec['stock']} ({when})"
 
 
 # Where the ``bom_lcsc_stock`` lookups reached on the generating host
@@ -2349,7 +2943,8 @@ def evaluate_lcsc_stock(
     (via ``_check_bom_lcsc_stock``) and ``readiness --verify`` (which re-runs it
     on the manifest's recorded ``data``), so a shortfall reads identically in
     both.  ``data`` holds ``parts`` (resolved LCSC ids with ``refs``,
-    ``per_board``, ``stock``, ``verified``, ``source``, ``age_days``) and
+    ``per_board``, ``min_order`` (absent in older manifests), ``stock``,
+    ``verified``, ``source``, ``age_days``) and
     ``unresolved`` (ids in neither the cache nor the catalog).  When it also
     holds ``sources`` (issue #10386), "Stock not verified" says what became
     of the lookups the producer made; without it the message is unchanged.
@@ -2366,7 +2961,9 @@ def evaluate_lcsc_stock(
     held: list[str] = []
     not_short: list[str] = []
     for rec in parts:
-        is_short = rec["stock"] < int(rec["per_board"]) * boards
+        fitted = int(rec["per_board"]) * boards
+        needed = max(fitted, rec.get("min_order") or 1)
+        is_short = rec["stock"] < needed
         if rec["lcsc"] in covered:
             if is_short:
                 held.append(rec["lcsc"])
@@ -2377,7 +2974,7 @@ def evaluate_lcsc_stock(
             continue
         refs = sorted(rec["refs"])
         shown = ",".join(refs[:3]) + ("..." if len(refs) > 3 else "")
-        entry = f"{shown} -> {rec['lcsc']}: {_describe_stock_record(rec, boards)}"
+        entry = f"{shown} -> {rec['lcsc']}: {_describe_stock_record(rec, fitted, needed)}"
         (live_short if rec.get("verified") else soft_short).append(entry)
     held.extend(u for u in unresolved if u in covered)
     unused = sorted(covered - in_bom)
@@ -2557,6 +3154,31 @@ class PreflightChecker:
         self._assembly_profile_cache: ManufacturerProfile | None = None
         self._assembly_profile_resolved = False
 
+    def run_assembly_fit(self) -> list[PreflightResult]:
+        """Check only the board and its assembly fit against the selected order."""
+        pcb = self._check_pcb_parseable()
+        if pcb.status == "FAIL":
+            return [pcb]
+        if self._load_project_spec()[0] is None:
+            path = self.resolved_spec_path
+            message = (
+                f"Could not read {path}"
+                if path is not None
+                else "Assembly fit requires a project spec (.kct) with the fabrication quotation."
+            )
+            return [pcb, PreflightResult("project_spec", "FAIL", message)]
+        return [pcb, *self._assembly_fit_checks()]
+
+    def _assembly_fit_checks(self) -> list[PreflightResult]:
+        lead_fit = self._check_assembly_lead_fit()
+        results = [lead_fit]
+        pitch = self._check_assembly_lead_pitch(lead_fit)
+        if pitch is not None:
+            results.append(pitch)
+        results.append(self._check_assembly_smd_land_pattern())
+        results.append(self._check_assembly_mounting_hole_fit())
+        return results
+
     def run_all(self) -> list[PreflightResult]:
         """Run all applicable pre-flight checks.
 
@@ -2586,18 +3208,7 @@ class PreflightChecker:
             results.append(self._check_footprints_present())
             results.append(self._check_board_dimensions())
             results.append(self._check_drill_holes())
-            # Through-hole lead fit against the finished plated hole
-            # (Issue #10299).  Runs whenever the board loads: pads without
-            # verified lead dimensions report *unassessed* rather than
-            # passing silently.
-            lead_fit = self._check_assembly_lead_fit()
-            results.append(lead_fit)
-            pair_fit = self._check_assembly_lead_pitch(lead_fit)
-            if pair_fit is not None:
-                results.append(pair_fit)
-            # MPN-specific two-terminal SMD land-pattern check (Issue #10505).
-            results.append(self._check_assembly_smd_land_pattern())
-            results.append(self._check_assembly_mounting_hole_fit())
+            results.extend(self._assembly_fit_checks())
             results.append(self._check_stackup_copper())
 
         # THT-in-CPL warning
@@ -3051,14 +3662,21 @@ class PreflightChecker:
     # Through-hole lead fit (Issue #10299)
     # ------------------------------------------------------------------
 
-    def _load_project_spec(self) -> tuple[ProjectSpec | None, AssemblySpecErrors]:
-        """Use the BOM export's spec selection and retain per-profile errors."""
-        from .bom_spec_overlay import find_spec_file, load_assembly_spec
+    @property
+    def resolved_spec_path(self) -> Path | None:
+        """The explicit or discovered project spec used for assembly checks."""
+        from .bom_spec_overlay import find_spec_file
 
         if self.no_spec:
-            return None, AssemblySpecErrors()
+            return None
+        return self.spec_path or find_spec_file(self.pcb_path.parent)
+
+    def _load_project_spec(self) -> tuple[ProjectSpec | None, AssemblySpecErrors]:
+        """Use the BOM export's spec selection and retain per-profile errors."""
+        from .bom_spec_overlay import load_assembly_spec
+
         try:
-            path = self.spec_path or find_spec_file(self.pcb_path.parent)
+            path = self.resolved_spec_path
             if path is not None:
                 return load_assembly_spec(path)
         except (ImportError, OSError, ValueError) as exc:
@@ -3098,6 +3716,7 @@ class PreflightChecker:
             return replace(
                 not_declared,
                 fab_mismatch=mismatch,
+                position=mfg.hole_position_tolerance,
                 pitch_scope_error=mismatch
                 if mfg.hole_to_hole_pitch_tolerance_mm is not None
                 else None,
@@ -3108,6 +3727,12 @@ class PreflightChecker:
         return replace(
             not_declared,
             slot_tolerance=mfg.finished_slot_tolerance,
+            position=mfg.hole_position_tolerance,
+            position_scope_error=(
+                "hole position tolerance requires a target_fab"
+                if mfg.hole_position_tolerance is not None and not mfg.target_fab
+                else None
+            ),
             lower_mm=mfg.finished_hole_tolerance_mm,
             upper_mm=mfg.finished_hole_tolerance_upper_mm,
             source=mfg.finished_hole_tolerance_source,
@@ -3178,7 +3803,9 @@ class PreflightChecker:
             for row, termination in enumerate(spec.wire_terminations or []):
                 wires.setdefault((termination.ref, termination.pad), []).append((row, termination))
             for row, no_lead_decl in enumerate(spec.no_lead_pads or []):
-                for ref in expand_ref_range(no_lead_decl.ref, preserve_spelling=True):
+                for ref in expand_ref_range(
+                    no_lead_decl.ref, preserve_spelling=True, allow_groups=False
+                ):
                     no_lead_decls.setdefault((ref, no_lead_decl.pad), []).append(
                         (row, no_lead_decl)
                     )
@@ -3426,6 +4053,7 @@ class PreflightChecker:
                     "nominal",
                     "minimum_holes_at_nominal_pitch",
                     "nominal_holes_at_finished_pitch",
+                    "position_model",
                     "fabricated",
                 )
                 if "pitch_margin_mm" in pair.get(k, {})
@@ -3675,9 +4303,30 @@ class PreflightChecker:
         Issue #11021 extends the declaration to numbered multi-pad lands.
         Such a footprint is assessed only when its own row declares a pattern
         or its exact MPN has one on another row, so multi-pad parts with no
-        drawing stay out of existing manifests.  A declared paste aperture
+        drawing stay out of the dimensional findings and appear in coverage.  A declared paste aperture
         adds a ``stencil`` check that records whether the supplied evidence
         (board paste layer, target preset) covers it.
+
+        Issue #11122 lets a two-terminal declaration carry the drawing's
+        per-dimension ``drawing_limits`` and a conditional
+        ``fab_edge_allowance_mm``.  The finding then keeps three results
+        apart: the nominal drawing fit (which no longer decides a limited
+        dimension), the artwork against the drawing limits, and -- only with
+        an allowance -- the finished copper as an engineer's sensitivity
+        calculation, labelled conditional because the allowance is a
+        board-order assumption until the supplier accepts it.  A declaration
+        with neither field produces exactly the finding it did before.
+
+        Issue #11162 gives a numbered declaration the same machinery in the
+        numbered form: ``drawing_limits`` and a separately sourced
+        ``project_limits`` over each land's shorter (``land_width``) and longer
+        (``land_length``) extent and the edge-to-edge ``adjacent_gap`` of every
+        pair of lands that face each other, plus the same conditional
+        ``fab_edge_allowance_mm``.  The placed lands and gaps are checked
+        against each block and reported as separate records by origin, so a
+        manufacturer maximum and a project minimum on one dimension both
+        stand.  The pin-by-pin nominal comparison still runs and still decides
+        the copper check.
         """
         name = "assembly_smd_land_pattern"
         if self._pcb is None:
@@ -3710,6 +4359,7 @@ class PreflightChecker:
 
         preset_plots_paste = _smd_preset_plots_paste(self.manufacturer)
         findings: list[dict] = []
+        undeclared_multi_pad: list[str] = []
         for fp in self._pcb.footprints:
             if (
                 fp.dnp
@@ -3727,6 +4377,8 @@ class PreflightChecker:
                 or entry_pair[1].part.strip() in patterns_by_mpn
             )
             if len(copper_pads) != 2 and not has_applicable_pattern:
+                if len(copper_pads) > 2:
+                    undeclared_multi_pad.append(fp.reference)
                 continue
 
             mpn: str | None = None
@@ -3784,11 +4436,23 @@ class PreflightChecker:
             },
         }
 
+        coverage_note = ""
+        if undeclared_multi_pad:
+            data["undeclared_multi_pad_references"] = sorted(undeclared_multi_pad)
+            coverage_note = (
+                f"{len(undeclared_multi_pad)} multi-pad SMD component(s) "
+                "had no applicable land-pattern declaration"
+            )
+
         if not findings:
             return PreflightResult(
                 name=name,
                 status="OK",
-                message="No populated two-terminal SMD chips; SMD land-pattern check not applicable",
+                message=(
+                    f"No SMD land patterns assessed. {coverage_note}"
+                    if coverage_note
+                    else "No populated two-terminal SMD chips; SMD land-pattern check not applicable"
+                ),
                 data=data,
             )
 
@@ -3813,11 +4477,14 @@ class PreflightChecker:
             )
             status = "WARN"
         else:
+            scope = f"{len(findings)} assessed" if coverage_note else f"all {len(findings)}"
             message = (
-                f"SMD land pattern verified: all {len(findings)} {kind} "
-                "component(s) match declared drawings"
+                f"SMD land pattern verified: {scope} {kind} component(s) match declared drawings"
             )
             status = "OK"
+
+        if coverage_note:
+            message += f". {coverage_note}"
 
         lines = [
             _format_smd_land_pattern_finding(f) for f in sorted(findings, key=_smd_finding_sort_key)
@@ -3874,15 +4541,19 @@ class PreflightChecker:
         info = resolve_ordered_copper(self._pcb, self.manufacturer)
         status = info["status"]
         if status == "match":
-            return PreflightResult(
-                name="stackup_copper",
-                status="OK",
-                message=(
-                    f"Stackup copper matches the {self.manufacturer} order "
-                    f"(outer {_fmt_oz(info['ordered_outer_oz'])}, "
-                    f"inner {_fmt_oz(info['ordered_inner_oz'])})"
-                ),
+            message = (
+                f"Stackup copper matches the {self.manufacturer} order "
+                f"(outer {_fmt_oz(info['ordered_outer_oz'])}, "
+                f"inner {_fmt_oz(info['ordered_inner_oz'])})"
             )
+            if info.get("construction"):
+                # Issue #10925: name the recognised construction and the DFM
+                # entry the package's floors resolve to.
+                message += f"; construction {info['construction']}"
+                entry = (info.get("dfm_table") or {}).get("entry")
+                if entry:
+                    message += f", DFM entry {entry}"
+            return PreflightResult(name="stackup_copper", status="OK", message=message)
         if status == "mismatch":
             offered = "; ".join(
                 f"outer {_fmt_oz(o)} / inner {_fmt_oz(i)}" for o, i in info["profile_options"]
@@ -4652,6 +5323,7 @@ class PreflightChecker:
                     "lcsc": lcsc,
                     "refs": sorted(refs),
                     "per_board": len(refs),
+                    "min_order": part.min_order,
                     "stock": part.stock,
                     "verified": bool(part.stock_verified),
                     "source": part.stock_source,

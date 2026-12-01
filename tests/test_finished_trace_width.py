@@ -1054,3 +1054,363 @@ def test_cli_reports_order_gap_thresholds(tmp_path, monkeypatch, capsys):
     order.write_text(json.dumps({**_ORDER, "min_finished_gap_mm": -1}))
     assert main(args) == 2
     assert "min_finished_gap_mm" in capsys.readouterr().err
+
+
+# ---------------------------------------------------------------------------
+# Routed-edge tolerance: contracted perimeter (Issue #10929)
+# ---------------------------------------------------------------------------
+
+_EDGE = "<board edge>"
+_HV_STATE = {"SRC": 170}  # IEC 60664-1 PD2 IIIa basic: 2.0 mm creepage, 1.5 mm clearance
+
+
+def _edge_receipt(tmp_path, monkeypatch, order=_ORDER, *, mfr="jlcpcb", project=None):
+    from tests.creepage.fixtures import board_routed_edge_source
+
+    stub_kicad(monkeypatch)
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_routed_edge_source(track_x=102.311))
+    if project is not None:
+        (tmp_path / "project.kct").write_text(project)
+    from kicad_tools.creepage.finished_width import screen
+
+    return screen(board, mfr, order, {"run": _HV_STATE}, [["SRC", _EDGE]], allow_default_rules=True)
+
+
+def _edge_row(receipt, case):
+    (row,) = receipt["cases"][case]["states"]["run"]["pairs"]
+    return row
+
+
+def test_finished_width_screens_board_edge_against_contracted_perimeter(tmp_path, monkeypatch):
+    receipt = _edge_receipt(tmp_path, monkeypatch)
+    nominal, upper = (_edge_row(receipt, case) for case in ("nominal", "upper"))
+    # Artwork: both widths clear the 2.000 mm requirement.
+    assert (nominal["clearance_mm"], nominal["artwork_margin_mm"], nominal["artwork_pass"]) == (
+        2.061,
+        0.061,
+        True,
+    )
+    assert (upper["clearance_mm"], upper["artwork_margin_mm"], upper["artwork_pass"]) == (
+        2.011,
+        0.011,
+        True,
+    )
+    # The cnc_regular screen moves the routed edge 0.200 mm inward.
+    for row, expected in ((nominal, 1.861), (upper, 1.811)):
+        contracted = row["contracted_perimeter"]
+        assert (contracted["clearance_mm"], contracted["creepage_mm"]) == (expected, expected)
+        assert contracted["pass"] is False
+        assert row["pass"] is False
+    upper_contracted = upper["contracted_perimeter"]
+    assert upper_contracted["margin_mm"] == -0.189
+    assert upper["margin_mm"] == -0.189
+    assert (upper_contracted["witness"]["item_a"], upper_contracted["witness"]["item_b"]) == (
+        "segment:00000000-0000-0000-0000-0000000011a1",
+        "Edge.Cuts (contracted perimeter)",
+    )
+    assert upper_contracted["witness"]["point_a_mm"][0] - upper_contracted["witness"]["point_b_mm"][
+        0
+    ] == (pytest.approx(1.811))
+    assert receipt["cases"]["nominal"]["passed"] is False
+    assert receipt["cases"]["upper"]["passed"] is False
+    assert receipt["passed"] is False
+    assert receipt["process"]["outline"] == {
+        "process": "cnc_regular",
+        "dimensional_tolerance_mm": 0.2,
+        "displacement_assumption": "full_dimensional_tolerance_inward",
+        "inward_displacement_mm": 0.2,
+        "basis": "capability_page",
+        "source": "https://jlcpcb.com/capabilities/pcb-capabilities/",
+        "retrieved": "2026-11-30",
+    }
+    assert "contracted" in receipt["model"]["outline_scope"]
+    assert receipt["cases"]["upper"]["states"]["run"]["outline"]["process"] == "cnc_regular"
+
+
+def test_finished_width_precision_order_fails_with_a_smaller_shortfall(tmp_path, monkeypatch):
+    receipt = _edge_receipt(tmp_path, monkeypatch, {**_ORDER, "outline_process": "cnc_precision"})
+    upper = _edge_row(receipt, "upper")
+    assert upper["artwork_pass"] is True
+    assert (
+        upper["contracted_perimeter"]["clearance_mm"],
+        upper["contracted_perimeter"]["margin_mm"],
+    ) == (
+        1.911,
+        -0.089,
+    )
+    assert upper["pass"] is False
+    assert receipt["process"]["outline"]["process"] == "cnc_precision"
+    assert receipt["process"]["outline"]["inward_displacement_mm"] == 0.1
+
+
+_REGISTRATION_PROJECT = (
+    "requirements:\n"
+    "  manufacturing:\n"
+    "    target_fab: jlcpcb\n"
+    "    outline_process: cnc_regular\n"
+    "    copper_to_profile_registration_mm: 0.01\n"
+    "    copper_to_profile_registration_source: JLCPCB order 4815 registration note\n"
+)
+
+
+def test_project_registration_guarantee_passes_within_margin(tmp_path, monkeypatch):
+    receipt = _edge_receipt(tmp_path, monkeypatch, project=_REGISTRATION_PROJECT)
+    upper = _edge_row(receipt, "upper")
+    contracted = upper["contracted_perimeter"]
+    assert (contracted["clearance_mm"], contracted["margin_mm"], contracted["pass"]) == (
+        2.001,
+        0.001,
+        True,
+    )
+    assert upper["pass"] is True
+    assert receipt["passed"] is True
+    # The three concepts stay distinct: the published figure is still reported
+    # beside the guarantee that supersedes it.
+    assert receipt["process"]["outline"] == {
+        "process": "cnc_regular",
+        "dimensional_tolerance_mm": 0.2,
+        "displacement_assumption": "documented_registration_guarantee",
+        "inward_displacement_mm": 0.01,
+        "basis": "project_declared",
+        "source": "JLCPCB order 4815 registration note",
+        "retrieved": None,
+    }
+
+
+def test_order_registration_guarantee_and_tolerance_override_the_profile(tmp_path, monkeypatch):
+    registered = _edge_receipt(
+        tmp_path,
+        monkeypatch,
+        {
+            **_ORDER,
+            "copper_to_profile_registration_mm": 0.005,
+            "copper_to_profile_registration_source": "order 123 registration note",
+        },
+    )
+    contracted = _edge_row(registered, "upper")["contracted_perimeter"]
+    assert (contracted["clearance_mm"], contracted["pass"]) == (2.006, True)
+    assert registered["process"]["outline"]["basis"] == "order_confirmed"
+    assert registered["process"]["outline"]["retrieved"] == _ORDER["retrieved"]
+    assert registered["process"]["outline"]["source"] == "order 123 registration note"
+
+    tolerance = _edge_receipt(tmp_path, monkeypatch, {**_ORDER, "outline_tolerance_mm": 0.3})
+    contracted = _edge_row(tolerance, "upper")["contracted_perimeter"]
+    assert (contracted["clearance_mm"], contracted["pass"]) == (pytest.approx(1.711), False)
+    assert tolerance["process"]["outline"]["dimensional_tolerance_mm"] == 0.3
+    assert tolerance["process"]["outline"]["displacement_assumption"] == (
+        "full_dimensional_tolerance_inward"
+    )
+
+
+def test_conductor_only_screen_keeps_artwork_only_rows(tmp_path, monkeypatch):
+    from kicad_tools.creepage.finished_width import screen
+
+    stub_kicad(monkeypatch)
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text(4.5, 6))  # 0.6 mm RAIL/RETURN gap at the upper width
+    pairs = [["RAIL", "RETURN"]]
+    receipt = screen(
+        board, "jlcpcb", _ORDER, {"on": {"RAIL": 12, "RETURN": 0}}, pairs, allow_default_rules=True
+    )
+    assert "outline" not in receipt["process"]
+    assert "outline_scope" not in receipt["model"]
+    for case in receipt["cases"].values():
+        for row in case["states"]["on"]["pairs"]:
+            assert row["pass"] is True
+            assert "contracted_perimeter" not in row
+            assert "artwork_margin_mm" not in row
+        assert case["passed"] is True
+    # A project that declares an outline process is not even consulted.
+    (tmp_path / "project.kct").write_text(_REGISTRATION_PROJECT)
+    again = screen(
+        board, "jlcpcb", _ORDER, {"on": {"RAIL": 12, "RETURN": 0}}, pairs, allow_default_rules=True
+    )
+    assert again["cases"] == receipt["cases"]
+
+
+def test_board_edge_screen_fails_closed_without_outline_provenance(tmp_path, monkeypatch):
+    order = {**_ORDER, "manufacturer": "oshpark"}
+    with pytest.raises(ValueError, match="No verified outline tolerance for oshpark"):
+        _edge_receipt(tmp_path, monkeypatch, order, mfr="oshpark")
+    bad_project = _REGISTRATION_PROJECT.replace(
+        "    copper_to_profile_registration_source: JLCPCB order 4815 registration note\n", ""
+    )
+    with pytest.raises(ValueError, match="copper_to_profile_registration_source"):
+        _edge_receipt(tmp_path, monkeypatch, project=bad_project)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"outline_process": "laser"},
+        {"outline_tolerance_mm": -0.1},
+        {"outline_tolerance_mm": True},
+        {"outline_tolerance_mm": float("nan")},
+        {"copper_to_profile_registration_mm": -0.01},
+        {"copper_to_profile_registration_mm": 0.01},  # no registration source
+        {"copper_to_profile_registration_mm": 0.01, "outline_tolerance_mm": 0.1},
+        {"copper_to_profile_registration_source": "note"},  # no registration figure
+    ],
+)
+def test_invalid_order_outline_fields_fail_closed(change):
+    from kicad_tools.creepage.finished_width import upper_bound
+
+    with pytest.raises(ValueError):
+        upper_bound("jlcpcb", {**_ORDER, **change})
+
+
+def test_order_outline_process_alone_is_accepted():
+    from kicad_tools.creepage.finished_width import upper_bound
+
+    assert upper_bound("jlcpcb", {**_ORDER, "outline_process": "vcut"})["outline_process"] == "vcut"
+    with pytest.raises(ValueError, match="Unsupported upper-bound order fields"):
+        upper_bound("jlcpcb", {**_ORDER, "outline_tolerance": 0.2})
+
+
+def test_cli_screens_board_edge_against_contracted_perimeter(tmp_path, monkeypatch, capsys):
+    from kicad_tools.cli import main
+    from tests.creepage.fixtures import board_routed_edge_source
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_routed_edge_source(track_x=102.311))
+    state = tmp_path / "state.json"
+    state.write_text(json.dumps(_HV_STATE))
+    stub_kicad(monkeypatch)
+    args = [
+        "finished-width",
+        str(board),
+        "--allow-default-rules",
+        "--state",
+        f"run={state}",
+        "--pair",
+        "SRC",
+        _EDGE,
+    ]
+    assert main(args) == 1
+    data = json.loads(capsys.readouterr().out)
+    row = _edge_row(data, "upper")
+    assert (row["clearance_mm"], row["contracted_perimeter"]["clearance_mm"]) == (2.011, 1.811)
+    assert data["process"]["outline"]["process"] == "cnc_regular"
+    precision = tmp_path / "order.json"
+    precision.write_text(json.dumps({**_ORDER, "outline_process": "cnc_precision"}))
+    assert main([*args, "--order", str(precision)]) == 1
+    row = _edge_row(json.loads(capsys.readouterr().out), "upper")
+    assert (
+        row["contracted_perimeter"]["clearance_mm"],
+        row["contracted_perimeter"]["margin_mm"],
+    ) == (
+        1.911,
+        -0.089,
+    )
+
+
+def test_outline_tolerances_are_published_for_both_jlcpcb_profiles():
+    from kicad_tools.manufacturers.base import (
+        OUTLINE_PROCESSES,
+        load_outline_tolerances,
+    )
+
+    source = "https://jlcpcb.com/capabilities/pcb-capabilities/"
+    for profile in ("jlcpcb", "jlcpcb_tier1"):
+        table = load_outline_tolerances(profile)
+        assert table is not None and set(table) == set(OUTLINE_PROCESSES)
+        for process, figure in (("cnc_regular", 0.2), ("cnc_precision", 0.1), ("vcut", 0.4)):
+            assert table[process].to_dict() == {
+                "process": process,
+                "dimensional_tolerance_mm": figure,
+                "basis": "capability_page",
+                "source": source,
+                "retrieved": "2026-11-30",
+            }
+    # A profile without verified outline data records none, never a borrowed figure.
+    assert load_outline_tolerances("oshpark") is None
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        {"dimensional_tolerance_mm": -0.1},
+        {"dimensional_tolerance_mm": True},
+        {"dimensional_tolerance_mm": float("inf")},
+        {"dimensional_tolerance_mm": "0.2"},
+        {},
+        {"dimensional_tolerance_mm": 0.2, "basis": "wiki"},
+        {"dimensional_tolerance_mm": 0.2, "source": " "},
+        {"dimensional_tolerance_mm": 0.2, "retrieved": "2026-11-30T00:00"},
+        {"dimensional_tolerance_mm": 0.2, "retrieved": 20261130},
+        {"dimensional_tolerance_mm": 0.2, "tolerance": 0.2},
+    ],
+)
+def test_invalid_outline_profile_declarations_fail_closed(entry, tmp_path, monkeypatch):
+    from kicad_tools.manufacturers import base
+
+    monkeypatch.setattr(base, "_DATA_DIR", tmp_path)
+    (tmp_path / "fab.yaml").write_text(
+        json.dumps({"outline_tolerances": {"cnc_regular": {"source": "fab", **entry}}})
+    )
+    with pytest.raises(ValueError, match="cnc_regular"):
+        base.load_outline_tolerances("fab")
+
+
+@pytest.mark.parametrize(
+    ("block", "message"),
+    [
+        ([], "mapping keyed by process"),
+        (
+            {
+                "laser": {
+                    "dimensional_tolerance_mm": 0.2,
+                    "source": "fab",
+                    "retrieved": "2026-11-30",
+                }
+            },
+            "laser",
+        ),
+        ({"cnc_regular": 0.2}, "must be an object"),
+    ],
+)
+def test_malformed_outline_tolerances_block_fails_closed(tmp_path, monkeypatch, block, message):
+    from kicad_tools.manufacturers import base
+
+    monkeypatch.setattr(base, "_DATA_DIR", tmp_path)
+    (tmp_path / "fab.yaml").write_text(json.dumps({"outline_tolerances": block}))
+    with pytest.raises(ValueError, match=message):
+        base.load_outline_tolerances("fab")
+
+
+@pytest.mark.parametrize(
+    ("track_x", "slot_left_x", "artwork", "contracted", "passes"),
+    [
+        (110.3, 112.65, 2.05, 9.8, True),  # interior slot farther from the perimeter
+        (102.35, 104.7, 2.05, 1.85, False),  # equal slot and perimeter gaps
+        (102.35, 103.49, 0.84, 1.85, False),  # closer slot, failing perimeter
+    ],
+)
+def test_finished_width_keeps_the_interior_slot_distinct_at_the_upper_width(
+    tmp_path, monkeypatch, track_x, slot_left_x, artwork, contracted, passes
+):
+    from tests.creepage.fixtures import board_routed_edge_source
+
+    stub_kicad(monkeypatch)
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_routed_edge_source(track_x=track_x, slot_left_x=slot_left_x))
+    from kicad_tools.creepage.finished_width import screen
+
+    receipt = screen(
+        board, "jlcpcb", None, {"run": _HV_STATE}, [["SRC", _EDGE]], allow_default_rules=True
+    )
+    row = _edge_row(receipt, "upper")
+    # The artwork row names the nearer contour (the slot when it is closer);
+    # the contracted block measures the outer profile alone at x = 100.2.
+    assert (row["clearance_mm"], row["witness"]["external_perimeter_clearance_mm"]) == (
+        artwork,
+        10.0 if track_x == 110.3 else 2.05,
+    )
+    block = row["contracted_perimeter"]
+    assert (block["clearance_mm"], block["creepage_mm"]) == (contracted, contracted)
+    assert block["pass"] is passes
+    assert block["margin_mm"] == pytest.approx(contracted - 2.0)
+    assert block["witness"]["point_b_mm"][0] == 0.2  # board-relative: x = 100.2 on the sheet
+    assert row["pass"] is (artwork >= 2.0 and passes)
+    assert receipt["passed"] is (artwork >= 2.0 and passes)

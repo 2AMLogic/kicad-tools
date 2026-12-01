@@ -308,6 +308,31 @@ class SessionManager:
 _session_manager = SessionManager()
 
 
+def _violation_detail(violation) -> DRCViolationDetail:
+    """Build the MCP view of one ``kicad_tools.drc.incremental.Violation``.
+
+    ``Violation`` carries no ``id``; its identity is ``(rule_id, location,
+    items)`` -- the fields its ``__hash__``/``__eq__`` compare -- so the id is
+    formatted from exactly those. A violation reported as new and later as
+    resolved therefore keeps one id across both lists.
+
+    Args:
+        violation: A ``Violation`` from a ``DRCDelta``
+
+    Returns:
+        DRCViolationDetail for the MCP response
+    """
+    x, y = violation.location
+    return DRCViolationDetail(
+        id=f"{violation.rule_id}@{x:.3f},{y:.3f}|{','.join(violation.items)}",
+        type=violation.rule_id,
+        severity=violation.severity or "error",
+        message=violation.message,
+        components=list(violation.items) if violation.items else [],
+        location=violation.location,
+    )
+
+
 def _convert_drc_delta(drc_delta) -> DRCDeltaInfo | None:
     """Convert internal DRCDelta to MCP DRCDeltaInfo type.
 
@@ -321,29 +346,9 @@ def _convert_drc_delta(drc_delta) -> DRCDeltaInfo | None:
         return None
 
     # Convert violations to MCP format
-    new_violations = [
-        DRCViolationDetail(
-            id=v.id,
-            type=v.rule_id,
-            severity=v.severity or "error",
-            message=v.message,
-            components=list(v.items) if v.items else [],
-            location=v.location,
-        )
-        for v in drc_delta.new_violations
-    ]
+    new_violations = [_violation_detail(v) for v in drc_delta.new_violations]
 
-    resolved_violations = [
-        DRCViolationDetail(
-            id=v.id,
-            type=v.rule_id,
-            severity=v.severity or "error",
-            message=v.message,
-            components=list(v.items) if v.items else [],
-            location=v.location,
-        )
-        for v in drc_delta.resolved_violations
-    ]
+    resolved_violations = [_violation_detail(v) for v in drc_delta.resolved_violations]
 
     # Calculate delta string - note: total_violations is set to 0 as delta doesn't track total
     # Use session_status for accurate total counts
@@ -669,39 +674,40 @@ def undo_move(session_id: str) -> UndoResult:
 
     session = metadata.session
 
-    if not session.pending_moves:
+    with session._lock:
+        if not session.pending_moves:
+            return UndoResult(
+                success=False,
+                error_message="No moves to undo",
+            )
+
+        # Get the move that will be undone to report restored position
+        last_move = session.pending_moves[-1]
+
+        if not session.undo():
+            return UndoResult(
+                success=False,
+                error_message="Failed to undo move",
+            )
+
+        # Get restored component position
+        comp_pos = session.get_component_position(last_move.ref)
+        restored_component = None
+        if comp_pos:
+            restored_component = ComponentPosition(
+                ref=comp_pos["ref"],
+                x=comp_pos["x"],
+                y=comp_pos["y"],
+                rotation=comp_pos["rotation"],
+                fixed=comp_pos["fixed"],
+            )
+
         return UndoResult(
-            success=False,
-            error_message="No moves to undo",
+            success=True,
+            restored_component=restored_component,
+            pending_moves=len(session.pending_moves),
+            current_score=session._compute_score(),
         )
-
-    # Get the move that will be undone to report restored position
-    last_move = session.pending_moves[-1]
-
-    if not session.undo():
-        return UndoResult(
-            success=False,
-            error_message="Failed to undo move",
-        )
-
-    # Get restored component position
-    comp_pos = session.get_component_position(last_move.ref)
-    restored_component = None
-    if comp_pos:
-        restored_component = ComponentPosition(
-            ref=comp_pos["ref"],
-            x=comp_pos["x"],
-            y=comp_pos["y"],
-            rotation=comp_pos["rotation"],
-            fixed=comp_pos["fixed"],
-        )
-
-    return UndoResult(
-        success=True,
-        restored_component=restored_component,
-        pending_moves=len(session.pending_moves),
-        current_score=session._compute_score(),
-    )
 
 
 def commit_session(
@@ -729,20 +735,22 @@ def commit_session(
 
     session = metadata.session
     initial_score = metadata.initial_score
-    moves_count = len(session.pending_moves)
-    moved_refs = [m.ref for m in session.pending_moves]
 
     try:
-        # Commit changes to PCB object
-        pcb = session.commit()
+        with session._lock:
+            moves_count = len(session.pending_moves)
+            moved_refs = [m.ref for m in session.pending_moves]
 
-        # Determine output path
-        save_path = output_path or metadata.pcb_path
+            # Commit changes to PCB object
+            pcb = session.commit()
 
-        # Save to file
-        pcb.save(save_path)
+            # Determine output path
+            save_path = output_path or metadata.pcb_path
 
-        final_score = session._compute_score()
+            # Save to file
+            pcb.save(save_path)
+
+            final_score = session._compute_score()
 
         # Close session
         _session_manager.close(session_id)
@@ -785,10 +793,12 @@ def rollback_session(session_id: str) -> RollbackResult:
         )
 
     session = metadata.session
-    moves_count = len(session.pending_moves)
 
-    # Rollback changes
-    session.rollback()
+    with session._lock:
+        moves_count = len(session.pending_moves)
+
+        # Rollback changes
+        session.rollback()
 
     # Close session
     _session_manager.close(session_id)
@@ -821,8 +831,9 @@ def session_status(session_id: str) -> SessionStatusResult:
         )
 
     session = metadata.session
-    status = session.get_status()
-    drc_summary_data = session.get_drc_summary()
+    with session._lock:
+        status = session.get_status()
+        drc_summary_data = session.get_drc_summary()
 
     # Convert DRC summary to MCP type
     drc_summary = DRCSummary(
