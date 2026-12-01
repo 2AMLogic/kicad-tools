@@ -50,6 +50,14 @@ rules and at the run's own width.  The first approach that clears the slot and
 passes the referee is kept; when none does, the original run is put back and
 the reason says why the reroute failed.
 
+That search also keeps the pour's clearance (Issue #11071).  The tracks the
+run slots a pour with are floored at the pair's own fill threshold -- not the
+netclass clearance, which only re-creates the slot -- and an approach that
+would run beside any track for longer than that threshold is refused whether
+or not one of its segments is parallel to it: an alternating sequence of short
+diagonals clears the parallel-track detector and still excludes the pour.
+Each track so met joins the floors and the junction is searched again.
+
 Issue #11094: clearing the slot census is no evidence that the pour returned.
 A referee that accepts a ``goal`` keyword is told, for a spread, a reroute or
 a bus re-pitch, the gaps the edit means to fill (:class:`PourSlotGap`), so it
@@ -65,6 +73,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
+from kicad_tools.router.link_router import LinkRouteRules
 from kicad_tools.router.quantize import (
     ANGLE_TOL_DEG,
     _is_quantum_aligned,
@@ -72,8 +81,10 @@ from kicad_tools.router.quantize import (
     off_angle_degrees,
 )
 from kicad_tools.validate.rules.pour_slot import (
+    PAD_COVER_TOL_MM,
     PourSlotClearances,
     PourSlotPair,
+    _same_net_land,
     iter_pour_slot_pairs,
 )
 
@@ -87,6 +98,17 @@ _TOL = 1e-3
 #: referee.  Each is one kicad-cli run on a real board, so a run no approach
 #: can repair stays bounded.
 _REROUTE_REFEREE_TRIES = 3
+#: Issue #11071: samples per mm along a candidate approach when measuring how
+#: far of a foreign track it runs beside.
+_ALONGSIDE_STEP_MM = 0.05
+_ALONGSIDE_ON_LINE_TOL_MM = 1e-9  # a projected point is off its line by float noise
+#: Issue #11071: times a junction is searched again with a further track
+#: floored, after an approach cleared the slot tracks and ran beside another.
+_REROUTE_FLOOR_TRIES = 2
+#: Issue #11071: slack (mm) over a track's half width at which an approach that
+#: misses the cut run's far junction still counts as reaching it; KiCad's own
+#: dangling test arbitrates the boundary.
+_STRAND_MARGIN_MM = 0.01
 
 #: ``referee(pcb)`` -> ``{category: count}`` or ``None`` when it cannot run.
 #: Issue #11094: a referee that accepts a ``goal`` keyword is passed one for
@@ -740,21 +762,60 @@ def _pad_end(pcb: Any, mover: Any) -> tuple[str, str] | None:
     return None
 
 
+def _track_copper(seg: Any) -> Any:
+    """A track's copper, as :func:`_build_model` hands it to the link router."""
+    from shapely.geometry import LineString
+
+    return LineString([seg.start, seg.end]).buffer(seg.width / 2)
+
+
+@dataclass(frozen=True)
+class _SlotFloorRules(LinkRouteRules):
+    """Link rules that also keep an approach a fill threshold from named tracks.
+
+    Issue #11071.  ``slot_floors`` are ``(copper, layer, edge gap)`` triples:
+    a foreign track whose copper on ``layer`` is ``copper`` is cleared by at
+    least ``edge gap``, over the project rules.  The pour-slot repair floors
+    every track the pad-ended run slots a pour with at that pair's threshold,
+    so the search offers approaches that leave a fillable strip beside the
+    track instead of ones the slot detector rejects again.
+    """
+
+    slot_floors: tuple[tuple[Any, str, float], ...] = ()
+
+    def clearance_parts(
+        self,
+        link_net_name: str,
+        net_number: int,
+        layer: str,
+        geom: Any,
+        item: Any = None,
+        moving: str = "Track",
+    ) -> list[tuple[Any, float]]:
+        parts = super().clearance_parts(link_net_name, net_number, layer, geom, item, moving)
+        if moving != "Track" or item is None or item.is_pad:
+            return parts
+        for copper, copper_layer, floor in self.slot_floors:
+            if copper_layer == layer and copper.bounds == geom.bounds and copper.equals(geom):
+                return [(part, max(c, floor)) for part, c in parts]
+        return parts
+
+
 def _reroute_rules(
     pcb: Any, mover: Any, pair: PourSlotPair, clearances: PourSlotClearances | None
-) -> Any:
+) -> _SlotFloorRules:
     """Link rules for a replacement approach: the run's width under the project rules.
 
     With project rules every foreign item keeps its own resolved clearance
     (``LinkRouteRules.clearance_parts``); the floor is the run's netclass
     clearance.  A bare netclass map, or nothing, falls back to the pair's own
-    conservative track-to-zone clearance.
+    conservative track-to-zone clearance.  The rules carry no slot floor;
+    :func:`_reroute_pad_run` sets ``slot_floors`` per search.
     """
     from kicad_tools.router.board_clearance_rules import BoardClearanceRules
-    from kicad_tools.router.link_router import LinkRouteRules
 
     if isinstance(clearances, BoardClearanceRules):
-        return LinkRouteRules(
+        return _SlotFloorRules(
             trace_width=mover.width,
             clearance=clearances.class_clearance_of(mover.net_name),
             board_rules=clearances,
@@ -763,7 +824,98 @@ def _reroute_rules(
     floor = pair.clearance
     if clearances:
         floor = max(floor, clearances.get(mover.net_name, 0.0) or 0.0)
-    return LinkRouteRules(trace_width=mover.width, clearance=floor)
+    return _SlotFloorRules(trace_width=mover.width, clearance=floor)
+
+
+def _alongside_runs(
+    segments: list[tuple[float, float, float, float, str]],
+    width: float,
+    layer: str,
+    own_land: Any,
+    foreign: list[tuple[Any, Any, Any, Any]],
+    floor: float,
+) -> list[tuple[Any, float]]:
+    """Foreign tracks a candidate approach runs beside too closely for the pour to fill.
+
+    Issue #11071.  ``foreign`` holds ``(segment, copper, centreline, land)`` per
+    other-net track on ``layer``, ``land`` being that net's pad copper there
+    (``None`` when it has none); ``own_land`` is the approach net's.  The
+    approach's centreline is sampled every ``_ALONGSIDE_STEP_MM``.  A sample
+    counts where its copper leaves ``own_land``, its edge is less than
+    ``floor`` from the track's copper, and the nearest point of the track's
+    centreline lies outside the track's own land -- the exposed run the slot
+    detector judges.  Returns ``(segment, span)`` for every track of which the
+    counted samples cover more than ``floor`` of length: a channel whatever
+    direction the approach's segments take, which an alternating sequence of
+    short diagonals leaves without a parallel segment for the detector to
+    flag.  A pass around a track's end covers none of its length.
+    """
+    import shapely  # type: ignore[import-untyped]
+    from shapely.geometry import LineString, Point
+    from shapely.ops import nearest_points  # type: ignore[import-untyped]
+
+    half = width / 2
+    own = None if own_land is None else own_land.buffer(-PAD_COVER_TOL_MM)
+    if own is not None and own.is_empty:
+        own = None
+    samples: list[tuple[int, tuple[float, float]]] = []  # (ordinal, point) per exposed sample
+    ordinal = 0
+    for x1, y1, x2, y2, seg_layer in segments:
+        if seg_layer != layer:
+            continue
+        steps = max(1, math.ceil(math.hypot(x2 - x1, y2 - y1) / _ALONGSIDE_STEP_MM))
+        for k in range(steps + 1):
+            ordinal += 1
+            point = (x1 + (x2 - x1) * k / steps, y1 + (y2 - y1) * k / steps)
+            if own is not None and own.covers(Point(point).buffer(half)):
+                continue
+            samples.append((ordinal, point))
+    if len(samples) < 2:
+        return []
+    centre = LineString([point for _o, point in samples])
+    runs: list[tuple[Any, float]] = []
+    for seg, copper, line, land in foreign:
+        if copper.distance(centre) - half > floor + _ALONGSIDE_STEP_MM:
+            continue
+        exposed = line if land is None else line.difference(land.buffer(-PAD_COVER_TOL_MM))
+        if exposed.is_empty:
+            continue
+        shapely.prepare(exposed)
+        shapely.prepare(copper)
+        ux, uy = _unit(seg)
+        spans: list[list[float]] = []  # [low, high] along the track per run of adjacent samples
+        last = -2
+        for ordinal, point in samples:
+            probe = Point(point)
+            # The detector's own bound: a gap of the threshold itself still fills.
+            if copper.distance(probe) - half >= floor - 1e-6:
+                last = -2
+                continue
+            near = nearest_points(line, probe)[0]
+            # ``near`` is a projection onto ``line``, off it by float noise, so
+            # ``covers`` would drop it for any track not exactly collinear in
+            # float and measure 0 mm; test within a tolerance (#11071).
+            if not exposed.dwithin(near, _ALONGSIDE_ON_LINE_TOL_MM):
+                last = -2
+                continue
+            t = (near.x - seg.start[0]) * ux + (near.y - seg.start[1]) * uy
+            if ordinal != last + 1:
+                spans.append([t, t])
+            else:
+                spans[-1][0] = min(spans[-1][0], t)
+                spans[-1][1] = max(spans[-1][1], t)
+            last = ordinal
+        covered, open_low, open_high = 0.0, math.nan, math.nan
+        for low, high in sorted(spans):
+            if math.isnan(open_high) or low > open_high:
+                covered += 0.0 if math.isnan(open_high) else open_high - open_low
+                open_low, open_high = low, high
+            else:
+                open_high = max(open_high, high)
+        covered += 0.0 if math.isnan(open_high) else open_high - open_low
+        if covered > floor:
+            runs.append((seg, covered))
+    return runs
 
 
 def _add_approach(
@@ -808,6 +960,17 @@ def _reroute_pad_run(
     clears the slot and is no worse under the referee is kept; every other
     is undone, and when none passes the original run is put back untouched.
 
+    Issue #11071.  The search clears every track the run slots a pour with by
+    that pair's fill threshold, not the netclass clearance alone, so the
+    approaches it offers leave a strip the pour can fill.  A junction that
+    floor leaves unreachable is searched once more under the project rules
+    alone: a pad wedged between the slot track and its neighbours has no
+    floor-legal cell to start from, yet an oblique exit still fills the pour
+    beside the track.  Either way an approach that would run beside any
+    track for longer than the threshold (:func:`_alongside_runs`) is refused
+    whatever its segments' directions; that track joins the floors and the
+    junction is searched again.  The reason names what was refused.
+
     Returns ``([(mover, added)], score, report)`` for an accepted edit,
     ``(None, None, reason)`` when nothing passed, or ``(None, None, None)``
     when the run does not end inside a same-net pad and nothing was tried.
@@ -815,11 +978,10 @@ def _reroute_pad_run(
     from copy import deepcopy
     from dataclasses import replace
 
-    from shapely.geometry import Point
+    from shapely.geometry import LineString, Point
 
     from kicad_tools.router.link_router import (
         _JUNCTION_DIGITS,
-        _JUNCTION_END_TOL,
         LinkTerminal,
         _build_model,
         _holds,
@@ -902,38 +1064,71 @@ def _reroute_pad_run(
         allowed_layers=[layer],
         pad_areas=pad_areas,
     )
-    reached = 0
-    refereed = 0
-    referee_reason = None
-    for _dist, seg, raw in sites:
-        # The junction as the writer stores it: on the host's own end when it
-        # is one, else the nearest file-representable point on its centreline.
-        site = (round(raw[0], 2), round(raw[1], 2))
-        digits = 2
-        for end in (seg.start, seg.end):
-            if math.dist(site, end) <= _JUNCTION_END_TOL:
-                site = end
-                break
-        if not _holds(site, seg.start, seg.end, origin):
-            digits = _JUNCTION_DIGITS
-            site = _native_junction(raw, seg, origin)
-        if not _holds(site, seg.start, seg.end, origin):
+
+    # Issue #11071: every track the run slots a pour with is cleared by the
+    # pair's fill threshold plus the spread margin, in the search and in the
+    # check below alike: a strip exactly at the threshold is still dropped by
+    # the fill on Board 03.  The land is the detector's own (a track under
+    # same-net pad copper adds nothing to the pour's view).
+    floor = pair.threshold + SPREAD_MARGIN_MM
+    mover_key = _seg_key(mover)
+    floors: dict[tuple, tuple[Any, str, float]] = {}
+    for p in current:
+        if mover_key not in (_seg_key(p.first), _seg_key(p.second)):
             continue
+        other = p.second if _seg_key(p.first) == mover_key else p.first
+        floors.setdefault(_seg_key(other), (_track_copper(other), layer, floor))
+    pad_land = _same_net_land(trial, [layer], {layer: []})
+    foreign: list[tuple[Any, Any, Any, Any]] = []
+    seen: set[tuple] = set()
+    for s in trial.segments:
+        if s.layer != layer or s.net_number == net_number or _seg_key(s) in seen:
+            continue
+        seen.add(_seg_key(s))
+        foreign.append(
+            (s, _track_copper(s), LineString([s.start, s.end]), pad_land.get((layer, s.net_number)))
+        )
+    own_land = pad_land.get((layer, net_number))
+
+    # The cut run's far end.  When exactly one same-net track met it there, that
+    # track's end is held by the approach alone: KiCad joins a track end only
+    # where another track's copper overlaps its cap, and reports it dangling
+    # otherwise, so an approach that leaves it bare is not offered.
+    far = mover.end if source.layers[layer].covers(Point(mover.start)) else mover.start
+    held = [
+        s
+        for s in trial.segments
+        if s.net_number == net_number
+        and s.layer == layer
+        and (_near(s.start, far) or _near(s.end, far))
+    ]
+    orphan = (
+        held[0]
+        if len(held) == 1
+        and not any(v.net_number == net_number and _near(v.position, far) for v in trial.vias)
+        # A far end on a same-net pad is held by that pad, not by the approach.
+        and not (own_land is not None and own_land.covers(Point(far)))
+        else None
+    )
+
+    def search(site: tuple, digits: int, floored: bool) -> tuple[Any, list, bool]:
+        """One approach to ``site``, the tracks it would run beside, and whether it strands ``orphan``."""
         goal = LinkTerminal(f"junction {layer}", site, {layer: Point(site)})
+        attempt = replace(rules, slot_floors=tuple(floors.values())) if floored else rules
         route = route_link(
             trial,
             net_number,
             net_name,
             source,
             goal,
-            rules,
+            attempt,
             model=model,
             allowed_layers=[layer],
             grid_anchor=site,
             grid_digits=digits,
         )
         if route is None or not route.segments or route.segments[-1][2:] != (*site, layer):
-            continue
+            return None, [], False
         # Commit the collapsed geometry (collinear runs and grid staircases
         # merged) when an exact re-check keeps it legal, as ``kct route-link``
         # does; otherwise keep the raw route.
@@ -942,50 +1137,114 @@ def _reroute_pad_run(
             collapsed.segments != route.segments
             and collapsed.segments
             and collapsed.segments[-1][2:] == (*site, layer)
-            and route_clears_floors(collapsed, model, rules)
+            and route_clears_floors(collapsed, model, attempt)
         ):
             route = collapsed
         x, y, _x2, _y2, first = route.segments[0]
         if not source.layers.get(first, Point()).covers(Point((x, y))):
-            continue  # must bond inside the pad, not beside it
-        added = _add_approach(trial, route.segments, mover)
-        reached += 1
-        if not _reduces_slots(current, _slots(trial, clearances)):
-            trial.remove_segments(added)
-            continue
-        score = _referee_score(referee, trial, (gap,))
-        if score is not None and _no_worse(score, baseline):
-            length = sum(math.hypot(x2 - x1, y2 - y1) for x1, y1, x2, y2, _ in route.segments)
-            added = _add_approach(pcb, route.segments, mover)
-            pcb.remove_segments([mover])
-            return (
-                [(mover, added)],
-                score,
-                (
-                    f"{net_name} approach to {ref}.{number} rerouted: {len(added)} segment(s), "
-                    f"{length:.2f} mm, joined {net_name} copper at ({site[0]:.2f}, {site[1]:.2f})"
-                ),
-            )
-        trial.remove_segments(added)
-        refereed += 1
-        referee_reason = (
-            _regressed_reason(score, baseline)
-            if score is not None
-            else "referee unavailable for candidate"
+            return None, [], False  # must bond inside the pad, not beside it
+        strands = orphan is not None and all(
+            LineString([(x1, y1), (x2, y2)]).buffer(mover.width / 2).distance(Point(far))
+            > orphan.width / 2 + _STRAND_MARGIN_MM
+            for x1, y1, x2, y2, _ in route.segments
         )
+        return (
+            route,
+            _alongside_runs(route.segments, mover.width, layer, own_land, foreign, floor),
+            strands,
+        )
+
+    reached: set[tuple] = set()
+    refereed = 0
+    referee_reason = None
+    beside_notes: list[str] = []
+    stranded = False
+    for _dist, seg, raw in sites:
+        # The junction as the 2-decimal route grid stores it.  A host end is
+        # already that point once the board origin's float noise is rounded
+        # off; snapping the raw end back in left the goal between grid cells
+        # and silently cost the junction (Issue #11071).
+        site = (round(raw[0], 2), round(raw[1], 2))
+        digits = 2
+        if not _holds(site, seg.start, seg.end, origin):
+            digits = _JUNCTION_DIGITS
+            site = _native_junction(raw, seg, origin)
+        if not _holds(site, seg.start, seg.end, origin):
+            continue
+        floored = search(site, digits, True)
+        for _ in range(_REROUTE_FLOOR_TRIES):
+            if floored[0] is None or not floored[1]:
+                break
+            beside_notes.extend(f"{other.net_name} for {span:.2f} mm" for other, span in floored[1])
+            met = [other for other, _span in floored[1] if _seg_key(other) not in floors]
+            if not met:
+                break
+            for other in met:
+                floors[_seg_key(other)] = (_track_copper(other), layer, floor)
+            floored = search(site, digits, True)
+
+        # The project rules alone are the second offer for a junction, searched
+        # only when the floored approach is not taken: a pad wedged between the
+        # slot track and its neighbours has no floor-legal cell to start from,
+        # yet an oblique exit still fills the pour beside the track.  The
+        # detector, the floor check and the referee judge it.
+        def offers() -> Any:
+            yield floored
+            yield search(site, digits, False)
+
+        for route, beside, strands in offers():
+            if route is None:
+                continue
+            if beside:
+                beside_notes.extend(f"{other.net_name} for {span:.2f} mm" for other, span in beside)
+                continue
+            if strands:
+                stranded = True
+                continue
+            reached.add(site)
+            added = _add_approach(trial, route.segments, mover)
+            if not _reduces_slots(current, _slots(trial, clearances)):
+                trial.remove_segments(added)
+                continue
+            score = _referee_score(referee, trial, (gap,))
+            if score is not None and _no_worse(score, baseline):
+                length = sum(math.hypot(x2 - x1, y2 - y1) for x1, y1, x2, y2, _ in route.segments)
+                added = _add_approach(pcb, route.segments, mover)
+                pcb.remove_segments([mover])
+                return (
+                    [(mover, added)],
+                    score,
+                    (
+                        f"{net_name} approach to {ref}.{number} rerouted: {len(added)} segment(s), "
+                        f"{length:.2f} mm, joined {net_name} copper at ({site[0]:.2f}, {site[1]:.2f})"
+                    ),
+                )
+            trial.remove_segments(added)
+            refereed += 1
+            referee_reason = (
+                _regressed_reason(score, baseline)
+                if score is not None
+                else "referee unavailable for candidate"
+            )
+            if refereed >= _REROUTE_REFEREE_TRIES:
+                break
         if refereed >= _REROUTE_REFEREE_TRIES:
             break
     if referee_reason is not None:
         return None, None, referee_reason
     if reached:
-        return (
-            None,
-            None,
-            f"no slot-free approach found (reached {reached} of {len(sites)} offered)",
-        )
-    if sites:
-        return None, None, f"no routable approach to the offered junctions ({len(sites)} tried)"
-    return None, None, "no same-net track outside every pad to join"
+        reason = f"no slot-free approach found (reached {len(reached)} of {len(sites)} offered)"
+    elif sites and (beside_notes or stranded):
+        reason = f"no approach clears the slot ({len(sites)} junction(s) offered)"
+    elif sites:
+        reason = f"no routable approach to the offered junctions ({len(sites)} tried)"
+    else:
+        reason = "no same-net track outside every pad to join"
+    if beside_notes:
+        reason += "; would run beside " + ", ".join(dict.fromkeys(beside_notes))
+    if stranded:
+        reason += f"; would leave the {net_name} track at ({far[0]:.2f}, {far[1]:.2f}) dangling"
+    return None, None, reason
 
 
 def cleanup_pour_slots(
