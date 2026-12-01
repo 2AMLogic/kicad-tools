@@ -156,6 +156,54 @@ def test_translate_moves_all_tail_vertices(tmp_path):
         check_wire_records(tmp_path / "wire.json", [wire])
 
 
+def test_merge_wires_keeps_declared_lands_and_tails():
+    # `lands` are as drawing-sourced as `formed_tails`, so a regenerating
+    # copper scan must carry both over (Issue #11340).
+    anchors = [point(125, 85), point(155, 85)]
+    declared = {
+        "net": NET,
+        "layer": "B.Cu",
+        "leg_start": anchors[0],
+        "leg_end": anchors[1],
+        "anchors": anchors,
+        "formed_tails": [
+            {
+                "layer": "F.Cu",
+                "terminal": {"ref": "WR1", "pad": "1"},
+                "land": {"ref": "WR1", "pad": "3"},
+                "polyline": [point(125, 85), point(135.6, 85)],
+            }
+        ],
+        "lands": [
+            {
+                "ref": "J1",
+                "pad": "1",
+                "contact": [point(123, 99), point(127, 99), point(127, 101), point(123, 101)],
+                "tail": {"points": [point(125, 100), point(125, 95)]},
+            }
+        ],
+    }
+    scanned = {k: v for k, v in declared.items() if k not in ("formed_tails", "lands")}
+
+    # A record with both keys keeps both across a re-scan that supplies neither.
+    (merged,) = merge_wires([declared], [scanned])
+    assert merged == declared
+
+    # A new record that supplies its own declaration wins, per key.
+    own_land = {**declared["lands"][0], "ref": "J2"}
+    (merged,) = merge_wires([declared], [{**scanned, "lands": [own_land]}])
+    assert merged["lands"] == [own_land]
+    assert merged["formed_tails"] == declared["formed_tails"]
+    own_tail = {**declared["formed_tails"][0], "polyline": [point(125, 85), point(131, 85)]}
+    (merged,) = merge_wires([declared], [{**scanned, "formed_tails": [own_tail]}])
+    assert merged["formed_tails"] == [own_tail]
+    assert merged["lands"] == declared["lands"]
+
+    # Neither key on the previous record: the merged record is unchanged.
+    (merged,) = merge_wires([scanned], [dict(scanned)])
+    assert merged == scanned
+
+
 def test_separate_installed_front_wire_keeps_its_own_path(tmp_path):
     pcb, wire = board_and_wire(tmp_path)
     endpoints = [point(125, 85), point(125, 100)]
