@@ -231,6 +231,8 @@ def _merge_group_context(**overrides: Any) -> dict[str, Any]:
         "needs": {
             "changes": {"result": "skipped", "outputs": {}},
             "kicad_pin": {"result": "success", "outputs": {"skip": "true"}},
+            "lint": {"result": "success"},
+            "typecheck": {"result": "success"},
             "test": {"result": "failure"},
         },
         "vars": {},
@@ -454,3 +456,139 @@ def test_evaluator_rejects_unsupported_syntax() -> None:
         _evaluate("contains(github.ref, 'x')", _merge_group_context())
     with pytest.raises(AssertionError):
         _evaluate("github.event_name ~ 'x'", _merge_group_context())
+
+
+# --- lint / type-check gating of the heavy PR jobs (Issue #11355) ----------
+
+# The heavy jobs that run on pull_request and therefore wait for (and are
+# skipped by) a red Lint & Format / Type Check. Jobs that never run on a PR
+# (test-extended, diffpair-routing-regression, board-01..05) and the
+# report-only model-coverage-report are deliberately left alone.
+LINT_TYPECHECK_GATED_JOBS = (
+    "test",
+    "cpp-build-check",
+    "windows-smoke",
+    "kicad-cli-smoke",
+    "routed-pcb-drc-check",
+    "matchgroup-routing-regression",
+    "board-00-end-to-end",
+    "board-06-end-to-end",
+    "board-07-end-to-end",
+)
+UNGATED_HEAVY_JOBS = (
+    "test-extended",
+    "diffpair-routing-regression",
+    "board-01-end-to-end",
+    "board-02-end-to-end",
+    "board-03-end-to-end",
+    "board-04-end-to-end",
+    "board-05-routing-regression",
+    "model-coverage-report",
+)
+
+
+def _gating_context(
+    event: str, *, lint: str = "success", typecheck: str = "success", skip: str = "false"
+) -> dict[str, Any]:
+    """Every path filter on, so only the lint/typecheck/kicad_pin terms decide."""
+    outputs = {"code": "true", "board00": "true", "board06": "true", "board07": "true"}
+    return {
+        "github": {"event_name": event},
+        "needs": {
+            "changes": {
+                "result": "success" if event == "pull_request" else "skipped",
+                "outputs": outputs if event == "pull_request" else {},
+            },
+            "kicad_pin": {"result": "success", "outputs": {"skip": skip}},
+            "lint": {"result": lint},
+            "typecheck": {"result": typecheck},
+        },
+        "vars": {"BOARD_07_CI_ENABLED": "true"},
+    }
+
+
+@pytest.mark.parametrize("job", LINT_TYPECHECK_GATED_JOBS)
+def test_heavy_pr_jobs_need_lint_and_typecheck(job: str) -> None:
+    needs = WORKFLOW["jobs"][job]["needs"]
+    assert {"lint", "typecheck"} <= set(needs)
+    assert {"changes", "kicad_pin"} <= set(needs)
+
+
+@pytest.mark.parametrize("job", UNGATED_HEAVY_JOBS)
+def test_other_heavy_jobs_are_not_lint_gated(job: str) -> None:
+    needs = WORKFLOW["jobs"][job].get("needs", [])
+    needs = [needs] if isinstance(needs, str) else needs
+    assert "lint" not in needs
+    assert "typecheck" not in needs
+    assert "needs.lint" not in str(WORKFLOW["jobs"][job].get("if", ""))
+
+
+def test_lint_stays_unconditional() -> None:
+    assert "needs" not in WORKFLOW["jobs"]["lint"]
+    assert "if" not in WORKFLOW["jobs"]["lint"]
+
+
+@pytest.mark.parametrize(
+    ("event", "lint", "typecheck", "skip", "runs"),
+    [
+        ("pull_request", "success", "success", "false", True),
+        ("pull_request", "failure", "success", "false", False),
+        ("pull_request", "success", "failure", "false", False),
+        ("pull_request", "success", "skipped", "false", True),
+        ("merge_group", "success", "success", "false", True),
+        ("merge_group", "failure", "success", "false", False),
+        ("merge_group", "success", "failure", "false", False),
+        ("schedule", "success", "skipped", "true", False),  # kicad_pin skip, as today
+        ("schedule", "success", "skipped", "false", True),
+        ("schedule", "failure", "success", "false", False),
+        ("workflow_dispatch", "success", "success", "false", True),
+    ],
+)
+@pytest.mark.parametrize("job", LINT_TYPECHECK_GATED_JOBS)
+def test_heavy_job_gate_follows_lint_and_typecheck(
+    job: str, event: str, lint: str, typecheck: str, skip: str, runs: bool
+) -> None:
+    gate = _unwrap(WORKFLOW["jobs"][job]["if"])
+    context = _gating_context(event, lint=lint, typecheck=typecheck, skip=skip)
+    assert _truthy(_evaluate(gate, context)) is runs
+
+
+@pytest.mark.parametrize("job", LINT_TYPECHECK_GATED_JOBS)
+def test_changes_failure_still_runs_heavy_pr_jobs(job: str) -> None:
+    gate = _unwrap(WORKFLOW["jobs"][job]["if"])
+    context = _gating_context("pull_request")
+    context["needs"]["changes"] = {"result": "failure", "outputs": {}}
+    assert _truthy(_evaluate(gate, context)) is True
+
+
+def test_bulk_tests_use_maxfail_on_pull_request_only() -> None:
+    steps = WORKFLOW["jobs"]["test"]["steps"]
+    run_step = next(s for s in steps if s.get("name") == "Run tests")
+    extra = run_step["env"]["KCT_BULK_EXTRA"]
+    assert "--maxfail=10" in extra
+    for event, expected in (
+        ("pull_request", "--maxfail=10"),
+        ("merge_group", ""),
+        ("schedule", ""),
+        ("workflow_dispatch", ""),
+    ):
+        assert _interpolate(extra, {"github": {"event_name": event}}) == expected
+    # pipefail so `tee` cannot mask pytest's exit code; the log feeds the
+    # truncation warning step.
+    assert "set -o pipefail" in run_step["run"]
+    assert "tee" in run_step["run"]
+    # the shared script stays maxfail-free, so the local gate is unchanged.
+    assert "maxfail" not in (REPO_ROOT / "scripts" / "ci" / "jobs" / "test.sh").read_text()
+
+
+def test_truncation_warning_step_matches_pytest_stop_line() -> None:
+    steps = WORKFLOW["jobs"]["test"]["steps"]
+    step = next(s for s in steps if "truncated" in s.get("name", ""))
+    assert step["if"].startswith("${{ failure()")
+    pattern = re.search(r"grep -Eq '([^']+)'", step["run"])
+    assert pattern, "truncation step must grep the tee'd pytest log"
+    # Banner captured from `pytest -n 2 --maxfail=2` (pytest 9 / xdist).
+    assert re.search(pattern[1], "!!!!!!! stopping after 4 failures !!!!!!!")
+    assert not re.search(pattern[1], "4 failed in 0.74s")
+    assert "::warning::" in step["run"]
+    assert "GITHUB_STEP_SUMMARY" in step["run"]
