@@ -38,6 +38,7 @@ CHECK_CATEGORIES = [
     "match_group_length_skew",
     "missing_plated_hole",
     "model_coverage",
+    "package_envelope",
     "netclass_agreement",
     "netclass_clearance_copper",
     "netclass_floor",

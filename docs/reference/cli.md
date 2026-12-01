@@ -2304,6 +2304,19 @@ half-declared waveform reads like modeled intent while leaving the checker
 to guess. Omitting all three leaves a purely continuous declaration whose
 results are unchanged.
 
+A fusing failure is also written to the path's screening record (issue
+#11204): its `status` becomes `pulse_fusing_failure` instead of `pass`, and
+its `pulse_fusing` entry lists each failed span with the layer, the current
+assumed on it, the Onderdonk limit and the pulse duration. For a parallel
+group each failed member is reported in two labelled cases:
+`conservative_single_remaining_layer` (the whole peak on that member, the
+figure the error uses) and, when the parallel member screen bounds the
+split, `intact_division` (the member's largest modelled DC share of the
+peak). The intact case is reported, never a verdict — pulse-duration heating
+of the split is not modelled — and when the member screen is `partial` or
+`indeterminate` the record names the missing evidence in
+`intact_division_limitation` and the conservative finding stands alone.
+
 ##### Finished trace-width tolerance (`trace_class`, `trace_width_tolerance`)
 
 The IPC-2221 check runs on the width drawn in the artwork, but the fab
@@ -2586,6 +2599,88 @@ pulses the check uses the individual event with the greatest I²t.
 A warning identifies missing durations, ambiguous traversal, unequal
 coincident pulse edges, or an unknown split between parallel conductors.
 The per-path checks still run on every arm.
+
+##### Shunt measurements: what a sense reading means (`measurements`)
+
+A declared path says which copper a branch is; it cannot say what a shunt
+*reads*. When two independently switched returns terminate on one force
+pad, a control design that treats the shunt as "bank 3 current" is wrong
+whenever bank 4 conducts, and no wiring report can infer the operating
+state that would make the reading true. The sidecar's optional top-level
+`measurements` list lets the project state the meaning (issue #11165).
+Here `Q3B.2` and `Q4B.2` each terminate on `R9.1`, and `U3` senses the
+shunt:
+
+```json
+{
+  "paths": [
+    {"name": "Q3B_to_R9", "net": "/BANK_RET",
+     "source": {"ref": "Q3B", "pad": "2"}, "sink": {"ref": "R9", "pad": "1"},
+     "continuous_a": 0.05},
+    {"name": "Q4B_to_R9", "net": "/BANK_RET",
+     "source": {"ref": "Q4B", "pad": "2"}, "sink": {"ref": "R9", "pad": "1"},
+     "continuous_a": 0.05}
+  ],
+  "measurements": [
+    {"name": "R9_BANK3", "shunt": {"ref": "R9", "pad": "1"},
+     "sense": {"ref": "U3", "pads": ["3", "4"]},
+     "quantity": "branch", "branch": "Q3B_to_R9"},
+    {"name": "R9_TOTAL", "shunt": {"ref": "R9", "pad": "1"},
+     "sense": {"ref": "U3", "pads": ["3", "4"]}, "quantity": "total"}
+  ]
+}
+```
+
+`shunt` is the force pad every measured branch terminates on; `sense` is
+the sense amplifier and its two distinct input pads, recorded and resolved for
+existence only. `quantity` is `total` (the sum of every branch through the
+shunt) or `branch` (one named declared path alone). `path_ampacity` judges
+each measurement on which declared paths name the force pad as an
+endpoint on its net -- never on resolved copper, which is each branch's own verdict --
+and labels every finding with a `measurement_kind`:
+
+| `measurement_kind` | Severity | Finding |
+|--------------------|----------|---------|
+| `shared_shunt_ambiguity` | `error` | A `branch` claim on a pad another declared path also reaches, with no `exclusive_with` entry for it. The problem is topology: the message names every other branch and its endpoints, `Q4B_to_R9 (Q4B.2 -> R9.1)`. |
+| `missing_operating_state_evidence` | `error` | An `exclusive_with` entry with no `justification`, or one naming a path that is not declared or does not reach the pad. The other branch was accounted for; the evidence is what is missing. |
+| `measurement_unevaluable` | `error` | The declaration cannot be judged: an unknown or shared `branch` name, a `branch` that does not reach the pad, or a shunt or sense pad that does not resolve. |
+| `total_current` | `info` | A `total` passes and lists every contributor as expected. A `total` no declared path reaches is a `warning`. |
+| `exclusive_state_declared` | `info` | A `branch` claim was accepted because every other branch is covered by a justified `exclusive_with` entry, so it is never mistaken for a topologically unique one. |
+
+A `branch` claim accounts for another branch by declaring the operating
+state that keeps it off the pad, with the reason:
+
+```json
+{"name": "R9_BANK3", "shunt": {"ref": "R9", "pad": "1"},
+ "sense": {"ref": "U3", "pads": ["3", "4"]},
+ "quantity": "branch", "branch": "Q3B_to_R9",
+ "exclusive_with": [{"path": "Q4B_to_R9",
+                      "justification": "bank 4 bus switch is interlocked off while bank 3 conducts"}]}
+```
+
+- **Topology, evidence and ampacity are reported apart.** With no
+  `exclusive_with` entry the `R9_BANK3` claim is `shared_shunt_ambiguity`.
+  An entry with a justification clears it; the same entry with an empty or
+  blank `justification` is `missing_operating_state_evidence` and nothing
+  else. An entry aimed at a path that does not reach `R9.1` is reported
+  that way, and the real other branch stays an ambiguity. `R9_TOTAL` lists
+  `Q3B_to_R9` and `Q4B_to_R9` as its expected contributors. Every
+  measurement finding is about which branch a reading belongs to: none is
+  a width finding, none sets an `actual_value` or `required_value`, and no
+  `path_ampacity_screenings` record changes. Sense gain and range, and the
+  Kelvin-tap geometry, are not judged here.
+- **Malformed data fails at load time.** An unknown `quantity`, a `branch`
+  measurement naming no path, a `total` carrying a `branch` or an
+  `exclusive_with`, an entry naming the measured branch itself or listed
+  twice, a `sense` without exactly two `pads`, and a repeated measurement
+  name are rejected when the sidecar loads. A malformed measurement blocks
+  the check or route even when the sidecar was auto-discovered.
+  A path *reference* that does not resolve is a finding of the check, never
+  a silent skip, exactly like a case's contributions.
+- **Where it is judged.** `kct route` (post-route DRC) and `kct check`
+  evaluate them, and `kct route` re-emits the section next to the paths.
+  `kct pcb reinforce`, `kct pcb prune` and `kct pcb current-paths-audit`
+  read only `paths`. A sidecar without `measurements` is unchanged.
 
 ##### Low-current tap on a verified doubled rail (`branch_check`)
 

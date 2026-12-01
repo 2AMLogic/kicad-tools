@@ -681,6 +681,34 @@ class TestPulsedPathAmpacity:
         assert fusing[0].actual_value == pytest.approx(30.0)
         assert fusing[0].required_value == pytest.approx(25.72, abs=0.1)
 
+    def test_fusing_failure_is_on_the_screening_record(self) -> None:
+        """An undivided track's fusing failure is on its path's screening
+        record, labelled as the whole pulse -- there is no split to assume
+        (Issue #11204)."""
+        pcb = _t_network_pcb(trunk_width=1.8, sense_width=0.2)
+        spec = _pulsed_trunk_spec(pulsed_a=30.0, duty_cycle=0.03, pulse_duration_s=2.0)
+        rule = PathAmpacityRule(specs=[spec])
+        results = rule.check(pcb, _design_rules_2oz())
+        fusing = [v for v in results.errors if "fuse" in v.message]
+        (record,) = rule.screenings
+        assert record["status"] == "pulse_fusing_failure"
+        findings = record["pulse_fusing"]["findings"]
+        assert len(findings) == len(fusing)
+        for finding, violation in zip(findings, fusing, strict=True):
+            assert finding["case"] == "whole_pulse" and not finding["parallel_member"]
+            assert finding["evaluated_a"] == 30.0 and finding["pulse_duration_s"] == 2.0
+            assert finding["fusing_limit_a"] == violation.required_value
+            assert finding["location"] == list(violation.location)
+        # A pulse the track survives leaves a passing record with nothing to report.
+        rule = PathAmpacityRule(
+            specs=[_pulsed_trunk_spec(pulsed_a=30.0, duty_cycle=0.03, pulse_duration_s=0.02)]
+        )
+        assert not [v for v in rule.check(pcb, _design_rules_2oz()).errors if "fuse" in v.message]
+        (record,) = rule.screenings
+        assert record["status"] == "pass"
+        assert record["pulse_fusing"]["status"] == "pass"
+        assert record["pulse_fusing"]["findings"] == []
+
     def test_short_enough_pulse_survives(self) -> None:
         """The same 30A peak over a 100x shorter pulse does not fuse
         (Onderdonk scales as 1/sqrt(t))."""

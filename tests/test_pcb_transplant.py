@@ -6,6 +6,7 @@ import json
 import math
 import re
 import shutil
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -426,6 +427,83 @@ def test_circuit_two_branches_map_to_two_nets(tmp_path):
     assert len(_segs(out, 4)) == 1 and len(_vias(out, 4)) == 1  # DST's own GND copper
     assert _segs(out, 1) == {((94.49, 110), (90, 110), "F.Cu", 0.25)}
     assert len(out.segments) == 2 + 2 + 2 and len(out.vias) == 1 + 1  # DST's own + inserted
+
+
+@pytest.mark.parametrize(
+    ("copper", "kind"),
+    [
+        ([_seg((100, 110), (100, 120), 2, 204)], "segment"),
+        ([_arc((100, 110), (102, 115), (100, 120), 2, 204)], "arc"),
+        ([_via((100, 114), 2, 205)], "via"),
+    ],
+)
+def test_circuit_refuses_shared_copper_before_mutating_dst(tmp_path, copper, kind):
+    src, dst, _ = _pair(tmp_path, _src_board(copper))
+    selections = [
+        replace(SELECTIONS[0], boundary=(98, 96, 112, 118)),
+        replace(SELECTIONS[1], boundary=(98, 112, 112, 124)),
+    ]
+    before = dst._sexp.to_string()
+    for order in (selections, selections[::-1]):
+        with pytest.raises(TransplantError) as error:
+            transplant_circuit(src, dst, order, force=True)
+        message = str(error.value)
+        assert all(word in message for word in ("BIAS_A", "BIAS_B", kind, "'A'", "'B'"))
+        assert dst._sexp.to_string() == before
+
+
+@pytest.mark.parametrize(
+    ("gap", "touching"), [(0.10, True), (0.20, True), (0.200001, False), (0.50, False)]
+)
+def test_circuit_keeps_separate_cuts_of_one_legacy_track(tmp_path, gap, touching):
+    # Older boards can omit the UUID. End caps of a 0.2 mm track touch
+    # across a 0.2 mm centreline gap and separate one KiCad grid unit later.
+    line = '(segment (start 100 110) (end 100 120) (width 0.2) (layer "F.Cu") (net 2))'
+    src, dst, _ = _pair(tmp_path, _src_board([line]))
+    selections = [
+        replace(SELECTIONS[0], boundary=(98, 96, 112, 112)),
+        replace(SELECTIONS[1], boundary=(98, 112 + gap, 112, 124)),
+    ]
+    if touching:
+        with pytest.raises(TransplantError, match="overlap"):
+            plan_circuit(src, dst, selections)
+    else:
+        plan = plan_circuit(src, dst, selections)
+        assert [s.added_tracks for s in plan.report.selections] == [1, 1]
+
+
+def test_circuit_allows_nested_selections_with_the_same_destination_net(tmp_path):
+    src, dst, _ = _pair(tmp_path, dst_text=_dst_board(q2=(2, 4)))
+    selections = [
+        replace(SELECTIONS[0], boundary=(98, 96, 112, 124)),
+        replace(SELECTIONS[1], net_map={"BIAS": "BIAS_A"}, boundary=(98, 112, 112, 124)),
+    ]
+    plan = plan_circuit(src, dst, selections)
+    assert all(s.added_tracks for s in plan.report.selections)
+
+
+def test_cli_refuses_overlapping_remaps_in_preview_and_before_writing(tmp_path, capsys):
+    boards, dst, _ = _cli_pair(tmp_path)
+    spec = _spec(
+        tmp_path,
+        [
+            replace(SELECTIONS[0], boundary=(98, 96, 112, 118)),
+            replace(SELECTIONS[1], boundary=(98, 112, 112, 124)),
+        ],
+    )
+    original = dst.read_bytes()
+    output = tmp_path / "existing.kicad_pcb"
+    output.write_bytes(b"previous output")
+    for options in (["--dry-run"], ["-o", str(output)], ["-o", str(output), "--force"]):
+        assert (
+            kct_main(
+                ["pcb", "transplant", *boards, "--circuit", str(spec), "--format", "json", *options]
+            )
+            == 1
+        )
+        error = json.loads(capsys.readouterr().out)["error"]
+        assert "'A'" in error and "'B'" in error and "overlap" in error
+        assert dst.read_bytes() == original and output.read_bytes() == b"previous output"
 
 
 def test_circuit_clipped_and_left_open_lists(tmp_path):

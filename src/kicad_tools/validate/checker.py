@@ -58,6 +58,7 @@ if TYPE_CHECKING:
 
     from kicad_tools.router.current_paths import (
         CurrentPathSpec,
+        MeasurementSpec,
         OperatingCase,
         ThermalDesignCurrent,
         TraceWidthToleranceOverrides,
@@ -179,6 +180,7 @@ class DRCChecker:
         current_path_cases: Sequence[OperatingCase] | None = None,
         trace_width_tolerances: TraceWidthToleranceOverrides | None = None,
         apply_trace_width_tolerance: bool = True,
+        current_path_measurements: Sequence[MeasurementSpec] | None = None,
     ) -> None:
         """Initialize the DRC checker.
 
@@ -317,6 +319,10 @@ class DRCChecker:
                 themselves (``route-link``'s commit gate). ``True`` (the
                 default) screens every declared path at the finished-width
                 lower bound too.
+            current_path_measurements: The current-paths sidecar's declared
+                shunt measurements (Issue #11165), threaded into
+                :meth:`check_path_ampacity`. Empty keeps the rule judging
+                paths only.
 
         Raises:
             ValueError: If manufacturer ID is not recognized
@@ -381,6 +387,12 @@ class DRCChecker:
         # screens at the finished-width lower bound at all.
         self.trace_width_tolerances = trace_width_tolerances
         self.apply_trace_width_tolerance = apply_trace_width_tolerance
+        # Issue #11165: declared shunt measurements of the same sidecar
+        # (what a shunt and sense amplifier are claimed to measure). Empty
+        # keeps the rule judging paths only.
+        self.current_path_measurements: list[MeasurementSpec] = (
+            list(current_path_measurements) if current_path_measurements else []
+        )
         # Set by :meth:`check_path_ampacity`; read by ``kct check`` so a
         # passing run still exposes artwork width, tolerance + provenance,
         # copper weight, derated width and required width together.
@@ -662,6 +674,17 @@ class DRCChecker:
         # 3D model coverage (Issue #7682): a documentation/render advisory,
         # never fab-blocking.
         "model_coverage": CATEGORY_ADVISORY,
+        # Package envelope (Issue #11189): a mechanical-fit advisory on the 3D
+        # body's height vs the declared worst case, never fab-blocking.
+        # Explicit entries are REQUIRED -- unknown ids default to Manufacturing.
+        "package_envelope_short_body": CATEGORY_ADVISORY,
+        "package_envelope_short_tail": CATEGORY_ADVISORY,
+        "package_envelope_nominal_model": CATEGORY_ADVISORY,
+        "package_envelope_model_missing": CATEGORY_ADVISORY,
+        "package_envelope_model_unreadable": CATEGORY_ADVISORY,
+        "package_envelope_datum_missing": CATEGORY_ADVISORY,
+        "package_envelope_not_placed": CATEGORY_ADVISORY,
+        "package_envelope_malformed": CATEGORY_ADVISORY,
         # Thermal asymmetry / via drill at pad edge (Issue #7220): soldering-
         # yield advisories (tombstoning, PTH barrel fill, via tent wicking),
         # not fab-blocking.  Explicit entries REQUIRED -- unknown ids default
@@ -1689,7 +1712,10 @@ class DRCChecker:
             ``margin_status`` (Issue #10803): the artwork width itself, or
             the finished-width lower bound of the active tolerance; a
             named fab with no recorded tolerance adds a ``warning`` per
-            resolved path that only nominal width was checked.
+            resolved path that only nominal width was checked. Declared
+            shunt measurements (Issue #11165) are judged in the same stage
+            and reported with a ``measurement_kind`` -- never as a width
+            finding.
         """
         rule = PathAmpacityRule(
             specs=self.current_path_specs,
@@ -1697,6 +1723,9 @@ class DRCChecker:
             trace_width_tolerances=self.trace_width_tolerances,
             manufacturer_id=self.manufacturer,
             apply_trace_width_tolerance=self.apply_trace_width_tolerance,
+            # Issue #11165: judge the sidecar's declared shunt measurements
+            # in the same stage, on the same declared paths.
+            measurements=self.current_path_measurements,
             # Issue #9648: a leg reinforcement_incomplete judges fully wired
             # credits its buttress wire's cross-section here -- the same
             # board-derived verdict (and sidecar gauge) that rule reports,
@@ -1723,7 +1752,7 @@ class DRCChecker:
         with them or a JSON consumer cannot line the two up. The per-barrel
         sharing records of via rows (Issue #10958) carry their own
         locations -- the row, its barrels and its ports -- shifted the same
-        way.
+        way, as are the pulse-fusing findings (Issue #11204).
         """
         ox, oy = getattr(self.pcb, "board_origin", (0.0, 0.0))
         if ox == 0.0 and oy == 0.0:
@@ -1760,6 +1789,15 @@ class DRCChecker:
             copy = dict(record)
             copy["elements"] = elements
             copy["via_rows"] = [shifted_row(row) for row in record.get("via_rows", ())]
+            pulse = record.get("pulse_fusing")
+            if pulse is not None:
+                copy["pulse_fusing"] = {
+                    **pulse,
+                    "findings": [
+                        {**finding, "location": shifted(finding.get("location"))}
+                        for finding in pulse.get("findings", ())
+                    ],
+                }
             shifted_records.append(copy)
         return shifted_records
 
