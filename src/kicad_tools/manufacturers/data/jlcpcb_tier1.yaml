@@ -284,3 +284,25 @@ trace_width_tolerance:
   basis: capability_page
   source: https://jlcpcb.com/capabilities/pcb-capabilities/
   retrieved: '2026-11-29'
+
+# Routed-outline dimension tolerances (Issue #10929).  Mirrors jlcpcb.yaml:
+# the Capability Plus tier is the same physical fab, whose capability page
+# publishes the same per-process outline dimension tolerances (verified
+# 2026-11-30).  Overall board dimension figures, not a registration spec; see
+# the note in jlcpcb.yaml.
+outline_tolerances:
+  cnc_regular:
+    dimensional_tolerance_mm: 0.2
+    basis: capability_page
+    source: https://jlcpcb.com/capabilities/pcb-capabilities/
+    retrieved: '2026-11-30'
+  cnc_precision:
+    dimensional_tolerance_mm: 0.1
+    basis: capability_page
+    source: https://jlcpcb.com/capabilities/pcb-capabilities/
+    retrieved: '2026-11-30'
+  vcut:
+    dimensional_tolerance_mm: 0.4
+    basis: capability_page
+    source: https://jlcpcb.com/capabilities/pcb-capabilities/
+    retrieved: '2026-11-30'

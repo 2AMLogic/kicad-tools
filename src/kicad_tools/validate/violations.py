@@ -137,6 +137,18 @@ class DRCViolation:
             bound does not. ``None`` when the emitting rule does not
             classify. Never part of :attr:`key`, so waiver identity is
             unaffected.
+        measurement_kind: On a ``path_ampacity`` shunt-measurement finding
+            (Issue #11165), what the finding is about:
+            ``"shared_shunt_ambiguity"`` (topology: another declared branch
+            reaches the force pad with no exclusive operating state declared
+            for it), ``"missing_operating_state_evidence"`` (evidence: an
+            ``exclusive_with`` entry without a justification, or aimed at a
+            path that does not reach the pad), ``"measurement_unevaluable"``
+            (the declaration cannot be judged), ``"total_current"`` /
+            ``"exclusive_state_declared"`` (the passing records). ``None``
+            for every other finding -- a measurement finding is never an
+            ampacity finding. Labels the population only; never part of
+            :attr:`key`, and omitted from :meth:`to_dict` when ``None``.
     segment_uuid: The PCB track a per-segment finding is about (Issue
         #11194), as the join handle for
         ``path_ampacity_screenings[].elements[].segment_uuid`` -- the same
@@ -215,6 +227,18 @@ class DRCViolation:
     # splitting the user-visible ``rule_id`` -- it never enters
     # :attr:`key``, so existing waivers keep matching either class.
     margin_status: str | None = None
+    # Issue #11165: what a ``path_ampacity`` shunt-measurement finding is
+    # about -- ``"shared_shunt_ambiguity"`` (another declared branch reaches
+    # the force pad with no exclusive state declared for it: topology),
+    # ``"missing_operating_state_evidence"`` (an ``exclusive_with`` entry
+    # without a justification or aimed at a path that does not reach the pad:
+    # evidence), ``"measurement_unevaluable"`` (the declaration cannot be
+    # judged), ``"total_current"`` or ``"exclusive_state_declared"`` (the
+    # passing records). ``None`` for every other finding, including a width
+    # finding of the same rule: a measurement finding is never an ampacity
+    # finding. The evidence hash includes the kind so a changed condition
+    # requires a fresh waiver review.
+    measurement_kind: str | None = field(default=None, kw_only=True)
     waived: bool = False
     waiver_reason: str | None = None
     waiver_issue: str | None = None
@@ -328,6 +352,10 @@ class DRCViolation:
             data["closest_locations"] = [list(point) for point in self.closest_locations]
         if self.value_unit is not None:
             data["value_unit"] = self.value_unit
+        # Issue #11165: only a shunt-measurement finding carries a kind, so
+        # every other finding's JSON stays byte-for-byte as before.
+        if self.measurement_kind is not None:
+            data["measurement_kind"] = self.measurement_kind
         if self.segment_uuid is not None:
             data["segment_uuid"] = self.segment_uuid
         if self.path_coverage is not None:

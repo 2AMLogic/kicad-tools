@@ -18,6 +18,8 @@ their centre lies inside it.  Nothing in DST is removed.  The pad check
 covers only the listed footprints, compared under ``net_map``.  Incoming
 copper closer than a minimum clearance to DST copper on another net is a
 conflict: the write is refused unless ``force`` is set.
+Selections that assign overlapping portions of one source item to different
+nets are ambiguous and are refused before the plan can be applied.
 """
 
 from __future__ import annotations
@@ -480,11 +482,29 @@ class _Piece:
     kind: str
     dst_net: str
     src_uuid: str
+    source: SExp  # Original node, including on older boards without a UUID.
+    span: tuple[float, float]  # Retained parameter interval on that source item.
     layers: frozenset[str]
     points: list[XY]  # centreline polyline; a via is its centre twice
     width: float  # track width, or a via's diameter
     cut: list[XY]  # the ends clipping created
     bbox: Box  # of the copper, half-width included
+
+    def touches_same_source(self, other: _Piece) -> bool:
+        """Do two cuts of the same segment, arc or via share physical copper?"""
+        if max(self.span[0], other.span[0]) <= min(self.span[1], other.span[1]):
+            return True
+        # On one straight line or circle, disjoint intervals are closest at
+        # their ends. Both cuts have the source width and rounded end caps.
+        distance = min(
+            math.dist(a, b)
+            for a in (self.points[0], self.points[-1])
+            for b in (other.points[0], other.points[-1])
+        )
+        # Subtracting board coordinates can round an exact tangency up.
+        return distance <= self.width or math.isclose(
+            distance, self.width, abs_tol=1e-12, rel_tol=1e-12
+        )
 
 
 @dataclass
@@ -657,6 +677,8 @@ def _select_copper(
                         "via",
                         dst_net,
                         via.uuid,
+                        node,
+                        (0.0, 1.0),
                         via_layers(via.layers, copper),
                         center,
                         via.size,
@@ -686,6 +708,8 @@ def _select_copper(
                             "arc",
                             dst_net,
                             arc.uuid,
+                            node,
+                            (ta, tb),
                             _track_layers(arc.layer),
                             points,
                             arc.width,
@@ -714,6 +738,8 @@ def _select_copper(
                     "segment",
                     dst_net,
                     seg.uuid,
+                    node,
+                    span,
                     _track_layers(seg.layer),
                     points,
                     seg.width,
@@ -876,6 +902,21 @@ def _check_landings(
                             key[0], piece.dst_net, pad.net, piece.kind, p, piece.src_uuid
                         )
                     )
+
+
+def _check_piece_ownership(
+    taken: Sequence[_Piece], owner: str, owners: dict[SExp, list[tuple[str, _Piece]]]
+) -> None:
+    for piece in taken:
+        assignments = owners.setdefault(piece.source, [])
+        for prior_owner, prior_piece in assignments:
+            if piece.dst_net != prior_piece.dst_net and piece.touches_same_source(prior_piece):
+                item = piece.src_uuid or str(piece.points[0])
+                raise TransplantError(
+                    f"selections {prior_owner!r} and {owner!r} assign overlapping SRC "
+                    f"{piece.kind} {item} to {prior_piece.dst_net} and {piece.dst_net}"
+                )
+        assignments.append((owner, piece))
 
 
 def _check_conflicts(
@@ -1093,9 +1134,10 @@ def plan_circuit(
 
     Raises :class:`TransplantError` when a selection names a footprint or net
     missing from either board, when a listed footprint's pads moved or sit on
-    a net ``net_map`` does not lead to, or when ``min_clearance`` is not a
-    finite non-negative number of mm.  Conflicts, clipped tracks, open ends and
-    endpoint mismatches are *reported*, not raised.
+    a net ``net_map`` does not lead to, when selections assign overlapping
+    portions of one source item to different nets, or when ``min_clearance``
+    is not a finite non-negative number of mm. The report lists conflicts
+    with destination copper, clipped tracks, open ends and endpoint mismatches.
     """
     if (
         isinstance(min_clearance, bool)
@@ -1115,11 +1157,13 @@ def plan_circuit(
     dst_items = _dst_copper(dst, copper)
     report = CircuitTransplantResult(selections=[])
     pieces: list[_Piece] = []
+    owners: dict[SExp, list[tuple[str, _Piece]]] = {}
     for sel in selections:
         sel_report = SelectionReport(
             sel.name, list(sel.footprints), dict(sel.net_map), sel.boundary
         )
         taken = _select_copper(src, sel, copper, sel_report)
+        _check_piece_ownership(taken, sel.name or ", ".join(sel.footprints), owners)
         sel_report.added_tracks = sum(p.kind != "via" for p in taken)
         sel_report.added_vias = sum(p.kind == "via" for p in taken)
         _check_open_ends(taken, sel, pads, sel_report)

@@ -322,6 +322,24 @@ def test_segmented_flared_rails_lower_inner_member_rise(tmp_path):
     assert outer["limiting_section"]["length_mm"] == pytest.approx(7.25)
 
 
+@pytest.mark.parametrize(("track_end", "status"), [("26.7", "pass"), ("26.69999", "indeterminate")])
+def test_rotated_terminal_centres(tmp_path, track_end, status):
+    _board(tmp_path, flare=True)
+    path = tmp_path / "rail.kicad_pcb"
+    lines = path.read_text().splitlines()
+    for i, line in enumerate(lines):
+        if '"Reference" "J2"' in line:
+            # 37.6 - 10.9 and the parsed coordinate 26.7 differ by one float step.
+            lines[i] = line.replace("(at 26.7 20)", "(at 37.6 20 180)").replace(
+                "(at 0 0)", "(at 10.9 0 180)"
+            )
+        elif "(segment " in line:
+            lines[i] = line.replace("(end 26.7 20)", f"(end {track_end} 20)")
+    path.write_text("\n".join(lines))
+    record, _ = _check(PCB.load(path))
+    assert record["parallel_thermal"][0]["status"] == status
+
+
 def test_intermediate_via_is_indeterminate(tmp_path):
     via = '(via (at 18 20) (size 0.8) (drill 0.4) (layers "F.Cu" "B.Cu") (net 1))'
     record, _ = _check(_board(tmp_path, extra=via))

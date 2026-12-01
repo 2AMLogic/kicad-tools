@@ -969,6 +969,8 @@ The report gives the schematic and PCB net for each pin. Optional `force_net` an
 | `--census-threshold` | Add nets to the voltage-map census when their potential differs from the board-edge reference by at least this many volts (default 30). |
 | `--material-group`, `--insulation`, `--overvoltage-category` | Set the material group, insulation type and overvoltage category for the selected standard. |
 | `--order-thickness-mm` | Use the purchased board thickness in mm for paths between board faces. |
+| `--mfr` | Manufacturer profile whose published outline tolerances the `--outline-process` screen reads (for example `jlcpcb`, `jlcpcb-tier1`). Defaults to the project's `target_fab`, otherwise `jlcpcb`. |
+| `--outline-process` | Screen every conductor-to-edge row against the external Edge.Cuts profile contracted inward by the fab's published tolerance for `cnc_regular`, `cnc_precision` or `vcut` (#10929). Each separate board, including one nested inside a panel window, is contracted on its own; slots and cutouts stay at artwork geometry and unclosed linework fails closed. Off by default; `project.kct` can also activate it. |
 | `--waive-same-footprint`, `--waive-attach-zone` | Apply the selected waiver to eligible same-footprint pad pairs or rated-footprint attach zones. A separate board approach or a failing gap outside the zone still counts. |
 | `--exceptions` | Read reviewed, metric-specific exceptions for named footprint and pad pairs from JSON. |
 | `--format`, `--witness` | Select table or JSON output. Add the closest-point witness to the table. JSON includes the witness for measured pairs. When an inner layer binds a conductor pair, the table prints the direct copper gap on each outer face under that row without `--witness`. |
@@ -994,6 +996,7 @@ Each voltage map uses the `kct creepage --voltage-map` format. To use one checke
 | `--project`, `--allow-default-rules` | Select a KiCad project and its sibling rules, or explicitly use KiCad defaults on a board without rule sidecars. |
 | `--state` | Supply one `NAME=VOLTAGE_MAP.json` per electrical state. |
 | `--pair`, `--pair-groups` | Select two named nets or expand a group file. The same selection applies to every state at both widths. |
+| `--pair SRC '<board edge>'` | Also screens the conductor-to-edge row against the external Edge.Cuts profile contracted inward by the fab's published outline tolerance (#10929). Without further input the process is `cnc_regular` (0.2 mm); there is no opt-out. The row passes only if both the artwork measurement and the contracted-perimeter measurement clear their bounds, so a board can pass at artwork and exit 1 at the contracted outline. Slots and cutouts stay at artwork geometry, and unclosed linework fails closed. |
 | `--standard`, `--pollution-degree`, `--material-group` | Select the electrical spacing standard, pollution degree and material group. The defaults are `iec60664`, 2 and `IIIa`. |
 | `--insulation`, `--overvoltage-category` | Select insulation type and overvoltage category. The defaults are basic and II. |
 | `--order-thickness-mm` | Set the purchased board thickness in mm for cross-face electrical measurements. |
@@ -1009,6 +1012,12 @@ The order file may also carry two optional copper-gap thresholds in millimetres,
 
 ```json
 {"manufacturer":"jlcpcb","plus_pct":5,"basis":"order_confirmed","source":"Fabricator confirmation for order 123","retrieved":"2026-11-28","min_artwork_gap_mm":0.15,"min_finished_gap_mm":0.14}
+```
+
+The order file may also set the outline screen used for `<board edge>` pairs (#10929): `outline_process` (`cnc_regular`, `cnc_precision` or `vcut`, default `cnc_regular`) selects the profile's published tolerance; `outline_tolerance_mm` overrides that figure with an order-confirmed overall dimensional tolerance; `copper_to_profile_registration_mm` supplies a fab-guaranteed copper-to-profile registration and supersedes the published tolerance, and it requires a nonempty `copper_to_profile_registration_source` (the source field is rejected without the figure). `outline_tolerance_mm` and `copper_to_profile_registration_mm` are mutually exclusive, and both figures must be finite, nonnegative millimetre values. A registration guarantee is never a capability-page figure, so cite the fabricator's confirmation.
+
+```json
+{"manufacturer":"jlcpcb","plus_pct":5,"basis":"order_confirmed","source":"Fabricator confirmation for order 123","retrieved":"2026-11-28","outline_process":"cnc_precision","copper_to_profile_registration_mm":0.05,"copper_to_profile_registration_source":"Fabricator confirmation for order 123"}
 ```
 
 Each case then carries a `copper_gap` block: a net-independent census of open slits on the unioned per-layer copper, same-net and unlike-net, zone fills included, with layer, nets, witnesses, closest boundaries and the applied width tolerance per finding. `artwork_gap` measures the nominal artwork against the submitted-artwork minimum. `finished_gap_observed` lists upper-case same-net gaps below that same minimum with a count and distance histogram and never gates: an artwork minimum is not a finished-gap contract. `finished_gap_requirement` measures the upper geometry against the confirmed finished-gap minimum and fails the case below it. Incomplete coverage (an unfilled zone, an unsupported pad shape) fails closed. Without both fields `copper_gap` is `{"status": "not_supplied"}`.
@@ -2589,6 +2598,88 @@ pulses the check uses the individual event with the greatest I²t.
 A warning identifies missing durations, ambiguous traversal, unequal
 coincident pulse edges, or an unknown split between parallel conductors.
 The per-path checks still run on every arm.
+
+##### Shunt measurements: what a sense reading means (`measurements`)
+
+A declared path says which copper a branch is; it cannot say what a shunt
+*reads*. When two independently switched returns terminate on one force
+pad, a control design that treats the shunt as "bank 3 current" is wrong
+whenever bank 4 conducts, and no wiring report can infer the operating
+state that would make the reading true. The sidecar's optional top-level
+`measurements` list lets the project state the meaning (issue #11165).
+Here `Q3B.2` and `Q4B.2` each terminate on `R9.1`, and `U3` senses the
+shunt:
+
+```json
+{
+  "paths": [
+    {"name": "Q3B_to_R9", "net": "/BANK_RET",
+     "source": {"ref": "Q3B", "pad": "2"}, "sink": {"ref": "R9", "pad": "1"},
+     "continuous_a": 0.05},
+    {"name": "Q4B_to_R9", "net": "/BANK_RET",
+     "source": {"ref": "Q4B", "pad": "2"}, "sink": {"ref": "R9", "pad": "1"},
+     "continuous_a": 0.05}
+  ],
+  "measurements": [
+    {"name": "R9_BANK3", "shunt": {"ref": "R9", "pad": "1"},
+     "sense": {"ref": "U3", "pads": ["3", "4"]},
+     "quantity": "branch", "branch": "Q3B_to_R9"},
+    {"name": "R9_TOTAL", "shunt": {"ref": "R9", "pad": "1"},
+     "sense": {"ref": "U3", "pads": ["3", "4"]}, "quantity": "total"}
+  ]
+}
+```
+
+`shunt` is the force pad every measured branch terminates on; `sense` is
+the sense amplifier and its two distinct input pads, recorded and resolved for
+existence only. `quantity` is `total` (the sum of every branch through the
+shunt) or `branch` (one named declared path alone). `path_ampacity` judges
+each measurement on which declared paths name the force pad as an
+endpoint on its net -- never on resolved copper, which is each branch's own verdict --
+and labels every finding with a `measurement_kind`:
+
+| `measurement_kind` | Severity | Finding |
+|--------------------|----------|---------|
+| `shared_shunt_ambiguity` | `error` | A `branch` claim on a pad another declared path also reaches, with no `exclusive_with` entry for it. The problem is topology: the message names every other branch and its endpoints, `Q4B_to_R9 (Q4B.2 -> R9.1)`. |
+| `missing_operating_state_evidence` | `error` | An `exclusive_with` entry with no `justification`, or one naming a path that is not declared or does not reach the pad. The other branch was accounted for; the evidence is what is missing. |
+| `measurement_unevaluable` | `error` | The declaration cannot be judged: an unknown or shared `branch` name, a `branch` that does not reach the pad, or a shunt or sense pad that does not resolve. |
+| `total_current` | `info` | A `total` passes and lists every contributor as expected. A `total` no declared path reaches is a `warning`. |
+| `exclusive_state_declared` | `info` | A `branch` claim was accepted because every other branch is covered by a justified `exclusive_with` entry, so it is never mistaken for a topologically unique one. |
+
+A `branch` claim accounts for another branch by declaring the operating
+state that keeps it off the pad, with the reason:
+
+```json
+{"name": "R9_BANK3", "shunt": {"ref": "R9", "pad": "1"},
+ "sense": {"ref": "U3", "pads": ["3", "4"]},
+ "quantity": "branch", "branch": "Q3B_to_R9",
+ "exclusive_with": [{"path": "Q4B_to_R9",
+                      "justification": "bank 4 bus switch is interlocked off while bank 3 conducts"}]}
+```
+
+- **Topology, evidence and ampacity are reported apart.** With no
+  `exclusive_with` entry the `R9_BANK3` claim is `shared_shunt_ambiguity`.
+  An entry with a justification clears it; the same entry with an empty or
+  blank `justification` is `missing_operating_state_evidence` and nothing
+  else. An entry aimed at a path that does not reach `R9.1` is reported
+  that way, and the real other branch stays an ambiguity. `R9_TOTAL` lists
+  `Q3B_to_R9` and `Q4B_to_R9` as its expected contributors. Every
+  measurement finding is about which branch a reading belongs to: none is
+  a width finding, none sets an `actual_value` or `required_value`, and no
+  `path_ampacity_screenings` record changes. Sense gain and range, and the
+  Kelvin-tap geometry, are not judged here.
+- **Malformed data fails at load time.** An unknown `quantity`, a `branch`
+  measurement naming no path, a `total` carrying a `branch` or an
+  `exclusive_with`, an entry naming the measured branch itself or listed
+  twice, a `sense` without exactly two `pads`, and a repeated measurement
+  name are rejected when the sidecar loads. A malformed measurement blocks
+  the check or route even when the sidecar was auto-discovered.
+  A path *reference* that does not resolve is a finding of the check, never
+  a silent skip, exactly like a case's contributions.
+- **Where it is judged.** `kct route` (post-route DRC) and `kct check`
+  evaluate them, and `kct route` re-emits the section next to the paths.
+  `kct pcb reinforce`, `kct pcb prune` and `kct pcb current-paths-audit`
+  read only `paths`. A sidecar without `measurements` is unchanged.
 
 ##### Low-current tap on a verified doubled rail (`branch_check`)
 
