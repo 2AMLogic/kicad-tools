@@ -2517,6 +2517,28 @@ def _reviewed_spacing_rows(report: dict) -> list[tuple[str, str, float, float]]:
     return sorted(rows)
 
 
+#: The ``copper_weights`` key holding the DFM table *receipt*: how the resolved
+#: entry's thresholds were serialized (table version, construction, scopes,
+#: sources). Its shape follows the table schema, not the board (v4 before
+#: Issue #10925, v5 after), so it is not part of the effective check profile;
+#: the thresholds a spacing review depends on are bound into each measured
+#: row's ``required_value`` (Issue #11373).
+_DFM_TABLE_RECEIPT = "dfm_table"
+
+
+def _check_profile(report: dict) -> dict:
+    """What selects a check report's thresholds: manufacturer, layers, PCB and copper weights."""
+    weights = report.get("copper_weights")
+    if isinstance(weights, dict):
+        weights = {k: v for k, v in weights.items() if k != _DFM_TABLE_RECEIPT}
+    return {
+        "manufacturer": report.get("manufacturer"),
+        "layers": report.get("layers"),
+        "copper_weights": weights,
+        "pcb_sha256": report.get("pcb_sha256"),
+    }
+
+
 def _matches_packaged_spacing_review(options: ReadinessOptions, current: dict) -> bool:
     """Verify the prior assembly review against its receipt, manifest and measured gaps."""
     receipt = read_readiness(options.board_dir, layout=readiness_layout(options))
@@ -2560,10 +2582,7 @@ def _matches_packaged_spacing_review(options: ReadinessOptions, current: dict) -
             or type(saved.get("layers")) is not int
             or not isinstance(saved.get("copper_weights"), dict)
             or current.get("pcb_sha256") != pcb_digest
-            or any(
-                saved[k] != current[k]
-                for k in ("manufacturer", "layers", "copper_weights", "pcb_sha256")
-            )
+            or _check_profile(saved) != _check_profile(current)
         ):
             return False
         measured = _reviewed_spacing_rows(current)

@@ -14,8 +14,10 @@ per-board record of those issues:
 
 Each entry is ``{"issue": N, "kind": ..., "summary": ..., "recorded": "YYYY-MM-DD"}``
 plus an optional ``"warnings": [{"rule", "ref", "pad"}, ...]`` naming the exact
-``kct check`` warning findings the issue accounts for (Issue #7389).  Track-copper
-warnings that name no ref/pad (``redundant_copper_*``) use the located
+``kct check`` warning findings the issue accounts for (Issue #7389).  Warnings
+that name no ref/pad (track copper ``redundant_copper_*``, and the located
+findings of Issue #11373: ``mask_to_copper``, ``sharp_trace_corner``,
+``tht_smd_spacing``) use the located
 ``{"rule", "at": [x_mm, y_mm]}`` shape instead, written ``rule@x/y`` on the
 command line (Issue #8278).  The
 identity is the one :func:`kicad_tools.validate.known_warnings.warning_key`
