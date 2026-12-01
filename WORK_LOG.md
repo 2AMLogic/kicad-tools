@@ -18,6 +18,13 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-01
 
+- **PR #11395**: fix: let add_footprint also resolve the board's fp-lib-table
+- **PR #11418**: fix(router): declare the pad-escape neck on inferred net classes and probe off-centre pour-pad exits
+- **PR #11403**: fix(boards): rewrite Board 02 copper order and UUIDs via S-expression
+- **Issue #11378** (closed): Slow Tests: test_export_assembly_tier_omitted_and_jlcpcb can stay red after the catalog sync (C2886898 absent from jlcparts catalog)
+- **Issue #11388** (closed): sync-netlist still misses an fp-lib-table that sits beside the board but not the schematic
+- **Issue #11374** (closed): Board 04 2L lattice manufacturability guard fails with 5 unconnected items despite 9/9 routed nets
+- **Issue #11398** (closed): Board 02 recipe: _canonicalize_copper rewrites a detached segment list and never reaches the saved file
 - **PR #11407**: test: isolate find_spec_file no-spec tests from stray .kct files above tmp_path
 - **PR #11406**: fix: report staircase_cleanup detail points in sheet coordinates alongside added
 - **PR #11393**: fix(pcb): thread schematic_path through import_from_netlist so project fp-lib-table nicknames resolve
