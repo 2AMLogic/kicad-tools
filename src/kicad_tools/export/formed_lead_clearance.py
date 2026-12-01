@@ -23,10 +23,11 @@ plated drill centre of the shipped Excellon members, on its net's plotted
 copper and on a plotted mask opening of the installed face -- and then the
 declared fit: the finished bore against the prepared bundle at tolerance, the
 finished bore against the drill that made it, and the lead's path through the
-bore's usable depth. The wettable lap length is the length of the contact
-span's centreline that is seated (at or below the seating height within the
-placement tolerance) and lies on exposed copper of the common net on the
-installed face; a mask opening that stops short shortens it. The lead's rise
+bore's usable depth. The lap's exposed length is the contact
+span's centreline that is seated (at or below the seating height, not past the
+far face) on exposed copper of the common net, less the finished hole; its
+wettable length is the part of that within solder reach of a same-net
+counter-conductor, by the fitted three-dimensional positions. The lead's rise
 above the face (its greatest centreline height plus the prepared radius) is
 set against the declared envelope height, the tightest bend of the centreline
 against the declared minimum, and each declared protrusion's plan distance,
@@ -75,8 +76,13 @@ Coverage is reported, never guessed
   link's eye is not.
 * ``bore_exceeds_drill`` -- the declared finished bore exceeds the drill that
   stands on it.
-* ``lead_not_in_bore`` -- no part of the centreline lies between the installed
-  face and the bore's usable depth.
+* ``lead_not_in_bore`` -- no part of the centreline lies within the bore's
+  finished radius between the installed face and its usable depth. The drill,
+  copper and mask still stand on the position, so the lap, faces and edge are
+  measured, as for ``bore_exceeds_drill`` and ``bore_not_open``.
+* ``counter_conductor_missing`` -- no declared protrusion carries the lead's
+  net, so the lap's joint cannot be measured; the exposed copper is kept.
+* ``bend_not_measurable`` -- a vertex repeats a point or doubles back on itself.
 * ``unattributed_copper`` -- copper plotted without an X2 net attribute could
   be the nearest conductor.
 * ``missing_edge`` -- the Edge.Cuts member is absent or unreadable.
@@ -455,32 +461,25 @@ def parse_formed_lead(record: Any, index: int) -> FormedLead | _Refused:
 # --------------------------------------------------------------------------- centreline geometry
 
 
-def _clip_z(
-    points: list[tuple[float, float, float]], z_lo: float, z_hi: float
-) -> list[list[tuple[float, float, float]]]:
-    """Pieces of the 3D polyline whose ``z`` lies within ``[z_lo, z_hi]``, cut where it leaves."""
-    pieces: list[list[tuple[float, float, float]]] = []
-    run: list[tuple[float, float, float]] = []
+Point3 = tuple[float, float, float]
+
+
+def _lerp(p: Point3, q: Point3, t: float) -> Point3:
+    return (p[0] + t * (q[0] - p[0]), p[1] + t * (q[1] - p[1]), p[2] + t * (q[2] - p[2]))
+
+
+def _clip_pieces(points: list[Point3], interval: Any) -> list[list[Point3]]:
+    """Pieces of the 3D polyline kept by ``interval(p, q)``, the ``(t0, t1)`` of each segment."""
+    pieces: list[list[Point3]] = []
+    run: list[Point3] = []
     for p, q in zip(points, points[1:], strict=False):
-        t0, t1 = 0.0, 1.0
-        dz = q[2] - p[2]
-        if dz == 0.0:
-            if not z_lo <= p[2] <= z_hi:
-                if run:
-                    pieces.append(run)
-                    run = []
-                continue
-        else:
-            ta, tb = (z_lo - p[2]) / dz, (z_hi - p[2]) / dz
-            ta, tb = min(ta, tb), max(ta, tb)
-            t0, t1 = max(t0, ta), min(t1, tb)
-            if t0 > t1:
-                if run:
-                    pieces.append(run)
-                    run = []
-                continue
-        a = (p[0] + t0 * (q[0] - p[0]), p[1] + t0 * (q[1] - p[1]), p[2] + t0 * (q[2] - p[2]))
-        b = (p[0] + t1 * (q[0] - p[0]), p[1] + t1 * (q[1] - p[1]), p[2] + t1 * (q[2] - p[2]))
+        span = interval(p, q)
+        if span is None:
+            if run:
+                pieces.append(run)
+                run = []
+            continue
+        a, b = _lerp(p, q, span[0]), _lerp(p, q, span[1])
         if run and math.dist(run[-1], a) > 1e-9:
             pieces.append(run)
             run = []
@@ -490,6 +489,41 @@ def _clip_z(
     if run:
         pieces.append(run)
     return pieces
+
+
+def _clip_z(points: list[Point3], z_lo: float, z_hi: float) -> list[list[Point3]]:
+    """Pieces of the 3D polyline whose ``z`` lies within ``[z_lo, z_hi]``, cut where it leaves."""
+
+    def interval(p: Point3, q: Point3) -> tuple[float, float] | None:
+        dz = q[2] - p[2]
+        if dz == 0.0:
+            return (0.0, 1.0) if z_lo <= p[2] <= z_hi else None
+        ta, tb = (z_lo - p[2]) / dz, (z_hi - p[2]) / dz
+        t0, t1 = max(0.0, min(ta, tb)), min(1.0, max(ta, tb))
+        return None if t0 > t1 else (t0, t1)
+
+    return _clip_pieces(points, interval)
+
+
+def _clip_disc(
+    pieces: Iterable[list[Point3]], cx: float, cy: float, radius: float
+) -> list[list[Point3]]:
+    """The parts of the pieces whose plan position lies within ``radius`` of ``(cx, cy)``."""
+
+    def interval(p: Point3, q: Point3) -> tuple[float, float] | None:
+        dx, dy = q[0] - p[0], q[1] - p[1]
+        fx, fy = p[0] - cx, p[1] - cy
+        a, b, c = dx * dx + dy * dy, 2.0 * (fx * dx + fy * dy), fx * fx + fy * fy - radius * radius
+        if a == 0.0:
+            return (0.0, 1.0) if c <= 0.0 else None
+        root = b * b - 4.0 * a * c
+        if root < 0.0:
+            return None
+        root = math.sqrt(root)
+        t0, t1 = max(0.0, (-b - root) / (2.0 * a)), min(1.0, (-b + root) / (2.0 * a))
+        return None if t0 > t1 else (t0, t1)
+
+    return [part for piece in pieces for part in _clip_pieces(piece, interval)]
 
 
 def _length(pieces: Iterable[list[tuple[float, float, float]]]) -> float:
@@ -541,21 +575,106 @@ def _bend_radius(p0: Any, p1: Any, p2: Any) -> float:
     return math.inf if cross <= 1e-12 else a * b * c / (2.0 * cross)
 
 
-def _z_at(points: list[tuple[float, float, float]], x: float, y: float) -> float | None:
-    """The centreline's ``z`` where its plan projection comes nearest to ``(x, y)``."""
-    best, height = math.inf, None
-    for p, q in zip(points, points[1:], strict=False):
-        dx, dy = q[0] - p[0], q[1] - p[1]
-        denominator = dx * dx + dy * dy
-        t = (
-            0.0
-            if denominator == 0.0
-            else min(1.0, max(0.0, ((x - p[0]) * dx + (y - p[1]) * dy) / denominator))
-        )
-        distance = math.hypot(x - (p[0] + t * dx), y - (p[1] + t * dy))
-        if distance < best:
-            best, height = distance, p[2] + t * (q[2] - p[2])
-    return height
+def _cylinder_gap(point: Point3, protrusion: Protrusion, radius: float) -> tuple[float, float]:
+    """``(gap, plan distance to the axis)`` from a lead of ``radius`` at ``point`` to the body.
+
+    The body is the vertical cylinder standing on the face (``z = 0``) to its
+    declared height. A negative gap is the depth the lead's volume enters it.
+    """
+    plan = math.hypot(point[0] - protrusion.x, point[1] - protrusion.y)
+    radial = max(0.0, plan - protrusion.diameter / 2.0)
+    vertical = max(0.0, point[2] - protrusion.height, -point[2])
+    return math.hypot(radial, vertical) - radius, plan
+
+
+def _closest_approach(
+    p: Point3, q: Point3, protrusion: Protrusion, radius: float
+) -> tuple[float, float, float]:
+    """``(gap, t, plan distance)`` where the segment ``p``-``q`` comes nearest to the body.
+
+    The gap is a convex function of the parameter (a norm of convex, non
+    negative distances), so a ternary search finds its minimum; ties are broken
+    toward the body's axis.
+    """
+
+    def score(t: float) -> float:
+        gap, plan = _cylinder_gap(_lerp(p, q, t), protrusion, radius)
+        return gap + 1e-9 * plan
+
+    lo, hi = 0.0, 1.0
+    for _ in range(80):
+        a, b = lo + (hi - lo) / 3.0, hi - (hi - lo) / 3.0
+        if score(a) <= score(b):
+            hi = b
+        else:
+            lo = a
+    t = (lo + hi) / 2.0
+    gap, plan = _cylinder_gap(_lerp(p, q, t), protrusion, radius)
+    return gap, t, plan
+
+
+def _contact_interval(
+    p: Point3, q: Point3, protrusion: Protrusion, radius: float, reach: float
+) -> tuple[float, float] | None:
+    """The parameters of ``p``-``q`` whose lead surface lies within ``reach`` of the body."""
+    gap, tmin, _ = _closest_approach(p, q, protrusion, radius)
+    if gap > reach:
+        return None
+
+    def inside(t: float) -> bool:
+        return _cylinder_gap(_lerp(p, q, t), protrusion, radius)[0] <= reach
+
+    def edge(near: float, far: float) -> float:
+        if inside(far):
+            return far
+        for _ in range(60):
+            mid = (near + far) / 2.0
+            near, far = (mid, far) if inside(mid) else (near, mid)
+        return near
+
+    return edge(tmin, 0.0), edge(tmin, 1.0)
+
+
+def _merge(spans: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    merged: list[tuple[float, float]] = []
+    for lo, hi in sorted(spans):
+        if merged and lo <= merged[-1][1] + 1e-12:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], hi))
+        else:
+            merged.append((lo, hi))
+    return merged
+
+
+def _overlap(
+    first: list[tuple[float, float]], second: list[tuple[float, float]]
+) -> list[tuple[float, float]]:
+    out = [
+        (max(a0, b0), min(a1, b1))
+        for a0, a1 in first
+        for b0, b1 in second
+        if max(a0, b0) < min(a1, b1)
+    ]
+    return _merge(out)
+
+
+def _copper_spans(
+    p: Point3, q: Point3, copper: Any, origin: list[float]
+) -> list[tuple[float, float]]:
+    """The parameters of ``p``-``q`` whose plan position lies on ``copper``."""
+    a = (p[0] - origin[0], p[1] - origin[1])
+    b = (q[0] - origin[0], q[1] - origin[1])
+    if a == b:
+        return [(0.0, 1.0)] if copper.intersects(Point(a)) else []
+    line = LineString([a, b])
+    reach = line.length
+    spans: list[tuple[float, float]] = []
+    common = line.intersection(copper)
+    for part in getattr(common, "geoms", [common]):
+        if part.is_empty or part.geom_type != "LineString":
+            continue
+        ends = sorted(line.project(Point(c)) / reach for c in part.coords)
+        spans.append((ends[0], ends[-1]))
+    return _merge(spans)
 
 
 # --------------------------------------------------------------------------- measurements
@@ -651,6 +770,7 @@ def _measure_bore(
         "in_bore_length_mm": None,
         "max_offset_mm": None,
         "bore_fit_margin_mm": None,
+        "bore_fit_margin_nominal_mm": None,
         "passes_through": None,
     }
     eye = _measure_eye(0, Eye(bore.x, bore.y, lead.net), lead.face, film, drill, origin)
@@ -672,20 +792,32 @@ def _measure_bore(
             f"the declared finished bore, {bore.finished_diameter:.3f} mm, exceeds the "
             f"{drilled:.3f} mm drill that stands on it",
         )
-    inside = _clip_z(lead.centerline, -bore.depth, 0.0)
+    # Engagement is the part of the centreline within the bore's depth *and*
+    # its radius: a lead that runs beside the hole does not enter it.
+    inside = _clip_disc(
+        _clip_z(lead.centerline, -bore.depth, 0.0), bore.x, bore.y, bore.finished_diameter / 2.0
+    )
     if not inside:
         return fail(
             "lead_not_in_bore",
-            f"no part of the centerline lies between the installed face and the bore's "
-            f"{bore.depth:.3f} mm usable depth: the lead does not enter the bore",
+            f"no part of the centerline lies within the bore's {bore.finished_diameter:.3f} mm "
+            f"finished diameter between the installed face and its {bore.depth:.3f} mm usable "
+            "depth: the lead does not enter the bore",
         )
     record["in_bore_length_mm"] = round(_length(inside), 6)
     offset = max(math.hypot(x - bore.x, y - bore.y) for piece in inside for x, y, _ in piece)
     record["max_offset_mm"] = round(offset, 6)
+    # The fit is stated at the declared maximum prepared diameter; the nominal
+    # figure is kept beside it, never in its place.
     record["bore_fit_margin_mm"] = round(
+        bore.finished_diameter / 2.0 - prepared_max / 2.0 - offset, 6
+    )
+    record["bore_fit_margin_nominal_mm"] = round(
         bore.finished_diameter / 2.0 - lead.prepared_diameter / 2.0 - offset, 6
     )
-    through = any(z <= -bore.depth + lead.allowances["placement"] for _, _, z in lead.centerline)
+    through = any(
+        z <= -bore.depth + lead.allowances["placement"] for piece in inside for _, _, z in piece
+    )
     record["passes_through"] = through
     plating = {True: "plated", False: "non-plated"}.get(
         record["drill"]["plated"], "plating unknown"
@@ -702,6 +834,9 @@ def _measure_bore(
         )
         + f"; {record['in_bore_length_mm']:.3f} mm of lead lies in the bore, "
         + ("through to the far face" if through else "not through to the far face")
+        + f"; at its {offset:.3f} mm greatest offset the radial room is "
+        f"{record['bore_fit_margin_mm']:.3f} mm at the {prepared_max:.3f} mm maximum diameter "
+        f"({record['bore_fit_margin_nominal_mm']:.3f} mm at nominal)"
     )
     return record
 
@@ -709,11 +844,20 @@ def _measure_bore(
 def _measure_lap(
     lead: FormedLead, face: _Face, origin: list[float], unplaced: dict[str, Any] | None
 ) -> dict[str, Any]:
-    """The length of the contact span seated on exposed copper of the common net."""
+    """The contact span's length seated on exposed common-net copper, and the joint it makes.
+
+    Two figures are kept apart. The *exposed* length is the seated span over
+    the installed face's exposed copper of the common net, less the finished
+    hole. The *wettable* length is the part of that within solder reach of a
+    declared same-net counter-conductor, by the fitted three-dimensional
+    positions: bare board copper beside no counter-conductor wets nothing.
+    """
     start, end = lead.span
     span = lead.centerline[start : end + 1]
     radius = lead.prepared_diameter / 2.0
-    seating = radius + lead.allowances["placement"]
+    placement = lead.allowances["placement"]
+    reach = lead.allowances["solder"] + placement
+    seating = radius + placement
     record: dict[str, Any] = {
         "status": "complete",
         "reason": None,
@@ -727,9 +871,12 @@ def _measure_lap(
         "intended_length_mm": round(_length([span]), 6),
         "seating_height_mm": round(seating, 6),
         "seated_length_mm": None,
+        "exposed_length_mm": None,
+        "exposed_area_mm2": None,
         "wettable_length_mm": None,
         "footprint_area_mm2": None,
         "wettable_area_mm2": None,
+        "counter_conductors": [],
         "members": face.members(),
     }
 
@@ -742,7 +889,9 @@ def _measure_lap(
     problem = face.problem()
     if problem:
         return fail("missing_artwork", problem)
-    seated = _clip_z(span, -math.inf, seating)
+    # Seated on the installed face: at or below the seating height and not past
+    # the far face of the board.
+    seated = _clip_z(span, -placement, seating)
     seated_length = _length(seated)
     record["seated_length_mm"] = round(seated_length, 6)
     footprint = _plan(seated, radius, origin)
@@ -758,30 +907,91 @@ def _measure_lap(
         for geometry in (face.exposed(feature) for feature in face.by_net[lead.net])
         if geometry is not None
     ]
-    wettable_copper = unary_union(exposed) if exposed else Polygon()
-    wettable_length = sum(
-        line.intersection(wettable_copper).length for line in _plan_lines(seated, origin)
+    copper = unary_union(exposed) if exposed else Polygon()
+    # The finished hole is not copper: nothing wets over it.
+    hole = Point(lead.bore.x - origin[0], lead.bore.y - origin[1]).buffer(
+        lead.bore.finished_diameter / 2.0
     )
-    wettable_area = footprint.intersection(wettable_copper).area
-    record["wettable_length_mm"] = round(wettable_length, 6)
-    record["wettable_area_mm2"] = round(wettable_area, 6)
+    copper = copper.difference(hole)
+    record["exposed_area_mm2"] = round(footprint.intersection(copper).area, 6)
+    exposed_length = 0.0
+    wet_length = 0.0
+    wet_shapes: list[Any] = []
+    counters = [
+        body for body in (lead.protrusions or []) if body.net is not None and body.net == lead.net
+    ]
+    record["counter_conductors"] = [body.label for body in counters]
+    for piece in seated:
+        for p, q in zip(piece, piece[1:], strict=False):
+            size = math.dist(p, q)
+            on_copper = _copper_spans(p, q, copper, origin)
+            exposed_length += size * sum(hi - lo for lo, hi in on_copper)
+            touching = _merge(
+                [
+                    span_
+                    for body in counters
+                    if (span_ := _contact_interval(p, q, body, radius, reach)) is not None
+                ]
+            )
+            for lo, hi in _overlap(on_copper, touching):
+                wet_length += size * (hi - lo)
+                a, b = _lerp(p, q, lo), _lerp(p, q, hi)
+                wet_shapes.append(_plan([[a, b]], 0.0, origin))
+    record["exposed_length_mm"] = round(exposed_length, 6)
     intended = record["intended_length_mm"]
     rise = max(z for _, _, z in span)
     if not seated:
+        if rise > seating:
+            record["detail"] = (
+                f"the span stands {rise - radius:.3f} mm above the prepared bundle's seating "
+                f"height of {radius:.3f} mm: no part of it is seated on {face.copper.layer}"
+            )
+        else:
+            record["detail"] = (
+                f"the span lies beyond the installed face, below the {placement:.3f} mm placement "
+                f"tolerance under the copper surface: no part of it is seated on "
+                f"{face.copper.layer}"
+            )
+    if lead.protrusions is None:
         record["detail"] = (
-            f"the span stands {rise - radius:.3f} mm above the prepared bundle's seating height "
-            f"of {radius:.3f} mm: no part of it is seated on {face.copper.layer}"
+            f"{exposed_length:.3f} mm of the span is seated on exposed {lead.net!r} copper, but "
+            "protrusions is absent: the counter-conductor is not declared, so no wettable joint "
+            "is measured"
         )
-    elif wettable_length <= 0.0:
+        return fail("protrusions_undeclared", record["detail"])
+    if not counters:
+        record["detail"] = (
+            f"{exposed_length:.3f} mm of the span is seated on exposed {lead.net!r} copper, but no "
+            f"declared protrusion carries the net {lead.net!r}: the counter-conductor is not "
+            "declared, so no wettable joint is measured"
+        )
+        return fail("counter_conductor_missing", record["detail"])
+    wettable_area = (
+        unary_union(wet_shapes).buffer(radius).intersection(copper).area if wet_shapes else 0.0
+    )
+    record["wettable_length_mm"] = round(wet_length, 6)
+    record["wettable_area_mm2"] = round(wettable_area, 6)
+    names = ", ".join(body.label for body in counters)
+    if not seated:
+        pass  # the detail above already says why
+    elif exposed_length <= 0.0:
         record["detail"] = (
             f"{seated_length:.3f} mm of the span is seated on {face.copper.layer}, but "
-            f"{face.mask.layer} leaves the {lead.net!r} copper under it covered: nothing is wettable"
+            f"{face.mask.layer} leaves the {lead.net!r} copper under it covered or the finished "
+            "hole beneath it: nothing is wettable"
+        )
+    elif wet_length <= 0.0:
+        record["detail"] = (
+            f"{exposed_length:.3f} mm of the span is seated on exposed {lead.net!r} copper, but "
+            f"no part of it lies within {reach:.3f} mm of the counter-conductor {names}: no joint "
+            "is made"
         )
     else:
         record["detail"] = (
-            f"{wettable_length:.3f} of {intended:.3f} mm intended lies seated on exposed "
-            f"{lead.net!r} copper on {face.copper.layer} ({face.mask.layer} opening); "
-            f"{wettable_area:.3f} mm² of the {footprint.area:.3f} mm² footprint is wettable"
+            f"{wet_length:.3f} of {intended:.3f} mm intended lies seated on exposed "
+            f"{lead.net!r} copper on {face.copper.layer} ({face.mask.layer} opening) within "
+            f"{reach:.3f} mm of the counter-conductor {names}; {wettable_area:.3f} mm² of the "
+            f"{footprint.area:.3f} mm² footprint is wettable"
         )
     return record
 
@@ -815,7 +1025,12 @@ def _measure_depth(lead: FormedLead) -> dict[str, Any]:
 
 
 def _measure_bend(lead: FormedLead) -> dict[str, Any]:
-    """The tightest bend of the centreline against the declared minimum radius."""
+    """The tightest bend of the centreline against the declared minimum radius.
+
+    A vertex where the path doubles back on itself, or that repeats a point,
+    has no circumscribed circle: it is reported as not measurable, never as
+    straight-through travel.
+    """
     points = lead.centerline
     record: dict[str, Any] = {
         "status": "complete",
@@ -826,29 +1041,51 @@ def _measure_bend(lead: FormedLead) -> dict[str, Any]:
         "shortfall_mm": None,
         "below_declared": None,
         "witness": None,
+        "unmeasurable": [],
     }
-    bends = [
-        (index, _bend_radius(points[index - 1], points[index], points[index + 1]))
-        for index in range(1, len(points) - 1)
-    ]
-    if not bends:
+    bends = []
+    for index in range(1, len(points) - 1):
+        p0, p1, p2 = points[index - 1], points[index], points[index + 1]
+        u = [p1[k] - p0[k] for k in range(3)]
+        v = [p2[k] - p1[k] for k in range(3)]
+        radius = _bend_radius(p0, p1, p2)
+        if math.dist(p0, p1) == 0.0 or math.dist(p1, p2) == 0.0:
+            kind = "repeats a point"
+        elif math.isinf(radius) and sum(a * b for a, b in zip(u, v, strict=True)) < 0.0:
+            kind = "reverses on itself"
+        else:
+            bends.append((index, radius))
+            continue
+        record["unmeasurable"].append({"vertex": index + 1, "point_mm": list(p1), "kind": kind})
+    if not bends and not record["unmeasurable"]:
         record["detail"] = "the centerline has no interior vertex: there is no bend to measure"
         record["shortfall_mm"], record["below_declared"] = 0.0, False
         return record
-    index, radius = min(bends, key=lambda pair: pair[1])
-    straight = math.isinf(radius)
-    shortfall = 0.0 if straight else max(0.0, lead.min_bend_radius - radius)
-    record["measured_min_mm"] = None if straight else round(radius, 6)
-    record["shortfall_mm"] = round(shortfall, 6)
-    record["below_declared"] = shortfall > 0.0
-    record["witness"] = {"vertex": index + 1, "point_mm": list(points[index])}
-    where = points[index]
-    record["detail"] = (
-        f"the tightest bend is {'straight' if straight else f'{radius:.3f} mm'} at vertex "
-        f"{index + 1} ({where[0]:.3f}, {where[1]:.3f}, {where[2]:.3f}) mm; the declared minimum "
-        f"is {lead.min_bend_radius:.3f} mm"
-        + (f", {shortfall:.3f} mm short of it" if shortfall > 0.0 else "")
-    )
+    parts = []
+    if bends:
+        index, radius = min(bends, key=lambda pair: pair[1])
+        straight = math.isinf(radius)
+        shortfall = 0.0 if straight else max(0.0, lead.min_bend_radius - radius)
+        record["measured_min_mm"] = None if straight else round(radius, 6)
+        record["shortfall_mm"] = round(shortfall, 6)
+        record["below_declared"] = shortfall > 0.0
+        record["witness"] = {"vertex": index + 1, "point_mm": list(points[index])}
+        where = points[index]
+        parts.append(
+            f"the tightest bend is {'straight' if straight else f'{radius:.3f} mm'} at vertex "
+            f"{index + 1} ({where[0]:.3f}, {where[1]:.3f}, {where[2]:.3f}) mm; the declared "
+            f"minimum is {lead.min_bend_radius:.3f} mm"
+            + (f", {shortfall:.3f} mm short of it" if shortfall > 0.0 else "")
+        )
+    if record["unmeasurable"]:
+        record["status"], record["reason"] = "incomplete", "bend_not_measurable"
+        parts.append(
+            "the bend radius cannot be measured from this geometry at "
+            + ", ".join(
+                f"vertex {item['vertex']} ({item['kind']})" for item in record["unmeasurable"]
+            )
+        )
+    record["detail"] = "; ".join(parts)
     return record
 
 
@@ -875,7 +1112,17 @@ def _measure_protrusions(lead: FormedLead, hull: Any, origin: list[float]) -> di
         if distance <= _UNCERTAINTY_MM:
             distance = 0.0
         overlap = hull.intersection(disc).area if distance == 0.0 else 0.0
-        z = _z_at(lead.centerline, protrusion.x, protrusion.y)
+        # Every segment is tested against the body's volume; the one that comes
+        # nearest (or enters deepest) establishes the contact or the clearance.
+        candidates = []
+        for index, (p, q) in enumerate(zip(lead.centerline, lead.centerline[1:], strict=False)):
+            found, t, plan = _closest_approach(p, q, protrusion, radius)
+            candidates.append((round(found, 6), plan, index, found, _lerp(p, q, t)))
+        best = min(candidates, default=None)
+        gap = best[3] if best else math.inf
+        where = (best[4], best[1]) if best else None
+        segment = (best[2] + 1, best[2] + 2) if best else None
+        z = None if where is None else where[0][2]
         items.append(
             {
                 "label": protrusion.label,
@@ -887,9 +1134,15 @@ def _measure_protrusions(lead: FormedLead, hull: Any, origin: list[float]) -> di
                 "distance_mm": round(distance, 6),
                 "overlap_mm2": round(overlap, 6),
                 "lead_z_mm": None if z is None else round(z, 6),
-                "body_overlap": bool(
-                    overlap > 0.0 and z is not None and protrusion.height > z - radius
-                ),
+                "gap_mm": None if where is None else round(gap, 6),
+                "segment": None
+                if where is None or segment is None
+                else {
+                    "from_vertex": segment[0],
+                    "to_vertex": segment[1],
+                    "point_mm": [round(c, 6) for c in where[0]],
+                },
+                "body_overlap": bool(where is not None and gap < 0.0),
             }
         )
     nearest = min(items, key=lambda item: item["distance_mm"]) if items else None
@@ -930,7 +1183,16 @@ def _measure_current(lead: FormedLead) -> dict[str, Any]:
             "sharing": None,
         }
     rms, foil = lead.current["rms_load_a"], lead.current["foil_screen_a"]
-    share = None if lead.bond == "open" else round(rms - foil, 6)
+    # The signed difference is kept apart: a foil screen above the load needs
+    # no contribution from the lead, which is a requirement of zero, not a
+    # negative current.
+    difference = round(rms - foil, 6)
+    share = None if lead.bond == "open" else max(0.0, difference)
+    needed = (
+        "the foil screen covers the load, so the lead's required contribution is zero"
+        if share is not None and share <= 0.0
+        else f"by those figures the lead must carry {0.0 if share is None else share:.3f} A"
+    )
     sharing: dict[str, Any]
     if lead.bond == "open":
         sharing = {
@@ -956,7 +1218,7 @@ def _measure_current(lead: FormedLead) -> dict[str, Any]:
         }
         detail = (
             f"the declared load is {rms:.3f} A RMS and the unreinforced foil screen "
-            f"{foil:.3f} A; by those figures the lead must carry {share:.3f} A, and a contact "
+            f"{foil:.3f} A; {needed}, and a contact "
             "model is declared but not evaluated"
         )
     else:
@@ -970,7 +1232,7 @@ def _measure_current(lead: FormedLead) -> dict[str, Any]:
         }
         detail = (
             f"the declared load is {rms:.3f} A RMS and the unreinforced foil screen "
-            f"{foil:.3f} A; by those figures the lead must carry {share:.3f} A, and no contact "
+            f"{foil:.3f} A; {needed}, and no contact "
             "model or measurement is declared"
         )
     return {
@@ -982,6 +1244,7 @@ def _measure_current(lead: FormedLead) -> dict[str, Any]:
             "rms_load_a": rms,
             "foil_screen_a": foil,
             "lead_minimum_a": share,
+            "load_less_foil_screen_a": difference,
         },
         "contact_resistance": lead.contact_resistance,
         "terminations": lead.terminations,
@@ -997,10 +1260,22 @@ def _measure_lead(
     radius = lead.prepared_diameter / 2.0
     placement = lead.allowances["placement"]
     offset = radius + lead.allowances["solder"] + placement
+    depth = lead.bore.depth
     installed = _clip_z(lead.centerline, -placement, math.inf) or [lead.centerline]
-    far = _clip_z(lead.centerline, -math.inf, 0.0)
+    # The far face stands at the declared board depth, not at the installed
+    # face: only the part that has emerged through the board is on it.
+    far = _clip_z(lead.centerline, -math.inf, -depth + placement)
+    within = _clip_z(lead.centerline, -depth + placement, -placement)
     installed_hull = _plan(installed, offset, origin)
     far_hull = _plan(far, offset, origin) if far else None
+    within_hull = _plan(within, offset, origin) if within else None
+    # The finished edge is measured from every portion of the lead, and the
+    # measurement names the portion that sets the minimum.
+    portions: list[tuple[str, str | None, Any]] = [("installed", lead.face, installed_hull)]
+    if within_hull is not None:
+        portions.append(("in_board", None, within_hull))
+    if far_hull is not None:
+        portions.append(("far", "F" if lead.face == "B" else "B", far_hull))
     nominal = films[NOMINAL]
     bore = _measure_bore(lead, nominal, drill, origin)
     unplaced = None if bore["status"] == "complete" or bore["reason"] in _PROVEN_BORE else bore
@@ -1022,7 +1297,18 @@ def _measure_lead(
             if far_hull is None:
                 other.detail = other.detail or _PROJECTED_DETAIL
             faces.append(other)
-            edge = _edge_measurement(film.edge, installed_hull, origin, allowance)
+            edges = []
+            for portion, side, hull in portions:
+                found = _edge_measurement(film.edge, hull, origin, allowance)
+                found["set_by"] = {"portion": portion, "face": side}
+                edges.append(found)
+            edge = min(
+                edges,
+                key=lambda found: (
+                    found["status"] != "complete",
+                    math.inf if found["distance_mm"] is None else found["distance_mm"],
+                ),
+            )
         else:
             faces = [
                 _unmeasured_face(
@@ -1035,6 +1321,7 @@ def _measure_lead(
                 for side in order
             ]
             edge = _unmeasured_edge(film.edge, unplaced["reason"], unplaced["detail"], allowance)
+            edge["set_by"] = None
         results[name] = {"faces": faces, "board_edge": edge}
     minx, miny, maxx, maxy = installed_hull.bounds
     footprint: dict[str, Any] = {
@@ -1191,6 +1478,11 @@ def describe_lead(lead: dict[str, Any]) -> str:
             f"bore: {bore['drill']['diameter_mm']:.3f} mm drill, finished "
             f"{bore['finished_diameter_mm']:.3f} mm, prepared {bore['prepared_max_mm']:.3f} mm "
             + (f"max, {fit:.3f} mm of fit" if fit >= 0.0 else f"max, {-fit:.3f} mm too wide")
+            + (
+                f"; radial room {bore['bore_fit_margin_mm']:.3f} mm at the maximum diameter"
+                if bore["bore_fit_margin_mm"] is not None
+                else ""
+            )
         )
     lap = lead["lap"]
     if lap["status"] != "complete":
@@ -1198,7 +1490,8 @@ def describe_lead(lead: dict[str, Any]) -> str:
     else:
         parts.append(
             f"lap: {lap['wettable_length_mm']:.3f} of {lap['intended_length_mm']:.3f} mm "
-            f"intended wettable on {lead['net']!r}"
+            f"intended wettable on {lead['net']!r} ({lap['exposed_length_mm']:.3f} mm on "
+            "exposed copper)"
         )
     depth = lead["depth"]
     if depth["within_envelope"]:
@@ -1215,9 +1508,21 @@ def describe_lead(lead: dict[str, Any]) -> str:
     measured = bend["measured_min_mm"]
     parts.append(
         "bend: "
-        + ("straight" if measured is None else f"{measured:.3f} mm tightest")
+        + (
+            f"{measured:.3f} mm tightest"
+            if measured is not None
+            else "not measurable"
+            if bend["witness"] is None and bend["unmeasurable"]
+            else "straight"
+        )
         + f" against a {bend['declared_min_mm']:.3f} mm minimum"
         + (f", {bend['shortfall_mm']:.3f} mm short" if bend["below_declared"] else "")
+        + (
+            "; not measurable at vertex "
+            + ", ".join(str(item["vertex"]) for item in bend["unmeasurable"])
+            if bend["unmeasurable"]
+            else ""
+        )
     )
     protrusions = lead["protrusions"]
     if protrusions["status"] != "complete":
@@ -1240,7 +1545,11 @@ def describe_lead(lead: dict[str, Any]) -> str:
             f"current: load {declared['rms_load_a']:.3f} A RMS, foil screen "
             f"{declared['foil_screen_a']:.3f} A, bond {current['bond']}"
             + (
-                f", lead must carry {share:.3f} A by those figures"
+                (
+                    f", lead must carry {share:.3f} A by those figures"
+                    if share > 0.0
+                    else ", the foil screen covers the load, lead's required contribution zero"
+                )
                 if share is not None
                 else ", lead carries none"
             )
@@ -1263,9 +1572,12 @@ def describe_lead(lead: dict[str, Any]) -> str:
                 )
         edge = result["board_edge"]
         if edge["status"] == "complete":
+            crossing = " (the lead crosses it)" if edge["crosses_edge"] else ""
+            by = edge.get("set_by")
             parts.append(
-                f"{film} edge: {edge['distance_mm']:.3f} mm to the finished edge "
+                f"{film} edge: {edge['distance_mm']:.3f} mm to the finished edge{crossing} "
                 f"(allowance {edge['allowance_mm']:g} mm)"
+                + (f", set by its {by['portion'].replace('_', ' ')} portion" if by else "")
             )
         else:
             parts.append(f"{film} edge: incomplete ({edge['reason']})")

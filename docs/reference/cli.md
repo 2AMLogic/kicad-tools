@@ -634,36 +634,52 @@ against the prepared bundle at tolerance (`fit_margin_mm`, on the diameter), the
 finished bore against the drill that made it (`drill_margin_mm`), the length of
 lead inside the bore's usable depth, its greatest plan offset from the bore
 centre and the radial room left (`bore_fit_margin_mm`), and whether it passes
-through to the far face. The lap's wettable length is the length of the contact
-span's centreline that is seated (at or below the seating height `r` plus the
-placement tolerance) and lies on exposed copper of the common net on the
-installed face; the seated length, the footprint area and its wettable area are
-reported beside it, so a mask opening that stops short shows as a shorter
-wettable length. The depth block sets the lead's rise (its greatest centreline
+through to the far face. Engagement is read from the bore's own bounds: only the
+part of the centreline within the finished radius and the usable depth counts as
+in the bore, and `bore_fit_margin_mm` is stated at the maximum prepared diameter
+(`bore_fit_margin_nominal_mm` beside it). The lap keeps two lengths apart.
+`exposed_length_mm` is the contact span's centreline that is seated (at or below
+the seating height `r` plus the placement tolerance, and not past the far face)
+and lies on exposed copper of the common net on the installed face, less the
+finished hole. `wettable_length_mm` is the part of that within solder reach of a
+declared protrusion on the same net (the counter-conductor), by the fitted
+three-dimensional positions; with no such protrusion the lap is `incomplete`
+(`counter_conductor_missing`, or `protrusions_undeclared`) and the exposed figures
+are kept. A mask opening that stops short shortens the exposed length. The depth block sets the lead's rise (its greatest centreline
 height plus the prepared radius, with the vertex that reaches it) against the
 envelope height and reports what remains, negative when the lead rises beyond
 it. The bend block reports the tightest circumscribed radius over the
 centreline's interior vertices, the vertex that has it and any shortfall against
-the declared minimum. Each declared protrusion is measured from the lead's
-footprint -- plan distance, overlap, the lead's centreline height nearest to it
-and whether its body overlaps the lead's -- and the nearest is named, foreign to
-the lead's net or not. On both faces of each film the footprint (the plan
-projection of the lead's portion on that face, grown by the prepared radius,
-the solder reach and the placement tolerance; the installed face's footprint is
-projected onto a face the lead never reaches) gets the flat link's two
-edge-to-edge minima, and the installed face's footprint gets the distance to the
-finished edge with the allowance's margin. A record whose bore is not
-registered, whose finished bore exceeds its drill, or whose centreline never
-enters the bore is `incomplete` with its reason and no face or edge minimum is
-taken; a record with no `protrusions` list or no `current` figures is
+the declared minimum; a vertex where the path doubles back on itself or repeats
+a point has no circle, and is reported `bend_not_measurable`, never straight.
+Each declared protrusion is measured from the lead's footprint -- plan distance
+and overlap -- and every centreline segment is tested against the protrusion's
+volume: the segment that comes nearest (its vertices, the `gap_mm`, negative when
+the lead enters the body, and the lead's height there) establishes the contact
+or the clearance, and the nearest protrusion is named, foreign to the lead's net
+or not. On both faces of each film the footprint (the plan projection of the
+lead's portion on that face, grown by the prepared radius, the solder reach and
+the placement tolerance) gets the flat link's two edge-to-edge minima. The far
+face stands at the bore's usable depth (the board thickness): only the part of
+the lead past it is on that face, and a lead that never reaches it has the
+installed face's footprint projected there. The distance to the finished edge,
+with the allowance's margin, is taken over the installed, in-board and far
+portions and names the one that sets the minimum (`set_by`). A record whose bore
+is not registered is `incomplete` with its reason and no face or edge minimum is
+taken. A bore refused only for `bore_not_open`, `bore_exceeds_drill` or
+`lead_not_in_bore` (no part of the centreline within the bore's finished radius
+and usable depth) is `incomplete` too, but its drill, copper and mask stand on
+the position, so its lap, faces and edge are still measured and kept. A record
+with no `protrusions` list or no `current` figures is
 `incomplete` with `protrusions_undeclared` or `current_undeclared`, never
 assumed; and a record missing its prepared gauge, bore, envelope, bend radius,
 allowances or a valid span is refused by name. The measurements carry no
 verdict: they never fail the export, apply no threshold, and leave
 `reinforcement_clearance`, `flat_link_clearance` and the path-ampacity results
 unchanged. The declared `current` figures are carried as written;
-`lead_minimum_a` is the declared load less the unreinforced foil screen when
-the bond is `closed` and null when it is `open`, and no current-sharing figure
+`lead_minimum_a` is the declared load less the unreinforced foil screen, bounded
+at zero, when the bond is `closed` and null when it is `open`
+(`load_less_foil_screen_a` keeps the signed difference), and no current-sharing figure
 is derived: `current.sharing` is `not_established` (`bond_declared_open`, or
 `no_contact_model`) until a `contact_resistance` and a `terminations` object
 are both declared, and then `declared`, not evaluated. An unreadable sidecar is

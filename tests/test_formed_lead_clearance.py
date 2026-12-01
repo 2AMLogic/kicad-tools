@@ -261,7 +261,9 @@ def test_the_qualifying_lap_is_measured_against_the_films(nominal):
     assert bore["drill_margin_mm"] == pytest.approx(0.08)
     assert bore["in_bore_length_mm"] == pytest.approx(1.6, abs=1e-6)
     assert bore["max_offset_mm"] == 0.0
-    assert bore["bore_fit_margin_mm"] == pytest.approx(0.26)
+    # The radial room is stated at the declared maximum diameter, nominal beside it.
+    assert bore["bore_fit_margin_mm"] == pytest.approx(0.235)
+    assert bore["bore_fit_margin_nominal_mm"] == pytest.approx(0.26)
     assert bore["passes_through"] is True
     assert "plated 3.000 mm drill" in bore["detail"] and "0.470 mm of fit" in bore["detail"]
 
@@ -275,21 +277,27 @@ def test_the_qualifying_lap_is_measured_against_the_films(nominal):
     }
     assert lap["intended_length_mm"] == pytest.approx(7.0)
     assert lap["seated_length_mm"] == pytest.approx(7.0)
-    assert lap["wettable_length_mm"] == pytest.approx(6.0, abs=1e-3)
+    # Exposed board copper: 6.0 mm of opening less the 1.46 mm radius of the finished
+    # hole it starts in (x = 11.0 to 11.46).
+    assert lap["exposed_length_mm"] == pytest.approx(5.54, abs=1e-3)
+    # The joint: that, within 0.4 mm (solder reach + placement) of the REINF body's surface
+    # -- the lead centreline's plan distance to its axis is at most 1.2 + 1.2 + 0.4 = 2.8 mm.
+    assert lap["wettable_length_mm"] == pytest.approx(14.8 - 11.46, abs=1e-3)
+    assert lap["counter_conductors"] == ["REINF"]
     assert lap["seating_height_mm"] == pytest.approx(1.3)
     assert lap["members"]["copper"]["member"] == "board-B_Cu.gbl"
     assert lap["members"]["mask"]["sha256"] == _sha(nominal, "board-B_Mask.gbs")
     footprint = LineString(TRACE).buffer(TRACE_WIDTH / 2)
     opening = unary_union([LineString(OPENING).buffer(OPENING_WIDTH / 2), Point(BORE).buffer(2.1)])
+    copper = footprint.intersection(opening).difference(Point(BORE).buffer(2.92 / 2))
     # Circles are plotted as chords, so an area bounded by one carries that approximation.
     assert lap["wettable_area_mm2"] == pytest.approx(
-        LineString([(11, 10), (18, 10)])
-        .buffer(1.2)
-        .intersection(footprint.intersection(opening))
-        .area,
-        abs=0.02,
+        LineString([(11.46, 10), (14.8, 10)]).buffer(1.2).intersection(copper).area, abs=0.05
     )
-    assert "6.000 of 7.000 mm intended" in lap["detail"]
+    assert lap["exposed_area_mm2"] == pytest.approx(
+        LineString([(11, 10), (18, 10)]).buffer(1.2).intersection(copper).area, abs=0.05
+    )
+    assert "3.340 of 7.000 mm intended" in lap["detail"]
 
     depth = measured["depth"]
     assert depth["status"] == "complete" and depth["within_envelope"] is True
@@ -310,6 +318,9 @@ def test_the_qualifying_lap_is_measured_against_the_films(nominal):
     assert counter["same_net"] is True and counter["distance_mm"] == 0.0
     assert counter["overlap_mm2"] == pytest.approx(Point(12.0, 10.0).buffer(1.2).area, abs=1e-6)
     assert counter["lead_z_mm"] == pytest.approx(1.2) and counter["body_overlap"] is True
+    # The segment that establishes the contact is named: vertices 3 to 4, the lap itself.
+    assert counter["gap_mm"] == pytest.approx(-1.2)
+    assert counter["segment"]["from_vertex"] == 3 and counter["segment"]["to_vertex"] == 4
     foreign = item(measured, "C110")
     assert foreign["same_net"] is False
     assert foreign["distance_mm"] == pytest.approx(0.6, abs=1e-3)
@@ -367,7 +378,8 @@ def test_no_verdict_no_sharing_figure_and_a_passing_preflight_entry(nominal):
 
 def test_a_shorter_mask_opening_shortens_the_wettable_lap(tmp_path, nominal):
     full = the_lead(measure_formed_lead_clearance(nominal, [lead()]).to_dict())["lap"]
-    assert full["wettable_length_mm"] == pytest.approx(6.0, abs=1e-3)
+    assert full["exposed_length_mm"] == pytest.approx(5.54, abs=1e-3)
+    assert full["wettable_length_mm"] == pytest.approx(3.34, abs=1e-3)
 
     short = write_archive(
         tmp_path / "short.zip",
@@ -381,8 +393,25 @@ def test_a_shorter_mask_opening_shortens_the_wettable_lap(tmp_path, nominal):
     )
     lap = the_lead(measure_formed_lead_clearance(short, [lead()]).to_dict())["lap"]
     assert lap["status"] == "complete"
-    assert lap["wettable_length_mm"] == pytest.approx(4.0, abs=1e-3)
+    # The strip now ends at x = 15.0: the exposed copper shortens, though the joint -- bounded
+    # by the counter-conductor's reach at x = 14.8 -- does not.
+    assert lap["exposed_length_mm"] == pytest.approx(3.54, abs=1e-3)
+    assert lap["wettable_length_mm"] == pytest.approx(3.34, abs=1e-3)
     assert lap["intended_length_mm"] == full["intended_length_mm"]
+
+    shorter = write_archive(
+        tmp_path / "shorter.zip",
+        texts(
+            **{
+                "B.Mask": mask_back(opening=((11.5, 10.0), (12.0, 10.0))),
+                "board-PTH.drl": pth_drill(),
+                "board-NPTH.drl": npth_drill(),
+            }
+        ),
+    )
+    lap = the_lead(measure_formed_lead_clearance(shorter, [lead()]).to_dict())["lap"]
+    assert lap["exposed_length_mm"] == pytest.approx(13.5 - 11.46, abs=1e-3)
+    assert lap["wettable_length_mm"] == pytest.approx(13.5 - 11.46, abs=1e-3)
 
     closed = write_archive(
         tmp_path / "closed.zip",
@@ -397,7 +426,8 @@ def test_a_shorter_mask_opening_shortens_the_wettable_lap(tmp_path, nominal):
     # With the strip gone, only the bore's own 4.2 mm opening still wets the span.
     lap = the_lead(measure_formed_lead_clearance(closed, [lead()]).to_dict())["lap"]
     assert lap["status"] == "complete"
-    assert lap["wettable_length_mm"] == pytest.approx(1.1, abs=1e-3)
+    assert lap["exposed_length_mm"] == pytest.approx(12.1 - 11.46, abs=1e-3)
+    assert lap["wettable_length_mm"] == pytest.approx(12.1 - 11.46, abs=1e-3)
     assert lap["seated_length_mm"] == pytest.approx(7.0)
 
     # A span clear of the bore's opening under a closed mask wets nothing at all.
@@ -416,9 +446,10 @@ def test_a_shorter_mask_opening_shortens_the_wettable_lap(tmp_path, nominal):
     assert lap["seated_length_mm"] == pytest.approx(5.0)
     assert "leaves the 'LOAD_OUT' copper under it covered" in lap["detail"]
     # The footprint's end cap still reaches the bore's opening; no centreline does.
-    assert 0.0 < lap["wettable_area_mm2"] < 0.5
+    assert 0.0 < lap["exposed_area_mm2"] < 0.5 and lap["wettable_area_mm2"] == 0.0
     lap = the_lead(measure_formed_lead_clearance(nominal, [clear]).to_dict())["lap"]
-    assert lap["wettable_length_mm"] == pytest.approx(4.0, abs=1e-3)
+    assert lap["exposed_length_mm"] == pytest.approx(4.0, abs=1e-3)
+    assert lap["wettable_length_mm"] == pytest.approx(14.8 - 13.0, abs=1e-3)
 
 
 def test_an_oversized_bundle_is_beyond_the_finished_bore_by_measurement(nominal):
@@ -429,7 +460,7 @@ def test_an_oversized_bundle_is_beyond_the_finished_bore_by_measurement(nominal)
     bore = the_lead(data)["bore"]
     assert bore["prepared_max_mm"] == pytest.approx(3.05)
     assert bore["fit_margin_mm"] == pytest.approx(-0.13)
-    assert bore["bore_fit_margin_mm"] == pytest.approx(-0.04)
+    assert bore["bore_fit_margin_mm"] == pytest.approx(-0.065)
     assert "0.130 mm beyond the finished bore" in bore["detail"]
     # The footprint grows with the bundle: the rear neighbour comes closer.
     assert face(the_lead(data), "nominal", "B")["all_copper"]["distance_mm"] == pytest.approx(
@@ -461,6 +492,7 @@ def test_an_open_bond_keeps_the_artwork_results_and_the_bare_copper_figure(nomin
         "rms_load_a": 24.24,
         "foil_screen_a": 12.99,
         "lead_minimum_a": 11.25,
+        "load_less_foil_screen_a": 11.25,
     }
     assert closed["current"]["sharing"]["status"] == "not_established"
     assert closed["current"]["sharing"]["reason"] == "no_contact_model"
@@ -470,6 +502,7 @@ def test_an_open_bond_keeps_the_artwork_results_and_the_bare_copper_figure(nomin
         "rms_load_a": 24.24,
         "foil_screen_a": 12.99,
         "lead_minimum_a": None,
+        "load_less_foil_screen_a": 11.25,
     }
     assert opened["current"]["sharing"] == {
         "status": "not_established",
@@ -666,7 +699,7 @@ def test_a_finished_bore_beyond_its_drill_and_a_lead_outside_the_bore_are_refuse
     assert projected["all_copper"]["distance_mm"] == pytest.approx(1.1, abs=1e-3)
     assert aside["footprint"]["other_face"] == "projected"
     assert aside["lap"]["status"] == "complete"
-    assert aside["lap"]["wettable_length_mm"] == pytest.approx(6.0, abs=1e-3)
+    assert aside["lap"]["wettable_length_mm"] == pytest.approx(14.8 - 11.46, abs=1e-3)
 
 
 def test_a_bent_lead_inside_the_bore_loses_fit_along_the_depth(nominal):
@@ -691,7 +724,7 @@ def test_a_bent_lead_inside_the_bore_loses_fit_along_the_depth(nominal):
     bore = bent["bore"]
     assert bore["status"] == "complete"
     assert bore["max_offset_mm"] == pytest.approx(0.3)
-    assert bore["bore_fit_margin_mm"] == pytest.approx(-0.04)
+    assert bore["bore_fit_margin_mm"] == pytest.approx(-0.065)
     # Both in-bore pieces: the slanted one whole, the return one up to the face.
     assert bore["in_bore_length_mm"] == pytest.approx(
         math.sqrt(0.3**2 + 0.8**2) + 0.8 * math.sqrt(0.3**2 + 1.0**2), abs=1e-6
@@ -761,9 +794,19 @@ def test_undeclared_protrusions_and_current_are_reported_not_assumed(nominal):
     assert measured["bore"]["status"] == "complete"
 
     del bare["current"]
+    bare["protrusions"] = [p for p in PROTRUSIONS if p["label"] == "C110"]
+    # A foreign body alone is no counter-conductor: the joint is named missing, not assumed.
+    assert (
+        the_lead(measure_formed_lead_clearance(nominal, [bare]).to_dict())["lap"]["reason"]
+        == "counter_conductor_missing"
+    )
     bare["protrusions"] = []
     measured = the_lead(measure_formed_lead_clearance(nominal, [bare]).to_dict())
-    assert measured["reason"] == "current_undeclared"
+    # With none declared the lap cannot name its counter-conductor; the exposed copper is kept.
+    assert measured["reason"] == "counter_conductor_missing"
+    assert measured["lap"]["exposed_length_mm"] == pytest.approx(5.54, abs=1e-3)
+    assert measured["lap"]["wettable_length_mm"] is None
+    assert measured["current"]["reason"] == "current_undeclared"
     assert measured["current"]["declared"] is None and measured["current"]["sharing"] is None
     assert measured["protrusions"]["status"] == "complete"
     assert measured["protrusions"]["nearest"] is None
@@ -878,7 +921,7 @@ def test_sidecar_films_and_plot_origin(tmp_path, nominal):
     assert data["coverage"] == "complete", data
     assert measured["bore"]["sheet"] == [110.0, 60.0]
     assert measured["bore"]["drill"]["center_mm"] == [110.0, 60.0]
-    assert measured["lap"]["wettable_length_mm"] == pytest.approx(6.0, abs=1e-3)
+    assert measured["lap"]["wettable_length_mm"] == pytest.approx(14.8 - 11.46, abs=1e-3)
     assert measured["depth"]["witness"]["point_mm"] == [111.0, 60.0, 1.2]
     assert item(measured, "C110")["distance_mm"] == pytest.approx(0.6, abs=1e-3)
     assert face(measured, "nominal", "B")["all_copper"]["distance_mm"] == pytest.approx(
@@ -981,6 +1024,157 @@ def test_the_export_step_measures_a_board_with_a_sidecar(tmp_path, nominal):
         "rms_load_a": 24.24,
         "foil_screen_a": 12.99,
         "lead_minimum_a": None,
+        "load_less_foil_screen_a": 11.25,
     }
     assert entry.data == result.formed_lead_clearance
     assert "bond open, lead carries none" in entry.details
+
+
+# --------------------------------------------------------------------------- review regressions (#11203)
+
+
+def run(nominal, record):
+    return the_lead(measure_formed_lead_clearance(nominal, [record]).to_dict())
+
+
+def test_a_lap_needs_a_counter_conductor_within_reach(nominal):
+    far_away = lead()
+    far_away["protrusions"] = [{**PROTRUSIONS[0], "x": 50.0}, PROTRUSIONS[1]]
+    lap = run(nominal, far_away)["lap"]
+    # Exposed copper is not a joint: nothing of the lap is within reach of REINF.
+    assert lap["status"] == "complete"
+    assert lap["exposed_length_mm"] == pytest.approx(5.54, abs=1e-3)
+    assert lap["wettable_length_mm"] == 0.0 and "no joint is made" in lap["detail"]
+
+    none_declared = run(nominal, lead(protrusions=[]))
+    assert none_declared["lap"]["status"] == "incomplete"
+    assert none_declared["lap"]["reason"] == "counter_conductor_missing"
+    assert none_declared["lap"]["wettable_length_mm"] is None
+
+    # A span wholly beyond the far face of the 1.6 mm board is not seated on the installed face.
+    beyond = lead(
+        centerline_mm=[
+            [10.0, 10.0, -2.6],
+            [10.0, 10.0, 0.2],
+            [18.0, 10.0, -4.0],
+            [11.0, 10.0, -4.0],
+        ],
+        contact_span={"from_index": 2, "to_index": 3},
+    )
+    lap = run(nominal, beyond)["lap"]
+    assert lap["seated_length_mm"] == 0.0 and lap["exposed_length_mm"] == 0.0
+    assert lap["wettable_length_mm"] == 0.0 and "beyond the installed face" in lap["detail"]
+
+
+def test_the_finished_hole_is_not_wettable_copper(nominal):
+    over_hole = lead(
+        centerline_mm=[[10.0, 10.0, -2.6], [10.0, 10.0, 1.2], [10.2, 10.0, 1.2], [18.0, 10.0, 1.2]],
+        contact_span={"from_index": 1, "to_index": 2},
+    )
+    lap = run(nominal, over_hole)["lap"]
+    assert lap["seated_length_mm"] == pytest.approx(0.2)
+    assert lap["exposed_length_mm"] == 0.0 and lap["wettable_length_mm"] == 0.0
+    assert lap["exposed_area_mm2"] < 0.05
+
+
+def test_bore_engagement_follows_the_radial_bound_and_the_fit_is_at_maximum(nominal):
+    moved = lead(centerline_mm=[[x + 8.0, y, z] for x, y, z in CENTERLINE])
+    bore = run(nominal, moved)["bore"]
+    assert bore["reason"] == "lead_not_in_bore" and bore["in_bore_length_mm"] is None
+    assert bore["passes_through"] is None
+
+    offset = lead(
+        centerline_mm=[
+            [10.25, 10.0, -2.6],
+            [10.25, 10.0, 0.2],
+            [11.0, 10.0, 1.2],
+            [18.0, 10.0, 1.2],
+        ]
+    )
+    bore = run(nominal, offset)["bore"]
+    assert bore["max_offset_mm"] == pytest.approx(0.25)
+    assert bore["bore_fit_margin_mm"] == pytest.approx(-0.015)
+    assert bore["bore_fit_margin_nominal_mm"] == pytest.approx(0.010)
+    assert "-0.015 mm at the 2.450 mm maximum diameter" in bore["detail"]
+
+
+def test_the_far_face_is_at_the_board_depth_and_the_edge_covers_it(nominal):
+    # A tip 0.15 mm below the installed face has not reached the far face of a 1.6 mm board.
+    short = lead(
+        centerline_mm=[[10.0, 10.0, -0.15], [10.0, 10.0, 0.2], [11.0, 10.0, 1.2], [18.0, 10.0, 1.2]]
+    )
+    measured = run(nominal, short)
+    assert measured["bore"]["passes_through"] is False
+    assert measured["footprint"]["other_face"] == "projected"
+    assert face(measured, "nominal", "F")["detail"].startswith("the lead has no portion")
+
+    # A far-side tail that runs across the Edge.Cuts outline is a crossing, and says which portion.
+    tail = lead(
+        centerline_mm=[
+            [1.0, 10.0, -4.0],
+            [10.0, 10.0, -2.6],
+            [10.0, 10.0, 0.2],
+            [11.0, 10.0, 1.2],
+            [18.0, 10.0, 1.2],
+        ],
+        contact_span={"from_index": 3, "to_index": 4},
+    )
+    edge = run(nominal, tail)["films"]["nominal"]["board_edge"]
+    assert edge["crosses_edge"] is True and edge["distance_mm"] == 0.0
+    assert edge["set_by"] == {"portion": "far", "face": "F"}
+    nominal_edge = run(nominal, lead())["films"]["nominal"]["board_edge"]
+    assert nominal_edge["set_by"] == {"portion": "installed", "face": "B"}
+
+
+def test_a_protrusion_is_tested_against_every_segment_not_the_nearest_vertex(nominal):
+    joint = {
+        "label": "J2",
+        "x": 15.0,
+        "y": 10.0,
+        "height_mm": 0.5,
+        "diameter_mm": 1.0,
+        "net": FOREIGN,
+    }
+    record = lead(
+        centerline_mm=[
+            [10.0, 10.0, -2.6],
+            [10.0, 10.0, 1.2],
+            [11.0, 10.0, 4.0],
+            [18.0, 10.0, 4.0],
+            [18.0, 10.2, 1.2],
+            [14.0, 10.2, 1.2],
+        ],
+        contact_span={"from_index": 1, "to_index": 2},
+        protrusions=[joint],
+    )
+    found = item(run(nominal, record), "J2")
+    # The run at z = 4.0 clears the 0.5 mm joint; the low return at y = 10.2 passes through it.
+    assert found["body_overlap"] is True and found["gap_mm"] < 0.0
+    assert found["lead_z_mm"] == pytest.approx(1.2)
+    assert found["segment"]["from_vertex"] == 5 and found["segment"]["to_vertex"] == 6
+    high = dict(record)
+    high["centerline_mm"] = record["centerline_mm"][:4]
+    clear = item(run(nominal, high), "J2")
+    assert clear["body_overlap"] is False and clear["gap_mm"] == pytest.approx(4.0 - 0.5 - 1.2)
+    assert clear["lead_z_mm"] == pytest.approx(4.0)
+
+
+def test_a_reversal_is_not_straight_travel(nominal):
+    doubled = lead(
+        centerline_mm=[[10.0, 10.0, -2.6], [10.0, 10.0, 1.2], [10.0, 10.0, -2.6]],
+        contact_span={"from_index": 0, "to_index": 1},
+    )
+    bend = run(nominal, doubled)["bend_radius"]
+    assert bend["status"] == "incomplete" and bend["reason"] == "bend_not_measurable"
+    assert bend["unmeasurable"][0]["vertex"] == 2
+    assert bend["unmeasurable"][0]["kind"] == "reverses on itself"
+    assert bend["measured_min_mm"] is None and bend["below_declared"] is None
+    assert "cannot be measured" in bend["detail"] and "straight" not in bend["detail"]
+
+
+def test_the_required_current_is_never_negative(nominal):
+    covered = run(nominal, lead(current={"rms_load_a": 3.0, "foil_screen_a": 12.99}))["current"]
+    assert covered["declared"]["lead_minimum_a"] == 0.0
+    assert covered["declared"]["load_less_foil_screen_a"] == pytest.approx(-9.99)
+    assert "required contribution is zero" in covered["detail"]
+    assert "-9.99" not in covered["detail"]
