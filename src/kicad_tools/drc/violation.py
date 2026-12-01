@@ -91,6 +91,7 @@ def _init_type_category_map() -> None:
             ViolationType.COPPER_SLIVER: ViolationCategory.MANUFACTURING,
             ViolationType.PHYSICAL_COPPER_GAP: ViolationCategory.MANUFACTURING,
             ViolationType.PHYSICAL_COPPER_GAP_INCOMPLETE: ViolationCategory.MANUFACTURING,
+            ViolationType.MASK_TO_COPPER_SOLDER_LAND: ViolationCategory.MANUFACTURING,
             ViolationType.EDGE_CLEARANCE_TRACE: ViolationCategory.MANUFACTURING,
             ViolationType.EDGE_CLEARANCE_PAD: ViolationCategory.MANUFACTURING,
             ViolationType.EDGE_CLEARANCE_PAD_HOLE: ViolationCategory.MANUFACTURING,
@@ -311,6 +312,11 @@ class ViolationType(Enum):
     # Issue #8914: the native mask-to-copper assessment did not complete, so its
     # zero findings prove nothing about the board.  Info severity.
     MASK_TO_COPPER_INCOMPLETE = "mask_to_copper_incomplete"
+    # Issue #11294: the audit of one declared hand-soldered wire land -- its
+    # inspection record at info, or the condition that refuted the
+    # declaration. Not a ``mask_to_copper`` pair finding: fix-drc must not
+    # read a refuted declaration as a repairable exposure.
+    MASK_TO_COPPER_SOLDER_LAND = "mask_to_copper_solder_land"
     MASK_NEGATIVE_EXPANSION = "mask_negative_expansion"
     MASK_MULTI_SEGMENT = "mask_multi_segment"
     MIN_PAD_SIZE = "min_pad_size"
@@ -523,6 +529,9 @@ class ViolationType(Enum):
             # would drop to UNKNOWN and corrupt the downstream ``type`` field.
             "tht_smd_spacing_incomplete": cls.THT_SMD_SPACING_INCOMPLETE,
             "mask_to_copper_incomplete": cls.MASK_TO_COPPER_INCOMPLETE,
+            # Issue #11294: explicit for the same reason -- the fuzzy fallback
+            # reads "solder" and "mask" in the id as a solder-mask bridge.
+            "mask_to_copper_solder_land": cls.MASK_TO_COPPER_SOLDER_LAND,
             # Issue #9498 incomplete-coverage ids.  Explicit for the same
             # reason as the three above: the fuzzy fallback would misroute
             # ``clearance_incomplete`` to CLEARANCE and

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 import sys
 from collections.abc import Callable, Iterator
@@ -54,7 +55,7 @@ from .geometry import (
     total_length,
 )
 from .kelvin_gate import kelvin_branch_gate
-from .mask_entry import pad_entry_stubs
+from .mask_entry import pad_entry_stubs, pad_exit_slides
 from .pad_slits import (
     MaskOpeningGuard,
     ReplacementCheck,
@@ -1131,31 +1132,44 @@ class TraceOptimizer:
         return original
 
     def _seat_mask_entries(self, original: list[Segment], result: list[Segment]) -> list[Segment]:
-        """Re-seat an entry joint the router parked inside its own pad's mask clearance.
+        """Re-seat a joint the router parked inside its own pad's mask clearance.
 
         Issue #9424.  The veto in :meth:`_accepts_chain_rewrite` only declines a
         rewrite that grows the chain's mask defects, so a joint the router's own
         path left within the clearance of the pad it enters survives every pass
         (board 05's SPEED exit at RV1/2, 0.014 mm from the opening).  Each
-        candidate :func:`~.mask_entry.pad_entry_stubs` proposes goes through the
-        same gates as any rewrite -- the chain's anchors, the net's own copper,
-        the clearance model and the veto -- and is kept only when the chain
-        carries strictly fewer defects than it does now.
+        candidate :func:`~.mask_entry.pad_entry_stubs` or
+        :func:`~.mask_entry.pad_exit_slides` proposes -- an entry joint, or a
+        45 degree leg leaving its axis stub beside the opening -- goes through
+        the same gates as any rewrite -- the chain's anchors, the net's own
+        copper, the clearance model and the veto -- and is kept only when the
+        chain carries strictly fewer defects than it does now.  A chain can
+        carry one at each end (board 05's SENSE_IN), so after a proposal is
+        kept the chain is offered once more.
         """
         guard = self._mask_opening_check
         grid = getattr(self.collision_checker, "grid", None)
         if guard is None or grid is None or len(result) < 2:
             return result
-        before = guard.defects(result)
-        if not before:
-            return result
-        for legs, candidate in pad_entry_stubs(result, guard, grid.resolution):
-            if (
-                guard.defects(candidate) < before
-                and all(self._path_is_clear(leg) for leg in legs)
-                and self._accepts_chain_rewrite(original, candidate)
+        for _ in range(2):
+            before = guard.defects(result)
+            if not before:
+                break
+            seated = False
+            for legs, candidate in itertools.chain(
+                pad_entry_stubs(result, guard, grid.resolution),
+                pad_exit_slides(result, guard, grid.resolution),
             ):
-                return candidate
+                if (
+                    guard.defects(candidate) < before
+                    and all(self._path_is_clear(leg) for leg in legs)
+                    and self._accepts_chain_rewrite(original, candidate)
+                ):
+                    result = candidate
+                    seated = True
+                    break
+            if not seated:
+                break
         return result
 
     def _accepts_chain_rewrite(self, old: list[Segment], new: list[Segment]) -> bool:

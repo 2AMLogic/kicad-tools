@@ -230,8 +230,77 @@ half-declared waveform reads like modeled intent while leaving the
 consumer to guess. ``branch_check`` is optional as well: ``"conservative"``
 is its one accepted value, and anything else is rejected the same way.
 
+A path may also carry ``reinforcement_anchors`` (Issue #11290): finished
+holes the project declares as its wire's anchors in place of the one
+slip-fit drill ``kct pcb reinforce`` generates. Each entry names a
+component pad (``ref``/``pad``) or a via (``at``, a sheet ``[x, y]``) and
+the ``finished_hole_mm: [min, max]`` interval the supplier holds it to::
+
+    {
+      "name": "BATT_TRUNK",
+      "net": "/BATT",
+      "source": {"ref": "J1", "pad": "1"},
+      "sink": {"ref": "J2", "pad": "1"},
+      "continuous_a": 20.0,
+      "reinforcement_eligible": true,
+      "reinforcement_anchors": [
+        {"ref": "J1", "pad": "1", "finished_hole_mm": [1.52, 1.73],
+         "max_hole_gap_mm": 0.45},
+        {"ref": "J2", "pad": "1", "finished_hole_mm": [1.52, 1.73],
+         "max_hole_gap_mm": 0.45}
+      ]
+    }
+
+``max_hole_gap_mm`` is the largest finished-hole-minus-wire gap allowed at
+the interval's maximum; absent, the generated anchor's slip-fit gap stands,
+so an oversized hole does not pass unless the project allows it.
+``hole_control`` names what holds the diameter: ``"component_pad"`` (the
+default, a fabricator's pad-hole tolerance) or ``"supplier_agreement"``
+with the ``agreement`` that names it -- the only control a via may be
+declared with, since a fabricator may otherwise resize a via.
+
 A bare JSON list of path objects (no ``"paths"`` wrapper) is also
 accepted.
+
+Operating loops (Issue #11176)
+------------------------------
+
+A load's return often leaves the board: two PCB spans on different nets,
+joined by a harness wire. No net matching recovers that topology, so the
+object form takes an optional top-level ``"loops"`` list. An
+:class:`OperatingLoop` states one waveform and the chain of sections it
+flows through -- declared paths crossed in a ``direction``, and named
+:class:`ExternalConductor` records with two endpoints each -- plus where the
+return divides::
+
+    {
+      "paths": [...],
+      "loops": [
+        {
+          "name": "OUTLET",
+          "continuous_a": 15.1, "pulsed_a": 45.0,
+          "duty_cycle": 0.2, "pulse_duration_s": 0.0005,
+          "forward": [{"path": "OUTLET_LINE", "direction": "forward"}],
+          "return": [
+            {"path": "RET_OUT", "direction": "forward"},
+            {"conductor": "NEUTRAL_HARNESS"},
+            {"path": "RET_MAIN", "direction": "forward"}
+          ],
+          "division": {"at": {"ref": "J1", "pad": "2"},
+                       "branches": ["GEN_NEUTRAL", "STORE_NEUTRAL"]},
+          "conductors": [
+            {"name": "NEUTRAL_HARNESS",
+             "from": {"ref": "J2", "pad": "4"}, "to": {"ref": "J1", "pad": "4"},
+             "rating_a": 60.0}
+          ]
+        }
+      ]
+    }
+
+Every record is strict: a key it does not define is a declaration error at
+load, never ignored -- a silently dropped record is exactly how an
+understated return passed. A conductor without ``rating_a`` is legal and is
+reported as *unqualified* by the check.
 
 The object form also carries optional ``cases`` (Issue #10361),
 ``trace_width_tolerance`` (Issue #10803) and ``measurements``
@@ -282,7 +351,12 @@ if TYPE_CHECKING:
 __all__ = [
     "BRANCH_CHECK_CONSERVATIVE",
     "CURRENT_PATHS_SIDECAR_BASENAME",
+    "LOOP_DIRECTION_FORWARD",
+    "LOOP_DIRECTION_REVERSE",
     "EXCLUSIVE_STATE_DECLARED",
+    "HOLE_CONTROLS",
+    "HOLE_CONTROL_COMPONENT_PAD",
+    "HOLE_CONTROL_SUPPLIER_AGREEMENT",
     "MEASUREMENT_BRANCH",
     "MEASUREMENT_TOTAL",
     "MEASUREMENT_UNEVALUABLE",
@@ -296,19 +370,24 @@ __all__ = [
     "CurrentPathAudit",
     "CurrentPathSidecar",
     "CurrentPathSpec",
+    "ExternalConductor",
+    "LayerChange",
+    "LoopDivision",
+    "LoopSection",
+    "MinimumWidth",
     "ExclusiveWith",
     "MeasurementFinding",
     "MeasurementSpec",
     "OperatingCase",
+    "OperatingLoop",
     "PathEndpoint",
     "PathResolution",
+    "ReinforcementAnchorSpec",
     "ReinforcementPathResolutions",
     "ResolvedEndpoint",
     "ThermalDesignCurrent",
     "TraceWidthToleranceOverrides",
     "UnmodeledCopper",
-    "LayerChange",
-    "MinimumWidth",
     "ViaRowGeometry",
     "ViaRowRail",
     "analyze_measurements",
@@ -322,6 +401,7 @@ __all__ = [
     "reinforcement_eligible_segment_ids",
     "reinforcement_path_resolutions",
     "resolve_current_path",
+    "thermal_design_current_for",
     "unmodeled_copper",
     "witness_text",
 ]
@@ -367,18 +447,117 @@ THERMAL_BASIS_RMS = "rms"
 THERMAL_BASIS_PEAK_AS_CONTINUOUS = "peak-as-continuous"
 
 
-def _optional_number(data: dict[str, object], key: str, spec_name: str) -> float | None:
+def _optional_number(data: dict[str, object], key: str, where: str) -> float | None:
     """Read an optional numeric field, rejecting a non-numeric value.
 
     ``None``/absent means "not declared"; anything present but non-numeric
     is a declaration error rather than something to coerce or ignore.
+    ``where`` names the record kind and name (``operating loop 'X'``) so the
+    message points at the right declaration.
     """
     value = data.get(key)
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"current-path spec {spec_name!r} has non-numeric {key!r}")
+        raise ValueError(f"{where} has non-numeric {key!r}")
     return float(value)
+
+
+def thermal_design_current_for(
+    continuous_a: float, pulsed_a: float | None, duty_cycle: float | None
+) -> ThermalDesignCurrent:
+    """The current the IPC-2221 continuous width check runs at for a waveform.
+
+    Shared by :meth:`CurrentPathSpec.thermal_design_current` and
+    :meth:`OperatingLoop.thermal_design_current`, so a loop's sections and a
+    path declaring the same waveform are sized identically (Issue #11176):
+
+    * **No pulse declared** -> ``continuous_a`` itself.
+    * **Pulse + duty cycle** -> the waveform's RMS current, with
+      ``continuous_a`` as the between-pulse baseline. Correct for I**2
+      heating, and never below ``continuous_a`` because ``pulsed_a >=
+      continuous_a`` is enforced where the waveform is declared.
+    * **Pulse, no duty cycle** -> the peak, treated as continuous, with the
+      assumption stated (:attr:`ThermalDesignCurrent.assumption`).
+    """
+    if pulsed_a is None:
+        return ThermalDesignCurrent(
+            current_a=continuous_a,
+            basis=THERMAL_BASIS_CONTINUOUS,
+            description=f"{continuous_a:.4g}A continuous",
+            assumption="",
+        )
+
+    from kicad_tools.physics.ampacity import rms_current_for_duty_cycle
+
+    if duty_cycle is not None:
+        rms_a = rms_current_for_duty_cycle(pulsed_a, duty_cycle, baseline_a=continuous_a)
+        return ThermalDesignCurrent(
+            current_a=max(rms_a, continuous_a),
+            basis=THERMAL_BASIS_RMS,
+            description=(
+                f"{rms_a:.4g}A RMS ({pulsed_a:.4g}A peak at "
+                f"{duty_cycle * 100:.4g}% duty over {continuous_a:.4g}A continuous)"
+            ),
+            assumption="",
+        )
+
+    return ThermalDesignCurrent(
+        current_a=max(pulsed_a, continuous_a),
+        basis=THERMAL_BASIS_PEAK_AS_CONTINUOUS,
+        description=f"{pulsed_a:.4g}A peak treated as continuous",
+        assumption=(
+            "no 'duty_cycle' declared, so the pulsed current cannot be reduced to "
+            "an RMS equivalent; the peak is sized as if it were continuous "
+            "(conservative)"
+        ),
+    )
+
+
+def _validate_waveform(
+    where: str,
+    continuous_a: float,
+    pulsed_a: float | None,
+    duty_cycle: float | None,
+    pulse_duration_s: float | None,
+) -> None:
+    """Reject an incoherent waveform at construction (fail closed).
+
+    A half-declared waveform is worse than no waveform at all: it looks like
+    modeled intent while leaving the consumer to guess. Every combination
+    below is a *declaration* error the author can fix, not a board
+    condition, so it is raised rather than reported as a DRC finding.
+    Shared by :class:`CurrentPathSpec` and :class:`OperatingLoop`.
+    """
+    if continuous_a <= 0:
+        raise ValueError(f"{where}: 'continuous_a' must be positive, got {continuous_a}")
+    if pulsed_a is not None:
+        if pulsed_a <= 0:
+            raise ValueError(f"{where}: 'pulsed_a' must be positive, got {pulsed_a}")
+        if pulsed_a < continuous_a:
+            raise ValueError(
+                f"{where}: 'pulsed_a' ({pulsed_a}) is below 'continuous_a' "
+                f"({continuous_a}); a peak below the steady current is a declaration "
+                f"mistake, not a relaxation"
+            )
+    if duty_cycle is not None:
+        if pulsed_a is None:
+            raise ValueError(
+                f"{where}: 'duty_cycle' declared without 'pulsed_a' -- a duty cycle "
+                f"describes a pulse that was never declared"
+            )
+        if not 0.0 < duty_cycle <= 1.0:
+            raise ValueError(f"{where}: 'duty_cycle' must be in (0, 1], got {duty_cycle}")
+    if pulse_duration_s is not None:
+        if pulsed_a is None:
+            raise ValueError(
+                f"{where}: 'pulse_duration_s' declared without 'pulsed_a' -- a pulse "
+                f"duration describes a pulse that was never declared"
+            )
+        if pulse_duration_s <= 0:
+            raise ValueError(
+                f"{where}: 'pulse_duration_s' must be positive, got {pulse_duration_s}"
+            )
 
 
 #: Allowed ``branch_check`` values of a :class:`CurrentPathSpec` (Issue #10799).
@@ -435,6 +614,233 @@ class PathEndpoint:
         if not isinstance(pad, str) or not pad:
             raise ValueError(f"current-path endpoint missing 'pad': {data!r}")
         return cls(ref=ref, pad=pad)
+
+
+#: ``hole_control`` of a declared anchor whose finished diameter is the
+#: supplier's component-pad hole tolerance: a fabricator that distinguishes
+#: pad holes from vias (JLCPCB does) controls the insertion-hole diameter of a
+#: component pad and may resize a via, so this control is only meaningful for
+#: a pad (Issue #11290).
+HOLE_CONTROL_COMPONENT_PAD = "component_pad"
+#: ``hole_control`` of a declared anchor whose finished diameter is held by an
+#: explicit agreement with the supplier, named by ``agreement``. The only
+#: control a via can be declared with (Issue #11290).
+HOLE_CONTROL_SUPPLIER_AGREEMENT = "supplier_agreement"
+HOLE_CONTROLS = (HOLE_CONTROL_COMPONENT_PAD, HOLE_CONTROL_SUPPLIER_AGREEMENT)
+
+
+@dataclass(frozen=True)
+class ReinforcementAnchorSpec:
+    """A project-declared finished hole that anchors a wire leg (Issue #11290).
+
+    ``kct pcb reinforce`` generates anchor vias of one slip-fit drill and
+    ``reinforcement_incomplete`` accepts a hole only within
+    ``DRILL_TOLERANCE_MM`` of it. A wire that terminates on native plated
+    component pads -- whose finished diameter the fabricator controls by a
+    pad-hole tolerance instead -- is declared here: the rule resolves the
+    declaration to the real pad or via on the board and judges the declared
+    finished interval against the wire, instead of the generated drill.
+
+    Attributes:
+        finished_hole_min_mm: Smallest finished hole the supplier's
+            tolerance admits. Must admit the bare wire.
+        finished_hole_max_mm: Largest finished hole the tolerance admits.
+            The copper annulus and the web to every other drill are judged
+            at this size.
+        ref: Footprint reference of the anchor component pad, with ``pad``.
+        pad: Pad number of the anchor component pad, with ``ref``.
+        at: Sheet position ``(x, y)`` of an anchor via, as the sidecar's
+            ``anchors`` record it. Exactly one of ``ref``/``pad`` or ``at``
+            is declared. A via is only controlled through
+            :data:`HOLE_CONTROL_SUPPLIER_AGREEMENT`.
+        max_hole_gap_mm: Largest allowed finished hole minus bare wire
+            diameter at :attr:`finished_hole_max_mm`. ``None`` keeps the
+            generated anchor's slip-fit gap
+            (:data:`kicad_tools.physics.wire_gauge.DEFAULT_SLIP_FIT_CLEARANCE_MM`),
+            so an oversized hole does not pass unless the project allows it.
+        hole_control: What holds the finished diameter: a supplier's
+            component-pad tolerance (the default) or an explicit agreement.
+        agreement: Names the supplier agreement behind
+            :data:`HOLE_CONTROL_SUPPLIER_AGREEMENT`; required with it.
+    """
+
+    finished_hole_min_mm: float
+    finished_hole_max_mm: float
+    ref: str = ""
+    pad: str = ""
+    at: tuple[float, float] | None = None
+    max_hole_gap_mm: float | None = None
+    hole_control: str = HOLE_CONTROL_COMPONENT_PAD
+    agreement: str = ""
+
+    def __post_init__(self) -> None:
+        """Reject a declaration the checker would have to guess at.
+
+        Every combination below is a declaration error its author can fix,
+        raised rather than reported as a board condition (the same
+        fail-closed rule :class:`CurrentPathSpec` applies to its waveform).
+        """
+        label = self.label()
+        if not math.isfinite(self.finished_hole_min_mm) or self.finished_hole_min_mm <= 0:
+            raise ValueError(
+                f"reinforcement anchor {label!r}: 'finished_hole_min_mm' must be positive, "
+                f"got {self.finished_hole_min_mm}"
+            )
+        if not math.isfinite(self.finished_hole_max_mm) or (
+            self.finished_hole_max_mm < self.finished_hole_min_mm
+        ):
+            raise ValueError(
+                f"reinforcement anchor {label!r}: 'finished_hole_max_mm' "
+                f"({self.finished_hole_max_mm}) is below 'finished_hole_min_mm' "
+                f"({self.finished_hole_min_mm}); the finished interval is inverted"
+            )
+        named = bool(self.ref or self.pad)
+        if named == (self.at is not None):
+            raise ValueError(
+                f"reinforcement anchor {label!r}: declare exactly one of 'ref'/'pad' "
+                f"(a component pad) or 'at' (a via)"
+            )
+        if named and not (
+            isinstance(self.ref, str) and self.ref and isinstance(self.pad, str) and self.pad
+        ):
+            raise ValueError(
+                f"reinforcement anchor {label!r}: a component pad needs both 'ref' and 'pad'"
+            )
+        if self.at is not None and len(self.at) != 2:
+            raise ValueError(
+                f"reinforcement anchor {label!r}: 'at' must be an [x, y] pair, got {self.at!r}"
+            )
+        if self.hole_control not in HOLE_CONTROLS:
+            raise ValueError(
+                f"reinforcement anchor {label!r}: 'hole_control' must be one of "
+                f"{', '.join(HOLE_CONTROLS)}, got {self.hole_control!r}"
+            )
+        if self.at is not None and self.hole_control != HOLE_CONTROL_SUPPLIER_AGREEMENT:
+            raise ValueError(
+                f"reinforcement anchor {label!r}: a via's finished diameter is not held by "
+                f"the supplier's component-pad tolerance (a via may be resized); declare "
+                f"'hole_control': {HOLE_CONTROL_SUPPLIER_AGREEMENT!r} with the agreement, "
+                f"or use a native component hole"
+            )
+        if self.hole_control == HOLE_CONTROL_SUPPLIER_AGREEMENT and not self.agreement.strip():
+            raise ValueError(
+                f"reinforcement anchor {label!r}: 'hole_control': "
+                f"{HOLE_CONTROL_SUPPLIER_AGREEMENT!r} needs 'agreement' naming the "
+                f"supplier agreement that holds the finished diameter"
+            )
+        if self.max_hole_gap_mm is not None and (
+            not math.isfinite(self.max_hole_gap_mm) or self.max_hole_gap_mm < 0
+        ):
+            raise ValueError(
+                f"reinforcement anchor {label!r}: 'max_hole_gap_mm' must not be negative, "
+                f"got {self.max_hole_gap_mm}"
+            )
+
+    @property
+    def is_via(self) -> bool:
+        """True when the anchor is a via at :attr:`at`, not a component pad."""
+        return self.at is not None
+
+    def label(self) -> str:
+        if self.at is not None:
+            return f"via at ({self.at[0]:g}, {self.at[1]:g})"
+        return f"{self.ref}.{self.pad}"
+
+    def hole_control_source(self) -> str:
+        """Where the finished diameter is held, for findings and records."""
+        if self.hole_control == HOLE_CONTROL_SUPPLIER_AGREEMENT:
+            return f"hole control supplier_agreement {self.agreement!r}"
+        return "hole control component_pad"
+
+    def to_dict(self) -> dict[str, object]:
+        out: dict[str, object] = {
+            "finished_hole_mm": [self.finished_hole_min_mm, self.finished_hole_max_mm]
+        }
+        if self.at is not None:
+            out["at"] = [self.at[0], self.at[1]]
+        else:
+            out["ref"] = self.ref
+            out["pad"] = self.pad
+        if self.max_hole_gap_mm is not None:
+            out["max_hole_gap_mm"] = self.max_hole_gap_mm
+        if self.hole_control != HOLE_CONTROL_COMPONENT_PAD:
+            out["hole_control"] = self.hole_control
+        if self.agreement:
+            out["agreement"] = self.agreement
+        return out
+
+    @classmethod
+    def from_dict(cls, data: object, spec_name: str) -> ReinforcementAnchorSpec:
+        where = f"current-path spec {spec_name!r} reinforcement_anchors"
+        if not isinstance(data, dict):
+            raise ValueError(f"{where}: expected an object, got {data!r}")
+        interval = data.get("finished_hole_mm")
+        if (
+            not isinstance(interval, (list, tuple))
+            or len(interval) != 2
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in interval)
+        ):
+            raise ValueError(
+                f"{where}: 'finished_hole_mm' must be a [min, max] pair of numbers, "
+                f"got {interval!r}"
+            )
+        ref = data.get("ref")
+        pad = data.get("pad")
+        for key, value in (("ref", ref), ("pad", pad)):
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"{where}: {key!r} must be a string, got {value!r}")
+        at = data.get("at")
+        if at is not None and (
+            not isinstance(at, (list, tuple))
+            or len(at) != 2
+            or any(isinstance(v, bool) or not isinstance(v, (int, float)) for v in at)
+        ):
+            raise ValueError(f"{where}: 'at' must be an [x, y] pair of numbers, got {at!r}")
+        hole_control = data.get("hole_control", HOLE_CONTROL_COMPONENT_PAD)
+        if not isinstance(hole_control, str):
+            raise ValueError(f"{where}: 'hole_control' must be a string, got {hole_control!r}")
+        agreement = data.get("agreement", "")
+        if not isinstance(agreement, str):
+            raise ValueError(f"{where}: 'agreement' must be a string, got {agreement!r}")
+        return cls(
+            finished_hole_min_mm=float(interval[0]),
+            finished_hole_max_mm=float(interval[1]),
+            ref=ref or "",
+            pad=pad or "",
+            at=(float(at[0]), float(at[1])) if at is not None else None,
+            max_hole_gap_mm=_optional_number(data, "max_hole_gap_mm", spec_name),
+            hole_control=hole_control,
+            agreement=agreement,
+        )
+
+
+def _parse_reinforcement_anchors(
+    raw: object, spec_name: str
+) -> tuple[ReinforcementAnchorSpec, ...]:
+    anchors: list[ReinforcementAnchorSpec] = []
+    if raw is None:
+        return ()
+    if not isinstance(raw, (list, tuple)):
+        raise ValueError(
+            f"current-path spec {spec_name!r}: 'reinforcement_anchors' must be an array, "
+            f"got {raw!r}"
+        )
+    seen: set[str] = set()
+    for i, item in enumerate(raw):
+        try:
+            anchor = ReinforcementAnchorSpec.from_dict(item, spec_name)
+        except ValueError as exc:
+            raise ValueError(
+                f"current-path spec {spec_name!r}: reinforcement_anchors[{i}]: {exc}"
+            ) from exc
+        if anchor.label() in seen:
+            raise ValueError(
+                f"current-path spec {spec_name!r}: reinforcement anchor {anchor.label()!r} "
+                f"is declared twice"
+            )
+        seen.add(anchor.label())
+        anchors.append(anchor)
+    return tuple(anchors)
 
 
 @dataclass(frozen=True)
@@ -503,6 +909,13 @@ class CurrentPathSpec:
             screen can apply a fabricator-confirmed minimum for that class.
             Never validated at construction -- a class the sidecar does not
             declare is a visible finding of the check, not a silent skip.
+        reinforcement_anchors: Finished holes the project declares as the
+            wire's anchors (Issue #11290), instead of the one slip-fit
+            drill ``kct pcb reinforce`` generates. Each names a component
+            pad or a via and the finished interval the supplier holds it
+            to; ``reinforcement_incomplete`` resolves it against the board
+            and judges that interval, not the generated drill. Empty (the
+            default) leaves the generated-anchor inspection unchanged.
     """
 
     name: str
@@ -517,6 +930,7 @@ class CurrentPathSpec:
     notes: str = ""
     trace_class: str | None = None
     branch_check: str | None = None
+    reinforcement_anchors: tuple[ReinforcementAnchorSpec, ...] = ()
 
     def __post_init__(self) -> None:
         """Reject incoherent declarations at construction (fail closed).
@@ -534,109 +948,42 @@ class CurrentPathSpec:
                 f"current-path spec {self.name!r}: 'trace_class' must be a non-empty "
                 f"string, got {self.trace_class!r}"
             )
-        if self.continuous_a <= 0:
-            raise ValueError(
-                f"current-path spec {self.name!r}: 'continuous_a' must be positive, "
-                f"got {self.continuous_a}"
-            )
         if self.branch_check is not None and self.branch_check not in BRANCH_CHECKS:
             raise ValueError(
                 f"current-path spec {self.name!r}: 'branch_check' must be one of "
                 f"{', '.join(BRANCH_CHECKS)}, got {self.branch_check!r}"
             )
-        if self.pulsed_a is not None:
-            if self.pulsed_a <= 0:
-                raise ValueError(
-                    f"current-path spec {self.name!r}: 'pulsed_a' must be positive, "
-                    f"got {self.pulsed_a}"
-                )
-            if self.pulsed_a < self.continuous_a:
-                raise ValueError(
-                    f"current-path spec {self.name!r}: 'pulsed_a' ({self.pulsed_a}) is "
-                    f"below 'continuous_a' ({self.continuous_a}); a peak below the "
-                    f"steady current is a declaration mistake, not a relaxation"
-                )
-        if self.duty_cycle is not None:
-            if self.pulsed_a is None:
-                raise ValueError(
-                    f"current-path spec {self.name!r}: 'duty_cycle' declared without "
-                    f"'pulsed_a' -- a duty cycle describes a pulse that was never declared"
-                )
-            if not 0.0 < self.duty_cycle <= 1.0:
-                raise ValueError(
-                    f"current-path spec {self.name!r}: 'duty_cycle' must be in (0, 1], "
-                    f"got {self.duty_cycle}"
-                )
-        if self.pulse_duration_s is not None:
-            if self.pulsed_a is None:
-                raise ValueError(
-                    f"current-path spec {self.name!r}: 'pulse_duration_s' declared "
-                    f"without 'pulsed_a' -- a pulse duration describes a pulse that "
-                    f"was never declared"
-                )
-            if self.pulse_duration_s <= 0:
-                raise ValueError(
-                    f"current-path spec {self.name!r}: 'pulse_duration_s' must be "
-                    f"positive, got {self.pulse_duration_s}"
-                )
+        _validate_waveform(
+            f"current-path spec {self.name!r}",
+            self.continuous_a,
+            self.pulsed_a,
+            self.duty_cycle,
+            self.pulse_duration_s,
+        )
+        if self.reinforcement_anchors and not self.reinforcement_eligible:
+            raise ValueError(
+                f"current-path spec {self.name!r}: 'reinforcement_anchors' declared on a "
+                f"path that is not reinforcement_eligible; no wire is expected there"
+            )
+        labels = [anchor.label() for anchor in self.reinforcement_anchors]
+        if len(set(labels)) != len(labels):
+            raise ValueError(
+                f"current-path spec {self.name!r}: a reinforcement anchor is declared twice"
+            )
 
     def thermal_design_current(self) -> ThermalDesignCurrent:
         """The current the IPC-2221 continuous width check must be run at.
 
         Three cases, and which one applied is always reported (never a
-        silent substitution):
-
-        * **No pulse declared** -> ``continuous_a`` itself.
-        * **Pulse + duty cycle** -> the waveform's RMS current
-          (:func:`~kicad_tools.physics.ampacity.rms_current_for_duty_cycle`
-          with ``continuous_a`` as the between-pulse baseline). Correct for
-          I**2 heating, and never below ``continuous_a`` because
-          ``pulsed_a >= continuous_a`` is enforced at construction.
-        * **Pulse, no duty cycle** -> the peak, treated as continuous. The
-          duty cycle is the only thing that could justify sizing below the
-          peak, so without it the conservative reading is the only honest
-          one -- and :attr:`ThermalDesignCurrent.assumption` says so, so a
-          reader can see that the branch is sized pessimistically rather
-          than wondering why a 30 A strobe demands 30 A of copper.
+        silent substitution): no pulse -> ``continuous_a``; pulse + duty
+        cycle -> the waveform's RMS; pulse without duty cycle -> the peak
+        treated as continuous, with the assumption stated. See
+        :func:`thermal_design_current_for`.
 
         Returns:
             A :class:`ThermalDesignCurrent`.
         """
-        if self.pulsed_a is None:
-            return ThermalDesignCurrent(
-                current_a=self.continuous_a,
-                basis=THERMAL_BASIS_CONTINUOUS,
-                description=f"{self.continuous_a:.4g}A continuous",
-                assumption="",
-            )
-
-        from kicad_tools.physics.ampacity import rms_current_for_duty_cycle
-
-        if self.duty_cycle is not None:
-            rms_a = rms_current_for_duty_cycle(
-                self.pulsed_a, self.duty_cycle, baseline_a=self.continuous_a
-            )
-            return ThermalDesignCurrent(
-                current_a=max(rms_a, self.continuous_a),
-                basis=THERMAL_BASIS_RMS,
-                description=(
-                    f"{rms_a:.4g}A RMS ({self.pulsed_a:.4g}A peak at "
-                    f"{self.duty_cycle * 100:.4g}% duty over {self.continuous_a:.4g}A "
-                    f"continuous)"
-                ),
-                assumption="",
-            )
-
-        return ThermalDesignCurrent(
-            current_a=max(self.pulsed_a, self.continuous_a),
-            basis=THERMAL_BASIS_PEAK_AS_CONTINUOUS,
-            description=f"{self.pulsed_a:.4g}A peak treated as continuous",
-            assumption=(
-                "no 'duty_cycle' declared, so the pulsed current cannot be reduced to "
-                "an RMS equivalent; the peak is sized as if it were continuous "
-                "(conservative)"
-            ),
-        )
+        return thermal_design_current_for(self.continuous_a, self.pulsed_a, self.duty_cycle)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -652,6 +999,13 @@ class CurrentPathSpec:
             "notes": self.notes,
             "branch_check": self.branch_check,
             "trace_class": self.trace_class,
+            # Absent when empty, so a sidecar without declared anchors
+            # re-emits exactly as before they existed.
+            **(
+                {"reinforcement_anchors": [a.to_dict() for a in self.reinforcement_anchors]}
+                if self.reinforcement_anchors
+                else {}
+            ),
         }
 
     @classmethod
@@ -669,9 +1023,10 @@ class CurrentPathSpec:
         continuous_a = data.get("continuous_a")
         if not isinstance(continuous_a, (int, float)):
             raise ValueError(f"current-path spec {name!r} missing numeric 'continuous_a'")
-        pulsed_a = _optional_number(data, "pulsed_a", name)
-        duty_cycle = _optional_number(data, "duty_cycle", name)
-        pulse_duration_s = _optional_number(data, "pulse_duration_s", name)
+        spec_where = f"current-path spec {name!r}"
+        pulsed_a = _optional_number(data, "pulsed_a", spec_where)
+        duty_cycle = _optional_number(data, "duty_cycle", spec_where)
+        pulse_duration_s = _optional_number(data, "pulse_duration_s", spec_where)
         branch_check = data.get("branch_check")
         if branch_check is not None and not isinstance(branch_check, str):
             raise ValueError(
@@ -698,6 +1053,9 @@ class CurrentPathSpec:
             notes=str(data.get("notes", "")),
             branch_check=branch_check,
             trace_class=trace_class,
+            reinforcement_anchors=_parse_reinforcement_anchors(
+                data.get("reinforcement_anchors"), name
+            ),
         )
 
 
@@ -799,6 +1157,332 @@ class OperatingCase:
             name=name,
             contributions=tuple(contributions),
             pulse_overlap=overlap,
+            notes=str(data.get("notes", "")),
+        )
+
+
+# --------------------------------------------------------------------------
+# Operating loops: forward and return through off-board conductors (Issue #11176)
+# --------------------------------------------------------------------------
+
+#: Allowed ``direction`` of an :class:`OperatingLoop` PCB section: the loop
+#: current crosses the declared path from its ``source`` to its ``sink``
+#: (``"forward"``) or from ``sink`` back to ``source`` (``"reverse"``).
+LOOP_DIRECTION_FORWARD = "forward"
+LOOP_DIRECTION_REVERSE = "reverse"
+LOOP_DIRECTIONS = (LOOP_DIRECTION_FORWARD, LOOP_DIRECTION_REVERSE)
+
+
+def _strict_keys(where: str, data: dict[str, object], allowed: set[str]) -> None:
+    """Reject keys a declaration record does not define.
+
+    A record the reader does not understand must never be dropped silently
+    (Issue #11176): the reporter's loop and bridge records were ignored
+    exactly this way, and the check passed on an understated return.
+    """
+    unknown = sorted(set(data) - allowed)
+    if unknown:
+        raise ValueError(f"{where} has unsupported key(s): {', '.join(unknown)}")
+
+
+@dataclass(frozen=True)
+class ExternalConductor:
+    """A named conductor off the board joining two pads (Issue #11176).
+
+    A harness wire, bus bar or cable that carries a loop's current between
+    two board pads the PCB itself never connects -- the two nets of a
+    neutral that leaves through one connector and returns through another.
+    No net matching can recover that topology; only this declaration can.
+
+    Attributes:
+        name: Stable identifier the loop's sections refer to.
+        source: The pad the loop current enters the conductor at (``from``).
+        sink: The pad it leaves at (``to``). The order is the declared
+            sense of travel, so a conductor written backwards against the
+            loop is reported, not absorbed.
+        rating_a: Continuous current rating in amps, or ``None`` when the
+            conductor's qualification is unknown -- reported as
+            *unqualified* by the check, never passed silently.
+        notes: Free-text rationale.
+    """
+
+    name: str
+    source: PathEndpoint
+    sink: PathEndpoint
+    rating_a: float | None = None
+    notes: str = ""
+
+    def __post_init__(self) -> None:
+        if self.rating_a is not None and self.rating_a <= 0:
+            raise ValueError(
+                f"external conductor {self.name!r}: 'rating_a' must be positive, "
+                f"got {self.rating_a}"
+            )
+
+    def to_dict(self) -> dict[str, object]:
+        data: dict[str, object] = {
+            "name": self.name,
+            "from": self.source.to_dict(),
+            "to": self.sink.to_dict(),
+        }
+        if self.rating_a is not None:
+            data["rating_a"] = self.rating_a
+        if self.notes:
+            data["notes"] = self.notes
+        return data
+
+    @classmethod
+    def from_dict(cls, data: object) -> ExternalConductor:
+        if not isinstance(data, dict):
+            raise ValueError(f"external conductor must be an object, got {data!r}")
+        name = data.get("name")
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"external conductor missing 'name': {data!r}")
+        where = f"external conductor {name!r}"
+        _strict_keys(where, data, {"name", "from", "to", "rating_a", "notes"})
+        ends = []
+        for key in ("from", "to"):
+            end = data.get(key)
+            if not isinstance(end, dict):
+                raise ValueError(f"{where} missing {key!r} endpoint")
+            ends.append(PathEndpoint.from_dict(end))
+        if ends[0] == ends[1]:
+            raise ValueError(f"{where}: 'from' and 'to' are the same pad {ends[0].label()}")
+        return cls(
+            name=name,
+            source=ends[0],
+            sink=ends[1],
+            rating_a=_optional_number(data, "rating_a", where),
+            notes=str(data.get("notes", "")),
+        )
+
+
+@dataclass(frozen=True)
+class LoopSection:
+    """One step of an :class:`OperatingLoop` chain (Issue #11176).
+
+    Either a declared :class:`CurrentPathSpec` crossed in a ``direction``,
+    or a named :class:`ExternalConductor` -- exactly one of the two.
+
+    Attributes:
+        path: Name of the declared current path this section rides on.
+        direction: :data:`LOOP_DIRECTION_FORWARD` or
+            :data:`LOOP_DIRECTION_REVERSE`, required with ``path``.
+        conductor: Name of the loop's :class:`ExternalConductor`.
+    """
+
+    path: str | None = None
+    direction: str | None = None
+    conductor: str | None = None
+
+    @property
+    def is_conductor(self) -> bool:
+        return self.conductor is not None
+
+    @property
+    def label(self) -> str:
+        return self.conductor if self.conductor is not None else (self.path or "")
+
+    def to_dict(self) -> dict[str, object]:
+        if self.conductor is not None:
+            return {"conductor": self.conductor}
+        return {"path": self.path, "direction": self.direction}
+
+    @classmethod
+    def from_dict(cls, data: object, loop_name: str) -> LoopSection:
+        if not isinstance(data, dict):
+            raise ValueError(
+                f"operating loop {loop_name!r} section must be an object, got {data!r}"
+            )
+        _strict_keys(
+            f"operating loop {loop_name!r} section", data, {"path", "direction", "conductor"}
+        )
+        path = data.get("path")
+        conductor = data.get("conductor")
+        direction = data.get("direction")
+        if (path is None) == (conductor is None):
+            raise ValueError(
+                f"operating loop {loop_name!r} section needs exactly one of 'path' or "
+                f"'conductor', got {data!r}"
+            )
+        if conductor is not None:
+            if not isinstance(conductor, str) or not conductor:
+                raise ValueError(
+                    f"operating loop {loop_name!r} section has a non-string 'conductor'"
+                )
+            if direction is not None:
+                raise ValueError(
+                    f"operating loop {loop_name!r} conductor section {conductor!r} takes no "
+                    f"'direction'; a conductor's sense is its 'from' -> 'to'"
+                )
+            return cls(conductor=conductor)
+        if not isinstance(path, str) or not path:
+            raise ValueError(f"operating loop {loop_name!r} section has a non-string 'path'")
+        if direction not in LOOP_DIRECTIONS:
+            raise ValueError(
+                f"operating loop {loop_name!r} section {path!r}: 'direction' must be one of "
+                f"{', '.join(LOOP_DIRECTIONS)}, got {direction!r}"
+            )
+        return cls(path=path, direction=direction)
+
+
+@dataclass(frozen=True)
+class LoopDivision:
+    """Where an :class:`OperatingLoop`'s return leaves the common path.
+
+    Attributes:
+        at: The pad the return reaches before it splits.
+        branches: Names of the declared paths the return divides into; the
+            loop current is the sum of what they declare.
+    """
+
+    at: PathEndpoint
+    branches: tuple[str, ...]
+
+    def to_dict(self) -> dict[str, object]:
+        return {"at": self.at.to_dict(), "branches": list(self.branches)}
+
+    @classmethod
+    def from_dict(cls, data: object, loop_name: str) -> LoopDivision:
+        where = f"operating loop {loop_name!r} 'division'"
+        if not isinstance(data, dict):
+            raise ValueError(f"{where} must be an object, got {data!r}")
+        _strict_keys(where, data, {"at", "branches"})
+        at = data.get("at")
+        if not isinstance(at, dict):
+            raise ValueError(f"{where} missing 'at'")
+        raw = data.get("branches")
+        if not isinstance(raw, list) or not raw:
+            raise ValueError(f"{where} needs a non-empty 'branches' list")
+        branches: list[str] = []
+        for entry in raw:
+            if not isinstance(entry, str) or not entry:
+                raise ValueError(f"{where} has a malformed branch name: {entry!r}")
+            branches.append(entry)
+        if len(set(branches)) != len(branches):
+            raise ValueError(f"{where} lists a branch more than once")
+        return cls(at=PathEndpoint.from_dict(at), branches=tuple(branches))
+
+
+@dataclass(frozen=True)
+class OperatingLoop:
+    """A named operating load loop: forward out, return back (Issue #11176).
+
+    A load's neutral carries exactly what its line carries, but the return
+    often leaves the board: two PCB spans on different nets, joined by a
+    harness wire no net matching can see. Declaring the same waveform on
+    every span by hand is the workaround; this is the declaration. The loop
+    states one waveform and the chain of sections it flows through, and the
+    check judges every PCB section at that waveform, verifies the chain is
+    continuous through each external conductor, and reports where the
+    return divides.
+
+    Attributes:
+        name: Loop identifier used in findings.
+        continuous_a, pulsed_a, duty_cycle, pulse_duration_s: The waveform
+            every section of the loop carries, with the same rules as
+            :class:`CurrentPathSpec`.
+        forward: Sections from the source to the load, in travel order.
+        return_sections: Sections from the load back, in travel order.
+        division: Optional point where the return splits into branches.
+        conductors: The external conductors the sections may name.
+        notes: Free-text rationale.
+    """
+
+    name: str
+    continuous_a: float
+    pulsed_a: float | None = None
+    duty_cycle: float | None = None
+    pulse_duration_s: float | None = None
+    forward: tuple[LoopSection, ...] = ()
+    return_sections: tuple[LoopSection, ...] = ()
+    division: LoopDivision | None = None
+    conductors: tuple[ExternalConductor, ...] = ()
+    notes: str = ""
+
+    def __post_init__(self) -> None:
+        _validate_waveform(
+            f"operating loop {self.name!r}",
+            self.continuous_a,
+            self.pulsed_a,
+            self.duty_cycle,
+            self.pulse_duration_s,
+        )
+        names = [conductor.name for conductor in self.conductors]
+        for name in sorted({n for n in names if names.count(n) > 1}):
+            raise ValueError(f"operating loop {self.name!r} declares conductor {name!r} twice")
+
+    def thermal_design_current(self) -> ThermalDesignCurrent:
+        """The current every section of the loop is judged at."""
+        return thermal_design_current_for(self.continuous_a, self.pulsed_a, self.duty_cycle)
+
+    def sections(self) -> tuple[LoopSection, ...]:
+        return (*self.forward, *self.return_sections)
+
+    def to_dict(self) -> dict[str, object]:
+        data: dict[str, object] = {
+            "name": self.name,
+            "continuous_a": self.continuous_a,
+            "pulsed_a": self.pulsed_a,
+            "duty_cycle": self.duty_cycle,
+            "pulse_duration_s": self.pulse_duration_s,
+            "forward": [section.to_dict() for section in self.forward],
+            "return": [section.to_dict() for section in self.return_sections],
+            "conductors": [conductor.to_dict() for conductor in self.conductors],
+        }
+        if self.division is not None:
+            data["division"] = self.division.to_dict()
+        if self.notes:
+            data["notes"] = self.notes
+        return data
+
+    @classmethod
+    def from_dict(cls, data: object) -> OperatingLoop:
+        if not isinstance(data, dict):
+            raise ValueError(f"operating loop must be an object, got {data!r}")
+        name = data.get("name")
+        if not isinstance(name, str) or not name:
+            raise ValueError(f"operating loop missing 'name': {data!r}")
+        where = f"operating loop {name!r}"
+        _strict_keys(
+            where,
+            data,
+            {
+                "name",
+                "continuous_a",
+                "pulsed_a",
+                "duty_cycle",
+                "pulse_duration_s",
+                "forward",
+                "return",
+                "division",
+                "conductors",
+                "notes",
+            },
+        )
+        continuous_a = data.get("continuous_a")
+        if isinstance(continuous_a, bool) or not isinstance(continuous_a, (int, float)):
+            raise ValueError(f"{where} missing numeric 'continuous_a'")
+        chains: dict[str, tuple[LoopSection, ...]] = {}
+        for key in ("forward", "return"):
+            raw = data.get(key, [])
+            if not isinstance(raw, list):
+                raise ValueError(f"{where}: {key!r} must be a list of sections")
+            chains[key] = tuple(LoopSection.from_dict(entry, name) for entry in raw)
+        raw_conductors = data.get("conductors", [])
+        if not isinstance(raw_conductors, list):
+            raise ValueError(f"{where}: 'conductors' must be a list")
+        division = data.get("division")
+        return cls(
+            name=name,
+            continuous_a=float(continuous_a),
+            pulsed_a=_optional_number(data, "pulsed_a", where),
+            duty_cycle=_optional_number(data, "duty_cycle", where),
+            pulse_duration_s=_optional_number(data, "pulse_duration_s", where),
+            forward=chains["forward"],
+            return_sections=chains["return"],
+            division=None if division is None else LoopDivision.from_dict(division, name),
+            conductors=tuple(ExternalConductor.from_dict(entry) for entry in raw_conductors),
             notes=str(data.get("notes", "")),
         )
 
@@ -1099,6 +1783,8 @@ class CurrentPathSidecar:
     trace_width_tolerances: TraceWidthToleranceOverrides = field(
         default_factory=TraceWidthToleranceOverrides
     )
+    # Issue #11176: operating load loops whose return leaves the board.
+    loops: list[OperatingLoop] = field(default_factory=list)
     # Issue #11165: what each shunt and sense amplifier is declared to measure.
     measurements: list[MeasurementSpec] = field(default_factory=list)
 
@@ -1107,8 +1793,8 @@ def parse_current_path_specs(data: object) -> list[CurrentPathSpec]:
     """Parse already-loaded JSON (a list or a ``{"paths": [...]}`` dict).
 
     Accepts a bare list of path objects, or the sidecar's ``{"paths": [...]}``
-    wrapper form. Operating cases of the object form are ignored here; use
-    :func:`parse_current_path_sidecar` to read them.
+    wrapper form. Operating cases and loops of the object form are ignored
+    here; use :func:`parse_current_path_sidecar` to read them.
     """
     if isinstance(data, dict):
         raw = data.get("paths", [])
@@ -1152,14 +1838,17 @@ def _parse_measurements(raw: object) -> list[MeasurementSpec]:
 
 
 def parse_current_path_sidecar(data: object) -> CurrentPathSidecar:
-    """Parse already-loaded JSON into paths and optional operating cases.
+    """Parse already-loaded JSON into paths and optional sections.
 
     Accepts a bare list of path objects (legacy; no cases) or the object
-    form ``{"paths": [...], "cases": [...]}`` where ``cases`` is optional
-    (Issue #10361). Duplicate case names are a declaration error. The
-    optional ``trace_width_tolerance`` section (Issue #10803) holds an
-    order-level ``default`` and per-``trace_classes`` overrides; a malformed
-    or unattributed entry is a declaration error. The optional
+    form ``{"paths": [...], "cases": [...], "loops": [...],
+    "measurements": [...]}`` where every other key is optional. Duplicate
+    case and loop names are a declaration error. The optional
+    ``trace_width_tolerance`` section (Issue #10803) holds an order-level
+    ``default`` and per-``trace_classes`` overrides; a malformed or
+    unattributed entry is a declaration error. The optional ``loops`` section
+    (Issue #11176) holds operating load loops; a loop record carrying a key it
+    does not define is rejected rather than ignored. The optional
     ``measurements`` list (Issue #11165) says what each shunt and sense
     amplifier is declared to measure; a structurally malformed measurement,
     or a repeated measurement name, is a declaration error.
@@ -1171,6 +1860,7 @@ def parse_current_path_sidecar(data: object) -> CurrentPathSidecar:
     )
     specs = parse_current_path_specs(data)
     cases: list[OperatingCase] = []
+    loops: list[OperatingLoop] = []
     tolerances = TraceWidthToleranceOverrides()
     if isinstance(data, dict):
         if data.get("cases") is not None:
@@ -1181,12 +1871,23 @@ def parse_current_path_sidecar(data: object) -> CurrentPathSidecar:
             names = [case.name for case in cases]
             for name in sorted({n for n in names if names.count(n) > 1}):
                 raise ValueError(f"current-paths sidecar declares case {name!r} more than once")
+        if data.get("loops") is not None:
+            raw_loops = data["loops"]
+            if not isinstance(raw_loops, list):
+                raise ValueError("current-paths sidecar 'loops' key must be a list")
+            loops = [OperatingLoop.from_dict(entry) for entry in raw_loops]
+            loop_names = [loop.name for loop in loops]
+            for name in sorted({n for n in loop_names if loop_names.count(n) > 1}):
+                raise ValueError(
+                    f"current-paths sidecar declares operating loop {name!r} more than once"
+                )
         if data.get("trace_width_tolerance") is not None:
             tolerances = _parse_trace_width_tolerance_overrides(data["trace_width_tolerance"])
     return CurrentPathSidecar(
         specs=specs,
         cases=cases,
         trace_width_tolerances=tolerances,
+        loops=loops,
         measurements=measurements,
     )
 
@@ -1198,7 +1899,7 @@ def load_current_path_specs(path: str | Path) -> list[CurrentPathSpec]:
 
 
 def load_current_path_sidecar(path: str | Path) -> CurrentPathSidecar:
-    """Load declared paths and operating cases from a JSON sidecar file."""
+    """Load declared paths, operating cases and loops from a JSON sidecar file."""
     return parse_current_path_sidecar(json.loads(Path(path).read_text()))
 
 
@@ -1207,6 +1908,7 @@ def dump_current_path_specs(
     cases: Sequence[OperatingCase] = (),
     trace_width_tolerances: TraceWidthToleranceOverrides | None = None,
     measurements: Sequence[MeasurementSpec] = (),
+    loops: Sequence[OperatingLoop] = (),
 ) -> dict[str, object]:
     """Serialize specs (and any optional sections) back to the sidecar form.
 
@@ -1216,6 +1918,8 @@ def dump_current_path_specs(
     payload: dict[str, object] = {"paths": [spec.to_dict() for spec in specs]}
     if cases:
         payload["cases"] = [case.to_dict() for case in cases]
+    if loops:
+        payload["loops"] = [loop.to_dict() for loop in loops]
     if trace_width_tolerances:
         section = trace_width_tolerances.to_dict()
         if section:
@@ -1939,6 +2643,7 @@ class LayerChange:
             joined layer has one place where the path's current enters or
             leaves its rail. ``None`` for a single barrel and for a row
             outside that model -- see :attr:`row_unavailable_reason`.
+        plated_pad: Physical component pad responsible for a series plated-hole transfer.
         row_unavailable_reason: Why :attr:`row` is ``None`` for a change of
             two or more barrels; empty otherwise.
     """
@@ -1951,6 +2656,7 @@ class LayerChange:
     excluded_tie_vias: tuple[tuple[str, int], ...] = ()
     row: ViaRowGeometry | None = None
     row_unavailable_reason: str = ""
+    plated_pad: str | None = None
 
     @property
     def count(self) -> int:
@@ -2317,9 +3023,29 @@ class TraversedSpan:
     sign: int
 
 
+def _pad_side_copper(
+    edge: _GraphEdge,
+    fallback_layer: str,
+    group_by_seg: dict[int, ParallelGroup],
+) -> tuple[dict[str, float], bool]:
+    """Participating per-layer effective widths and uniformity on one side of a pad hub."""
+    seg = edge.segment
+    group = group_by_seg.get(id(seg)) if seg is not None else None
+    if group is None:
+        width = round(seg.width, 2) if seg is not None else 0.0
+        return {fallback_layer: width}, True
+    widths = {layer: round(w, 2) for layer, w in group.layer_widths().items()}
+    uniform = all(len({round(s.width, 2) for s in branch}) <= 1 for branch in group.branches)
+    return widths, uniform
+
+
 def _route_traversal(
     steps: Sequence[tuple[_Node, _Node, _GraphEdge]],
-) -> tuple[tuple[TraversedSpan, ...], list[tuple[tuple[float, float], str, str]]]:
+    graph: _CopperGraph | None = None,
+    parallel_groups: Sequence[ParallelGroup] = (),
+) -> tuple[
+    tuple[TraversedSpan, ...], list[tuple[tuple[float, float], str, str]], list[LayerChange], str
+]:
     """Directed track intervals and via-barrel hops of the BFS route.
 
     A step whose orientation cannot be recovered is left out; its copper then
@@ -2328,8 +3054,14 @@ def _route_traversal(
     """
     spans: list[TraversedSpan] = []
     barrels: list[tuple[tuple[float, float], str, str]] = []
+    pad_changes: list[LayerChange] = []
+    group_by_seg: dict[int, ParallelGroup] = {
+        id(seg): group for group in parallel_groups for seg in group.segments
+    }
+    previous: tuple[_Node, str, _GraphEdge] | None = None
     for node_from, node_to, edge in steps:
         if edge.ends is None or edge.roots is None:
+            previous = None
             continue
         (a, b), (ra, rb) = edge.ends, edge.roots
         if (node_from, node_to) == (ra, rb):
@@ -2337,7 +3069,70 @@ def _route_traversal(
         elif (node_from, node_to) == (rb, ra):
             entered, left = b, a
         else:
+            previous = None
             continue
+        # Pad contraction joins faces without emitting a barrel edge. Decide the
+        # transfer from all participating copper on both sides of the hub rather
+        # than whichever parallel branch BFS happened to walk first.
+        pads = graph.plated_pads.get(node_from) if graph else None
+        if previous and previous[0] == node_from and pads:
+            in_widths, in_uniform = _pad_side_copper(previous[2], previous[1], group_by_seg)
+            out_widths, out_uniform = _pad_side_copper(edge, entered[2], group_by_seg)
+            in_layers, out_layers = set(in_widths), set(out_widths)
+            if in_layers == out_layers:
+                if len(in_layers) > 1 and not (
+                    in_uniform and out_uniform and in_widths == out_widths
+                ):
+                    if len(pads) != 1:
+                        return (
+                            (),
+                            [],
+                            [],
+                            "layer transfer crosses overlapping plated component pads",
+                        )
+                    label = pads[0][0]
+                    return (
+                        (),
+                        [],
+                        [],
+                        f"layer transfer at {label} joins parallel branches; "
+                        "current split through the plated pad barrel cannot be established",
+                    )
+            elif len(in_layers) > 1 or len(out_layers) > 1:
+                if len(pads) != 1:
+                    return (), [], [], "layer transfer crosses overlapping plated component pads"
+                label = pads[0][0]
+                return (
+                    (),
+                    [],
+                    [],
+                    f"layer transfer at {label} joins parallel branches; "
+                    "current split through the plated pad barrel cannot be established",
+                )
+            else:
+                if len(pads) != 1:
+                    return (), [], [], "layer transfer crosses overlapping plated component pads"
+                label, position, pad = pads[0]
+                if pad.drill <= 0 or (pad.drill_size and pad.drill_size[0] != pad.drill_size[1]):
+                    return (
+                        (),
+                        [],
+                        [],
+                        f"layer transfer at {label} requires a supported round plated hole",
+                    )
+                from_layer = next(iter(in_layers))
+                to_layer = next(iter(out_layers))
+                pad_changes.append(
+                    LayerChange(
+                        position,
+                        from_layer,
+                        to_layer,
+                        ((position, pad.drill, min(pad.size)),),
+                        plated_pad=label,
+                    )
+                )
+                barrels.append((position, from_layer, to_layer))
+        previous = (node_to, left[2], edge)
         seg = edge.segment
         if seg is None:
             barrels.append((entered[:2], entered[2], left[2]))
@@ -2349,7 +3144,7 @@ def _route_traversal(
         spans.append(
             TraversedSpan(seg, min(t_in, t_out), max(t_in, t_out), 1 if t_out > t_in else -1)
         )
-    return tuple(spans), barrels
+    return tuple(spans), barrels, pad_changes, ""
 
 
 def _layer_change_directions(
@@ -2498,7 +3293,9 @@ class PathResolution:
     #: For a loop/parallel ambiguity (issue #8368): the closing edge that
     #: proves the cycle, as ``{"kind": "segment"|"via", "layer", "start",
     #: "end"}`` / ``{"kind": "via", "position"}``, board-relative, plus
-    #: ``"blocking_branches"`` when a doubled group failed to qualify.
+    #: ``"blocking_branches"`` when a doubled group failed to qualify, and
+    #: ``"unmodeled_via_row_tracks"`` (layer, start, end, and uuid when the
+    #: board has one) for a track that kept a via row a loop (Issue #11281).
     #: An unproved endpoint fanout reports its pad centre (kind "pad").
     #: Rendered by :func:`describe_witness`. Empty otherwise.
     witness: dict[str, object] = field(default_factory=dict)
@@ -2702,7 +3499,8 @@ class PathResolution:
         return tuple(
             change
             for change in self.layer_changes
-            if not all(
+            if change.plated_pad is not None
+            or not all(
                 stitching(pos, (change.from_layer, change.to_layer)) for pos, _, _ in change.vias
             )
         )
@@ -2781,6 +3579,10 @@ class _CopperGraph:
     # touches route copper AT the centre is a branch hanging off the
     # terminal, not copper the declared current rides (#9647).
     pad_centres: dict[_Node, set[tuple[float, float]]] = field(default_factory=dict)
+    # Plated holes at a contracted pad hub, retaining actual physical occurrences.
+    plated_pads: dict[_Node, list[tuple[str, tuple[float, float], Pad]]] = field(
+        default_factory=dict
+    )
 
 
 def _copper_node(point: tuple[float, float], layer: str) -> _Node:
@@ -3219,6 +4021,7 @@ def _build_graph(
         id(track): set() for _, _, edge in edges if edge.overlaid for track in edge.tracks()
     }
     pad_contacts: dict[tuple[str, str, int], list[_Node]] = {}
+    holes: dict[tuple[str, str, int], tuple[str, tuple[float, float], Pad]] = {}
     pad_nodes: set[_Node] = set()
     internal_edges: set[_GraphEdge] = set()
     for joint in cap_joints:
@@ -3278,7 +4081,10 @@ def _build_graph(
                         (fp.position[0] + offset[0], fp.position[1] + offset[1])
                     )
             graph.item_nodes[id(pad)] = set(nodes)
-            pad_contacts[(component_id, pad.number, occurrence)] = nodes
+            pad_key = (component_id, pad.number, occurrence)
+            pad_contacts[pad_key] = nodes
+            if pad.type == "thru_hole":
+                holes[pad_key] = (f"{component_id}.{pad.number}", _pad_centre(fp, pad), pad)
             pad_nodes.update(nodes)
 
     # Count contacts at the original via coordinates. A shared pad hub can
@@ -3306,7 +4112,10 @@ def _build_graph(
     for key, nodes in pad_contacts.items():
         hubs = {root(node) for node in nodes}
         if len(hubs) == 1:
-            graph.pads[key] = hubs.pop()
+            hub = hubs.pop()
+            graph.pads[key] = hub
+            if key in holes:
+                graph.plated_pads.setdefault(hub, []).append(holes[key])
     for a, b, edge in edges:
         ra, rb = root(a), root(b)
         edge.ends, edge.roots = (a, b), (ra, rb)
@@ -3656,14 +4465,14 @@ def _outer_buffer(geometry: BaseGeometry, radius: float) -> BaseGeometry:
     return geometry.buffer(radius * _BUFFER_SCALE, quad_segs=16)
 
 
-def _array_tracks_modeled(
+def _unmodeled_array_track(
     pcb: PCB,
     net_name: str,
     members: list[Segment],
     pieces: list[tuple[str, BaseGeometry, float]],
     exits: list[tuple[_Node, _Node, _GraphEdge]],
-) -> bool:
-    """Every nonmember track touching local copper must meet it at a modeled exit."""
+) -> Segment | None:
+    """Return a nonmember track touching the local copper outside a modeled exit."""
     from shapely.geometry import LineString, Point, Polygon  # type: ignore[import-untyped]
 
     member_ids = {id(s) for s in members}
@@ -3691,8 +4500,8 @@ def _array_tracks_modeled(
                             )
                         )
             if not overlap.is_empty:
-                return False
-    return True
+                return segment
+    return None
 
 
 def _array_contacts_modeled(
@@ -3767,7 +4576,7 @@ def _array_contacts_modeled(
                         via.size / 2,
                     )
                 )
-    if not _array_tracks_modeled(pcb, net_name, members, pieces, exits):
+    if _unmodeled_array_track(pcb, net_name, members, pieces, exits) is not None:
         return False
     for footprint in pcb.footprints:
         for candidate in footprint.pads:
@@ -4079,7 +4888,7 @@ def _mid_path_via_groups(
     net_name: str,
     taken: set[_Node],
     physical_contacts: Callable[[], CopperContactGraph],
-) -> tuple[list[_ViaArray], set[_GraphEdge]]:
+) -> tuple[list[_ViaArray], dict[_GraphEdge, Segment | None]]:
     """Prove mid-path layer changes carried by several barrels (Issue #9725).
 
     A group is two or more same-net two-layer-spec vias, not in a pad and not
@@ -4106,8 +4915,10 @@ def _mid_path_via_groups(
     Contracting a group treats its barrels as sharing the transfer, so the
     layer change it yields has the summed barrel capacity. Every bar segment
     is still evidence checked at the full declared current. Return the edges
-    of groups with unmodeled physical contacts as well: a centerline-only
-    parallel-track reduction cannot establish their current split either.
+    of groups with unmodeled physical contacts as well, each mapped to the
+    track that blocked its group when a track did (Issue #11281): a
+    centerline-only parallel-track reduction cannot establish their current
+    split either.
     """
     net = pcb.get_net_by_name(net_name)
     layer_names = {layer.name for layer in pcb.copper_layers}
@@ -4153,7 +4964,7 @@ def _mid_path_via_groups(
             claimed[pos] = claimed.get(pos, 0) + 1
 
     result: list[_ViaArray] = []
-    unmodeled_edges: set[_GraphEdge] = set()
+    unmodeled_edges: dict[_GraphEdge, Segment | None] = {}
     for la, lb, group, group_pairs in candidates:
         if any(claimed[pos] > 1 for pos in group):
             continue
@@ -4204,9 +5015,10 @@ def _mid_path_via_groups(
         if len(ports[la]) >= 2 and len(ports[lb]) >= 2:
             continue
         rings = [(pos, layer, vias[pos].size / 2.0) for pos in group for layer in spans[pos]]
-        if not _via_group_contacts_modeled(
+        modeled, unmodeled_track = _via_group_contacts_modeled(
             pcb, net_name, group, bar_spans, rings, exits
-        ) or not _via_group_separates_bars(pcb, physical_contacts(), group, bar_spans):
+        )
+        if not modeled or not _via_group_separates_bars(pcb, physical_contacts(), group, bar_spans):
             # A modeled bypass still has its real path and loop-free feeders.
             # A width-only contact is absent from that graph, so its remaining
             # edges cannot prove the row equivalent to ordinary parallel tracks.
@@ -4217,7 +5029,7 @@ def _mid_path_via_groups(
                 if edge.segment is None:
                     ends.pop(edge, None)
             if _edge_route(ends, first, second) is None:
-                unmodeled_edges.update(edges)
+                unmodeled_edges.update(dict.fromkeys(edges, unmodeled_track))
             continue
         track_contacts = {
             pos: {
@@ -4302,7 +5114,7 @@ def _via_group_contacts_modeled(
     bar_spans: list[tuple[frozenset[tuple[float, float]], Segment]],
     rings: list[tuple[tuple[float, float], str, float]],
     exits: list[tuple[_Node, _Node, _GraphEdge]],
-) -> bool:
+) -> tuple[bool, Segment | None]:
     """Reject unmodeled contacts with bar copper or barrel rings (#9725).
 
     The bar span between two linked barrels follows the actual joining
@@ -4364,8 +5176,11 @@ def _via_group_contacts_modeled(
                 ):
                     bar_tracks[id(neighbour)] = neighbour
                     pending.append(neighbour)
-    if not _array_tracks_modeled(pcb, net_name, list(bar_tracks.values()), pieces, track_exits):
-        return False
+    unmodeled = _unmodeled_array_track(
+        pcb, net_name, list(bar_tracks.values()), pieces, track_exits
+    )
+    if unmodeled is not None:
+        return False, unmodeled
     for via in pcb.vias:
         if not _matches_net(via, net, net_name) or _node_key(via.position) in group:
             continue
@@ -4374,20 +5189,20 @@ def _via_group_contacts_modeled(
             via_spans_layer(via.layers, layer) and copper.intersects(region)
             for layer, region, _ in pieces
         ):
-            return False
+            return False, None
     for footprint in pcb.footprints:
         for pad in footprint.pads:
             if not _matches_net(pad, net, net_name) or pad.type == "np_thru_hole":
                 continue
             polygon = _pad_polygon(pad, footprint)
             if polygon is None:
-                return False
+                return False, None
             if any(
                 _pad_on_layer(pad, layer) and polygon.intersects(region)
                 for layer, region, _ in pieces
             ):
-                return False
-    return True
+                return False, None
+    return True, None
 
 
 def _path_changes_layer_through(path_segments: Sequence[Segment], group: _ViaArray) -> bool:
@@ -5312,7 +6127,7 @@ def _step_spans(steps: Sequence[tuple[_Node, _Node, _GraphEdge]]) -> tuple[Trave
     """
     out: list[TraversedSpan] = []
     for step in steps:
-        spans, _ = _route_traversal([step])
+        spans, _, _, _ = _route_traversal([step])
         if spans:
             out.extend(spans)
         elif step[2].segment is not None and step[2].ends is None:
@@ -5325,6 +6140,8 @@ class _ProvedBranch:
     proof: BranchProof
     #: The trunk's groups, exactly as the force path's own reduction finds them.
     groups: tuple[ParallelGroup, ...]
+    #: Every simple ``source -> takeoff -> sink`` step sequence (each arm + spur).
+    routes: tuple[tuple[tuple[_Node, _Node, _GraphEdge], ...], ...] = ()
 
 
 def _prove_branches(
@@ -5385,17 +6202,24 @@ def _prove_branches(
     if arms is None:
         return None, f"more than {_MAX_BRANCH_ARMS} rail arms reach the takeoff"
 
-    ordered = sorted(
-        (_step_spans(route) for route in arms),
-        key=lambda arm: (sum(span.hi - span.lo for span in arm), len(arm)),
+    ordered_pairs = sorted(
+        ((_step_spans(route), tuple(route) + tuple(spur_steps)) for route in arms),
+        key=lambda item: (sum(span.hi - span.lo for span in item[0]), len(item[0])),
     )
     proof = BranchProof(
         takeoff=takeoff[:2],
         takeoff_layer=takeoff[2],
-        arm_spans=tuple(ordered),
+        arm_spans=tuple(spans for spans, _ in ordered_pairs),
         spur_spans=_step_spans(spur_steps),
     )
-    return _ProvedBranch(proof=proof, groups=tuple(found)), None
+    return (
+        _ProvedBranch(
+            proof=proof,
+            groups=tuple(found),
+            routes=tuple(steps for _, steps in ordered_pairs),
+        ),
+        None,
+    )
 
 
 def _witness_point(point: object, origin: tuple[float, float]) -> str:
@@ -5469,6 +6293,16 @@ def describe_witness(witness: dict[str, object], origin: tuple[float, float] = (
                     span = "/".join(cast("list[str]", barrel["layers"]))
                     parts[-1] += f" [barrel {_witness_point(barrel['position'], origin)} {span}]"
         out += f" [loop branches: {'; '.join(parts)}]"
+    tracks = cast("list[dict[str, object]]", witness.get("unmodeled_via_row_tracks") or [])
+    if tracks:
+        # The copper that kept a via row a loop lies outside the loop drawn
+        # above, so it is located by its own geometry (Issue #11281).
+        parts = []
+        for track in tracks:
+            parts.append(witness_text(track, origin))
+            if track.get("uuid"):
+                parts[-1] += f" [track {track['uuid']}]"
+        out += f" [unmodeled via-row track contact: {'; '.join(parts)}]"
     return out
 
 
@@ -5500,6 +6334,24 @@ def _chain_branch_segments(branch: list[Segment]) -> list[Segment]:
             break
         remaining.pop(i)
     return chain
+
+
+def _unmodeled_track_witness(segment: Segment) -> dict[str, object]:
+    """One blocking track as a board-relative record (Issue #11281).
+
+    Shaped like a top-level segment witness so :func:`witness_text` renders
+    it. A saved segment need not carry a UUID, so the layer and endpoints
+    always identify it; ``uuid`` is present only when the board has one.
+    """
+    record: dict[str, object] = {
+        "kind": "segment",
+        "layer": segment.layer,
+        "start": [segment.start[0], segment.start[1]],
+        "end": [segment.end[0], segment.end[1]],
+    }
+    if segment.uuid:
+        record["uuid"] = segment.uuid
+    return record
 
 
 def _blocking_branches_witness(blockers: list[list[Segment]]) -> list[dict[str, object]]:
@@ -6014,7 +6866,7 @@ def resolve_current_path(
         if unmodeled_edges or unproved_barrels
         else {}
     )
-    unmodeled_group = not unmodeled_edges.isdisjoint(component_edges)
+    unmodeled_group_edges = unmodeled_edges.keys() & component_edges.keys()
     unproved_row = bool(unproved_barrels) and not unproved_barrels.isdisjoint(
         node for ends in component_edges.values() for node in ends
     )
@@ -6024,7 +6876,7 @@ def resolve_current_path(
     has_cycle = _component_has_cycle(adjacency, start, contracted)
     cycle_graph = adjacency
     off_path_loops: tuple[Segment, ...] = ()
-    if has_cycle and not (unmodeled_group or unproved_row):
+    if has_cycle and not (unmodeled_group_edges or unproved_row):
         from kicad_tools.physics.ampacity import required_widths_for
 
         required = required_widths_for(pcb, spec.thermal_design_current().current_a, design_rules)
@@ -6051,7 +6903,7 @@ def resolve_current_path(
     if (
         has_cycle
         and spec.branch_check == BRANCH_CHECK_CONSERVATIVE
-        and not (unmodeled_group or unproved_row)
+        and not (unmodeled_group_edges or unproved_row)
     ):
         # The opt-in is honoured even when the ordinary parallel reduction
         # already resolved the path: the per-arm check is what was asked for.
@@ -6071,6 +6923,20 @@ def resolve_current_path(
             parallel_groups = []
     if has_cycle and not parallel_groups:
         witness = _component_cycle_witness(cycle_graph, start, contracted, goal)
+        if witness and unmodeled_group_edges:
+            blocking_tracks = {
+                id(blocking): blocking
+                for blocking in (unmodeled_edges[edge] for edge in unmodeled_group_edges)
+                if blocking is not None
+            }
+            if blocking_tracks:
+                witness["unmodeled_via_row_tracks"] = [
+                    _unmodeled_track_witness(blocking)
+                    for blocking in sorted(
+                        blocking_tracks.values(),
+                        key=lambda t: (t.layer, t.start, t.end, t.uuid or ""),
+                    )
+                ]
         if witness and blockers:
             witness["blocking_branches"] = _blocking_branches_witness(blockers)
         reason = (
@@ -6096,7 +6962,7 @@ def resolve_current_path(
         # makes that centerline proof incomplete.
         loop_free: tuple[Segment, ...] = ()
         loop_free_spans: dict[int, tuple[Segment, ...]] = {}
-        if not unmodeled_group and not unmodeled_copper(pcb, spec.net_name):
+        if not unmodeled_group_edges and not unmodeled_copper(pcb, spec.net_name):
             loop_free, loop_free_spans = proved_series_segments(physical_spans())
         return PathResolution(
             spec=spec,
@@ -6272,10 +7138,50 @@ def resolve_current_path(
         joint for joint in cap_joints if id(joint.first) in on_path and id(joint.second) in on_path
     )
     path_segments = [piece for s in path_segments for piece in partial_spans.get(id(s), (s,))]
-    traversal, barrel_hops = _route_traversal(route_steps)
+    if proved is None:
+        traversal, barrel_hops, pad_changes, pad_reason = _route_traversal(
+            route_steps, adjacency, parallel_groups
+        )
+    else:
+        traversal, barrel_hops, _, _ = _route_traversal(route_steps)
+        pad_changes = []
+        pad_reasons: list[str] = []
+        seen_pad_changes: dict[tuple[str | None, str, str], LayerChange] = {}
+        for arm_route in proved.routes:
+            _, _, arm_pads, arm_reason = _route_traversal(arm_route, adjacency)
+            if arm_reason:
+                pad_reasons.append(arm_reason)
+                continue
+            for change in arm_pads:
+                key = (change.plated_pad, change.from_layer, change.to_layer)
+                if key not in seen_pad_changes:
+                    seen_pad_changes[key] = change
+        pad_reason = min(pad_reasons) if pad_reasons else ""
+        if not pad_reason and seen_pad_changes:
+            pad_changes = sorted(
+                seen_pad_changes.values(),
+                key=lambda c: (c.plated_pad or "", c.from_layer, c.to_layer),
+            )
+            for change in pad_changes:
+                barrel_hops.append((change.position, change.from_layer, change.to_layer))
+    if pad_reason:
+        return PathResolution(
+            spec=spec, status=STATUS_AMBIGUOUS, source=source, sink=sink, reason=pad_reason
+        )
     layer_changes = _layer_changes(
         pcb, spec.net_name, path_segments, [*arrays, *on_path_groups], design_rules
     )
+    if pad_changes:
+        stations = {_node_key(pos): i for i, (pos, _, _) in enumerate(barrel_hops)}
+        layer_changes = tuple(
+            sorted(
+                (*layer_changes, *pad_changes),
+                key=lambda change: min(
+                    (stations.get(_node_key(v[0]), len(stations)) for v in change.vias),
+                    default=len(stations),
+                ),
+            )
+        )
     return PathResolution(
         spec=spec,
         status=STATUS_RESOLVED,

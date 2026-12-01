@@ -76,7 +76,7 @@ def _write_board(tmp_path):
 
 def test_two_footprints_sharing_one_uuid_are_refused_before_attribution(tmp_path):
     path = _write_board(tmp_path)
-    with pytest.raises(ValueError, match="Noncanonical or duplicate source UUID"):
+    with pytest.raises(ValueError, match="Duplicate source UUID"):
         inspect_attributed_mask_geometry(str(path))
 
 
@@ -85,9 +85,35 @@ def test_mask_to_copper_reports_the_refusal_and_measures_nothing(tmp_path):
     assessment = check_mask_to_copper(str(path), POLICY)
     assert assessment.coverage == "incomplete"
     assert any(
-        "Noncanonical or duplicate source UUID: " + SHARED_FOOTPRINT_UUID in reason
-        for reason in assessment.reasons
+        "Duplicate source UUID: " + SHARED_FOOTPRINT_UUID in reason for reason in assessment.reasons
     )
     # Nothing was measured, so no cross-footprint pair can be downgraded to
     # within_own_footprint by the shared parent_uuid.
     assert assessment.measurements == []
+
+
+def test_duplicate_nonplotted_points_identify_both_owners_and_layer(tmp_path):
+    shared = "ef79695c-1886-4fa2-ba94-5b6c47d77d50"
+    source = _shared_uuid_board().replace(
+        SHARED_FOOTPRINT_UUID, "a820fd72-f7b9-4457-99ed-da648acfa4cd", 1
+    )
+    source = source.replace(
+        '(pad "1"', f'(point (at 5.45 -2.33) (layer "F.Fab") (uuid "{shared}")) (pad "1"'
+    )
+    board = tmp_path / "points.kicad_pcb"
+    board.write_text(source)
+    with pytest.raises(ValueError, match=f"Duplicate source UUID: {shared}") as failure:
+        inspect_attributed_mask_geometry(board)
+    for ref in ("U1", "U2"):
+        assert f"point on F.Fab in footprint {ref} at (5.45, -2.33)" in str(failure.value)
+
+
+def test_noncanonical_uuid_is_distinct_from_a_repeated_identity(tmp_path):
+    board = _write_board(tmp_path)
+    board.write_text(
+        board.read_text().replace(SHARED_FOOTPRINT_UUID, SHARED_FOOTPRINT_UUID.upper(), 1)
+    )
+    with pytest.raises(ValueError, match="Noncanonical source UUID") as failure:
+        inspect_attributed_mask_geometry(board)
+    assert "footprint U1" in str(failure.value)
+    assert "Duplicate" not in str(failure.value)

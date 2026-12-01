@@ -309,6 +309,9 @@ class RotationReview:
     cpl_centers_mm: dict[str, tuple[float, float]] = field(default_factory=dict, repr=False)
     """Final output coordinates for placements with an explicit centre."""
 
+    uncalibrated_centers: list[dict[str, str]] = field(default_factory=list)
+    """Uncalibrated footprints sharing an order code with a calibrated placement."""
+
     def to_report(self, sidecar_rel: str | None = None) -> dict[str, Any]:
         """JSON-able block for ``readiness.json`` (no absolute paths)."""
         block: dict[str, Any] = {
@@ -319,6 +322,8 @@ class RotationReview:
         }
         if self.centers_by_reference_mm:
             block["centers_by_reference_mm"] = self.centers_by_reference_mm
+        if self.uncalibrated_centers:
+            block["uncalibrated_centers"] = self.uncalibrated_centers
         if self.unmatched_overrides:
             block["unmatched_overrides"] = self.unmatched_overrides
         return block
@@ -349,7 +354,14 @@ def review_rotations(
     used_refs: set[str] = set()
     used_lcsc: set[str] = set()
     used_footprints: set[str] = set()
-    for placement in sorted(placements, key=lambda p: p.reference):
+    ordered = sorted(placements, key=lambda p: p.reference)
+    calibrated_parts = {
+        normalize_lcsc(p.lcsc)
+        for p in ordered
+        if overrides and p.footprint in overrides.centers_by_footprint_mm
+    }
+    calibrated_parts.discard("")
+    for placement in ordered:
         transformed = transform(placement)
         if overrides and placement.footprint in overrides.centers_by_footprint_mm:
             review.cpl_centers_mm[placement.reference] = (transformed.x, transformed.y)
@@ -357,6 +369,10 @@ def review_rotations(
                 placement.footprint
             ]
             used_footprints.add(placement.footprint)
+        elif (part := normalize_lcsc(placement.lcsc)) in calibrated_parts:
+            review.uncalibrated_centers.append(
+                {"reference": placement.reference, "footprint": placement.footprint, "lcsc": part}
+            )
         degrees, source = resolve_rotation_correction(
             placement, glob_corrections, overrides, catalog_corrections
         )

@@ -30,6 +30,8 @@ class AssemblySpecErrors:
     profiles: dict[tuple[int, str | None], str] = field(default_factory=dict)
     pad_containers: dict[int, str] = field(default_factory=dict)
     land_patterns: dict[int, str] = field(default_factory=dict)
+    limited_land_patterns: set[int] = field(default_factory=set)
+    """Rows whose dropped ``land_pattern`` declared ``drawing_limits`` or ``project_limits`` (Issue #11274)."""
     tolerance: str | None = None
     tolerance_upper: str | None = None
     slot_tolerance: str | None = None
@@ -160,7 +162,12 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
                 pad = None
                 data["bom_entries"][row].pop("lead", None)
             elif loc[2] == "land_pattern":
-                data["bom_entries"][row].pop("land_pattern", None)
+                dropped_pattern = data["bom_entries"][row].pop("land_pattern", None)
+                if isinstance(dropped_pattern, dict) and (
+                    dropped_pattern.get("drawing_limits") is not None
+                    or dropped_pattern.get("project_limits") is not None
+                ):
+                    errors.limited_land_patterns.add(row)
                 field_path = ".".join(map(str, loc[2:]))
                 msg = f"invalid {field_path}: {error['msg']}"
                 if row in errors.land_patterns:

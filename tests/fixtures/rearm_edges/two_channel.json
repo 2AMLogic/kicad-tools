@@ -1,0 +1,19 @@
+{
+  "fault": {"signal": "TRIP", "threshold": 1.5, "polarity": "active_high"},
+  "arm": {"signal": "PERMIT", "threshold": 1.5, "polarity": "active_high"},
+  "channels": [
+    {
+      "name": "A",
+      "command": {"signal": "CMD_A", "threshold": 1.6, "polarity": "active_high"},
+      "output": {"signal": "DRV_A", "threshold": 2.0, "polarity": "active_high"},
+      "max_propagation_s": 2e-06
+    },
+    {
+      "name": "B",
+      "command": {"signal": "CMD_B", "threshold": 1.6, "polarity": "active_high"},
+      "output": {"signal": "DRV_B", "threshold": 2.0, "polarity": "active_high"},
+      "max_propagation_s": 2e-06
+    }
+  ],
+  "timing_tolerance_s": 1.5e-06
+}

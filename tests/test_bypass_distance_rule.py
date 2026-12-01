@@ -12,6 +12,7 @@ PCB layout (mm): U1 pin 1 at (20, 10), U2 pin 1 at (60, 10); a cap placed at
 from __future__ import annotations
 
 import json
+import math
 from pathlib import Path
 
 import pytest
@@ -23,12 +24,17 @@ from kicad_tools.schema.pcb import PCB
 from kicad_tools.validate.checker import DRCChecker
 from kicad_tools.validate.rules.bypass_distance import (
     BYPASS_DISTANCE_RULE_ID,
+    BYPASS_RETURN_DISCONNECTED_RULE_ID,
+    BYPASS_RETURN_LENGTH_RULE_ID,
+    BYPASS_RETURN_UNMEASURED_RULE_ID,
     BYPASS_UNASSOCIATED_RULE_ID,
     BypassDistanceRule,
     measure_bypass_pairs,
+    measure_bypass_returns,
 )
+from kicad_tools.validate.rules.waivers import apply_waivers, waivers_from_dict
 
-from .test_decoupling_association import make_sheet
+from .test_decoupling_association import make_sheet, make_soic_sheet
 
 _HEADER = """(kicad_pcb
   (version 20240108)
@@ -198,6 +204,408 @@ class TestRule:
         board.with_suffix(".kicad_sch").write_text("(not a schematic")
         found = _by_rule(_run(board), BYPASS_UNASSOCIATED_RULE_ID)
         assert len(found) == 1 and "NOT checked" in found[0].message
+
+
+# ---------------------------------------------------------------------------
+# Routed ground return (issue #11307)
+# ---------------------------------------------------------------------------
+#
+# SOIC-8 ``U3`` at (20, 10): the +3V3 pin 6 is on the lower row, and pins 2
+# (``GND``), 3 (``REF``) and 4 (``RSV``) on the upper row all carry GND.  C49
+# sits beside pin 6, so its ground pad (23.0, 11.95) is *nearer* to the wrong
+# ground lands 3 and 4 than to the real return pin U3.2 (19.365, 8.05).
+
+_SOIC_HEADER = """(kicad_pcb (version 20240108) (generator "test") (general (thickness 1.6))
+  (layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user))
+  (net 0 "") (net 1 "+3V3") (net 2 "GND") (net 3 "EN") (net 4 "GND2")
+"""
+
+_NET_NAMES = {1: "+3V3", 2: "GND", 3: "EN", 4: "GND2"}
+_SOIC_ROW = [(-1.905, -1.95), (-0.635, -1.95), (0.635, -1.95), (1.905, -1.95)]
+_SOIC_PADS = [
+    (x, y, net)
+    for (x, y), net in zip(
+        _SOIC_ROW + [(x, -y) for x, y in reversed(_SOIC_ROW)],
+        [3, 2, 2, 2, 3, 1, 3, 3],
+        strict=True,
+    )
+]
+
+
+def _soic(ref: str, x: float, y: float, extra: str = "", nets=None) -> str:
+    nets = nets or [pad[2] for pad in _SOIC_PADS]
+    pads = " ".join(
+        f'(pad "{n}" smd rect (at {px} {py}) (size 0.6 1.5) (layers "F.Cu") (net {net} "{_NET_NAMES[net]}"))'
+        for n, ((px, py, _), net) in enumerate(zip(_SOIC_PADS, nets, strict=True), start=1)
+    )
+    return f"""
+  (footprint "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm" (layer "F.Cu") (at {x} {y})
+    (property "Reference" "{ref}") (property "Value" "IC") {pads} {extra})
+"""
+
+
+def _soic_cap(ref: str, x: float, y: float, extra: str = "") -> str:
+    return f"""
+  (footprint "Capacitor_SMD:C_0402" (layer "F.Cu") (at {x} {y})
+    (property "Reference" "{ref}") (property "Value" "100nF")
+    (pad "1" smd rect (at -0.5 0) (size 0.5 0.6) (layers "F.Cu") (net 1 "+3V3"))
+    (pad "2" smd rect (at 0.5 0) (size 0.5 0.6) (layers "F.Cu") (net 2 "GND")) {extra})
+"""
+
+
+def _seg(x1: float, y1: float, x2: float, y2: float, layer: str = "F.Cu") -> str:
+    return f'(segment (start {x1} {y1}) (end {x2} {y2}) (width 0.25) (layer "{layer}") (net 2))'
+
+
+def _via(x: float, y: float) -> str:
+    return f'(via (at {x} {y}) (size 0.6) (drill 0.3) (layers "F.Cu" "In1.Cu" "B.Cu") (net 2))'
+
+
+# Front-side legs from C49.2 and into U3.2, each ending in a ground via.
+_LEGS = (
+    _seg(23.0, 11.95, 23.0, 10.0)
+    + _via(23.0, 10.0)
+    + _via(19.365, 10.0)
+    + _seg(19.365, 10.0, 19.365, 8.05)
+)
+_PLANE = """(zone (net 2) (net_name "GND") (layer "In1.Cu") (hatch edge 0.5)
+    (connect_pads (clearance .2)) (min_thickness .2) (fill yes)
+    (polygon (pts (xy 0 0) (xy 40 0) (xy 40 30) (xy 0 30)))
+    (filled_polygon (layer "In1.Cu") (pts (xy 0 0) (xy 40 0) (xy 40 30) (xy 0 30))))"""
+_PERIMETER = "".join(
+    _seg(*start, *end, "In1.Cu")
+    for start, end in [
+        ((1.0, 1.0), (39.0, 1.0)),
+        ((39.0, 1.0), (39.0, 29.0)),
+        ((39.0, 29.0), (1.0, 29.0)),
+        ((1.0, 29.0), (1.0, 1.0)),
+    ]
+)
+_ROUTES = {
+    "two_via": _LEGS + _seg(23.0, 10.0, 19.365, 10.0, "In1.Cu"),
+    "direct": _seg(23.0, 11.95, 19.365, 8.05),
+    "plane": _LEGS + _PLANE,
+    "plane_perimeter": _LEGS + _PLANE + _PERIMETER,
+    "detour": _LEGS
+    + "".join(
+        _seg(*start, *end, "In1.Cu")
+        for start, end in [
+            ((23.0, 10.0), (23.0, 2.0)),
+            ((23.0, 2.0), (10.0, 2.0)),
+            ((10.0, 2.0), (10.0, 10.0)),
+            ((10.0, 10.0), (19.365, 10.0)),
+        ]
+    ),
+    "open": _LEGS,
+}
+_TWO_VIA_LENGTH = 1.95 + 3.635 + 1.95
+_DIRECT_LENGTH = math.hypot(3.635, 3.9)
+_DETOUR_LENGTH = 1.95 + 8 + 13 + 8 + 9.365 + 1.95
+
+
+def _soic_board(
+    tmp_path: Path,
+    route: str = "two_via",
+    *,
+    return_override: str | None = None,
+    pin_types: dict | None = None,
+    ic_extra: str = "",
+    cap_extra: str = "",
+    ic_nets: list[int] | None = None,
+) -> tuple[Path, Path]:
+    pcb_path = tmp_path / "board.kicad_pcb"
+    pcb_path.write_text(
+        _SOIC_HEADER
+        + _soic("U3", 20, 10, ic_extra, ic_nets)
+        + _soic_cap("C49", 22.5, 11.95, cap_extra)
+        + _ROUTES[route]
+        + ")\n"
+    )
+    sch_path = make_soic_sheet(
+        tmp_path / "board.kicad_sch", return_override=return_override, pin_types=pin_types
+    )
+    return pcb_path, sch_path
+
+
+def _measure(tmp_path: Path, route: str = "two_via", **board):
+    return measure_bypass_returns(*_load(tmp_path, route, **board))
+
+
+def _load(tmp_path: Path, route: str = "two_via", **board):
+    pcb_path, sch_path = _soic_board(tmp_path, route, **board)
+    return PCB.load(str(pcb_path)), sch_path
+
+
+def _check(tmp_path: Path, route: str = "two_via", *, board=None, **options):
+    pcb, sch = _load(tmp_path, route, **(board or {}))
+    return BypassDistanceRule(sch, **options).check(pcb, None)
+
+
+class TestReturnPath:
+    def test_return_targets_the_designated_ground_pin_and_supply_distance_is_unchanged(
+        self, tmp_path
+    ):
+        pcb, sch = _load(tmp_path)
+        assert {r.cap: r.distance_mm for r in measure_bypass_pairs(pcb, sch)} == {
+            "C49": pytest.approx(1.365)
+        }
+        (row,) = measure_bypass_returns(pcb, sch)
+        assert (row.ic_reference, row.ic_ground_pad) == ("U3", "2")
+        assert (row.cap_ground_pad, row.ground_net, row.return_source) == ("2", "/GND", "derived")
+        assert row.status == "routed" and row.path_length_mm == pytest.approx(_TWO_VIA_LENGTH)
+
+    def test_two_via_return_reports_its_layers_and_transitions(self, tmp_path):
+        (row,) = _measure(tmp_path)
+        assert row.layers == ("F.Cu", "In1.Cu")
+        assert row.via_count == 2
+        assert row.via_transitions == (("F.Cu", "In1.Cu"), ("In1.Cu", "F.Cu"))
+        assert row.to_dict() == {
+            "cap": "C49",
+            "cap_ground_pad": "2",
+            "ic_reference": "U3",
+            "ic_ground_pad": "2",
+            "ground_net": "/GND",
+            "return_source": "derived",
+            "status": "routed",
+            "path_length_mm": pytest.approx(_TWO_VIA_LENGTH, abs=1e-4),
+            "layers": ["F.Cu", "In1.Cu"],
+            "via_count": 2,
+            "via_transitions": [["F.Cu", "In1.Cu"], ["In1.Cu", "F.Cu"]],
+            "detail": "",
+        }
+
+    def test_direct_trace_return_has_one_layer_and_no_vias(self, tmp_path):
+        (row,) = _measure(tmp_path, "direct")
+        assert row.status == "routed" and row.path_length_mm == pytest.approx(_DIRECT_LENGTH)
+        assert (row.layers, row.via_count, row.via_transitions) == (("F.Cu",), 0, ())
+
+    @pytest.mark.parametrize("route", ["plane", "plane_perimeter"])
+    def test_filled_plane_is_connected_with_its_length_undetermined(self, tmp_path, route):
+        (row,) = _measure(tmp_path, route)
+        assert row.status == "connected_plane" and row.path_length_mm is None
+        assert row.layers == ("F.Cu", "In1.Cu")
+        assert row.via_count == 2
+        assert row.via_transitions == (("F.Cu", "In1.Cu"), ("In1.Cu", "F.Cu"))
+        results = _check(tmp_path, route, max_return_length_mm=10)
+        found = _by_rule(results, BYPASS_RETURN_UNMEASURED_RULE_ID)
+        assert [(v.severity, v.items) for v in found] == [("info", ("C49", "U3"))]
+        assert "filled plane" in found[0].message
+        assert not _by_rule(results, BYPASS_RETURN_DISCONNECTED_RULE_ID)
+        assert results.warning_count == 0
+
+    def test_detour_is_measured_at_its_full_length(self, tmp_path):
+        (row,) = _measure(tmp_path, "detour")
+        assert row.status == "routed" and row.path_length_mm == pytest.approx(_DETOUR_LENGTH)
+        assert not _check(tmp_path, "detour").violations
+        assert not _by_rule(
+            _check(tmp_path, "detour", max_return_length_mm=50), BYPASS_RETURN_LENGTH_RULE_ID
+        )
+        found = _by_rule(
+            _check(tmp_path, "detour", max_return_length_mm=10), BYPASS_RETURN_LENGTH_RULE_ID
+        )
+        assert [(v.severity, v.items, v.required_value) for v in found] == [
+            ("warning", ("C49", "U3"), 10)
+        ]
+        assert found[0].actual_value == pytest.approx(_DETOUR_LENGTH, abs=1e-3)
+        assert "In1.Cu" in found[0].message and "2 vias" in found[0].message
+
+    def test_open_return_is_disconnected(self, tmp_path):
+        (row,) = _measure(tmp_path, "open")
+        assert row.status == "disconnected" and row.path_length_mm is None
+        assert "no copper path" in row.detail
+
+    def test_disconnected_return_is_enforced_only_when_asked(self, tmp_path):
+        assert not _check(tmp_path, "open").violations
+        found = _by_rule(
+            _check(tmp_path, "open", max_return_length_mm=10), BYPASS_RETURN_DISCONNECTED_RULE_ID
+        )
+        assert [(v.severity, v.items) for v in found] == [("warning", ("C49", "U3"))]
+        # An explicit KCT_Decouples_Return asks for that pin to be checked.
+        found = _by_rule(
+            _check(tmp_path, "open", board={"return_override": "U3.2"}),
+            BYPASS_RETURN_DISCONNECTED_RULE_ID,
+        )
+        assert [v.severity for v in found] == ["warning"]
+        assert "overridden" in found[0].message
+
+    def test_ambiguous_ground_pins_are_reported_not_guessed(self, tmp_path):
+        types = {"3": "power_in", "4": "power_in"}
+        (row,) = _measure(tmp_path, pin_types=types)
+        assert (row.status, row.return_source, row.ic_reference) == ("ambiguous", "ambiguous", None)
+        assert "KCT_Decouples_Return" in row.detail
+        assert not _check(tmp_path, board={"pin_types": types}).violations
+        found = _by_rule(
+            _check(tmp_path, board={"pin_types": types}, max_return_length_mm=10),
+            BYPASS_RETURN_UNMEASURED_RULE_ID,
+        )
+        assert [(v.severity, v.items) for v in found] == [("info", ("C49",))]
+        assert "unambiguous" in found[0].message
+
+    def test_unusable_return_override_is_unassociated(self, tmp_path):
+        (row,) = _measure(tmp_path, return_override="U3.6")
+        assert (row.status, row.return_source) == ("unassociated", "unassociated")
+        found = _by_rule(
+            _check(tmp_path, board={"return_override": "U3.6"}, max_return_length_mm=10),
+            BYPASS_RETURN_UNMEASURED_RULE_ID,
+        )
+        assert [v.severity for v in found] == ["info"]
+
+    def test_cap_missing_from_pcb_is_unplaced(self, tmp_path):
+        pcb, sch = _load(tmp_path)
+        pcb_path = sch.with_suffix(".kicad_pcb")
+        pcb_path.write_text(pcb_path.read_text().replace('"Reference" "C49"', '"Reference" "C49X"'))
+        pcb = PCB.load(str(pcb_path))
+        (row,) = measure_bypass_returns(pcb, sch)
+        assert row.status == "unplaced" and "C49 pad 2" in row.detail
+        found = _by_rule(
+            BypassDistanceRule(sch, max_return_length_mm=10).check(pcb, None),
+            BYPASS_RETURN_UNMEASURED_RULE_ID,
+        )
+        assert [v.severity for v in found] == ["info"]
+
+    def test_pads_on_different_pcb_nets_are_disconnected(self, tmp_path):
+        nets = [pad[2] for pad in _SOIC_PADS]
+        nets[1] = 4  # U3.2 on "GND2" while C49.2 is on "GND"
+        (row,) = _measure(tmp_path, ic_nets=nets)
+        assert (row.status, row.detail) == ("disconnected", "the two pads are not on one PCB net")
+
+    def test_repeated_lands_and_non_plated_holes_do_not_distort_the_return(self, tmp_path):
+        # A second GND land on each part far from any copper, plus a numbered
+        # non-plated hole: the shortest connected land pair is still the real one.
+        (row,) = _measure(
+            tmp_path,
+            ic_extra='(pad "2" smd rect (at 12 0) (size 0.6 1.5) (layers "F.Cu") (net 2 "GND"))'
+            '(pad "2" np_thru_hole circle (at 0 0) (size 1 1) (drill 1) (layers "*.Cu" "*.Mask"))',
+            cap_extra='(pad "2" smd rect (at 12 0) (size 0.5 0.6) (layers "F.Cu") (net 2 "GND"))',
+        )
+        assert row.status == "routed" and row.path_length_mm == pytest.approx(_TWO_VIA_LENGTH)
+
+    def test_return_pins_override_replaces_the_schematic_target(self, tmp_path):
+        pcb, sch = _load(tmp_path)
+        (row,) = measure_bypass_returns(pcb, sch, return_pins={"C49": "U3.4"})
+        assert (row.ic_ground_pad, row.return_source, row.status) == (
+            "4",
+            "overridden",
+            "disconnected",
+        )
+        with pytest.raises(ValueError, match="REF.PAD"):
+            measure_bypass_returns(pcb, sch, return_pins={"C49": "U3"})
+
+    @pytest.mark.parametrize("bad", [0, -1.0])
+    def test_non_positive_max_return_length_is_rejected(self, bad):
+        with pytest.raises(ValueError):
+            BypassDistanceRule(None, max_return_length_mm=bad)
+
+    def test_checker_exposes_return_records(self, tmp_path):
+        pcb, sch = _load(tmp_path)
+        checker = DRCChecker(pcb, manufacturer="jlcpcb", layers=4)
+        assert checker.bypass_returns == []
+        checker.check_bypass_distance(schematic_path=sch)
+        assert [(row["cap"], row["status"]) for row in checker.bypass_returns] == [
+            ("C49", "routed")
+        ]
+        for rule_id in (
+            BYPASS_RETURN_LENGTH_RULE_ID,
+            BYPASS_RETURN_DISCONNECTED_RULE_ID,
+            BYPASS_RETURN_UNMEASURED_RULE_ID,
+        ):
+            assert DRCChecker.category_for_rule(rule_id) == DRCChecker.CATEGORY_ADVISORY
+
+    def test_return_length_warning_is_waivable(self, tmp_path):
+        pcb, sch = _load(tmp_path, "detour")
+        results = BypassDistanceRule(sch, max_return_length_mm=10).check(pcb, None)
+        apply_waivers(
+            results,
+            waivers_from_dict(
+                {
+                    "version": 2,
+                    "waivers": [
+                        {
+                            "rule": BYPASS_RETURN_LENGTH_RULE_ID,
+                            "items": ["C49", "U3"],
+                            "reason": "single return via to the plane is intended",
+                            "issue": "test#11307",
+                        }
+                    ],
+                }
+            ),
+        )
+        assert results.warning_count == 0
+        assert [v.rule_id for v in results.violations if v.is_waived] == [
+            BYPASS_RETURN_LENGTH_RULE_ID
+        ]
+
+
+def _check_json(capsys, *argv):
+    """``kct check --format json`` output.  The exit code is 2 whenever the
+    ERC/LVS rollup fails on these minimal fixtures, which is incidental."""
+    code = check_cmd.main([*argv, "--format", "json"])
+    return code, json.loads(capsys.readouterr().out)
+
+
+class TestReturnCli:
+    def test_json_output_carries_return_records_and_findings(self, tmp_path, capsys):
+        pcb_path, _ = _soic_board(tmp_path, "detour")
+        code, data = _check_json(
+            capsys, str(pcb_path), "--only", "bypass_distance", "--bypass-max-return-length", "10"
+        )
+        assert code in (0, 2)  # the advisory warning alone never fails without --strict
+        (record,) = data["bypass_returns"]
+        assert (record["cap"], record["status"], record["ic_ground_pad"]) == ("C49", "routed", "2")
+        assert record["path_length_mm"] == pytest.approx(_DETOUR_LENGTH, abs=1e-3)
+        assert [v["rule_id"] for v in data["violations"]] == [BYPASS_RETURN_LENGTH_RULE_ID]
+        assert data["summary"]["warnings"] == 1 and data["summary"]["errors"] == 0
+
+    def test_output_file_matches_json_output(self, tmp_path, capsys):
+        pcb_path, _ = _soic_board(tmp_path)
+        out = tmp_path / "report.json"
+        _check_json(capsys, str(pcb_path), "--only", "bypass_distance", "--output", str(out))
+        data = json.loads(out.read_text())
+        assert [(r["cap"], r["status"]) for r in data["bypass_returns"]] == [("C49", "routed")]
+        assert data["violations"] == []
+
+    def test_returns_are_reported_but_not_enforced_by_default(self, tmp_path, capsys):
+        # The legacy placement fixture's cap and IC ground pads overlap, so its
+        # return is a zero-length pad contact; the open SOIC return is
+        # ``disconnected``.  Neither is a finding without a configured limit or
+        # an explicit designation, so the default check stays warning-free.
+        code, data = _check_json(capsys, str(_board(tmp_path)), "--only", "bypass_distance")
+        assert code in (0, 2)
+        assert [(r["cap"], r["status"], r["path_length_mm"]) for r in data["bypass_returns"]] == [
+            ("C1", "routed", 0.0),
+            ("C2", "routed", 0.0),
+        ]
+        assert data["violations"] == []
+        code, data = _check_json(
+            capsys, str(_soic_board(tmp_path, "open")[0]), "--only", "bypass_distance"
+        )
+        assert [(r["cap"], r["status"]) for r in data["bypass_returns"]] == [
+            ("C49", "disconnected")
+        ]
+        assert data["violations"] == []
+
+    def test_non_positive_flag_is_rejected(self, tmp_path):
+        pcb_path, _ = _soic_board(tmp_path)
+        with pytest.raises(ValueError, match="max_return_length_mm must be positive"):
+            check_cmd.main(
+                [str(pcb_path), "--only", "bypass_distance", "--bypass-max-return-length", "0"]
+            )
+
+    def test_outer_cli_forwards_the_flag(self, tmp_path, capsys):
+        from kicad_tools.cli import main
+
+        pcb_path, _ = _soic_board(tmp_path, "detour")
+        code = main(
+            [
+                "check",
+                str(pcb_path),
+                "--only",
+                "bypass_distance",
+                "--bypass-max-return-length",
+                "10",
+            ]
+        )
+        assert code in (0, 2) and "bypass_return_length" in capsys.readouterr().out
 
 
 class TestRegistration:

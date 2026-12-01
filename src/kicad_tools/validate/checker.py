@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from kicad_tools.manufacturers import DesignRules, get_profile
 
 from .rules.ampacity import AmpacityRule
+from .rules.body_envelope import BodyEnvelopeRule
 from .rules.clearance import ClearanceRule, SegmentZoneClearanceRule, ViaZoneClearanceRule
 from .rules.connectivity import ConnectivityRule
 from .rules.copper_sliver import CopperSliverRule
@@ -33,7 +34,7 @@ from .rules.pour_slot import PourSlotClearances, PourSlotRule
 from .rules.redundant_copper import RedundantCopperRule
 from .rules.reinforcement_courtyard import ReinforcementCourtyardRule
 from .rules.reinforcement_incomplete import ReinforcementIncompleteRule
-from .rules.silkscreen import check_all_silkscreen
+from .rules.silkscreen import check_all_silkscreen, check_silk_body_visibility
 from .rules.via_in_pad import ViaInPadRule
 from .rules.zone_fill import IsolatedCopperRule, ZoneFillRule
 from .violations import (
@@ -59,6 +60,7 @@ if TYPE_CHECKING:
         CurrentPathSpec,
         MeasurementSpec,
         OperatingCase,
+        OperatingLoop,
         ThermalDesignCurrent,
         TraceWidthToleranceOverrides,
     )
@@ -67,6 +69,7 @@ if TYPE_CHECKING:
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.validate.filters import ViolationFilter
     from kicad_tools.validate.mask_copper import MaskCopperAssessment, MaskCopperRequest
+    from kicad_tools.validate.rules.body_envelope import BodyEnvelopes
     from kicad_tools.validate.rules.courtyard_waivers import CourtyardWaivers
 
 
@@ -156,6 +159,7 @@ class DRCChecker:
         verbose: bool = False,
         emit_measurements: bool = False,
         courtyard_waivers: CourtyardWaivers | None = None,
+        body_envelopes: BodyEnvelopes | None = None,
         strict_connectivity: bool = True,
         copper_oz_outer: float | None = None,
         copper_oz_inner: float | None = None,
@@ -175,6 +179,7 @@ class DRCChecker:
         declared_reference_height_mm: float | None = None,
         prove_pour_stubs: bool = False,
         current_path_cases: Sequence[OperatingCase] | None = None,
+        current_loops: Sequence[OperatingLoop] | None = None,
         trace_width_tolerances: TraceWidthToleranceOverrides | None = None,
         apply_trace_width_tolerance: bool = True,
         current_path_measurements: Sequence[MeasurementSpec] | None = None,
@@ -228,6 +233,12 @@ class DRCChecker:
                 entry (instead of blocking errors), and an ``info`` "unused
                 waiver" finding for entries naming an absent component.  When
                 omitted, every overlap is a blocking error (Issue #4137).
+            body_envelopes: Optional loaded
+                :class:`~kicad_tools.validate.rules.body_envelope.BodyEnvelopes`
+                (the ``.body_envelopes.json`` sidecar).  When provided,
+                ``check_body_envelope`` judges each declared maximum body
+                against its footprint's authored courtyard (Issue #11232).
+                When omitted, the rule evaluates nothing.
             strict_connectivity: When True (the default since Issue #4673,
                 matching the ``kct net-status`` default flipped by Issue
                 #4557), ``check_connectivity`` decides segment↔segment /
@@ -304,6 +315,10 @@ class DRCChecker:
                 threaded into :meth:`check_path_ampacity`. ``None`` leaves
                 the manufacturer profile's ``trace_width_tolerance`` as the
                 only process-level figure.
+            current_loops: The sidecar's operating load loops (Issue #11176):
+                forward and return chains through named conductors off the
+                board, each judged at the loop's waveform by
+                :meth:`check_path_ampacity`. ``None``/empty checks no loop.
             apply_trace_width_tolerance: ``False`` keeps
                 :meth:`check_path_ampacity` at nominal artwork width with no
                 tolerance warning -- for callers that size copper nominally
@@ -330,6 +345,12 @@ class DRCChecker:
         # not run).
         self.schematic_path: Path | None = None
         self.bypass_max_distance_mm: float = 3.0
+        # Optional largest routed ground-return length for ``bypass_distance``
+        # (issue #11307); ``None`` enforces no return length.
+        self.bypass_max_return_length_mm: float | None = None
+        # Set by :meth:`check_bypass_distance`; read by ``kct check`` for the
+        # ``bypass_returns`` report section (one record per decoupling cap).
+        self.bypass_returns: list[dict[str, Any]] = []
         self.pcb = pcb
         self.manufacturer = manufacturer
         self.layers = layers
@@ -359,6 +380,7 @@ class DRCChecker:
         self.require_routing_policy = require_routing_policy
         self.routing_policy_defer_pair_vias = routing_policy_defer_pair_vias
         self.courtyard_waivers = courtyard_waivers
+        self.body_envelopes = body_envelopes
         # Issue #4980: declared branch-specific current-path intents, kept
         # as a plain list so ``check_path_ampacity`` degrades to an empty
         # no-op when omitted (mirrors PathAmpacityRule's own ``None``/empty
@@ -372,6 +394,9 @@ class DRCChecker:
         self.current_path_cases: list[OperatingCase] = (
             list(current_path_cases) if current_path_cases else []
         )
+        # Issue #11176: operating load loops of the same sidecar, whose
+        # return leaves the board through declared external conductors.
+        self.current_loops: list[OperatingLoop] = list(current_loops) if current_loops else []
         # Issue #10803: the sidecar's order-level / per-trace-class
         # finished-width tolerances, and whether ``check_path_ampacity``
         # screens at the finished-width lower bound at all.
@@ -524,6 +549,7 @@ class DRCChecker:
         "check_via_zone_clearances",
         "check_copper_slivers",
         "check_courtyard_overlap",
+        "check_body_envelope",
         "check_dangling_copper",
         "check_plane_split",
         "check_pour_slot",
@@ -657,6 +683,12 @@ class DRCChecker:
         # fab-blocking Manufacturing bucket.
         "bypass_distance": CATEGORY_ADVISORY,
         "bypass_distance_unassociated": CATEGORY_ADVISORY,
+        # Routed ground return to the designated IC ground pin (issue #11307):
+        # the same placement-quality advisory, so its three ids each need an
+        # explicit entry too.
+        "bypass_return_length": CATEGORY_ADVISORY,
+        "bypass_return_disconnected": CATEGORY_ADVISORY,
+        "bypass_return_unmeasured": CATEGORY_ADVISORY,
         # JLCDFM mask warnings (Issue #8847): fab-DFM advisories.
         "mask_negative_expansion": CATEGORY_ADVISORY,
         "mask_multi_segment": CATEGORY_ADVISORY,
@@ -1201,6 +1233,28 @@ class DRCChecker:
         rule = CourtyardOverlapRule(waivers=self.courtyard_waivers)
         return self._absolutize(rule.check(self.pcb))
 
+    def check_body_envelope(self) -> DRCResults:
+        """Check declared maximum bodies against their authored courtyards.
+
+        Issue #11232.  For every entry of the loaded ``.body_envelopes.json``
+        sidecar (the ``body_envelopes`` constructor kwarg), resolves the
+        declared body circle -- in the footprint's authored frame, mirrored
+        for a back-side part the way KiCad stores a flipped footprint -- and
+        reports how far the footprint's own resolved courtyard falls short of
+        containing it plus the declared allowance (``body_envelope_shortfall``,
+        error).  An entry that cannot be judged (unsupported shape, ref not
+        on the board, no resolvable courtyard) is an
+        ``body_envelope_unverifiable`` warning, never a pass.  One
+        ``body_envelope_summary`` info finding states ``N declared / M
+        evaluated``.  With no sidecar the rule evaluates nothing.
+
+        Returns:
+            DRCResults containing shortfall errors, unverifiable warnings and
+            one summary info finding.
+        """
+        rule = BodyEnvelopeRule(envelopes=self.body_envelopes)
+        return self._absolutize(rule.check(self.pcb, self.design_rules))
+
     def check_connectivity(self) -> DRCResults:
         """Check that every multi-pad net is fully connected.
 
@@ -1687,6 +1741,7 @@ class DRCChecker:
         rule = PathAmpacityRule(
             specs=self.current_path_specs,
             cases=self.current_path_cases,
+            loops=self.current_loops,
             trace_width_tolerances=self.trace_width_tolerances,
             manufacturer_id=self.manufacturer,
             apply_trace_width_tolerance=self.apply_trace_width_tolerance,
@@ -1965,9 +2020,8 @@ class DRCChecker:
     def check_wire_run_courtyard_overlap(self) -> DRCResults:
         """Flag wire runs / end holes that collide with component courtyards (#8820).
 
-        Active only when a current-paths file declares a
-        ``reinforcement_eligible`` path; otherwise a clean no-op. Findings
-        are errors.
+        Checks eligible current paths and any installed wire with declared
+        surface tails. Findings are errors.
         """
         rule = ReinforcementCourtyardRule(
             specs=self.current_path_specs,
@@ -2220,8 +2274,40 @@ class DRCChecker:
         """
         return self._absolutize(
             check_all_silkscreen(
-                self.pcb, self.design_rules, suppress_library=self.suppress_library
+                self.pcb,
+                self.design_rules,
+                suppress_library=self.suppress_library,
+                envelopes=self.body_envelopes,
             )
+        )
+
+    def check_silk_body_visibility(self) -> DRCResults:
+        """Check that polarity marks, references and legends clear each declared body.
+
+        Issue #11237.  For every entry of the loaded ``.body_envelopes.json``
+        sidecar (the ``body_envelopes`` constructor kwarg), resolves the
+        declared maximum body circle into the board frame with #11232's
+        resolver (rotation and back-side mirror included) and measures how
+        far the required silk on that side -- reference text, the radial
+        ``+`` beside pad 1 and any ``legends`` text -- reaches inside it,
+        after the entry's ``play_mm`` of hole play (``silk_body_visibility``;
+        ``actual_value`` is the covered depth in mm, error under
+        ``silk_under_body_is_error`` and a warning elsewhere).  A body with no
+        required silk on its side is ``silk_body_visibility_unverifiable``,
+        never a pass, and one ``silk_body_visibility_summary`` info finding
+        states ``N declared / M evaluated / K required inks checked``.  With
+        no sidecar the rule evaluates nothing.
+
+        This also runs inside :meth:`check_silkscreen`, which is the
+        ``CHECK_ALL_METHODS`` entry; the method exists for a targeted run
+        and is deliberately not a second entry there.
+
+        Returns:
+            DRCResults containing hidden-ink findings, unverifiable warnings
+            and one summary info finding.
+        """
+        return self._absolutize(
+            check_silk_body_visibility(self.pcb, self.design_rules, envelopes=self.body_envelopes)
         )
 
     def check_pin1_markers(self) -> DRCResults:
@@ -2521,6 +2607,7 @@ class DRCChecker:
         self,
         schematic_path: str | Path | None = None,
         max_distance_mm: float | None = None,
+        max_return_length_mm: float | None = None,
     ) -> DRCResults:
         """Check each bypass cap's distance to the supply pin its schematic designates.
 
@@ -2531,12 +2618,21 @@ class DRCChecker:
         warnings; caps with no defensible target (or not on the board) are
         ``bypass_distance_unassociated`` info findings.  Advisory category.
 
+        The routed ground return to the designated IC ground pin is traced
+        alongside (issue #11307) and left in :attr:`bypass_returns` for the
+        ``kct check`` report; with ``max_return_length_mm`` it also yields
+        ``bypass_return_length`` / ``bypass_return_disconnected`` warnings and
+        ``bypass_return_unmeasured`` info findings.
+
         Args:
             schematic_path: The board's schematic; defaults to
                 :attr:`schematic_path`.  With neither, nothing runs (``kct
                 check`` reports the category as ``unknown``, not passed).
             max_distance_mm: Maximum allowed distance in mm; defaults to
                 :attr:`bypass_max_distance_mm` (3.0).
+            max_return_length_mm: Maximum allowed routed ground-return length
+                in mm; defaults to :attr:`bypass_max_return_length_mm`
+                (``None``: no length enforced).
 
         Returns:
             DRCResults containing ``bypass_distance`` findings.
@@ -2548,8 +2644,15 @@ class DRCChecker:
             max_distance_mm=(
                 max_distance_mm if max_distance_mm is not None else self.bypass_max_distance_mm
             ),
+            max_return_length_mm=(
+                max_return_length_mm
+                if max_return_length_mm is not None
+                else self.bypass_max_return_length_mm
+            ),
         )
-        return self._absolutize(rule.check(self.pcb, self.design_rules))
+        results = self._absolutize(rule.check(self.pcb, self.design_rules))
+        self.bypass_returns = list(rule.return_reports)
+        return results
 
     def check_via_under_body(self) -> DRCResults:
         """Check for vias hidden under QFN/DFN/SON/LGA package bodies.

@@ -6,7 +6,8 @@ from pathlib import Path
 import pytest
 
 from kicad_tools.cli import drc_cmd
-from kicad_tools.drc import DRCReport
+from kicad_tools.drc import DRCReport, reinforcement
+from kicad_tools.manufacturers import get_profile
 from kicad_tools.pcb.reinforce import reinforce_net
 from kicad_tools.pcb.reinforcement_sidecar import (
     adopt_wire_records,
@@ -99,6 +100,20 @@ def test_manufacturer_review_preserves_native_warning_gate(native_review, capsys
     data = json.loads(capsys.readouterr().out)
     assert data["summary"]["not_checked_warnings"] == 5
     assert sum("wire_end" in c for c in data["checks"]) == 4
+
+
+def test_mfr_profile_rules_reach_the_wire_end_review(native_review, monkeypatch):
+    """Issue #11341: ``--mfr`` supplies the profile's rules; without it the fallback floor applies."""
+    board, _, _ = native_review
+    seen: list = []
+    monkeypatch.setattr(
+        reinforcement,
+        "explain_wire_ends",
+        lambda board, findings, design_rules=None: seen.append(design_rules),
+    )
+    drc_cmd.main([str(board), "--allow-incomplete"])
+    drc_cmd.main([str(board), "--mfr", "jlcpcb", "--layers", "4", "--allow-incomplete"])
+    assert seen == [None, get_profile("jlcpcb").get_design_rules(4)]
 
 
 @pytest.mark.parametrize(

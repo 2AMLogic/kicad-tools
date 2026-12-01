@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from kicad_tools.core.geometry import point_to_segment_distance, segment_to_segment_distance
 from kicad_tools.exceptions import KiCadToolsError
@@ -27,6 +27,9 @@ from kicad_tools.validate.rules.reinforcement_incomplete import (
 )
 
 from .violation import DRCViolation, WireEnd
+
+if TYPE_CHECKING:
+    from kicad_tools.manufacturers import DesignRules
 
 
 def _is_through_hole(via: Any) -> bool:
@@ -96,6 +99,7 @@ def _wire_candidates(
     specs: Sequence[CurrentPathSpec],
     wires: dict[int, dict[str, Any]],
     rule_wires: dict[int, dict[str, Any]] | None = None,
+    design_rules: DesignRules | None = None,
 ) -> list[list[WireEnd]]:
     # ``wires`` drive anchor-claim ambiguity; ``rule_wires`` (default: all of
     # them) are the records the completeness rule may evaluate.
@@ -107,7 +111,7 @@ def _wire_candidates(
     rule = ReinforcementIncompleteRule(specs=specs, wires=list((rule_wires or wires).values()))
     candidates: list[list[WireEnd]] = []
     adopted = None
-    for leg in rule.fully_wired_legs(pcb):
+    for leg in rule.fully_wired_legs(pcb, design_rules):
         if not _has_wire_side_copper(pcb, leg):
             continue
         anchors = [recorded(a.pos) for a in leg.anchors]
@@ -178,16 +182,28 @@ def _wire_candidates(
 _BAD_RECORD = (ValueError, KeyError, TypeError, AttributeError, IndexError, OverflowError)
 
 
-def _record_usable(pcb: PCB, specs: Sequence[CurrentPathSpec], wire: dict[str, Any]) -> bool:
+def _record_usable(
+    pcb: PCB,
+    specs: Sequence[CurrentPathSpec],
+    wire: dict[str, Any],
+    design_rules: DesignRules | None = None,
+) -> bool:
     try:
-        list(ReinforcementIncompleteRule(specs=specs, wires=[wire]).fully_wired_legs(pcb))
+        rule = ReinforcementIncompleteRule(specs=specs, wires=[wire])
+        list(rule.fully_wired_legs(pcb, design_rules))
     except _BAD_RECORD:
         return False
     return True
 
 
-def explain_wire_ends(board: Path, findings: list[DRCViolation]) -> None:
-    """Attach evidence to uniquely identified native vias on complete recorded wires."""
+def explain_wire_ends(
+    board: Path, findings: list[DRCViolation], design_rules: DesignRules | None = None
+) -> None:
+    """Attach evidence to uniquely identified native vias on complete recorded wires.
+
+    ``design_rules`` judges a declared anchor (Issue #11290); ``None`` applies the
+    completeness rule's fallback floor (Issue #11341).
+    """
     wires = load_wires_if_present(board)
     if not wires:
         return
@@ -210,13 +226,17 @@ def explain_wire_ends(board: Path, findings: list[DRCViolation]) -> None:
             continue
         net_specs = [s for s in specs if s.net_name == net]
         try:
-            candidates.extend(_wire_candidates(pcb, net_specs, records))
+            candidates.extend(_wire_candidates(pcb, net_specs, records, design_rules=design_rules))
         except _BAD_RECORD:
             # Isolate unusable record data to its own wire; the bad record still
             # counts for anchor-claim ambiguity but is never evaluated.
-            valid = {i: w for i, w in records.items() if _record_usable(pcb, net_specs, w)}
+            valid = {
+                i: w for i, w in records.items() if _record_usable(pcb, net_specs, w, design_rules)
+            }
             try:
-                candidates.extend(_wire_candidates(pcb, net_specs, records, valid))
+                candidates.extend(
+                    _wire_candidates(pcb, net_specs, records, valid, design_rules=design_rules)
+                )
             except _BAD_RECORD:
                 continue
 

@@ -20,6 +20,7 @@ from kicad_tools.manufacturers import get_all_manufacturer_names
 if TYPE_CHECKING:
     from kicad_tools.export.exposed_space_screen import Tolerance
     from kicad_tools.export.manufacturing import ManufacturingConfig
+    from kicad_tools.export.pad_pair_gap import PadPair
 
 # Single source for ``--stackup-id`` (Issue #6881): both this standalone parser
 # and the unified ``kct export`` subparser in ``cli/parser.py`` read these, so
@@ -98,6 +99,18 @@ EXPOSED_SPACE_EDGE_SOURCE_HELP = (
     "Where --exposed-space-edge-allowance and its interpretation come from: the supplier's "
     "site matrix, document or URL, and how it labels the tolerance (Issue #11008)"
 )
+# Likewise shared with the unified ``kct export`` subparser (Issue #11280).
+PAD_PAIR_HELP = (
+    "Measure a named pair of physical lands on the shipped Gerber copper and add the "
+    "pad_pair_gap preflight result to the JSON output and manifest, passing pairs included "
+    "(Issue #11280). REF.PIN:REF.PIN selects each land by its X2 reference and pin, never by "
+    "net, so two same-net pins of one connector are measured independently. The optional "
+    ":MIN_MM (positive and finite) is the limit the pair is held to; without it the limit is "
+    "the manufacturer profile's tht_smd_warning_mm, or 3.05 mm where the profile sets none. "
+    "Each pair reports its edge-to-edge distance, closest points, limit with its source and "
+    "signed margin; a land that is missing or matches more than one plotted object leaves "
+    "that pair unmeasured. Repeatable. A malformed pair or limit is a usage error"
+)
 
 
 # Keep the existing import available to callers of the standalone export module.
@@ -113,6 +126,20 @@ def _boards_arg(value: str) -> int:
     if n < 1:
         raise argparse.ArgumentTypeError("--boards must be >= 1")
     return n
+
+
+def _pad_pair_arg(value: str) -> PadPair:
+    """argparse type for ``--pad-pair``: ``REF.PIN:REF.PIN[:MIN_MM]`` (Issue #11280).
+
+    A malformed pair or a non-positive, non-finite limit is a usage error
+    (exit 2) before any output exists, never a silent default.
+    """
+    from kicad_tools.export.pad_pair_gap import PadPair
+
+    try:
+        return PadPair.parse(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"--pad-pair: {exc}") from None
 
 
 def _find_pcb_for_export(directory: Path) -> Path | None:
@@ -400,10 +427,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--via-land-overlap",
         action="store_true",
         help=(
-            "Measure the shipped PCBA archive for plated via drills that overlap the "
-            "solder-mask opening, stencil opening and an SMD land on the same face; adds "
-            "the via_land_overlap preflight result to the JSON output and manifest "
-            "(Issue #10357)"
+            "Measure the shipped PCBA archive for plated drills that overlap the solder-mask "
+            "opening, stencil opening and an SMD land on the same face, routed vias and the "
+            "footprints' own holes alike; adds the via_land_overlap and "
+            "footprint_hole_land_overlap preflight results to the JSON output and manifest "
+            "(Issues #10357, #11271)"
         ),
     )
     parser.add_argument(
@@ -465,6 +493,15 @@ def build_parser() -> argparse.ArgumentParser:
         help=EXPOSED_SPACE_EDGE_SOURCE_HELP,
     )
     parser.add_argument(
+        "--pad-pair",
+        dest="pad_pair",
+        action="append",
+        type=_pad_pair_arg,
+        default=None,
+        metavar="REF.PIN:REF.PIN[:MIN_MM]",
+        help=PAD_PAIR_HELP,
+    )
+    parser.add_argument(
         "--format",
         dest="output_format",
         default="text",
@@ -518,6 +555,7 @@ def build_manufacturing_config(
     via_land_overlap: bool = False,
     verify_reviewed_copper: bool = False,
     exposed_space: Tolerance | None = None,
+    pad_pairs: tuple[PadPair, ...] = (),
 ) -> ManufacturingConfig:
     """Build the ``PreflightConfig`` + ``ManufacturingConfig`` ``kct export`` uses.
 
@@ -586,6 +624,7 @@ def build_manufacturing_config(
         via_land_overlap=via_land_overlap,
         verify_reviewed_copper=verify_reviewed_copper,
         exposed_space=exposed_space,
+        pad_pairs=pad_pairs,
     )
 
 
@@ -738,6 +777,7 @@ def run_export(args: argparse.Namespace) -> int:
         via_land_overlap=getattr(args, "via_land_overlap", False),
         verify_reviewed_copper=verify_reviewed_copper,
         exposed_space=exposed_space,
+        pad_pairs=tuple(getattr(args, "pad_pair", None) or ()),
     )
 
     pkg = ManufacturingPackage(
@@ -791,12 +831,18 @@ def run_export(args: argparse.Namespace) -> int:
 
     # Display preflight results
     if result.preflight_results and output_format == "text" and not quiet:
+        from kicad_tools.export.preflight import smd_edge_budget_report_lines
+
         print("Pre-flight checks:")
         for pr in result.preflight_results:
             status_tag = f"[{pr.status}]"
             print(f"  {status_tag:6s} {pr.name}: {pr.message}")
             if pr.details and pr.status != "OK":
                 print(f"         {pr.details}")
+            # Issue #11274: the derived edge budget matters most on a board
+            # that passes, where ``details`` is not printed.
+            for line in smd_edge_budget_report_lines(pr.data, sites=pr.status == "OK"):
+                print(f"         {line}")
         print()
 
     # Display preflight warnings (non-blocking failures) in text mode

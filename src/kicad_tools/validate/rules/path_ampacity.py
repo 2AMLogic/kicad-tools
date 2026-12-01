@@ -149,13 +149,16 @@ fraction applied to the peak -- and the path's ``status`` becomes
 split is not evidence of the split during the pulse, and when the member
 screen is ``partial`` or ``indeterminate`` (or the net carries a wire) no
 split is available at all, so the record names the missing evidence and the
-conservative finding stands alone.
+conservative finding stands alone. An operating loop's record measures its
+own waveform the same way: a fusing span the path's own pulse already
+judged is listed with ``duplicate_of_path`` and adds no second error
+(Issue #11329).
 """
 
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from itertools import chain
 from typing import TYPE_CHECKING, NamedTuple, cast
 
@@ -193,10 +196,14 @@ if TYPE_CHECKING:
         BranchProof,
         CurrentPathAudit,
         CurrentPathSpec,
+        ExternalConductor,
         LayerChange,
+        LoopSection,
         MeasurementSpec,
         OperatingCase,
+        OperatingLoop,
         ParallelGroup,
+        PathEndpoint,
         PathResolution,
         ThermalDesignCurrent,
         TraceWidthToleranceOverrides,
@@ -541,6 +548,40 @@ class _WireBond(NamedTuple):
     gauge: int
 
 
+class _LoopStep(NamedTuple):
+    """One section of an operating loop's chain as the loop check followed it (Issue #11176).
+
+    ``entry`` and ``exit`` are the pads the loop current enters and leaves
+    at, in the section's declared direction (a conductor's ``from`` /
+    ``to``). ``resolution`` is set for a PCB section, ``conductor`` for an
+    external one; a step the chain could not follow is not recorded.
+    """
+
+    chain: str
+    position: int
+    section: LoopSection
+    resolution: PathResolution | None
+    conductor: ExternalConductor | None
+    entry: PathEndpoint
+    exit: PathEndpoint
+
+    @property
+    def label(self) -> str:
+        return self.section.label
+
+    def describe(self) -> str:
+        return f"{self.chain} section {self.position + 1} {self.label}"
+
+    def route(self) -> str:
+        return f"{self.entry.label()} -> {self.exit.label()}"
+
+
+#: Relative agreement required between an operating loop's waveform and a
+#: section's own path declaration, and between a division's branches and the
+#: loop current they must account for (Issue #11176).
+_LOOP_WAVEFORM_TOLERANCE = 0.01
+
+
 class _PulseFailure(NamedTuple):
     """One credit span the Onderdonk check failed, kept for the screening record (Issue #11204).
 
@@ -631,6 +672,7 @@ class PathAmpacityRule(DRCRule):
         wired_legs: Sequence[WiredLeg] | None = None,
         cases: Sequence[OperatingCase] | None = None,
         *,
+        loops: Sequence[OperatingLoop] | None = None,
         trace_width_tolerances: TraceWidthToleranceOverrides | None = None,
         manufacturer_id: str | None = None,
         apply_trace_width_tolerance: bool = True,
@@ -657,6 +699,13 @@ class PathAmpacityRule(DRCRule):
                 Each case is judged on the combined current of the copper
                 its paths share. ``None``/empty keeps every path judged
                 independently, exactly as before.
+            loops: Operating load loops (Issue #11176): one waveform and
+                the forward and return chains it flows through, including
+                named conductors off the board. Every PCB section is judged
+                at the loop's waveform, the chains are followed for
+                continuity, polarity and declared current, and an external
+                conductor without a rating is reported as unqualified.
+                ``None``/empty checks no loop.
             trace_width_tolerances: The sidecar's order-level and
                 per-trace-class finished-width tolerances (Issue #10803).
                 ``None`` leaves the manufacturer profile's figure as the
@@ -679,6 +728,7 @@ class PathAmpacityRule(DRCRule):
                 findings. ``None``/empty adds nothing.
         """
         self.cases: list[OperatingCase] = list(cases) if cases else []
+        self.loops: list[OperatingLoop] = list(loops) if loops else []
         self.specs: list[CurrentPathSpec] = list(specs) if specs else []
         self.wired_legs: list[WiredLeg] = list(wired_legs) if wired_legs else []
         self.trace_width_tolerances = trace_width_tolerances
@@ -737,7 +787,8 @@ class PathAmpacityRule(DRCRule):
             barrel rating adds a finding for a barrel above its own limit,
             or a note that sharing was not estimated (Issue #10958).
             :attr:`screenings` holds one structured record per
-            resolved path afterwards, and :attr:`segment_memberships` one
+            resolved path afterwards, and one per PCB section of every
+            declared operating loop. :attr:`segment_memberships` holds one
             record per authored track any resolved path or operating case
             judges (Issue #11194). Declared shunt measurements (Issue
             #11165) add findings labelled by ``measurement_kind``: an
@@ -750,7 +801,7 @@ class PathAmpacityRule(DRCRule):
         results = DRCResults(rules_checked=1)
         self.screenings = []
         self.segment_memberships = {}
-        if not self.specs and not self.cases and not self.measurements:
+        if not self.specs and not self.cases and not self.loops and not self.measurements:
             return results
 
         from kicad_tools.router.current_paths import (
@@ -994,6 +1045,8 @@ class PathAmpacityRule(DRCRule):
             self._check_cases(
                 pcb, design_rules, audit, wire_areas, results, tolerance_by_spec, memberships
             )
+        if self.loops:
+            self._check_loops(pcb, design_rules, audit, wire_areas, results, tolerance_by_spec)
 
         if self.measurements:
             self._check_measurements(pcb, results)
@@ -1616,6 +1669,37 @@ class PathAmpacityRule(DRCRule):
             items=(case.name, *items),
         )
 
+    def _coverage(
+        self, pcb: PCB, audit: CurrentPathAudit
+    ) -> tuple[
+        dict[str, list[PathResolution]],
+        dict[str, list[Cover]],
+        dict[tuple, list[tuple[float, float, float]]],
+    ]:
+        """Resolved paths by name, each one's covers, and what judged each element.
+
+        Shared by :meth:`_check_cases` and :meth:`_check_loops`: the
+        per-path current an element was already judged at is what keeps a
+        case or a loop from re-reporting copper that already failed, or
+        passed, at an equal or higher current.
+        """
+        from .path_operating_cases import build_covers
+
+        by_name: dict[str, list[PathResolution]] = {}
+        for resolution in audit.resolutions:
+            by_name.setdefault(resolution.spec.name, []).append(resolution)
+
+        authored_ids = frozenset(id(seg) for seg in pcb.segments)
+        covers_by_path: dict[str, list[Cover]] = {}
+        independent: dict[tuple, list[tuple[float, float, float]]] = {}
+        for resolution in audit.resolutions:
+            covers = build_covers(resolution, authored_ids)
+            covers_by_path.setdefault(resolution.spec.name, covers)
+            current = resolution.spec.thermal_design_current().current_a
+            for cover in covers:
+                independent.setdefault(cover.key, []).append((cover.lo, cover.hi, current))
+        return by_name, covers_by_path, independent
+
     def _check_cases(
         self,
         pcb: PCB,
@@ -1638,21 +1722,9 @@ class PathAmpacityRule(DRCRule):
         ``memberships`` (Issue #11194), passing ones included: its current
         there is the case's, which no single declaration states.
         """
-        from .path_operating_cases import Member, build_covers, evaluate_case
+        from .path_operating_cases import Member, evaluate_case
 
-        by_name: dict[str, list[PathResolution]] = {}
-        for resolution in audit.resolutions:
-            by_name.setdefault(resolution.spec.name, []).append(resolution)
-
-        authored_ids = frozenset(id(seg) for seg in pcb.segments)
-        covers_by_path: dict[str, list[Cover]] = {}
-        independent: dict[tuple, list[tuple[float, float, float]]] = {}
-        for resolution in audit.resolutions:
-            covers = build_covers(resolution, authored_ids)
-            covers_by_path.setdefault(resolution.spec.name, covers)
-            current = resolution.spec.thermal_design_current().current_a
-            for cover in covers:
-                independent.setdefault(cover.key, []).append((cover.lo, cover.hi, current))
+        by_name, covers_by_path, independent = self._coverage(pcb, audit)
 
         for case in self.cases:
             members: list[Member] = []
@@ -1857,28 +1929,9 @@ class PathAmpacityRule(DRCRule):
 
         peak, duration = exposure
         bindings = self._row_tolerances(element, tolerances)
-        for segment, span, t0, t1 in self._case_credit_spans(element, design_rules, wire_areas):
-            external = self._is_external_layer(segment.layer)
-            weight = self._copper_weight_oz(design_rules, external=external)
-            finished, _, _ = self._screen_width(segment.width, bindings)
-            effective = finished + span.credit_mm
-            limit = (
-                adiabatic_fusing_current(effective, copper_weight_oz=weight, duration_s=duration)
-                if effective > 0
-                else 0.0
-            )
-            if peak <= 0 or peak < limit:
-                continue
-            # The independent finding already covers an equal or more stressful
-            # pulse on the same section, provided it used as strict a width bound.
-            already_judged = any(
-                c.spec.pulsed_a is not None
-                and c.spec.pulse_duration_s is not None
-                and c.spec.pulsed_a**2 * c.spec.pulse_duration_s >= peak**2 * duration
-                and self._screen_width(segment.width, [tolerances[id(c.spec)]])[0] <= finished
-                for c in element.covers
-                if id(c.spec) in tolerances
-            )
+        for segment, t0, t1, effective, weight, limit, already_judged in self._fusing_exposures(
+            element, peak, duration, design_rules, wire_areas, bindings, tolerances
+        ):
             if already_judged:
                 continue
             results.add(
@@ -1896,6 +1949,48 @@ class PathAmpacityRule(DRCRule):
                     items=(case.name, *element.paths, element.cover.spec.net_name),
                 )
             )
+
+    def _fusing_exposures(
+        self,
+        element,
+        peak: float,
+        duration: float,
+        design_rules: DesignRules,
+        wire_areas: Sequence[tuple[WiredLeg, float]],
+        bindings: Sequence[_ToleranceBinding],
+        tolerances: dict[int, _ToleranceBinding],
+    ) -> Iterator[tuple[Segment, float, float, float, float, float, bool]]:
+        """Where a pulse of ``peak`` A for ``duration`` s fuses ``element``'s copper.
+
+        Yields ``(segment, t0, t1, effective_mm, copper_oz, limit_a, already_judged)``
+        for each credit span whose Onderdonk limit the pulse reaches, at
+        minimum finished copper width with reinforcement only along the
+        bonded length. ``already_judged`` marks a span the independent
+        per-path checks already judged at an equal or more stressful pulse,
+        with as strict a width bound: the path's own finding covers it, so
+        the caller records the span's failure but does not report it again.
+        """
+        for segment, span, t0, t1 in self._case_credit_spans(element, design_rules, wire_areas):
+            external = self._is_external_layer(segment.layer)
+            weight = self._copper_weight_oz(design_rules, external=external)
+            finished, _, _ = self._screen_width(segment.width, bindings)
+            effective = finished + span.credit_mm
+            limit = (
+                adiabatic_fusing_current(effective, copper_weight_oz=weight, duration_s=duration)
+                if effective > 0
+                else 0.0
+            )
+            if peak <= 0 or peak < limit:
+                continue
+            already_judged = any(
+                c.spec.pulsed_a is not None
+                and c.spec.pulse_duration_s is not None
+                and c.spec.pulsed_a**2 * c.spec.pulse_duration_s >= peak**2 * duration
+                and self._screen_width(segment.width, [tolerances[id(c.spec)]])[0] <= finished
+                for c in element.covers
+                if id(c.spec) in tolerances
+            )
+            yield segment, t0, t1, effective, weight, limit, already_judged
 
     def _case_credit_spans(
         self,
@@ -2079,9 +2174,6 @@ class PathAmpacityRule(DRCRule):
         lo_a: float,
         hi_a: float,
     ) -> DRCViolation:
-        spec = element.covers[0].spec
-        contributors = self._contributors(element, currents)
-        items = (case.name, *element.paths, spec.net_name)
         if element.direction_known:
             current_clause = f"combined {hi_a:.4g}A"
         elif sure:
@@ -2090,8 +2182,32 @@ class PathAmpacityRule(DRCRule):
             current_clause = (
                 f"combined {lo_a:.4g}A to {hi_a:.4g}A (traversal direction not established)"
             )
-        head = f"Operating case {case.name!r} ({contributors})"
+        head = f"Operating case {case.name!r} ({self._contributors(element, currents)})"
+        items = (case.name, *element.paths, element.covers[0].spec.net_name)
+        return self._combined_current_violation(
+            head, current_clause, hi_a, element, failure, items, sure=sure
+        )
+
+    def _combined_current_violation(
+        self,
+        head: str,
+        current_clause: str,
+        current_a: float,
+        element,
+        failure: dict,
+        items: tuple,
+        *,
+        sure: bool,
+    ) -> DRCViolation:
+        """One piece of copper that cannot carry the current a case or loop puts through it.
+
+        ``head`` names who puts it there (an operating case with its
+        contributors, or a loop section), ``current_clause`` the current as
+        that caller states it in prose and ``current_a`` the same figure as
+        a number; the rest is the element's own evidence.
+        """
         kind = failure["kind"]
+        hi_a = current_a
         if kind == "transfer":
             ref = element.cover.ref
             wire_clause = self._layer_change_wire_clause(
@@ -2106,7 +2222,7 @@ class PathAmpacityRule(DRCRule):
                 hottest = sharing.hottest
                 message = (
                     f"{head}: layer change {ref.from_layer} -> {ref.to_layer} through "
-                    f"{ref.count} via(s) meets the aggregate barrel rating "
+                    f"{self._carrier_clause(ref)} meets the aggregate barrel rating "
                     f"({failure['capacity_a']:.2f}A) for {current_clause}, which assumes the "
                     f"barrels share the current equally: the hottest barrel "
                     f"({hottest.drill_mm:.3f}mm drill) is estimated to carry "
@@ -2121,7 +2237,7 @@ class PathAmpacityRule(DRCRule):
             else:
                 message = (
                     f"{head}: layer change {ref.from_layer} -> {ref.to_layer} through "
-                    f"{ref.count} via(s) has capacity {failure['capacity_a']:.2f}A, below "
+                    f"{self._carrier_clause(ref)} has capacity {failure['capacity_a']:.2f}A, below "
                     f"{current_clause}{wire_clause}"
                 )
                 actual = failure["capacity_a"]
@@ -2202,6 +2318,734 @@ class PathAmpacityRule(DRCRule):
             required_value=required_value,
             items=items,
             margin_status=failure.get("margin_status") if kind != "transfer" else None,
+        )
+
+    # ------------------------------------------------------------------
+    # Operating loops: forward and return through off-board conductors (Issue #11176)
+    # ------------------------------------------------------------------
+
+    def _loop_issue(
+        self, loop: OperatingLoop, message: str, *items: str, severity: str = "error"
+    ) -> DRCViolation:
+        """A declaration problem in an operating loop: always visible, never a clean pass."""
+        return DRCViolation(
+            rule_id=self.rule_id,
+            severity=severity,
+            message=f"Operating loop {loop.name!r}: {message}",
+            location=None,
+            layer="",
+            actual_value=None,
+            required_value=None,
+            items=(loop.name, *items),
+        )
+
+    def _walk_chain(
+        self,
+        loop: OperatingLoop,
+        chain: str,
+        sections: Sequence[LoopSection],
+        by_name: dict[str, list[PathResolution]],
+        conductors: dict[str, ExternalConductor],
+        results: DRCResults,
+    ) -> tuple[list[_LoopStep], bool]:
+        """Follow one chain in travel order, checking that it stays connected.
+
+        Each step must begin where the previous one ended. A step written
+        the wrong way round is a polarity error -- the fix is to flip its
+        ``direction``, or a conductor's ``from``/``to`` -- while a step that
+        does not reach the next pad at all is an endpoint error, and two
+        PCB sections with nothing declared between them a missing span.
+        After the first break the remaining steps are still recorded (their
+        copper is judged) but no further continuity is claimed.
+
+        Returns:
+            ``(steps, sound)``: the steps that could be followed, and
+            whether the chain was free of declaration errors.
+        """
+        from kicad_tools.router.current_paths import (
+            LOOP_DIRECTION_FORWARD,
+            LOOP_DIRECTION_REVERSE,
+        )
+
+        def other(direction: str | None) -> str:
+            return (
+                LOOP_DIRECTION_REVERSE
+                if direction == LOOP_DIRECTION_FORWARD
+                else LOOP_DIRECTION_FORWARD
+            )
+
+        sound = True
+        steps: list[_LoopStep] = []
+
+        def issue(message: str, *items: str) -> None:
+            nonlocal sound
+            sound = False
+            results.add(self._loop_issue(loop, message, *items))
+
+        reach: PathEndpoint | None = None
+        previous: _LoopStep | None = None
+        connected = True
+        for index, section in enumerate(sections):
+            step: _LoopStep
+            if section.conductor is not None:
+                conductor = conductors.get(section.conductor)
+                if conductor is None:
+                    issue(
+                        f"{chain} section {index + 1} names external conductor "
+                        f"{section.conductor!r}, which the loop does not declare",
+                        section.conductor,
+                    )
+                    connected = False
+                    previous = None
+                    continue
+                step = _LoopStep(
+                    chain, index, section, None, conductor, conductor.source, conductor.sink
+                )
+                if connected and reach is not None and reach != conductor.source:
+                    assert previous is not None
+                    if reach == conductor.sink:
+                        issue(
+                            f"external conductor {conductor.name!r} is declared from "
+                            f"{conductor.source.label()} to {conductor.sink.label()}, but the "
+                            f"loop reaches {conductor.sink.label()} first (at the end of "
+                            f"{previous.describe()}); reverse its 'from'/'to'",
+                            conductor.name,
+                        )
+                    elif previous.resolution is not None and previous.entry == conductor.source:
+                        issue(
+                            f"{previous.describe()} {previous.label!r} is declared "
+                            f"{previous.section.direction!r} and ends at "
+                            f"{previous.exit.label()}, but external conductor "
+                            f"{conductor.name!r} starts at {conductor.source.label()}, the "
+                            f"section's other end; declare {other(previous.section.direction)!r}",
+                            previous.label,
+                            conductor.name,
+                        )
+                    else:
+                        issue(
+                            f"external conductor {conductor.name!r} runs from "
+                            f"{conductor.source.label()} to {conductor.sink.label()}, but the "
+                            f"loop reaches {reach.label()} at the end of {previous.describe()}",
+                            conductor.name,
+                        )
+                    connected = False
+                elif connected:
+                    reach = conductor.sink
+            else:
+                name = section.path or ""
+                matches = by_name.get(name, [])
+                if not matches:
+                    issue(f"{chain} section {index + 1} names unknown path {name!r}", name)
+                    connected = False
+                    previous = None
+                    continue
+                if len(matches) > 1:
+                    issue(
+                        f"{chain} section {index + 1}: path name {name!r} is ambiguous "
+                        f"({len(matches)} declarations share it)",
+                        name,
+                    )
+                    connected = False
+                    previous = None
+                    continue
+                resolution = matches[0]
+                if not resolution.ok:
+                    issue(
+                        f"{chain} section {index + 1}: path {name!r} is {resolution.status}, "
+                        f"so the loop cannot be followed through it",
+                        name,
+                    )
+                    connected = False
+                    previous = None
+                    continue
+                spec = resolution.spec
+                forward = section.direction == LOOP_DIRECTION_FORWARD
+                entry, exit = (spec.source, spec.sink) if forward else (spec.sink, spec.source)
+                step = _LoopStep(chain, index, section, resolution, None, entry, exit)
+                if connected and reach is not None and entry != reach:
+                    assert previous is not None
+                    if exit == reach:
+                        issue(
+                            f"{step.describe()} {name!r} is declared "
+                            f"{section.direction!r} but the loop reaches its "
+                            f"{'sink' if forward else 'source'} {reach.label()} at the end "
+                            f"of {previous.describe()}; declare {other(section.direction)!r} "
+                            f"so the current enters there",
+                            name,
+                        )
+                    elif previous.resolution is not None:
+                        issue(
+                            f"nothing connects {reach.label()} (the end of "
+                            f"{previous.describe()}) to {entry.label()} (the start of "
+                            f"{step.describe()}): declare the external conductor between "
+                            f"them, or the copper is missing",
+                            previous.label,
+                            name,
+                        )
+                    else:
+                        issue(
+                            f"external conductor {previous.label!r} ends at "
+                            f"{reach.label()}, but {step.describe()} is entered at "
+                            f"{entry.label()}",
+                            previous.label,
+                            name,
+                        )
+                    connected = False
+                elif connected:
+                    reach = exit
+            steps.append(step)
+            previous = step
+        return steps, sound
+
+    def _check_loops(
+        self,
+        pcb: PCB,
+        design_rules: DesignRules,
+        audit: CurrentPathAudit,
+        wire_areas: Sequence[tuple[WiredLeg, float]],
+        results: DRCResults,
+        tolerance_by_spec: dict[int, _ToleranceBinding],
+    ) -> None:
+        """Judge every operating loop (Issue #11176).
+
+        Each chain is followed for continuity and polarity; every PCB
+        section that resolved is then judged at the loop's waveform -- the
+        same figures a path declaring that waveform by hand is judged at --
+        whether or not the rest of the chain is sound. Copper the per-path
+        checks already judged at an equal or higher current is not
+        re-reported. A section whose own path declaration describes a
+        different waveform, an external conductor without a rating, and a
+        division whose branches do not account for the loop's current are
+        each their own finding.
+        """
+        by_name, covers_by_path, independent = self._coverage(pcb, audit)
+        for loop in self.loops:
+            sound = True
+            if not loop.forward:
+                results.add(self._loop_issue(loop, "it declares no forward section"))
+                sound = False
+            if not loop.return_sections:
+                results.add(self._loop_issue(loop, "it declares no return section"))
+                sound = False
+            if not sound:
+                continue
+            used = [section.label for section in loop.sections()]
+            for label in sorted({x for x in used if used.count(x) > 1}):
+                results.add(
+                    self._loop_issue(
+                        loop,
+                        f"{label!r} is listed in more than one section, so its current "
+                        f"would be counted twice",
+                        label,
+                    )
+                )
+                sound = False
+            conductors = {conductor.name: conductor for conductor in loop.conductors}
+            forward_steps, forward_ok = self._walk_chain(
+                loop, "forward", loop.forward, by_name, conductors, results
+            )
+            return_steps, return_ok = self._walk_chain(
+                loop, "return", loop.return_sections, by_name, conductors, results
+            )
+            sound = sound and forward_ok and return_ok
+            for conductor in loop.conductors:
+                if conductor.name not in used:
+                    results.add(
+                        self._loop_issue(
+                            loop,
+                            f"external conductor {conductor.name!r} is declared but no forward "
+                            f"or return section crosses it",
+                            conductor.name,
+                            severity="warning",
+                        )
+                    )
+            if forward_steps and return_steps and forward_steps[-1].exit == return_steps[0].entry:
+                results.add(
+                    self._loop_issue(
+                        loop,
+                        f"the forward and return sections meet at "
+                        f"{forward_steps[-1].exit.label()}; the load must sit between them",
+                        forward_steps[-1].label,
+                        return_steps[0].label,
+                    )
+                )
+                sound = False
+
+            thermal = loop.thermal_design_current()
+            for step in (*forward_steps, *return_steps):
+                if step.resolution is not None:
+                    self._judge_loop_section(
+                        loop,
+                        thermal,
+                        step,
+                        design_rules,
+                        wire_areas,
+                        results,
+                        tolerance_by_spec,
+                        covers_by_path,
+                        independent,
+                    )
+                    sound = self._check_loop_declaration(loop, step, thermal, results) and sound
+                elif step.conductor is not None:
+                    sound = self._check_conductor(loop, step, thermal, results) and sound
+            if loop.pulsed_a is not None and loop.pulse_duration_s is None:
+                results.add(
+                    self._loop_issue(
+                        loop,
+                        "it declares a pulse without 'pulse_duration_s', so fusing was not "
+                        "checked on any of its sections",
+                        severity="warning",
+                    )
+                )
+            if loop.division is not None:
+                sound = (
+                    self._check_loop_division(loop, return_steps, return_ok, by_name, results)
+                    and sound
+                )
+            if sound:
+                results.add(self._loop_notice(loop, thermal, forward_steps, return_steps, by_name))
+
+    def _judge_loop_section(
+        self,
+        loop: OperatingLoop,
+        thermal: ThermalDesignCurrent,
+        step: _LoopStep,
+        design_rules: DesignRules,
+        wire_areas: Sequence[tuple[WiredLeg, float]],
+        results: DRCResults,
+        tolerance_by_spec: dict[int, _ToleranceBinding],
+        covers_by_path: dict[str, list],
+        independent: dict[tuple, list[tuple[float, float, float]]],
+    ) -> None:
+        """Judge one PCB section's copper at the loop's waveform.
+
+        The path's covers are evaluated with the loop's waveform in place of
+        the path's own, so every element gets exactly the thermal current
+        and pulse a path declaring that waveform by hand would be judged at.
+        Copper the per-path checks already judged at an equal or higher
+        current is not re-reported; the loop's pulse is still checked for
+        fusing unless the path already declared one at least as stressful.
+        Both judgements are recorded either way, each reported once: a
+        fusing span the path's own pulse already covers is a finding
+        flagged ``duplicate_of_path``, with no second error (Issue #11329).
+        """
+        from .path_operating_cases import Member, evaluate_case
+
+        assert step.resolution is not None
+
+        spec = step.resolution.spec
+        waveform = replace(
+            spec,
+            continuous_a=loop.continuous_a,
+            pulsed_a=loop.pulsed_a,
+            duty_cycle=loop.duty_cycle,
+            pulse_duration_s=loop.pulse_duration_s,
+        )
+        elements = evaluate_case(
+            [Member(waveform, loop.continuous_a)], covers_by_path, independent, None
+        )
+        head = f"Operating loop {loop.name!r} {step.describe()} ({step.route()})"
+        items = (loop.name, spec.name, spec.net_name)
+        rows: list[_WidthRow] = []
+        fusing_findings: list[dict[str, object]] = []
+        for element in elements:
+            current_a = element.hi.current_a
+            bindings = self._row_tolerances(element, tolerance_by_spec)
+            # Measured always, so the record shows the loop's own judgement
+            # of the section; reported only where the per-path checks judged
+            # the copper at a lower current, so one shortfall is one finding.
+            for failure in self._case_failures(
+                element, current_a, design_rules, wire_areas, bindings
+            ):
+                if "row" in failure:
+                    rows.append(failure["row"])
+                if current_a > element.independent_a + 1e-9:
+                    results.add(
+                        self._combined_current_violation(
+                            head, thermal.description, current_a, element, failure, items, sure=True
+                        )
+                    )
+            if loop.pulsed_a is not None and loop.pulse_duration_s is not None:
+                for (
+                    segment,
+                    t0,
+                    t1,
+                    effective,
+                    weight,
+                    limit,
+                    already_judged,
+                ) in self._fusing_exposures(
+                    element,
+                    loop.pulsed_a,
+                    loop.pulse_duration_s,
+                    design_rules,
+                    wire_areas,
+                    bindings,
+                    tolerance_by_spec,
+                ):
+                    finding: dict[str, object] = {
+                        "case": CASE_WHOLE_PULSE,
+                        "layer": segment.layer,
+                        "location": list(self._span_midpoint(segment, t0, t1) or ()),
+                        "parallel_member": False,
+                        "evaluated_a": loop.pulsed_a,
+                        "current_fraction": 1.0,
+                        "fusing_limit_a": limit,
+                        "finished_width_mm": effective,
+                        "copper_weight_oz": weight,
+                        "pulse_duration_s": loop.pulse_duration_s,
+                        "status": "fuse",
+                    }
+                    # Recorded always, so the record shows the loop's own
+                    # judgement of the section; reported only where the
+                    # path's own pulse does not already cover the span.
+                    if already_judged:
+                        finding["duplicate_of_path"] = True
+                    fusing_findings.append(finding)
+                    if already_judged:
+                        continue
+                    results.add(
+                        DRCViolation(
+                            rule_id=self.rule_id,
+                            severity="error",
+                            message=(
+                                f"{head}: the loop's {loop.pulsed_a:.4g}A pulse for "
+                                f"{loop.pulse_duration_s:.4g}s reaches the {limit:.4g}A "
+                                f"adiabatic fusing limit on {segment.layer} "
+                                f"({effective:.3f}mm effective finished width, {weight:g}oz copper)"
+                            ),
+                            location=self._span_midpoint(segment, t0, t1),
+                            layer=segment.layer,
+                            actual_value=loop.pulsed_a,
+                            required_value=limit,
+                            items=items,
+                        )
+                    )
+        self._record_loop_screening(loop, step, thermal, rows, tolerance_by_spec, fusing_findings)
+
+    def _record_loop_screening(
+        self,
+        loop: OperatingLoop,
+        step: _LoopStep,
+        thermal: ThermalDesignCurrent,
+        rows: list[_WidthRow],
+        tolerance_by_spec: dict[int, _ToleranceBinding],
+        fusing_findings: Sequence[dict[str, object]] = (),
+    ) -> None:
+        """Screening record for one PCB section an operating loop judged, passing or not.
+
+        Carries the loop's waveform, the current the section was judged at,
+        and the pads the current enters and leaves at, so a JSON consumer
+        reads the per-section measurement (Issue #11176) off the record.
+        """
+        assert step.resolution is not None
+        spec = step.resolution.spec
+        binding = tolerance_by_spec.get(id(spec), _ToleranceBinding(None, None, None))
+        record: dict[str, object] = {
+            "loop": loop.name,
+            "path": spec.name,
+            "net": spec.net_name,
+            "chain": step.chain,
+            "entry": step.entry.label(),
+            "exit": step.exit.label(),
+            # Same key the per-path record carries, so every consumer of a
+            # screening record (the --verbose printer included) can read it.
+            "thermal_current_a": thermal.current_a,
+            "loop_current_a": thermal.current_a,
+            "loop_basis": thermal.basis,
+            "pulsed_a": loop.pulsed_a,
+            "duty_cycle": loop.duty_cycle,
+            "pulse_duration_s": loop.pulse_duration_s,
+            "trace_class": spec.trace_class,
+            "tolerance": binding.tolerance.to_dict() if binding.tolerance is not None else None,
+            "tolerance_source": binding.source,
+            "status": "pass",
+            "elements": [],
+            "via_rows": [],
+        }
+        if rows:
+            self._finish_screening(record, rows)
+        if loop.pulsed_a is not None and loop.pulse_duration_s is not None:
+            record["pulse_fusing"] = {
+                "peak_a": loop.pulsed_a,
+                "duration_s": loop.pulse_duration_s,
+                "status": PULSE_FUSING_FAILURE if fusing_findings else "pass",
+                "findings": list(fusing_findings),
+            }
+            if fusing_findings:
+                self._fold_status(record, PULSE_FUSING_FAILURE)
+        self.screenings.append(record)
+
+    def _check_loop_declaration(
+        self,
+        loop: OperatingLoop,
+        step: _LoopStep,
+        thermal: ThermalDesignCurrent,
+        results: DRCResults,
+    ) -> bool:
+        """Compare a section's own path declaration with the loop's waveform.
+
+        The same physical current cannot be described two ways. A path
+        declared below the loop's thermal current is *understated* -- the
+        per-path check judged its copper at too little, so the loop's figure
+        governs here -- and two duty cycles for one pulse are a *conflict*
+        whichever is the larger. A path declaring more than the loop is
+        left alone: another loop may share the section.
+
+        Returns:
+            ``False`` when the declarations disagree.
+        """
+        assert step.resolution is not None
+        spec = step.resolution.spec
+        declared = spec.thermal_design_current()
+        sound = True
+        if declared.current_a < thermal.current_a * (1 - _LOOP_WAVEFORM_TOLERANCE):
+            sound = False
+            results.add(
+                DRCViolation(
+                    rule_id=self.rule_id,
+                    severity="error",
+                    message=(
+                        f"Operating loop {loop.name!r} {step.describe()} ({step.route()}) "
+                        f"carries {thermal.description}, but path {spec.name!r} is declared "
+                        f"for {declared.description}; the loop's current was checked here -- "
+                        f"raise the path declaration"
+                    ),
+                    location=None,
+                    layer="",
+                    actual_value=declared.current_a,
+                    required_value=thermal.current_a,
+                    items=(loop.name, spec.name, spec.net_name),
+                )
+            )
+        if (
+            loop.duty_cycle is not None
+            and spec.duty_cycle is not None
+            and abs(spec.duty_cycle - loop.duty_cycle)
+            > _LOOP_WAVEFORM_TOLERANCE * max(loop.duty_cycle, spec.duty_cycle)
+        ):
+            sound = False
+            results.add(
+                DRCViolation(
+                    rule_id=self.rule_id,
+                    severity="error",
+                    message=(
+                        f"Operating loop {loop.name!r} {step.describe()} ({step.route()}) is "
+                        f"pulsed at duty_cycle {loop.duty_cycle:g}, but path {spec.name!r} "
+                        f"declares {spec.duty_cycle:g}; one current cannot have two duty cycles"
+                    ),
+                    location=None,
+                    layer="",
+                    actual_value=spec.duty_cycle,
+                    required_value=loop.duty_cycle,
+                    items=(loop.name, spec.name, spec.net_name),
+                )
+            )
+        return sound
+
+    def _check_conductor(
+        self,
+        loop: OperatingLoop,
+        step: _LoopStep,
+        thermal: ThermalDesignCurrent,
+        results: DRCResults,
+    ) -> bool:
+        """Qualify one external conductor against the loop current.
+
+        Returns:
+            ``False`` when the conductor is rated below the loop current.
+        """
+        conductor = step.conductor
+        assert conductor is not None
+        route = f"{conductor.source.label()} -> {conductor.sink.label()}"
+        if conductor.rating_a is None:
+            results.add(
+                self._loop_issue(
+                    loop,
+                    f"{step.describe()} {conductor.name!r} ({route}) is unqualified: no "
+                    f"'rating_a' is declared, so it was not checked for {thermal.description}",
+                    conductor.name,
+                    severity="warning",
+                )
+            )
+            return True
+        if conductor.rating_a < thermal.current_a:
+            results.add(
+                DRCViolation(
+                    rule_id=self.rule_id,
+                    severity="error",
+                    message=(
+                        f"Operating loop {loop.name!r} {step.describe()} {conductor.name!r} "
+                        f"({route}) is rated {conductor.rating_a:.4g}A, below the "
+                        f"{thermal.description} the loop puts through it"
+                    ),
+                    location=None,
+                    layer="",
+                    actual_value=thermal.current_a,
+                    required_value=conductor.rating_a,
+                    items=(loop.name, conductor.name),
+                )
+            )
+            return False
+        return True
+
+    def _check_loop_division(
+        self,
+        loop: OperatingLoop,
+        return_steps: Sequence[_LoopStep],
+        return_ok: bool,
+        by_name: dict[str, list[PathResolution]],
+        results: DRCResults,
+    ) -> bool:
+        """Check that the return reaches the declared division and its branches account for it.
+
+        Where the return chain ends is compared with the division only when
+        the chain itself was followed without a break: a broken chain has
+        already said why, and its end is then a consequence of that break.
+        The branches are checked regardless -- they do not depend on the
+        chain's continuity.
+
+        Returns:
+            ``False`` when the division could not be confirmed.
+        """
+        division = loop.division
+        assert division is not None
+        at = division.at
+        last = return_steps[-1] if return_steps else None
+        reached = True
+        if return_ok and last is not None and last.exit != at:
+            reached = False
+            results.add(
+                self._loop_issue(
+                    loop,
+                    f"the return divides at {at.label()}, but the return chain ends at "
+                    f"{last.exit.label()} (the end of {last.describe()})",
+                    last.label,
+                )
+            )
+        total_base = 0.0
+        total_peak = 0.0
+        accounted = True
+        for name in division.branches:
+            matches = by_name.get(name, [])
+            if not matches:
+                results.add(
+                    self._loop_issue(loop, f"division names unknown branch path {name!r}", name)
+                )
+                accounted = False
+                continue
+            if len(matches) > 1:
+                results.add(
+                    self._loop_issue(
+                        loop,
+                        f"division branch path name {name!r} is ambiguous "
+                        f"({len(matches)} declarations share it)",
+                        name,
+                    )
+                )
+                accounted = False
+                continue
+            resolution = matches[0]
+            if not resolution.ok:
+                results.add(
+                    self._loop_issue(
+                        loop,
+                        f"division branch path {name!r} is {resolution.status}, so it cannot "
+                        f"be followed from the division",
+                        name,
+                    )
+                )
+                accounted = False
+                continue
+            spec = resolution.spec
+            if at not in (spec.source, spec.sink):
+                results.add(
+                    self._loop_issue(
+                        loop,
+                        f"division branch {name!r} ({spec.source.label()} -> {spec.sink.label()}) "
+                        f"does not attach to the division at {at.label()}",
+                        name,
+                    )
+                )
+                accounted = False
+                continue
+            total_base += spec.continuous_a
+            total_peak += spec.pulsed_a if spec.pulsed_a is not None else spec.continuous_a
+        if not accounted:
+            return False
+        loop_peak = loop.pulsed_a if loop.pulsed_a is not None else loop.continuous_a
+        names = ", ".join(division.branches)
+        summed = True
+        for label, total, target in (
+            ("continuous", total_base, loop.continuous_a),
+            ("at the pulse peak", total_peak, loop_peak),
+        ):
+            if abs(total - target) > _LOOP_WAVEFORM_TOLERANCE * target:
+                summed = False
+                results.add(
+                    DRCViolation(
+                        rule_id=self.rule_id,
+                        severity="error",
+                        message=(
+                            f"Operating loop {loop.name!r}: the branches after the division at "
+                            f"{at.label()} ({names}) declare {total:.4g}A {label} in total, but "
+                            f"the loop carries {target:.4g}A"
+                        ),
+                        location=None,
+                        layer="",
+                        actual_value=total,
+                        required_value=target,
+                        items=(loop.name, *division.branches),
+                    )
+                )
+        return reached and summed
+
+    def _loop_notice(
+        self,
+        loop: OperatingLoop,
+        thermal: ThermalDesignCurrent,
+        forward_steps: Sequence[_LoopStep],
+        return_steps: Sequence[_LoopStep],
+        by_name: dict[str, list[PathResolution]],
+    ) -> DRCViolation:
+        """Say how a sound loop was followed: current, timing, direction and division."""
+        from kicad_tools.router.current_paths import LOOP_DIRECTION_FORWARD
+
+        def leg(step: _LoopStep) -> str:
+            kind = ", external" if step.conductor is not None else ""
+            return f"{step.label} ({step.route()}{kind})"
+
+        parts = [f"forward {'; '.join(leg(s) for s in forward_steps)}"]
+        parts.append(f"return {', '.join(leg(s) for s in return_steps)}")
+        division = loop.division
+        if division is not None:
+            described = []
+            for name in division.branches:
+                matches = by_name.get(name, [])
+                if matches:
+                    spec = matches[0].spec
+                    way = LOOP_DIRECTION_FORWARD if spec.source == division.at else "reverse"
+                    described.append(
+                        f"{name} ({spec.source.label()} -> {spec.sink.label()}, {way})"
+                    )
+                else:
+                    described.append(name)
+            parts.append(
+                f"the return divides at {division.at.label()} into " + " and ".join(described)
+            )
+        return DRCViolation(
+            rule_id=self.rule_id,
+            severity="info",
+            message=(
+                f"Operating loop {loop.name!r} carries {thermal.description}: "
+                + "; ".join(parts)
+                + "; every PCB section is judged at that current"
+            ),
+            location=None,
+            layer="",
+            actual_value=thermal.current_a,
+            required_value=None,
+            items=(loop.name, *(step.label for step in (*forward_steps, *return_steps))),
         )
 
     def _parallel_group_violation(
@@ -2310,6 +3154,11 @@ class PathAmpacityRule(DRCRule):
             "Qualify through-wire and solder-joint current capacity separately."
         )
 
+    @staticmethod
+    def _carrier_clause(change: LayerChange) -> str:
+        """Name what carries a layer change: the plated pad, else the via count (#11289)."""
+        return f"plated pad {change.plated_pad}" if change.plated_pad else f"{change.count} via(s)"
+
     def _layer_change_violation(
         self,
         spec: CurrentPathSpec,
@@ -2326,7 +3175,7 @@ class PathAmpacityRule(DRCRule):
         same-net vias it rejected are named with a reason so the reader can
         see why their stitching did not clear the finding.
         """
-        via_clause = f"{change.count} via(s)"
+        via_clause = self._carrier_clause(change)
         if change.tie_vias:
             via_clause += (
                 f" ({change.centreline_count} on the centreline, "
@@ -2397,8 +3246,8 @@ class PathAmpacityRule(DRCRule):
         }
         head = (
             f"Current path {spec.name!r} ({spec.source.label()} -> {spec.sink.label()}) "
-            f"layer change {change.from_layer} -> {change.to_layer} through {change.count} "
-            f"via(s) meets the aggregate barrel rating ({capacity_a:.2f}A for "
+            f"layer change {change.from_layer} -> {change.to_layer} through "
+            f"{self._carrier_clause(change)} meets the aggregate barrel rating ({capacity_a:.2f}A for "
             f"{thermal.description}), which assumes the barrels share the current equally"
         )
 
