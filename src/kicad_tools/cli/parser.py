@@ -252,6 +252,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_finished_width_parser(subparsers)
     _add_creepage_export_rules_parser(subparsers)
     _add_creepage_coverage_parser(subparsers)
+    _add_creepage_compare_parser(subparsers)
     _add_voltage_map_merge_parser(subparsers)
     _add_sch_parser(subparsers)
     _add_pcb_parser(subparsers)
@@ -1227,6 +1228,56 @@ def _add_creepage_coverage_parser(subparsers) -> None:
     )
 
 
+def _add_creepage_compare_parser(subparsers) -> None:
+    """Add creepage-compare parser (before/after diff of two saved reports, #11268).
+
+    A NEW SIBLING top-level command (like ``creepage-coverage``): the flat
+    ``kct creepage <pcb>`` census takes a board as its first positional, so it
+    cannot grow subcommands without breaking its documented invocation.  The
+    command reads two ``kct creepage --format json`` documents and nothing
+    else -- no board, no re-measurement -- and lists the pairs a revision
+    resolved, made fail or pushed further under their requirement.
+    """
+    p = subparsers.add_parser(
+        "creepage-compare",
+        help=(
+            "Compare two saved `kct creepage --format json` reports of a board "
+            "revision: resolved, newly failing and worsened pairs per metric "
+            "(Issue #11268)"
+        ),
+    )
+    p.add_argument(
+        "before",
+        metavar="BEFORE",
+        help="Census report of the board before the revision (kct creepage --format json)",
+    )
+    p.add_argument(
+        "after",
+        metavar="AFTER",
+        help="Census report of the board after the revision (kct creepage --format json)",
+    )
+    p.add_argument(
+        "--fail-on-unavailable",
+        dest="fail_on_unavailable",
+        action="store_true",
+        help=(
+            "Exit 2 when any comparison is unavailable (differing standard, voltage "
+            "map, requirement or scope). Default exits 0 on unavailable comparisons "
+            "alone, so a partial comparison keeps working; the report is identical "
+            "either way."
+        ),
+    )
+    add_format_flag(
+        p,
+        help_text=(
+            "Output format (default: text).  json emits one JSON document on stdout "
+            "with comparable, scope, a creepage and a clearance block (resolved, "
+            "newly_failing, worsened, improved, unavailable) and regression "
+            '(errors surface as {"error": ...}, exit codes unchanged)'
+        ),
+    )
+
+
 def _add_voltage_map_merge_parser(subparsers) -> None:
     """Add voltage-map-merge parser (multi-scenario envelope map, #9582).
 
@@ -1568,6 +1619,18 @@ def _add_check_parser(subparsers) -> None:
             "courtyard-overlap pairs.  Matching overlapping pairs report as "
             "WAIVED instead of failing the gate.  Auto-discovered next to the "
             "board when this flag is omitted (Issue #4137)."
+        ),
+    )
+    check_parser.add_argument(
+        "--body-envelopes",
+        dest="body_envelopes",
+        default=None,
+        help=(
+            "Path to a .body_envelopes.json sidecar declaring each "
+            "component's maximum mechanical body (circle). The body_envelope "
+            "check reports, per ref, how far the authored courtyard falls "
+            "short of containing it. Auto-discovered next to the board when "
+            "this flag is omitted (Issue #11232)."
         ),
     )
     check_parser.add_argument(
@@ -3855,7 +3918,8 @@ def _add_pcb_parser(subparsers) -> None:
         action="store_true",
         help="Refuse (exit 1, nothing written) if the move adds a violation "
         "on the touched nets: copper clearance (manufacturer rules), plus "
-        "hole_clearance and hole_to_hole for the moved via (board .kicad_pro/.kicad_dru)",
+        "hole_clearance and hole_to_hole for the moved via (board .kicad_pro/.kicad_dru). "
+        "For copper pours, refill both boards in KiCad and check native project clearances.",
     )
     pcb_move_via.add_argument(
         "--mfr", default="jlcpcb", help="Manufacturer rules for --check (default: jlcpcb)"
@@ -5870,6 +5934,17 @@ def _add_place_silk_refs_parser(subparsers) -> None:
         help="Move readable silkscreen reference designators to clear collisions",
     )
     place_refs_parser.add_argument("pcb", help="Path to .kicad_pcb file")
+    positions = place_refs_parser.add_mutually_exclusive_group()
+    positions.add_argument(
+        "--record-positions",
+        metavar="OUT.json",
+        help="Record the reviewed reference text positions",
+    )
+    positions.add_argument(
+        "--restore-positions",
+        metavar="IN.json",
+        help="Restore reviewed positions that clear the current artwork",
+    )
     place_refs_parser.add_argument(
         "--mfr",
         type=normalize_manufacturer_name,

@@ -495,3 +495,54 @@ class TestNoDeclaredPath:
             assert "path_coverage" not in v
             assert "current_paths" not in v
         assert "ampacity_reconciliation" not in report
+
+
+@pytest.mark.parametrize("width, fails", [(0.20, True), (0.32, False)])
+def test_branch_verdict_includes_series_pulse_screen(tmp_path: Path, width: float, fails: bool):
+    path = {
+        **_feed_spec(),
+        "continuous_a": 0.2,
+        "pulsed_a": 10,
+        "pulse_duration_s": 0.15,
+        "duty_cycle": 0.01,
+    }
+    sense = _board().replace("(width 1.5)", f"(width {width})")
+    # The same copper also carries this unrelated low-current continuous load.
+    other = {**_feed_spec("SENSE"), "continuous_a": 0.001}
+    _, report = _run_check(tmp_path, sense, paths=[path, other])
+    rows = _by_uuid(report)[UUID_SENSE]["branch_verdicts"]
+    pulse, steady = rows
+    assert steady["status"] == "pass" and "pulse_case" not in steady
+    assert pulse["status"] == ("pulse_fusing_failure" if fails else "pass")
+    group = next(g for g in _groups(report) if UUID_SENSE in g["segment_uuids"])
+    assert group["branch_verdicts"] == rows
+    if fails:
+        (finding,) = [v for v in report["violations"] if "would fuse" in v["message"]]
+        assert pulse["width_status"] == "pass"
+        assert pulse["pulse_case"] == "whole_pulse"
+        assert pulse["pulse_a"] == finding["actual_value"] == 10
+        assert pulse["duration_s"] == 0.15
+        assert pulse["fusing_limit_a"] == finding["required_value"]
+        assert pulse["pulse_location"] == finding["location"]
+        assert "8.35A" in _text_report(tmp_path, sense, paths=[path, other])
+    else:
+        assert "pulse_case" not in pulse
+
+
+def test_branch_verdict_pulse_is_specific_to_the_parallel_member(tmp_path: Path):
+    board = _doubled_board().replace('(width 4.0) (layer "F.Cu")', '(width 0.20) (layer "F.Cu")')
+    spec = {
+        **_outlet_spec(),
+        "continuous_a": 0.2,
+        "pulsed_a": 10,
+        "pulse_duration_s": 0.15,
+        "duty_cycle": 0.01,
+    }
+    _, report = _run_check(tmp_path, board, paths=[spec])
+    (top,) = _by_uuid(report)[UUID_BAR_TOP]["branch_verdicts"]
+    (bottom,) = _by_uuid(report)[UUID_BAR_BOTTOM]["branch_verdicts"]
+    assert top["pulse_layer"] == "F.Cu"
+    assert top["pulse_finished_width_mm"] == pytest.approx(0.160)
+    assert top["pulse_case"] == "conservative_single_remaining_layer"
+    assert top["status"] == "pulse_fusing_failure" and top["width_status"] == "pass"
+    assert bottom["status"] == "pass" and "pulse_case" not in bottom
