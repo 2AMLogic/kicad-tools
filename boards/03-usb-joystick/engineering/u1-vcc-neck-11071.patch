@@ -1,0 +1,31 @@
+Board 03 U1 pin 2, staged for the coordinated #8900 reissue.
+From a scratch directory containing the reviewed routing-plan.json, run
+git apply /path/to/u1-vcc-neck-11071.patch before running the producer.
+Use the published #11071 plan (57959a38...) or the BTN2/VBUS stage
+(658e8568...). The hunks match the two old tracks and the via, including
+their UUIDs, positions, net and widths. The 0.32 mm neck ends at the via.
+https://github.com/2AMLogic/kicad-tools/issues/11071#issuecomment-7300112652
+
+--- a/routing-plan.json
++++ b/routing-plan.json
+@@ -637,8 +637,11 @@
+     "(segment\n\t(start 141.72 93.5)\n\t(end 141.72 94.5)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VCC\")\n\t(uuid \"46ea37a4-70f1-4678-94b6-b971551cf0ba\")\n)",
+     "(segment\n\t(start 147.68 104.47)\n\t(end 148.18 104.47)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VCC\")\n\t(uuid \"4ab4599d-e84b-50f6-abec-ad5d8612e57c\")\n)",
+-    "(segment\n\t(start 149.7 78.54)\n\t(end 149.7 79.84)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VCC\")\n\t(uuid \"63244208-2d17-464d-9348-0c4c204722c8\")\n)",
++    "(segment\n\t(start 149.7 79.84)\n\t(end 149.83 79.71)\n\t(width 0.32)\n\t(layer \"F.Cu\")\n\t(net \"VCC\")\n\t(uuid \"72090778-7b48-5cfb-8ea3-48e6dceb2585\")\n)",
++    "(segment\n\t(start 149.83 79.71)\n\t(end 149.83 78.77)\n\t(width 0.32)\n\t(layer \"F.Cu\")\n\t(net \"VCC\")\n\t(uuid \"5ba694bc-aab4-5489-a406-c06357367a74\")\n)",
++    "(segment\n\t(start 149.83 78.77)\n\t(end 150.08 78.52)\n\t(width 0.32)\n\t(layer \"F.Cu\")\n\t(net \"VCC\")\n\t(uuid \"e2f6d3d6-0aa8-5891-bace-d3f586f21e84\")\n)",
+     "(segment\n\t(start 151.5 79.89)\n\t(end 151.5 80.84)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VCC\")\n\t(uuid \"65215571-5583-49f9-a3e4-0b4ad7d1466d\")\n)",
+     "(segment\n\t(start 151.68 103.5)\n\t(end 151.68 104.72)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VCC\")\n\t(uuid \"72c9b744-ac4f-5ee3-a5c4-e3fde6880bb8\")\n)",
+-    "(segment\n\t(start 150.94 78.54)\n\t(end 149.7 78.54)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VCC\")\n\t(uuid \"77d7eed8-4d27-4714-a91d-08e33bce0238\")\n)",
++    "(segment\n\t(start 150.08 78.52)\n\t(end 150.1 78.54)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VCC\")\n\t(uuid \"11500039-e601-5f3a-a7a7-65ac68b7b045\")\n)",
++    "(segment\n\t(start 150.1 78.54)\n\t(end 150.94 78.54)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VCC\")\n\t(uuid \"ae47614b-9a2f-5fcd-a4f4-acfbe8e2ca18\")\n)",
+     "(segment\n\t(start 152.16 89.5)\n\t(end 152.16 90.74)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VCC\")\n\t(uuid \"8313a33d-b5d3-553d-8376-8a89414080cc\")\n)",
+     "(segment\n\t(start 152.16 90.74)\n\t(end 152.66 90.74)\n\t(width 0.5)\n\t(layer \"F.Cu\")\n\t(net \"VCC\")\n\t(uuid \"8c50a0f4-e79f-5717-96b0-ec637e47ed8c\")\n)",
+@@ -665,5 +668,5 @@
+     "(via\n\t(at 148.18 104.47)\n\t(size 0.6)\n\t(drill 0.3)\n\t(layers \"F.Cu\" \"B.Cu\")\n\t(net \"VCC\")\n\t(uuid \"486f74d4-c4ac-5217-92be-5900c31a7a2d\")\n)",
+     "(via\n\t(at 149.18 104.72)\n\t(size 0.6)\n\t(drill 0.3)\n\t(layers \"F.Cu\" \"B.Cu\")\n\t(net \"VCC\")\n\t(uuid \"495b347e-0c82-558e-bff4-5514330c3f7f\")\n)",
+-    "(via\n\t(at 149.75 78.5)\n\t(size 0.6)\n\t(drill 0.3)\n\t(layers \"F.Cu\" \"B.Cu\")\n\t(net \"VCC\")\n\t(uuid \"582b4e6e-65a3-58a9-95af-cb0251c52966\")\n)",
++    "(via\n\t(at 150.08 78.52)\n\t(size 0.6)\n\t(drill 0.3)\n\t(layers \"F.Cu\" \"B.Cu\")\n\t(net \"VCC\")\n\t(uuid \"582b4e6e-65a3-58a9-95af-cb0251c52966\")\n)",
+     "(via\n\t(at 150.94 78.54)\n\t(size 0.6)\n\t(drill 0.3)\n\t(layers \"F.Cu\" \"B.Cu\")\n\t(net \"VCC\")\n\t(uuid \"5c408304-8b7d-5e34-acdd-6351260880e0\")\n)",
+     "(via\n\t(at 151.5 79.89)\n\t(size 0.6)\n\t(drill 0.3)\n\t(layers \"F.Cu\" \"B.Cu\")\n\t(net \"VCC\")\n\t(uuid \"6768d1f2-3a34-5350-a206-f565c6d0b801\")\n)",
