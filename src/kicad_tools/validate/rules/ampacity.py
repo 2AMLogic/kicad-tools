@@ -258,4 +258,8 @@ class AmpacityRule(DRCRule):
             actual_value=actual_width_mm,
             required_value=required_width_mm,
             items=(net_name,),
+            # Issue #11194: the copper's identity, so the branch-level
+            # screenings (which key their elements on the same UUID) and the
+            # net-level finding can be joined by a reader.
+            segment_uuid=getattr(segment, "uuid", None) or None,
         )

@@ -383,9 +383,13 @@ jobs:
         run: bash scripts/ci/jobs/typecheck.sh
 
   test:
-    name: Test
+    name: Test (bulk ${{ matrix.shard }}/2)
     needs: [changes, kicad_pin]
     if: ${{ !cancelled() && (github.event_name == 'merge_group' || (github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.code == 'true' || needs.changes.result == 'failure') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     # GitHub-hosted for every event (Issue #6013). It used to run on a
     # self-hosted runner for main pushes and same-repo PRs, where it took
     # ~30 min; on ubuntu-latest every step runs ~2.2x slower (#5747), so the
@@ -397,6 +401,7 @@ jobs:
     # schedule and workflow_dispatch, #5986).
     runs-on: ubuntu-latest
     env:
+      KCT_BULK_SHARD: ${{ matrix.shard }}
       # Pin -n auto's worker count at GitHub-hosted parity (4 vCPU) so memory
       # stays bounded (the self-hosted container is not CPU-pinned and would
       # otherwise see every host core).
@@ -512,8 +517,7 @@ jobs:
     # Raised 75 -> 120 on 2026-10-20 as a STOPGAP (operator ruling Q28 = 1 on
     # #5240): runs were being cancelled at ~1h15m in `Run tests` with zero
     # failures (e.g. run 39384875895, 39404353472), forcing hour-long
-    # re-runs on every PR. Sharding/streamlining the job is still the real
-    # fix and stays open on #5240; do not treat 120 as headroom to spend.
+    # re-runs on every PR. Each bulk shard retains that ceiling (#11160).
     # Keep TIMEOUT_MINUTES in "Report job time budget" equal to this value
     # (tests/test_ci_native_observer_workflow.py enforces it). A hung test is
     # bounded by pytest's own --timeout=60 long before this fires; this
@@ -633,6 +637,8 @@ jobs:
         run: uv sync --frozen --extra dev --python 3.12
 
       - name: Run clearance conformance corpus
+        # The serial native suites run once, distributed across the two jobs.
+        if: matrix.shard == 1
         env:
           KCT_OBSERVER_CONTAINER_ID: ${{ job.container.id }}
         # Epic #5509 Phase 1c: the kicad-cli-vs-consumers corpus behind
@@ -666,7 +672,7 @@ jobs:
         # every consumer row is a non-strict xfail, so a green step is exactly
         # when the measured disagreements are worth reading. Retaining only on
         # failure would discard the evidence in the case the epic cares about.
-        if: ${{ always() }}
+        if: ${{ always() && matrix.shard == 1 }}
         uses: actions/upload-artifact@v7
         with:
           name: clearance-conformance-${{ github.run_id }}-${{ github.run_attempt }}
@@ -677,6 +683,7 @@ jobs:
           retention-days: 7
 
       - name: Run Board05 manufacturing regression
+        if: matrix.shard == 1
         env:
           KCT_OBSERVER_CONTAINER_ID: ${{ job.container.id }}
         # The redesigned board has over 8,000 segments. Run its single full
@@ -686,6 +693,7 @@ jobs:
         run: python3 scripts/ci/run_observed.py board05 -- bash scripts/ci/jobs/test.sh board05
 
       - name: Run Board06 pad-departure regression
+        if: matrix.shard == 1
         env:
           KCT_OBSERVER_CONTAINER_ID: ${{ job.container.id }}
         # Issue #10125: permitted clock and data moves each took about 20 s
@@ -700,7 +708,7 @@ jobs:
             2>&1 | tee "$RUNNER_TEMP/board06-native/pytest.log"
 
       - name: Retain Board06 pad-departure diagnostics
-        if: ${{ failure() }}
+        if: ${{ failure() && matrix.shard == 1 }}
         uses: actions/upload-artifact@v7
         with:
           name: board06-native-${{ github.run_id }}-${{ github.run_attempt }}
@@ -709,6 +717,7 @@ jobs:
           retention-days: 7
 
       - name: Run native mask-to-copper gate
+        if: matrix.shard == 2
         env:
           KCT_OBSERVER_CONTAINER_ID: ${{ job.container.id }}
           KCT_MASK_NATIVE_PYTHON: '["/usr/bin/python3"]'
@@ -718,7 +727,7 @@ jobs:
         run: python3 scripts/ci/run_observed.py mask-copper -- bash scripts/ci/jobs/test.sh mask-copper --artifacts "$RUNNER_TEMP/mask-copper-native"
 
       - name: Retain native mask diagnostics
-        if: ${{ failure() }}
+        if: ${{ failure() && matrix.shard == 2 }}
         uses: actions/upload-artifact@v7
         with:
           name: mask-copper-native-${{ github.run_id }}-${{ github.run_attempt }}
@@ -727,6 +736,7 @@ jobs:
           retention-days: 7
 
       - name: Run native physical-stitch acceptance
+        if: matrix.shard == 2
         env:
           KCT_OBSERVER_CONTAINER_ID: ${{ job.container.id }}
         # Issue #5417: four concurrent KiCad refills exhausted the Test
@@ -741,7 +751,7 @@ jobs:
             2>&1 | tee "$RUNNER_TEMP/stitch-physical-native/pytest.log"
 
       - name: Retain native physical-stitch diagnostics
-        if: ${{ failure() }}
+        if: ${{ failure() && matrix.shard == 2 }}
         uses: actions/upload-artifact@v7
         with:
           name: stitch-physical-native-${{ github.run_id }}-${{ github.run_attempt }}
@@ -750,6 +760,7 @@ jobs:
           retention-days: 7
 
       - name: Run native zone acceptance
+        if: matrix.shard == 1
         env:
           KCT_OBSERVER_CONTAINER_ID: ${{ job.container.id }}
         # Issue #5452: native zone refills were OOM-killed in the 12 GiB
@@ -764,7 +775,7 @@ jobs:
             2>&1 | tee "$RUNNER_TEMP/zone-native/pytest.log"
 
       - name: Retain native zone diagnostics
-        if: ${{ failure() }}
+        if: ${{ failure() && matrix.shard == 1 }}
         uses: actions/upload-artifact@v7
         with:
           name: zone-native-${{ github.run_id }}-${{ github.run_attempt }}
@@ -792,14 +803,14 @@ jobs:
           KCT_REQUIRE_ACTIONLINT: "1"
         run: |
           python3 scripts/ci/run_observed.py bulk -- bash scripts/ci/jobs/test.sh bulk \
-            --junitxml "$RUNNER_TEMP/junit/bulk.xml"
+            --bulk-shard "$KCT_BULK_SHARD" --junitxml "$RUNNER_TEMP/junit/bulk-$KCT_BULK_SHARD.xml"
 
       - name: Retain test timings
         # Input for scripts/ci/update_ci_extended.py (Issue #6013).
-        if: ${{ always() && github.event_name != 'pull_request' }}
+        if: ${{ always() }}
         uses: actions/upload-artifact@v7
         with:
-          name: junit-bulk-${{ github.run_id }}-${{ github.run_attempt }}
+          name: junit-bulk-${{ github.run_id }}-${{ github.run_attempt }}-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/junit/
           if-no-files-found: ignore
           retention-days: 14
@@ -835,7 +846,7 @@ jobs:
         if: ${{ always() && env.KCT_NATIVE_DIAGNOSTICS == 'true' }}
         uses: actions/upload-artifact@v7
         with:
-          name: native-workload-${{ github.run_id }}-${{ github.run_attempt }}
+          name: native-workload-${{ github.run_id }}-${{ github.run_attempt }}-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/native-observer/
           if-no-files-found: warn
           retention-days: 7
@@ -853,12 +864,12 @@ jobs:
           limit_min="$TIMEOUT_MINUTES"
           threshold=$(( limit_min * 80 / 100 ))
           {
-            echo "### Test job time budget"
+            echo "### Test shard $KCT_BULK_SHARD time budget"
             echo ""
             echo "Elapsed: ${used_min} of ${limit_min} min (warn at ${threshold} min)"
           } >> "$GITHUB_STEP_SUMMARY"
           if (( used_min >= threshold )); then
-            echo "::warning::Test job used ${used_min} of ${limit_min} min (over 80% of timeout-minutes); see #5240 for sharding"
+            echo "::warning::Test shard $KCT_BULK_SHARD used ${used_min} of ${limit_min} min (over 80% of timeout-minutes)"
           fi
           python3 - <<'PY' >> "$GITHUB_STEP_SUMMARY" || true
           import os, glob
@@ -875,6 +886,18 @@ jobs:
                   print(f"| {t:.1f} | `{c}.{n}` |")
           PY
 
+
+  test-result:
+    # The release planner consumes the existing 'Test' check by name.
+    name: Test
+    needs: test
+    if: ${{ always() && needs.test.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check both shards
+        env:
+          SHARD_RESULT: ${{ needs.test.result }}
+        run: test "$SHARD_RESULT" = success
 
   test-extended:
     # Issue #6013: the slow tail of the bulk pool. "Test" deselects every test
