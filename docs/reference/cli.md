@@ -50,7 +50,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `place-silk-refs` | Move readable reference designators to clear silk/pad/drill/edge collisions; `--over-holes` moves only those over a drilled hole |
 | | `fix-footprints` | Fix footprint pad spacing issues |
 | | `repair-clearance` | Repair clearance violations by nudging traces |
-| | `repair-plane-split` | Rejoin a pour that signal tracks cut into several pieces by moving a span to the other outer layer |
+| | `repair-plane-split` | Rejoin a pour that signal tracks cut into several pieces by moving a span to the other outer layer or relocating a layer-change via along its own track |
 | | `pipeline` | End-to-end repair pipeline for existing PCBs |
 | | `sync` | Reconcile schematic and PCB references |
 | **Manufacturing** | `bom` | Generate bill of materials |
@@ -1469,6 +1469,17 @@ check`'s own rule set with `--mfr` -- and put back when any count rises.
 If a transfer exposes a track staircase at one of its endpoints, the command
 can repair that staircase and recheck both edits together. The action's
 `staircase_cleanup` field lists the tracks removed, trimmed and added.
+
+A chain that reaches the pour through a layer-change via with one track on
+each outer layer can also start at that via (Issue #11283): the via is
+relocated along its own track to where the span ends and its back track is
+re-routed from the via, pad or branch it is anchored to, so no stub is left
+where the via stood and no second via is needed. The via is never moved when
+it is locked, generator-owned or in a group, nor when either side is a
+junction. When the node it would land on is too tight, it slides on along
+its own track to the first point where it fits and that segment is cut
+there, its far part staying as the stub. Such an action reports
+`action: relocate_via` and the via it removed in `removed_vias`.
 
 ```bash
 kct repair-plane-split board.kicad_pcb --dry-run

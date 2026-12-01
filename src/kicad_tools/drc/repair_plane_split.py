@@ -22,7 +22,13 @@ board's own geometry, one transfer at a time:
   existing segment endpoints, which keeps every remaining stub and the new
   path centred on its via), and a straight or 45-degree path joins the vias
   on the other outer layer.  Spans are tried shortest first, so the transfer
-  kept is the shortest one that joins pieces.
+  kept is the shortest one that joins pieces.  A chain may also start at a
+  layer-change via with this one track on the split layer and a single one on
+  the other (Issue #11283): the via is then relocated to the span's far end
+  with its back track, which is re-routed from the via, pad or branch it is
+  anchored to, so no stub is left where the via stood.  A relocated via whose
+  end node is too tight slides along its own track to the first point where
+  it fits, cutting that segment and keeping its far part as the stub.
 * **Gates** before an edit is applied: locked, generator-owned or grouped
   copper is never touched; a differential-pair member is never transferred
   (its coupled length is a signal constraint this repair cannot keep); each
@@ -48,6 +54,7 @@ from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
+import numpy as np
 from shapely.geometry import LineString, Point, Polygon  # type: ignore[import-untyped]
 from shapely.ops import unary_union  # type: ignore[import-untyped]
 from shapely.validation import make_valid  # type: ignore[import-untyped]
@@ -99,6 +106,9 @@ DEFAULT_MAX_TRANSFERS = 8
 REFEREE_TRIES = 4
 #: Most segments in one span.
 _MAX_SPAN_SEGMENTS = 12
+#: Step (mm) at which a via crowded off a chain node slides along its own
+#: track looking for room: finer than any clearance the via gate applies.
+_SLIDE_STEP_MM = 0.1
 #: Most candidates whose piece count is evaluated per split and round.
 _MAX_PIECE_CHECKS = 200
 #: Node identity (mm): the board's 1 nm grid.
@@ -113,6 +123,18 @@ _TIER_GATE, _TIER_PIECES, _TIER_REFEREE = 0, 1, 2
 
 
 @dataclass(frozen=True)
+class _Cut:
+    """The far end of the segment a slid via lands inside, and that segment's width.
+
+    The part beyond the via stays on the split layer as the start of the
+    remaining stub.
+    """
+
+    far: Point2
+    width: float
+
+
+@dataclass(frozen=True)
 class TransferSpan:
     """One candidate transfer: what comes off the split layer and what replaces it.
 
@@ -121,6 +143,18 @@ class TransferSpan:
     nodes that need a via; an end node that already has a same-net through via
     keeps it.  ``path`` is the replacement centreline on ``target_layer``,
     from ``via_a`` to ``via_b`` through the via centres.
+
+    ``removed_vias`` marks a relocation (Issue #11283): the span starts at a
+    layer-change via with this one track on ``layer`` and one on
+    ``target_layer``, and the via comes off together with the span and that
+    back track (also in ``removed``).  The via goes back on at ``via_b``;
+    ``path`` then runs on ``target_layer`` from ``via_a``, the via, pad or
+    branch the back track was anchored to, so ``via_a`` is only a path end.
+
+    ``cut`` is set when the via lands inside the span's last segment instead
+    of on its end node (a crowded node the via slid past): the whole segment
+    is in ``removed`` and the part from ``via_b`` to ``cut.far`` goes back on
+    ``layer`` as the start of the remaining stub.
     """
 
     net_number: int
@@ -136,6 +170,8 @@ class TransferSpan:
     via_drill: float
     width: float
     path: tuple[Point2, ...]
+    removed_vias: tuple[Via, ...] = ()
+    cut: _Cut | None = None
 
     @property
     def new_mm(self) -> float:
@@ -143,11 +179,32 @@ class TransferSpan:
 
     def describe(self) -> str:
         net = self.net_name or "unassigned"
+        if self.removed_vias:
+            moved = self.removed_vias[0].position
+            return (
+                f"[{net}] via relocation, {len(self.removed)} segment(s) / {self.removed_mm:.3f} mm, "
+                f"via ({moved[0]:.3f}, {moved[1]:.3f}) to ({self.via_b[0]:.3f}, {self.via_b[1]:.3f}), "
+                f"its {self.layer} track onto {self.target_layer} from "
+                f"({self.via_a[0]:.3f}, {self.via_a[1]:.3f})"
+            )
         return (
             f"[{net}] span, {len(self.removed)} segment(s) / {self.removed_mm:.3f} mm, "
             f"{self.layer} -> {self.target_layer} between ({self.via_a[0]:.3f}, {self.via_a[1]:.3f}) "
             f"and ({self.via_b[0]:.3f}, {self.via_b[1]:.3f})"
         )
+
+
+@dataclass
+class _Relocation:
+    """The layer-change via a span starts at, and the back track it takes along."""
+
+    via: Via
+    #: The back track's plain segments on the target layer, from the via back
+    #: to its anchor.
+    tail: tuple[Segment, ...]
+    #: The first via, pad or branch the back track reaches away from the
+    #: relocated via.  The replacement path starts here.
+    anchor: Point2
 
 
 @dataclass
@@ -161,6 +218,7 @@ class PlaneSplitAction:
     target_layer: str = ""
     detail: str = ""
     removed: list[str] = field(default_factory=list)
+    removed_vias: list[str] = field(default_factory=list)
     added_segments: list[dict[str, Any]] = field(default_factory=list)
     added_vias: list[dict[str, Any]] = field(default_factory=list)
     pieces_before: int = 0
@@ -181,6 +239,7 @@ class PlaneSplitAction:
             "target_layer": self.target_layer,
             "detail": self.detail,
             "removed": list(self.removed),
+            "removed_vias": list(self.removed_vias),
             "added_segments": [dict(s) for s in self.added_segments],
             "added_vias": [dict(v) for v in self.added_vias],
             "pieces_before": self.pieces_before,
@@ -411,6 +470,10 @@ class _Planner:
         self._anchors: dict[tuple[int, str], list[Any]] = {}
         self._zone_props_cache: dict[int, ItemProps] = {}
         self._carved_cache: dict[tuple[int, int], _Item] = {}
+        # Verdicts of via_node_reason: a pure function of the loaded board, so
+        # slides over the same node (many walks cross one) answer once.
+        self._bounds_cache: dict[str, Any] = {}
+        self._via_node_cache: dict[tuple[Point2, int, float, float], str | None] = {}
         self._persistent: set[int] = {
             id(item) for items in self.by_layer.values() for item in items
         }
@@ -420,6 +483,7 @@ class _Planner:
         self._obstacles: dict[str, list[Any]] = {}
         self.locks = BoardItemLocks(pcb._sexp)
         self._segment_nodes = self._nodes_named("segment")
+        self._via_nodes = self._nodes_named("via")
         self.pairs = _pair_partners(pcb)
         self.board_dims, self.net_dims = self._via_dimensions()
         self.pads: list[_PadRef] = []
@@ -741,6 +805,8 @@ class _Planner:
 
         Only spans that take off a segment lying between two pad-bearing pieces
         (the rule's culprits) can join anything, so the others are dropped here.
+        A chain with one track on ``layer`` is walked only from a layer-change
+        via, which the span then relocates (Issue #11283).
         """
         if _opposite(layer) is None:
             return []
@@ -756,10 +822,16 @@ class _Planner:
             if graph is None:
                 continue
             for start in graph.adj:
-                if start in graph.pads_at or len(graph.adj[start]) < 2:
+                if start in graph.pads_at:
                     continue
+                start_dims, relocation = dims, None
+                if len(graph.adj[start]) < 2:
+                    relocation = self._relocation(net_number, layer, graph, start)
+                    if relocation is None:
+                        continue
+                    start_dims = (relocation.via.size, relocation.via.drill)
                 for first, _node in list(graph.adj[start]):
-                    for span in self._walk(graph, start, first, dims):
+                    for span in self._walk(graph, start, first, start_dims, relocation=relocation):
                         if not any(self._seg_wkb(seg) in culprits for seg in span.removed):
                             continue
                         key = (
@@ -770,6 +842,39 @@ class _Planner:
         spans = list(out.values())
         spans.sort(key=lambda s: (len(s.new_vias), s.removed_mm, len(s.path), s.new_mm))
         return spans
+
+    def _relocation(
+        self, net_number: int, layer: str, graph: _Graph, start: Point2
+    ) -> _Relocation | None:
+        """What the layer-change via at ``start`` takes with it, or ``None``.
+
+        The via has one track on ``layer`` and one on the target layer; with
+        more on either side it is a junction that stays.  Its back track is
+        followed through plain nodes to the first via, pad or branch -- the
+        anchor the replacement path starts from -- and that plain chain comes
+        off with the via, so the new path never leaves a colinear stub behind.
+        """
+        target = _opposite(layer)
+        vias = graph.vias_at.get(start)
+        if target is None or not vias:
+            return None
+        back = self.graph(net_number, target)
+        if back is None or len(back.adj.get(start, ())) != 1:
+            return None
+        tail: list[Segment] = []
+        node, prev = start, None
+        while True:
+            onward = [edge for edge, _n in back.adj[node] if edge != prev]
+            if len(onward) != 1:
+                return None
+            edge = onward[0]
+            tail.extend(back.edges[edge])
+            prev, node = edge, _edge_other(edge, node)
+            if node in back.vias_at or node in back.pads_at or len(back.adj[node]) != 2:
+                break
+            if len(tail) > _MAX_SPAN_SEGMENTS:
+                return None
+        return _Relocation(vias[0], tuple(tail), node)
 
     def culprit_wkbs(self, zone: Zone, layer: str, pieces: Sequence[_Group]) -> set[str]:
         """Copper of the foreign tracks that touch two or more pad-bearing pieces."""
@@ -830,7 +935,12 @@ class _Planner:
         return count
 
     def _walk(
-        self, graph: _Graph, start: Point2, first: EdgeKey, dims: tuple[float, float]
+        self,
+        graph: _Graph,
+        start: Point2,
+        first: EdgeKey,
+        dims: tuple[float, float],
+        relocation: _Relocation | None = None,
     ) -> Iterator[TransferSpan]:
         """Spans from ``start`` along the plain chain that begins with edge ``first``."""
         path = [first]
@@ -839,11 +949,13 @@ class _Planner:
         seen = {start}
         while cur not in seen:
             seen.add(cur)
+            nxt = self._plain_next(graph, cur, path[-1])
             if any(edge not in path for edge, _n in graph.adj[cur]) and cur not in graph.pads_at:
-                yield from self._spans_for(graph, start, cur, path, dims)
+                yield from self._spans_for(graph, start, cur, path, dims, relocation)
+                if relocation is not None and nxt is not None:
+                    yield from self._slide(graph, start, cur, nxt, path, dims, relocation, length)
             if len(path) >= _MAX_SPAN_SEGMENTS:
                 return
-            nxt = self._plain_next(graph, cur, path[-1])
             if nxt is None:
                 return
             path.append(nxt)
@@ -860,6 +972,46 @@ class _Planner:
         others = [edge for edge, _n in at if edge != prev]
         return others[0] if len(others) == 1 else None
 
+    def _slide(
+        self,
+        graph: _Graph,
+        start: Point2,
+        node: Point2,
+        edge: EdgeKey,
+        path: list[EdgeKey],
+        dims: tuple[float, float],
+        relocation: _Relocation,
+        length: float,
+    ) -> Iterator[TransferSpan]:
+        """The span whose via slides from the crowded ``node`` along ``edge`` to where it fits.
+
+        A relocated via has nowhere else to go when the node it reaches is
+        too tight, so it moves on along its own track to the first point
+        where the via gate passes; the segment is cut there and its far part
+        stays as the stub.  Only the first fitting point is offered.
+        """
+        net_number = self.resolve(relocation.via.net_number, relocation.via.net_name)
+        if self.via_node_reason(node, net_number, dims[0], dims[1]) is None:
+            return
+        far = _edge_other(edge, node)
+        edge_mm = _edge_len(edge)
+        cut = _Cut(far, max(s.width for s in graph.edges[edge]))
+        for i in range(1, math.ceil(edge_mm / _SLIDE_STEP_MM)):
+            offset = i * _SLIDE_STEP_MM
+            if length + offset > self.max_span_mm:
+                return
+            point = _r(
+                (
+                    node[0] + (far[0] - node[0]) * offset / edge_mm,
+                    node[1] + (far[1] - node[1]) * offset / edge_mm,
+                )
+            )
+            if self.via_node_reason(point, net_number, dims[0], dims[1]) is None:
+                yield from self._spans_for(
+                    graph, start, point, [*path, edge], dims, relocation, cut
+                )
+                return
+
     def _spans_for(
         self,
         graph: _Graph,
@@ -867,6 +1019,8 @@ class _Planner:
         end: Point2,
         path: list[EdgeKey],
         dims: tuple[float, float],
+        relocation: _Relocation | None = None,
+        cut: _Cut | None = None,
     ) -> Iterator[TransferSpan]:
         segments = tuple(s for edge in path for s in graph.edges[edge])
         first = segments[0]
@@ -881,6 +1035,17 @@ class _Planner:
         )
         width = max(s.width for s in segments)
         removed_mm = sum(_edge_len(edge) for edge in path)
+        if cut is not None:
+            # The via lands inside the last segment: only the part up to it is off.
+            removed_mm -= math.dist(end, cut.far)
+        removed_vias: tuple[Via, ...] = ()
+        if relocation is not None:
+            # The via comes off with its back track; the path runs from where
+            # that track was anchored, not from where the via stood.
+            segments += relocation.tail
+            width = max(width, *(s.width for s in relocation.tail))
+            removed_mm += sum(math.dist(s.start, s.end) for s in relocation.tail)
+            via_a, new_vias, removed_vias = relocation.anchor, (via_b,), (relocation.via,)
         for route in self.path_options(via_a, via_b):
             yield TransferSpan(
                 net_number,
@@ -896,11 +1061,13 @@ class _Planner:
                 dims[1],
                 width,
                 route,
+                removed_vias,
+                cut,
             )
 
     # -- gates ---------------------------------------------------------------
 
-    def lock_reason(self, segments: Iterable[Segment]) -> str | None:
+    def lock_reason(self, segments: Iterable[Segment], vias: Iterable[Via] = ()) -> str | None:
         for seg in segments:
             if seg.locked:
                 return "locked_segment"
@@ -909,6 +1076,18 @@ class _Planner:
                 return "segment_not_found"
             if self.locks.is_locked(node):
                 return "locked_segment"
+            if self.locks.is_generator_owned(node):
+                return "generator_owned"
+            if self.locks.is_group_member(node):
+                return "group_member"
+        for via in vias:
+            if via.locked:
+                return "locked_via"
+            node = self._via_nodes.get(via.uuid)
+            if node is None:
+                return "via_not_found"
+            if self.locks.is_locked(node):
+                return "locked_via"
             if self.locks.is_generator_owned(node):
                 return "generator_owned"
             if self.locks.is_group_member(node):
@@ -931,16 +1110,31 @@ class _Planner:
             return f"{item.kind} {item.label} on net {item.net_name or 'unassigned'}"
         return f"track on net {item.net_name or 'unassigned'} on {layer}"
 
+    def _near_items(self, layer: str, bounds: tuple[float, float, float, float]) -> list[_Item]:
+        """The layer's items whose bounding box is within ``reach`` of ``bounds``, in order."""
+        items = self.by_layer.get(layer, [])
+        table = self._bounds_cache.get(layer)
+        if table is None:
+            table = np.array([it.geom.bounds for it in items], dtype=float).reshape(-1, 4)
+            self._bounds_cache[layer] = table
+        minx, miny, maxx, maxy = bounds
+        reach = self.reach
+        hit = np.nonzero(
+            ~(
+                (table[:, 2] + reach < minx)
+                | (maxx + reach < table[:, 0])
+                | (table[:, 3] + reach < miny)
+                | (maxy + reach < table[:, 1])
+            )
+        )[0]
+        return [items[i] for i in hit]
+
     def _copper_reason(
         self, copper: Any, props: ItemProps, net_number: int, layer: str, what: str
     ) -> str | None:
         """Why ``copper`` of ``net_number`` cannot go on ``layer``, or ``None``."""
-        items = self.by_layer.get(layer, [])
-        minx, miny, maxx, maxy = copper.bounds
-        for item in items:
-            if item.net_number == net_number or not _near(
-                item.geom, minx, miny, maxx, maxy, self.reach
-            ):
+        for item in self._near_items(layer, copper.bounds):
+            if item.net_number == net_number:
                 continue
             other = self._props_of(item, layer)
             required = self.rules.clearance(props, other, layer)
@@ -965,6 +1159,16 @@ class _Planner:
     ) -> str | None:
         """Why a via cannot go at ``node``, or ``None`` when it can."""
 
+        key = (node, net_number, size, drill)
+        if key in self._via_node_cache:
+            return self._via_node_cache[key]
+        reason = self._via_node_reason(node, net_number, size, drill)
+        self._via_node_cache[key] = reason
+        return reason
+
+    def _via_node_reason(
+        self, node: Point2, net_number: int, size: float, drill: float
+    ) -> str | None:
         ring = Point(node).buffer(size / 2.0)
         hole = Point(node).buffer(drill / 2.0)
         name = self.net_name(net_number)
@@ -1003,11 +1207,8 @@ class _Planner:
             reason = self._copper_reason(ring, via_props, net_number, layer, "via")
             if reason is not None:
                 return reason
-            minx, miny, maxx, maxy = hole.bounds
-            for item in self.by_layer.get(layer, []):
+            for item in self._near_items(layer, hole.bounds):
                 if item.kind == "pad" or item.net_number == net_number:
-                    continue
-                if not _near(item.geom, minx, miny, maxx, maxy, self.reach):
                     continue
                 if not drc_clear(
                     hole.distance(item.geom),
@@ -1066,6 +1267,9 @@ class _Planner:
         """``(reason, pieces after)``: the split must improve and no other pour may worsen."""
 
         removed = {self._seg_wkb(s) for s in span.removed}
+        for via in span.removed_vias:
+            # A through via is carved out of every layer it spans.
+            removed.add(Point(via.position).buffer(via.size / 2.0).wkb_hex)
         via_items = [
             _Item(
                 "via",
@@ -1082,8 +1286,19 @@ class _Planner:
             )
             for a, b in zip(span.path, span.path[1:], strict=False)
         ]
+        stub_items = []
+        if span.cut is not None:
+            # The far part of the cut segment goes back on the split layer.
+            stub_items.append(
+                _Item(
+                    "track",
+                    LineString([span.via_b, span.cut.far]).buffer(span.cut.width / 2.0),
+                    span.net_number,
+                    span.net_name,
+                )
+            )
         after_layer = [it for it in self.by_layer.get(layer, []) if self._wkb(it) not in removed]
-        after_layer += via_items
+        after_layer += via_items + stub_items
         cut_after = self.pieces(zone, layer, after_layer)
         if len(cut_after) >= len(cut):
             return f"no piece joined ({len(cut)} pad-bearing pieces after the transfer)", len(
@@ -1100,7 +1315,8 @@ class _Planner:
                     f"{min_thickness:.2f} mm min_thickness)",
                     len(cut_after),
                 )
-        touched = unary_union([it.geom for it in (*via_items, *track_items)]).buffer(1.0)
+        touched = unary_union([it.geom for it in (*via_items, *track_items, *stub_items)])
+        touched = touched.buffer(1.0)
         for index, other in enumerate(self.pours):
             for other_layer in _layers_of(other):
                 if (index, other_layer) == (zone_index, layer):
@@ -1108,10 +1324,12 @@ class _Planner:
                 outline = self.outline(other)
                 if outline is None or not touched.intersects(outline):
                     continue
-                items = list(self.by_layer.get(other_layer, []))
-                if other_layer == layer:
-                    items = [it for it in items if self._wkb(it) not in removed]
+                items = [
+                    it for it in self.by_layer.get(other_layer, []) if self._wkb(it) not in removed
+                ]
                 items += via_items
+                if other_layer == layer:
+                    items += stub_items
                 if other_layer == span.target_layer:
                     items += track_items
                 after = self.pieces(other, other_layer, items)
@@ -1146,6 +1364,9 @@ class _Planner:
         pcb = self.pcb
         removed = [s.uuid for s in span.removed]
         pcb.remove_segments(list(span.removed))
+        removed_vias = [v.uuid for v in span.removed_vias]
+        if span.removed_vias:
+            pcb.remove_vias(list(span.removed_vias))
         added_vias: list[dict[str, Any]] = []
         for p in span.new_vias:
             via = pcb.add_via(
@@ -1168,35 +1389,66 @@ class _Planner:
                     }
                 )
         added_segments: list[dict[str, Any]] = []
+
+        def record(seg: Segment) -> None:
+            added_segments.append(
+                {
+                    "uuid": seg.uuid,
+                    "start": list(seg.start),
+                    "end": list(seg.end),
+                    "width": seg.width,
+                    "layer": seg.layer,
+                }
+            )
+
         for a, b in zip(span.path, span.path[1:], strict=False):
             for seg in pcb.add_trace(
                 a, b, width=span.width, layer=span.target_layer, net=span.net_number, dedupe=True
             ):
-                added_segments.append(
-                    {
-                        "uuid": seg.uuid,
-                        "start": list(seg.start),
-                        "end": list(seg.end),
-                        "width": seg.width,
-                        "layer": seg.layer,
-                    }
-                )
+                record(seg)
+        if span.cut is not None:
+            # The via landed inside this segment: its far part stays as the stub.
+            for seg in pcb.add_trace(
+                span.via_b,
+                span.cut.far,
+                width=span.cut.width,
+                layer=span.layer,
+                net=span.net_number,
+                dedupe=True,
+            ):
+                record(seg)
         self.reload()
         zone_net = self.zone_key(zone, span.layer)[0]
-        via_text = " and ".join(f"({p[0]:.3f}, {p[1]:.3f})" for p in (span.via_a, span.via_b))
-        detail = (
-            f"transferred [{span.net_name or 'unassigned'}] from {span.layer} to {span.target_layer}: "
-            f"{len(removed)} segment(s) / {span.removed_mm:.3f} mm off, "
-            f"{len(added_vias)} via(s) at {via_text}, {span.new_mm:.3f} mm on; "
-            f"zone [{zone_net}] on {span.layer}: {pieces_before} -> {pieces_after} pad-bearing pieces"
+        net = span.net_name or "unassigned"
+        # A relocation's path starts at its anchor, which is not a new via.
+        vias_at = span.new_vias if span.removed_vias else (span.via_a, span.via_b)
+        counts = (
+            f"{len(removed)} segment(s) / {span.removed_mm:.3f} mm off"
+            + (", the far part of the cut one back on" if span.cut is not None else "")
+            + f", {len(added_vias)} via(s) at "
+            + (" and ".join(f"({p[0]:.3f}, {p[1]:.3f})" for p in vias_at) or "none")
+            + f", {span.new_mm:.3f} mm on; "
+            f"zone [{zone_net}] on {span.layer}: {pieces_before} -> {pieces_after} "
+            "pad-bearing pieces"
         )
+        if span.removed_vias:
+            moved = span.removed_vias[0].position
+            detail = (
+                f"relocated [{net}] via from ({moved[0]:.3f}, {moved[1]:.3f}) to "
+                f"({span.via_b[0]:.3f}, {span.via_b[1]:.3f}) with its {span.layer} track "
+                f"onto {span.target_layer}: {counts}"
+            )
+        else:
+            detail = f"transferred [{net}] from {span.layer} to {span.target_layer}: {counts}"
         return PlaneSplitAction(
+            action="relocate_via" if span.removed_vias else "transfer_to_layer",
             net_name=span.net_name,
             zone_net=zone_net,
             layer=span.layer,
             target_layer=span.target_layer,
             detail=detail,
             removed=removed,
+            removed_vias=removed_vias,
             added_segments=added_segments,
             added_vias=added_vias,
             pieces_before=pieces_before,
@@ -1258,7 +1510,7 @@ def _repair_split(
             if best is None or best[0] < _TIER_REFEREE:
                 best = (_TIER_REFEREE, earlier, f"{earlier} -- {span.describe()}")
             continue
-        reason = planner.lock_reason(span.removed)
+        reason = planner.lock_reason(span.removed, span.removed_vias)
         if reason is None:
             for node in span.new_vias:
                 reason = planner.via_node_reason(

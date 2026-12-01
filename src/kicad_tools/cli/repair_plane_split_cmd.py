@@ -6,7 +6,9 @@ other outer layer (Issue #11100).
 tracks cut into several pad-bearing pieces.  This command repairs it from the
 board's own geometry (:mod:`kicad_tools.drc.repair_plane_split`): the shortest
 span of a foreign net's track that, moved to the other outer layer between two
-vias, joins pieces.  Nothing is hand-picked, and every transfer is refereed on
+vias, joins pieces -- or a layer-change via with one track on each outer layer,
+relocated along its own track with its back track re-routed from its anchor
+(Issue #11283).  Nothing is hand-picked, and every transfer is refereed on
 the saved, refilled board before it is kept:
 
 * native DRC (``kicad-cli pcb drc`` on the saved, refilled board): a transfer

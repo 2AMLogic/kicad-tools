@@ -16,6 +16,10 @@ the split, as Board 03's inner planes do, so native DRC opens nothing.
   that span lands its path or its vias inside it.
 * :data:`CONTINUOUS` -- :data:`SPLIT` with the span already on B.Cu between
   the two vias: the pour is one piece and there is nothing to repair.
+* :data:`VIA_SPLIT` -- the cut reaches the pour through a layer-change via
+  with one track on each outer layer (Issue #11283), so the repair relocates
+  the via instead of adding a pair; :data:`VIA_SPLIT_STEPPED` adds a node
+  halfway down its chain.
 
 Native DRC on each (pinned image) reports no clearance or connectivity
 finding, so the baseline is clean apart from the ``lib_footprint_issues`` a
@@ -147,4 +151,51 @@ CONTINUOUS = (
         ' (uuid "00000000-0000-0000-0000-000000000018") (net 2))\n'
     )
     + _POUR
+)
+
+#: A layer-change via with one track on each outer layer, relocated with them
+#: (Issue #11283).  ``SIG`` reaches the pour through via ``A`` above it and a
+#: B.Cu back track down to via ``V`` on the pour's top edge; from ``V`` the
+#: F.Cu chain cuts the pour as in :data:`SPLIT`.  ``V`` has a single track on
+#: F.Cu, so the plain-chain walk cannot start there; the repair moves it to
+#: ``(15, 15.5)`` with its F.Cu chain and re-routes the back track from ``A``,
+#: where it is anchored, so no colinear stub is left behind.
+BACK_VIA = (15.0, 3.0)
+VIA = (15.0, 4.4)
+VIA_UUID = "00000000-0000-0000-0000-000000000018"
+VIA_LINE = f'(uuid "{VIA_UUID}"))'
+BACK_UUID = "00000000-0000-0000-0000-000000000017"
+BACK_LINE = f'(uuid "{BACK_UUID}") (net 2))'
+CHAIN_UUID = "00000000-0000-0000-0000-000000000019"
+_CHAIN = (
+    '\t(segment (start 15 4.4) (end 15 15.5) (width 0.2) (layer "F.Cu")'
+    f' (uuid "{CHAIN_UUID}") (net 2))\n'
+)
+
+VIA_SPLIT = (
+    _HEAD.replace("(at 15 2.5)", "(at 15 1.5)").replace(
+        '\t(segment (start 15 2.5) (end 15 4.5) (width 0.2) (layer "F.Cu")'
+        ' (uuid "00000000-0000-0000-0000-000000000014") (net 2))\n',
+        '\t(segment (start 15 1.5) (end 15 3) (width 0.2) (layer "F.Cu")'
+        ' (uuid "00000000-0000-0000-0000-000000000014") (net 2))\n'
+        '\t(via (at 15 3) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 2)'
+        ' (uuid "00000000-0000-0000-0000-000000000016"))\n'
+        '\t(segment (start 15 3) (end 15 4.4) (width 0.2) (layer "B.Cu")'
+        f' (uuid "{BACK_UUID}") (net 2))\n'
+        '\t(via (at 15 4.4) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 2)'
+        f' (uuid "{VIA_UUID}"))\n',
+    )
+    + _CHAIN
+    + _POUR
+)
+
+#: :data:`VIA_SPLIT` with a node halfway down the chain: a relocation to that
+#: node leaves the lower half still cutting the pour, so the via must go on to
+#: ``(15, 15.5)``.
+VIA_SPLIT_STEPPED = VIA_SPLIT.replace(
+    _CHAIN,
+    '\t(segment (start 15 4.4) (end 15 10) (width 0.2) (layer "F.Cu")'
+    f' (uuid "{CHAIN_UUID}") (net 2))\n'
+    '\t(segment (start 15 10) (end 15 15.5) (width 0.2) (layer "F.Cu")'
+    ' (uuid "00000000-0000-0000-0000-00000000001a") (net 2))\n',
 )

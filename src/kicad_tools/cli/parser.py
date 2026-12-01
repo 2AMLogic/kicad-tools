@@ -6208,12 +6208,14 @@ def _add_repair_plane_split_parser(subparsers) -> None:
 
     parser = subparsers.add_parser(
         "repair-plane-split",
-        help="Join a split copper pour by moving a signal span to the other outer layer",
+        help="Join a split copper pour by moving a signal span or a layer-change via to the other outer layer",
         description=(
             "Repair the `plane_split` advisory: a pour that other nets' tracks cut into "
             "several pad-bearing pieces is rejoined by moving the shortest eligible span "
             "of a signal track to the other outer layer between two vias placed on the "
-            "span's own endpoints. Every transfer is checked on the saved, refilled board "
+            "span's own endpoints, or by relocating a layer-change via that has one track "
+            "on each outer layer along its own track and re-routing its back track from "
+            "where it is anchored. Every transfer is checked on the saved, refilled board "
             "(native DRC and `kct check`'s rule set) and put back if it raises any "
             "finding. Without kicad-cli nothing is edited. Without -o the input board is "
             "overwritten, with its zones refilled (exit 0 when every split is repaired, "
