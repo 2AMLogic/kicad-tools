@@ -19,8 +19,16 @@ from pathlib import Path
 
 import pytest
 
-from kicad_tools.manufacturers import DesignRules
-from kicad_tools.pcb.reinforce import reinforce_net
+from kicad_tools.core.types import Severity
+from kicad_tools.drc.reinforcement import _record_usable, _wire_candidates, explain_wire_ends
+from kicad_tools.drc.violation import DRCViolation, Location, ViolationType
+from kicad_tools.manufacturers import DesignRules, get_profile
+from kicad_tools.pcb.reinforce import _FALLBACK_DESIGN_RULES, reinforce_net
+from kicad_tools.pcb.reinforcement_sidecar import (
+    build_wire_records,
+    fitted_centerline_export,
+    sidecar_path,
+)
 from kicad_tools.physics.wire_gauge import (
     DEFAULT_SLIP_FIT_CLEARANCE_MM,
     bare_copper_diameter_mm,
@@ -40,7 +48,7 @@ from kicad_tools.validate.rules.reinforcement_incomplete import (
     CHECK_DECLARED_HOLE,
     ReinforcementIncompleteRule,
 )
-from tests.test_pcb_reinforce import _straight_run_pcb
+from tests.test_pcb_reinforce import _straight_run_pcb, _write_single_pad_footprint_lib
 from tests.test_reinforcement_incomplete import _subchecks
 
 NET = "FUSED_LINE"
@@ -740,6 +748,131 @@ class TestPublicCLI:
         assert all("hole control component_pad" in v["message"] for v in found)
         assert all("beyond the 0.125 mm allowed" in v["message"] for v in found)
         assert all(v["severity"] == "warning" for v in found)
+
+
+# --------------------------------------------------------------------------
+# A consumer that holds the profile's rules passes them (Issue #11341)
+# --------------------------------------------------------------------------
+
+
+def _jlcpcb_rules() -> DesignRules:
+    rules = get_profile("jlcpcb").get_design_rules(2)
+    assert rules.min_annular_ring_mm < 0.200 < _FALLBACK_DESIGN_RULES.min_annular_ring_mm
+    return rules
+
+
+class TestProfileRulesReachTheConsumers:
+    """``fully_wired_legs`` judges a declared anchor against the rules it is given.
+
+    The CLI template's land shrunk to 2.13 mm leaves a 0.200 mm annulus at the
+    1.730 mm maximum finished hole: above JLCPCB's 0.15 mm ring at two layers,
+    below the 0.25 mm fallback a caller with no profile in hand applies.
+    """
+
+    @staticmethod
+    def _shrunk_board(tmp_path: Path) -> PCB:
+        board = tmp_path / "board.kicad_pcb"
+        board.write_text(_BOARD_TEMPLATE.replace("(size 2.5 2.5)", "(size 2.13 2.13)"))
+        return PCB.load(board)
+
+    @staticmethod
+    def _recorded_wire() -> dict:
+        return {
+            "net": NET,
+            "layer": "F.Cu",
+            "strategy": "wire",
+            "status": "full",
+            "wire_gauge_awg": 16,
+            "anchors": [{"x": 20.0, "y": 50.0}, {"x": 120.0, "y": 50.0}],
+            "leg_start": {"x": 20.0, "y": 50.0},
+            "leg_end": {"x": 120.0, "y": 50.0},
+        }
+
+    def test_check_and_the_profile_agree_while_the_bare_fallback_withholds(self, tmp_path):
+        pcb = self._shrunk_board(tmp_path)
+        rule = ReinforcementIncompleteRule(specs=[_spec([_anchor("J1"), _anchor("J2")])])
+        assert rule.check(pcb, _jlcpcb_rules()).violations == []
+        assert len(rule.fully_wired_legs(pcb, _jlcpcb_rules())) == 1
+        assert rule.fully_wired_legs(pcb) == []
+
+    def test_wire_candidates_take_the_profile_rules(self, tmp_path):
+        pcb = self._shrunk_board(tmp_path)
+        specs = [_spec([_anchor("J1"), _anchor("J2")])]
+        wires = {0: self._recorded_wire()}
+        assert len(_wire_candidates(pcb, specs, wires, design_rules=_jlcpcb_rules())) == 1
+        assert _wire_candidates(pcb, specs, wires) == []
+        assert _record_usable(pcb, specs, wires[0], _jlcpcb_rules())
+        assert _record_usable(pcb, specs, wires[0])
+
+    def test_fitted_centerline_takes_the_profile_rules(self, tmp_path):
+        pcb = self._shrunk_board(tmp_path)
+        specs = [_spec([_anchor("J1"), _anchor("J2")])]
+        records = [self._recorded_wire()]
+        (wire,) = fitted_centerline_export(pcb, specs, records, design_rules=_jlcpcb_rules())[
+            "wires"
+        ]
+        assert wire["status"] == "verified" and wire["centerline"] is not None
+        (wire,) = fitted_centerline_export(pcb, specs, records)["wires"]
+        assert wire["status"] == "unknown" and wire["centerline"] is None
+
+    @staticmethod
+    def _declared_via_board(tmp_path: Path) -> Path:
+        """A saved board whose generated anchor vias are declared under a supplier agreement.
+
+        The 1.916 mm via at the 1.420 mm declared maximum leaves a 0.248 mm
+        annulus: under the 0.25 mm fallback, above JLCPCB's ring. ``at`` is
+        sheet-absolute and the sheet is centred, so the leg resolves only
+        through the declaration.
+        """
+        pcb = PCB.create(width=200, height=100, layers=4)
+        mod = _write_single_pad_footprint_lib(tmp_path)
+        for ref, x in (("J1", 20.0), ("J2", 120.0)):
+            pcb.add_footprint_from_file(mod, ref, x, 50.0)
+            pcb.assign_net_to_footprint_pad(ref, "1", NET)
+        pcb.add_trace((20, 50), (120, 50), width=2.0, layer="F.Cu", net=NET)
+        result = reinforce_net(pcb, NET, current_paths=[_spec()])
+        ox, oy = pcb.board_origin
+        vias = sorted((v for v in pcb.vias if v.net_name == NET), key=lambda v: v.position[0])
+        specs = [_spec([_via_anchor((v.position[0] + ox, v.position[1] + oy)) for v in vias])]
+        board = tmp_path / "board.kicad_pcb"
+        pcb.save(board)
+        (tmp_path / "current_paths.json").write_text(json.dumps(dump_current_path_specs(specs)))
+        sidecar_path(board).write_text(
+            json.dumps({"version": 1, "wires": build_wire_records(result, ox, oy)})
+        )
+        return board
+
+    def test_wire_end_evidence_follows_the_rules_for_a_declared_via_anchor(self, tmp_path):
+        board = self._declared_via_board(tmp_path)
+        pcb = PCB.load(board)
+        ox, oy = pcb.board_origin
+        vias = sorted((v for v in pcb.vias if v.net_name == NET), key=lambda v: v.position[0])
+        jlcpcb = get_profile("jlcpcb").get_design_rules(4)
+        declared_max = _via_anchor((0.0, 0.0)).finished_hole_max_mm
+        annulus = (vias[0].size - declared_max) / 2
+        assert jlcpcb.min_annular_ring_mm < annulus < _FALLBACK_DESIGN_RULES.min_annular_ring_mm
+
+        def dangling() -> list[DRCViolation]:
+            return [
+                DRCViolation(
+                    type=ViolationType.from_string("via_dangling"),
+                    type_str="via_dangling",
+                    severity=Severity.WARNING,
+                    message="Via is not connected",
+                    locations=[Location(x_mm=v.position[0] + ox, y_mm=v.position[1] + oy)],
+                    items=["Via"],
+                    nets=[NET],
+                    item_uuids=[v.uuid],
+                )
+                for v in vias
+            ]
+
+        explained = dangling()
+        explain_wire_ends(board, explained, design_rules=jlcpcb)
+        assert [f.wire_end.endpoint for f in explained] == ["start", "end"]
+        unexplained = dangling()
+        explain_wire_ends(board, unexplained)
+        assert [f.wire_end for f in unexplained] == [None, None]
 
 
 def _kicad_cli() -> Path | None:

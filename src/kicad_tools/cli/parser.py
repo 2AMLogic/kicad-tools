@@ -3223,7 +3223,10 @@ def _add_pcb_parser(subparsers) -> None:
         "centres when drilled on the centreline, as kct pcb reinforce places them), "
         'length_mm along it and anchors (the two exact hole centres) -- or "unknown" '
         "(a record with no recovered leg), where centerline, length_mm and anchors "
-        "are null rather than a guessed line.",
+        "are null rather than a guessed line. A declared anchor (#11290) is judged "
+        "against the fallback floor -- 0.25 mm annular ring, 0.5 mm hole-to-hole, no "
+        "profile, since this command takes no --mfr -- so a wire `kct check --mfr` "
+        "credits on a looser ring is reported unknown here (#11341).",
     )
     pcb_reinforce.add_argument(
         "--adopt",
