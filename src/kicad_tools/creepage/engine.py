@@ -2666,9 +2666,7 @@ def _contracted_edge_measurement(
     witness = _witness(hv_all, target, hv_items, _CONTRACTED_EDGE_LABEL)
     note = None
     if hv_all.covered_by(contracted):
-        clearance, creepage = surface_path_length(
-            hv_all, target, list(obstacles), _bridged=True
-        )
+        clearance, creepage = surface_path_length(hv_all, target, list(obstacles), _bridged=True)
     else:
         clearance = creepage = 0.0
         note = "copper crosses the contracted external perimeter"
