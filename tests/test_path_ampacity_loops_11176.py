@@ -240,6 +240,32 @@ def _full_paths(**overrides) -> list[CurrentPathSpec]:
     return specs
 
 
+#: The #11329 probe: one long pulse that fuses the 7 mm return spans (limit
+#: ~40.8 A) and not the 13 mm outlet line, declared alike by the loop and paths.
+MATCHED_PULSE = {
+    "continuous_a": 1.0,
+    "pulsed_a": 45.0,
+    "duty_cycle": 0.001,
+    "pulse_duration_s": 12.0,
+}
+
+
+def _matched_pulse_specs(**section_waveforms) -> list[CurrentPathSpec]:
+    """Every PCB section of the loop declared at the loop's own waveform.
+
+    ``ret_out``/``ret_main`` keyword arguments override the return spans'
+    declaration.
+    """
+    returns = {"ret_out": MATCHED_PULSE, "ret_main": MATCHED_PULSE, **section_waveforms}
+    return [
+        _outlet_line(**MATCHED_PULSE),
+        _ret_out(**returns["ret_out"]),
+        _ret_main(**returns["ret_main"]),
+        _gen_neutral(),
+        _store_neutral(),
+    ]
+
+
 def _check(pcb: PCB, specs: list[CurrentPathSpec], loops: list[OperatingLoop] | None = None):
     rule = PathAmpacityRule(specs=specs, loops=loops)
     results = rule.check(pcb, _design_rules_2oz())
@@ -496,7 +522,65 @@ class TestSoundLoop:
         for name in ("RET_OUT", "RET_MAIN"):
             assert records[name]["status"] != "pass"
             assert records[name]["pulse_fusing"]["status"] == "pulse_fusing_failure"
-            assert records[name]["pulse_fusing"]["findings"]
+            (finding,) = records[name]["pulse_fusing"]["findings"]
+            assert finding
+            assert "duplicate_of_path" not in finding
+
+    def test_a_fusing_pulse_the_path_already_declared_is_recorded_not_re_reported(self) -> None:
+        """Issue #11329: the record measures always; only the error is reported once."""
+        pcb = _controller_pcb()
+        specs = _matched_pulse_specs()
+        _, control = _check(pcb, specs)
+        rule, looped = _check(pcb, specs, [_loop(conductor=_harness(), **MATCHED_PULSE)])
+
+        # One failure is one error: nothing is added beside the two per-path
+        # fusing errors (the third is the division's declaration mismatch).
+        assert len(control.errors) == 2
+        assert len(looped.errors) == 3
+        assert not [e for e in looped.errors if "the loop's 45A pulse" in e.message]
+
+        records = {r["path"]: r for r in rule.screenings if "loop" in r}
+        for name in ("RET_OUT", "RET_MAIN"):
+            assert records[name]["status"] == "pulse_fusing_failure"
+            pulse = records[name]["pulse_fusing"]
+            assert pulse["status"] == "pulse_fusing_failure"
+            (finding,) = pulse["findings"]
+            assert finding["duplicate_of_path"] is True
+            assert finding["layer"] == "F.Cu" and finding["status"] == "fuse"
+            assert finding["evaluated_a"] == PEAK_A
+            assert finding["fusing_limit_a"] == pytest.approx(40.84, abs=0.01)
+        # A section the loop's pulse does not fuse still reads pass.
+        line = records["OUTLET_LINE"]
+        assert line["status"] == "pass"
+        assert line["pulse_fusing"]["status"] == "pass"
+        assert line["pulse_fusing"]["findings"] == []
+
+    @pytest.mark.parametrize(
+        "path_peak, already_reported",
+        [
+            (50.0, True),  # the path declared the more stressful pulse
+            (42.0, False),  # the loop's is the more stressful one
+        ],
+    )
+    def test_only_the_more_stressful_pulse_declaration_is_reported(
+        self, path_peak: float, already_reported: bool
+    ) -> None:
+        """Both declarations fuse the span; the weaker one is the duplicate."""
+        section = {**MATCHED_PULSE, "pulsed_a": path_peak}
+        rule, results = _check(
+            _controller_pcb(),
+            _matched_pulse_specs(ret_out=section, ret_main=section),
+            [_loop(conductor=_harness(), **MATCHED_PULSE)],
+        )
+
+        reported = [e for e in results.errors if "the loop's 45A pulse" in e.message]
+        assert len(reported) == (0 if already_reported else 2)
+        records = {r["path"]: r for r in rule.screenings if "loop" in r}
+        for name in ("RET_OUT", "RET_MAIN"):
+            assert records[name]["pulse_fusing"]["status"] == "pulse_fusing_failure"
+            (finding,) = records[name]["pulse_fusing"]["findings"]
+            assert finding["evaluated_a"] == PEAK_A
+            assert ("duplicate_of_path" in finding) is already_reported
 
     def test_verbose_stanza_prints_loop_records(self, capsys) -> None:
         from kicad_tools.cli.check_cmd import print_path_ampacity_screenings_stanza
@@ -524,7 +608,37 @@ class TestSoundLoop:
             _controller_pcb(), specs, [_loop(conductor=_harness(), pulse_duration_s=12.0)]
         )
         print_path_ampacity_screenings_stanza(rule.screenings)
-        assert "Pulse fusing (45A for 12s): pulse_fusing_failure" in capsys.readouterr().out
+        out = capsys.readouterr().out
+        assert "Pulse fusing (45A for 12s): pulse_fusing_failure" in out
+        assert "already reported" not in out
+
+    def test_verbose_stanza_marks_a_loop_finding_the_path_already_reported(self, capsys) -> None:
+        from kicad_tools.cli.check_cmd import print_path_ampacity_screenings_stanza
+
+        rule, _ = _check(
+            _controller_pcb(),
+            _matched_pulse_specs(),
+            [_loop(conductor=_harness(), **MATCHED_PULSE)],
+        )
+        print_path_ampacity_screenings_stanza(rule.screenings)
+        fuse_lines = [
+            line for line in capsys.readouterr().out.splitlines() if "40.84A limit -> fuse" in line
+        ]
+        # The per-path findings stand alone; the loop's carry the marker.
+        assert len(fuse_lines) == 4
+        assert sum(line.endswith("-> fuse") for line in fuse_lines) == 2
+        assert any(
+            line.endswith(
+                "whole pulse 45A against 40.84A limit -> fuse (already reported by path 'RET_OUT')"
+            )
+            for line in fuse_lines
+        )
+        assert any(
+            line.endswith(
+                "whole pulse 45A against 40.84A limit -> fuse (already reported by path 'RET_MAIN')"
+            )
+            for line in fuse_lines
+        )
 
 
 # --------------------------------------------------------------------------

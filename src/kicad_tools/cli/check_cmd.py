@@ -5623,8 +5623,9 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
     stations assumed, or why no estimate was made. A pulsed path adds its
     fusing lines (Issue #11204): each failed span at the case that judged
     it, a member's intact share beside it, or the evidence that kept that
-    share from being bounded. Purely descriptive; the findings above are
-    what the verdict is built from.
+    share from being bounded, and an operating loop's record marks the
+    spans its path's own pulse already reported (Issue #11329). Purely
+    descriptive; the findings above are what the verdict is built from.
     """
     if not screenings:
         return
@@ -5728,11 +5729,16 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
                     f" ({finding['current_fraction']:.1%})" if case == CASE_INTACT_DIVISION else ""
                 )
                 label = _PULSE_CASE_LABELS.get(case, str(case).replace("_", " "))
-                print(
+                line = (
                     f"      {finding['layer']} at {tuple(finding['location'])}: "
                     f"{label} {finding['evaluated_a']:.4g}A{share} "
                     f"against {finding['fusing_limit_a']:.4g}A limit -> {finding['status']}"
                 )
+                if finding.get("duplicate_of_path"):
+                    # An operating loop's record of a span the path's own
+                    # pulse already reported (Issue #11329): no second error.
+                    line += f" (already reported by path {record['path']!r})"
+                print(line)
             if any(finding["parallel_member"] for finding in pulse["findings"]):
                 print(f"      {pulse['model']}")
         for row in record.get("via_rows", ()):

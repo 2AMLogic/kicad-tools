@@ -149,7 +149,10 @@ fraction applied to the peak -- and the path's ``status`` becomes
 split is not evidence of the split during the pulse, and when the member
 screen is ``partial`` or ``indeterminate`` (or the net carries a wire) no
 split is available at all, so the record names the missing evidence and the
-conservative finding stands alone.
+conservative finding stands alone. An operating loop's record measures its
+own waveform the same way: a fusing span the path's own pulse already
+judged is listed with ``duplicate_of_path`` and adds no second error
+(Issue #11329).
 """
 
 from __future__ import annotations
@@ -1926,9 +1929,11 @@ class PathAmpacityRule(DRCRule):
 
         peak, duration = exposure
         bindings = self._row_tolerances(element, tolerances)
-        for segment, t0, t1, effective, weight, limit in self._fusing_exposures(
+        for segment, t0, t1, effective, weight, limit, already_judged in self._fusing_exposures(
             element, peak, duration, design_rules, wire_areas, bindings, tolerances
         ):
+            if already_judged:
+                continue
             results.add(
                 DRCViolation(
                     rule_id=self.rule_id,
@@ -1954,15 +1959,16 @@ class PathAmpacityRule(DRCRule):
         wire_areas: Sequence[tuple[WiredLeg, float]],
         bindings: Sequence[_ToleranceBinding],
         tolerances: dict[int, _ToleranceBinding],
-    ) -> Iterator[tuple[Segment, float, float, float, float, float]]:
+    ) -> Iterator[tuple[Segment, float, float, float, float, float, bool]]:
         """Where a pulse of ``peak`` A for ``duration`` s fuses ``element``'s copper.
 
-        Yields ``(segment, t0, t1, effective_mm, copper_oz, limit_a)`` for
-        each credit span whose Onderdonk limit the pulse reaches, at
+        Yields ``(segment, t0, t1, effective_mm, copper_oz, limit_a, already_judged)``
+        for each credit span whose Onderdonk limit the pulse reaches, at
         minimum finished copper width with reinforcement only along the
-        bonded length. A span the independent per-path checks already
-        judged at an equal or more stressful pulse -- with as strict a
-        width bound -- is left out: the path's own finding covers it.
+        bonded length. ``already_judged`` marks a span the independent
+        per-path checks already judged at an equal or more stressful pulse,
+        with as strict a width bound: the path's own finding covers it, so
+        the caller records the span's failure but does not report it again.
         """
         for segment, span, t0, t1 in self._case_credit_spans(element, design_rules, wire_areas):
             external = self._is_external_layer(segment.layer)
@@ -1984,9 +1990,7 @@ class PathAmpacityRule(DRCRule):
                 for c in element.covers
                 if id(c.spec) in tolerances
             )
-            if already_judged:
-                continue
-            yield segment, t0, t1, effective, weight, limit
+            yield segment, t0, t1, effective, weight, limit, already_judged
 
     def _case_credit_spans(
         self,
@@ -2621,6 +2625,9 @@ class PathAmpacityRule(DRCRule):
         Copper the per-path checks already judged at an equal or higher
         current is not re-reported; the loop's pulse is still checked for
         fusing unless the path already declared one at least as stressful.
+        Both judgements are recorded either way, each reported once: a
+        fusing span the path's own pulse already covers is a finding
+        flagged ``duplicate_of_path``, with no second error (Issue #11329).
         """
         from .path_operating_cases import Member, evaluate_case
 
@@ -2659,7 +2666,15 @@ class PathAmpacityRule(DRCRule):
                         )
                     )
             if loop.pulsed_a is not None and loop.pulse_duration_s is not None:
-                for segment, t0, t1, effective, weight, limit in self._fusing_exposures(
+                for (
+                    segment,
+                    t0,
+                    t1,
+                    effective,
+                    weight,
+                    limit,
+                    already_judged,
+                ) in self._fusing_exposures(
                     element,
                     loop.pulsed_a,
                     loop.pulse_duration_s,
@@ -2668,21 +2683,27 @@ class PathAmpacityRule(DRCRule):
                     bindings,
                     tolerance_by_spec,
                 ):
-                    fusing_findings.append(
-                        {
-                            "case": CASE_WHOLE_PULSE,
-                            "layer": segment.layer,
-                            "location": list(self._span_midpoint(segment, t0, t1) or ()),
-                            "parallel_member": False,
-                            "evaluated_a": loop.pulsed_a,
-                            "current_fraction": 1.0,
-                            "fusing_limit_a": limit,
-                            "finished_width_mm": effective,
-                            "copper_weight_oz": weight,
-                            "pulse_duration_s": loop.pulse_duration_s,
-                            "status": "fuse",
-                        }
-                    )
+                    finding: dict[str, object] = {
+                        "case": CASE_WHOLE_PULSE,
+                        "layer": segment.layer,
+                        "location": list(self._span_midpoint(segment, t0, t1) or ()),
+                        "parallel_member": False,
+                        "evaluated_a": loop.pulsed_a,
+                        "current_fraction": 1.0,
+                        "fusing_limit_a": limit,
+                        "finished_width_mm": effective,
+                        "copper_weight_oz": weight,
+                        "pulse_duration_s": loop.pulse_duration_s,
+                        "status": "fuse",
+                    }
+                    # Recorded always, so the record shows the loop's own
+                    # judgement of the section; reported only where the
+                    # path's own pulse does not already cover the span.
+                    if already_judged:
+                        finding["duplicate_of_path"] = True
+                    fusing_findings.append(finding)
+                    if already_judged:
+                        continue
                     results.add(
                         DRCViolation(
                             rule_id=self.rule_id,
