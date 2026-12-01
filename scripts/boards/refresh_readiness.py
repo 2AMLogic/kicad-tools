@@ -1372,8 +1372,12 @@ def main(argv: list[str] | None = None) -> int:
         "--known-issue",
         action="append",
         default=[],
-        metavar="N:SUMMARY[:KIND[:RULE=COUNT,...]]",
-        help="record a known issue (repeatable; same syntax as `kct readiness`, Issue #7323)",
+        metavar="N:SUMMARY:KIND[:RULE@PAD|RULE@X/Y,...]",
+        help=(
+            "record a known issue (repeatable; same syntax as `kct readiness`, Issue #7323); "
+            "append :rule@pad[,rule@x/y] to name the exact kct check warning findings "
+            "it accounts for"
+        ),
     )
     parser.add_argument(
         "--resolve-known-issue",

@@ -739,3 +739,41 @@ def test_located_warning_identity_parses_and_matches_exactly():
 def test_located_warning_identity_is_refused_for_ref_pad_rules():
     with pytest.raises(KnownIssueError, match="keyed by ref/pad"):
         parse_known_issue("8278:s:advisory:thermal_asymmetry@1/2", "2026-11-03")
+
+
+# ---------------------------------------------------------------------------
+# Issue #11373: located identities for the rules that name no ref/pad
+# ---------------------------------------------------------------------------
+
+
+def test_located_identity_records_the_rules_that_name_no_ref_or_pad():
+    """A ``kct readiness`` package's reviewed warnings (a THT/SMD gap, a mask
+    opening against copper, a sharp track corner) can be disclosed by location."""
+    from kicad_tools.cli.known_issues import known_warning_allowance, match_warning_allowance
+
+    entry = parse_known_issue(
+        "11375:reviewed kct check warnings:advisory:mask_to_copper@157.07/105.50,"
+        "sharp_trace_corner@137.56/86.61,tht_smd_spacing@141.81/118.95",
+        "2026-12-01",
+    )
+    assert [item["rule"] for item in entry["warnings"]] == [
+        "mask_to_copper",
+        "sharp_trace_corner",
+        "tht_smd_spacing",
+    ]
+    allowance = known_warning_allowance(validate_known_issues([entry]))
+
+    def finding(rule, x, y):
+        return {"rule_id": rule, "severity": "warning", "location": [x, y], "items": []}
+
+    measured = [
+        finding("mask_to_copper", 157.075, 105.49923),
+        finding("sharp_trace_corner", 137.562, 86.612),
+        finding("tht_smd_spacing", 141.813, 118.95),
+    ]
+    assert match_warning_allowance(measured, allowance) == ([], [])
+    # Another gap of a listed rule is unaccepted, and leaves the listed one stale.
+    unaccepted, stale = match_warning_allowance(
+        [finding("tht_smd_spacing", 152.384, 119.025)], allowance
+    )
+    assert unaccepted and len(stale) == 3
