@@ -683,6 +683,7 @@ class PathAmpacityRule(DRCRule):
                 for spur_span in branch.spur_spans:
                     roles.setdefault(id(spur_span.segment), "spur ")
             net_has_wired_leg = any(leg.net == spec.net_name for leg, _ in wire_areas)
+            pulse_failures: list[dict[str, object]] = []
             elements: list[_WidthRow] = []
             # A proved branch check never consults a group's summed section.
             for group in resolution.parallel_groups if branch is None else ():
@@ -786,6 +787,15 @@ class PathAmpacityRule(DRCRule):
                     )
                     if fusing is not None:
                         results.add(fusing)
+                        pulse_failures.append(
+                            {
+                                "layer": layer,
+                                "location": location,
+                                "whole_path_peak_a": fusing.actual_value,
+                                "fusing_limit_a": fusing.required_value,
+                                "parallel_member": id(segment) in grouped_ids,
+                            }
+                        )
             width_status = self._finish_screening(screening, elements)
             if resolution.parallel_groups:
                 over_target = self._check_parallel_members(
@@ -793,6 +803,10 @@ class PathAmpacityRule(DRCRule):
                 )
                 if over_target and width_status == "pass":
                     screening["status"] = "parallel_member_over_target"
+            if pulse_failures:
+                screening["pulse_fusing_failures"] = pulse_failures
+                if screening["status"] == "pass":
+                    screening["status"] = "pulse_fusing_failure"
 
         if self.cases:
             self._check_cases(pcb, design_rules, audit, wire_areas, results, tolerance_by_spec)

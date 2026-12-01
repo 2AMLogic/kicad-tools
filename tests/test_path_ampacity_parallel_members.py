@@ -128,6 +128,19 @@ def test_pooled_pass_can_hide_a_hot_buried_member(tmp_path, capsys):
     assert "equipotential" in out and "In1.Cu" in out and "10.95" in out
 
 
+def test_passing_rms_does_not_hide_member_pulse_fusing(tmp_path):
+    spec = replace(SPEC, pulsed_a=100.0, duty_cycle=0.001)
+    record, results = _check(_board(tmp_path), spec)
+    failed = [v for v in results.errors if "would fuse" in v.message]
+    assert failed and record["parallel_thermal"][0]["status"] == "pass"
+    assert record["status"] == "pulse_fusing_failure"
+    assert len(record["pulse_fusing_failures"]) == len(failed)
+    for failure in record["pulse_fusing_failures"]:
+        assert failure["whole_path_peak_a"] == 100.0
+        assert 0 < failure["fusing_limit_a"] < 100.0
+        assert failure["parallel_member"]
+
+
 def test_segmented_flared_rails_lower_inner_member_rise(tmp_path):
     record, results = _check(_board(tmp_path, flare=True))
     assert not results.errors
