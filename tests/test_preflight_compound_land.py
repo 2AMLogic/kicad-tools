@@ -12,6 +12,9 @@ SOURCE = "Nexperia SOT89 package information, Figure 2 (2024-11-12)"
 # rectangles are synthetic controls with two distinct stencil gaps.
 WINDOWS = [(0, 1.4, 0.6, 1.0), (0, 0, 1.2, 1.2), (0, -1.3, 1.9, 0.85)]
 COPPER = [(0, 1.3, 0.7, 1.4), (0, 0, 1.4, 1.4), (0, -1.3, 2.0, 1.4)]
+# Two windows that share an edge (Issue #11315): one 1.0 x 2.0 opening on the
+# stencil, dimensioned as a pair on the drawing.
+ABUTTING = [(0, -0.5, 1.0, 1.0), (0, 0.5, 1.0, 1.0)]
 
 
 def rect(x, y, width, height):
@@ -125,6 +128,47 @@ def test_missing_gap_with_equal_count_and_total_area_fails(tmp_path):
     result = run(tmp_path, windows=moved, paste_number="2")
     assert result.status == "FAIL", result.details
     assert result.data["components"][0]["checks"]["stencil"]["status"] == "fail"
+
+
+def abutting_declaration():
+    declaration = pattern()
+    declaration["pads"]["2"]["outline"]["rectangles"] = [rect(0, 0, 1.2, 2.2)]
+    declaration["pads"]["2"]["paste"] = [{**rect(*w), "source": SOURCE} for w in ABUTTING]
+    return declaration
+
+
+@pytest.mark.parametrize(("angle", "side"), [(0, "F"), (90, "B"), (37, "B")])
+def test_two_abutting_declared_windows_plot_as_one_opening(tmp_path, angle, side):
+    result = run(
+        tmp_path,
+        declaration=abutting_declaration(),
+        angle=angle,
+        side=side,
+        copper=[(0, 0, 1.2, 2.2)],
+        windows=ABUTTING,
+    )
+    assert result.status == "OK", result.details
+    measured = result.data["components"][0]["measured"]["paste"][0]
+    assert measured["window_count"] == measured["expected_window_count"] == 1
+    assert measured["area_mm2"] == pytest.approx(2.0)
+    assert measured["missing_area_mm2"] == measured["extra_area_mm2"] == 0
+
+
+def test_abutting_declaration_fails_when_the_board_keeps_a_gap(tmp_path):
+    separated = [(0, -0.55, 1.0, 1.0), (0, 0.55, 1.0, 1.0)]
+    result = run(
+        tmp_path,
+        declaration=abutting_declaration(),
+        copper=[(0, 0, 1.2, 2.2)],
+        windows=separated,
+    )
+    assert result.status == "FAIL", result.details
+    record = result.data["components"][0]
+    assert record["checks"]["stencil"]["status"] == "fail"
+    measured = record["measured"]["paste"][0]
+    assert measured["window_count"] == 2
+    assert measured["expected_window_count"] == 1
+    assert "window count 2, expected 1" in result.details
 
 
 def test_stepped_outline_is_compared_as_a_union(tmp_path):

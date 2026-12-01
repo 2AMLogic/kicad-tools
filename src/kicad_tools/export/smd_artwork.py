@@ -209,6 +209,7 @@ def artwork_comparison(
 ) -> tuple[dict, list[str]]:
     """Compare whole occupied regions, including the copper or paste missing inside them."""
     expected = union_all(expected_parts)
+    expected_pieces = _polygons(expected)
     pieces = _polygons(measured)
     prefix = f"stencil pad {number}" if stencil else f"pad {number}"
     mismatches = []
@@ -223,15 +224,15 @@ def artwork_comparison(
     }
     if stencil:
         record["window_count"] = len(pieces)
-        record["expected_window_count"] = len(expected_parts)
+        record["expected_window_count"] = len(expected_pieces)
         record["windows"] = [
             {"bounds_mm": [round(v, 6) for v in piece.bounds], "area_mm2": round(piece.area, 9)}
             for piece in sorted(pieces, key=lambda item: item.bounds)
         ]
-        if len(pieces) != len(expected_parts):
+        if len(pieces) != len(expected_pieces):
             mismatches.append(f"{prefix} window count")
     if not _matches(expected, measured, tolerance) or (
-        stencil and not _windows_match(expected_parts, pieces, tolerance)
+        stencil and not _windows_match(expected_pieces, pieces, tolerance)
     ):
         mismatches.append(f"{prefix} {'window geometry and gaps' if stencil else 'copper outline'}")
     record["status"] = "fail" if mismatches else "pass"

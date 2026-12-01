@@ -215,9 +215,10 @@ placed side with the windows in any order. A window list accepts rectangles
 by default, circles, ovals and rounded rectangles. A rounded rectangle also
 requires `corner_radius_mm`. The manufacturing manifest records the expected
 and measured window counts, their bounds and the missing and excess area.
-A single opening covering several declared windows fails. When preflight
-cannot measure a primitive or attribute a window to one pad, the record
-names the reason its geometry is unassessed.
+Windows that share an edge are one opening and count as one on both sides. A
+single opening covering several separated declared windows fails. When
+preflight cannot measure a primitive or attribute a window to one pad, the
+record names the reason its geometry is unassessed.
 
 ## The Editable Project: One Basename, One Working Revision
 
