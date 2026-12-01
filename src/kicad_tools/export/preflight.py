@@ -165,6 +165,54 @@ def _fmt_oz(oz: float | None) -> str:
     return "n/a" if oz is None else f"{oz:g} oz"
 
 
+def resolve_dfm_table(
+    manufacturer: str,
+    layers: int,
+    outer_oz: float | None,
+    inner_oz: float | None,
+    construction: str | None,
+) -> dict:
+    """The DFM threshold entry an export of this stackup resolves (Issue #10925).
+
+    Mirrors ``kct check``'s lookup: a recognised ``construction`` is tried first
+    and exactly, otherwise the declared weights snap as before.  The receipt
+    names the construction and the resolved entry key so the package says
+    which process table its floors came from; ``entry`` is ``None`` for a
+    stackup the table does not cover.  Never raises.
+    """
+    receipt: dict = {"version": None, "construction": construction, "entry": None}
+    try:
+        from ..manufacturers import get_profile
+
+        profile = get_profile(manufacturer)
+        table = profile.dfm_thresholds
+        if table is None:
+            receipt["reason"] = f"no table for {manufacturer}"
+            return receipt
+        receipt["version"] = table.version
+        # Same key ``kct check`` builds (``_dfm_stackup_args``): an undeclared
+        # outer weight is 1 oz, a two-layer board has no inner copper, and an
+        # undeclared multilayer inner weight is the profile's default for that
+        # layer count (not 0), so check and export resolve the same entry.
+        eff_outer = outer_oz if outer_oz is not None else 1.0
+        if layers <= 2:
+            eff_inner = 0.0
+        elif inner_oz is not None:
+            eff_inner = inner_oz
+        else:
+            eff_inner = profile.get_design_rules(layers, eff_outer).inner_copper_oz
+        entry = profile.get_dfm_entry(layers, eff_outer, eff_inner, construction=construction)
+        if entry is not None:
+            receipt["entry"] = entry.key
+            receipt["resolved_by"] = "construction" if entry.construction else "weight"
+            receipt["unsourced"] = list(entry.unsourced_thresholds)
+        elif construction is not None:
+            receipt["resolved_by"] = "weight"
+    except Exception as e:  # noqa: BLE001 - a receipt must never block an export
+        logger.debug("Could not resolve the DFM table entry: %s", e)
+    return receipt
+
+
 def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
     """Compare the board's declared stackup copper with what the fab provides.
 
@@ -178,10 +226,12 @@ def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
     ``copper_orders_by_size`` builds), ``board_thickness_mm``,
     ``ordered_outer_oz`` / ``ordered_inner_oz`` (the matched option, else
     ``None``) and ``status``: ``match`` | ``mismatch`` | ``undeclared`` |
-    ``unknown``.  When the matched option is a thickness-keyed order, ``source``
-    / ``source_verified`` cite where and when its capability was read; both
-    keys are omitted when it records no provenance (Issue #10983).  Never
-    raises.
+    ``unknown``.  ``construction`` (Issue #10925) is the factory construction
+    the board's explicit stackup recognises as (``None`` for any other board),
+    and ``dfm_table`` the DFM threshold entry that construction resolves.  When
+    the matched option is a thickness-keyed order, ``source`` /
+    ``source_verified`` cite where and when its capability was read; both keys
+    are omitted when it records no provenance (Issue #10983).  Never raises.
     """
     info: dict = {
         "layers": None,
@@ -192,6 +242,8 @@ def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
         "ordered_outer_oz": None,
         "ordered_inner_oz": None,
         "status": "unknown",
+        "construction": None,
+        "dfm_table": None,
     }
     try:
         from ..manufacturers import get_profile
@@ -207,6 +259,23 @@ def resolve_ordered_copper(pcb: PCB, manufacturer: str) -> dict:
     except Exception as e:  # noqa: BLE001 - preflight must not crash on a stackup quirk
         logger.debug("Could not resolve stackup copper: %s", e)
         return info
+
+    # ``--mfr jlc`` is an alias of ``jlcpcb``: gate on the canonical id so both
+    # spellings record the same construction and DFM entry (Issue #10925).
+    from ..manufacturers import canonical_manufacturer_id
+
+    manufacturer = canonical_manufacturer_id(manufacturer)
+    if manufacturer in ("jlcpcb", "jlcpcb-tier1"):
+        from .stackup import recognize_named_construction
+
+        info["construction"] = recognize_named_construction(pcb)
+    info["dfm_table"] = resolve_dfm_table(
+        manufacturer,
+        layers,
+        derived[0] if derived else None,
+        derived[1] if derived else None,
+        info["construction"],
+    )
 
     def _cite_source(option: tuple[float, float]) -> None:
         entry = profile.copper_order_entry(layers, option, info["board_thickness_mm"])
@@ -4388,15 +4457,19 @@ class PreflightChecker:
         info = resolve_ordered_copper(self._pcb, self.manufacturer)
         status = info["status"]
         if status == "match":
-            return PreflightResult(
-                name="stackup_copper",
-                status="OK",
-                message=(
-                    f"Stackup copper matches the {self.manufacturer} order "
-                    f"(outer {_fmt_oz(info['ordered_outer_oz'])}, "
-                    f"inner {_fmt_oz(info['ordered_inner_oz'])})"
-                ),
+            message = (
+                f"Stackup copper matches the {self.manufacturer} order "
+                f"(outer {_fmt_oz(info['ordered_outer_oz'])}, "
+                f"inner {_fmt_oz(info['ordered_inner_oz'])})"
             )
+            if info.get("construction"):
+                # Issue #10925: name the recognised construction and the DFM
+                # entry the package's floors resolve to.
+                message += f"; construction {info['construction']}"
+                entry = (info.get("dfm_table") or {}).get("entry")
+                if entry:
+                    message += f", DFM entry {entry}"
+            return PreflightResult(name="stackup_copper", status="OK", message=message)
         if status == "mismatch":
             offered = "; ".join(
                 f"outer {_fmt_oz(o)} / inner {_fmt_oz(i)}" for o, i in info["profile_options"]

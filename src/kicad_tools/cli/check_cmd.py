@@ -55,6 +55,7 @@ from kicad_tools.manufacturers import (
     get_profile,
     resolve_pcb_fabrication_overrides,
 )
+from kicad_tools.manufacturers.base import DFM_SPACING_SCOPES, DfmEntry
 from kicad_tools.manufacturers.fabrication_process import describe_selection
 from kicad_tools.manufacturers.resolve import (  # noqa: F401  (re-exported; shared resolver, #6169)
     MfrResolutionSource,
@@ -2636,6 +2637,11 @@ def main(argv: list[str] | None = None) -> int:
     # declared stackup.
     # Tier 1: derive copper weights from the board's declared stackup.
     stackup_outer, stackup_inner = stackup_copper_oz(pcb)
+    # Issue #10925: a board whose explicit stackup IS a published factory
+    # construction binds that construction's DFM entry.  The ampacity weights
+    # above stay the finished copper (0.061 mm inner = 1.74 oz); only the DFM
+    # receipt carries the nominal order weights and the construction name.
+    construction = _named_construction(pcb, effective_mfr)
 
     # Issue #8836: the manufacturer floors (clearance, width) scale with outer
     # copper weight, so an undeclared ``--copper`` follows the declared stackup
@@ -2781,6 +2787,7 @@ def main(argv: list[str] | None = None) -> int:
                 resolved_copper_inner,
                 preset_copper_oz,
                 len(pcb.copper_layers),
+                construction=construction,
             )
         checker = DRCChecker(
             pcb,
@@ -2859,6 +2866,7 @@ def main(argv: list[str] | None = None) -> int:
         resolved_copper_inner,
         preset_copper_oz,
         copper_weights,
+        construction=construction,
     )
 
     # NOTE (#8839): the #5006 per-board override below runs AFTER the table, so
@@ -3812,6 +3820,12 @@ def build_check_rule_set(
     effective_mfr, _mfr_notices, _mfr_source = _resolve_effective_check_mfr(
         manufacturer, project_pcb_path
     )
+    # Registered aliases (``jlc``, ``lcsc``) are the same fab as ``jlcpcb``:
+    # canonicalize like ``kct check`` does so the construction floors and the
+    # fab-view gate below do not depend on the spelling (Issue #10925).
+    from kicad_tools.manufacturers import canonical_manufacturer_id
+
+    effective_mfr = canonical_manufacturer_id(effective_mfr)
     if layers is None:
         detected = len(pcb.copper_layers)
         layers = detected if detected > 0 else 2
@@ -3865,6 +3879,7 @@ def build_check_rule_set(
     # tht_smd_spacing, pad mask bridge) exactly like the CLI's flag-free
     # default path, so a rule set built here agrees with ``kct check``
     # instead of silently skipping them.
+    construction = _named_construction(pcb, effective_mfr)
     fab_view_gap_policy = None
     if effective_mfr == "jlcpcb":
         fab_view_gap_policy = _resolve_fab_gap_policy(
@@ -3874,6 +3889,7 @@ def build_check_rule_set(
             copper_inner,
             copper_outer if copper_outer is not None else 1.0,
             len(pcb.copper_layers),
+            construction=construction,
         )
     checker = DRCChecker(
         pcb,
@@ -3897,6 +3913,22 @@ def build_check_rule_set(
         reinforcement_wires=load_wires_if_present(project_pcb_path),
         declared_spec_currents=resolve_declared_currents_for_pcb(project_pcb_path),
     )
+    if construction is not None:
+        # Issue #10925: the checker resolved the weight-keyed entry; a
+        # recognised construction's own entry tightens it (inner floor), the
+        # same way ``kct check`` applies it before the per-board override.
+        profile = get_profile(effective_mfr)
+        n_layers, eff_outer, eff_inner, _assumed = _dfm_stackup_args(
+            layers,
+            copper_outer,
+            copper_inner,
+            copper_outer if copper_outer is not None else 1.0,
+            len(pcb.copper_layers),
+            profile,
+        )
+        entry = profile.get_dfm_entry(n_layers, eff_outer, eff_inner, construction=construction)
+        if entry is not None and entry.construction:
+            checker.design_rules = profile.apply_dfm_floors(checker.design_rules, entry)
     checker.design_rules, override_msg = resolve_pcb_fabrication_overrides(
         project_pcb_path, checker.design_rules, manufacturer_id=effective_mfr
     )
@@ -4664,6 +4696,27 @@ def _dfm_stackup_args(
     return n_layers, eff_outer, eff_inner, assumed
 
 
+def _named_construction(pcb: PCB, mfr: str) -> str | None:
+    """The factory construction ``pcb`` recognises as, for a JLCPCB ``mfr``.
+
+    Issue #10925: a board whose explicit stackup IS a published construction
+    (``Stackup.jlcpcb_named``, 1.6 mm) binds that construction's DFM entry.
+    Recognition is exact (see ``recognize_named_construction``); any other
+    board, or any other manufacturer, gets ``None`` and stays on the weight
+    path.
+    """
+    # Registered aliases (``jlc``, ``lcsc``) are the same fab as ``jlcpcb``;
+    # ``--mfr`` reaches here verbatim, so canonicalize at the gate that owns
+    # the guard and no caller can reintroduce the spelling gap (Issue #10925).
+    from kicad_tools.manufacturers import canonical_manufacturer_id
+
+    if canonical_manufacturer_id(mfr) not in ("jlcpcb", "jlcpcb-tier1"):
+        return None
+    from kicad_tools.export.stackup import recognize_named_construction
+
+    return recognize_named_construction(pcb)
+
+
 def _resolve_fab_gap_policy(
     mfr: str,
     layers: int | None,
@@ -4671,6 +4724,7 @@ def _resolve_fab_gap_policy(
     inner: float | None,
     preset_oz: float,
     n_layers_fallback: int,
+    construction: str | None = None,
 ):
     """The stackup's fab-view gap bands for ``DRCChecker(fab_view_gap_policy=...)``.
 
@@ -4687,10 +4741,72 @@ def _resolve_fab_gap_policy(
     n_layers, eff_outer, eff_inner, _assumed = _dfm_stackup_args(
         layers, outer, inner, preset_oz, n_layers_fallback, profile
     )
-    entry = profile.get_dfm_entry(n_layers, eff_outer, eff_inner)
+    entry = profile.get_dfm_entry(n_layers, eff_outer, eff_inner, construction=construction)
     if entry is None:
         return None
     return fab_gap_policy_from_entry(entry)
+
+
+def _dfm_table_receipt(
+    entry: DfmEntry | None,
+    table_version: int,
+    stackup: str,
+    construction: str | None,
+) -> dict:
+    """The ``copper_weights["dfm_table"]`` block of the check receipt.
+
+    Names the resolved entry, the construction it was resolved for and how
+    (``construction`` = exact factory id, ``weight`` = the oz snap), which
+    required numbers the entry leaves unsourced, and the scope of every
+    spacing threshold (Issue #10925): outer vs inner layers, and same-net vs
+    unlike-net copper, so the two are never read as one number.  When the
+    entry has no same-net figure the receipt says the distinction is unsourced.
+    """
+    if entry is None:
+        receipt: dict = {
+            "version": table_version,
+            "stackup": stackup,
+            "construction": construction,
+            "entry": None,
+        }
+        if construction is not None:
+            receipt["resolved_by"] = "weight"
+            receipt["reason"] = f"no DFM threshold entry for construction {construction}"
+        return receipt
+    scopes = {
+        name: {"layers": layer, "nets": nets} for name, (layer, nets) in DFM_SPACING_SCOPES.items()
+    }
+    same_net = entry.thresholds.get("same_net_spacing")
+    return {
+        "version": table_version,
+        "stackup": stackup,
+        "construction": construction,
+        "resolved_by": "construction"
+        if construction is not None and entry.construction
+        else "weight",
+        "entry": entry.key,
+        "unsourced": list(entry.unsourced_thresholds),
+        "thresholds": {
+            name: {
+                "danger_mm": th.danger_mm,
+                "warning_mm": th.warning_mm,
+                "warning_basis": (th.warning_basis or th.basis)
+                if th.warning_mm is not None
+                else None,
+                "basis": th.basis,
+                "source_url": th.source_url,
+                "retrieved": th.retrieved,
+                **({"scope": scopes[name]} if name in scopes else {}),
+            }
+            for name, th in entry.thresholds.items()
+        },
+        "same_net_distinction": (
+            f"sourced: same_net_spacing {same_net.danger_mm:g} mm ({same_net.basis})"
+            if same_net is not None
+            else "unsourced: this entry has no same-net spacing figure; its spacing floors are "
+            "the fab's general minimums and say nothing about same-net copper"
+        ),
+    }
 
 
 def _apply_dfm_table(
@@ -4701,12 +4817,17 @@ def _apply_dfm_table(
     inner: float | None,
     preset_oz: float,
     copper_weights: dict,
+    construction: str | None = None,
 ) -> bool:
     """Apply the DFM threshold table's floors to ``checker`` (Issue #8839).
 
     Returns True when the manufacturer HAS a table but the board's stackup
     (layers, outer oz, inner oz) has no entry -- the caller turns that into an
     ``incomplete`` verdict.  Floors only tighten the profile's rules.
+
+    ``construction`` (Issue #10925) is the factory construction the board
+    recognises as; its entry is looked up first and exactly, so a heavy inner
+    build binds to its own process table instead of rounding 1.74 oz to 2 oz.
     """
     profile = get_profile(mfr)
     if profile.dfm_thresholds is None:
@@ -4720,18 +4841,16 @@ def _apply_dfm_table(
     n_layers, eff_outer, eff_inner, assumed = _dfm_stackup_args(
         layers, outer, inner, preset_oz, len(checker.pcb.copper_layers), profile
     )
-    entry = profile.get_dfm_entry(n_layers, eff_outer, eff_inner)
+    entry = profile.get_dfm_entry(n_layers, eff_outer, eff_inner, construction=construction)
     stackup = f"{n_layers}-layer, {eff_outer:g}oz outer / {eff_inner:g}oz inner"
+    if construction is not None:
+        stackup += f", construction {construction}"
     if assumed:
         stackup += " (assumed: no stackup/--copper weight declared)"
     table_version = profile.dfm_thresholds.version
     checker.design_rules = profile.apply_dfm_floors(checker.design_rules, entry)
+    copper_weights["dfm_table"] = _dfm_table_receipt(entry, table_version, stackup, construction)
     if entry is None:
-        copper_weights["dfm_table"] = {
-            "version": table_version,
-            "stackup": stackup,
-            "entry": None,
-        }
         print(
             f"INCOMPLETE: no {mfr} DFM threshold entry for {stackup} "
             f"(table v{table_version}); fab floors for this stackup are unknown. "
@@ -4739,25 +4858,13 @@ def _apply_dfm_table(
             file=sys.stderr,
         )
         return True
-    t = entry.thresholds
-    copper_weights["dfm_table"] = {
-        "version": table_version,
-        "stackup": stackup,
-        "entry": entry.key,
-        "thresholds": {
-            name: {
-                "danger_mm": th.danger_mm,
-                "warning_mm": th.warning_mm,
-                "warning_basis": (th.warning_basis or th.basis)
-                if th.warning_mm is not None
-                else None,
-                "basis": th.basis,
-                "source_url": th.source_url,
-                "retrieved": th.retrieved,
-            }
-            for name, th in t.items()
-        },
-    }
+    unsourced = entry.unsourced_thresholds
+    if unsourced:
+        print(
+            f"Note: {mfr} DFM entry {entry.key} carries no sourced number for "
+            f"{', '.join(unsourced)}; the profile floor stands for those.",
+            file=sys.stderr,
+        )
     return False
 
 
@@ -4817,6 +4924,9 @@ def output_table(
                 print(f"DFM thresholds: {dfm['reason']}")
             else:
                 used = dfm["entry"] or "NO ENTRY (incomplete)"
+                unsourced = dfm.get("unsourced")
+                if unsourced:
+                    used += f" (unsourced: {', '.join(unsourced)})"
                 print(f"DFM thresholds: table v{dfm['version']}, {dfm['stackup']} -> {used}")
     print(f"Rules checked: {results.rules_checked}")
 
