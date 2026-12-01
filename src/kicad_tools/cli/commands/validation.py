@@ -407,6 +407,10 @@ def run_check_command(args) -> int:
         sub_argv.append("--prove-pour-stubs")
     if getattr(args, "courtyard_waivers", None):
         sub_argv.extend(["--courtyard-waivers", args.courtyard_waivers])
+    # Issue #11232: forward the body-envelope sidecar path override the same
+    # way; the parser-drift guard in tests/test_cli_parser_drift.py pins it.
+    if getattr(args, "body_envelopes", None):
+        sub_argv.extend(["--body-envelopes", args.body_envelopes])
     if getattr(args, "waivers", None):
         sub_argv.extend(["--waivers", args.waivers])
     # Issue #9454: forward the ev3 -> ev4 waiver migration flags.

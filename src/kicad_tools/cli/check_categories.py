@@ -18,6 +18,7 @@ CHECK_CATEGORIES = [
     "via_zone",
     "copper_sliver",
     "courtyard_overlap",
+    "body_envelope",
     "dangling_copper",
     "plane_split",
     "pour_slot",
