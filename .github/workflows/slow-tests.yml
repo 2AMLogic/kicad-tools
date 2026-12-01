@@ -134,6 +134,40 @@ jobs:
       - name: Install dependencies
         run: uv sync --frozen --extra dev --python 3.12
 
+      # Issue #11376 (split from #11367): the jlcparts catalog cache plumbing
+      # + network sync, copied from ci.yml's board-05-routing-regression job.
+      # tests/test_mcp_issue_7276.py::test_export_assembly_tier_omitted_and_jlcpcb
+      # runs a strict-preflight export whose bom_lcsc_stock check aborts with
+      # "Stock not verified" when neither the parts cache nor the offline
+      # catalog exists; the catalog is refreshed at most weekly.
+      - name: Compute weekly jlcparts catalog cache key
+        id: catalog_key
+        run: echo "week=$(date -u +%G-W%V)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache jlcparts offline catalog
+        # Shares ci.yml's key, so both jobs restore the same weekly entry
+        # instead of each downloading their own (~287 MB compressed). No
+        # restore-keys: a stale catalog must not mask a sync failure. In this
+        # root container the runner injects HOME=/github/home, so `~` here and
+        # `Path.home()` in sync-catalog both land on
+        # /github/home/.cache/kicad-tools/jlcparts.sqlite3 (verified against
+        # the board-05 job log, 2026-12-01).
+        uses: actions/cache@v6
+        with:
+          path: ~/.cache/kicad-tools/jlcparts.sqlite3
+          key: jlcparts-catalog-${{ steps.catalog_key.outputs.week }}
+
+      - name: Sync jlcparts offline catalog (stock source for --strict-preflight)
+        # Deliberately NOT ``|| true`` / continue-on-error: --strict-preflight
+        # stays strict for the test under test, so a failed sync must fail
+        # this job loudly instead of surfacing as the "Stock not verified"
+        # preflight failure this step exists to prevent.  On a cache hit this
+        # is a no-op (``sync_catalog`` skips an existing file).  Note: the
+        # catalog is an unpinned, unchecksummed third-party scrape
+        # (yaqwsx/jlcparts on GitHub Pages) of live JLC stock, so this job's
+        # pass/fail now also depends on weekly stock data, not only routing.
+        run: uv run kct parts sync-catalog
+
       - name: Build native router extension
         # uv sync does NOT build the C++ router extension; without it the
         # A* loop is 10-100x slower and multi-minute routing tests blow
@@ -195,9 +229,15 @@ jobs:
         # board-04 4L --auto-mfr-tier fixture took 342-623 s at its 5k cap (it
         # was past 4200 s at 200k after #6439), well clear of the Sunday
         # board-05 case on another worker.
+        #
+        # -rfEs (Issue #11376): -rs alone replaced pytest's default -rfE, so
+        # the "short test summary info" section listed only skips and a red
+        # run made readers scan the full FAILURES/ERRORS sections to learn
+        # which test ids broke. -rfEs lists failed, errored and skipped ids
+        # together, which is the first thing the #11367 triage needed.
         env:
           KCT_LATTICE_BOARD_GUARD: ${{ github.event.schedule == '0 9 * * 0' && '1' || '' }}
-        run: uv run pytest -n auto --dist loadscope -o addopts= --benchmark-disable --timeout=1200 --durations=25 -rs -m slow
+        run: uv run pytest -n auto --dist loadscope -o addopts= --benchmark-disable --timeout=1200 --durations=25 -rfEs -m slow
 
   # Issue #6738 (operator ruling 2026-10-16): the board 07 copper-safety DRC
   # ratchet runs here, on the schedule, instead of in ci.yml. ci.yml's
