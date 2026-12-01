@@ -655,6 +655,267 @@ class TestNumberedLandPatternLimitCoverage:
         )
 
 
+class TestNumberedLandPatternEdgeBudget:
+    """The derived per-edge budget on numbered lands: origins, unmeasured lands and the board aggregate (Issue #11274)."""
+
+    # The SOT-23-5 control's tightest margins are all 0.020 mm on the project block:
+    # widths 0.53 vs >= 0.51 and the 0.42 mm gaps vs >= 0.40, i.e. 0.010 mm per edge.
+    _CONTROL_BUDGET = {
+        "basis": "derived_design_budget",
+        "status": "pass",
+        "max_edge_allowance_mm": 0.01,
+        "limiting": [
+            {"feature": f"pad {n} width", "bound": "min", "limit_mm": 0.51, "origin": "project"}
+            for n in "12345"
+        ]
+        + [
+            {"feature": "gap 1-2", "bound": "min", "limit_mm": 0.40, "origin": "project"},
+            {"feature": "gap 2-3", "bound": "min", "limit_mm": 0.40, "origin": "project"},
+        ],
+        "failed": [],
+        "reason": None,
+    }
+
+    def test_limiting_entries_carry_their_origin_when_a_drawing_max_and_a_project_min_tie(
+        self, tmp_path
+    ):
+        """A 0.55 mm drawing ceiling and the 0.51 mm project floor both leave 0.020 mm on the 0.53 mm lands."""
+        result = _run(
+            tmp_path,
+            _yaml(
+                drawing={
+                    "land_width": {"max_mm": 0.55},
+                    "adjacent_gap": {"min_mm": 0.35},
+                },
+                project={
+                    "land_width": {"min_mm": 0.51},
+                    "adjacent_gap": {"min_mm": 0.40},
+                },
+            ),
+        )
+
+        assert result.status == "OK"
+        finding = _one(result)
+        assert finding["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "status": "pass",
+            "max_edge_allowance_mm": 0.01,
+            "limiting": [
+                {"feature": f"pad {n} width", "bound": "max", "limit_mm": 0.55, "origin": "drawing"}
+                for n in "12345"
+            ]
+            + self._CONTROL_BUDGET["limiting"],
+            "failed": [],
+            "reason": None,
+        }
+        assert result.data["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "max_edge_allowance_mm": 0.01,
+            "limiting_references": ["U3"],
+            "failed_references": [],
+            "unassessed_references": [],
+        }
+        (line,) = result.details.splitlines()[:1]
+        assert (
+            "; edge budget: <= 0.0100 mm per edge (derived design budget, not a fabricator "
+            "capability) limited by pad 1 width <= 0.5500 mm (drawing), pad 2 width <= 0.5500 mm "
+            "(drawing), pad 3 width <= 0.5500 mm (drawing), pad 4 width <= 0.5500 mm (drawing), "
+            "pad 5 width <= 0.5500 mm (drawing), pad 1 width >= 0.5100 mm (project), "
+            "pad 2 width >= 0.5100 mm (project), pad 3 width >= 0.5100 mm (project), "
+            "pad 4 width >= 0.5100 mm (project), pad 5 width >= 0.5100 mm (project), "
+            "gap 1-2 >= 0.4000 mm (project), gap 2-3 >= 0.4000 mm (project); "
+            "artwork within drawing limits: pass "
+            "(worst pad 1 width 0.5300 mm vs <= 0.5500 mm, margin +0.0200 mm); "
+        ) in line
+        assert line.endswith("5 numbered pad(s) match")
+
+    @pytest.mark.parametrize("allowance", [None, 0.01, 0.02])
+    def test_edge_budget_is_independent_of_a_declared_allowance(self, tmp_path, allowance):
+        """0.01 mm per edge finishes exactly on the project minima and 0.02 mm breaches them; the budget is fixed."""
+        result = _run(tmp_path, _yaml(allowance=allowance))
+
+        finding = _one(result)
+        assert finding["edge_budget"] == self._CONTROL_BUDGET
+        if allowance is None:
+            assert "finished" not in finding["checks"]
+        else:
+            assert finding["checks"]["finished"]["status"] == (
+                "pass" if allowance == 0.01 else "fail"
+            )
+        # The proposed tolerance exceeding the budget fails the finding, never the budget itself.
+        assert result.data["edge_budget"]["max_edge_allowance_mm"] == 0.01
+        assert result.data["edge_budget"]["limiting_references"] == ["U3"]
+
+    def test_an_unmeasurable_land_leaves_the_budget_unassessed_with_the_artwork_reason(
+        self, tmp_path
+    ):
+        """A 45-degree pin 4 has no box: the budget is never derived from the four lands that were measured."""
+        pads = [
+            p.replace("(at 1.4 0.95)", "(at 1.4 0.95 45)") if p.startswith('(pad "4"') else p
+            for p in _pads()
+        ]
+        result = _run(tmp_path, _yaml(), footprints=[{"ref": "U3", "pads": pads}])
+
+        assert result.status == "WARN"
+        finding = _one(result)
+        artwork = finding["checks"]["artwork"]
+        assert artwork["status"] == "unassessed"
+        assert finding["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "status": "unassessed",
+            "max_edge_allowance_mm": None,
+            "limiting": [],
+            "failed": [],
+            "reason": artwork["reason"],
+        }
+        assert finding["edge_budget"]["reason"] == (
+            "land limits cannot be fully measured: pad 4 is rotated 45.00 deg in the "
+            "footprint frame; only 90-degree multiples are assessed"
+        )
+        assert result.data["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "max_edge_allowance_mm": None,
+            "limiting_references": [],
+            "failed_references": [],
+            "unassessed_references": ["U3"],
+        }
+        assert (
+            "edge budget unassessed: land limits cannot be fully measured: "
+            "pad 4 is rotated 45.00 deg"
+        ) in result.details
+
+    def test_a_declared_gap_with_no_facing_lands_leaves_the_budget_unassessed(self, tmp_path):
+        """One land under an ``adjacent_gap`` limit has nothing to measure; with only a width limit it has."""
+        x, y = LANDS["1"]
+        single = [base._smd_chip_pad("1", x, y, 1.10, 0.53)]
+        pads = {"1": _sot23_5_pads()["1"]}
+        result = _run(
+            tmp_path,
+            _yaml(
+                drawing={"land_width": {"min_mm": 0.30, "max_mm": 0.60}},
+                project={"adjacent_gap": {"min_mm": 0.35, "max_mm": 2.0}},
+                pads=pads,
+            ),
+            footprints=[{"ref": "U3", "pads": single}],
+        )
+
+        finding = _one(result)
+        assert finding["edge_budget"]["status"] == "unassessed"
+        assert finding["edge_budget"]["max_edge_allowance_mm"] is None
+        assert finding["edge_budget"]["reason"] == (
+            "land limits cannot be fully measured: adjacent_gap is declared but no two lands "
+            "face each other"
+        )
+        assert result.data["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "max_edge_allowance_mm": None,
+            "limiting_references": [],
+            "failed_references": [],
+            "unassessed_references": ["U3"],
+        }
+
+        # 0.53 mm under the 0.60 mm drawing ceiling: 0.070 mm, i.e. 0.035 mm per edge.
+        result = _run(
+            tmp_path,
+            _yaml(
+                drawing={"land_width": {"min_mm": 0.30, "max_mm": 0.60}}, project=None, pads=pads
+            ),
+            footprints=[{"ref": "U3", "pads": single}],
+        )
+        finding = _one(result)
+        assert finding["status"] == "pass"
+        assert finding["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "status": "pass",
+            "max_edge_allowance_mm": 0.035,
+            "limiting": [
+                {"feature": "pad 1 width", "bound": "max", "limit_mm": 0.60, "origin": "drawing"}
+            ],
+            "failed": [],
+            "reason": None,
+        }
+        assert result.data["edge_budget"]["max_edge_allowance_mm"] == 0.035
+
+    def test_an_out_of_window_land_fails_the_budget_and_names_each_feature_with_its_origin(
+        self, tmp_path
+    ):
+        """0.31 mm lands miss the drawing's 0.32 mm floor while clearing the project's 0.30 mm one."""
+        result = _run(
+            tmp_path,
+            _yaml(
+                drawing={"land_width": {"min_mm": 0.32, "max_mm": 0.60}},
+                project={"land_width": {"min_mm": 0.30, "max_mm": 0.60}},
+            ),
+            footprints=[{"ref": "U3", "pads": _pads(**dict.fromkeys(LANDS, (1.10, 0.31)))}],
+        )
+
+        assert result.status == "FAIL"
+        finding = _one(result)
+        assert finding["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "status": "fail",
+            "max_edge_allowance_mm": None,
+            "limiting": [],
+            "failed": [
+                {"feature": f"pad {n} width", "bound": "min", "limit_mm": 0.32, "origin": "drawing"}
+                for n in "12345"
+            ],
+            "reason": (
+                "nominal artwork lies outside its declared limits: pad 1 width, pad 2 width, "
+                "pad 3 width, pad 4 width, pad 5 width"
+            ),
+        }
+        assert result.data["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "max_edge_allowance_mm": None,
+            "limiting_references": [],
+            "failed_references": ["U3"],
+            "unassessed_references": [],
+        }
+        assert (
+            "edge budget: none (nominal artwork outside its declared limits: "
+            "pad 1 width >= 0.3200 mm (drawing), pad 2 width >= 0.3200 mm (drawing), "
+            "pad 3 width >= 0.3200 mm (drawing), pad 4 width >= 0.3200 mm (drawing), "
+            "pad 5 width >= 0.3200 mm (drawing))"
+        ) in result.details
+
+    def test_board_budget_takes_the_tightest_placement_and_names_it(self, tmp_path):
+        """U5's 0.52 mm lands clear the project floor by 0.010 mm: half the budget of U3 and U4."""
+        result = _run(
+            tmp_path,
+            _yaml(ref="U3") + _yaml(ref="U4") + _yaml(ref="U5"),
+            footprints=[
+                {"ref": "U3", "pads": _pads()},
+                {"ref": "U4", "pads": _pads()},
+                {"ref": "U5", "pads": _pads(**dict.fromkeys(LANDS, (1.10, 0.52)))},
+            ],
+        )
+
+        by_ref = base._by_reference(result)
+        assert by_ref["U3"]["edge_budget"] == self._CONTROL_BUDGET
+        assert by_ref["U4"]["edge_budget"] == self._CONTROL_BUDGET
+        assert by_ref["U5"]["edge_budget"]["max_edge_allowance_mm"] == 0.005
+        assert by_ref["U5"]["edge_budget"]["limiting"] == [
+            {"feature": f"pad {n} width", "bound": "min", "limit_mm": 0.51, "origin": "project"}
+            for n in "12345"
+        ]
+        assert result.data["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "max_edge_allowance_mm": 0.005,
+            "limiting_references": ["U5"],
+            "failed_references": [],
+            "unassessed_references": [],
+        }
+
+    def test_a_declaration_without_limits_emits_no_edge_budget(self, tmp_path):
+        result = _run(tmp_path, _yaml(drawing=None, project=None))
+
+        finding = _one(result)
+        assert "edge_budget" not in finding
+        assert "edge_budget" not in result.data
+        assert "edge budget" not in result.details
+
+
 @pytest.mark.parametrize("allowance,project_margin", [(0.01, 0.0), (0.02, -0.02)])
 def test_numbered_lands_use_only_the_sourced_bounds(tmp_path, allowance, project_margin):
     drawing = {

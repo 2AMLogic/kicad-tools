@@ -124,6 +124,20 @@ The `assembly_smd_land_pattern` result then reports three distinct things per co
 
 `fab_edge_allowance_mm` is the most each copper edge may move, inward or outward, during fabrication. It is the engineer's board-order assumption until the supplier accepts it, so the finished-copper result is labelled conditional and never replaces the artwork result. With 0.0254 mm per edge the R23 width finishes between 2.4992 and 2.6008 mm and misses the 2.50 mm limit by 0.0008 mm; corrected 2.60 mm artwork finishes between 2.5492 and 2.6508 mm with 0.0492 mm to spare. Verify finished copper on the physical boards according to the order's inspection requirements. [UNI-ROYAL 2010 land pattern, section 8](https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf#page=5)
 
+### The derived per-edge budget
+
+Before any tolerance is quoted, the artwork's own margins already say how far each copper edge can move. Every finding that declares limits carries an `edge_budget` record, computed from the artwork result alone: the smallest margin over every limited feature, halved, because a symmetric per-edge allowance moves a measured dimension by twice itself. The record names every feature tied at that minimum with its bound and limit, and is labelled `derived_design_budget`.
+
+Take two 0.625 x 0.800 mm lands on 1.500 mm centres against a 0.85-0.95 mm inner gap, 0.60-0.70 mm land depths, 0.75-0.85 mm widths and a 2.05-2.15 mm outer span. The plotted gap is 0.875 mm and the span 2.125 mm, so each depth minimum, the gap minimum and the span maximum all leave 0.025 mm: the budget is 0.0125 mm per edge, limited jointly by all four, and the width never limits. Declaring `fab_edge_allowance_mm: 0.0125` passes the conditional finished-copper check exactly; `0.025` fails it. The `details` line states the same thing: `edge budget: <= 0.0125 mm per edge (derived design budget, not a fabricator capability) limited by pad 1 depth_mm >= 0.6000 mm, pad 2 depth_mm >= 0.6000 mm, inner_gap_mm >= 0.8500 mm, outer_span_mm <= 2.1500 mm`.
+
+Three concepts stay apart:
+
+- **Derived budget** (`edge_budget`): what the plotted artwork tolerates, from the declared limits. An engineer's figure; it exists whether or not an allowance is declared and never changes when one is.
+- **Proposed order tolerance** (`fab_edge_allowance_mm` and the conditional `finished` result): the allowance you intend to put on the order, checked against the limits until the supplier accepts it.
+- **Supplier-accepted process**: what the fabricator commits to. Nothing in this check models or establishes it, and the budget text says so on every line.
+
+A site whose nominal artwork already lies outside a window has no budget: `edge_budget.status` is `fail`, `max_edge_allowance_mm` is `null` and `failed` names the features. A site whose limits cannot be fully measured, because a declared land is missing or unmeasurable or an `adjacent_gap` has no facing pair, is `unassessed` with the reason; a budget is never reported from the features that were measured. Numbered declarations report the `origin` (`drawing` or `project`) of every limiting or failed feature. At board level `data.edge_budget` gives the smallest budget over every passing site with `limiting_references`, and is `null` whenever any site fails or is unassessed, with `failed_references` and `unassessed_references` saying which. A declaration without limits emits no `edge_budget` at all.
+
 ### Numbered lands and finished copper
 
 A numbered `pads` declaration can set a minimum, a maximum, or both for each dimension. `land_width` and `land_length` measure the shorter and longer extents of each land’s bounding box. `adjacent_gap` measures the distance between facing edges with an unobstructed stretch longer than 0.001 mm. A land can screen off all or part of an edge. The same rule applies to the nominal declaration and the placed copper.

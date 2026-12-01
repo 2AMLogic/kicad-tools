@@ -10,6 +10,7 @@ from kicad_tools.export.preflight import (
     PreflightChecker,
     PreflightConfig,
     PreflightResult,
+    _smd_edge_budget,
 )
 
 # ---------------------------------------------------------------------------
@@ -5523,6 +5524,398 @@ class TestPreflightSmdDrawingLimits:
             "failed": 1,
             "unassessed": 1,
         }
+
+
+# ---------------------------------------------------------------------------
+# PreflightChecker -- the derived finished-copper edge budget (Issue #11274)
+# ---------------------------------------------------------------------------
+
+# The issue's reproducible pair: two 0.625 x 0.800 mm rect lands on 1.500 mm
+# centres give a 0.875 mm inner gap and a 2.125 mm outer span.  Every binding
+# window edge is 0.025 mm from the plotted artwork (depth and gap minima, span
+# maximum), so the artwork tolerates 0.0125 mm per edge; the 0.800 mm width
+# sits 0.050 mm inside its window and never limits.
+_BOUNDARY_MPN = "0603-boundary-fixture"
+_BOUNDARY_SOURCE = "UNI-ROYAL 0603 land pattern, section 8"
+_BOUNDARY_LIMITS = {
+    "pad_depth": (0.60, 0.70),
+    "pad_width": (0.75, 0.85),
+    "inner_gap": (0.85, 0.95),
+    "outer_span": (2.05, 2.15),
+}
+_BOUNDARY_ENTRY = {
+    "basis": "derived_design_budget",
+    "status": "pass",
+    "max_edge_allowance_mm": 0.0125,
+    "limiting": [
+        {"feature": "pad 1 depth_mm", "bound": "min", "limit_mm": 0.60},
+        {"feature": "pad 2 depth_mm", "bound": "min", "limit_mm": 0.60},
+        {"feature": "inner_gap_mm", "bound": "min", "limit_mm": 0.85},
+        {"feature": "outer_span_mm", "bound": "max", "limit_mm": 2.15},
+    ],
+    "failed": [],
+    "reason": None,
+}
+_BOUNDARY_SEGMENT = (
+    "edge budget: <= 0.0125 mm per edge (derived design budget, not a fabricator "
+    "capability) limited by pad 1 depth_mm >= 0.6000 mm, pad 2 depth_mm >= 0.6000 mm, "
+    "inner_gap_mm >= 0.8500 mm, outer_span_mm <= 2.1500 mm"
+)
+
+
+def _boundary_yaml(ref: str, *, allowance: tuple[float, str] | None = None, limits=None) -> str:
+    """One ``bom_entries`` row declaring the boundary pair, with or without an allowance."""
+    return _limited_land_pattern_yaml(
+        ref,
+        _BOUNDARY_MPN,
+        depth=0.625,
+        width=0.800,
+        pitch=1.500,
+        source=_BOUNDARY_SOURCE,
+        limits=_BOUNDARY_LIMITS if limits is None else limits,
+        allowance=allowance,
+    )
+
+
+class TestPreflightSmdEdgeBudget:
+    """The per-edge budget the artwork's own margins support, before any allowance is declared (Issue #11274)."""
+
+    def test_boundary_artwork_derives_the_budget_with_no_allowance_declared(self, tmp_path):
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500)}]
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1"))
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "OK"
+        (finding,) = result.data["components"]
+        assert finding["status"] == "pass"
+        assert finding["artwork"]["status"] == "pass"
+        assert "finished" not in finding
+        assert "fab_edge_allowance_mm" not in finding["expected"]
+        assert finding["edge_budget"] == _BOUNDARY_ENTRY
+        assert "width_mm" not in {entry["feature"] for entry in finding["edge_budget"]["limiting"]}
+        assert result.data["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "max_edge_allowance_mm": 0.0125,
+            "limiting_references": ["R1"],
+            "failed_references": [],
+            "unassessed_references": [],
+        }
+        (line,) = result.details.splitlines()[:1]
+        assert line == (
+            f"R1 [{_BOUNDARY_MPN}]: pass per '{_BOUNDARY_SOURCE}'; "
+            "expected rect 0.625 x 0.800 mm, pitch 1.500 mm, outer span 2.125 mm; "
+            "measured pad 1 rect 0.625 x 0.800 mm, pad 2 rect 0.625 x 0.800 mm, "
+            "pitch 1.500 mm, outer span 2.125 mm; "
+            f"{_BOUNDARY_SEGMENT}; "
+            "nominal drawing fit: pass; "
+            "artwork within drawing limits: pass "
+            "(worst pad 1 depth_mm 0.6250 mm vs >= 0.6000 mm, margin +0.0250 mm)"
+        )
+        assert "finished copper" not in line
+
+    @pytest.mark.parametrize(
+        ("allowance", "finding_status", "result_status"),
+        [(0.0125, "pass", "OK"), (0.025, "fail", "FAIL")],
+    )
+    def test_the_derived_budget_is_the_boundary_of_the_conditional_finished_check(
+        self, tmp_path, allowance, finding_status, result_status
+    ):
+        """+/-0.0125 mm per edge lands exactly on the inclusive limits; +/-0.025 mm breaches all four."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500)}]
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1", allowance=(allowance, "Assumption")))
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == result_status
+        (finding,) = result.data["components"]
+        assert finding["status"] == finding_status
+        assert finding["finished"]["status"] == finding_status
+        # The budget is a property of the artwork: the declared allowance never changes it.
+        assert finding["edge_budget"] == _BOUNDARY_ENTRY
+        assert result.data["edge_budget"]["max_edge_allowance_mm"] == 0.0125
+        assert _BOUNDARY_SEGMENT in result.details.splitlines()[0]
+        if finding_status == "pass":
+            for feature in ("pad 1 depth_mm", "pad 2 depth_mm", "inner_gap_mm", "outer_span_mm"):
+                assert self._feature(finding["finished"], feature)["margin_mm"] == 0.0
+        else:
+            assert finding["mismatched_fields"] == [
+                "pad 1 depth_mm (finished)",
+                "pad 2 depth_mm (finished)",
+                "inner_gap_mm (finished)",
+                "outer_span_mm (finished)",
+            ]
+
+    @staticmethod
+    def _feature(check: dict, feature: str) -> dict:
+        (record,) = [r for r in check["features"] if r["feature"] == feature]
+        return record
+
+    def test_unequal_lands_name_the_one_depth_that_limits(self, tmp_path):
+        """A 0.650 mm pad 2 clears both depth bounds by 0.050 mm; only pad 1's 0.025 mm remains."""
+        limits = {
+            "pad_depth": (0.60, 0.70),
+            "pad_width": (0.75, 0.85),
+            "inner_gap": (0.80, 0.95),
+            "outer_span": (2.05, 2.20),
+        }
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [{"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500, pad2_size=(0.650, 0.800))}],
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1", limits=limits))
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "OK"
+        (finding,) = result.data["components"]
+        assert finding["status"] == "pass"
+        # gap 0.8625 and span 2.1375 come from the two actual lands and clear by 0.0625 mm.
+        assert self._feature(finding["artwork"], "inner_gap_mm")["margin_mm"] == 0.0625
+        assert self._feature(finding["artwork"], "outer_span_mm")["margin_mm"] == 0.0625
+        assert self._feature(finding["artwork"], "pad 2 depth_mm")["margin_mm"] == 0.05
+        budget = finding["edge_budget"]
+        assert budget["status"] == "pass" and budget["max_edge_allowance_mm"] == 0.0125
+        assert budget["limiting"] == [
+            {"feature": "pad 1 depth_mm", "bound": "min", "limit_mm": 0.60}
+        ]
+        assert "limited by pad 1 depth_mm >= 0.6000 mm;" in result.details
+
+    def test_a_nominal_out_of_window_site_has_no_budget_and_withholds_the_board_budget(
+        self, tmp_path
+    ):
+        """R2's 0.59 mm lands sit under the 0.60 mm depth minimum: no negative budget, no board budget."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500)},
+                {"ref": "R2", "pads": _chip_pads(0.59, 0.800, 1.500)},
+                {"ref": "R3", "pads": _chip_pads(0.625, 0.800, 1.500)},
+            ],
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1-R3"))
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "FAIL"
+        assert result.message == "SMD land pattern mismatch on 1 component(s): R2"
+        by_ref = _by_reference(result)
+        assert by_ref["R1"]["edge_budget"] == _BOUNDARY_ENTRY
+        assert by_ref["R3"]["edge_budget"] == _BOUNDARY_ENTRY
+        r2 = by_ref["R2"]
+        assert r2["status"] == "fail"
+        assert r2["mismatched_fields"] == ["pad 1 depth_mm (artwork)", "pad 2 depth_mm (artwork)"]
+        assert r2["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "status": "fail",
+            "max_edge_allowance_mm": None,
+            "limiting": [],
+            "failed": [
+                {"feature": "pad 1 depth_mm", "bound": "min", "limit_mm": 0.60},
+                {"feature": "pad 2 depth_mm", "bound": "min", "limit_mm": 0.60},
+            ],
+            "reason": "nominal artwork lies outside its declared limits: pad 1 depth_mm, pad 2 depth_mm",
+        }
+        assert result.data["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "max_edge_allowance_mm": None,
+            "limiting_references": [],
+            "failed_references": ["R2"],
+            "unassessed_references": [],
+        }
+        (r2_line,) = [line for line in result.details.splitlines() if line.startswith("R2 ")]
+        assert (
+            "edge budget: none (nominal artwork outside its declared limits: "
+            "pad 1 depth_mm >= 0.6000 mm, pad 2 depth_mm >= 0.6000 mm); "
+            "nominal drawing fit: fail (pad 1 depth_mm, pad 2 depth_mm, outer_span_mm); "
+            "artwork within drawing limits: fail (pad 1 depth_mm 0.5900 mm vs >= 0.6000 mm, "
+            "margin -0.0100 mm; pad 2 depth_mm 0.5900 mm vs >= 0.6000 mm, margin -0.0100 mm)"
+        ) in r2_line
+        (r1_line,) = [line for line in result.details.splitlines() if line.startswith("R1 ")]
+        assert _BOUNDARY_SEGMENT in r1_line
+
+    def test_unmeasurable_artwork_leaves_the_budget_unassessed(self, tmp_path):
+        """A 45-degree land has no depth to margin: the budget is unassessed with the finding's reason."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {
+                    "ref": "R1",
+                    "pads": [
+                        _smd_chip_pad("1", -0.75, 0.0, 0.625, 0.800, rotation=45.0),
+                        _smd_chip_pad("2", 0.75, 0.0, 0.625, 0.800),
+                    ],
+                }
+            ],
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1"))
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "WARN"
+        (finding,) = result.data["components"]
+        assert finding["status"] == "unassessed"
+        assert "artwork" not in finding
+        assert finding["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "status": "unassessed",
+            "max_edge_allowance_mm": None,
+            "limiting": [],
+            "failed": [],
+            "reason": finding["reason"],
+        }
+        assert "not axis-aligned" in finding["edge_budget"]["reason"]
+        assert result.data["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "max_edge_allowance_mm": None,
+            "limiting_references": [],
+            "failed_references": [],
+            "unassessed_references": ["R1"],
+        }
+
+    def test_board_budget_takes_the_tightest_placement_and_names_every_reference_tied(
+        self, tmp_path
+    ):
+        """R3 and R4 plot 0.760 mm widths, 0.010 mm inside the window: they set the board budget."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500)},
+                {"ref": "R2", "pads": _chip_pads(0.625, 0.800, 1.500)},
+                {"ref": "R3", "pads": _chip_pads(0.625, 0.760, 1.500)},
+                {"ref": "R4", "pads": _chip_pads(0.625, 0.760, 1.500)},
+            ],
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1-R4"))
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "OK"
+        by_ref = _by_reference(result)
+        for ref in ("R3", "R4"):
+            assert by_ref[ref]["status"] == "pass"
+            # The nominal 0.800 mm width still mismatches, but the dimension is limited.
+            assert by_ref[ref]["nominal"]["mismatched_fields"] == [
+                "pad 1 width_mm",
+                "pad 2 width_mm",
+            ]
+            assert by_ref[ref]["edge_budget"]["max_edge_allowance_mm"] == 0.005
+            assert by_ref[ref]["edge_budget"]["limiting"] == [
+                {"feature": "pad 1 width_mm", "bound": "min", "limit_mm": 0.75},
+                {"feature": "pad 2 width_mm", "bound": "min", "limit_mm": 0.75},
+            ]
+        assert result.data["edge_budget"] == {
+            "basis": "derived_design_budget",
+            "max_edge_allowance_mm": 0.005,
+            "limiting_references": ["R3", "R4"],
+            "failed_references": [],
+            "unassessed_references": [],
+        }
+
+    def test_a_feature_exactly_on_its_bound_leaves_a_zero_budget(self, tmp_path):
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "R1", "pads": _chip_pads(0.625, 0.750, 1.500)}]
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1"))
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "OK"
+        (finding,) = result.data["components"]
+        assert self._feature(finding["artwork"], "pad 1 width_mm")["margin_mm"] == 0.0
+        budget = finding["edge_budget"]
+        assert budget["status"] == "pass" and budget["max_edge_allowance_mm"] == 0.0
+        assert budget["limiting"] == [
+            {"feature": "pad 1 width_mm", "bound": "min", "limit_mm": 0.75},
+            {"feature": "pad 2 width_mm", "bound": "min", "limit_mm": 0.75},
+        ]
+        assert result.data["edge_budget"]["max_edge_allowance_mm"] == 0.0
+        assert "edge budget: <= 0.0000 mm per edge (derived design budget" in result.details
+
+    @pytest.mark.parametrize(
+        ("layer", "rotation"), [("F.Cu", 0), ("F.Cu", 90), ("B.Cu", 0), ("B.Cu", 90)]
+    )
+    def test_edge_budget_is_invariant_to_rotation_and_back_flip(self, tmp_path, layer, rotation):
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {
+                    "ref": "R1",
+                    "layer": layer,
+                    "rotation": rotation,
+                    "pads": _chip_pads(0.625, 0.800, 1.500, rotation=rotation, side=layer[0]),
+                },
+                {"ref": "R2", "pads": _chip_pads(0.625, 0.800, 1.500)},
+            ],
+        )
+        _write_lead_spec(tmp_path, _boundary_yaml("R1-R2"))
+
+        result = _run_smd_land_pattern(pcb)
+
+        by_ref = _by_reference(result)
+        assert by_ref["R1"]["edge_budget"] == _BOUNDARY_ENTRY
+        assert by_ref["R2"]["edge_budget"] == _BOUNDARY_ENTRY
+        assert result.data["edge_budget"]["limiting_references"] == ["R1", "R2"]
+
+    def test_a_nominal_only_pattern_emits_no_edge_budget(self, tmp_path):
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "R1", "pads": _chip_pads(0.625, 0.800, 1.500)}]
+        )
+        _write_lead_spec(
+            tmp_path,
+            _limited_land_pattern_yaml(
+                "R1",
+                _BOUNDARY_MPN,
+                depth=0.625,
+                width=0.800,
+                pitch=1.500,
+                source=_BOUNDARY_SOURCE,
+                limits=None,
+            ),
+        )
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "OK"
+        (finding,) = result.data["components"]
+        assert finding["status"] == "pass"
+        assert "edge_budget" not in finding
+        assert "edge_budget" not in result.data
+        assert "edge budget" not in result.details
+
+    def test_a_min_bound_at_or_below_zero_cannot_bind(self):
+        """The span is floored at zero, so a ``min`` bound of 0 mm never constrains an edge."""
+        artwork = {
+            "status": "pass",
+            "features": [
+                {
+                    "feature": "gap 1-2",
+                    "status": "pass",
+                    "bound": "min",
+                    "limit_mm": 0.0,
+                    "margin_mm": 0.5,
+                },
+                {
+                    "feature": "pad 1 width",
+                    "status": "pass",
+                    "bound": "max",
+                    "limit_mm": 0.60,
+                    "margin_mm": 0.02,
+                },
+            ],
+        }
+        budget = _smd_edge_budget(artwork)
+        assert budget["status"] == "pass" and budget["max_edge_allowance_mm"] == 0.01
+        assert budget["limiting"] == [{"feature": "pad 1 width", "bound": "max", "limit_mm": 0.60}]
+
+        only_unbindable = {"status": "pass", "features": [artwork["features"][0]]}
+        budget = _smd_edge_budget(only_unbindable)
+        assert budget["status"] == "unassessed" and budget["max_edge_allowance_mm"] is None
+        assert budget["reason"] == "no declared limit can constrain a copper edge"
 
 
 # ---------------------------------------------------------------------------
