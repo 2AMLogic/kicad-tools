@@ -1102,14 +1102,23 @@ def _reroute_pad_run(
         and s.layer == layer
         and (_near(s.start, far) or _near(s.end, far))
     ]
-    orphan = (
-        held[0]
-        if len(held) == 1
-        and not any(v.net_number == net_number and _near(v.position, far) for v in trial.vias)
-        # A far end on a same-net pad is held by that pad, not by the approach.
-        and not (own_land is not None and own_land.covers(Point(far)))
-        else None
-    )
+    orphan = held[0] if len(held) == 1 else None
+    if orphan is not None:
+        # A far end on a same-net pad is held by that pad, not by the approach,
+        # and so is one a same-net via meets: KiCad joins a track end and a via
+        # when either one's anchor lies in the other's copper, so a via beside
+        # the end holds it as well as one centred on it (Board 03, #11071).
+        end_cap = Point(far).buffer(orphan.width / 2)
+        if (own_land is not None and own_land.covers(Point(far))) or any(
+            v.net_number == net_number
+            and layer in v.layers
+            and (
+                Point(v.position).buffer(v.size / 2).covers(Point(far))
+                or end_cap.covers(Point(v.position))
+            )
+            for v in trial.vias
+        ):
+            orphan = None
 
     def search(site: tuple, digits: int, floored: bool) -> tuple[Any, list, bool]:
         """One approach to ``site``, the tracks it would run beside, and whether it strands ``orphan``."""
