@@ -648,8 +648,10 @@ def translate_sidecar_wires(
 
     Only the sheet-absolute coordinate points move: ``leg_start``,
     ``leg_end``, ``anchors`` and, on parallel-copy records, ``polyline``,
-    ``copy_segments[].start/.end`` and ``stitch_vias``. Lengths, gauges, nets
-    and every other field are translation-invariant and copied unchanged.
+    ``copy_segments[].start/.end`` and ``stitch_vias``; the ``contact`` points
+    and ``tail.points`` of a declared solder land (Issue #11294) move with
+    them. Lengths, gauges, nets and every other field are
+    translation-invariant and copied unchanged.
     The input is not modified; the result is re-sorted like every sidecar
     write.
     """
@@ -671,8 +673,43 @@ def translate_sidecar_wires(
                 }
                 for seg in wire["copy_segments"]
             ]
+        if isinstance(wire.get("lands"), list):
+            # A declared solder land's contact boundary and physical tail are
+            # sheet-absolute too (Issue #11294); an entry that is not an
+            # object, or whose points are malformed, is carried as written for
+            # the reader to report rather than guessed at.
+            moved["lands"] = [_shift_land(land, dx_mm, dy_mm) for land in wire["lands"]]
         out.append(moved)
     return sort_wires(out)
+
+
+def _shift_land(land: Any, dx_mm: float, dy_mm: float) -> Any:
+    """One ``lands`` entry moved by (``dx_mm``, ``dy_mm``), as far as it is readable."""
+    if not isinstance(land, dict):
+        return land
+    moved = dict(land)
+    if isinstance(land.get("contact"), list):
+        moved["contact"] = [_shift_point_or_same(p, dx_mm, dy_mm) for p in land["contact"]]
+    tail = land.get("tail")
+    if isinstance(tail, dict) and isinstance(tail.get("points"), list):
+        moved["tail"] = {
+            **tail,
+            "points": [_shift_point_or_same(p, dx_mm, dy_mm) for p in tail["points"]],
+        }
+    return moved
+
+
+def _shift_point_or_same(point: Any, dx_mm: float, dy_mm: float) -> Any:
+    """``point`` moved by (``dx_mm``, ``dy_mm``) when it is an ``{x, y}`` object, else as is."""
+    if (
+        not isinstance(point, dict)
+        or isinstance(point.get("x"), bool)
+        or isinstance(point.get("y"), bool)
+        or not isinstance(point.get("x"), (int, float))
+        or not isinstance(point.get("y"), (int, float))
+    ):
+        return point
+    return _shift_pt(point, dx_mm, dy_mm)
 
 
 def render_sidecar(wires: list[dict[str, Any]]) -> str:
