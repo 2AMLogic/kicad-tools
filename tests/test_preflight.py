@@ -6816,6 +6816,34 @@ class TestPreflightERC:
         )
         assert checker._check_erc().status == "OK"
 
+    # -- Issue #11225: exclusions in a text report -------------------------------
+
+    @pytest.mark.parametrize(
+        ("severity_line", "status", "message"),
+        [
+            ("    ; error (excluded)", "OK", "ERC: 0 errors, 0 warnings"),
+            ("    ; warning (excluded)", "OK", "ERC: 0 errors, 0 warnings"),
+            ("    ; error", "FAIL", "ERC has 1 error(s)"),
+            ("    ; warning", "WARN", "ERC passed with 1 warning(s)"),
+        ],
+    )
+    def test_text_report_exclusions(self, tmp_path, severity_line, status, message):
+        """kicad-cli marks an excluded entry by suffixing its severity line."""
+        report = tmp_path / "erc_report.rpt"
+        report.write_text(
+            "ERC report (2026-12-01T02:53:33, Encoding UTF8)\n"
+            "Report includes: Errors, Warnings, Exclusions\n"
+            "\n"
+            "***** Sheet /\n"
+            "[footprint_link_issues]: Footprint link issue\n"
+            f"{severity_line}\n"
+            "    @(25.40 mm, 160.02 mm): Symbol J1 [Conn_01x02]\n"
+        )
+
+        result = self._erc(tmp_path, "board.kicad_sch", report)
+
+        assert (result.status, result.message) == (status, message), result
+
 
 # ---------------------------------------------------------------------------
 # PreflightChecker -- BOM/PCB match severity
