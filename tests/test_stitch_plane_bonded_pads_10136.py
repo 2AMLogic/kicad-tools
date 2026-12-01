@@ -18,6 +18,7 @@ import shutil
 import subprocess
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
@@ -35,7 +36,7 @@ _BARE_SEGMENT = re.compile(
 )
 
 
-@pytest.fixture
+@pytest.fixture(scope="session")
 def native_cli():
     cli = find_kicad_cli()
     if cli is None:
@@ -106,6 +107,34 @@ def refill(board: Path, cli: str) -> dict:
     return json.loads(report.read_text())
 
 
+@dataclass(frozen=True)
+class PrefilledBoard:
+    """The default board as one native refill left it, with that refill's DRC report."""
+
+    board: Path
+    report: dict
+
+    def copy_to(self, directory: Path) -> Path:
+        """Hand one case the whole refill directory to edit, not the shared copy."""
+        shutil.copytree(self.board.parent, directory, dirs_exist_ok=True)
+        return directory / self.board.name
+
+
+@pytest.fixture(scope="session")
+def prefilled_board(tmp_path_factory, native_cli) -> PrefilledBoard:
+    """Refill the default board once; seven cases differ only in what they do next (#11415)."""
+    directory = tmp_path_factory.mktemp("prefilled")
+    board = make_board(directory)
+    report = refill(board, native_cli)
+    return PrefilledBoard(board, report)
+
+
+@pytest.fixture
+def solid_board(prefilled_board, tmp_path) -> Path:
+    """One case's writable copy of the shared prefill; its edits never reach another case."""
+    return prefilled_board.copy_to(tmp_path)
+
+
 def edit_zone(board: Path, layer: str, old: str, new: str) -> None:
     """Edit the zone on one layer, leaving its stored fill untouched.
 
@@ -142,9 +171,15 @@ def bonded_pads(result) -> dict[str, str]:
 @pytest.mark.parametrize(
     "connect", ["connect_pads yes", "connect_pads"], ids=["solid", "thermal-spokes"]
 )
-def test_pour_bond_reaching_the_plane_needs_no_stitch(tmp_path, native_cli, connect):
-    board = make_board(tmp_path, connect=connect)
-    assert refill(board, native_cli)["unconnected_items"] == []
+def test_pour_bond_reaching_the_plane_needs_no_stitch(tmp_path, native_cli, connect, request):
+    if connect == "connect_pads yes":
+        prefilled_board = request.getfixturevalue("prefilled_board")
+        board = prefilled_board.copy_to(tmp_path)
+        report = prefilled_board.report
+    else:
+        board = make_board(tmp_path, connect=connect)
+        report = refill(board, native_cli)
+    assert report["unconnected_items"] == []
     result = stitch(board)
     assert "C1.1" not in stitched_pads(result)
     assert "F.Cu" in bonded_pads(result)["C1.1"]
@@ -152,6 +187,14 @@ def test_pour_bond_reaching_the_plane_needs_no_stitch(tmp_path, native_cli, conn
     assert not result.vias_added
     assert not result.traces_added
     assert not [p for p, _ in result.pads_skipped]
+
+
+def test_solid_board_edits_leave_the_shared_prefill_untouched(solid_board, prefilled_board):
+    shared = prefilled_board.board.read_bytes()
+    assert solid_board.read_bytes() == shared
+    assert solid_board.parent != prefilled_board.board.parent
+    edit_zone(solid_board, "F.Cu", "connect_pads yes", "connect_pads no")
+    assert prefilled_board.board.read_bytes() == shared
 
 
 def test_island_pour_still_gets_a_legal_stitch(tmp_path, native_cli):
@@ -162,9 +205,8 @@ def test_island_pour_still_gets_a_legal_stitch(tmp_path, native_cli):
     assert "C1.1" not in bonded_pads(result)
 
 
-def test_forced_native_open_repair_outranks_the_bond(tmp_path, native_cli):
-    board = make_board(tmp_path)
-    refill(board, native_cli)
+def test_forced_native_open_repair_outranks_the_bond(solid_board):
+    board = solid_board
     result = stitch(board, force_pads=frozenset({"C1.1"}))
     assert stitched_pads(result) == {"C1.1"}
     assert "C1.1" not in bonded_pads(result)
@@ -177,9 +219,8 @@ def test_outline_without_fill_earns_no_skip(tmp_path, native_cli):
     assert "C1.1" not in bonded_pads(result)
 
 
-def test_stale_fill_after_outline_edit_earns_no_skip(tmp_path, native_cli):
-    board = make_board(tmp_path)
-    refill(board, native_cli)
+def test_stale_fill_after_outline_edit_earns_no_skip(solid_board):
+    board = solid_board
     assert "C1.1" in bonded_pads(stitch(board))
     # The positive outline now ends before the vias but the old fill polygons remain.
     edit_zone(board, "F.Cu", "(xy 135 105) (xy 135 115)", "(xy 115 105) (xy 115 115)")
@@ -188,9 +229,8 @@ def test_stale_fill_after_outline_edit_earns_no_skip(tmp_path, native_cli):
     assert stitched_pads(result) == {"C1.1"}
 
 
-def test_fill_overlapping_foreign_copper_is_stale(tmp_path, native_cli):
-    board = make_board(tmp_path)
-    refill(board, native_cli)
+def test_fill_overlapping_foreign_copper_is_stale(solid_board):
+    board = solid_board
     text = board.read_text().rstrip()[:-1]
     text += '(segment (start 124 112) (end 126 112) (width 0.3) (layer "F.Cu") (net "SIG")))'
     board.write_text(text)  # routed after the refill: the fill still covers it
@@ -206,9 +246,8 @@ def test_disabled_pad_connection_earns_no_skip(tmp_path, native_cli):
     assert "C1.1" not in bonded_pads(result)
 
 
-def test_stale_fill_with_pad_connection_disabled_earns_no_skip(tmp_path, native_cli):
-    board = make_board(tmp_path)
-    refill(board, native_cli)
+def test_stale_fill_with_pad_connection_disabled_earns_no_skip(solid_board):
+    board = solid_board
     edit_zone(board, "F.Cu", "connect_pads yes", "connect_pads no")  # fill left as written
     result = stitch(board)
     assert "C1.1" not in bonded_pads(result)
@@ -472,13 +511,10 @@ def test_board_cutout_cannot_hide_a_required_stitch(tmp_path, native_cli, refill
     assert board.read_bytes() == original
 
 
-def test_failed_refill_uses_the_project_copy_and_withholds_the_bond(
-    tmp_path, native_cli, monkeypatch
-):
+def test_failed_refill_uses_the_project_copy_and_withholds_the_bond(solid_board, monkeypatch):
     from kicad_tools.cli import runner
 
-    board = make_board(tmp_path)
-    refill(board, native_cli)
+    board = solid_board
     project = board.with_suffix(".kicad_pro")
     rules = board.with_suffix(".kicad_dru")
     project.write_text('{"board": {}}')
@@ -517,9 +553,8 @@ _KEEPOUT = """\t(zone
 """
 
 
-def test_pour_keepout_added_after_refill_invalidates_the_saved_bond(tmp_path, native_cli):
-    board = make_board(tmp_path)
-    refill(board, native_cli)
+def test_pour_keepout_added_after_refill_invalidates_the_saved_bond(solid_board):
+    board = solid_board
     assert "C1.1" in bonded_pads(stitch(board))
     text = board.read_text().rstrip()[:-1].rstrip() + "\n" + _KEEPOUT + ")\n"
     board.write_text(text)  # carves the surface path on the next refill; fill left stale
