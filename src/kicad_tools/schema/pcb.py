@@ -10075,6 +10075,8 @@ class PCB:
         placement_start: tuple[float, float] = (10.0, 10.0),
         placement_spacing: float = 15.0,
         columns: int = 10,
+        *,
+        schematic_path: str | Path | None = None,
     ) -> dict[str, list[str]]:
         """
         Import footprints and assign nets from a netlist.
@@ -10095,6 +10097,12 @@ class PCB:
                             relative to board origin
             placement_spacing: Spacing between footprints in mm
             columns: Number of footprints per row in the grid
+            schematic_path: Optional path to the ``.kicad_sch``/``.kicad_pro``
+                the netlist was exported from. When given, it is handed to
+                ``add_footprint`` so the project's ``fp-lib-table`` is consulted
+                before the standard KiCad library search, letting project-local
+                library nicknames (``${KIPRJMOD}/X.pretty``) resolve. Omit it
+                and only the standard library search runs (Issue #11387).
 
         Returns:
             Dictionary with statistics:
@@ -10148,6 +10156,7 @@ class PCB:
                     rotation=0.0,
                     layer="F.Cu",
                     value=value,
+                    schematic_path=schematic_path,
                 )
                 stats["footprints_added"].append(ref)
 
@@ -10229,12 +10238,14 @@ class PCB:
                 output_path=Path(tmpdir) / f"{sch.stem}-netlist.kicad_net",
             )
 
-        # Import using the netlist
+        # Import using the netlist, handing on the schematic path so
+        # project-local fp-lib-table nicknames resolve (Issue #11387).
         return self.import_from_netlist(
             netlist,
             placement_start=placement_start,
             placement_spacing=placement_spacing,
             columns=columns,
+            schematic_path=schematic_path,
         )
 
     @classmethod
