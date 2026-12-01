@@ -466,3 +466,364 @@ def test_assessment_round_trip_keeps_run_metadata():
     assessment = assess_attributed_geometry(geometry, POLICY, (), [reinforce_record()])
     restored = type(assessment).from_dict(assessment.to_dict())
     assert restored.measurements == assessment.measurements
+
+
+# ---------------------------------------------------------------- solder lands (#11294)
+#
+# A hand-formed wire ends on a paste-free rectangular land (copper and mask,
+# no paste) that a same-net trace passes through. Declared on the wire's sidecar
+# record and verified against the native inventory, the land's own routing is
+# info; undeclared, or with the declaration refuted, the ordinary error stands.
+
+LAND = box(17.7945, 15.0, 22.2055, 17.0)  # 4.411 x 2.000 mm, 8.822 mm²
+CONTROL = box(17.7945, 21.0, 22.2055, 23.0)
+TERMINAL = _disk(20.0, 8.0, 1.1)
+THROUGH_A = box(19.75, 12.0, 20.25, 19.0)  # PGND, passes through the land
+THROUGH_B = box(19.75, 20.0, 20.25, 25.0)  # PGND, passes through the control
+FOREIGN = box(13.8, 14.0, 14.2, 18.0)  # OTHER, 5 mm west of the land
+
+
+def land_declaration(**overrides):
+    declaration = {
+        "ref": "J1",
+        "pad": "2",
+        "contact": [
+            {"x": 17.7945, "y": 15.0},
+            {"x": 22.2055, "y": 15.0},
+            {"x": 22.2055, "y": 17.0},
+            {"x": 17.7945, "y": 17.0},
+        ],
+        "tail": {"points": [{"x": 20.0, "y": 16.0}, {"x": 26.0, "y": 16.0}]},
+    }
+    declaration.update(overrides)
+    return declaration
+
+
+def land_record(declarations="default", **overrides):
+    record = reinforce_record(
+        net="PGND",
+        path="PGND_BUS",
+        paths=["PGND_BUS"],
+        anchors=[{"x": 20.0, "y": 8.0}, {"x": 40.0, "y": 8.0}],
+    )
+    if declarations == "default":
+        declarations = [land_declaration()]
+    if declarations is not None:
+        record["lands"] = declarations
+    record.update(overrides)
+    return record
+
+
+def land_geometry(variant=None):
+    """The land board: a plated terminal, the land, an undeclared control, routing."""
+    from kicad_tools.validate.mask_copper_geometry import AttributedMaskGeometry
+    from kicad_tools.validate.mask_export_geometry import ExportedMaskGeometry
+
+    land_mask, land_copper, land_net = LAND, LAND, "PGND"
+    land_paste = []
+    foreign = FOREIGN
+    extra = []
+    if variant == "widen":
+        land_mask = box(17.6, 14.8, 22.4, 17.2)
+    elif variant == "backing":
+        land_copper = box(18.0, 15.2, 22.0, 16.8)
+    elif variant == "foreign_under":
+        extra.append(("segment", "OTHER", {"F.Cu": box(18.5, 15.5, 19.5, 16.5)}, None, None, None))
+    elif variant == "foreign_close":
+        foreign = box(26.7, 14.0, 26.9, 18.0)
+    elif variant == "bridge":
+        extra.append(("gr_line", "", {"F.Mask": box(22.2055, 15.5, 25.0, 16.5)}, None, None, None))
+    elif variant == "paste":
+        land_paste = ["F.Paste"]
+    elif variant == "paste_unknown":
+        land_paste = None
+    elif variant == "ambiguous":
+        extra.append(("pad:rect", "PGND", {"F.Cu": box(40.0, 30.0, 44.0, 32.0)}, None, "J1", "2"))
+    elif variant == "net_mismatch":
+        land_net = "OTHER"
+    elif variant == "incomplete":
+        pass
+
+    def pad(number, copper, mask, net, paste):
+        return ("pad:rect", net, {"F.Cu": copper, "F.Mask": mask}, paste, "J1", number)
+
+    pieces = [
+        ("pad:circle", "PGND", {"F.Cu": TERMINAL, "F.Mask": TERMINAL}, [], "J1", "1"),
+        pad("2", land_copper, land_mask, land_net, land_paste),
+        pad("3", CONTROL, CONTROL, "PGND", []),
+        ("segment", "PGND", {"F.Cu": THROUGH_A}, None, None, None),
+        ("segment", "PGND", {"F.Cu": THROUGH_B}, None, None, None),
+        ("segment", "OTHER", {"F.Cu": foreign}, None, None, None),
+        *extra,
+    ]
+    objects = {}
+    mask_union = copper_union = None
+    for index, (kind, net, layers, paste, ref, number) in enumerate(pieces, start=1):
+        identity = f"00000000-0000-0000-0000-{index:012d}"
+        item = {
+            "kind": kind,
+            "net": net,
+            "layers_geometry": layers,
+            "margin_mm": {side: 0.0 for side in layers if side.endswith(".Mask")},
+            "paste_layers": paste,
+            "footprint_ref": ref,
+            "pad_number": number,
+            "pad_ref": f"{ref}/{number}" if ref else None,
+        }
+        if kind == "segment":
+            item["width_mm"] = layers["F.Cu"].bounds[3] - layers["F.Cu"].bounds[1]
+            if layers["F.Cu"] is THROUGH_A:
+                item["endpoints_mm"] = ((20.0, 12.0), (20.0, 19.0))
+                item["width_mm"] = 0.5
+            elif layers["F.Cu"] is THROUGH_B:
+                item["endpoints_mm"] = ((20.0, 20.0), (20.0, 25.0))
+                item["width_mm"] = 0.5
+            else:
+                item["endpoints_mm"] = ((14.0, 14.0), (14.0, 18.0))
+                item["width_mm"] = 0.4
+        objects[identity] = item
+        for side, shape in layers.items():
+            if side.endswith(".Mask"):
+                mask_union = shape if mask_union is None else mask_union.union(shape)
+            else:
+                copper_union = shape if copper_union is None else copper_union.union(shape)
+    exported = ExportedMaskGeometry(
+        "a" * 64,
+        None,
+        None,
+        "10.0.5",
+        {},
+        layers={"F.Mask": mask_union, "F.Cu": copper_union},
+    )
+    errors = ["F.Mask: unattributed native mask region"] if variant == "incomplete" else []
+    return AttributedMaskGeometry(exported, objects, errors)
+
+
+def _land_uuid(geometry, number):
+    return next(
+        identity for identity, item in geometry.objects.items() if item.get("pad_number") == number
+    )
+
+
+def _land_findings(result):
+    from kicad_tools.validate.violations import DRCViolation
+
+    return [
+        v
+        for v in assessment_results(result).violations
+        if isinstance(v, DRCViolation) and v.rule_id == "mask_to_copper_solder_land"
+    ]
+
+
+def _land_audit(result):
+    entries = [e for e in result.intent_audit if e.get("kind") == "solder_land"]
+    assert len(entries) == 1
+    return entries[0]
+
+
+def test_verified_land_clears_its_routing_and_reports_evidence():
+    geometry = land_geometry()
+    result = assess_attributed_geometry(geometry, POLICY, (), [land_record()])
+    assert result.coverage == "complete"
+    land_uuid, control_uuid = _land_uuid(geometry, "2"), _land_uuid(geometry, "3")
+    on_land = [m for m in result.measurements if land_uuid in m.opening_uuids]
+    on_control = [m for m in result.measurements if control_uuid in m.opening_uuids]
+    # The trace through the land is measured and kept, as info naming both.
+    assert len(on_land) == 1
+    assert on_land[0].disposition == "within_solder_land"
+    assert on_land[0].relation == "overlap"
+    assert on_land[0].exposed_area_mm2 == pytest.approx(1.0, abs=1e-9)
+    assert on_land[0].same_net is True
+    assert on_land[0].owner_land == "pad:J1/2"
+    assert on_land[0].owner_run == "PGND_BUS"
+    # The undeclared control on the same board keeps its ordinary error.
+    assert len(on_control) == 1
+    assert on_control[0].disposition == "violation"
+    assert on_control[0].owner_land is None
+    assert not result.passed
+    audit = _land_audit(result)
+    assert audit["accepted"] is True
+    assert audit["land"] == "pad:J1/2"
+    assert audit["opening_area_mm2"] == pytest.approx(8.822, abs=1e-6)
+    assert audit["unsupported_area_mm2"] == pytest.approx(0.0, abs=1e-9)
+    # From the tail's swept envelope (its west cap at 20 - 1.29 / 2) to the
+    # foreign trace 5 mm west of the land.
+    assert audit["foreign_copper_clearance_mm"] == pytest.approx(20.0 - 0.645 - 14.2, abs=1e-9)
+    assert audit["mask_web_mm"] == pytest.approx(4.0, abs=1e-9)
+    assert audit["paste_free"] is True
+    assert audit["tail_on_land"] is True
+    assert audit["foreign_copper_band"] == "ok"
+    severities = {v.rule_id: v.severity for v in assessment_results(result).violations}
+    assert severities["mask_to_copper_solder_land"] == "info"
+    message = _land_findings(result)[0].message
+    assert "Solder land pad:J1/2 (reinforce run PGND_BUS) verified" in message
+    assert "opening 8.822 mm² within the declared contact" in message
+    assert "unsupported 0 mm²" in message
+    assert "foreign copper clearance 5.155 mm from the wire envelope" in message
+    assert "mask web 4 mm" in message
+    assert "paste-free" in message and "tail on land" in message
+    land_message = _measurement_severities(result)
+    assert [v.severity for v in land_message] == ["info", "error"]
+    assert "solder land pad:J1/2" in land_message[0].message
+    assert "reinforce run PGND_BUS" in land_message[0].message
+    assert "solder land" not in land_message[1].message
+
+
+def test_removing_the_declaration_restores_the_ordinary_error():
+    geometry = land_geometry()
+    result = assess_attributed_geometry(geometry, POLICY, (), [land_record(None)])
+    land_uuid = _land_uuid(geometry, "2")
+    on_land = [m for m in result.measurements if land_uuid in m.opening_uuids]
+    assert len(on_land) == 1
+    assert on_land[0].disposition == "violation"
+    assert on_land[0].exposed_beyond_owner_mm2 == pytest.approx(0.0, abs=1e-9)
+    assert on_land[0].beside_owner_excess_mm2 > 0
+    assert on_land[0].within_own_pad_failed_condition == 4
+    assert on_land[0].owner_land is None
+    assert not any(e.get("kind") == "solder_land" for e in result.intent_audit)
+    assert not _land_findings(result)
+
+
+@pytest.mark.parametrize(
+    "variant,physical,reason_fragment",
+    [
+        ("widen", True, "exceeds its declared contact"),
+        ("backing", True, "beyond its same-net copper backing"),
+        ("foreign_under", True, "exposes copper not on net PGND"),
+        ("foreign_close", True, "under the 0.1 mm clearance"),
+        ("bridge", True, "bridged to another opening"),
+        ("paste", True, "paste layer F.Paste is authored on the contact"),
+        ("paste_unknown", False, "paste evidence unavailable"),
+        ("ambiguous", False, "ambiguous"),
+        ("net_mismatch", False, "is on net OTHER"),
+        ("incomplete", False, "coverage is incomplete"),
+    ],
+)
+def test_refuted_declaration_clears_nothing_and_reports_why(variant, physical, reason_fragment):
+    geometry = land_geometry(variant)
+    result = assess_attributed_geometry(geometry, POLICY, (), [land_record()])
+    land_uuid = _land_uuid(geometry, "2")
+    on_land = [m for m in result.measurements if land_uuid in m.opening_uuids]
+    assert on_land, "the land's routing was not measured"
+    assert all(m.disposition != "within_solder_land" for m in on_land)
+    assert all(m.owner_land is None for m in on_land)
+    assert all(m.disposition == "violation" for m in on_land)
+    audit = _land_audit(result)
+    assert audit["accepted"] is False
+    assert audit["physical_defect"] is physical
+    assert reason_fragment in audit["reason"]
+    (finding,) = _land_findings(result)
+    assert finding.severity == ("error" if physical else "warning")
+    assert finding.message.startswith(
+        f"Declared solder land {audit['land']} (reinforce run PGND_BUS) not verified: "
+    )
+    assert "its ordinary mask_to_copper findings stand" in finding.message
+    assert finding.items == ((land_uuid,) if audit["pad_uuid"] else ())
+    assert not result.passed
+
+
+def test_refuted_declaration_evidence_records_what_was_measured():
+    geometry = land_geometry("widen")
+    audit = _land_audit(assess_attributed_geometry(geometry, POLICY, (), [land_record()]))
+    assert audit["opening_area_mm2"] == pytest.approx(4.8 * 2.4, abs=1e-6)
+    assert audit["unsupported_area_mm2"] is None
+    geometry = land_geometry("backing")
+    audit = _land_audit(assess_attributed_geometry(geometry, POLICY, (), [land_record()]))
+    # Backed by the shrunken land (4.0 x 1.6) plus the trace's 0.5 mm strip
+    # through it (0.5 x 2.0, overlapping the land by 0.5 x 1.6).
+    assert audit["unsupported_area_mm2"] == pytest.approx(8.822 - 6.4 - 1.0 + 0.8, abs=1e-6)
+    geometry = land_geometry("foreign_close")
+    audit = _land_audit(assess_attributed_geometry(geometry, POLICY, (), [land_record()]))
+    assert audit["foreign_copper_clearance_mm"] == pytest.approx(26.7 - 26.645, abs=1e-9)
+    assert audit["foreign_copper_band"] == "violation"
+    geometry = land_geometry("bridge")
+    audit = _land_audit(assess_attributed_geometry(geometry, POLICY, (), [land_record()]))
+    assert audit["mask_web_mm"] == pytest.approx(0.0, abs=1e-9)
+
+
+@pytest.mark.parametrize(
+    "declaration,reason_fragment",
+    [
+        (land_declaration(ref="J9"), "no native pad J9/2"),
+        (land_declaration(side="B"), "declares side 'B'"),
+        (
+            land_declaration(tail={"points": [{"x": 30.0, "y": 16.0}, {"x": 34.0, "y": 16.0}]}),
+            "does not terminate",
+        ),
+        (
+            land_declaration(contact=[{"x": 17.7945, "y": 15.0}, {"x": 22.2055, "y": 17.0}]),
+            "not a valid polygon",
+        ),
+        (
+            {"ref": "J1", "pad": "2", "contact": land_declaration()["contact"]},
+            "not a polyline",
+        ),
+        ({"ref": "J1"}, "names no footprint reference or pad number"),
+        ("not an object", "not a JSON object"),
+    ],
+)
+def test_declaration_that_does_not_hold_is_a_warning(declaration, reason_fragment):
+    geometry = land_geometry()
+    result = assess_attributed_geometry(geometry, POLICY, (), [land_record([declaration])])
+    audit = _land_audit(result)
+    assert audit["accepted"] is False
+    assert audit["physical_defect"] is False
+    assert reason_fragment in audit["reason"]
+    (finding,) = _land_findings(result)
+    assert finding.severity == "warning"
+
+
+def test_face_mismatch_against_the_record_layer_is_a_warning():
+    geometry = land_geometry()
+    record = land_record(layer="B.Cu")
+    result = assess_attributed_geometry(geometry, POLICY, (), [record])
+    audit = _land_audit(result)
+    assert audit["accepted"] is False
+    assert "plots no mask material on B.Mask" in audit["reason"]
+
+
+def test_tail_width_falls_back_to_the_record_then_the_gauge():
+    geometry = land_geometry()
+    narrow = land_declaration(tail={"points": [{"x": 20.0, "y": 16.0}, {"x": 26.0, "y": 26.0}]})
+    record = land_record([narrow], bare_diameter_mm=1.29, wire_gauge_awg=16)
+    # A 1.29 mm tail ending 10 mm north of the foreign trace verifies.
+    assert _land_audit(assess_attributed_geometry(geometry, POLICY, (), [record]))["accepted"]
+    # With no width to be had, the land is not verified.
+    record = land_record([narrow], bare_diameter_mm=None, wire_gauge_awg=None)
+    audit = _land_audit(assess_attributed_geometry(geometry, POLICY, (), [record]))
+    assert audit["accepted"] is False
+    assert "tail width unavailable" in audit["reason"]
+
+
+def test_foreign_copper_in_the_warning_band_verifies_with_a_warning():
+    geometry = land_geometry()
+    # Envelope reaches x = 26.645; 0.12 mm east of it is inside the 0.15 mm
+    # warning clearance of POLICY but beyond its 0.1 mm clearance.
+    geometry.objects["00000000-0000-0000-0000-0000000000ff"] = {
+        "kind": "segment",
+        "net": "OTHER",
+        "layers_geometry": {"F.Cu": box(26.765, 14.0, 26.9, 18.0)},
+        "margin_mm": {},
+    }
+    geometry.exported.layers["F.Cu"] = geometry.exported.layers["F.Cu"].union(
+        box(26.765, 14.0, 26.9, 18.0)
+    )
+    from kicad_tools.validate.mask_copper import MaskCopperPolicy
+
+    policy = MaskCopperPolicy(0.1, "order", "process", "rev", warning_clearance_mm=0.15)
+    result = assess_attributed_geometry(geometry, policy, (), [land_record()])
+    audit = _land_audit(result)
+    assert audit["accepted"] is True
+    assert audit["foreign_copper_band"] == "warning"
+    (finding,) = _land_findings(result)
+    assert finding.severity == "warning"
+    assert "(within the warning clearance)" in finding.message
+
+
+def test_land_audit_round_trips_with_the_assessment():
+    geometry = land_geometry()
+    assessment = assess_attributed_geometry(geometry, POLICY, (), [land_record()])
+    restored = type(assessment).from_dict(assessment.to_dict())
+    assert restored.measurements == assessment.measurements
+    assert restored.intent_audit == assessment.intent_audit
+    assert restored.measurements[0].owner_land == "pad:J1/2"

@@ -497,7 +497,9 @@ def test_rule_context_allowlist_admits_managed_vocabulary_and_rejects_plot_shapi
     }
 
 
-@pytest.mark.parametrize("change", ["missing", "coordinate", "layer", "duplicate"])
+@pytest.mark.parametrize(
+    "change", ["missing", "coordinate", "layer", "duplicate", "paste_layer", "paste_type"]
+)
 def test_native_worker_data_validation_is_fail_visible(change):
     import json
 
@@ -523,6 +525,12 @@ def test_native_worker_data_validation_is_fail_visible(change):
         item["layers"]["F.Cu"][0]["shell"][0][0] = float("nan")
     elif change == "layer":
         item["layers"]["unknown"] = []
+    elif change == "paste_layer":
+        # Issue #11294: paste evidence is a list of the two paste layer
+        # names and nothing else; an unlisted name cannot pass as evidence.
+        item["paste_layers"] = ["F.Paste", "In1.Paste"]
+    elif change == "paste_type":
+        item["paste_layers"] = "F.Paste"
     else:
         with pytest.raises(ValueError, match="Duplicate"):
             _read_worker_output('{"objects":{},"objects":{}}', {"one"})

@@ -489,6 +489,10 @@ def inspect_attributed_mask_geometry(
                 "footprint_name": parent_node.get_string(0) if parent_node is not None else None,
                 "pad_type": feature["node"].get_string(1) if is_pad else None,
                 "pad_property": pad_property.get_string(0) if pad_property is not None else None,
+                "pad_number": feature["node"].get_string(0) if is_pad else None,
+                # Paste layers the pad is authored on, as pcbnew resolved them
+                # (issue #11294); None when the worker reported none.
+                "paste_layers": item.get("paste_layers"),
                 "drill_mm": drill_mm,
                 "width_mm": width_mm,
                 "endpoints_mm": endpoints_mm,
@@ -645,6 +649,14 @@ def _read_worker_output(text, identities, descriptions=None):
             for v in item["margin_mm"].values()
         ):
             raise ValueError("Invalid native mask expansion")
+        # Positive paste evidence (issue #11294): a pad's paste layers as
+        # pcbnew resolved them, or None when the worker reported none. An
+        # absent key is no evidence and must never read as paste-free.
+        paste = item.get("paste_layers")
+        if paste is not None and (
+            not isinstance(paste, list) or any(p not in ("F.Paste", "B.Paste") for p in paste)
+        ):
+            raise ValueError("Unknown native paste layer")
         connection = item.get("zone_connection")
         if connection is not None and not _valid_zone_connection(connection):
             raise ValueError("Invalid native zone connection")

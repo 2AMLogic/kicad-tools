@@ -654,6 +654,31 @@ class TestReinforcementSidecar:
         assert par["copy_segments"][0]["width_mm"] == 0.3
         assert par["stitch_vias"] == [_pt(135.0, 79.5)]
 
+    def test_declared_solder_land_coordinates_translate(self):
+        """A ``lands`` entry's contact and tail move with the record (Issue #11294)."""
+        wires = _wires()
+        plain = next(w for w in wires if "strategy" not in w)
+        plain["lands"] = [
+            {
+                "ref": "J1",
+                "pad": "2",
+                "contact": [{"x": 97.7945, "y": 105.0}, {"x": 102.2055, "y": 107.0}],
+                "tail": {
+                    "points": [{"x": 100.0, "y": 106.0}, {"x": 106.0, "y": 106.0}],
+                    "width_mm": 1.291,
+                },
+            },
+            {"ref": "J1", "pad": "3", "contact": ["not-a-point"]},
+            "not an object",
+        ]
+        (moved,) = [w for w in translate_sidecar_wires(wires, 33.5, -22.5) if "lands" in w]
+        land, unreadable, raw = moved["lands"]
+        assert land["ref"] == "J1" and land["pad"] == "2"
+        assert land["contact"] == [_pt(131.2945, 82.5), _pt(135.7055, 84.5)]
+        assert land["tail"] == {"points": [_pt(133.5, 83.5), _pt(139.5, 83.5)], "width_mm": 1.291}
+        assert unreadable == {"ref": "J1", "pad": "3", "contact": ["not-a-point"]}
+        assert raw == "not an object"
+
     def test_translate_is_pure_and_handles_empty(self):
         wires = _wires()
         snapshot = json.dumps(wires, sort_keys=True)

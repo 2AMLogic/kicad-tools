@@ -472,7 +472,12 @@ owner wants no wire there, so it is not on the cut list, #8915). A leg
 reinforced by `--strategy parallel` is recorded whatever its length, with
 `strategy: "parallel"`, `copy_status`, `copy_layer`, `polyline`,
 `copy_segments`, `stitch_vias` and the via size; a record without `strategy`
-is a wire, so older sidecars read unchanged. `--clear` / `--replace` remove
+is a wire, so older sidecars read unchanged. An owner may add `lands` to a wire
+record: its hand-soldered contact lands (`ref`, `pad`, a bounded `contact`
+polygon and the physical `tail` polyline that terminates on it,
+sheet-absolute), which `kct check`'s `mask_to_copper` verifies against the
+native design and measures as their own contact (Issue #11294; see the
+mask-to-copper guide). `--clear` / `--replace` remove
 exactly the recorded copy tracks and stitching vias (under the same
 connectivity guard as anchors) and the record, and `reinforcement_incomplete`
 does not ask such a leg -- nor its copy -- for anchors or a mask opening, once
