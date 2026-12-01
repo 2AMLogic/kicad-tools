@@ -735,6 +735,14 @@ def _parse_kicad_cli_json(data: dict, source_file: str = "") -> DRCReport:
         type_str = item.get("type", "unknown")
         message = item.get("description", "")
         severity, message = _parse_json_severity(item.get("severity", "error"), message)
+        # A finding the board owner excluded in KiCad keeps its own severity
+        # and gains a boolean ``"excluded": true`` (absent otherwise).  It is
+        # informational, like the ``exclusion`` / ``ignore`` spellings above, so
+        # it stays listed without gating (Issue #11286).  Only the boolean
+        # ``True`` establishes an exclusion; ``False``, an absent key or a
+        # malformed value such as the string ``"false"`` keeps the severity.
+        if item.get("excluded") is True:
+            severity = Severity.INFO
         rule = item.get("rule", "")
 
         locations: list[Location] = []

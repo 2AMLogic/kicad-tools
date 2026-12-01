@@ -1395,3 +1395,103 @@ the leg's far end too, which is the router's own path.
 
 Board 02 (`tests/router/test_board02_manufacturable_baseline.py`) is unchanged
 by it: seeds 42, 43 and 44 still pin (22, 16, 317.94) with the repair on.
+
+### A 45 degree leg beside its own pad's mask opening, 2026-12-01 UTC (issue #9424)
+
+Host `loom-crew-2` (shared, 1-minute load 6 to 12 across the three routes),
+pinned kicad-cli 10.0.6 through `KCT_KICAD_DOCKER=1`, C++ router build 81
+built in the measured checkout, `origin/main` @ `076ba182a` plus the change
+below (the two later commits on main, through `6a93a9df2`, touch only
+`cpl_compare_cmd.py`). The baseline is the entry-stub section's rows, not
+re-routed here.
+
+This is the other arrangement that section left: `45 degrees, axis stub out
+of the pad`. The chain's last leg is an axis-aligned stub whose authored end
+lies strictly inside its own pad's opening, and the 45 degree leg before it
+bends at the stub's end within the rule's reach of that opening -- copper
+beside the opening the stub enters, which the rule reports as an error
+(SENSE_IN at U2/13, PG_DELAY at U3/7, HALL_A at J3/3).
+
+Why the entry stub does not fit it. Backing the joint off lengthens the
+stub and moves the diagonal's start with it; reconnecting that diagonal to
+its far end either leaves it, or the leg it meets, shorter than the track
+width. So the repair moves the far end too. `pad_exit_slides`
+(`optimizer/mask_entry.py`) reads the two legs at each end of a chain and,
+for an end of that shape, offers the first of two rewrites that fits:
+
+* a **slide** -- the joint backs off along the stub by whole grid steps
+  until the diagonal's end keeps the cited policy's warning tier (0.15 mm,
+  plus the construction budget) from the opening, and the diagonal moves
+  onto the parallel line through the new joint. The axis leg beyond the
+  diagonal keeps its line and changes length, or, when that would leave the
+  diagonal shorter than its width, translates with it and the diagonal
+  beyond it meets its translated line.
+* a **swap** -- with no leg beyond the diagonal to slide against (a two-leg
+  chain), the two legs change places: the stub leaves the diagonal's far
+  end and the diagonal, translated, enters the pad at 45 degrees.
+
+Every turn stays a multiple of 45 degrees, the chain's two ends stay where
+they are and no leg ends up shorter than the track width. As with the entry
+stub, only the copper a proposal adds goes through the clearance check, and
+the rewrite is kept only through the optimizer's ordinary gates and only
+when the chain carries strictly fewer defects than it does now.
+`_seat_mask_entries` now chains the two generators and, after a proposal is
+kept, offers the chain once more: SENSE_IN carries one defect at each end
+(the R4/2 entry joint and the U2/13 leaving leg), and one pass now re-seats
+both.
+
+On the seed-42 board the three chains become (363 segments and 120 vias,
+the counts the `61f7670d…` board carried; that board was not re-routed
+here, so the per-segment diff against it is not measured):
+
+* SENSE_IN at U2/13, a slide: (135.6375, 103.575) to (134.55, 103.575),
+  (134.55, 103.575) to (132.92, 105.205), then the vertical leg at x = 132.92
+  from y = 105.205 -- the joint backed off 4 grid steps (0.26 mm), the
+  diagonal translated and the vertical leg grew by the same length.
+* PG_DELAY at U3/7, a slide with the staircase translated: (163.7, 74.675)
+  to (164.725, 74.675), (164.725, 74.675) to (165.03, 74.98), (165.03,
+  74.98) to (165.03, 76.54), then (160.57, 81.0) -- the joint backed off 5
+  steps (0.325 mm), the 0.305 mm diagonal and the vertical leg moved 0.325
+  mm with it and the diagonal beyond grew.
+* HALL_A at J3/3, a swap: (173.4125, 91.0) to (174.42, 91.0), (174.42, 91.0)
+  to (178.5, 95.08) -- the diagonal now enters the circle at 45 degrees
+  instead of ending 0.1575 mm short of it.
+
+| Revision | Seed | Route exit | Nets | Connections | Native DRC err / warn / open | ERC | Nightly errors / warnings | Vias | Gate exit | Wall (s) | Full JLCPCB err / warn / info |
+| --- | ---: | ---: | ---: | ---: | --- | --- | --- | ---: | ---: | ---: | --- |
+| `0bc1e923f` + entry stub (PR #11151) | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 299.0 | 3 / 1 / 257 |
+| + leaving-leg slide | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 506.0 | 0 / 1 / 257 |
+| + leaving-leg slide | 7 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 465.9 | 0 / 1 / 257 |
+| + leaving-leg slide | 1337 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 0 | 485.8 | 0 / 1 / 257 |
+
+Whole public-gate runs (`scripts/ci/board_05_unattended.py --seeds 42`, then
+`--seeds 7,1337`); the full JLCPCB column is `kct check --mfr jlcpcb` with the
+mask pass on, run on each of the three prepared boards, which are byte
+for byte the same file (SHA-256 `7dd2c58e…`). No route log carries a
+wall-clock bound. Copper and label LVS are clean on every seed, and the full
+checks all report complete mask coverage and zero waivers. The three track
+errors are gone and none was added; the full check's one remaining finding,
+and the only one on this Linux face, is the `+5V` weld via's `mask_to_copper`
+warning at U2/16 (`same-net pass-through`; the via at (142.6, 103.58), size
+0.6 mm, against the U2/16 opening, `actual_value` 0.150001 against the
+0.09 mm clearance) -- a pour-weld via seat, not trace copper, and not
+addressed here. The skip stays and no allowance was added (operator ruling,
+option a).
+
+Board 02 (`tests/router/test_board02_manufacturable_baseline.py`) moves
+under the swap and is re-pinned: (22, 16, 317.94) to (22, 16, 319.01),
+attributed by routing the test's command at the parent with only
+`mask_entry.py` and `trace.py` reverted (317.94 exactly) and at the final
+tree (319.01), with the one re-seat logged in the route's worker process.
+It is NODE_B's two-leg chain from the (143.1, 86.9) junction to D7 pad 2:
+the 0.9 mm diagonal to (142.2, 86.0) and the 0.7 mm stub into the pad
+become the 0.7 mm leg to (142.4, 86.9) and a 0.9 mm diagonal into the pad.
+That diagonal used to end on the same-net trunk (141.5, 86.0) to
+(147.5, 86.0), whose reconcile squared the acute T-entry into a vertical;
+it now ends in the pad itself, so the copper is 1.073 mm longer (81 to 82
+segments). The 16 via positions and the other 21 routes are identical;
+seeds 42, 43 and 44 agree. On the pinned image, native DRC reports 0
+violations and 0 unconnected items on both boards, and `kct check --mfr
+jlcpcb-tier1` reports `mask_to_copper` 0 errors / 0 warnings before and
+after (one more own-pad-entry info, 52 to 53; 27 warnings overall either
+way). The test's note under `EXPECTED_LENGTH` carries the measurements.

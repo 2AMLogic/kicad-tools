@@ -36,6 +36,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `finished-width` | Screen nominal and maximum finished track widths for physical and voltage-dependent spacing, and re-resolve declared current paths across finished widths |
 | | `creepage-export-rules` | Export voltage-domain netclasses + pairwise HV clearance rules so kicad-cli DRC enforces creepage |
 | | `creepage-coverage` | Coverage preflight for a grouped creepage review of a board revision: changed-copper nets and the changed-net/peer pairs a `--pair-groups` selection never requests |
+| | `creepage-compare` | Diff two saved `kct creepage --format json` reports of a board revision: resolved, newly failing and worsened pairs per metric, with before/after layers and witness items |
 | | `validate` | Validation tools (schematic-to-PCB sync) |
 | | `validate-footprints` | Validate footprints for pad spacing issues |
 | | `net-status` | Report net connectivity status for a PCB |
@@ -605,6 +606,108 @@ thermal or electrical credit, and leave `reinforcement_clearance`, the
 path-ampacity results and the wire sidecar unchanged. An unreadable sidecar is
 reported, never skipped.
 
+**Formed leads (#11181).** A formed lead is a round conductor whose stripped end
+enters a plated bore, is bent on the installed face and laid along the board's
+own reinforcement copper, where it is lap-soldered over a contact span. It is
+declared in a `<board>.formed-leads.json` sidecar next to the board and measured
+the same way, as one `formed_lead_clearance` preflight entry. The sidecar is
+`{"version": 1, "formed_leads": [...]}`, one record per lead, in sheet-absolute
+millimetres like the wire and flat-link sidecars:
+
+```json
+{"label": "J1-LOAD", "face": "B", "net": "LOAD_OUT",
+ "centerline_mm": [[10.0, 10.0, -2.6], [10.0, 10.0, 0.2], [11.0, 10.0, 1.2], [18.0, 10.0, 1.2]],
+ "prepared_mm": {"diameter_mm": 2.40, "tolerance_mm": 0.05},
+ "bore": {"x": 10.0, "y": 10.0, "finished_diameter_mm": 2.92, "depth_mm": 1.6},
+ "envelope_mm": {"height_mm": 3.0},
+ "min_bend_radius_mm": 5.0,
+ "contact_span": {"from_index": 2, "to_index": 3},
+ "bond": "closed",
+ "protrusions": [{"label": "C110", "x": 14.0, "y": 13.2, "height_mm": 2.5, "diameter_mm": 2.0, "net": "PGND"}],
+ "current": {"rms_load_a": 24.24, "foil_screen_a": 12.99},
+ "allowances_mm": {"solder": 0.3, "placement": 0.1, "board_edge": 1.0},
+ "films": {"max_width": "films/max-width.zip"}}
+```
+
+`centerline_mm` is the conductor's centreline as fitted, at least two
+`[x, y, z]` points. `x` and `y` are sheet-absolute; `z` is the centreline's
+height above the installed face's copper surface, positive away from the board:
+a bundle of radius `r` lying on the face has `z = r`, and the portion that
+passes through the bore is negative, so the centreline runs from beyond the far
+face, up the bore, to the lap's end. `prepared_mm` is the stripped bundle's
+gauge with its tolerance; `bore` is the plated hole it enters, with the owner's
+finished diameter and usable depth (the board thickness); `envelope_mm.height_mm`
+is the assembly envelope's height above the face, bounding the fitted lead and
+its solder together; `min_bend_radius_mm` is the gauge's minimum;
+`contact_span` names the two `centerline_mm` indices between which the lap is
+intended; `bond` is `closed` (the default) or `open`; `protrusions` lists the
+counter-conductor and any other body standing on the installed face near the
+lead, each with its position, height, plan diameter and optional net (an empty
+list declares none); `current` carries the unreinforced result beside the load;
+and `allowances_mm` holds the solder reach, the placement tolerance and the
+board-edge allowance, all required, a zero allowed. Optional
+`contact_resistance` and `terminations` objects record a measured or explicitly
+modelled contact resistance and conductor terminations; they are echoed as
+declared and never evaluated.
+
+The bore is placed exactly as a flat link's eye -- on a plated drill centre of
+the shipped Excellon members, on its net's plotted copper and on a plotted mask
+opening of the installed face -- and then measured for fit: the finished bore
+against the prepared bundle at tolerance (`fit_margin_mm`, on the diameter), the
+finished bore against the drill that made it (`drill_margin_mm`), the length of
+lead inside the bore's usable depth, its greatest plan offset from the bore
+centre and the radial room left (`bore_fit_margin_mm`), and whether it passes
+through to the far face. Engagement is read from the bore's own bounds: only the
+part of the centreline within the finished radius and the usable depth counts as
+in the bore, and `bore_fit_margin_mm` is stated at the maximum prepared diameter
+(`bore_fit_margin_nominal_mm` beside it). The lap keeps two lengths apart.
+`exposed_length_mm` is the contact span's centreline that is seated (at or below
+the seating height `r` plus the placement tolerance, and not past the far face)
+and lies on exposed copper of the common net on the installed face, less the
+finished hole. `wettable_length_mm` is the part of that within solder reach of a
+declared protrusion on the same net (the counter-conductor), by the fitted
+three-dimensional positions; with no such protrusion the lap is `incomplete`
+(`counter_conductor_missing`, or `protrusions_undeclared`) and the exposed figures
+are kept. A mask opening that stops short shortens the exposed length. The depth block sets the lead's rise (its greatest centreline
+height plus the prepared radius, with the vertex that reaches it) against the
+envelope height and reports what remains, negative when the lead rises beyond
+it. The bend block reports the tightest circumscribed radius over the
+centreline's interior vertices, the vertex that has it and any shortfall against
+the declared minimum; a vertex where the path doubles back on itself or repeats
+a point has no circle, and is reported `bend_not_measurable`, never straight.
+Each declared protrusion is measured from the lead's footprint -- plan distance
+and overlap -- and every centreline segment is tested against the protrusion's
+volume: the segment that comes nearest (its vertices, the `gap_mm`, negative when
+the lead enters the body, and the lead's height there) establishes the contact
+or the clearance, and the nearest protrusion is named, foreign to the lead's net
+or not. On both faces of each film the footprint (the plan projection of the
+lead's portion on that face, grown by the prepared radius, the solder reach and
+the placement tolerance) gets the flat link's two edge-to-edge minima. The far
+face stands at the bore's usable depth (the board thickness): only the part of
+the lead past it is on that face, and a lead that never reaches it has the
+installed face's footprint projected there. The distance to the finished edge,
+with the allowance's margin, is taken over the installed, in-board and far
+portions and names the one that sets the minimum (`set_by`). A record whose bore
+is not registered is `incomplete` with its reason and no face or edge minimum is
+taken. A bore refused only for `bore_not_open`, `bore_exceeds_drill` or
+`lead_not_in_bore` (no part of the centreline within the bore's finished radius
+and usable depth) is `incomplete` too, but its drill, copper and mask stand on
+the position, so its lap, faces and edge are still measured and kept. A record
+with no `protrusions` list or no `current` figures is
+`incomplete` with `protrusions_undeclared` or `current_undeclared`, never
+assumed; and a record missing its prepared gauge, bore, envelope, bend radius,
+allowances or a valid span is refused by name. The measurements carry no
+verdict: they never fail the export, apply no threshold, and leave
+`reinforcement_clearance`, `flat_link_clearance` and the path-ampacity results
+unchanged. The declared `current` figures are carried as written;
+`lead_minimum_a` is the declared load less the unreinforced foil screen, bounded
+at zero, when the bond is `closed` and null when it is `open`
+(`load_less_foil_screen_a` keeps the signed difference), and no current-sharing figure
+is derived: `current.sharing` is `not_established` (`bond_declared_open`, or
+`no_contact_model`) until a `contact_resistance` and a `terminations` object
+are both declared, and then `declared`, not evaluated. An unreadable sidecar is
+reported, never skipped.
+
 Declared current paths that do not resolve (moved/removed pad, ambiguous
 loop) are listed under `unresolved_paths` and warned about on stderr; they
 get no anchors and the exit code stays 0. `--format json` adds `anchor_mode`,
@@ -1074,6 +1177,7 @@ state. See [Sign-off exit codes](#sign-off-exit-codes).
 | `--refill-zones` | Refill zone fills in-place via `kicad-cli pcb drc --refill-zones --save-board` before checking (mutates the board file; kills stale-fill clearance false positives, #4113) |
 | `--waivers PATH` | Path to a general `.kct_waivers.json` sidecar (schema v2) waiving findings for any rule (#4417). Auto-discovered next to the board when omitted |
 | `--courtyard-waivers PATH` | Path to a `.courtyard_waivers.json` sidecar waiving specific courtyard-overlap pairs (#4137). Auto-discovered next to the board when omitted |
+| `--body-envelopes PATH` | Path to a `.body_envelopes.json` sidecar declaring each part's maximum body (circle: centre, diameter, courtyard allowance, drawing ref); the `body_envelope` check reports how far the authored courtyard falls short of containing it (#11232). Auto-discovered next to the board when omitted |
 | `--require-routing-policy` | Opt-in gate for the `routing_policy` category (#6044): every sensitive net class in the net-class map (`length_critical`, `noise_sensitive`, `length_match_group` or `diffpair_partner` set; pour nets exempt) whose routed nets declare neither `max_vias_per_net` nor `length_constraint.max_length` is an error. Needs a net-class map; without one, or with `routing_policy` deselected, the command exits 1 with a usage error. See [Routing policies](../guides/drc-and-validation.md#cli-routing-policies-routing_policy) |
 | `--max-fragment-fraction F` | Opt-in routing-quality gate (#4651): fail (exit 2) when the share of copper segments shorter than 0.25 mm exceeds `F` (0.0–1.0; equal passes). Default: unset (advisory metrics only) |
 | `--max-staircase-fraction F` | Opt-in routing-quality gate (#4651): fail (exit 2) when the share of short H/V staircase steps exceeds `F` (0.0–1.0; equal passes). Default: unset (advisory metrics only) |
@@ -3904,6 +4008,32 @@ Repeat `--state NAME=FILE` to name each operating state (`kct creepage --voltage
 
 Exit 0 means the check ran, also when pairs are missing, so an intentional partial screen keeps working; the text report says `COMPLETE` or `INCOMPLETE` either way. `--fail-on-missing` exits 2 instead when any pair is missing, for CI. Exit 1 means an input could not be read. `--format json` carries `changed_nets`, `required_pairs` and `missing_pairs` (see [Machine output](machine-output.md)).
 
+### `creepage-compare`
+
+Before/after comparison of two saved creepage reports (Issue #11268). `kct creepage --format json` is a per-run census, so a reviewer of a manual route edit who sees the same failing-pair count before and after has to diff the two documents pair by pair to learn that the edit resolved two failures and introduced two others. `kct creepage-compare BEFORE AFTER` is that diff: it reads the two reports of the same `kct creepage` invocation run on the two revisions and measures nothing. No board is read, no census is re-run (re-measuring would reintroduce the assumption drift the saved reports already pin), and nothing is written.
+
+```bash
+kct creepage board.kicad_pcb --voltage-map hv.json --standard iec60664 --pollution-degree 2 --format json > before.json
+kct creepage board.kicad_pcb --voltage-map hv.json --standard iec60664 --pollution-degree 2 --format json > after.json
+kct creepage-compare before.json after.json
+```
+
+Creepage and clearance are classified separately, because one pair can clear a slot-lengthened surface path and still fail its straight-line air gap. A pair is identified by its unordered net pair, its kind and its relationship; where several rows share that identity (per-pad-pair exception rows) the worst row per metric is compared. The binding copper layer is reported on each side rather than being part of the identity, because a revised pair often moves to another layer. `board` rows stay separate from `same_footprint` and `attach_zone` rows of the same nets: a component's own pin pitch is not a layout defect. Whole-row and per-metric waivers count exactly as the census exit code counts them, so a waived shortfall is never a failure.
+
+| List | Meaning |
+|---|---|
+| `resolved` | failed before, passes (or is no longer measured) after |
+| `newly_failing` | passed or was absent before, fails after |
+| `worsened` | fails on both sides and the shortfall grew |
+| `improved` | fails on both sides and the shortfall shrank; still failing |
+| `unavailable` | no verdict is possible; see below |
+
+Each entry names both sides' layer, measured and required distance, and witness items (the census `witness` `item_a` / `item_b`), so a new back-layer via or an internal sense trace can be located without re-reading the reports. Pairs that pass on both sides are not listed.
+
+Comparability is read from the reports. A differing standard context (standard, edition, pollution degree, material group, insulation, manual minimum, dimension X or routed-edge tolerance) or voltage map turns every failing pair `unavailable` with reason `standard_differs` or `voltage_map_differs` and sets the top-level `comparable` flag false: the same measured distance can pass one requirement and fail the other, so no verdict is guessed. With matching contexts, a pair whose governing requirement still differs between the reports is `requirement_differs`, and a pair present on one side only because the other report's pair selection (a --pair / --pair-groups diagnostic) never asked for it, or asked and could not measure it, is `not_measured_before` or `not_measured_after`. A pair absent on one side of two same-scope censuses has no copper left to fail, which is a resolution or a new failure.
+
+Exit 0 means no pair newly fails or worsened, also when comparisons are unavailable, so a partial comparison keeps working; `--fail-on-unavailable` exits 2 instead when any comparison is unavailable, for CI. Exit 2 on a regression lets a locally edited board use the same protection as an automated repair. Exit 1 means an input could not be read or is not a creepage report (a board file is refused: save its census first). `--format` with `json` carries `comparable`, `scope`, a `creepage` and a `clearance` block and `regression` (see [Machine output](machine-output.md)).
+
 ---
 
 ## Output Formats
@@ -4255,6 +4385,24 @@ own placement preview for that part (#10198, #9322).
 
 
 ### Reference placement safety
+
+To reuse reviewed reference positions after regenerating a board, record the
+visible labels and preview them against the new artwork.
+
+```bash
+kct place-silk-refs reviewed.kicad_pcb --record-positions refs.json
+kct place-silk-refs rebuilt.kicad_pcb --restore-positions refs.json --dry-run
+kct place-silk-refs rebuilt.kicad_pcb --restore-positions refs.json -o checked.kicad_pcb
+```
+
+The record stores the reference, footprint library ID, silk layer, footprint-local
+offset and KiCad text angle. Restore checks matching labels at their reviewed
+positions together, so labels can exchange places. A blocked label stays at its
+current position and the report names the obstacle. Missing references and changed
+footprints also return exit code 1. New references and possible renames appear
+in the report. The planner can suggest positions for unresolved labels, and only
+the validated reviewed placements are saved. Use `--format json` for a recipe
+and `--verify-drc` for a native check of the written PCB.
 
 `kct place-silk-refs board.kicad_pcb --dry-run --render review.svg` previews
 reference moves without writing the board. Text envelopes must fit inside closed
