@@ -21,6 +21,29 @@ def sample_erc_report(fixtures_dir: Path) -> Path:
 class TestERCReportParsing:
     """Tests for ERC report parsing."""
 
+    @pytest.mark.parametrize(
+        ("severity_lines", "errors", "warnings"),
+        [
+            (["; warning"], 0, 1),
+            (["; warning", "; error", "severity: warning", None, "; unexpected"], 3, 2),
+        ],
+    )
+    def test_load_text_severities(self, tmp_path, severity_lines, errors, warnings):
+        lines = ["***** Sheet /"]
+        for index, severity in enumerate(severity_lines):
+            lines.append("[pin_not_connected]: Unconnected pin")
+            if severity is not None:
+                lines.append(f"    {severity}")
+            lines.append(f"    @(1.00 mm, 2.00 mm): Pin {index} of J1")
+        path = tmp_path / "erc.rpt"
+        path.write_text("\n".join(lines))
+
+        report = ERCReport.load(path)
+        assert (report.error_count, report.warning_count) == (errors, warnings)
+        assert [v.items for v in report.violations] == [
+            [f"Pin {index} of J1"] for index in range(len(severity_lines))
+        ]
+
     def test_load_json_report(self, sample_erc_report: Path):
         """Test loading a JSON format ERC report."""
         report = ERCReport.load(sample_erc_report)

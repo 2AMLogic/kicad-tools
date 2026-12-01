@@ -55,6 +55,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `mfr` | Manufacturer tools and rules |
 | | `audit` | Manufacturing readiness audit (ERC, DRC, connectivity) |
 | | `export` | Generate a complete manufacturing package (BOM, CPL, Gerbers) |
+| | `cpl-compare` | Compare a board's CPL rotations with a previous assembly package: which retained placements changed, and whether the part or only its correction moved (#11163) |
 | | `panel` | Create manufacturing panels from board PCBs |
 | | `estimate` | Manufacturing cost estimation |
 | | `impedance` | Transmission line impedance calculations |
@@ -507,6 +508,27 @@ both mask sides. Wires the sidecar already records are kept, so a re-run changes
 nothing; strips that cannot be resolved (branched, or an end with no anchor hole)
 are reported, never guessed.
 
+`kct pcb reinforce BOARD --fitted-centerline [--net NET] [--format json]`
+(Issue #11192) exports the as-installed centreline of every wire instead of
+only the sidecar's leg ends and anchors: it recovers each wire from the board's
+own solder-mask artwork exactly as `kct check`'s `wire_run_courtyard_overlap`
+rule does, and prints the fitted span between the two anchor holes -- bends
+included, hole-to-pad stubs excluded -- through the same `fitted_span()` the
+component-bore check measures, so the two cannot disagree. The JSON document is
+`{board, sidecar, current_paths, units: "mm", datum: "sheet-absolute",
+board_origin_mm, wires: [...]}` (sheet-absolute, the sidecar's frame;
+`board_origin_mm` shifts back to board-relative). Each wire carries `net`,
+`layer`, `side`, `gauge`, `diameter_mm`, `length_mm`, `anchors` (the exact hole
+centres), an ordered `centerline` of `{x, y}` points whose ends are the anchor
+holes' centres projected onto the copper centreline, and a `status`: `verified`
+(artwork recovered AND a full/adopted record matches both holes), `proposed`
+(recovered, but no record matches), or `unknown` (a record with nothing
+recovered), where `centerline`, `length_mm` and `anchors` are `null` rather
+than a straight line guessed through the recorded anchors. Nothing is written;
+`--current-paths` overrides the discovered `current_paths.json`, without a
+reinforcement-eligible path nothing is recovered and every full/adopted record
+is `unknown`.
+
 **Export preflight measurement (#10422).** `kct export` reads the Gerber archive
 it has just written back and, for a board with a wire list sidecar, adds a
 `reinforcement_clearance` entry to the package's preflight report
@@ -908,9 +930,38 @@ In `isolation.json`, each group names board nets. Each comparison expands to all
 {"groups":{"supply":["LINE","NEUTRAL"],"control":["GND"]},"comparisons":[["supply","control"]]}
 ```
 
+For an open four-terminal shunt, use `--open-shunt-faults FILE` with the routed PCB, `--standard` and `--pollution-degree`. Declare the two polarities independently. For each polarity, give the force pin and its Kelvin sense pin, their common fault potential, and the reference nets to measure. Include `<board edge>` to measure the edge at its stated reference voltage. A potential is a number in volts or an object with `min` and `max` in volts. The board edge takes a fixed potential.
+
+This example uses **synthetic 307 V fault inputs** to exercise RSH1 on the public Board 09. Save the declaration beside its schematic, or set `schematic` to a path relative to the declaration.
+
+```json
+{
+  "schematic": "usbc_pd_power.kicad_sch",
+  "shunts": [{
+    "ref": "RSH1",
+    "polarities": [
+      {"name": "input-side open", "force_pin": "1", "sense_pin": "2",
+       "sense_net": "/KELVIN_P", "fault_voltage_v": {"min": 0, "max": 307},
+       "compare_to_v": {"GND": 0, "<board edge>": 0}},
+      {"name": "output-side open", "force_pin": "4", "sense_pin": "3",
+       "sense_net": "/KELVIN_N", "fault_voltage_v": 307,
+       "compare_to_v": {"GND": 0, "<board edge>": 0}}
+    ]
+  }]
+}
+```
+
+```bash
+kct creepage usbc_pd_power.kicad_pcb --standard iec60664 --pollution-degree 2 \
+  --open-shunt-faults faults.json --format json
+```
+
+The report gives the schematic and PCB net for each pin. Optional `force_net` and `sense_net` check the caller's intended assignment. For each polarity, the checker verifies routed pad connectivity and reports gaps, governing voltages, requirements and copper or edge witnesses. An unresolved terminal or comparison makes that case return a failing gate. The other verified comparisons remain in the report. Ordinary current-path declarations supply no fault voltage.
+
 | Option | Effect |
 | --- | --- |
 | `--pair`, `--pair-groups` | Repeat either option. Explicit pairs come first, followed by group files in command-line order. Each unordered pair is measured once. The receipt names unresolved pairs and the command exits nonzero. |
+| `--open-shunt-faults` | Read the fault declaration from a JSON file. Evaluate each declared force/sense polarity against its comparison nets and optional board edge. The report includes both terminal bindings and a spacing census per polarity. |
 | `--net-class`, `--net-class-map` | Set the high-voltage class for the census (default `HV`) and optionally supply net-to-class assignments. |
 | `--min` | Set a creepage minimum in mm. When combined with a standard, the higher creepage requirement governs each pair. |
 | `--standard`, `--pollution-degree` | Select `iec60664` or `iec62368` and pollution degree 1, 2 or 3 for table-derived requirements. |
@@ -932,6 +983,8 @@ Compare the submitted copper with an upper finished trace-width model. KiCad che
 kct finished-width board.kicad_pcb --mfr jlcpcb \
   --pair RAIL RETURN --state operating=operating.json --state idle=idle.json
 ```
+
+For a Gerber cross-check, add `--upper-board` with a new path, e.g. `--upper-board inspection.kicad_pcb`, and plot the saved board with its existing zone fills. The command writes a new file even when the screen reports a spacing or branch failure. The SHA-256 of that file is recorded in `cases.upper.sha256`. The file is diagnostic artwork for inspection and comparison, not a fabrication artifact. Use the original project rules if you run additional native checks.
 
 Each voltage map uses the `kct creepage --voltage-map` format. To use one checked-in selection across states, repeat `--state` and pass `--pair-groups isolation.json` using the `groups` and `comparisons` format above. You can repeat and combine `--pair` and `--pair-groups`. Explicit pairs come first, followed by the group files in command-line order. Omit the states and both pair selectors for a physical-only screen.
 
@@ -2371,6 +2424,30 @@ The tolerance in force for a path is resolved in this order:
   floor-governed bar and a fallback-governed neck reports each width with
   the data that produced it.
   `kct check --verbose` prints the same figures as a table.
+- **Net-level findings name their copper too.** The net-level `ampacity`
+  rule still applies the net class's `target_ampacity` to every segment of
+  the net, so a narrow sense leg that only a low-current declared path
+  traverses is still one `ampacity` error. Since issue #11194 each
+  `ampacity` entry carries the track's `segment_uuid` (the join key of the
+  `track` elements above), the resolved `current_paths` and
+  `operating_cases` whose elements include it, and a `path_coverage` class:
+  `branch_constrained` when only paths below the net current cover it (their
+  `branch_verdicts` are attached: declared current and basis, endpoints,
+  artwork / finished width, required width and status);
+  `coverage_ambiguous` when a covering path carries the net's full current,
+  an operating case judges the copper, several paths share it with no case
+  saying how their currents combine, the track is a parallel-group member,
+  or no resolved path covers it (`coverage_reasons` names each that
+  applies); or `none_declared` when the net declares no path. Nothing is
+  waived: the finding keeps its severity, and the report states both rules'
+  assumptions once. `--format json` and the `--output` file add a top-level
+  `ampacity_reconciliation` object (omitted when no declared path judged
+  flagged copper) with `net_level_assumption`, `branch_level_assumption`
+  and `groups` -- the findings grouped by net, layer, width and coverage,
+  each with `count`, `segment_uuids`, `locations` and `branch_verdicts`, so
+  a trunk split at a junction does not multiply what a reader sees. The
+  default table prints the same as a `NET-LEVEL vs BRANCH AMPACITY` stanza
+  and a `Coverage:` line on each such finding.
 
 ##### Operating cases: paths active at the same time (`cases`)
 
@@ -4026,6 +4103,64 @@ defaults (#4109).
 
 See [KiCad lock-marker advisories](kicad-lock-policy.md) for the covered write
 paths and `KCT_KICAD_LOCK_POLICY=warn|error|ignore` configuration.
+
+### CPL rotation comparison (`kct cpl-compare`)
+
+A CPL angle is `(KiCad angle + correction) % 360`, so between two revisions the
+exported angle can move either because the part was rotated on the board or
+because the correction that resolved for it changed -- a renamed footprint no
+longer matching the shipped `SOT-23*` glob, a `cpl_rotations.yaml` override
+added, a catalog calibration removed. `kct export` alone lists such placements
+only as *unreviewed*; it cannot show that the angle moved against the package
+that was ordered (Issue #11163).
+
+```bash
+kct cpl-compare board.kicad_pcb --previous output/manufacturing/
+kct cpl-compare board.kicad_pcb --previous old/cpl_jlcpcb.csv --previous-pcb old.kicad_pcb
+kct cpl-compare board.kicad_pcb --previous old/ --format json
+```
+
+The proposed side is re-derived from the board with its `cpl_rotations.yaml`
+and the shipped tables, exactly as `kct export` writes it. The previous side is
+read from the package and never modified; each file found beside its
+`cpl_<mfr>.csv` adds a conclusion the comparison can draw:
+
+| Previous input | What it establishes |
+|----------------|---------------------|
+| `cpl_<mfr>.csv` | angles, footprint names, sides, positions of the previous export |
+| `bom_<mfr>.csv` | the catalog part per designator, so a part replacement is kept apart from the same device |
+| `readiness.json` (`cpl_rotations` block) | the previous correction source and degrees |
+| `--previous-pcb` | the previous numbered-pad frame, so an angle change is attributed to the part's orientation or to the correction |
+
+Per retained designator with the same catalog part the report names both
+angles, both footprints and both corrections, and one status: `unchanged`,
+`orientation_changed` (the numbered pads turned on the board and the export
+followed), `angle_drift` (the exported angle moved without the pads turning --
+compare the corrections), `pin_frame_changed` (the pads moved relative to each
+other), `angle_changed` (moved, but no previous PCB to attribute it) or
+`side_changed`. Pad centres, not land sizes, define the frame, so narrower
+lands that keep their centres stay comparable; a footprint whose pads are
+redrawn rotated inside its library is reported as such, and a rigid rotation
+or translation of the whole placement set is removed before any angle is
+judged. Angles compare across `0` and `360`.
+
+Options: `--mfr` (default `jlcpcb`), `--bom` (the proposed package's BOM, so
+the proposed LCSC numbers come from the same source as the export),
+`--rotation-overrides PATH` / `--no-rotation-overrides` for the proposed
+sidecar, `--include-tht`. Exit status is `0` when nothing needs review, `1`
+when an exported angle moved without an established orientation change, `2`
+on an input error. An unavailable prior value stays unknown and is listed
+under *Limitations*.
+
+A change in pad pitch can prevent the comparison from establishing a rigid
+rotation. If the exported angle moved, that placement requires review. When a
+part crosses board faces, the report identifies the flip and flags a moved
+angle if the recorded correction also changed in degrees. The JSON includes
+`needs_review` on each reported placement.
+
+This detects cross-revision drift in the exported numbers; the physical
+assembly orientation of a part is still only established by the assembler's
+own placement preview for that part (#10198, #9322).
 
 
 ### Reference placement safety
