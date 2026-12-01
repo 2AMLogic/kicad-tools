@@ -142,6 +142,11 @@ def test_existing_csv_ignored_without_output_dir(tmp_path):
 
 
 def test_stock_shortfall_pure():
+    part = _part("C6268608", 2)
+    part.min_order = 4
+    shortfall = stock_shortfall(part, 2, 1)
+    assert shortfall is not None and shortfall.needed == 4
+    assert stock_shortfall(part, 0, 1) is None
     assert stock_shortfall(_part("C1", 10), 2, 5) is None
     s = stock_shortfall(_part("C1", 9), 2, 5)
     assert s is not None and (s.needed, s.available) == (10, 9)

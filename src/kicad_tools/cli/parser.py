@@ -11165,8 +11165,8 @@ def _add_export_parser(subparsers) -> None:
         metavar="N",
         help=(
             "Boards in the assembly order (>= 1, default 5 = JLCPCB minimum); "
-            "the bom_lcsc_stock preflight check needs placements-per-board x N "
-            "of each LCSC part in stock (Issue #8121)"
+            "the stock preflight checks total fitted demand and the catalog minimum "
+            "order for each LCSC part"
         ),
     )
     export_parser.add_argument(
