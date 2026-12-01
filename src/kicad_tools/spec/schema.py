@@ -1434,7 +1434,87 @@ def _pad_boxes_overlap(a: SmdPadTarget, b: SmdPadTarget) -> bool:
     return overlap_x > tol and overlap_y > tol
 
 
+LandBox = tuple[Decimal, Decimal, Decimal, Decimal]
+"""A land's axis-aligned bounding box in the footprint-local frame: ``(x0, x1, y0, y1)``."""
+
+_LAND_ADJACENT_TOL = Decimal("0.001")
+
+
+def land_box(x: Decimal, y: Decimal, width: Decimal, height: Decimal) -> LandBox:
+    """The bounding box of a land centred at ``(x, y)`` with extents ``width x height``."""
+    return (x - width / 2, x + width / 2, y - height / 2, y + height / 2)
+
+
+def adjacent_land_gap(a: LandBox, b: LandBox) -> Decimal | None:
+    """Edge-to-edge gap, in millimetres, between two axis-aligned lands that face each other (Issue #11162).
+
+    Two lands are adjacent when their bounding-box projections overlap on one
+    axis by more than 0.001 mm while the lands are separated on the other; the
+    gap is the distance between the facing edges along the axis they are
+    separated on.  Lands that overlap on both axes report their overlap as a
+    negative gap so any positive lower bound fails.  Corner-diagonal pairs --
+    separated on both axes, or overlapping by no more than the tolerance --
+    are not adjacent and return ``None``.
+    """
+    sep_x = max(a[0], b[0]) - min(a[1], b[1])
+    sep_y = max(a[2], b[2]) - min(a[3], b[3])
+    if sep_x <= 0 and sep_y <= 0:
+        return max(sep_x, sep_y)
+    if -sep_x > _LAND_ADJACENT_TOL:
+        return sep_y
+    if -sep_y > _LAND_ADJACENT_TOL:
+        return sep_x
+    return None
+
+
+def adjacent_land_gaps(boxes: list[tuple[str, LandBox]]) -> list[tuple[str, str, Decimal]]:
+    """Measure pairs with an unobstructed stretch of facing edges, in pad order."""
+    visible: set[tuple[int, int]] = set()
+    for axis, cross in ((0, 2), (2, 0)):
+        # Look from each pad's positive edge towards the nearest lands first.
+        ordered = sorted(range(len(boxes)), key=lambda index: boxes[index][1][axis])
+        for i, (_, origin) in enumerate(boxes):
+            edge = origin[axis + 1]
+            open_runs = [(origin[cross], origin[cross + 1])]
+            near_plane: Decimal | None = None
+            plane_runs = open_runs
+            for j in ordered:
+                target = boxes[j][1]
+                if i == j or target[axis + 1] <= edge:
+                    continue
+                if target[axis] != near_plane:
+                    if not open_runs:
+                        break
+                    near_plane, plane_runs = target[axis], open_runs
+                low, high = target[cross], target[cross + 1]
+                if high <= origin[cross] or low >= origin[cross + 1]:
+                    continue
+                if target[axis] > edge and any(
+                    min(end, high) - max(start, low) > _LAND_ADJACENT_TOL
+                    for start, end in plane_runs
+                ):
+                    visible.add((min(i, j), max(i, j)))
+                # A nearer pad blocks only the part of the face that it covers.
+                remaining = []
+                for start, end in open_runs:
+                    if start < low:
+                        remaining.append((start, min(end, low)))
+                    if high < end:
+                        remaining.append((max(start, high), end))
+                open_runs = remaining
+
+    gaps = []
+    for i, (first_number, first) in enumerate(boxes):
+        for j in range(i + 1, len(boxes)):
+            second_number, second = boxes[j]
+            gap = adjacent_land_gap(first, second)
+            if gap is not None and (gap <= 0 or (i, j) in visible):
+                gaps.append((first_number, second_number, gap))
+    return gaps
+
+
 SMD_LIMITED_DIMENSIONS = ("pad_depth", "pad_width", "inner_gap", "outer_span")
+SMD_NUMBERED_DIMENSIONS = ("land_width", "land_length", "adjacent_gap")
 
 
 class SmdDrawingLimits(SpecModel):
@@ -1482,6 +1562,59 @@ class SmdDrawingLimits(SpecModel):
         return self
 
 
+class SmdLandDimensionLimit(SpecModel):
+    """The inclusive bounds a source specifies for a numbered-land dimension."""
+
+    min_mm: float | None = Field(default=None, gt=0, allow_inf_nan=False, strict=True)
+    max_mm: float | None = Field(default=None, gt=0, allow_inf_nan=False, strict=True)
+
+    @model_validator(mode="after")
+    def _validate_bounds(self) -> SmdLandDimensionLimit:
+        if self.min_mm is None and self.max_mm is None:
+            raise ValueError("a land dimension limit requires min_mm or max_mm")
+        if self.min_mm is not None and self.max_mm is not None and self.min_mm > self.max_mm:
+            raise ValueError("limits require min_mm <= max_mm")
+        return self
+
+
+class SmdNumberedLimits(SpecModel):
+    """Per-dimension inclusive limits for a numbered land pattern (Issue #11162).
+
+    ``land_width`` limits each land's shorter bounding-box extent and
+    ``land_length`` its longer one, both in the footprint-local frame.
+    ``adjacent_gap`` limits the edge-to-edge copper gap of every adjacent pair
+    of lands with an exposed stretch of facing edges, measured along their
+    separation axis (see :func:`adjacent_land_gaps`). The same model serves a numbered pattern's
+    ``drawing_limits`` (the manufacturer's windows, cited by the pattern's
+    ``source``) and its ``project_limits`` (the design's own constraint, cited
+    by ``project_limits_source``); the two are never merged.
+    """
+
+    land_width: SmdLandDimensionLimit | None = Field(
+        default=None,
+        description="Allowed shorter bounding-box extent of each land, in millimetres (inclusive).",
+    )
+    land_length: SmdLandDimensionLimit | None = Field(
+        default=None,
+        description="Allowed longer bounding-box extent of each land, in millimetres (inclusive).",
+    )
+    adjacent_gap: SmdLandDimensionLimit | None = Field(
+        default=None,
+        description=(
+            "Allowed gap between unobstructed facing land edges, in millimetres (inclusive)."
+        ),
+    )
+
+    @model_validator(mode="after")
+    def _validate_declares_one_dimension(self) -> SmdNumberedLimits:
+        if all(getattr(self, name) is None for name in SMD_NUMBERED_DIMENSIONS):
+            raise ValueError(
+                "SMD land pattern numbered limits must declare at least one of "
+                "land_width, land_length and adjacent_gap"
+            )
+        return self
+
+
 class SmdLandPattern(SpecModel):
     """Source-attributed SMD land pattern for an exact BOM MPN (Issues #10505, #11021, #11122).
 
@@ -1500,7 +1633,10 @@ class SmdLandPattern(SpecModel):
       extents ``width_mm``/``height_mm``, for parts whose pin-number-to-land
       association a scalar pitch cannot express.  An optional pattern-level
       ``paste`` aperture is the stencil default for every pad that declares
-      none of its own.
+      none of its own.  Issue #11162 lets it also declare numbered-form
+      ``drawing_limits`` (``land_width``, ``land_length``, ``adjacent_gap``),
+      a separately sourced ``project_limits`` block of the same shape and a
+      conditional ``fab_edge_allowance_mm``.
 
     Mixing the two forms is rejected.  ``source`` must identify the
     manufacturer drawing and page.
@@ -1558,7 +1694,7 @@ class SmdLandPattern(SpecModel):
             "declares its own ``paste``."
         ),
     )
-    drawing_limits: SmdDrawingLimits | None = Field(
+    drawing_limits: SmdDrawingLimits | SmdNumberedLimits | None = Field(
         default=None,
         description=(
             "Issue #11122: the per-dimension inclusive limits the manufacturer "
@@ -1566,7 +1702,27 @@ class SmdLandPattern(SpecModel):
             "``pad_width``, ``inner_gap``, ``outer_span``), cited by ``source``. "
             "Each declared nominal must sit inside its limit.  Assembly preflight "
             "checks the placed copper of both lands against each declared limit "
-            "and keeps the nominal comparison for the others.  Two-terminal form only."
+            "and keeps the nominal comparison for the others.  Issue #11162: a "
+            "numbered pattern declares the numbered-form dimensions "
+            "``land_width``, ``land_length`` and ``adjacent_gap`` instead."
+        ),
+    )
+    project_limits: SmdNumberedLimits | None = Field(
+        default=None,
+        description=(
+            "Issue #11162: a numbered pattern's own design or assembly "
+            "constraint on the same dimensions as its ``drawing_limits``, "
+            "cited by ``project_limits_source``.  Kept as separate records "
+            "from the manufacturer's limits: a drawing maximum and a project "
+            "minimum on one dimension are both checked.  Numbered form only."
+        ),
+    )
+    project_limits_source: str | None = Field(
+        default=None,
+        description=(
+            "Issue #11162: where ``project_limits`` comes from, e.g. the design "
+            "review note or assembly guideline.  Required when ``project_limits`` "
+            "is set."
         ),
     )
     fab_edge_allowance_mm: float | None = Field(
@@ -1581,7 +1737,8 @@ class SmdLandPattern(SpecModel):
             "every finished land extent and the outer span then spans artwork "
             "+/- 2x this value, and so does the inner gap.  Assembly preflight "
             "reports a second, conditional finished-copper result against the "
-            "``drawing_limits``.  Requires ``fab_edge_allowance_source``."
+            "``drawing_limits`` (and, for a numbered pattern, its "
+            "``project_limits``).  Requires ``fab_edge_allowance_source``."
         ),
     )
     fab_edge_allowance_source: str | None = Field(
@@ -1639,6 +1796,8 @@ class SmdLandPattern(SpecModel):
             )
         if self.pads is not None:
             return self._validate_numbered_pads()
+        if self.project_limits is not None:
+            raise ValueError("project_limits requires a numbered pads declaration")
 
         if self.paste is not None:
             raise ValueError("a pattern-level paste aperture requires a numbered pads declaration")
@@ -1686,13 +1845,18 @@ class SmdLandPattern(SpecModel):
         self._validate_drawing_limits(depth, width, pitch)
         return self
 
+    def _validate_fab_edge_allowance_source(self) -> None:
+        """An edge allowance names where it comes from."""
+        if (
+            self.fab_edge_allowance_mm is not None
+            and not (self.fab_edge_allowance_source or "").strip()
+        ):
+            raise ValueError("fab_edge_allowance_mm requires a non-empty fab_edge_allowance_source")
+
     def _validate_fab_edge_allowance(self) -> None:
         """An allowance is sourced, and has drawing limits to test the finished copper against."""
-        if self.fab_edge_allowance_mm is None:
-            return
-        if not (self.fab_edge_allowance_source or "").strip():
-            raise ValueError("fab_edge_allowance_mm requires a non-empty fab_edge_allowance_source")
-        if self.drawing_limits is None:
+        self._validate_fab_edge_allowance_source()
+        if self.fab_edge_allowance_mm is not None and self.drawing_limits is None:
             raise ValueError(
                 "fab_edge_allowance_mm requires drawing_limits: finished copper can only "
                 "be checked against declared drawing limits"
@@ -1703,6 +1867,12 @@ class SmdLandPattern(SpecModel):
         limits = self.drawing_limits
         if limits is None:
             return
+        if isinstance(limits, SmdNumberedLimits):
+            raise ValueError(
+                "SMD land pattern drawing_limits for a two-terminal land pattern may only "
+                "declare pad_depth, pad_width, inner_gap and outer_span; land_width, "
+                "land_length and adjacent_gap require a numbered pads declaration"
+            )
         nominals: dict[str, Decimal] = {
             "pad_depth": depth,
             "pad_width": width,
@@ -1731,8 +1901,6 @@ class SmdLandPattern(SpecModel):
                 ("pad_width_mm", self.pad_width_mm),
                 ("pitch_mm", self.pitch_mm),
                 ("outer_span_mm", self.outer_span_mm),
-                ("drawing_limits", self.drawing_limits),
-                ("fab_edge_allowance_mm", self.fab_edge_allowance_mm),
             )
             if value is not None
         ]
@@ -1741,6 +1909,28 @@ class SmdLandPattern(SpecModel):
                 "SMD land pattern declares numbered pads; two-terminal fields must be "
                 f"omitted: {', '.join(two_terminal)}"
             )
+        drawing = self.drawing_limits
+        if drawing is not None and not isinstance(drawing, SmdNumberedLimits):
+            declared = [
+                name for name in SMD_LIMITED_DIMENSIONS if getattr(drawing, name) is not None
+            ]
+            raise ValueError(
+                "SMD land pattern declares numbered pads; drawing_limits may only declare "
+                "land_width, land_length and adjacent_gap, not the two-terminal dimensions "
+                f"({', '.join(declared)})"
+            )
+        if self.project_limits is not None and not (self.project_limits_source or "").strip():
+            raise ValueError("project_limits requires a non-empty project_limits_source")
+        self._validate_fab_edge_allowance_source()
+        if (
+            self.fab_edge_allowance_mm is not None
+            and drawing is None
+            and self.project_limits is None
+        ):
+            raise ValueError(
+                "fab_edge_allowance_mm requires drawing_limits or project_limits: finished "
+                "copper can only be checked against declared limits"
+            )
         items = list(pads.items())
         for index, (first_number, first) in enumerate(items):
             for second_number, second in items[index + 1 :]:
@@ -1748,6 +1938,8 @@ class SmdLandPattern(SpecModel):
                     raise ValueError(
                         f"SMD land pattern pads {first_number} and {second_number} overlap"
                     )
+        self._validate_numbered_limits(drawing, "drawing_limits")
+        self._validate_numbered_limits(self.project_limits, "project_limits")
         paste = self.paste
         if (
             paste is not None
@@ -1756,6 +1948,57 @@ class SmdLandPattern(SpecModel):
         ):
             _require_equal_circle_axes(paste.width_mm, paste.height_mm, "paste aperture")
         return self
+
+    def _validate_numbered_limits(self, limits: SmdNumberedLimits | None, field: str) -> None:
+        """Each declared numbered-form limit must contain every nominal it limits (Issue #11162).
+
+        Nominals come from the declared lands: each pad's shorter and longer
+        extent, and the gap of every adjacent pair computed by the same rule
+        the placed copper is measured with.
+        """
+        if limits is None:
+            return
+        pads = self.pads
+        assert pads is not None
+        ordered = list(pads.items())
+        widths: list[tuple[str, Decimal]] = []
+        lengths: list[tuple[str, Decimal]] = []
+        boxes: list[tuple[str, LandBox]] = []
+        for number, target in ordered:
+            width, height = Decimal(str(target.width_mm)), Decimal(str(target.height_mm))
+            widths.append((f"pad {number}", min(width, height)))
+            lengths.append((f"pad {number}", max(width, height)))
+            boxes.append(
+                (
+                    number,
+                    land_box(Decimal(str(target.x_mm)), Decimal(str(target.y_mm)), width, height),
+                )
+            )
+        gaps = [(f"gap {first}-{second}", gap) for first, second, gap in adjacent_land_gaps(boxes)]
+        for name, nominals in (
+            ("land_width", widths),
+            ("land_length", lengths),
+            ("adjacent_gap", gaps),
+        ):
+            limit: SmdLandDimensionLimit | None = getattr(limits, name)
+            if limit is None:
+                continue
+            lower = Decimal(str(limit.min_mm)) if limit.min_mm is not None else None
+            upper = Decimal(str(limit.max_mm)) if limit.max_mm is not None else None
+            for label, nominal in nominals:
+                if (lower is not None and nominal < lower) or (
+                    upper is not None and nominal > upper
+                ):
+                    if lower is None:
+                        window = f"<= {upper}"
+                    elif upper is None:
+                        window = f">= {lower}"
+                    else:
+                        window = f"{lower}-{upper}"
+                    raise ValueError(
+                        f"{field}.{name} ({window} mm) must contain "
+                        f"the declared nominal of {label} ({float(nominal):g} mm)"
+                    )
 
     @property
     def mode(self) -> Literal["pads", "two_terminal"]:

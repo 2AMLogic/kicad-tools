@@ -106,6 +106,38 @@ The `assembly_smd_land_pattern` result then reports three distinct things per co
 
 `fab_edge_allowance_mm` is the most each copper edge may move, inward or outward, during fabrication. It is the engineer's board-order assumption until the supplier accepts it, so the finished-copper result is labelled conditional and never replaces the artwork result. With 0.0254 mm per edge the R23 width finishes between 2.4992 and 2.6008 mm and misses the 2.50 mm limit by 0.0008 mm; corrected 2.60 mm artwork finishes between 2.5492 and 2.6508 mm with 0.0492 mm to spare. Verify finished copper on the physical boards according to the order's inspection requirements. [UNI-ROYAL 2010 land pattern, section 8](https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf#page=5)
 
+### Numbered lands and finished copper
+
+A numbered `pads` declaration can set a minimum, a maximum, or both for each dimension. `land_width` and `land_length` measure the shorter and longer extents of each land’s bounding box. `adjacent_gap` measures the distance between facing edges with an unobstructed stretch longer than 0.001 mm. A land can screen off all or part of an edge. The same rule applies to the nominal declaration and the placed copper.
+
+Use `drawing_limits` for the manufacturer’s dimensions and `project_limits` with `project_limits_source` for the design’s own requirements. In this MCP6001T-I/OT example the 0.53 mm lands at pins 1, 2 and 3 have a 0.95 mm pitch and two 0.42 mm gaps. Pin 2 occupies the space between pins 1 and 3. The drawing supplies the maximum land width and length and the minimum GX gap. The project supplies its own minimum finished width and gap. [Microchip drawing C04-2091-OT Rev F, page 26](https://ww1.microchip.com/downloads/en/DeviceDoc/MCP6001-1R-1U-2-4-1-MHz-Low-Power-Op-Amp-DS20001733L.pdf#page=26)
+
+```yaml
+bom_entries:
+  - ref: U3
+    part: MCP6001T-I/OT
+    land_pattern:
+      source: "Microchip drawing C04-2091-OT Rev F, page 26"
+      pads:
+        1: {shape: rect, x_mm: -1.40, y_mm: -0.95, width_mm: 1.10, height_mm: 0.53}
+        2: {shape: rect, x_mm: -1.40, y_mm: 0.00, width_mm: 1.10, height_mm: 0.53}
+        3: {shape: rect, x_mm: -1.40, y_mm: 0.95, width_mm: 1.10, height_mm: 0.53}
+        4: {shape: rect, x_mm: 1.40, y_mm: 0.95, width_mm: 1.10, height_mm: 0.53}
+        5: {shape: rect, x_mm: 1.40, y_mm: -0.95, width_mm: 1.10, height_mm: 0.53}
+      drawing_limits:
+        land_width: {max_mm: 0.60}
+        land_length: {max_mm: 1.10}
+        adjacent_gap: {min_mm: 0.35}
+      project_limits:
+        land_width: {min_mm: 0.51}
+        adjacent_gap: {min_mm: 0.40}
+      project_limits_source: "Design review: 0.51 mm finished width and 0.40 mm gap"
+      fab_edge_allowance_mm: 0.02
+      fab_edge_allowance_source: "<the quotation, fabricator capability or engineer's assumption>"
+```
+
+The `assembly_smd_land_pattern` finding reports the pin-by-pin `copper` comparison and the `artwork` results. Adding `fab_edge_allowance_mm` produces a conditional `finished` range for each measurement. Each row names its source, limiting bound and signed margin. The nominal artwork above meets all five bounds. With 0.01 mm per edge the projected width and gap reach the project minima of 0.51 mm and 0.40 mm. At 0.02 mm per edge they fall to 0.49 mm and 0.38 mm. The nominal 1.10 mm length is already at the drawing maximum, so expansion by either allowance also exceeds that separate limit. The allowance remains an assumption until the fabricator confirms it.
+
 
 ## The Editable Project: One Basename, One Working Revision
 
