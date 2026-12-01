@@ -377,9 +377,11 @@ def test_gather_ignore_defaults_to_courtyard_and_old_sidecars_load() -> None:
 COMMITTED = {
     "boards/03-usb-joystick/output/usb_joystick_routed.kicad_pcb": {
         # Issue #6394 / #7713: board 03 re-derived from a fresh lattice route;
-        # #7256 re-derived the MCU launch at 0.25 mm.
-        ("USB_D+", "USB_D-"): 9.3249,
-        ("USB_MCU_D+", "USB_MCU_D-"): 0.9553,
+        # #7256 re-derived the MCU launch at 0.25 mm.  The #8900 reissue
+        # re-laid the USB_D connector launch (#11306): 9.3249 -> 9.3789, and
+        # put R3/R4 on the placement grid (#9464): 0.9553 -> 1.4632.
+        ("USB_D+", "USB_D-"): 9.3789,
+        ("USB_MCU_D+", "USB_MCU_D-"): 1.4632,
     },
     "boards/06-diffpair-test/output/diffpair_test_routed.kicad_pcb": {
         # Issue #9548 / #9931: #9548 re-derived the LVDS launches and #9931

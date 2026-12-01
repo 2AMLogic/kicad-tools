@@ -59,10 +59,6 @@ def run_drc(pcb_path: Path, *, refill: bool = False) -> tuple[bool, int, int]:
                 str(pcb_path),
                 "--mfr",
                 "jlcpcb-tier1",
-                # Issue #8842: mask_to_copper is default-on under --mfr but has
-                # no baseline in this gate; skipped until #8858 lands.
-                "--skip",
-                "mask_to_copper",
                 # Issue #8845: the JLCDFM fab-parity table makes any otherwise
                 # passing jlcpcb-family check "incomplete" (tht_to_smd and
                 # silkscreen_to_hole are danger-capable with no kct rule), which

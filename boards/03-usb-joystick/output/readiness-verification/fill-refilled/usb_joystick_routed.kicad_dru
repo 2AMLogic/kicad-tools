@@ -67,6 +67,14 @@
   (condition "(A.NetClass == 'HighSpeed' || B.NetClass == 'HighSpeed') && !(A.Type == 'Pad' && B.Type == 'Pad' && A.Reference == B.Reference) && !A.isCoupledDiffPair()")
   (constraint clearance (min 0.15mm)))
 
+(rule "Reviewed clearance - USBConnector"
+  (condition "A.NetClass == 'USBConnector' || B.NetClass == 'USBConnector'")
+  (constraint clearance (min 0.15mm)))
+
+(rule "Reviewed clearance - USBMCU"
+  (condition "A.NetClass == 'USBMCU' || B.NetClass == 'USBMCU'")
+  (constraint clearance (min 0.15mm)))
+
 (rule "Reviewed clearance - Clock"
   (condition "(A.NetClass == 'Clock' || B.NetClass == 'Clock') && !(A.Type == 'Pad' && B.Type == 'Pad' && A.Reference == B.Reference) && !A.isCoupledDiffPair()")
   (constraint clearance (min 0.2mm)))

@@ -3,10 +3,9 @@
   "context_sha256": {
     "footprints/Joystick.pretty/Samtec_TSM-103-01-T-DV.kicad_mod": "492671cda5112d330aaf0cf514ce2188b589834eb10d493769ad0dd6bc5f9b86",
     "fp-lib-table": "d5eea395214efa8406e88c8e54435a0cbf9cf83b69ee3ed4d2519e109ce76c02",
-    "usb_joystick.kicad_pro": "09c8746ffab5b0449d13f3b777d87c4786c2abc2cfa2df7eb796e12f83822c05",
-    "usb_joystick_routed.kicad_dru": "a0fff7260014fd241ca7e42b5a789964bda7b8dd13691c6ac4409c8605e40ee5",
-    "usb_joystick_routed.kicad_pcb": "4d3ad6dad097f7722c0587649156ad504bd158510d712461ccd8c6a35b8cde7d",
-    "usb_joystick_routed.kicad_pro": "e1b779bc9454f7e182c9f507a78162bc3e5b96e7cb9fc9231fb9bbabc046db00"
+    "usb_joystick_routed.kicad_dru": "e0a93cdb4858da328198affe43b1c0c6e7e892249829491ceb10beb161222989",
+    "usb_joystick_routed.kicad_pcb": "10918b1b4cb215be5fe00f4b9abb0610602fa64fff2ccdcc1b397d6d6b1dbbae",
+    "usb_joystick_routed.kicad_pro": "07413195bab345def59fde49d7bd39524085d9ec3b878502fac1737ca6b143cf"
   },
   "deltas_mm2": {
     "B.Cu": 0.0,
@@ -17,20 +16,24 @@
   "engine": "10.0.6",
   "refill_returncode": 0,
   "refilled_areas_mm2": {
-    "B.Cu": 4238.920625,
-    "F.Cu": 3932.197355,
-    "In1.Cu": 4546.108738,
-    "In2.Cu": 4551.144857
+    "B.Cu": 4269.388459,
+    "F.Cu": 3979.558066,
+    "In1.Cu": 4540.974073,
+    "In2.Cu": 4545.552592
   },
   "refilled_pcb": "output/readiness-verification/fill-refilled/usb_joystick_routed.kicad_pcb",
-  "refilled_sha256": "7650b0ca92a3a3b0cdda473882c58e1789923665d455a12c7b2d339ffd476790",
+  "refilled_sha256": "72def4c597089024df34d5bcfac1bd059f599b93594d76cfb0c59fd15ea385c0",
+  "rule_sources": {
+    "usb_joystick_routed.kicad_dru": "output/usb_joystick_routed.kicad_dru",
+    "usb_joystick_routed.kicad_pro": "output/usb_joystick_routed.kicad_pro"
+  },
   "saved_areas_mm2": {
-    "B.Cu": 4238.920625,
-    "F.Cu": 3932.197355,
-    "In1.Cu": 4546.108738,
-    "In2.Cu": 4551.144857
+    "B.Cu": 4269.388459,
+    "F.Cu": 3979.558066,
+    "In1.Cu": 4540.974073,
+    "In2.Cu": 4545.552592
   },
   "saved_pcb": "output/readiness-verification/fill-saved/usb_joystick_routed.kicad_pcb",
-  "saved_sha256": "4d3ad6dad097f7722c0587649156ad504bd158510d712461ccd8c6a35b8cde7d",
+  "saved_sha256": "10918b1b4cb215be5fe00f4b9abb0610602fa64fff2ccdcc1b397d6d6b1dbbae",
   "tolerance_mm2": 0.01
 }

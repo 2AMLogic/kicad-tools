@@ -16,7 +16,6 @@ from __future__ import annotations
 import importlib.util
 import json
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -41,17 +40,9 @@ def _load_recipe(filename: str | Path = "generate_design.py"):
 
 
 @pytest.fixture(scope="module")
-def reissue_recipe(tmp_path_factory: pytest.TempPathFactory):
-    """Exercise the recipe edit staged for the coordinated #8900 reissue."""
-    directory = tmp_path_factory.mktemp("board03-recipe")
-    script = directory / "generate_design.py"
-    shutil.copyfile(BOARD_DIR / script.name, script)
-    subprocess.run(
-        ["git", "apply", BOARD_DIR / "engineering/routing-widths-10854.patch"],
-        cwd=directory,
-        check=True,
-    )
-    return _load_recipe(script)
+def reissue_recipe():
+    """The live recipe: the #10854 width classes landed with the #8900 reissue."""
+    return _load_recipe()
 
 
 def _stage(tmp_path: Path, *, with_map: bool = True) -> Path:
@@ -65,7 +56,9 @@ def _stage(tmp_path: Path, *, with_map: bool = True) -> Path:
     settings = data["net_settings"]
     settings["classes"] = [c for c in settings["classes"] if c["name"] == "Default"]
     settings["netclass_assignments"] = {}
-    data.get("meta", {}).pop("kct_router_netclasses", None)
+    settings["netclass_patterns"] = []
+    for key in ("kct_router_netclasses", "kct_netclass_patterns"):
+        data.get("meta", {}).pop(key, None)
     pro.write_text(json.dumps(data, indent=2))
     return tmp_path / f"{STEM}.kicad_pcb"
 
@@ -89,8 +82,11 @@ def test_fresh_regen_declares_router_classes(tmp_path: Path, reissue_recipe) -> 
         assert assignments.get(net) == "Power", net
     for net in ("XTAL1", "XTAL2", "ISP_SCK"):
         assert assignments.get(net) == "Clock", net
-    for net in ("USB_D+", "USB_D-", "USB_MCU_D+", "USB_MCU_D-"):
-        assert assignments.get(net) == "HighSpeed", net
+    # The committed map names the #10575 per-branch USB classes (Issue #8900).
+    for net in ("USB_D+", "USB_D-"):
+        assert assignments.get(net) == "USBConnector", net
+    for net in ("USB_MCU_D+", "USB_MCU_D-"):
+        assert assignments.get(net) == "USBMCU", net
     dru = pcb.with_suffix(".kicad_dru").read_text()
     assert 'rule "Reviewed clearance - Power"' in dru
 
@@ -158,7 +154,7 @@ def test_usb_widths_survive_both_recipe_rule_writers(
     from kicad_tools.core.project_clearance import authored_netclass_widths
 
     recipe = _load_recipe()
-    stage_usb_classes = _load_recipe("engineering/usb_project_rules.py").stage_usb_classes
+    stage_usb_classes = _load_recipe("usb_project_rules.py").stage_usb_classes
 
     source = tmp_path / "usb_joystick.kicad_pcb"
     shutil.copyfile(OUTPUT / source.name, source)
@@ -255,7 +251,7 @@ def test_usb_widths_survive_both_recipe_rule_writers(
     ],
 )
 def test_staging_keeps_both_sidecars_on_conflict(tmp_path: Path, conflict: str) -> None:
-    stage_usb_classes = _load_recipe("engineering/usb_project_rules.py").stage_usb_classes
+    stage_usb_classes = _load_recipe("usb_project_rules.py").stage_usb_classes
     pcb = _stage(tmp_path)
     project = pcb.with_suffix(".kicad_pro")
     sidecar = tmp_path / "net_class_map.json"

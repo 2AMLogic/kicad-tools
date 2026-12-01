@@ -1,7 +1,7 @@
 {
   "version": "1.0",
   "kicad_tools_version": "0.29.0",
-  "generated_at": "2026-11-17T12:02:59.022207+00:00",
+  "generated_at": "2026-12-01T22:08:40.860808+00:00",
   "manufacturer": "jlcpcb-tier1",
   "files": {
     "DESIGN_REVIEW.md": {
@@ -29,11 +29,11 @@
       "size": 1033
     },
     "check-report.json": {
-      "sha256": "13e5210cab2f073af8d90acc2dfd91cf285c9a2101d78a8c41b6934a32b26585",
-      "size": 353277
+      "sha256": "42298c9f24db4f08cf672941b1b18b94f22d8228f306c9ce7a769a2af18c0588",
+      "size": 29977
     },
     "cpl_jlcpcb.csv": {
-      "sha256": "213c62a3a2c9292f5c3845b76f4b447141a2206a83043afddd2a42a4c3064b05",
+      "sha256": "3da4dffb7d01a9dde44dea0a46fa3fe8ae69e38a73ae477482e2a7703d2496a4",
       "size": 2854
     },
     "design-source/DESIGN_REVIEW.md": {
@@ -49,8 +49,8 @@
       "size": 6324
     },
     "design-source/generate_design.py": {
-      "sha256": "a4a7687ac5898519005373c3c60e1cdb019521828bb3faa2609047faedb72456",
-      "size": 61604
+      "sha256": "7ad2f50bf6601d01e3eb52be0d0289a2efa535818c7ac3bd7fe1da281b1d4ab2",
+      "size": 67651
     },
     "design-source/generate_pcb.py": {
       "sha256": "e8afbf5a81849a25f7f0673cffb9ab3d5eb683562a572d96892e5b13d1fd8b1d",
@@ -61,8 +61,8 @@
       "size": 4291
     },
     "design-source/joystick_hardware.py": {
-      "sha256": "ff31a60e7b453fd16e56cc04c2d176de951838f8a0a176a5d7838fb1658a5da0",
-      "size": 6178
+      "sha256": "1074b3fdff74bb682547e4af400ad86d19f709d8c49f9fbc4b888d51bc5801d7",
+      "size": 6176
     },
     "design-source/procurement-review.json": {
       "sha256": "e2b8bdf4b890697142c8be68d9235e4fbb77a476151b18e62d9c15aa0ccf47e2",
@@ -73,20 +73,24 @@
       "size": 7474
     },
     "design-source/route_demo.py": {
-      "sha256": "a6d1a6f968942dbd62507f3040a37b0fade17932c781422142a033cc8665056f",
-      "size": 11487
+      "sha256": "50d12763b7d42f353348eaaec528a6caced02329b0f34bf395ed8479d780174a",
+      "size": 11276
     },
     "design-source/routing-plan.json": {
-      "sha256": "e52f9b5f9eea819f788803737ea18960bd87c65be0057fe834fe29e570415dce",
-      "size": 184248
+      "sha256": "4d5842b84e916bf731f0aad323a1890fa1520ad8dd5388692a8d7d92ac89c332",
+      "size": 136677
     },
     "design-source/routing_plan.py": {
-      "sha256": "518e638438f7dd0cda4a45dea985a3f596339189bfd2dada5119cedf93ef36d2",
+      "sha256": "e9ace610c5bc9a2034d4f2ceec3811e8711e71c2a7454ba9ff5981b1b5dfa874",
       "size": 22037
     },
     "design-source/silk_repair.py": {
       "sha256": "22ccd8c4c1e6167787614a78ede1cf77c26e7ad8dbb5ab8c650a3a896844e9e5",
       "size": 34492
+    },
+    "design-source/usb_project_rules.py": {
+      "sha256": "fe6769e065922246c2c34f752a1831659da8f08ee66f5cc92737146785685424",
+      "size": 4243
     },
     "firmware/.gitignore": {
       "sha256": "692b1af4436043e2e965c8d563bbf90d648cda3a6afa9bba38e1c38af1d38919",
@@ -173,48 +177,48 @@
       "size": 2192
     },
     "gerbers/gerbers.zip": {
-      "sha256": "42982cb157dd483dca861e11eea6c75c4d2697f4b6f2cbe02b7a60e3beafc953",
-      "size": 129877
+      "sha256": "6a2d6608e07b0b3b337cd5d3674ca914579ab6b05f8a6ceb9971ccf636bba786",
+      "size": 130816
     },
     "images/assembly.png": {
-      "sha256": "4f5c9a430492430a27ac95f343c45b58a2d01e49278223f3987144d53b4d159d",
-      "size": 486912
+      "sha256": "df38d9c6049df5b5cc694f0645c074c8017f70139768521469ff2de99832612f",
+      "size": 477094
     },
     "images/layer_B_Cu.png": {
-      "sha256": "f8f83dd8d3f9d9388cc48e70d27d367a2528b912af0d0674b935959a166934df",
-      "size": 250072
+      "sha256": "4ca9d26ff6eae0da4bce06ed3480e48da7c8b83c02891666e8caf0fcf96ec56a",
+      "size": 245764
     },
     "images/layer_F_Cu.png": {
-      "sha256": "be261054093227f9aa09be9db3732f55d310423810962e6a3d25dd8d907d1abe",
-      "size": 348737
+      "sha256": "34f5fced8c4f27a320c78d118b6c9fe57c6efe8b6f2e0c84539f3226095c1ac1",
+      "size": 343015
     },
     "images/layer_In1_Cu.png": {
-      "sha256": "439a86628959a8f1e29618dcef009ad5a7c578e615cbd177a102abe935582674",
-      "size": 198045
+      "sha256": "396abb9beb855e6f53093db51d573abde2a158310b1dfa6025ed659edbbddd16",
+      "size": 207230
     },
     "images/layer_In2_Cu.png": {
-      "sha256": "e227f7e0bf21a918b4943b36ae3865aa395bc2446b2236c5a930a622cbf730e3",
-      "size": 177155
+      "sha256": "860f0f5aa767c403b02bfc12625fd7dcb353a300ec356899d04e50bae3431558",
+      "size": 187917
     },
     "images/pcb_back.png": {
-      "sha256": "10d3e43994ca7733745f4e19b8bb1c1ebf671fd0019b24a07edea0115b49a2ac",
-      "size": 252420
+      "sha256": "24556481b3b2bf5c404d60191047d2abf2ab7f2569419cbb1eeac82610754bf5",
+      "size": 248323
     },
     "images/pcb_copper.png": {
-      "sha256": "470d91a2074220efd5cba0a66fc524bdc1f10f64afad51c90377f6581c66abee",
-      "size": 343939
+      "sha256": "16abe5fc0391153d75299eace4a8294f2b6af96490e5d2f139739bd2d9b5750c",
+      "size": 341437
     },
     "images/pcb_front.png": {
-      "sha256": "a85c224d6f8f4f2814b7a0085e65203a0ada9f51d616b5e1b912f7cbadc3e6b4",
-      "size": 513556
+      "sha256": "95d0adb206d9a68ecedfac4ba80f3e80d6c5aa13292cad2d42c68f94d547319a",
+      "size": 500119
     },
     "images/schematic_usb_joystick.png": {
-      "sha256": "c0a3950fda2f26c18ad6359ba1ccd02e953d67c0be8d2b40d3d8553de7445c79",
-      "size": 486466
+      "sha256": "435c684096c4c22d4f460823a2584c6e3f09f6663b89176976bbbaec2728eea2",
+      "size": 486460
     },
     "kicad_project.zip": {
-      "sha256": "4a812bf29228d2f3997d149570c762448d61ac748e1fb944a2765598ea036a16",
-      "size": 189069
+      "sha256": "587679c4cf3190819276cd48f1fa2f0c0d42f3ddccacd6504c3d2133e802f785",
+      "size": 184852
     },
     "manufacturing-requirements.json": {
       "sha256": "48470a554e39b289ba0c079833a439c65dbc3611b505f7dd978552d25d13d37b",
@@ -297,28 +301,28 @@
       "size": 5976
     },
     "native-drc.json": {
-      "sha256": "7a98fba5ff709d147e31a730c71745810bc1961741f2b0484f5da72e238a3154",
-      "size": 1211
+      "sha256": "39ce3561f13bf6c325381fc65ab8832a58a48f0046657d790ca1d02f4f622f2e",
+      "size": 1232
     },
     "native-erc.json": {
-      "sha256": "887d4db29f8f966810f1d83af0a8385ec3516b5ec74a64ca4e2084dcf9e2c7fc",
-      "size": 1680
+      "sha256": "9dc18823e1c7daf391fa10c133c224a44fba8a00ef0668cb5d0e72efad7cc8c2",
+      "size": 1006
     },
     "native-refilled-drc.json": {
-      "sha256": "d834ac5950a2966894c8939a491db96f371d792b6c36c44fb581c440db82ba7e",
-      "size": 1211
+      "sha256": "47e2b0eb6e2be561c21fcd4cdb90bc82f05e3ec1cb95501b72eb098b5f5de142",
+      "size": 1232
     },
     "procurement-review.json": {
       "sha256": "e2b8bdf4b890697142c8be68d9235e4fbb77a476151b18e62d9c15aa0ccf47e2",
       "size": 3153
     },
     "report.md": {
-      "sha256": "614dbb5db495344e1abd33baeeb1a44a7e766ba00de4c020f3434c428289f949",
-      "size": 4820
+      "sha256": "9188cf278375ac75c4321dda06586bd710077099781d656970b76e1e07e0d0d5",
+      "size": 4632
     },
     "report.pdf": {
-      "sha256": "12f02c9a5861a073a42b1ad5576f7379443bcc59c042a55109c55fc8c10d30fa",
-      "size": 3228100
+      "sha256": "0019b2be62ce2078f46b2bcdff5daac38fd88a3b7b5fe6b203084019da8f9500",
+      "size": 3165138
     },
     "schematic.pdf": {
       "sha256": "6fe021a9ea56eb056b2fc6dc24e3fee47c4f6555c6141a4ad1ec755b51aa0d98",
@@ -364,7 +368,1183 @@
     {
       "name": "drill_holes",
       "status": "OK",
-      "message": "Drill holes present (85 vias, 20 TH pads)"
+      "message": "Drill holes present (90 vias, 20 TH pads)"
+    },
+    {
+      "name": "assembly_lead_fit",
+      "status": "WARN",
+      "message": "Through-hole lead fit unverified: 20 pad(s) unassessed (no verified lead or prepared wire dimensions, or unsupported geometry); no failures",
+      "details": "J1 pad A1 [USB4085-GF-A]: unassessed: no verified lead dimensions declared for pad A1 of USB4085-GF-A\nJ1 pad A12 [USB4085-GF-A]: unassessed: no verified lead dimensions declared for pad A12 of USB4085-GF-A\nJ1 pad A4 [USB4085-GF-A]: unassessed: no verified lead dimensions declared for pad A4 of USB4085-GF-A\nJ1 pad A5 [USB4085-GF-A]: unassessed: no verified lead dimensions declared for pad A5 of USB4085-GF-A\nJ1 pad A6 [USB4085-GF-A]: unassessed: no verified lead dimensions declared for pad A6 of USB4085-GF-A\nJ1 pad A7 [USB4085-GF-A]: unassessed: no verified lead dimensions declared for pad A7 of USB4085-GF-A\nJ1 pad A8 [USB4085-GF-A]: unassessed: no verified lead dimensions declared for pad A8 of USB4085-GF-A\nJ1 pad A9 [USB4085-GF-A]: unassessed: no verified lead dimensions declared for pad A9 of USB4085-GF-A\nJ1 pad B1 [USB4085-GF-A]: unassessed: no verified lead dimensions declared for pad B1 of USB4085-GF-A\nJ1 pad B12 [USB4085-GF-A]: unassessed: no verified lead dimensions declared for pad B12 of USB4085-GF-A\nJ1 pad B4 [USB4085-GF-A]: unassessed: no verified lead dimensions declared for pad B4 of USB4085-GF-A\nJ1 pad B5 [USB4085-GF-A]: unassessed: no verified lead dimensions declared for pad B5 of USB4085-GF-A\nJ1 pad B6 [USB4085-GF-A]: unassessed: no verified lead dimensions declared for pad B6 of USB4085-GF-A\nJ1 pad B7 [USB4085-GF-A]: unassessed: no verified lead dimensions declared for pad B7 of USB4085-GF-A\nJ1 pad B8 [USB4085-GF-A]: unassessed: no verified lead dimensions declared for pad B8 of USB4085-GF-A\nJ1 pad B9 [USB4085-GF-A]: unassessed: no verified lead dimensions declared for pad B9 of USB4085-GF-A\nJ1 pad SH [USB4085-GF-A]: unassessed: slot hole 0.600 x 2.100 mm: no verified lead or prepared-wire dimensions\nJ1 pad SH [USB4085-GF-A]: unassessed: slot hole 0.600 x 1.400 mm: no verified lead or prepared-wire dimensions\nJ1 pad SH [USB4085-GF-A]: unassessed: slot hole 0.600 x 2.100 mm: no verified lead or prepared-wire dimensions\nJ1 pad SH [USB4085-GF-A]: unassessed: slot hole 0.600 x 1.400 mm: no verified lead or prepared-wire dimensions\nAssessment covers centred geometric fit only (not lead pitch or placement tolerances).",
+      "data": {
+        "pads": [
+          {
+            "reference": "J1",
+            "pad": "A1",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 0.4
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad A1 of USB4085-GF-A"
+          },
+          {
+            "reference": "J1",
+            "pad": "A4",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 0.4
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad A4 of USB4085-GF-A"
+          },
+          {
+            "reference": "J1",
+            "pad": "A5",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 0.4
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad A5 of USB4085-GF-A"
+          },
+          {
+            "reference": "J1",
+            "pad": "A6",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 0.4
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad A6 of USB4085-GF-A"
+          },
+          {
+            "reference": "J1",
+            "pad": "A7",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 0.4
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad A7 of USB4085-GF-A"
+          },
+          {
+            "reference": "J1",
+            "pad": "A8",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 0.4
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad A8 of USB4085-GF-A"
+          },
+          {
+            "reference": "J1",
+            "pad": "A9",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 0.4
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad A9 of USB4085-GF-A"
+          },
+          {
+            "reference": "J1",
+            "pad": "A12",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 0.4
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad A12 of USB4085-GF-A"
+          },
+          {
+            "reference": "J1",
+            "pad": "B1",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 0.4
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad B1 of USB4085-GF-A"
+          },
+          {
+            "reference": "J1",
+            "pad": "B4",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 0.4
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad B4 of USB4085-GF-A"
+          },
+          {
+            "reference": "J1",
+            "pad": "B5",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 0.4
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad B5 of USB4085-GF-A"
+          },
+          {
+            "reference": "J1",
+            "pad": "B6",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 0.4
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad B6 of USB4085-GF-A"
+          },
+          {
+            "reference": "J1",
+            "pad": "B7",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 0.4
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad B7 of USB4085-GF-A"
+          },
+          {
+            "reference": "J1",
+            "pad": "B8",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 0.4
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad B8 of USB4085-GF-A"
+          },
+          {
+            "reference": "J1",
+            "pad": "B9",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 0.4
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad B9 of USB4085-GF-A"
+          },
+          {
+            "reference": "J1",
+            "pad": "B12",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "round",
+              "diameter_mm": 0.4
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "no verified lead dimensions declared for pad B12 of USB4085-GF-A"
+          },
+          {
+            "reference": "J1",
+            "pad": "SH",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "slot",
+              "size_mm": [
+                0.6,
+                2.1
+              ]
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "slot hole 0.600 x 2.100 mm: no verified lead or prepared-wire dimensions"
+          },
+          {
+            "reference": "J1",
+            "pad": "SH",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "slot",
+              "size_mm": [
+                0.6,
+                1.4
+              ]
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "slot hole 0.600 x 1.400 mm: no verified lead or prepared-wire dimensions"
+          },
+          {
+            "reference": "J1",
+            "pad": "SH",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "slot",
+              "size_mm": [
+                0.6,
+                2.1
+              ]
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "slot hole 0.600 x 2.100 mm: no verified lead or prepared-wire dimensions"
+          },
+          {
+            "reference": "J1",
+            "pad": "SH",
+            "mpn": "USB4085-GF-A",
+            "hole": {
+              "shape": "slot",
+              "size_mm": [
+                0.6,
+                1.4
+              ]
+            },
+            "lead": null,
+            "wire": null,
+            "no_lead": null,
+            "status": "unassessed",
+            "reason": "slot hole 0.600 x 1.400 mm: no verified lead or prepared-wire dimensions"
+          }
+        ],
+        "wire_terminations_not_applied": [],
+        "no_lead_pads_not_applied": [],
+        "summary": {
+          "pads": 20,
+          "failed": 0,
+          "unassessed": 20,
+          "no_lead": 0,
+          "tolerance_unassessed": 0,
+          "finished_hole_tolerance_mm": null,
+          "finished_hole_tolerance_source": null
+        }
+      }
+    },
+    {
+      "name": "assembly_smd_land_pattern",
+      "status": "WARN",
+      "message": "SMD land pattern unverified: 27 two-terminal SMD component(s) unassessed (missing MPN, source, or usable geometry); no failures. 10 multi-pad SMD component(s) had no applicable land-pattern declaration",
+      "details": "C1 [GRM188R71C104KA01D]: unassessed: no verified SMD land pattern declared for MPN GRM188R71C104KA01D (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC2 [GRM188R71C104KA01D]: unassessed: no verified SMD land pattern declared for MPN GRM188R71C104KA01D (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC3 [GRM188R71C104KA01D]: unassessed: no verified SMD land pattern declared for MPN GRM188R71C104KA01D (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC4 [GRM188R71C104KA01D]: unassessed: no verified SMD land pattern declared for MPN GRM188R71C104KA01D (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC5 [GRM188R71C104KA01D]: unassessed: no verified SMD land pattern declared for MPN GRM188R71C104KA01D (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC6 [GRM188R71A105KA61D]: unassessed: no verified SMD land pattern declared for MPN GRM188R71A105KA61D (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC7 [GRM188R71C104KA01D]: unassessed: no verified SMD land pattern declared for MPN GRM188R71C104KA01D (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC8 [GRM1885C1H150JA01D]: unassessed: no verified SMD land pattern declared for MPN GRM1885C1H150JA01D (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC9 [GRM1885C1H150JA01D]: unassessed: no verified SMD land pattern declared for MPN GRM1885C1H150JA01D (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC10 [GRM188R71H103KA01D]: unassessed: no verified SMD land pattern declared for MPN GRM188R71H103KA01D (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC11 [GRM188R71H103KA01D]: unassessed: no verified SMD land pattern declared for MPN GRM188R71H103KA01D (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC12 [GRM188R61A475KE15D]: unassessed: no verified SMD land pattern declared for MPN GRM188R61A475KE15D (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nC13 [GRM188R71C104KA01D]: unassessed: no verified SMD land pattern declared for MPN GRM188R71C104KA01D (measured: pad 1 roundrect 0.900 x 0.950 mm, pad 2 roundrect 0.900 x 0.950 mm, pitch 1.550 mm, outer span 2.450 mm)\nF1 [1206L035/16YR]: unassessed: no verified SMD land pattern declared for MPN 1206L035/16YR (measured: pad 1 roundrect 1.250 x 1.750 mm, pad 2 roundrect 1.250 x 1.750 mm, pitch 2.800 mm, outer span 4.050 mm)\nR1 [RC0603FR-075K1L]: unassessed: no verified SMD land pattern declared for MPN RC0603FR-075K1L (measured: pad 1 roundrect 0.800 x 0.950 mm, pad 2 roundrect 0.800 x 0.950 mm, pitch 1.650 mm, outer span 2.450 mm)\nR2 [RC0603FR-075K1L]: unassessed: no verified SMD land pattern declared for MPN RC0603FR-075K1L (measured: pad 1 roundrect 0.800 x 0.950 mm, pad 2 roundrect 0.800 x 0.950 mm, pitch 1.650 mm, outer span 2.450 mm)\nR3 [RC0402FR-0722RL]: unassessed: no verified SMD land pattern declared for MPN RC0402FR-0722RL (measured: pad 1 roundrect 0.540 x 0.640 mm, pad 2 roundrect 0.540 x 0.640 mm, pitch 1.020 mm, outer span 1.560 mm)\nR4 [RC0402FR-0722RL]: unassessed: no verified SMD land pattern declared for MPN RC0402FR-0722RL (measured: pad 1 roundrect 0.540 x 0.640 mm, pad 2 roundrect 0.540 x 0.640 mm, pitch 1.020 mm, outer span 1.560 mm)\nR5 [RC0603FR-0710KL]: unassessed: no verified SMD land pattern declared for MPN RC0603FR-0710KL (measured: pad 1 roundrect 0.800 x 0.950 mm, pad 2 roundrect 0.800 x 0.950 mm, pitch 1.650 mm, outer span 2.450 mm)\nR6 [RC0603FR-0710KL]: unassessed: no verified SMD land pattern declared for MPN RC0603FR-0710KL (measured: pad 1 roundrect 0.800 x 0.950 mm, pad 2 roundrect 0.800 x 0.950 mm, pitch 1.650 mm, outer span 2.450 mm)\nR10 [RC0603FR-071KL]: unassessed: no verified SMD land pattern declared for MPN RC0603FR-071KL (measured: pad 1 roundrect 0.800 x 0.950 mm, pad 2 roundrect 0.800 x 0.950 mm, pitch 1.650 mm, outer span 2.450 mm)\nR11 [RC0603FR-071KL]: unassessed: no verified SMD land pattern declared for MPN RC0603FR-071KL (measured: pad 1 roundrect 0.800 x 0.950 mm, pad 2 roundrect 0.800 x 0.950 mm, pitch 1.650 mm, outer span 2.450 mm)\nR12 [RC0603FR-0710KL]: unassessed: no verified SMD land pattern declared for MPN RC0603FR-0710KL (measured: pad 1 roundrect 0.800 x 0.950 mm, pad 2 roundrect 0.800 x 0.950 mm, pitch 1.650 mm, outer span 2.450 mm)\nR13 [RC0603FR-0710KL]: unassessed: no verified SMD land pattern declared for MPN RC0603FR-0710KL (measured: pad 1 roundrect 0.800 x 0.950 mm, pad 2 roundrect 0.800 x 0.950 mm, pitch 1.650 mm, outer span 2.450 mm)\nR14 [RC0603FR-0710KL]: unassessed: no verified SMD land pattern declared for MPN RC0603FR-0710KL (measured: pad 1 roundrect 0.800 x 0.950 mm, pad 2 roundrect 0.800 x 0.950 mm, pitch 1.650 mm, outer span 2.450 mm)\nR15 [RC0603FR-0710KL]: unassessed: no verified SMD land pattern declared for MPN RC0603FR-0710KL (measured: pad 1 roundrect 0.800 x 0.950 mm, pad 2 roundrect 0.800 x 0.950 mm, pitch 1.650 mm, outer span 2.450 mm)\nR16 [RC0603FR-0710KL]: unassessed: no verified SMD land pattern declared for MPN RC0603FR-0710KL (measured: pad 1 roundrect 0.800 x 0.950 mm, pad 2 roundrect 0.800 x 0.950 mm, pitch 1.650 mm, outer span 2.450 mm)\nDimensional comparison tolerance: +/-0.001 mm (two-terminal SMD copper pads; placement rotation and mirroring undone).",
+      "data": {
+        "components": [
+          {
+            "reference": "R15",
+            "mpn": "RC0603FR-0710KL",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Resistor_SMD:R_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.65,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN RC0603FR-0710KL"
+          },
+          {
+            "reference": "R4",
+            "mpn": "RC0402FR-0722RL",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Resistor_SMD:R_0402_1005Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.54,
+                  "width_mm": 0.64
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.54,
+                  "width_mm": 0.64
+                }
+              ],
+              "pitch_mm": 1.02,
+              "outer_span_mm": 1.56
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN RC0402FR-0722RL"
+          },
+          {
+            "reference": "R12",
+            "mpn": "RC0603FR-0710KL",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Resistor_SMD:R_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.65,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN RC0603FR-0710KL"
+          },
+          {
+            "reference": "R5",
+            "mpn": "RC0603FR-0710KL",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Resistor_SMD:R_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.65,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN RC0603FR-0710KL"
+          },
+          {
+            "reference": "C2",
+            "mpn": "GRM188R71C104KA01D",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN GRM188R71C104KA01D"
+          },
+          {
+            "reference": "R16",
+            "mpn": "RC0603FR-0710KL",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Resistor_SMD:R_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.65,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN RC0603FR-0710KL"
+          },
+          {
+            "reference": "C3",
+            "mpn": "GRM188R71C104KA01D",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN GRM188R71C104KA01D"
+          },
+          {
+            "reference": "R1",
+            "mpn": "RC0603FR-075K1L",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Resistor_SMD:R_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.65,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN RC0603FR-075K1L"
+          },
+          {
+            "reference": "F1",
+            "mpn": "1206L035/16YR",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Fuse:Fuse_1206_3216Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 1.25,
+                  "width_mm": 1.75
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 1.25,
+                  "width_mm": 1.75
+                }
+              ],
+              "pitch_mm": 2.8,
+              "outer_span_mm": 4.05
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN 1206L035/16YR"
+          },
+          {
+            "reference": "C8",
+            "mpn": "GRM1885C1H150JA01D",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN GRM1885C1H150JA01D"
+          },
+          {
+            "reference": "C9",
+            "mpn": "GRM1885C1H150JA01D",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN GRM1885C1H150JA01D"
+          },
+          {
+            "reference": "R2",
+            "mpn": "RC0603FR-075K1L",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Resistor_SMD:R_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.65,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN RC0603FR-075K1L"
+          },
+          {
+            "reference": "C10",
+            "mpn": "GRM188R71H103KA01D",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN GRM188R71H103KA01D"
+          },
+          {
+            "reference": "C11",
+            "mpn": "GRM188R71H103KA01D",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN GRM188R71H103KA01D"
+          },
+          {
+            "reference": "R13",
+            "mpn": "RC0603FR-0710KL",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Resistor_SMD:R_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.65,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN RC0603FR-0710KL"
+          },
+          {
+            "reference": "C7",
+            "mpn": "GRM188R71C104KA01D",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN GRM188R71C104KA01D"
+          },
+          {
+            "reference": "R10",
+            "mpn": "RC0603FR-071KL",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Resistor_SMD:R_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.65,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN RC0603FR-071KL"
+          },
+          {
+            "reference": "R3",
+            "mpn": "RC0402FR-0722RL",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Resistor_SMD:R_0402_1005Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.54,
+                  "width_mm": 0.64
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.54,
+                  "width_mm": 0.64
+                }
+              ],
+              "pitch_mm": 1.02,
+              "outer_span_mm": 1.56
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN RC0402FR-0722RL"
+          },
+          {
+            "reference": "C6",
+            "mpn": "GRM188R71A105KA61D",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN GRM188R71A105KA61D"
+          },
+          {
+            "reference": "C1",
+            "mpn": "GRM188R71C104KA01D",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN GRM188R71C104KA01D"
+          },
+          {
+            "reference": "R11",
+            "mpn": "RC0603FR-071KL",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Resistor_SMD:R_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.65,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN RC0603FR-071KL"
+          },
+          {
+            "reference": "R6",
+            "mpn": "RC0603FR-0710KL",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Resistor_SMD:R_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.65,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN RC0603FR-0710KL"
+          },
+          {
+            "reference": "C5",
+            "mpn": "GRM188R71C104KA01D",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN GRM188R71C104KA01D"
+          },
+          {
+            "reference": "C13",
+            "mpn": "GRM188R71C104KA01D",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN GRM188R71C104KA01D"
+          },
+          {
+            "reference": "C4",
+            "mpn": "GRM188R71C104KA01D",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN GRM188R71C104KA01D"
+          },
+          {
+            "reference": "C12",
+            "mpn": "GRM188R61A475KE15D",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Capacitor_SMD:C_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.9,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.55,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN GRM188R61A475KE15D"
+          },
+          {
+            "reference": "R14",
+            "mpn": "RC0603FR-0710KL",
+            "pcb_mpn": null,
+            "mpn_source": "bom_entries",
+            "footprint": "Resistor_SMD:R_0603_1608Metric",
+            "source": null,
+            "expected": null,
+            "measured": {
+              "pads": [
+                {
+                  "pad": "1",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                },
+                {
+                  "pad": "2",
+                  "shape": "roundrect",
+                  "depth_mm": 0.8,
+                  "width_mm": 0.95
+                }
+              ],
+              "pitch_mm": 1.65,
+              "outer_span_mm": 2.45
+            },
+            "mismatched_fields": [],
+            "status": "unassessed",
+            "reason": "no verified SMD land pattern declared for MPN RC0603FR-0710KL"
+          }
+        ],
+        "tolerance_mm": 0.001,
+        "summary": {
+          "components": 27,
+          "passed": 0,
+          "failed": 0,
+          "unassessed": 27
+        },
+        "undeclared_multi_pad_references": [
+          "J2",
+          "J3",
+          "SW1",
+          "SW2",
+          "SW3",
+          "SW4",
+          "SW5",
+          "U1",
+          "U2",
+          "Y1"
+        ]
+      }
+    },
+    {
+      "name": "assembly_mounting_hole_fit",
+      "status": "OK",
+      "message": "No placed references with a mounting-hole declaration; mounting-hole fit not applicable",
+      "data": {
+        "diameters": [],
+        "pitch": [],
+        "summary": {
+          "holes": 0,
+          "pitch_pairs": 0,
+          "hole_to_hole_pitch_tolerance_mm": null,
+          "hole_to_hole_pitch_tolerance_source": null,
+          "pitch_order_unassessed": 0,
+          "failed": 0,
+          "unassessed": 0,
+          "order_unassessed": 0,
+          "invalid_declarations": 0,
+          "finished_hole_tolerance_mm": null,
+          "finished_hole_tolerance_upper_mm": null,
+          "finished_hole_tolerance_source": null
+        },
+        "invalid_declarations": []
+      }
     },
     {
       "name": "stackup_copper",
@@ -396,38 +1576,225 @@
     {
       "name": "bom_lcsc_values",
       "status": "WARN",
-      "message": "0 of 38 assigned item(s) verified (no source); 38 unverifiable (not in parts cache or offline catalog)",
-      "details": "unverified: U1 -> C44854, J1 -> C7095263, U2 -> C7519, F1 -> C126817, Y1 -> C2442665, J2 -> C265104, J3 -> C21285200, R1 -> C105580 (and 30 more)"
+      "message": "32 of 38 assigned item(s) verified (offline catalog and parts cache); 6 unverifiable (not in parts cache or offline catalog)",
+      "details": "unverified: Y1 -> C2442665, SW1 -> C2886898, SW2 -> C2886898, SW3 -> C2886898, SW4 -> C2886898, SW5 -> C2886898"
     },
     {
       "name": "bom_lcsc_stock",
       "status": "WARN",
-      "message": "Stock not verified: 17 assigned LCSC number(s) found in neither the parts cache nor the offline catalog",
-      "details": "C105580, C114765, C126817, C21285200, C22548, C2442665, C265104, C2886898, C44854, C45000",
+      "message": "Stock not verified: 2 assigned LCSC number(s) found in neither the parts cache nor the offline catalog; 15 other part(s) have recorded stock; parts cache searched, match found; offline catalog searched, match found",
+      "details": "C2442665, C2886898",
       "data": {
         "order_boards": 5,
         "inventory_covered": [],
         "strict": false,
-        "parts": [],
+        "parts": [
+          {
+            "lcsc": "C105580",
+            "refs": [
+              "R1",
+              "R2"
+            ],
+            "per_board": 2,
+            "min_order": 1,
+            "stock": 6126136,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
+          },
+          {
+            "lcsc": "C114765",
+            "refs": [
+              "R3",
+              "R4"
+            ],
+            "per_board": 2,
+            "min_order": 1,
+            "stock": 3661663,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
+          },
+          {
+            "lcsc": "C126817",
+            "refs": [
+              "F1"
+            ],
+            "per_board": 1,
+            "min_order": 1,
+            "stock": 7517,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
+          },
+          {
+            "lcsc": "C21285200",
+            "refs": [
+              "J3"
+            ],
+            "per_board": 1,
+            "min_order": 1,
+            "stock": 14,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
+          },
+          {
+            "lcsc": "C22548",
+            "refs": [
+              "R10",
+              "R11"
+            ],
+            "per_board": 2,
+            "min_order": 1,
+            "stock": 12650391,
+            "verified": false,
+            "source": "live",
+            "age_days": 10
+          },
+          {
+            "lcsc": "C265104",
+            "refs": [
+              "J2"
+            ],
+            "per_board": 1,
+            "min_order": 1,
+            "stock": 10758,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
+          },
+          {
+            "lcsc": "C44854",
+            "refs": [
+              "U1"
+            ],
+            "per_board": 1,
+            "min_order": 1,
+            "stock": 3633,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
+          },
+          {
+            "lcsc": "C45000",
+            "refs": [
+              "C1",
+              "C13",
+              "C2",
+              "C3",
+              "C4",
+              "C5",
+              "C7"
+            ],
+            "per_board": 7,
+            "min_order": 1,
+            "stock": 49585,
+            "verified": false,
+            "source": "live",
+            "age_days": 4
+          },
+          {
+            "lcsc": "C7095263",
+            "refs": [
+              "J1"
+            ],
+            "per_board": 1,
+            "min_order": 1,
+            "stock": 4359,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
+          },
+          {
+            "lcsc": "C71633",
+            "refs": [
+              "C12"
+            ],
+            "per_board": 1,
+            "min_order": 1,
+            "stock": 289818,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
+          },
+          {
+            "lcsc": "C71651",
+            "refs": [
+              "C8",
+              "C9"
+            ],
+            "per_board": 2,
+            "min_order": 1,
+            "stock": 42953,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
+          },
+          {
+            "lcsc": "C7519",
+            "refs": [
+              "U2"
+            ],
+            "per_board": 1,
+            "min_order": 1,
+            "stock": 32269,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
+          },
+          {
+            "lcsc": "C77053",
+            "refs": [
+              "C10",
+              "C11"
+            ],
+            "per_board": 2,
+            "min_order": 1,
+            "stock": 433189,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
+          },
+          {
+            "lcsc": "C97888",
+            "refs": [
+              "C6"
+            ],
+            "per_board": 1,
+            "min_order": 1,
+            "stock": 12,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
+          },
+          {
+            "lcsc": "C98220",
+            "refs": [
+              "R12",
+              "R13",
+              "R14",
+              "R15",
+              "R16",
+              "R5",
+              "R6"
+            ],
+            "per_board": 7,
+            "min_order": 1,
+            "stock": 8222053,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
+          }
+        ],
         "unresolved": [
-          "C105580",
-          "C114765",
-          "C126817",
-          "C21285200",
-          "C22548",
           "C2442665",
-          "C265104",
-          "C2886898",
-          "C44854",
-          "C45000",
-          "C7095263",
-          "C71633",
-          "C71651",
-          "C7519",
-          "C77053",
-          "C97888",
-          "C98220"
-        ]
+          "C2886898"
+        ],
+        "sources": {
+          "parts_cache": "hit",
+          "offline_catalog": "hit"
+        }
       }
     },
     {
@@ -443,7 +1810,7 @@
     {
       "name": "drc",
       "status": "WARN",
-      "message": "DRC passed with 309 warning(s)"
+      "message": "DRC passed with 97 warning(s)"
     },
     {
       "name": "erc",
@@ -480,12 +1847,27 @@
       [
         2.0,
         0.5
+      ],
+      [
+        2.0,
+        1.0
+      ],
+      [
+        2.0,
+        2.0
       ]
     ],
+    "board_thickness_mm": 1.6,
     "ordered_outer_oz": 1.0,
     "ordered_inner_oz": 0.5,
     "status": "match",
-    "source": "https://jlcpcb.com/help/article/jlcpcb-copper-weight",
-    "source_verified": "2026-10-18"
-  }
+    "construction": null,
+    "dfm_table": {
+      "version": null,
+      "construction": null,
+      "entry": null,
+      "reason": "no table for jlcpcb-tier1"
+    }
+  },
+  "native_rule_source": "existing_project_files"
 }
