@@ -10,9 +10,11 @@ below the 0.30 mm ``min_trace`` the board's ``project.kct`` declares.
 
 The recipe now authors the ``Power`` class it reviewed (0.50 mm tracks on
 VIN, VOUT and GND). Authored intent wins over the router-declared clone, so
-the same cleanup leaves the nine segments untouched: two VIN segments and
-seven VOUT segments, each at 0.500 mm, where ``project.kct`` declares a
-0.30 mm ``min_trace``.
+the same cleanup leaves every power segment untouched -- two VIN segments and
+the VOUT segments, each at 0.500 mm, where ``project.kct`` declares a 0.30 mm
+``min_trace``.  ``EXPECTED_SEGMENTS`` pins the committed board's counts; the
+committed VOUT copper is whatever the router produced at the board's last
+regeneration (seven segments at #10421, ten after the #11381 regeneration).
 """
 
 from __future__ import annotations
@@ -32,7 +34,7 @@ POWER_NETCLASS = "Power"
 POWER_NETS = ("GND", "VIN", "VOUT")
 POWER_TRACK_WIDTH_MM = 0.5
 POWER_CLEARANCE_MM = 0.2
-EXPECTED_SEGMENTS = {"VIN": 2, "VOUT": 7}
+EXPECTED_SEGMENTS = {"VIN": 2, "VOUT": 10}
 SPEC_MIN_TRACE_MM = 0.3
 WIDTH_FINDINGS = frozenset(
     {"spec_conformance_min_trace", "netclass_sidecar_mismatch", "netclass_track_width_mismatch"}
@@ -159,7 +161,7 @@ def test_committed_routed_copper_is_the_reviewed_power_width() -> None:
     _assert_reviewed_power_copper(ROUTED_PCB)
 
 
-def test_default_cleanup_keeps_the_nine_power_tracks(tmp_path: Path) -> None:
+def test_default_cleanup_keeps_the_power_tracks(tmp_path: Path) -> None:
     """The packager's ``dedupe -> prune -> optimize-traces`` leaves the copper alone."""
     from kicad_tools.cli import readiness_cmd
     from kicad_tools.cli.readiness_cmd import ReadinessOptions

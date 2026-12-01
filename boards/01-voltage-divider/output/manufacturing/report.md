@@ -2,7 +2,7 @@
 title: "voltage_divider_routed"
 subtitle: "Design Report"
 author: "kicad-tools 0.29.0"
-date: "Rev A | 2026-11-30 | jlcpcb"
+date: "Rev A | 2026-12-01 | jlcpcb"
 geometry: "margin=1in"
 fontsize: 11pt
 colorlinks: true
@@ -20,7 +20,7 @@ header-includes:
 | Layers | 2 copper (F.Cu, B.Cu) |
 | Footprints | 7 (5 SMD, 2 THT, 0 other) |
 | Nets | 3 |
-| Traces | 9 segments |
+| Traces | 12 segments |
 | Vias | 2 |
 | Board Size | 30.0 x 25.0 mm |
 
