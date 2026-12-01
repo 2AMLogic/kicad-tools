@@ -78,6 +78,10 @@ CONTRACT_ARGV: dict[str, list[str]] = {
     # ({"error": ..., "success": false}); the real document is exercised in
     # tests/creepage/test_creepage_coverage.py.
     "creepage-coverage": ["{pcb}", "{pcb}", "--peers", "{dir}/missing_peers.json"],
+    # Issue #11268: deliberately-absent inputs walk the JSON error path
+    # ({"error": ..., "success": false}); the real document is exercised in
+    # tests/creepage/test_creepage_compare.py.
+    "creepage-compare": ["{dir}/missing_before.json", "{dir}/missing_after.json"],
     "repair-creepage": ["{pcb}", "--min", "1.0", "--dry-run"],
     "repair-plane-split": ["{pcb}", "--dry-run"],
     "finished-width": ["{pcb}"],
