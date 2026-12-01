@@ -59,7 +59,7 @@ CAPTURE_CLASSES: tuple[str, ...] = ("fault", "switching_transient", "working_vol
 DEFAULT_TIME_COLUMN = "time_s"
 
 #: Column names (case-insensitive) taken as the run/case id when no explicit
-#: case column is given.
+#: case column is given; scanned across every capture's header in capture order.
 DEFAULT_CASE_COLUMNS: tuple[str, ...] = ("run", "case", "case_id", "run_id")
 
 SCHEMA_VERSION = 1
@@ -442,8 +442,10 @@ def build_pair_stress_report(
         reference_note: the common reference as a free-form label, when it is
             neither.  Exactly one of the two spellings is required.
         time_column: the shared time column (seconds).
-        case_column: the run/case id column.  ``None`` takes a column named
-            ``run`` / ``case`` / ``case_id`` / ``run_id`` when one exists.
+        case_column: the run/case id column.  ``None`` takes the first column
+            named ``run`` / ``case`` / ``case_id`` / ``run_id`` across the
+            captures' headers (in capture order), when one exists; every
+            capture must then carry it.
         pairs: restrict to these ``"NET_A,NET_B"`` specs; ``None`` reports every
             pair of mapped nets in sorted net order.
 
@@ -472,9 +474,8 @@ def build_pair_stress_report(
 
     resolved_case = case_column
     if resolved_case is None:
-        resolved_case = _detect_case_column(
-            _read_header(paths[0]), exclude={time_column, *channels}
-        )
+        header = [column for path in paths for column in _read_header(path)]
+        resolved_case = _detect_case_column(header, exclude={time_column, *channels})
     if resolved_case == time_column:
         raise TransientStressError(f"case column '{resolved_case}' is the time column")
     if resolved_case in channels:
