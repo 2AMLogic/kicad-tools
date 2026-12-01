@@ -3740,7 +3740,9 @@ class PreflightChecker:
             for row, termination in enumerate(spec.wire_terminations or []):
                 wires.setdefault((termination.ref, termination.pad), []).append((row, termination))
             for row, no_lead_decl in enumerate(spec.no_lead_pads or []):
-                for ref in expand_ref_range(no_lead_decl.ref, preserve_spelling=True):
+                for ref in expand_ref_range(
+                    no_lead_decl.ref, preserve_spelling=True, allow_groups=False
+                ):
                     no_lead_decls.setdefault((ref, no_lead_decl.pad), []).append(
                         (row, no_lead_decl)
                     )
