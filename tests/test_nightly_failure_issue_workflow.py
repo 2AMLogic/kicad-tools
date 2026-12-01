@@ -132,8 +132,12 @@ def test_notifier_waits_on_the_gate_and_only_runs_on_failure(
     # Without `needs` the job would be scheduled at workflow start, when
     # nothing has failed yet, and failure() would skip it every time.
     assert notifier["needs"] == [gate_job]
-    # It holds only `issues: write`, so it must not try to read the repo.
+    # It holds only `issues: write`, so it must not check out the repo
+    # (that would need `contents: read` back).
     assert not any("checkout" in step.get("uses", "") for step in notifier["steps"])
+    # `gh` still needs the repo's *identity*: with no checkout there is no git
+    # remote to infer it from, so it must be supplied explicitly.
+    assert _step(notifier)["env"]["GH_REPO"] == "${{ github.repository }}"
 
 
 @pytest.mark.parametrize(("name", "gate_job", "title"), NIGHTLIES)

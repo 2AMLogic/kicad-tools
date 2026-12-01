@@ -167,6 +167,7 @@ jobs:
       - name: Open or comment on the tracking issue
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
           TITLE="Nightly Board 05 unattended route failed"
