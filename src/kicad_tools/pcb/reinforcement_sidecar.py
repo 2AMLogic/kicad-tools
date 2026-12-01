@@ -28,6 +28,7 @@ from kicad_tools.physics.wire_gauge import bare_copper_diameter_mm
 
 SIDECAR_VERSION = 1
 SIDECAR_SUFFIX = ".reinforcement.json"
+INSTALLED_WIRE_STATUSES = ("full", "adopted")
 
 
 def sidecar_path(board: Path) -> Path:
@@ -1123,8 +1124,6 @@ def format_wire_list(wires: list[dict[str, Any]]) -> str:
 #: sheet frame in mm, like the sidecar's own points (Issue #11192).
 FITTED_CENTERLINE_DATUM = "sheet-absolute"
 
-_STATUSES = ("full", "adopted")
-
 
 def _side_name(layer: Any) -> str | None:
     from kicad_tools.validate.rules.reinforcement_courtyard import _side_of_layer
@@ -1225,7 +1224,7 @@ def fitted_centerline_export(
         if (
             id(record) in matched
             or record.get("strategy", "wire") != "wire"
-            or record.get("status") not in _STATUSES
+            or record.get("status") not in INSTALLED_WIRE_STATUSES
             or (net is not None and record.get("net") != net)
         ):
             continue

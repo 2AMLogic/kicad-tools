@@ -68,6 +68,8 @@ from kicad_tools.pcb.reinforcement_sidecar import load_wires_if_present
 from kicad_tools.physics.stackup import stackup_copper_oz
 from kicad_tools.router.current_paths import (
     CurrentPathSpec,
+    MeasurementDeclarationError,
+    MeasurementSpec,
     OperatingCase,
     TraceWidthToleranceOverrides,
     current_paths_sidecar_candidates,
@@ -80,6 +82,11 @@ from kicad_tools.validate import DRCChecker, DRCResults, DRCViolation
 from kicad_tools.validate.coverage import collapse_reasons, coverage_to_dict
 from kicad_tools.validate.rules.bypass_distance import (
     DEFAULT_MAX_DISTANCE_MM as DEFAULT_BYPASS_MAX_DISTANCE_MM,
+)
+from kicad_tools.validate.rules.path_ampacity import (
+    CASE_INTACT_DIVISION,
+    CASE_SINGLE_REMAINING_LAYER,
+    CASE_WHOLE_PULSE,
 )
 from kicad_tools.validate.rules.reinforcement_incomplete import reinforcement_waived_nets
 from kicad_tools.validate.rules.schematic_fields import DEFAULT_SCH_FIELD_THRESHOLD_MM
@@ -2532,11 +2539,13 @@ def main(argv: list[str] | None = None) -> int:
 
     # Load optional current-paths sidecar (Issue #4980/#5124).  When
     # supplied, path_ampacity checks each declared branch-specific
-    # current-path against its OWN declared current.  Same
-    # explicit-wins / auto-discover / degrade-gracefully-on-auto-discovered-
-    # malformed-file contract as --net-class-map above.
+    # current-path against its OWN declared current. Invalid measurement
+    # declarations block the audit even when the sidecar is auto-discovered.
     current_path_specs: list[CurrentPathSpec] = []
     current_path_cases: list[OperatingCase] = []
+    # Issue #11165: the sidecar's declared shunt measurements (empty when
+    # the section is absent).
+    current_path_measurements: list[MeasurementSpec] = []
     # Issue #10803: the sidecar's order-level / per-trace-class finished-width
     # tolerances (empty when the section is absent).
     trace_width_tolerances: TraceWidthToleranceOverrides | None = None
@@ -2560,9 +2569,10 @@ def main(argv: list[str] | None = None) -> int:
         try:
             sidecar = load_current_path_sidecar(cp_path)
             current_path_specs, current_path_cases = sidecar.specs, sidecar.cases
+            current_path_measurements = sidecar.measurements
             trace_width_tolerances = sidecar.trace_width_tolerances
         except (OSError, ValueError) as e:
-            if cp_explicit:
+            if cp_explicit or isinstance(e, MeasurementDeclarationError):
                 print(f"Error: parsing current-paths JSON: {e}", file=sys.stderr)
                 return 1
             print(
@@ -2571,6 +2581,7 @@ def main(argv: list[str] | None = None) -> int:
             )
             current_path_specs = []
             current_path_cases = []
+            current_path_measurements = []
             trace_width_tolerances = None
         else:
             if not cp_explicit:
@@ -2842,6 +2853,8 @@ def main(argv: list[str] | None = None) -> int:
             current_path_cases=current_path_cases,
             # Issue #10803: the sidecar's finished-width tolerance overrides.
             trace_width_tolerances=trace_width_tolerances,
+            # Issue #11165: the sidecar's declared shunt measurements.
+            current_path_measurements=current_path_measurements,
             # Issue #8746: gauge source + reinforcement-citing ampacity waivers
             # for reinforcement_incomplete.
             reinforcement_wires=load_wires_if_present(pcb_path),
@@ -3824,7 +3837,8 @@ def build_check_rule_set(
             written elsewhere) to check *its* copper under the project's
             rules.
 
-    A sidecar that fails to load is skipped (with a note), as ``kct check``
+    Invalid shunt measurements raise MeasurementDeclarationError. Other
+    sidecars that fail to load are skipped (with a note), as ``kct check``
     does for auto-discovered sidecars.
     """
     from kicad_tools.manufacturers import resolve_pcb_fabrication_overrides
@@ -3875,13 +3889,17 @@ def build_check_rule_set(
 
     current_path_specs: list[CurrentPathSpec] = []
     current_path_cases: list[OperatingCase] = []
+    current_path_measurements: list[MeasurementSpec] = []
     trace_width_tolerances: TraceWidthToleranceOverrides | None = None
     cp_path = discover_current_paths_sidecar(project_pcb_path)
     if cp_path is not None:
         try:
             sidecar = load_current_path_sidecar(cp_path)
             current_path_specs, current_path_cases = sidecar.specs, sidecar.cases
+            current_path_measurements = sidecar.measurements
             trace_width_tolerances = sidecar.trace_width_tolerances
+        except MeasurementDeclarationError:
+            raise
         except (OSError, ValueError) as exc:
             notes.append(f"ignoring malformed current-paths sidecar {cp_path}: {exc}")
 
@@ -3926,6 +3944,7 @@ def build_check_rule_set(
         current_path_specs=current_path_specs,
         current_path_cases=current_path_cases,
         trace_width_tolerances=trace_width_tolerances,
+        current_path_measurements=current_path_measurements,
         reinforcement_wires=load_wires_if_present(project_pcb_path),
         declared_spec_currents=resolve_declared_currents_for_pcb(project_pcb_path),
     )
@@ -4309,6 +4328,26 @@ def run_selected_checks(
             )
         return results
 
+    # Issue #11189: declared package envelopes vs the placed 3D body.  Also a
+    # CLI-level closure (it needs the PCB *path* for the sidecar and for the
+    # model files).  Sidecar-gated: without ``<board>.package-envelopes.json``
+    # the category adds no coverage entry, so a default report is
+    # byte-identical.  A model that resolves only through a host library is
+    # measured for a stderr note and never a finding -- the model_coverage
+    # rule above (#7743) -- so committed evidence stays host-independent.
+    package_envelope_host_library: list[int] = []
+
+    def _package_envelope_check() -> DRCResults:
+        if pcb_path is None:
+            return DRCResults()
+        from kicad_tools.validate.package_envelope import check_package_envelopes
+
+        envelope = check_package_envelopes(pcb_path)
+        package_envelope_host_library.append(envelope.host_library_refs)
+        for note in envelope.notes:
+            print(note, file=sys.stderr)
+        return envelope.results
+
     # Map of category to check method.  This dict MUST stay a superset
     # of the methods invoked by ``DRCChecker.check_all`` (i.e., every
     # name in ``DRCChecker.CHECK_ALL_METHODS`` must be referenced as a
@@ -4348,6 +4387,7 @@ def run_selected_checks(
         "isolated_copper": checker.check_isolated_copper,
         "match_group_length_skew": checker.check_match_group_length_skew,
         "model_coverage": _model_coverage_check,
+        "package_envelope": _package_envelope_check,
         "routing_policy": checker.check_routing_policy,
         "netclass_agreement": _netclass_agreement_check,
         "netclass_clearance_copper": _netclass_clearance_copper_check,
@@ -4410,6 +4450,16 @@ def run_selected_checks(
             cov_map[category] = cov.skipped(category, "deselected:--skip")
             continue
 
+        # Issue #11189: package_envelope is sidecar-gated.  A default run
+        # without ``<board>.package-envelopes.json`` adds no coverage entry at
+        # all, so the report is byte-identical to one that never had the
+        # category; an explicit ``--only`` still records why nothing ran.
+        if category == "package_envelope" and only_set is None:
+            from kicad_tools.validate.package_envelope import sidecar_declared
+
+            if not sidecar_declared(pcb_path):
+                continue
+
         # Issue #5946: decide, before running, whether this category's inputs
         # let it say anything about the board.  The check still runs either
         # way, so findings are unaffected.
@@ -4463,6 +4513,17 @@ def run_selected_checks(
                     category,
                     f"host_library_refs ({n_lib} footprint(s); "
                     "per-host detail: kct pcb model-audit)",
+                )
+        # Issue #11189: the same rule for a declared envelope whose model
+        # resolves only through a host library.  The nominal-model verdict is
+        # a finding on every host; the measurement is on stderr, so the
+        # category reads ``unknown`` on every host, never ``checked`` on one.
+        if category == "package_envelope" and pre is None and package_envelope_host_library:
+            n_lib = package_envelope_host_library[-1]
+            if n_lib:
+                cov_map[category] = cov.unknown(
+                    category,
+                    f"host_library_refs ({n_lib} footprint(s); per-host detail on stderr)",
                 )
 
     # Issue #11194: with both ampacity categories selected, state the
@@ -5442,6 +5503,13 @@ def _screening_tolerance_label(tolerance: dict | None) -> str:
     return f"min {tolerance.get('min_finished_width_mm'):g}mm"
 
 
+_PULSE_CASE_LABELS = {
+    CASE_WHOLE_PULSE: "whole pulse",
+    CASE_INTACT_DIVISION: "intact division",
+    CASE_SINGLE_REMAINING_LAYER: "conservative single-remaining-layer",
+}
+
+
 def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
     """Print the finished-width screening records under ``--verbose`` (Issue #10803).
 
@@ -5453,8 +5521,11 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
     (Issue #10839), and every bound named gets its provenance line. A
     multi-barrel layer change adds its per-barrel sharing line (Issue
     #10958): the hottest barrel against its own limit and the entry/exit
-    stations assumed, or why no estimate was made. Purely descriptive; the
-    findings above are what the verdict is built from.
+    stations assumed, or why no estimate was made. A pulsed path adds its
+    fusing lines (Issue #11204): each failed span at the case that judged
+    it, a member's intact share beside it, or the evidence that kept that
+    share from being bounded. Purely descriptive; the findings above are
+    what the verdict is built from.
     """
     if not screenings:
         return
@@ -5544,6 +5615,27 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
                         f"limiting section {case['limiting_width_mm']:.3f} mm from "
                         f"{tuple(section['start'])} to {tuple(section['end'])}"
                     )
+        pulse = record.get("pulse_fusing")
+        if pulse:
+            print(
+                f"    Pulse fusing ({pulse['peak_a']:g}A for {pulse['duration_s']:g}s): "
+                f"{pulse['status']}"
+            )
+            if pulse.get("intact_division_limitation"):
+                print(f"      intact division not bounded: {pulse['intact_division_limitation']}")
+            for finding in pulse["findings"]:
+                case = finding["case"]
+                share = (
+                    f" ({finding['current_fraction']:.1%})" if case == CASE_INTACT_DIVISION else ""
+                )
+                label = _PULSE_CASE_LABELS.get(case, str(case).replace("_", " "))
+                print(
+                    f"      {finding['layer']} at {tuple(finding['location'])}: "
+                    f"{label} {finding['evaluated_a']:.4g}A{share} "
+                    f"against {finding['fusing_limit_a']:.4g}A limit -> {finding['status']}"
+                )
+            if any(finding["parallel_member"] for finding in pulse["findings"]):
+                print(f"      {pulse['model']}")
         for row in record.get("via_rows", ()):
             print(f"    {_via_row_text(row)}")
         for item in named:
