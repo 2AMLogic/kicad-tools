@@ -1252,6 +1252,17 @@ def test_public_repair_rejoins_the_reported_board03_ground_region(tmp_path: Path
     assert rc == 2 and report["saved"] and report["unrepaired"]
     (action,) = report["actions"]
     assert action["net"] == "BTN2" and action["staircase_cleanup"][0]["net"] == "BTN2"
+    # The cleanup record's detail names the added legs where the record puts
+    # them, in sheet coordinates (Issue #11400).
+    (ox, oy), (cleanup,) = PCB.load(board).board_origin, action["staircase_cleanup"]
+    assert (ox, oy) != (0.0, 0.0)
+    legs = [(tuple(s["start"]), tuple(s["end"])) for s in cleanup["added"]]
+    ends = [legs[0][0], *(end for _start, end in legs)]
+    path = " -> ".join(f"({x:.3f}, {y:.3f})" for x, y in ends)
+    assert cleanup["detail"].endswith(": " + path)
+    assert not cleanup["detail"].endswith(
+        ": " + " -> ".join(f"({x - ox:.3f}, {y - oy:.3f})" for x, y in ends)
+    )
     assert report["plotted_contacts_before"]["GND/F.Cu"] == [41, 2, 2, 2, 2]
     assert report["plotted_contacts_after"]["GND/F.Cu"] == [43, 2, 2, 2]
     for layer in ("GND/B.Cu", "GND/In1.Cu"):
