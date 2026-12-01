@@ -125,9 +125,9 @@ def resolve_harness(rows: list[PurchasingEntry], harness: HarnessSpec | None) ->
         return _refused(faults, board_ends)
 
     for number, (first, second) in enumerate(wires, 1):
-        # A purchased part may bridge its own terminals; a pad or a chassis
-        # point wired to itself is no wire at all.
-        if first.kind != PURCHASED and first.is_on(second):
+        # A purchased part may bridge two of its own terminals; a terminal, a
+        # pad or a chassis point wired to itself is no wire at all.
+        if first.is_on(second) and (first.kind != PURCHASED or first.terminal == second.terminal):
             faults.append(
                 f"harness wire {number} ({first.label} to {second.label}) joins a point to itself"
             )

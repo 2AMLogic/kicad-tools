@@ -80,6 +80,7 @@ from kicad_tools.schema.pcb import PCB
 from kicad_tools.sidecars import net_class_map_sidecar_candidates
 from kicad_tools.validate import DRCChecker, DRCResults, DRCViolation
 from kicad_tools.validate.coverage import collapse_reasons, coverage_to_dict
+from kicad_tools.validate.rules.body_envelope import BODY_ENVELOPE_UNVERIFIABLE_RULE_ID
 from kicad_tools.validate.rules.bypass_distance import (
     DEFAULT_MAX_DISTANCE_MM as DEFAULT_BYPASS_MAX_DISTANCE_MM,
 )
@@ -1984,6 +1985,19 @@ def main(argv: list[str] | None = None) -> int:
         ),
     )
     parser.add_argument(
+        "--body-envelopes",
+        dest="body_envelopes",
+        default=None,
+        help=(
+            "Path to a .body_envelopes.json sidecar declaring each "
+            "component's maximum mechanical body (circle: centre in footprint "
+            "coords, diameter, courtyard allowance, drawing ref). The "
+            "body_envelope check reports, per ref, how far the authored "
+            "courtyard falls short of containing it. Auto-discovered next to "
+            "the board when this flag is omitted (Issue #11232)."
+        ),
+    )
+    parser.add_argument(
         "--waivers",
         dest="waivers",
         default=None,
@@ -2483,6 +2497,41 @@ def main(argv: list[str] | None = None) -> int:
                     file=sys.stderr,
                 )
 
+    # Load optional body-envelopes sidecar (Issue #11232).  Same contract as
+    # --courtyard-waivers above: an explicit path always wins and a malformed
+    # explicit file is a hard error; an auto-discovered sidecar that fails to
+    # parse degrades gracefully (warn + zero envelopes).
+    from kicad_tools.validate.rules.body_envelope import (
+        discover_body_envelopes_sidecar,
+        load_body_envelopes,
+    )
+
+    body_envelopes = None
+    be_explicit = args.body_envelopes is not None
+    if be_explicit:
+        be_path: Path | None = Path(args.body_envelopes).resolve()
+    else:
+        be_path = discover_body_envelopes_sidecar(pcb_path)
+
+    if be_path is not None:
+        if not be_path.exists():
+            print(f"Error: body-envelopes file not found: {be_path}", file=sys.stderr)
+            return 1
+        try:
+            body_envelopes = load_body_envelopes(be_path)
+        except ValueError as e:
+            if be_explicit:
+                print(f"Error: {e}", file=sys.stderr)
+                return 1
+            print(
+                f"WARNING: ignoring malformed body-envelopes sidecar {be_path}: {e}",
+                file=sys.stderr,
+            )
+            body_envelopes = None
+        else:
+            if not be_explicit:
+                print(f"[INFO] auto-loaded body-envelopes sidecar: {be_path}", file=sys.stderr)
+
     # Load optional general waivers sidecar (Issue #4417).  Same load/degrade
     # contract as --courtyard-waivers above: an explicit --waivers path always
     # wins and a malformed explicit file is a hard error; an auto-discovered
@@ -2842,6 +2891,7 @@ def main(argv: list[str] | None = None) -> int:
             fab_view_copper_oz=resolved_copper_outer,
             fab_view_gap_policy=fab_view_gap_policy,
             courtyard_waivers=courtyard_waivers,
+            body_envelopes=body_envelopes,
             # Issue #4673: strict (real-geometry) connectivity is the
             # default; --legacy-connectivity is the explicit opt-out and
             # takes precedence over --strict-connectivity, which is now a
@@ -3887,6 +3937,21 @@ def build_check_rule_set(
         except ValueError as exc:
             notes.append(f"ignoring malformed courtyard-waivers sidecar {cw_path}: {exc}")
 
+    # Issue #11232: the body-envelope sidecar, auto-discovered only (there is
+    # no explicit-path flag on this entry point); same degrade contract.
+    from kicad_tools.validate.rules.body_envelope import (
+        discover_body_envelopes_sidecar,
+        load_body_envelopes,
+    )
+
+    body_envelopes = None
+    be_path = discover_body_envelopes_sidecar(project_pcb_path)
+    if be_path is not None:
+        try:
+            body_envelopes = load_body_envelopes(be_path)
+        except ValueError as exc:
+            notes.append(f"ignoring malformed body-envelopes sidecar {be_path}: {exc}")
+
     current_path_specs: list[CurrentPathSpec] = []
     current_path_cases: list[OperatingCase] = []
     current_path_measurements: list[MeasurementSpec] = []
@@ -3940,6 +4005,7 @@ def build_check_rule_set(
         declared_reference_height_mm=resolve_declared_reference_height_for_pcb(project_pcb_path),
         warn_on_inactive_skew_rules=False,
         courtyard_waivers=courtyard_waivers,
+        body_envelopes=body_envelopes,
         strict_connectivity=True,
         current_path_specs=current_path_specs,
         current_path_cases=current_path_cases,
@@ -4367,6 +4433,7 @@ def run_selected_checks(
         "via_zone": checker.check_via_zone_clearances,
         "copper_sliver": checker.check_copper_slivers,
         "courtyard_overlap": checker.check_courtyard_overlap,
+        "body_envelope": checker.check_body_envelope,
         "dangling_copper": checker.check_dangling_copper,
         "plane_split": checker.check_plane_split,
         "pour_slot": _pour_slot_check,
@@ -4475,6 +4542,20 @@ def run_selected_checks(
         category_results = method()
         results.merge(category_results)
         cov_map[category] = pre if pre is not None else cov.checked(category)
+        # Issue #11232: a declared body envelope the rule could not judge
+        # (unsupported shape, ref not on the board, no resolvable courtyard)
+        # was never compared with its courtyard, so zero shortfalls there is
+        # not a pass.  The unverifiable warnings themselves still surface.
+        if category == "body_envelope" and pre is None:
+            unverifiable = sum(
+                1
+                for v in category_results.violations
+                if v.rule_id == BODY_ENVELOPE_UNVERIFIABLE_RULE_ID
+            )
+            if unverifiable:
+                cov_map[category] = cov.unknown(
+                    category, f"body_envelope_unverifiable ({unverifiable} declared envelope(s))"
+                )
         # Issue #7293: a matched diff pair with no judged segment is not
         # "checked"; only knowable after the run.
         unmeasured = getattr(checker, "impedance_unmeasured_pairs", None)
@@ -5273,10 +5354,19 @@ _COVERAGE_REASON_TEXT = {
 def _format_branch_verdict(verdict: BranchVerdict) -> str:
     required = verdict.required_width_mm
     required_clause = f"requires {required:.3f}mm" if required is not None else "judged per layer"
-    return (
-        f"{verdict.status} at {verdict.basis} ({verdict.artwork_width_mm:.3f}mm artwork, "
+    width = verdict.width_status or verdict.status
+    details = (
+        f"{width} at {verdict.basis} ({verdict.artwork_width_mm:.3f}mm artwork, "
         f"{verdict.derated_width_mm:.3f}mm finished, {required_clause})"
     )
+    if verdict.pulse_case:
+        return (
+            f"{verdict.status}: width {details}; {verdict.pulse_case} "
+            f"{verdict.pulse_a:.4g}A for {verdict.duration_s:.4g}s, "
+            f"fusing limit {verdict.fusing_limit_a:.4g}A on {verdict.pulse_layer} "
+            f"at {verdict.pulse_finished_width_mm:.3f}mm effective finished width"
+        )
+    return details
 
 
 def _paths_verdicts_clause(verdicts: Sequence[BranchVerdict], names: Sequence[str]) -> str:

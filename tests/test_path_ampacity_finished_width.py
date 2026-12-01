@@ -742,6 +742,21 @@ def test_fusing_derates_only_the_copper_on_a_reinforced_span() -> None:
     assert sum("4.800mm of 2.0oz" in error.message for error in fused) == 2
 
 
+def test_reconciled_pulse_failure_stays_on_the_bare_wire_end_spans() -> None:
+    pcb, wires = _wired_trunk(trace_width=6.0)
+    spec = _force_spec(continuous_a=1.0, pulsed_a=180.0, duty_cycle=0.0005, pulse_duration_s=1.0)
+    rule = PathAmpacityRule([spec], wired_legs=_wired_legs(pcb, wires, spec))
+    errors = rule.check(pcb, _jlcpcb(2.0)).errors
+    (membership,) = rule.segment_memberships.values()
+    bare = [row for row in membership.verdicts if row.pulse_case]
+    (backed,) = [row for row in membership.verdicts if not row.pulse_case]
+    assert backed.status == "pass" and backed.derated_width_mm > 20
+    assert len(bare) == 2 and all(row.status == "pulse_fusing_failure" for row in bare)
+    assert {row.pulse_location for row in bare} == {
+        error.location for error in errors if "would fuse" in error.message
+    }
+
+
 def test_pulse_fusing_reports_zero_limit_when_finished_width_reaches_zero() -> None:
     pcb = _straight_pcb(0.08)
     spec = _bank_spec(continuous_a=0.1, duty_cycle=0.001)

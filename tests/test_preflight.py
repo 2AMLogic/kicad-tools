@@ -3634,6 +3634,34 @@ def _round_pad_pair(*, pad2_height: float = 1.50) -> list[str]:
     ]
 
 
+_SOT23_LIB_ID = "Package_TO_SOT_SMD:SOT-23"
+
+
+def _sot23_pads() -> list[str]:
+    """Three copper SMD pads of a SOT-23 (a multi-pad part no drawing covers)."""
+    return [
+        _smd_chip_pad("1", -0.95, 1.1, 0.6, 0.7),
+        _smd_chip_pad("2", 0.95, 1.1, 0.6, 0.7),
+        _smd_chip_pad("3", 0.0, -1.1, 0.6, 0.7),
+    ]
+
+
+def _hybrid_tht_footprint(ref: str) -> dict:
+    """A through-hole connector with two numbered pins beside three SMD shield pads."""
+    return {
+        "ref": ref,
+        "lib_id": "Connector:USB_A",
+        "attr": "through_hole",
+        "pads": [
+            _tht_pad_at("1", 1.0, 0.0),
+            _tht_pad_at("2", 1.0, 2.5),
+            _smd_chip_pad("S1", -4.0, 0.0, 1.2, 1.8),
+            _smd_chip_pad("S2", 4.0, 0.0, 1.2, 1.8),
+            _smd_chip_pad("S3", 0.0, 5.0, 1.2, 1.8),
+        ],
+    }
+
+
 def _create_pcb_with_smd_footprints(
     directory: Path,
     footprints: list[dict],
@@ -4032,19 +4060,28 @@ class TestPreflightSmdLandPattern:
         assert "axis-aligned" in by_ref["R41"]["reason"]
 
     def test_dnp_tht_and_multi_terminal_footprints_excluded(self, tmp_path):
-        """DNP, through-hole and >2-terminal SMD parts do not create chip findings."""
+        """DNP, through-hole and >2-terminal SMD parts do not create chip findings.
+
+        Excluded multi-pad parts also stay out of the land-coverage list: it
+        names the undeclared multi-pad SMD part and nothing else (Issue #11242).
+        """
         pcb = _create_pcb_with_smd_footprints(
             tmp_path,
             [
                 {"ref": "R40", "attr": "smd dnp", "pads": _stock_2512_pads()},
+                {"ref": "Q1", "lib_id": _SOT23_LIB_ID, "pads": _sot23_pads()},
+                {"ref": "Q2", "lib_id": _SOT23_LIB_ID, "attr": "smd dnp", "pads": _sot23_pads()},
                 {
-                    "ref": "Q1",
-                    "lib_id": "Package_TO_SOT_SMD:SOT-23",
-                    "pads": [
-                        _smd_chip_pad("1", -0.95, 1.1, 0.6, 0.7),
-                        _smd_chip_pad("2", 0.95, 1.1, 0.6, 0.7),
-                        _smd_chip_pad("3", 0.0, -1.1, 0.6, 0.7),
-                    ],
+                    "ref": "Q3",
+                    "lib_id": _SOT23_LIB_ID,
+                    "attr": "smd board_only",
+                    "pads": _sot23_pads(),
+                },
+                {
+                    "ref": "Q4",
+                    "lib_id": _SOT23_LIB_ID,
+                    "attr": "smd exclude_from_bom",
+                    "pads": _sot23_pads(),
                 },
                 {
                     "ref": "J1",
@@ -4052,6 +4089,7 @@ class TestPreflightSmdLandPattern:
                     "attr": "through_hole",
                     "pads": [_tht_pad("1", 1.0), _tht_pad("2", 1.0)],
                 },
+                _hybrid_tht_footprint("J2"),
             ],
         )
         _write_lead_spec(tmp_path, _STACKPOLE_RHC2512_YAML)
@@ -4060,6 +4098,54 @@ class TestPreflightSmdLandPattern:
 
         assert result.status == "OK"
         assert result.data["components"] == []
+        assert result.data["undeclared_multi_pad_references"] == ["Q1"]
+        assert (
+            result.message == "No SMD land patterns assessed. "
+            "1 multi-pad SMD component(s) had no applicable land-pattern declaration"
+        )
+
+    @pytest.mark.parametrize(
+        "footprint",
+        [
+            pytest.param(
+                {"ref": "Q1", "lib_id": _SOT23_LIB_ID, "attr": "smd dnp", "pads": _sot23_pads()},
+                id="dnp",
+            ),
+            pytest.param(
+                {
+                    "ref": "Q2",
+                    "lib_id": _SOT23_LIB_ID,
+                    "attr": "smd board_only",
+                    "pads": _sot23_pads(),
+                },
+                id="board_only",
+            ),
+            pytest.param(
+                {
+                    "ref": "Q3",
+                    "lib_id": _SOT23_LIB_ID,
+                    "attr": "smd exclude_from_bom",
+                    "pads": _sot23_pads(),
+                },
+                id="exclude_from_bom",
+            ),
+            pytest.param(_hybrid_tht_footprint("J1"), id="through_hole"),
+        ],
+    )
+    def test_excluded_multi_pad_footprint_adds_no_land_coverage_entry(self, tmp_path, footprint):
+        """An excluded multi-pad part on its own leaves the coverage list key absent."""
+        pcb = _create_pcb_with_smd_footprints(tmp_path, [footprint])
+        _write_lead_spec(tmp_path, _STACKPOLE_RHC2512_YAML)
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "OK"
+        assert result.data["components"] == []
+        assert "undeclared_multi_pad_references" not in result.data
+        assert (
+            result.message
+            == "No populated two-terminal SMD chips; SMD land-pattern check not applicable"
+        )
 
     @pytest.mark.parametrize(("delta", "expected_status"), [(0.001, "pass"), (0.002, "fail")])
     def test_numerical_comparison_precision_boundary(self, tmp_path, delta, expected_status):

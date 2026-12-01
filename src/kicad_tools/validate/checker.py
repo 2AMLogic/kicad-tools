@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any
 from kicad_tools.manufacturers import DesignRules, get_profile
 
 from .rules.ampacity import AmpacityRule
+from .rules.body_envelope import BodyEnvelopeRule
 from .rules.clearance import ClearanceRule, SegmentZoneClearanceRule, ViaZoneClearanceRule
 from .rules.connectivity import ConnectivityRule
 from .rules.copper_sliver import CopperSliverRule
@@ -67,6 +68,7 @@ if TYPE_CHECKING:
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.validate.filters import ViolationFilter
     from kicad_tools.validate.mask_copper import MaskCopperAssessment, MaskCopperRequest
+    from kicad_tools.validate.rules.body_envelope import BodyEnvelopes
     from kicad_tools.validate.rules.courtyard_waivers import CourtyardWaivers
 
 
@@ -156,6 +158,7 @@ class DRCChecker:
         verbose: bool = False,
         emit_measurements: bool = False,
         courtyard_waivers: CourtyardWaivers | None = None,
+        body_envelopes: BodyEnvelopes | None = None,
         strict_connectivity: bool = True,
         copper_oz_outer: float | None = None,
         copper_oz_inner: float | None = None,
@@ -228,6 +231,12 @@ class DRCChecker:
                 entry (instead of blocking errors), and an ``info`` "unused
                 waiver" finding for entries naming an absent component.  When
                 omitted, every overlap is a blocking error (Issue #4137).
+            body_envelopes: Optional loaded
+                :class:`~kicad_tools.validate.rules.body_envelope.BodyEnvelopes`
+                (the ``.body_envelopes.json`` sidecar).  When provided,
+                ``check_body_envelope`` judges each declared maximum body
+                against its footprint's authored courtyard (Issue #11232).
+                When omitted, the rule evaluates nothing.
             strict_connectivity: When True (the default since Issue #4673,
                 matching the ``kct net-status`` default flipped by Issue
                 #4557), ``check_connectivity`` decides segment↔segment /
@@ -359,6 +368,7 @@ class DRCChecker:
         self.require_routing_policy = require_routing_policy
         self.routing_policy_defer_pair_vias = routing_policy_defer_pair_vias
         self.courtyard_waivers = courtyard_waivers
+        self.body_envelopes = body_envelopes
         # Issue #4980: declared branch-specific current-path intents, kept
         # as a plain list so ``check_path_ampacity`` degrades to an empty
         # no-op when omitted (mirrors PathAmpacityRule's own ``None``/empty
@@ -524,6 +534,7 @@ class DRCChecker:
         "check_via_zone_clearances",
         "check_copper_slivers",
         "check_courtyard_overlap",
+        "check_body_envelope",
         "check_dangling_copper",
         "check_plane_split",
         "check_pour_slot",
@@ -1200,6 +1211,28 @@ class DRCChecker:
         """
         rule = CourtyardOverlapRule(waivers=self.courtyard_waivers)
         return self._absolutize(rule.check(self.pcb))
+
+    def check_body_envelope(self) -> DRCResults:
+        """Check declared maximum bodies against their authored courtyards.
+
+        Issue #11232.  For every entry of the loaded ``.body_envelopes.json``
+        sidecar (the ``body_envelopes`` constructor kwarg), resolves the
+        declared body circle -- in the footprint's authored frame, mirrored
+        for a back-side part the way KiCad stores a flipped footprint -- and
+        reports how far the footprint's own resolved courtyard falls short of
+        containing it plus the declared allowance (``body_envelope_shortfall``,
+        error).  An entry that cannot be judged (unsupported shape, ref not
+        on the board, no resolvable courtyard) is an
+        ``body_envelope_unverifiable`` warning, never a pass.  One
+        ``body_envelope_summary`` info finding states ``N declared / M
+        evaluated``.  With no sidecar the rule evaluates nothing.
+
+        Returns:
+            DRCResults containing shortfall errors, unverifiable warnings and
+            one summary info finding.
+        """
+        rule = BodyEnvelopeRule(envelopes=self.body_envelopes)
+        return self._absolutize(rule.check(self.pcb, self.design_rules))
 
     def check_connectivity(self) -> DRCResults:
         """Check that every multi-pad net is fully connected.
@@ -1879,6 +1912,7 @@ class DRCChecker:
                 cases,
                 coverage,
                 reasons,
+                verdicts,
             )
             group = groups.get(key)
             if group is None:
@@ -1892,7 +1926,7 @@ class DRCChecker:
                     "coverage_reasons": list(reasons),
                     "current_paths": list(paths),
                     "operating_cases": list(cases),
-                    "branch_verdicts": [verdict._asdict() for verdict in verdicts],
+                    "branch_verdicts": [verdict.to_dict() for verdict in verdicts],
                     "count": 0,
                     "segment_uuids": [],
                     "locations": [],

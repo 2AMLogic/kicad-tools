@@ -146,6 +146,10 @@ def run_place_silk_refs_command(args) -> int:
     from ..place_silk_refs_cmd import main as place_silk_refs_main
 
     sub_argv = [args.pcb]
+    if getattr(args, "record_positions", None) is not None:
+        sub_argv.extend(["--record-positions", args.record_positions])
+    if getattr(args, "restore_positions", None) is not None:
+        sub_argv.extend(["--restore-positions", args.restore_positions])
     if getattr(args, "mfr", None):
         sub_argv.extend(["--mfr", args.mfr])
     if getattr(args, "layers", None) is not None:
@@ -407,6 +411,10 @@ def run_check_command(args) -> int:
         sub_argv.append("--prove-pour-stubs")
     if getattr(args, "courtyard_waivers", None):
         sub_argv.extend(["--courtyard-waivers", args.courtyard_waivers])
+    # Issue #11232: forward the body-envelope sidecar path override the same
+    # way; the parser-drift guard in tests/test_cli_parser_drift.py pins it.
+    if getattr(args, "body_envelopes", None):
+        sub_argv.extend(["--body-envelopes", args.body_envelopes])
     if getattr(args, "waivers", None):
         sub_argv.extend(["--waivers", args.waivers])
     # Issue #9454: forward the ev3 -> ev4 waiver migration flags.
