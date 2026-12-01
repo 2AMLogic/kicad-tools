@@ -30,7 +30,7 @@ from kicad_tools.router.current_paths import (
     reinforcement_path_resolutions,
     resolve_current_path,
 )
-from kicad_tools.schema.pcb import PCB
+from kicad_tools.schema.pcb import PCB, Segment
 from kicad_tools.validate.rules.path_ampacity import PathAmpacityRule
 from kicad_tools.validate.rules.reinforcement_incomplete import WiredLeg
 from tests.test_current_paths import _add_pad_footprint
@@ -1026,6 +1026,245 @@ def test_loop_branches_take_the_origin():
     shifted = describe_witness(witness, (100.0, 50.0))
     assert "(250.000, 94.800)" in shifted
     assert "(270.000, 94.800)" in shifted
+
+
+# ------------------------------------------------------------- Issue #11281
+# A same-net track that meets a row's bar away from any modeled exit keeps
+# the row a loop. The loop witness names a barrel of that loop, never the
+# track, which hangs off it: the audit now names that track beside the loop.
+
+
+_OFF_PATH_UUID = "797baa81-792b-5fbc-ad06-4f7d190d6169"
+
+
+def _off_path_track(pcb: PCB, *, x: float = 31.4, uuid: str | None = _OFF_PATH_UUID) -> Segment:
+    """A same-net F.Cu track meeting the row's top bar away from any modeled exit.
+
+    The bar is the 3 mm F.Cu branch at x = 30, so its copper reaches x = 31.5;
+    a 0.5 mm track starting at x = 31.4 overlaps it without a centreline join.
+    ``x = 32.5`` leaves it clear. The track hangs off the row: it closes no
+    loop itself, so the cycle witness never draws it.
+    """
+    (track,) = pcb.add_trace((x, 42.4), (x + 48.6, 42.4), width=0.5, layer="F.Cu", net="P")
+    track.uuid = uuid or ""
+    return track
+
+
+def test_off_path_track_blocking_the_row_is_named_beside_the_loop_witness():
+    pcb = tripled()
+    _off_path_track(pcb)
+    result = resolve_current_path(pcb, _spec())
+    assert result.status == "ambiguous"
+    assert not result.layer_changes
+    # Credit is unchanged: an unmodeled group withholds the loop-free lane.
+    assert result.loop_free_segments == ()
+    assert reinforcement_eligible_segment_ids(pcb, [_spec()]) == set()
+    witness = result.witness
+    assert set(witness) == {"kind", "layer", "position", "loop_branches", "unmodeled_tracks"}
+    # The loop witness is still the barrel loop the row makes (the through
+    # barrels are drawn on the inner layers too).
+    assert witness["kind"] == "via"
+    assert tuple(witness["position"]) in {(30.0, 40.0), (30.0, 42.4), (30.0, 44.8)}
+    assert len(witness["loop_branches"]) == 2
+    assert witness["unmodeled_tracks"] == [
+        {
+            "kind": "segment",
+            "layer": "F.Cu",
+            "start": [31.4, 42.4],
+            "end": [80.0, 42.4],
+            "uuid": _OFF_PATH_UUID,
+        }
+    ]
+    text = describe_witness(witness)
+    assert text.startswith(" [witness: via barrel at (30.000, ")
+    assert "[loop branches: " in text
+    assert text.endswith(
+        " [via row blocked by track: segment (31.400, 42.400)->(80.000, 42.400)"
+        f" on F.Cu [track {_OFF_PATH_UUID}]]"
+    )
+
+
+@pytest.mark.parametrize("x", [None, 32.5], ids=["removed", "clear-of-the-bar"])
+def test_row_resolves_once_the_off_path_track_is_gone_or_clear(x):
+    pcb = tripled()
+    if x is not None:
+        _off_path_track(pcb, x=x)
+    result = resolve_current_path(pcb, _spec())
+    assert result.ok, result.reason + describe_witness(result.witness)
+    (change,) = result.layer_changes
+    assert change.count == 3
+    assert result.witness == {}
+
+
+def _island_row_with_off_path_track(pcb: PCB, *, x: float = 300.0) -> Segment:
+    """A second row of the same shape, electrically separate from the first."""
+    _add_pad_footprint(pcb, ref="J4", x=x, y=10, net="P")
+    _add_pad_footprint(pcb, ref="J5", x=x + 170, y=44.8, net="P")
+    for y in (40, 42.4, 44.8):
+        pcb.add_via(x, y, size=PAD, drill=DRILL, net="P")
+    pcb.add_trace((x, 10), (x, 44.8), width=3, layer="F.Cu", net="P")
+    pcb.add_trace((x, 40), (x, 44.8), width=3, layer="B.Cu", net="P")
+    pcb.add_trace((x, 44.8), (x + 170, 44.8), width=4, layer="B.Cu", net="P")
+    return _off_path_track(pcb, x=x + 1.4, uuid="00000000-0000-4000-8000-000000000001")
+
+
+def test_disconnected_row_cannot_attach_its_offender_to_another_path():
+    """The track is tied to the rejected row's own connected component only."""
+    pcb = _with_loop(tripled())
+    island = _island_row_with_off_path_track(pcb)
+    # The lane J1 -> J2 has its own genuine loop: same witness as if the
+    # island were not on the board at all, and no track of its own to name.
+    main = resolve_current_path(pcb, _spec())
+    alone = resolve_current_path(_with_loop(tripled()), _spec())
+    assert main.status == alone.status == "ambiguous"
+    assert len(main.witness["loop_branches"]) == 2
+    assert main.witness == alone.witness
+    assert "unmodeled_tracks" not in main.witness
+    # The island's own path does name the island's track, and only that one.
+    island_path = resolve_current_path(pcb, _spec(source="J4", sink="J5"))
+    assert island_path.status == "ambiguous"
+    assert [t["uuid"] for t in island_path.witness["unmodeled_tracks"]] == [island.uuid]
+
+
+@pytest.mark.parametrize(
+    ("build", "reject"),
+    [
+        pytest.param(
+            lambda: tripled(count=2, pitch=4.0),
+            lambda pcb: pcb.add_via(30.5, 42, size=PAD, drill=DRILL, net="P"),
+            id="barrel-touching-the-bar",
+        ),
+        pytest.param(
+            tripled,
+            lambda pcb: _add_pad_footprint(pcb, ref="J3", x=31.2, y=42.4, net="P"),
+            id="pad-touching-the-bar",
+        ),
+    ],
+)
+def test_other_rejection_causes_name_no_track(build, reject):
+    """A barrel or pad on the bar keeps the loop witness and names no track."""
+    pcb = build()
+    reject(pcb)
+    result = resolve_current_path(pcb, _spec())
+    assert result.status == "ambiguous"
+    assert "unmodeled_tracks" not in result.witness
+    assert "[via row blocked" not in describe_witness(result.witness)
+
+
+def test_third_layer_track_grazing_a_ring_is_named_too():
+    """A same-net track on any layer the barrels span is still that track."""
+    pcb = tripled()
+    (track,) = pcb.add_trace((31, 42.4), (80, 42.4), width=0.4, layer="In1.Cu", net="P")
+    result = resolve_current_path(pcb, _spec())
+    assert result.status == "ambiguous"
+    assert result.witness["unmodeled_tracks"] == [
+        {
+            "kind": "segment",
+            "layer": "In1.Cu",
+            "start": [31.0, 42.4],
+            "end": [80.0, 42.4],
+            "uuid": track.uuid,
+        }
+    ]
+
+
+def test_off_path_track_without_uuid_names_its_geometry_only():
+    pcb = tripled()
+    _off_path_track(pcb, uuid="")
+    witness = resolve_current_path(pcb, _spec()).witness
+    (track,) = witness["unmodeled_tracks"]
+    assert track == {
+        "kind": "segment",
+        "layer": "F.Cu",
+        "start": [31.4, 42.4],
+        "end": [80.0, 42.4],
+    }
+    text = describe_witness(witness)
+    suffix = text[text.index(" [via row blocked by track: ") :]
+    assert (
+        suffix == " [via row blocked by track: segment (31.400, 42.400)->(80.000, 42.400) on F.Cu]"
+    )
+    assert "[track" not in suffix and "None" not in suffix
+
+
+def test_off_path_track_witness_takes_the_origin_and_the_sheet_frame():
+    from types import SimpleNamespace
+
+    from kicad_tools.cli.commands.pcb import _sheet_reporters
+
+    pcb = tripled()
+    _off_path_track(pcb)
+    witness = resolve_current_path(pcb, _spec()).witness
+    shifted = describe_witness(witness, (100.0, 50.0))
+    assert "segment (131.400, 92.400)->(180.000, 92.400) on F.Cu" in shifted
+
+    *_, sheet_witness = _sheet_reporters(SimpleNamespace(board_origin=(48.5, 55.0)))
+    out = sheet_witness(witness)
+    (track,) = out["unmodeled_tracks"]
+    assert track["start"] == pytest.approx([79.9, 97.4])
+    assert track["end"] == pytest.approx([128.5, 97.4])
+    assert track["layer"] == "F.Cu" and track["uuid"] == _OFF_PATH_UUID
+    assert witness["unmodeled_tracks"][0]["start"] == [31.4, 42.4]  # input not mutated
+
+
+def test_cli_audit_names_the_off_path_track_in_the_sheet_frame(tmp_path, capsys):
+    import argparse
+    import json
+
+    from kicad_tools.cli.commands.pcb import run_pcb_command
+    from tests.test_pcb_reinforce import _write_single_pad_footprint_lib
+
+    pcb = PCB.create(width=220, height=100, layers=4, center=True)
+    footprint = _write_single_pad_footprint_lib(tmp_path)
+    for ref, x, pad_y in [("J1", 30, 10), ("J2", 200, 44.8)]:
+        pcb.add_footprint_from_file(footprint, ref, x, pad_y)
+        pcb.assign_net_to_footprint_pad(ref, "1", "P")
+    for y in (40, 42.4, 44.8):
+        pcb.add_via(30, y, size=PAD, drill=DRILL, net="P")
+    pcb.add_trace((30, 10), (30, 44.8), width=3, layer="F.Cu", net="P")
+    pcb.add_trace((30, 40), (30, 44.8), width=3, layer="B.Cu", net="P")
+    pcb.add_trace((30, 44.8), (200, 44.8), width=4, layer="B.Cu", net="P")
+    _off_path_track(pcb)
+    pcb_path = tmp_path / "board.kicad_pcb"
+    pcb.save(pcb_path)
+    loaded = PCB.load(pcb_path)
+    (track,) = [s for s in loaded.segments if s.width == 0.5]
+    sidecar = tmp_path / "current_paths.json"
+    sidecar.write_text(
+        json.dumps(
+            {
+                "paths": [
+                    {
+                        "name": "FORCE",
+                        "net": "P",
+                        "source": {"ref": "J1", "pad": "1"},
+                        "sink": {"ref": "J2", "pad": "1"},
+                        "continuous_a": 3.0,
+                        "reinforcement_eligible": True,
+                    }
+                ]
+            }
+        )
+    )
+    args = argparse.Namespace(
+        pcb_command="current-paths-audit",
+        pcb=str(pcb_path),
+        current_paths=str(sidecar),
+        format="json",
+    )
+    assert run_pcb_command(args) == 0
+    (res,) = json.loads(capsys.readouterr().out)["resolutions"]
+    assert res["status"] == "ambiguous"
+    ox, oy = loaded.board_origin
+    (named,) = res["witness"]["unmodeled_tracks"]
+    assert named["start"] == pytest.approx([31.4 + ox, 42.4 + oy])
+    assert named["end"] == pytest.approx([80.0 + ox, 42.4 + oy])
+    assert named["layer"] == "F.Cu"
+    assert named["uuid"] == track.uuid
+    assert (
+        f" [via row blocked by track: segment ({31.4 + ox:.3f}, {42.4 + oy:.3f})->" in res["reason"]
+    )
+    assert f"[track {track.uuid}]" in res["reason"]
 
 
 # ----------------------------------------------------------------------- AC2

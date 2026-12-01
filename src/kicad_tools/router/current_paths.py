@@ -2498,7 +2498,9 @@ class PathResolution:
     #: For a loop/parallel ambiguity (issue #8368): the closing edge that
     #: proves the cycle, as ``{"kind": "segment"|"via", "layer", "start",
     #: "end"}`` / ``{"kind": "via", "position"}``, board-relative, plus
-    #: ``"blocking_branches"`` when a doubled group failed to qualify.
+    #: ``"blocking_branches"`` when a doubled group failed to qualify, and
+    #: ``"unmodeled_tracks"`` naming the off-path same-net tracks that kept a
+    #: via row a loop (Issue #11281).
     #: An unproved endpoint fanout reports its pad centre (kind "pad").
     #: Rendered by :func:`describe_witness`. Empty otherwise.
     witness: dict[str, object] = field(default_factory=dict)
@@ -3662,8 +3664,12 @@ def _array_tracks_modeled(
     members: list[Segment],
     pieces: list[tuple[str, BaseGeometry, float]],
     exits: list[tuple[_Node, _Node, _GraphEdge]],
-) -> bool:
-    """Every nonmember track touching local copper must meet it at a modeled exit."""
+) -> tuple[bool, Segment | None]:
+    """Every nonmember track touching local copper must meet it at a modeled exit.
+
+    Returns ``(False, track)`` naming the first track that does not (Issue
+    #11281), ``(True, None)`` when every one does.
+    """
     from shapely.geometry import LineString, Point, Polygon  # type: ignore[import-untyped]
 
     member_ids = {id(s) for s in members}
@@ -3691,8 +3697,8 @@ def _array_tracks_modeled(
                             )
                         )
             if not overlap.is_empty:
-                return False
-    return True
+                return False, segment
+    return True, None
 
 
 def _array_contacts_modeled(
@@ -3767,7 +3773,8 @@ def _array_contacts_modeled(
                         via.size / 2,
                     )
                 )
-    if not _array_tracks_modeled(pcb, net_name, members, pieces, exits):
+    modeled, _ = _array_tracks_modeled(pcb, net_name, members, pieces, exits)
+    if not modeled:
         return False
     for footprint in pcb.footprints:
         for candidate in footprint.pads:
@@ -4079,7 +4086,7 @@ def _mid_path_via_groups(
     net_name: str,
     taken: set[_Node],
     physical_contacts: Callable[[], CopperContactGraph],
-) -> tuple[list[_ViaArray], set[_GraphEdge]]:
+) -> tuple[list[_ViaArray], set[_GraphEdge], dict[_GraphEdge, Segment]]:
     """Prove mid-path layer changes carried by several barrels (Issue #9725).
 
     A group is two or more same-net two-layer-spec vias, not in a pad and not
@@ -4108,6 +4115,8 @@ def _mid_path_via_groups(
     is still evidence checked at the full declared current. Return the edges
     of groups with unmodeled physical contacts as well: a centerline-only
     parallel-track reduction cannot establish their current split either.
+    The third value maps each of those edges to the same-net track that
+    blocked its group, for the groups a track blocked (Issue #11281).
     """
     net = pcb.get_net_by_name(net_name)
     layer_names = {layer.name for layer in pcb.copper_layers}
@@ -4154,6 +4163,7 @@ def _mid_path_via_groups(
 
     result: list[_ViaArray] = []
     unmodeled_edges: set[_GraphEdge] = set()
+    unmodeled_tracks: dict[_GraphEdge, Segment] = {}
     for la, lb, group, group_pairs in candidates:
         if any(claimed[pos] > 1 for pos in group):
             continue
@@ -4204,9 +4214,12 @@ def _mid_path_via_groups(
         if len(ports[la]) >= 2 and len(ports[lb]) >= 2:
             continue
         rings = [(pos, layer, vias[pos].size / 2.0) for pos in group for layer in spans[pos]]
-        if not _via_group_contacts_modeled(
+        contacts_modeled, offender = _via_group_contacts_modeled(
             pcb, net_name, group, bar_spans, rings, exits
-        ) or not _via_group_separates_bars(pcb, physical_contacts(), group, bar_spans):
+        )
+        if not contacts_modeled or not _via_group_separates_bars(
+            pcb, physical_contacts(), group, bar_spans
+        ):
             # A modeled bypass still has its real path and loop-free feeders.
             # A width-only contact is absent from that graph, so its remaining
             # edges cannot prove the row equivalent to ordinary parallel tracks.
@@ -4218,6 +4231,8 @@ def _mid_path_via_groups(
                     ends.pop(edge, None)
             if _edge_route(ends, first, second) is None:
                 unmodeled_edges.update(edges)
+                if offender is not None:
+                    unmodeled_tracks.update((edge, offender) for edge in edges)
             continue
         track_contacts = {
             pos: {
@@ -4229,7 +4244,7 @@ def _mid_path_via_groups(
             for pos in group
         }
         result.append(_ViaArray(nodes, edges, list(members.values()), track_contacts))
-    return result, unmodeled_edges
+    return result, unmodeled_edges, unmodeled_tracks
 
 
 def _via_group_separates_bars(
@@ -4302,13 +4317,15 @@ def _via_group_contacts_modeled(
     bar_spans: list[tuple[frozenset[tuple[float, float]], Segment]],
     rings: list[tuple[tuple[float, float], str, float]],
     exits: list[tuple[_Node, _Node, _GraphEdge]],
-) -> bool:
+) -> tuple[bool, Segment | None]:
     """Reject unmodeled contacts with bar copper or barrel rings (#9725).
 
     The bar span between two linked barrels follows the actual joining
     track between their nearest centreline stations at its own width. A same-net
     feeder can meet local copper at a modeled exit. An offset track that
     only reaches the edge can bypass the group without a centreline join.
+    A ``False`` verdict names that track when one caused it (Issue #11281);
+    every other cause returns ``None``.
     """
     from shapely.geometry import LineString, Point
 
@@ -4364,8 +4381,11 @@ def _via_group_contacts_modeled(
                 ):
                     bar_tracks[id(neighbour)] = neighbour
                     pending.append(neighbour)
-    if not _array_tracks_modeled(pcb, net_name, list(bar_tracks.values()), pieces, track_exits):
-        return False
+    modeled, offender = _array_tracks_modeled(
+        pcb, net_name, list(bar_tracks.values()), pieces, track_exits
+    )
+    if not modeled:
+        return False, offender
     for via in pcb.vias:
         if not _matches_net(via, net, net_name) or _node_key(via.position) in group:
             continue
@@ -4374,20 +4394,20 @@ def _via_group_contacts_modeled(
             via_spans_layer(via.layers, layer) and copper.intersects(region)
             for layer, region, _ in pieces
         ):
-            return False
+            return False, None
     for footprint in pcb.footprints:
         for pad in footprint.pads:
             if not _matches_net(pad, net, net_name) or pad.type == "np_thru_hole":
                 continue
             polygon = _pad_polygon(pad, footprint)
             if polygon is None:
-                return False
+                return False, None
             if any(
                 _pad_on_layer(pad, layer) and polygon.intersects(region)
                 for layer, region, _ in pieces
             ):
-                return False
-    return True
+                return False, None
+    return True, None
 
 
 def _path_changes_layer_through(path_segments: Sequence[Segment], group: _ViaArray) -> bool:
@@ -5446,6 +5466,17 @@ def describe_witness(witness: dict[str, object], origin: tuple[float, float] = (
                     span = "/".join(cast("list[str]", barrel["layers"]))
                     parts[-1] += f" [barrel {_witness_point(barrel['position'], origin)} {span}]"
         out += f" [loop branches: {'; '.join(parts)}]"
+    tracks = cast("list[dict[str, object]]", witness.get("unmodeled_tracks") or [])
+    if tracks:
+        # The off-path copper that kept a via row a loop (Issue #11281): named
+        # after the loop, which cannot contain it.
+        parts = []
+        for track in tracks:
+            text = witness_text(track, origin)
+            if track.get("uuid"):
+                text += f" [track {track['uuid']}]"
+            parts.append(text)
+        out += f" [via row blocked by track: {'; '.join(parts)}]"
     return out
 
 
@@ -5477,6 +5508,23 @@ def _chain_branch_segments(branch: list[Segment]) -> list[Segment]:
             break
         remaining.pop(i)
     return chain
+
+
+def _unmodeled_track_witness(seg: Segment) -> dict[str, object]:
+    """One track as a board-relative witness record (Issue #11281).
+
+    Shaped like a segment's top-level witness so :func:`witness_text` renders
+    it; ``uuid`` is present only when the board supplied one.
+    """
+    record: dict[str, object] = {
+        "kind": "segment",
+        "layer": seg.layer,
+        "start": [seg.start[0], seg.start[1]],
+        "end": [seg.end[0], seg.end[1]],
+    }
+    if seg.uuid:
+        record["uuid"] = seg.uuid
+    return record
 
 
 def _blocking_branches_witness(blockers: list[list[Segment]]) -> list[dict[str, object]]:
@@ -5972,7 +6020,7 @@ def resolve_current_path(
     # Mid-path layer changes carried by several barrels (Issue #9725) are
     # contracted like endpoint arrays; only groups the declared path changes
     # layer through become evidence (an off-path group still is no loop).
-    via_groups, unmodeled_edges = _mid_path_via_groups(
+    via_groups, unmodeled_edges, unmodeled_tracks = _mid_path_via_groups(
         adjacency,
         pcb,
         spec.net_name,
@@ -6048,6 +6096,20 @@ def resolve_current_path(
             parallel_groups = []
     if has_cycle and not parallel_groups:
         witness = _component_cycle_witness(cycle_graph, start, contracted, goal)
+        if witness and unmodeled_group:
+            # The loop names a barrel of the row; the copper to move is the
+            # same-net track that kept the row a loop (Issue #11281). Only a
+            # rejected group inside this path's own component can name one:
+            # a disconnected group elsewhere on the net belongs to no loop here.
+            offenders = {
+                id(unmodeled_tracks[edge]): unmodeled_tracks[edge]
+                for edge in component_edges
+                if edge in unmodeled_tracks
+            }
+            if offenders:
+                witness["unmodeled_tracks"] = [
+                    _unmodeled_track_witness(seg) for seg in offenders.values()
+                ]
         if witness and blockers:
             witness["blocking_branches"] = _blocking_branches_witness(blockers)
         reason = (

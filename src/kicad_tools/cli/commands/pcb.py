@@ -37,7 +37,8 @@ def _sheet_reporters(
         for key in ("start", "end", "position"):
             if key in out:
                 out[key] = sheet(out[key])
-        for key in ("blocking_branches", "loop_branches"):
+        # ``unmodeled_tracks`` entries carry no ``barrels``; the rest is shared.
+        for key in ("blocking_branches", "loop_branches", "unmodeled_tracks"):
             if out.get(key):
                 out[key] = [
                     {
