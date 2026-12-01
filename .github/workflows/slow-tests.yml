@@ -12,28 +12,46 @@ on:
     # lattice manufacturable guard (KCT_LATTICE_BOARD_GUARD, ~25 min). The
     # `Run slow tests` step keys the env var off this exact cron string.
     - cron: "0 9 * * 0"
-  # Also on main pushes that touch code the benchmarks exercise. Docs-only
-  # merges do not trigger it. Runs are serialised (see `concurrency`) so a
-  # burst of merges collapses to one running + one pending run.
-  push:
-    branches: [main]
-    paths:
-      - "src/**"
-      - "tests/**"
-      - "pyproject.toml"
-      - "uv.lock"
-      - ".github/workflows/slow-tests.yml"
-      # Board 07 copper-safety DRC ratchet inputs (#6738).
-      - "boards/07-matchgroup-test/**"
-      - "scripts/ci/check_copper_safety_drc.py"
-      - ".github/copper-safety-drc-floor.yml"
-      # Board 07 --differential-pairs baseline ratchet inputs (#7795).
-      - "scripts/ci/check_board07_diffpair_baseline.py"
-      - ".github/board07-diffpair-baseline.yml"
+  # Issue #11352: the `push` trigger is PAUSED while this workflow is red.
+  # It had no green run between 2026-10-27 and 2026-12-01: every push run
+  # spent ~95 runner-minutes on a `Run slow tests` failure nobody acted on
+  # (~2,100 runner-minutes a day), and the push runs evicted the waiting
+  # cron runs (see `concurrency`). The crons above are the safety net and
+  # are unchanged.
+  #
+  # Restore condition: re-add the block below (verbatim) only when BOTH
+  # hold -- (1) a SCHEDULED run is green again, i.e. the failures tracked
+  # in #11367 are fixed and `signal-scheduled-failure` has nothing to file,
+  # and (2) the push runs' results would be acted on. Until then the push
+  # runs are pure cost. Docs-only merges never triggered it.
+  #
+  #   push:
+  #     branches: [main]
+  #     paths:
+  #       - "src/**"
+  #       - "tests/**"
+  #       - "pyproject.toml"
+  #       - "uv.lock"
+  #       - ".github/workflows/slow-tests.yml"
+  #       # Board 07 copper-safety DRC ratchet inputs (#6738).
+  #       - "boards/07-matchgroup-test/**"
+  #       - "scripts/ci/check_copper_safety_drc.py"
+  #       - ".github/copper-safety-drc-floor.yml"
+  #       # Board 07 --differential-pairs baseline ratchet inputs (#7795).
+  #       - "scripts/ci/check_board07_diffpair_baseline.py"
+  #       - ".github/board07-diffpair-baseline.yml"
   workflow_dispatch: {}
 
 concurrency:
-  group: slow-tests-${{ github.ref }}
+  # Issue #11352: scheduled runs get their own key. Push, schedule and
+  # workflow_dispatch runs all resolve `github.ref` to refs/heads/main, so
+  # the old `slow-tests-${{ github.ref }}` group put them in one queue:
+  # GitHub keeps one running + one pending run per group and replaces an
+  # older PENDING run when a newer one queues, so every push to main evicted
+  # the waiting cron run (all 5 scheduled runs in the audit window were
+  # cancelled, none ever ran). Same ternary idiom as ci.yml's group.
+  # `cancel-in-progress` stays false: a run that started always finishes.
+  group: slow-tests-${{ github.event_name == 'schedule' && 'schedule' || github.ref }}
   cancel-in-progress: false
 
 permissions:
@@ -428,3 +446,94 @@ jobs:
           name: board-07-diffpair-ratchet
           path: /tmp/board07-dp/drc.json
           if-no-files-found: ignore
+
+  # Issue #11352: a scheduled run that did not fully succeed files (or, when
+  # one is already open, updates) ONE tracking issue, so the scheduled safety
+  # net cannot go red unnoticed again -- it had no green run between
+  # 2026-10-27 and 2026-12-01 and nothing surfaced that. Scheduled runs only:
+  # the other trigger is workflow_dispatch, where whoever clicked Run is the
+  # signal.
+  #
+  # The gate is "some need is not `success`", deliberately not `failure()`:
+  # a job killed by its `timeout-minutes` is recorded with conclusion
+  # `cancelled` (five runs had `Slow / Benchmark Tests` cancelled at exactly
+  # 90 min), and a failed kicad_pin leaves every need `skipped`. Both are red
+  # runs that `failure()` would let through silently. `always()` is what lets
+  # this job run at all once a need did not succeed.
+  #
+  # `github.token` files the issue, as in ecosystem-drift.yml: an issue created
+  # with the default GITHUB_TOKEN does not trigger `label-external-issues.yml`,
+  # so the tracking issue is never mislabeled `external` (#10026, #9035 and
+  # #7981 were filed that way and carry no `external`). The grants are
+  # job-local -- `actions: read` for the run's job list, `issues: write` for
+  # the filing -- and every other job stays `contents: read`.
+  signal-scheduled-failure:
+    name: File the scheduled-run failure tracking issue
+    if: always() && github.event_name == 'schedule' && !(needs.slow-tests.result == 'success' && needs.board-07-copper-safety-drc.result == 'success' && needs.board-07-diffpair-ratchet.result == 'success')
+    needs: [slow-tests, board-07-copper-safety-drc, board-07-diffpair-ratchet]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - name: Open or update the tracking issue
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEAD_SHA: ${{ github.sha }}
+          CRON: ${{ github.event.schedule }}
+        run: |
+          set -euo pipefail
+          # Every job of this run that did not succeed (`failure`, `cancelled`
+          # on a timeout, `skipped` behind a failed need). This job is still
+          # running here (conclusion null), so it never lists itself.
+          # The jq program is single-quoted on purpose: its backticks are
+          # Markdown, not a command substitution.
+          # shellcheck disable=SC2016
+          failed=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}/jobs?per_page=100" \
+            --jq '[.jobs[] | select(.conclusion != null and .conclusion != "success")
+                   | "- **\(.name)**: `\(.conclusion)`"] | join("\n")')
+          if [ -z "$failed" ]; then
+            echo "::warning::run ${GITHUB_RUN_ID} has no non-success job; nothing to file"
+            exit 0
+          fi
+
+          TITLE="Slow Tests scheduled run is failing"
+          BODY_FILE="${RUNNER_TEMP}/slow-tests-signal.md"
+          {
+            echo "A scheduled run of \`slow-tests.yml\` did not pass."
+            echo
+            echo "- Cron: \`${CRON}\`"
+            echo "- Commit: \`${HEAD_SHA}\`"
+            echo "- Run: ${RUN_URL}"
+            echo
+            echo "Jobs that did not succeed:"
+            echo
+            echo "$failed"
+            echo
+            echo "Open the failing job's \`Run slow tests\` (or ratchet) step for the"
+            echo "pytest FAILURES/ERRORS sections; \`-rs\` keeps them out of the short"
+            echo "test summary. Known failures are tracked in #11367."
+            echo
+            echo "<!-- slow-tests-signal run=${GITHUB_RUN_ID} -->"
+          } > "$BODY_FILE"
+
+          # Exact title match over the open issues. REST, not `gh issue list
+          # --search "... in:title"`: that is a fuzzy word match and could
+          # comment on an unrelated issue. awk never exits early, so the
+          # paginated reader cannot hit SIGPIPE under `pipefail`.
+          EXISTING=$(gh api --paginate \
+            "repos/${GITHUB_REPOSITORY}/issues?state=open&per_page=100" \
+            --jq '.[] | select(.pull_request == null) | "\(.number)\t\(.title)"' \
+            | awk -F'\t' -v t="$TITLE" '$2 == t && !found { print $1; found = 1 }')
+          if [ -n "$EXISTING" ]; then
+            # --body-file is correct here; `--body @path` would post the
+            # literal string "@path" (.loom/docs comment-body-literal-path).
+            gh issue comment "$EXISTING" --body-file "$BODY_FILE"
+            echo "Updated tracking issue #${EXISTING}"
+          else
+            gh issue create --title "$TITLE" --body-file "$BODY_FILE" \
+              --label "loom:triage"
+          fi
