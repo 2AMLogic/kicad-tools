@@ -1312,6 +1312,31 @@ def test_cli_audit_quotes_loop_branches_in_the_sheet_frame(tmp_path, capsys):
     assert main["segment_uuids"][0] in res["reason"]
 
 
+def test_sheet_witness_shifts_barrel_positions_into_the_sheet_frame():
+    from types import SimpleNamespace
+
+    from kicad_tools.cli.commands.pcb import _sheet_reporters
+
+    pcb = SimpleNamespace(board_origin=(48.5, 55.0))
+    *_, sheet_witness = _sheet_reporters(pcb)
+    branch = {
+        "start": [14.5, 11.6],
+        "end": [14.5, 11.6],
+        "layers": [],
+        "segments": 0,
+        "barrels": [{"position": [14.2, 8.5], "layers": ["In1.Cu", "In2.Cu"]}],
+    }
+    bare = {"start": [0.0, 0.0], "end": [1.0, 0.0], "segments": 1}
+    for key in ("loop_branches", "blocking_branches"):
+        out = sheet_witness({key: [branch, bare]})[key]
+        assert out[0]["start"] == pytest.approx([63.0, 66.6])
+        (barrel,) = out[0]["barrels"]
+        assert barrel["position"] == pytest.approx([62.7, 63.5])
+        assert barrel["layers"] == ["In1.Cu", "In2.Cu"]
+        assert "barrels" not in out[1]
+    assert branch["barrels"][0]["position"] == [14.2, 8.5]  # input not mutated
+
+
 def test_cli_reinforce_json_reports_partial_anchoring(tmp_path, capsys):
     import json
 

@@ -40,7 +40,21 @@ def _sheet_reporters(
         for key in ("blocking_branches", "loop_branches"):
             if out.get(key):
                 out[key] = [
-                    {**b, "start": sheet(b["start"]), "end": sheet(b["end"])} for b in out[key]
+                    {
+                        **b,
+                        "start": sheet(b["start"]),
+                        "end": sheet(b["end"]),
+                        **(
+                            {
+                                "barrels": [
+                                    {**v, "position": sheet(v["position"])} for v in b["barrels"]
+                                ]
+                            }
+                            if b.get("barrels")
+                            else {}
+                        ),
+                    }
+                    for b in out[key]
                 ]
         return out
 
