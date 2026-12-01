@@ -901,8 +901,74 @@ def test_shapes_that_are_not_a_leaving_leg_defect_yield_nothing(points):
     assert _slides(_pg_delay(), _chain(points, 20, "PG_DELAY")) == []
 
 
-def test_sense_in_is_reseated_at_both_ends_by_the_optimizer():
-    """One optimizer pass: the R4/2 entry joint and the U2/13 leaving leg, each through the gates."""
+def _seat_once(router, chain):
+    """``_seat_mask_entries`` on *chain* alone, with the optimizer ``_optimize_traces`` builds."""
+    from kicad_tools.router.optimizer import (
+        OptimizationConfig,
+        TraceOptimizer,
+        make_collision_checker,
+    )
+
+    optimizer = TraceOptimizer(
+        config=OptimizationConfig(
+            merge_collinear=True,
+            eliminate_zigzags=True,
+            compress_staircase=True,
+            convert_45_corners=True,
+            corner_chamfer_size=0.5,
+            minimize_vias=True,
+        ),
+        collision_checker=make_collision_checker(router.grid, ignore_overflow=False),
+    )
+    optimizer.set_mask_opening_guard(GUARD[0], GUARD[1], advisory_clearance=JLCPCB_MASK_WARNING)
+    # The state ``optimize_segments`` establishes for a chain that is alone
+    # on its layer: no other chain's copper, no other chain's ends.
+    optimizer._other_copper, optimizer._branch_anchors = [], []
+    optimizer._protected_vertices = []
+    return optimizer._seat_mask_entries(list(chain), list(chain))
+
+
+def test_a_chain_defective_at_both_ends_is_reseated_by_one_call(monkeypatch):
+    """SENSE_IN carries an entry joint at R4/2 and a leaving leg at U2/13; one call re-seats both.
+
+    Each rewrite goes through the gates on its own: the entry stub first,
+    then the chain is offered again and the leaving leg slides.  With only
+    the entry stub offered, the call stops at one defect.
+    """
+    from kicad_tools.router.optimizer import trace as trace_module
+
+    router = _sense_in()
+    chain = _chain(SENSE_IN, 32, "SENSE_IN")
+    guard = mask_opening_check(router.grid, JLCPCB_MASK_CLEARANCE, 0.0, JLCPCB_MASK_WARNING)
+    assert guard.defects(chain) == 2
+    monkeypatch.setattr(trace_module, "pad_exit_slides", lambda *_args: iter(()))
+    entry_only = _seat_once(router, chain)
+    assert guard.defects(entry_only) == 1
+    assert _points_route(entry_only) == [
+        (135.6375, 103.575),
+        (134.81, 103.575),
+        (132.92, 105.465),
+        (132.92, 112.4925),
+        (132.4125, 113.0),
+        (132.4125, 114.0),
+    ]
+    monkeypatch.undo()
+    reseated = _seat_once(router, chain)
+    assert _points_route(reseated) == [
+        (135.6375, 103.575),
+        (134.51, 103.575),
+        (132.92, 105.165),
+        (132.92, 112.4925),
+        (132.4125, 113.0),
+        (132.4125, 114.0),
+    ]
+    assert guard.defects(reseated) == 0
+    assert (reseated[0].start, reseated[-1].end) == (chain[0].start, chain[-1].end)
+    assert _stays_on_the_45_lattice(reseated) and _is_connected(reseated)
+
+
+def test_optimizer_seats_the_leaving_leg_through_its_passes():
+    """The whole ``_optimize_traces`` pipeline lands SENSE_IN clear of both pads."""
     route = _run(_sense_in(), guard=True)
     assert _mask_defects(route, U2_13) == [] and _mask_defects(route, R4_2) == []
     points = _points(route)
