@@ -181,8 +181,8 @@ def test_rounded_corner_leaves_the_box_corner_clear() -> None:
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("force_python", BACKENDS)
-def test_cpp_and_python_refuse_the_same_seats(tmp_path: Path, force_python: bool) -> None:
+@pytest.mark.requires_router_cpp
+def test_cpp_and_python_refuse_the_same_seats(tmp_path: Path) -> None:
     """Every cell round R1.1 gets one verdict on both engines: the C++ seat
     refusal is the Python predicate, negated."""
     off = _load(tmp_path, _CROSS_LAYER, False, _rules(False), "cpp-off")
@@ -203,8 +203,7 @@ def test_cpp_and_python_refuse_the_same_seats(tmp_path: Path, force_python: bool
             wx, wy, 0.3, PAD_X, PAD_Y, 0.3, 0.3, 0.0, 0.0, CLEARANCE
         )
         assert on.router._impl.is_via_blocked(gx, gy, 1, True, 0) is (not expected), (gx, gy)
-        if force_python:
-            assert py.router._own_pad_mask_clear(gx, gy, 1) is expected, (gx, gy)
+        assert py.router._own_pad_mask_clear(gx, gy, 1) is expected, (gx, gy)
         checked += 1
         refused += not expected
     assert checked > 400
@@ -299,6 +298,7 @@ def test_cli_resolves_the_advisory_tier_and_needs_a_uniform_margin() -> None:
     assert _resolve_route_mask_via_clearance("no-such-fab", (0.09, 0.0)) is None
 
 
+@pytest.mark.requires_router_cpp
 def test_native_build_carries_the_guard() -> None:
     from kicad_tools.router import cpp_backend, router_cpp
 

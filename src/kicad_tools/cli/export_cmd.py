@@ -99,6 +99,11 @@ EXPOSED_SPACE_EDGE_SOURCE_HELP = (
 )
 
 
+def export_manufacturer_name(value: str) -> str:
+    """Trim and lowercase the manufacturer spelling used in export packages."""
+    return value.strip().lower()
+
+
 def _boards_arg(value: str) -> int:
     """argparse type for ``--boards``: an integer >= 1 (Issue #8121)."""
     try:
@@ -163,6 +168,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--mfr",
         "-m",
         default="jlcpcb",
+        type=export_manufacturer_name,
         choices=[*get_all_manufacturer_names(), "generic"],
         help="Target manufacturer (default: jlcpcb)",
     )
@@ -252,7 +258,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--no-spec",
         action="store_true",
-        help="Disable BOM enrichment from .kct project spec",
+        help="Ignore the .kct spec for the BOM, purchasing list and assembly variant",
     )
     parser.add_argument(
         "--project-root",
@@ -264,9 +270,9 @@ def build_parser() -> argparse.ArgumentParser:
         metavar="PATH",
         default=None,
         help=(
-            "Use this .kct project spec for BOM enrichment instead of walking up "
-            "from the PCB directory (needed when exporting outside the project tree). "
-            "--no-spec takes precedence; a missing PATH is still an error"
+            "Use this .kct spec for BOM enrichment, the purchasing list and the assembly variant. "
+            "The default searches upward from the PCB directory. "
+            "--no-spec takes precedence. A missing PATH is an error."
         ),
     )
     parser.add_argument(

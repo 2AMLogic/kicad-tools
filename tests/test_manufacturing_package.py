@@ -800,6 +800,43 @@ class TestManufacturingPackageDryRun:
         assert result.report_path is None
         assert result.project_zip_path is None
 
+    @pytest.mark.parametrize(
+        "spelling,expected",
+        [
+            ("jlcpcb", "jlcpcb"),
+            ("jlc", "jlc"),
+            ("JLC", "jlc"),
+            (" JLC ", "jlc"),
+            ("\tJLC\n", "jlc"),
+        ],
+    )
+    def test_manufacturer_is_stripped_and_lowercased(self, tmp_path, spelling, expected):
+        """Surrounding whitespace never becomes part of the recorded identity (Issue #11125)."""
+        pcb_path = tmp_path / "board.kicad_pcb"
+        pcb_path.write_text("(kicad_pcb)")
+
+        pkg = ManufacturingPackage(pcb_path=pcb_path, manufacturer=spelling)
+
+        assert pkg.manufacturer == expected
+
+    def test_dry_run_padded_manufacturer_reports_the_unpadded_paths(self, tmp_path):
+        """A padded ``--mfr`` leaves no whitespace in the reported BOM/CPL names."""
+        pcb_path = tmp_path / "board.kicad_pcb"
+        pcb_path.write_text("(kicad_pcb)")
+
+        def paths(manufacturer):
+            pkg = ManufacturingPackage(pcb_path=pcb_path, manufacturer=manufacturer)
+            result = pkg.export(tmp_path / "out", dry_run=True)
+            assert result.success, result.errors
+            return result.assembly_result.bom_path, result.assembly_result.pnp_path
+
+        padded = paths(" JLC ")
+
+        for path in padded:
+            assert path is not None
+            assert path.name == path.name.strip()
+        assert padded == paths("jlc")
+
 
 class TestManufacturingPackageExport:
     """Tests for ManufacturingPackage.export (integration-level).

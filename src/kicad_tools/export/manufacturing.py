@@ -253,6 +253,7 @@ class ManufacturingResult:
     # :class:`~kicad_tools.export.flat_link_clearance.FlatLinkClearanceReport`),
     # or ``None`` when the board has no flat-link sidecar.
     flat_link_clearance: dict | None = None
+    assembly_variant: dict[str, str] | None = None
 
     @property
     def success(self) -> bool:
@@ -1109,6 +1110,9 @@ def _build_manifest(
         },
     }
 
+    if result.assembly_variant is not None:
+        manifest["assembly_variant"] = result.assembly_variant
+
     # Include preflight results if available
     if result.preflight_results:
         manifest["preflight"] = [pr.to_dict() for pr in result.preflight_results]
@@ -1741,10 +1745,10 @@ class ManufacturingPackage:
         # Set while a ``verify_reviewed_copper`` export runs (Issue #10492).
         self._reviewed: _ReviewedCopper | None = None
         self.schematic_path = Path(schematic_path) if schematic_path else None
-        self.manufacturer = manufacturer.lower()
+        self.manufacturer = manufacturer.strip().lower()
         self.config = config or ManufacturingConfig()
         # Issue #10431: the project's supplementary purchasing rows, resolved
-        # once per export by :meth:`_load_purchasing`.
+        # once per export by :meth:`_load_assembly_inputs`.
         self._purchasing: list[PurchasingEntry] | None = None
         self._prior_purchasing_digest: str | None = None
         # Issue #10468: previously exported simulation evidence paths (verified
@@ -1814,7 +1818,7 @@ class ManufacturingPackage:
             self._prior_purchasing_digest = _previous_purchasing_digest(
                 out_dir, self.config.manifest_name
             )
-            self._load_purchasing(result)
+            self._load_assembly_inputs(result)
             self._prior_simulation_files = _previous_simulation_files(
                 out_dir, self.config.manifest_name
             )
@@ -3088,6 +3092,31 @@ class ManufacturingPackage:
         )
         return checker.run_all()
 
+    def _named_construction(self) -> str | None:
+        """The factory construction this board's stackup recognises as (Issue #10925).
+
+        ``None`` for any manufacturer but JLCPCB and for a board whose explicit
+        stackup is not a published construction, so the generated rules keep
+        resolving through the weight-keyed preset exactly as before.  A
+        recognised construction's DFM entry then tightens the ``.kicad_dru``
+        the same way ``kct check`` tightens its floors.  Best-effort: a board
+        that cannot be parsed recognises nothing.
+        """
+        from ..manufacturers import canonical_manufacturer_id
+
+        # Registered aliases (``jlc``, ``lcsc``) are the same fab: gate on the
+        # canonical id so every spelling binds the same construction.
+        if canonical_manufacturer_id(self.manufacturer) not in ("jlcpcb", "jlcpcb-tier1"):
+            return None
+        try:
+            from ..schema.pcb import PCB
+            from .stackup import recognize_named_construction
+
+            return recognize_named_construction(PCB.load(str(self.pcb_path)))
+        except Exception as e:  # noqa: BLE001 - never block the export on a stackup quirk
+            logger.debug("Could not recognise a named construction: %s", e)
+            return None
+
     def _detect_layer_config(self) -> tuple[int, float]:
         """Determine (copper-layer count, copper weight) for the board.
 
@@ -3169,7 +3198,9 @@ class ManufacturingPackage:
             return
 
         layers, copper_oz = self._detect_layer_config()
-        rules = profile.get_design_rules(layers=layers, copper_oz=copper_oz)
+        rules = profile.get_design_rules(
+            layers=layers, copper_oz=copper_oz, construction=self._named_construction()
+        )
 
         # Issue #5006: retain (or reject) a validated, cited per-board
         # fabrication-floor override the same way `kct check
@@ -3699,8 +3730,8 @@ class ManufacturingPackage:
 
         return True
 
-    def _load_purchasing(self, result: ManufacturingResult) -> None:
-        """Resolve the project's supplementary purchasing rows (Issue #10431).
+    def _load_assembly_inputs(self, result: ManufacturingResult) -> None:
+        """Read the assembly designation and supplementary purchasing rows from the selected spec.
 
         The rows come from the ``.kct`` spec the BOM overlay reads.  A row
         that fails validation refuses the export: a list that cannot be
@@ -3714,6 +3745,7 @@ class ManufacturingPackage:
         from pydantic import ValidationError
 
         from ..spec.parser import load_spec_data
+        from ..spec.schema import ProjectMetadata
         from .bom_spec_overlay import find_spec_file, load_assembly_spec
 
         try:
@@ -3734,6 +3766,21 @@ class ManufacturingPackage:
                 declared = load_spec_data(spec_path)
             except (OSError, ValueError):
                 declared = {}
+            # An unrelated invalid section can prevent loading the full spec.
+            # Preserve the identity of a declared variant on that warning path.
+            project = declared.get("project")
+            if isinstance(project, dict) and project.get("variant") is not None:
+                identity = {
+                    key: project[key] for key in ("name", "revision", "variant") if key in project
+                }
+                try:
+                    result.assembly_variant = ProjectMetadata.model_validate(
+                        identity
+                    ).assembly_variant_record()
+                except ValidationError as variant_error:
+                    result.errors.append(
+                        f"Invalid assembly variant in {spec_path}: {variant_error}"
+                    )
             errors = exc.errors()
             if (
                 self._prior_purchasing_digest is None
@@ -3758,6 +3805,7 @@ class ManufacturingPackage:
                 exc,
             )
             return
+        result.assembly_variant = spec.project.assembly_variant_record()
         rows = spec.purchasing or []
         if any(row.terminals for row in rows):
             map_faults = self._terminal_map_faults(rows)
