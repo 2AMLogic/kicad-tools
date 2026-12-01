@@ -4314,6 +4314,26 @@ def run_selected_checks(
             )
         return results
 
+    # Issue #11189: declared package envelopes vs the placed 3D body.  Also a
+    # CLI-level closure (it needs the PCB *path* for the sidecar and for the
+    # model files).  Sidecar-gated: without ``<board>.package-envelopes.json``
+    # the category adds no coverage entry, so a default report is
+    # byte-identical.  A model that resolves only through a host library is
+    # measured for a stderr note and never a finding -- the model_coverage
+    # rule above (#7743) -- so committed evidence stays host-independent.
+    package_envelope_host_library: list[int] = []
+
+    def _package_envelope_check() -> DRCResults:
+        if pcb_path is None:
+            return DRCResults()
+        from kicad_tools.validate.package_envelope import check_package_envelopes
+
+        envelope = check_package_envelopes(pcb_path)
+        package_envelope_host_library.append(envelope.host_library_refs)
+        for note in envelope.notes:
+            print(note, file=sys.stderr)
+        return envelope.results
+
     # Map of category to check method.  This dict MUST stay a superset
     # of the methods invoked by ``DRCChecker.check_all`` (i.e., every
     # name in ``DRCChecker.CHECK_ALL_METHODS`` must be referenced as a
@@ -4353,6 +4373,7 @@ def run_selected_checks(
         "isolated_copper": checker.check_isolated_copper,
         "match_group_length_skew": checker.check_match_group_length_skew,
         "model_coverage": _model_coverage_check,
+        "package_envelope": _package_envelope_check,
         "routing_policy": checker.check_routing_policy,
         "netclass_agreement": _netclass_agreement_check,
         "netclass_clearance_copper": _netclass_clearance_copper_check,
@@ -4415,6 +4436,16 @@ def run_selected_checks(
             cov_map[category] = cov.skipped(category, "deselected:--skip")
             continue
 
+        # Issue #11189: package_envelope is sidecar-gated.  A default run
+        # without ``<board>.package-envelopes.json`` adds no coverage entry at
+        # all, so the report is byte-identical to one that never had the
+        # category; an explicit ``--only`` still records why nothing ran.
+        if category == "package_envelope" and only_set is None:
+            from kicad_tools.validate.package_envelope import sidecar_declared
+
+            if not sidecar_declared(pcb_path):
+                continue
+
         # Issue #5946: decide, before running, whether this category's inputs
         # let it say anything about the board.  The check still runs either
         # way, so findings are unaffected.
@@ -4468,6 +4499,17 @@ def run_selected_checks(
                     category,
                     f"host_library_refs ({n_lib} footprint(s); "
                     "per-host detail: kct pcb model-audit)",
+                )
+        # Issue #11189: the same rule for a declared envelope whose model
+        # resolves only through a host library.  The nominal-model verdict is
+        # a finding on every host; the measurement is on stderr, so the
+        # category reads ``unknown`` on every host, never ``checked`` on one.
+        if category == "package_envelope" and pre is None and package_envelope_host_library:
+            n_lib = package_envelope_host_library[-1]
+            if n_lib:
+                cov_map[category] = cov.unknown(
+                    category,
+                    f"host_library_refs ({n_lib} footprint(s); per-host detail on stderr)",
                 )
 
     # Issue #11194: with both ampacity categories selected, state the

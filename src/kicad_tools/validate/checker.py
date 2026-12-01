@@ -651,6 +651,17 @@ class DRCChecker:
         # 3D model coverage (Issue #7682): a documentation/render advisory,
         # never fab-blocking.
         "model_coverage": CATEGORY_ADVISORY,
+        # Package envelope (Issue #11189): a mechanical-fit advisory on the 3D
+        # body's height vs the declared worst case, never fab-blocking.
+        # Explicit entries are REQUIRED -- unknown ids default to Manufacturing.
+        "package_envelope_short_body": CATEGORY_ADVISORY,
+        "package_envelope_short_tail": CATEGORY_ADVISORY,
+        "package_envelope_nominal_model": CATEGORY_ADVISORY,
+        "package_envelope_model_missing": CATEGORY_ADVISORY,
+        "package_envelope_model_unreadable": CATEGORY_ADVISORY,
+        "package_envelope_datum_missing": CATEGORY_ADVISORY,
+        "package_envelope_not_placed": CATEGORY_ADVISORY,
+        "package_envelope_malformed": CATEGORY_ADVISORY,
         # Thermal asymmetry / via drill at pad edge (Issue #7220): soldering-
         # yield advisories (tombstoning, PTH barrel fill, via tent wicking),
         # not fab-blocking.  Explicit entries REQUIRED -- unknown ids default
