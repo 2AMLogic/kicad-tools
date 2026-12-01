@@ -254,6 +254,8 @@ def run_pcb_command(args) -> int:
 
     elif args.pcb_command == "padmap":
         sub_argv = [str(pcb_path), "padmap"]
+        if getattr(args, "pin_info", False):
+            sub_argv.append("--pin-info")
         if args.format != "text":
             sub_argv.extend(["--format", args.format])
         if getattr(args, "ref", None):

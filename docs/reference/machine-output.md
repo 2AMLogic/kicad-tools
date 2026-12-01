@@ -444,10 +444,15 @@ Board-edge rows (`kind == "edge"`) add boundary attribution keys (Issue #10966):
     `creepage_mm`, and `pass` still gate on the full `Edge.Cuts` geometry,
     and no electrical/floating status is inferred for interior contours.
   - `edge_contour_id` names the single closed Edge.Cuts ring the witness
-    point lies on (Issue #10891). A lone exterior ring is `"perimeter"`; with
-    several exterior bodies each is `"exterior@(x,y)"`; interior rings are
-    `"cutout@(x,y)"`. `(x,y)` is the ring's bounds centre in mm to 1 decimal,
-    the same convention as cross-face slot rims. Present exactly when
+    point lies on (Issues #10891, #11086). A lone exterior ring is
+    `"perimeter"`. Multiple exterior rings use `"exterior@(x,y)"` and
+    interior rings use `"cutout@(x,y)"`, where `(x,y)` is the centre of
+    the ring's bounding box in mm, rounded to one decimal place. When
+    rings share the same ID, each gets a one-based suffix, for example
+    `"cutout@(30.0,30.0)#1"` and `"cutout@(30.0,30.0)#2"`. The ordinal
+    follows bounding-box order, with normalized ring geometry breaking ties.
+    Reordering or reversing Edge.Cuts segments preserves the IDs. Unique
+    IDs keep their original spelling. The field is present exactly when
     `edge_boundary` is `"external_perimeter"` or `"interior_contour"`.
     A witness point that lies on more than one ring (a shared vertex) is
     `"unclassified"` and carries no ID.
@@ -532,14 +537,19 @@ with no flag. There is one line per entry of `net_pair_outer_face_copper_gaps` â
 never changes the row's `Result`.
 
 `--witness` adds a `Witness` column to all table renderers (standard, manual
-`--min`, and selected-pair). Conductor rows render `x,y item_a -> item_b`.
-Board-edge rows append the boundary label and contour ID, then either the
-external-perimeter distance with its closest points `[ax,ay -> bx,by]`, or
-the unclassified reason, e.g.
-`118.500,110.000 U1.1 -> Edge.Cuts (interior contour cutout@(118.5,110.0)), external perimeter 9.000 mm [118.500,109.000 -> 118.500,100.000]`
-or `11.000,11.000 U1.1 -> Edge.Cuts (unclassified: Edge.Cuts linework does not close into simple rings)`.
-A conductor row with an inner binding layer ends its `Witness` cell with
-`(internal witness)`.
+`--min`, and selected-pair). Conductor rows render `x,y item_a -> item_b`, and
+a conductor row with an inner binding layer ends its cell with
+`(internal witness)`. Board-edge rows append a boundary label and
+`[edge point bx,by]`, the nearest point on the governing Edge.Cuts linework.
+On classified rows, the label includes the contour ID and the cell ends with
+the distance and closest points to the external perimeter. An unclassified
+row gives the reason in the label and ends at the governing edge point. These
+two cells show both forms.
+
+```text
+11.000,9.000 pad -> Edge.Cuts (interior contour cutout@(20.0,10.0)) [edge point 19.000,9.000], external perimeter 9.000 mm [11.000,9.000 -> 11.000,0.000]
+11.000,9.000 pad -> Edge.Cuts (unclassified: Edge.Cuts linework does not close into simple rings) [edge point 15.000,9.000]
+```
 
 With `witness` removed, the JSON is identical to the pre-#8301 shape, except
 that a conductor row with an inner binding layer keeps the three outer-face
