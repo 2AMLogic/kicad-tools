@@ -736,10 +736,9 @@ children carrying `<!-- loom:epic:N:phase:M -->`. A phase issue filed directly
 — by the operator or another role — commonly carries the `loom:epic-phase`
 label and an exact `[Epic #N] Phase M: …` title but no marker, so this check
 reported `EXISTING_COUNT=0`, and "Detecting Phase Completion" below reported an
-empty phase for a phase that exists (kicad-tools#5784 and #6441). Both call
-sites now read the **same** widened candidate set — every `loom:epic-phase`
-issue, each one's own phase token taken from its marker, else from its anchored
-title. They must be widened together: completion alone would let a title-only
+empty phase for a phase that exists (kicad-tools#5784 and #6441). Both checks read the labelled issues and search all issue titles for the
+parent and numeric phase. They merge by issue number and verify the phase locally,
+using the body marker on labelled issues or the anchored title. They must be widened together: completion alone would let a title-only
 phase read as complete while this check still saw nothing for phase N+1 and
 created a duplicate set, which is exactly what #6601 added this section to
 prevent.
@@ -787,6 +786,26 @@ CANDIDATE_PHASE_ISSUES=$(${GH_READ:-gh} issue list \
   --json number,title,state,body \
   --jq '.') || {
   echo "Phase candidate read failed. Defer this epic until the next pass." >&2
+  continue
+}
+
+# Also search for historical children that lack the phase label (#10735).
+# Check each raw page length before filtering search results or merging
+# duplicate issue numbers. Either query could have omitted an open child.
+TITLE_CANDIDATES=$(${GH_READ:-gh} issue list --state=all --limit=500 \
+  --search="\"[Epic #$EPIC_NUMBER] Phase $CANONICAL_PHASE\" in:title" \
+  --json number,title,state) || {
+  echo "Phase title read failed. Defer this epic until the next pass." >&2
+  continue
+}
+PHASE_PAGE_FULL=$([ "$(printf '%s\n' "$CANDIDATE_PHASE_ISSUES" | jq 'length')" -ge 500 ] && echo yes || echo no)
+if [ "$(jq 'length' <<<"$TITLE_CANDIDATES")" -ge 500 ]; then
+  PHASE_PAGE_FULL=yes
+fi
+CANDIDATE_PHASE_ISSUES=$(jq -cs --arg prefix "[Epic #$EPIC_NUMBER] Phase " '
+  .[0] + (.[1] | map(select(.title | startswith($prefix)))) | unique_by(.number)
+' <(printf '%s\n' "$CANDIDATE_PHASE_ISSUES") <(printf '%s\n' "$TITLE_CANDIDATES")) || {
+  echo "Could not combine phase candidates. Defer this epic until the next pass." >&2
   continue
 }
 
@@ -843,7 +862,7 @@ the issues above rather than re-running phase creation.
   # Do NOT run the gh issue create loop below for this phase. Continue to the
   # next epic (Step 3) or fall through to "Epic Completion" (phase progression).
 else
-  if [ "$(jq 'length' <<<"$CANDIDATE_PHASE_ISSUES")" -ge 500 ]; then
+  if [ "$PHASE_PAGE_FULL" = yes ]; then
     echo "The phase candidate page is full. Defer creation until absence can be verified."
     continue
   fi
@@ -1118,11 +1137,25 @@ CANDIDATE_PHASE_ISSUES=$(gh issue list \
   continue
 }
 
-# A full page was cut at --limit (more than 500 `loom:epic-phase` issues in
-# the repository, newest first): a dropped row may be this phase's open child,
-# so the counts are a lower bound and cannot prove completion — the rule
-# `discover_epic_children` applies to its own copy of this list (#10935).
+# Also search for historical children that lack the phase label (#10735).
+# Check each raw page length before filtering search results or merging
+# duplicate issue numbers. Either query could have omitted an open child.
+TITLE_CANDIDATES=$(gh issue list --state=all --limit=500 \
+  --search="\"[Epic #$EPIC_NUMBER] Phase $CANONICAL_PHASE\" in:title" \
+  --json number,title,state) || {
+  echo "Phase title read failed. Defer this epic until the next pass." >&2
+  continue
+}
 PHASE_PAGE_FULL=$([ "$(printf '%s\n' "$CANDIDATE_PHASE_ISSUES" | jq 'length')" -ge 500 ] && echo yes || echo no)
+if [ "$(jq 'length' <<<"$TITLE_CANDIDATES")" -ge 500 ]; then
+  PHASE_PAGE_FULL=yes
+fi
+CANDIDATE_PHASE_ISSUES=$(jq -cs --arg prefix "[Epic #$EPIC_NUMBER] Phase " '
+  .[0] + (.[1] | map(select(.title | startswith($prefix)))) | unique_by(.number)
+' <(printf '%s\n' "$CANDIDATE_PHASE_ISSUES") <(printf '%s\n' "$TITLE_CANDIDATES")) || {
+  echo "Could not combine phase candidates. Defer this epic until the next pass." >&2
+  continue
+}
 
 # Keep only the candidates whose own phase token canonicalizes to THIS phase:
 # the marker's, else the digits of an anchored `[Epic #N] Phase M` title — the
@@ -1165,7 +1198,7 @@ else
     # A truncated page makes both counts lower bounds; say so instead of
     # letting "N total" read as the whole phase.
     PAGE_NOTE=""
-    [ "$PHASE_PAGE_FULL" = yes ] && PAGE_NOTE=" (lower bound: the candidate list was cut at 500 \`loom:epic-phase\` issues)"
+    [ "$PHASE_PAGE_FULL" = yes ] && PAGE_NOTE=" (lower bound: a candidate query reached its 500-issue limit)"
 
     if [ "$OPEN_COUNT" -eq 0 ] && [ "$CLOSED_COUNT" -eq 0 ]; then
       PROGRESS_LINE="Phase $PHASE: no machine-detectable children found$PAGE_NOTE. Count unavailable."
