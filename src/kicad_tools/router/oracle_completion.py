@@ -1641,6 +1641,15 @@ class PourLinkCloser:
 
     #: Manufacturer mask-to-copper clearance for wide pour-pad entries (mm).
     mask_entry_clearance: float = 0.0
+    #: Issue #9424: the distance (mm) a weld via's annulus keeps from its
+    #: served pad's solder-mask opening (``run_stitch``'s
+    #: ``own_pad_mask_clearance``): the cited mask policy's advisory tier
+    #: plus the plot's construction budget and the writer's rounding guard
+    #: (:func:`~kicad_tools.router.via_clearance.same_net_pad_mask_ring_clearance`),
+    #: the reach ``kct check --mfr`` examines.  A reserved site whose ring is
+    #: short is seated at its least written outward step at the weld, so the
+    #: keep-out the route negotiated against does not move.  ``0`` disables.
+    own_pad_mask_clearance: float = 0.0
 
     # -- net-class clearance (Issue #6374) ----------------------------------------
 
@@ -2168,9 +2177,12 @@ class PourLinkCloser:
         only = frozenset(k for keys in pads_by_net.values() for k in keys)
         clearance = self.weld_clearance(pcb_path, pads_by_net)
 
+        # Issue #9424: the wide-entry guard and the own-pad ring both read the
+        # served pads' openings through the checker's own resolver.
+        wide_entry = trace_width > self.trace_width and self.mask_entry_clearance > 0
         lands = (
             _weld_pad_openings(pcb_path, only)
-            if trace_width > self.trace_width and self.mask_entry_clearance
+            if wide_entry or self.own_pad_mask_clearance > 0
             else {}
         )
 
@@ -2191,7 +2203,7 @@ class PourLinkCloser:
                 offset=self.weld_offset,
                 escape_distance=self.weld_escape_distance,
                 trace_width=width,
-                entry_lands=lands,
+                entry_lands=lands if wide_entry else {},
                 mask_entry_clearance=self.mask_entry_clearance,
                 avoid_pad_overlap=self.avoid_via_in_pad,
                 only_pads=pads,
@@ -2207,6 +2219,8 @@ class PourLinkCloser:
                 same_net_pad_gap_mm=self.same_net_pad_gap_mm,
                 same_net_trace_gap_mm=self.same_net_trace_gap_mm,
                 pad_escape_class=pad_escape_class,
+                own_pad_mask_clearance=self.own_pad_mask_clearance,
+                own_pad_openings=lands if self.own_pad_mask_clearance > 0 else None,
             )
 
         force: frozenset[str] = frozenset()
