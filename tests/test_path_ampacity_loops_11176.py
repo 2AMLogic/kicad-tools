@@ -479,6 +479,53 @@ class TestSoundLoop:
         assert {e.items[1] for e in fusing} == {"RET_OUT", "RET_MAIN"}
         assert all(e.required_value == pytest.approx(40.84, abs=0.01) for e in fusing)
 
+    def test_a_loop_fusing_failure_is_folded_into_the_section_record(self) -> None:
+        specs = [
+            _outlet_line(continuous_a=BASE_A),
+            _ret_out(continuous_a=BASE_A),
+            _ret_main(continuous_a=BASE_A),
+            _gen_neutral(),
+            _store_neutral(pulsed_a=0.01),
+        ]
+        rule, _ = _check(
+            _controller_pcb(),
+            specs,
+            [_loop(conductor=_harness(), pulse_duration_s=12.0)],
+        )
+        records = {r["path"]: r for r in rule.screenings if "loop" in r}
+        for name in ("RET_OUT", "RET_MAIN"):
+            assert records[name]["status"] != "pass"
+            assert records[name]["pulse_fusing"]["status"] == "pulse_fusing_failure"
+            assert records[name]["pulse_fusing"]["findings"]
+
+    def test_verbose_stanza_prints_loop_records(self, capsys) -> None:
+        from kicad_tools.cli.check_cmd import print_path_ampacity_screenings_stanza
+
+        rule, _ = _check(_controller_pcb(), _full_paths(), [_loop(conductor=_harness())])
+        records = [r for r in rule.screenings if "loop" in r]
+        assert records
+        assert all("thermal_current_a" in r for r in records)
+        print_path_ampacity_screenings_stanza(rule.screenings)
+        out = capsys.readouterr().out
+        assert "Path ampacity finished-width screening:" in out
+        assert "'RET_OUT'" in out
+
+    def test_verbose_stanza_prints_a_loop_fusing_record(self, capsys) -> None:
+        from kicad_tools.cli.check_cmd import print_path_ampacity_screenings_stanza
+
+        specs = [
+            _outlet_line(continuous_a=BASE_A),
+            _ret_out(continuous_a=BASE_A),
+            _ret_main(continuous_a=BASE_A),
+            _gen_neutral(),
+            _store_neutral(pulsed_a=0.01),
+        ]
+        rule, _ = _check(
+            _controller_pcb(), specs, [_loop(conductor=_harness(), pulse_duration_s=12.0)]
+        )
+        print_path_ampacity_screenings_stanza(rule.screenings)
+        assert "Pulse fusing (45A for 12s): pulse_fusing_failure" in capsys.readouterr().out
+
 
 # --------------------------------------------------------------------------
 # Distinct, actionable results

@@ -2602,6 +2602,7 @@ class PathAmpacityRule(DRCRule):
         head = f"Operating loop {loop.name!r} {step.describe()} ({step.route()})"
         items = (loop.name, spec.name, spec.net_name)
         rows: list[_WidthRow] = []
+        fusing_findings: list[dict[str, object]] = []
         for element in elements:
             current_a = element.hi.current_a
             bindings = self._row_tolerances(element, tolerance_by_spec)
@@ -2629,6 +2630,21 @@ class PathAmpacityRule(DRCRule):
                     bindings,
                     tolerance_by_spec,
                 ):
+                    fusing_findings.append(
+                        {
+                            "case": CASE_WHOLE_PULSE,
+                            "layer": segment.layer,
+                            "location": list(self._span_midpoint(segment, t0, t1) or ()),
+                            "parallel_member": False,
+                            "evaluated_a": loop.pulsed_a,
+                            "current_fraction": 1.0,
+                            "fusing_limit_a": limit,
+                            "finished_width_mm": effective,
+                            "copper_weight_oz": weight,
+                            "pulse_duration_s": loop.pulse_duration_s,
+                            "status": "fuse",
+                        }
+                    )
                     results.add(
                         DRCViolation(
                             rule_id=self.rule_id,
@@ -2646,7 +2662,7 @@ class PathAmpacityRule(DRCRule):
                             items=items,
                         )
                     )
-        self._record_loop_screening(loop, step, thermal, rows, tolerance_by_spec)
+        self._record_loop_screening(loop, step, thermal, rows, tolerance_by_spec, fusing_findings)
 
     def _record_loop_screening(
         self,
@@ -2655,6 +2671,7 @@ class PathAmpacityRule(DRCRule):
         thermal: ThermalDesignCurrent,
         rows: list[_WidthRow],
         tolerance_by_spec: dict[int, _ToleranceBinding],
+        fusing_findings: Sequence[dict[str, object]] = (),
     ) -> None:
         """Screening record for one PCB section an operating loop judged, passing or not.
 
@@ -2672,6 +2689,9 @@ class PathAmpacityRule(DRCRule):
             "chain": step.chain,
             "entry": step.entry.label(),
             "exit": step.exit.label(),
+            # Same key the per-path record carries, so every consumer of a
+            # screening record (the --verbose printer included) can read it.
+            "thermal_current_a": thermal.current_a,
             "loop_current_a": thermal.current_a,
             "loop_basis": thermal.basis,
             "pulsed_a": loop.pulsed_a,
@@ -2686,6 +2706,15 @@ class PathAmpacityRule(DRCRule):
         }
         if rows:
             self._finish_screening(record, rows)
+        if loop.pulsed_a is not None and loop.pulse_duration_s is not None:
+            record["pulse_fusing"] = {
+                "peak_a": loop.pulsed_a,
+                "duration_s": loop.pulse_duration_s,
+                "status": PULSE_FUSING_FAILURE if fusing_findings else "pass",
+                "findings": list(fusing_findings),
+            }
+            if fusing_findings:
+                self._fold_status(record, PULSE_FUSING_FAILURE)
         self.screenings.append(record)
 
     def _check_loop_declaration(
