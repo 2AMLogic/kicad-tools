@@ -81,6 +81,11 @@ from kicad_tools.validate.coverage import collapse_reasons, coverage_to_dict
 from kicad_tools.validate.rules.bypass_distance import (
     DEFAULT_MAX_DISTANCE_MM as DEFAULT_BYPASS_MAX_DISTANCE_MM,
 )
+from kicad_tools.validate.rules.path_ampacity import (
+    CASE_INTACT_DIVISION,
+    CASE_SINGLE_REMAINING_LAYER,
+    CASE_WHOLE_PULSE,
+)
 from kicad_tools.validate.rules.reinforcement_incomplete import reinforcement_waived_nets
 from kicad_tools.validate.rules.schematic_fields import DEFAULT_SCH_FIELD_THRESHOLD_MM
 from kicad_tools.validate.violations import (
@@ -5442,6 +5447,13 @@ def _screening_tolerance_label(tolerance: dict | None) -> str:
     return f"min {tolerance.get('min_finished_width_mm'):g}mm"
 
 
+_PULSE_CASE_LABELS = {
+    CASE_WHOLE_PULSE: "whole pulse",
+    CASE_INTACT_DIVISION: "intact division",
+    CASE_SINGLE_REMAINING_LAYER: "conservative single-remaining-layer",
+}
+
+
 def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
     """Print the finished-width screening records under ``--verbose`` (Issue #10803).
 
@@ -5453,8 +5465,11 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
     (Issue #10839), and every bound named gets its provenance line. A
     multi-barrel layer change adds its per-barrel sharing line (Issue
     #10958): the hottest barrel against its own limit and the entry/exit
-    stations assumed, or why no estimate was made. Purely descriptive; the
-    findings above are what the verdict is built from.
+    stations assumed, or why no estimate was made. A pulsed path adds its
+    fusing lines (Issue #11204): each failed span at the case that judged
+    it, a member's intact share beside it, or the evidence that kept that
+    share from being bounded. Purely descriptive; the findings above are
+    what the verdict is built from.
     """
     if not screenings:
         return
@@ -5544,6 +5559,27 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
                         f"limiting section {case['limiting_width_mm']:.3f} mm from "
                         f"{tuple(section['start'])} to {tuple(section['end'])}"
                     )
+        pulse = record.get("pulse_fusing")
+        if pulse:
+            print(
+                f"    Pulse fusing ({pulse['peak_a']:g}A for {pulse['duration_s']:g}s): "
+                f"{pulse['status']}"
+            )
+            if pulse.get("intact_division_limitation"):
+                print(f"      intact division not bounded: {pulse['intact_division_limitation']}")
+            for finding in pulse["findings"]:
+                case = finding["case"]
+                share = (
+                    f" ({finding['current_fraction']:.1%})" if case == CASE_INTACT_DIVISION else ""
+                )
+                label = _PULSE_CASE_LABELS.get(case, str(case).replace("_", " "))
+                print(
+                    f"      {finding['layer']} at {tuple(finding['location'])}: "
+                    f"{label} {finding['evaluated_a']:.4g}A{share} "
+                    f"against {finding['fusing_limit_a']:.4g}A limit -> {finding['status']}"
+                )
+            if any(finding["parallel_member"] for finding in pulse["findings"]):
+                print(f"      {pulse['model']}")
         for row in record.get("via_rows", ()):
             print(f"    {_via_row_text(row)}")
         for item in named:

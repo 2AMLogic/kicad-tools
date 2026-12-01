@@ -1690,7 +1690,7 @@ class DRCChecker:
         with them or a JSON consumer cannot line the two up. The per-barrel
         sharing records of via rows (Issue #10958) carry their own
         locations -- the row, its barrels and its ports -- shifted the same
-        way.
+        way, as are the pulse-fusing findings (Issue #11204).
         """
         ox, oy = getattr(self.pcb, "board_origin", (0.0, 0.0))
         if ox == 0.0 and oy == 0.0:
@@ -1727,6 +1727,15 @@ class DRCChecker:
             copy = dict(record)
             copy["elements"] = elements
             copy["via_rows"] = [shifted_row(row) for row in record.get("via_rows", ())]
+            pulse = record.get("pulse_fusing")
+            if pulse is not None:
+                copy["pulse_fusing"] = {
+                    **pulse,
+                    "findings": [
+                        {**finding, "location": shifted(finding.get("location"))}
+                        for finding in pulse.get("findings", ())
+                    ],
+                }
             shifted_records.append(copy)
         return shifted_records
 
