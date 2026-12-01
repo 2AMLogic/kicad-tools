@@ -582,6 +582,29 @@ def test_cli_exit_codes_follow_the_differing_proofs(tmp_path, native_screen, cap
     assert data["differing_proofs"] == [] and data["passed"] is True
 
 
+@pytest.mark.parametrize(("pitch", "exit_code"), [(WIDE_PITCH_MM, 0), (FAIL_PITCH_MM, 1)])
+def test_cli_retains_exact_upper_board(tmp_path, native_screen, capsys, pitch, exit_code):
+    from hashlib import sha256
+
+    from kicad_tools.cli import main
+
+    board = tmp_path / "clamp.kicad_pcb"
+    source = clamp_board(pitch).encode()
+    board.write_bytes(source)
+    write_sidecar(tmp_path)
+    output = tmp_path / "upper.kicad_pcb"
+    cmd = ["finished-width", str(board), "--allow-default-rules", "--upper-board"]
+    assert main([*cmd, str(output)]) == exit_code
+    upper = json.loads(capsys.readouterr().out)["cases"]["upper"]
+    assert sha256(output.read_bytes()).hexdigest() == upper["sha256"]
+    assert output.read_bytes() != source
+    output.write_bytes(b"existing board")
+    assert main([*cmd, str(output)]) == 2
+    assert output.read_bytes() == b"existing board"
+    assert main([*cmd, str(board)]) == 2
+    assert board.read_bytes() == source
+
+
 @pytest.mark.parametrize(
     "trace_class,default,classes,process,source,fallback_source",
     [
