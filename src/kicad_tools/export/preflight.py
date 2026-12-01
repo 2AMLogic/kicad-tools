@@ -52,8 +52,11 @@ if TYPE_CHECKING:
         ProjectSpec,
         SmdDrawingLimits,
         SmdLandPattern,
+        SmdNumberedPad,
         SmdPadTarget,
         SmdPasteAperture,
+        SmdPasteTarget,
+        SmdStencilWindow,
         StraightLeadPitch,
         WireTermination,
     )
@@ -1095,7 +1098,7 @@ def _smd_paste_record(aperture: SmdPasteAperture, pad: SmdPadTarget) -> dict:
     }
 
 
-def _smd_numbered_pads_in_order(pattern: SmdLandPattern) -> list[tuple[str, SmdPadTarget]]:
+def _smd_numbered_pads_in_order(pattern: SmdLandPattern) -> list[tuple[str, SmdNumberedPad]]:
     """A numbered declaration's ``(pad number, target)`` pairs in numeric pad order."""
     assert pattern.pads is not None
     return sorted(pattern.pads.items(), key=lambda item: _pad_number_sort_key(item[0]))
@@ -1103,21 +1106,33 @@ def _smd_numbered_pads_in_order(pattern: SmdLandPattern) -> list[tuple[str, SmdP
 
 def _smd_expected_record(pattern: SmdLandPattern) -> dict:
     """Serialized form of a declared SMD land pattern, in either declaration form."""
+    from ..spec.schema import SmdCompoundPadTarget
+
     if pattern.pads is not None:
         pads = []
         for number, target in _smd_numbered_pads_in_order(pattern):
             paste = pattern.effective_paste(number)
-            pads.append(
-                {
-                    "pad": number,
-                    "shape": target.shape,
-                    "x_mm": round(float(target.x_mm), _SMD_DIM_DECIMALS),
-                    "y_mm": round(float(target.y_mm), _SMD_DIM_DECIMALS),
-                    "width_mm": round(float(target.width_mm), _SMD_DIM_DECIMALS),
-                    "height_mm": round(float(target.height_mm), _SMD_DIM_DECIMALS),
-                    "paste": _smd_paste_record(paste, target) if paste is not None else None,
-                }
-            )
+            row: dict = {"pad": number}
+            if isinstance(target, SmdCompoundPadTarget):
+                row["outline"] = target.outline.model_dump()
+                frame = target.bounding_pad()
+            else:
+                frame = target
+                row.update(
+                    shape=target.shape,
+                    x_mm=round(target.x_mm, _SMD_DIM_DECIMALS),
+                    y_mm=round(target.y_mm, _SMD_DIM_DECIMALS),
+                    width_mm=round(target.width_mm, _SMD_DIM_DECIMALS),
+                    height_mm=round(target.height_mm, _SMD_DIM_DECIMALS),
+                )
+            if isinstance(paste, list):
+                row["paste"] = [
+                    part.model_dump(exclude_none=True)
+                    for part in sorted(paste, key=_smd_window_signature)
+                ]
+            else:
+                row["paste"] = _smd_paste_record(paste, frame) if paste is not None else None
+            pads.append(row)
         return {"pads": pads, "source": pattern.source}
     pad_depth, pad_width = pattern.pad_depth_mm, pattern.pad_width_mm
     assert pad_depth is not None and pad_width is not None  # validated two-terminal form
@@ -1161,15 +1176,49 @@ def _smd_limits_signature(limits: SmdDrawingLimits | None) -> tuple | None:
     )
 
 
-def _smd_paste_signature(aperture: SmdPasteAperture | None) -> tuple | None:
+def _smd_window_signature(window: SmdStencilWindow) -> tuple:
+    return (
+        window.x_mm,
+        window.y_mm,
+        window.width_mm,
+        window.height_mm,
+        window.shape,
+        window.corner_radius_mm or 0.0,
+        window.source.strip(),
+    )
+
+
+def _smd_paste_signature(aperture: SmdPasteTarget | None) -> tuple | None:
     if aperture is None:
         return None
+    if isinstance(aperture, list):
+        return tuple(sorted(_smd_window_signature(window) for window in aperture))
     return (
         aperture.shape,
         None if aperture.x_mm is None else Decimal(str(aperture.x_mm)),
         None if aperture.y_mm is None else Decimal(str(aperture.y_mm)),
         Decimal(str(aperture.width_mm)),
         Decimal(str(aperture.height_mm)),
+    )
+
+
+def _smd_land_signature(target: SmdNumberedPad) -> tuple:
+    from ..spec.schema import SmdCompoundPadTarget
+
+    if isinstance(target, SmdCompoundPadTarget):
+        from .smd_artwork import declared_copper
+
+        return (
+            "outline",
+            target.outline.source.strip(),
+            declared_copper(target.outline).simplify(0).normalize().wkb,
+        )
+    return (
+        target.shape,
+        Decimal(str(target.x_mm)),
+        Decimal(str(target.y_mm)),
+        Decimal(str(target.width_mm)),
+        Decimal(str(target.height_mm)),
     )
 
 
@@ -1181,11 +1230,7 @@ def _smd_pattern_signature(pattern: SmdLandPattern) -> tuple:
             tuple(
                 (
                     number,
-                    target.shape,
-                    Decimal(str(target.x_mm)),
-                    Decimal(str(target.y_mm)),
-                    Decimal(str(target.width_mm)),
-                    Decimal(str(target.height_mm)),
+                    *_smd_land_signature(target),
                     _smd_paste_signature(target.paste),
                 )
                 for number, target in _smd_numbered_pads_in_order(pattern)
@@ -1772,6 +1817,83 @@ def _smd_unassessed_check(reason: str) -> dict:
     }
 
 
+def _smd_artwork_unassessed(number: str, reason: str) -> tuple[dict, list[str]]:
+    return {"pad": number, "status": "unassessed", "reason": reason, "mismatched_fields": []}, []
+
+
+def _smd_window_comparison(
+    number: str,
+    target: SmdNumberedPad,
+    aperture: SmdPasteTarget,
+    fp: Footprint,
+    lands: list[Pad],
+    paste_only: list[Pad],
+    ctx: _SmdPasteContext,
+) -> tuple[dict, list[str]]:
+    from shapely import union_all  # type: ignore[import-untyped]
+
+    from ..spec.schema import SmdCompoundPadTarget, SmdStencilWindow
+    from .smd_artwork import artwork_comparison, copper_artwork, declared_window, paste_artwork
+
+    face = _smd_face(fp)
+    try:
+        if isinstance(aperture, list):
+            windows = aperture
+        else:
+            assert isinstance(target, SmdCompoundPadTarget)
+            shape, x, y, width, height = _smd_resolved_paste(aperture, target.bounding_pad())
+            if shape == "roundrect":
+                raise ValueError("roundrect stencil artwork requires a declared corner radius")
+            windows = [
+                SmdStencilWindow.model_validate(
+                    {
+                        "shape": shape,
+                        "x_mm": x,
+                        "y_mm": y,
+                        "width_mm": width,
+                        "height_mm": height,
+                        "source": target.outline.source,
+                    }
+                )
+            ]
+        expected = [declared_window(w) for w in windows]
+        candidates = [pad for pad in lands if _smd_pad_has_paste(pad, face)]
+        candidates.extend(pad for pad in paste_only if pad.number in (number, ""))
+        land = None
+        other_lands = None
+        pieces = []
+        for pad in candidates:
+            margin = _smd_resolve_paste_value(
+                pad.solder_paste_margin, ctx.fp_margin, ctx.board_margin, ctx.zero_inherits
+            )
+            ratio = _smd_resolve_paste_value(
+                pad.solder_paste_margin_ratio, ctx.fp_ratio, ctx.board_ratio, ctx.zero_inherits
+            )
+            shape = paste_artwork(pad, fp, margin, ratio)
+            if not pad.number:
+                if land is None:
+                    land = copper_artwork(lands, fp)
+                if not land.intersection(shape).area:
+                    continue
+                if other_lands is None:
+                    other_lands = [
+                        p
+                        for p in _copper_smd_pads(fp)
+                        if p.number != number
+                        and any(str(layer) in (f"{face}.Cu", "*.Cu") for layer in p.layers)
+                    ]
+                if any(copper_artwork([p], fp).intersection(shape).area for p in other_lands):
+                    raise ValueError(
+                        f"an unnumbered paste window overlaps pad {number} and another copper land"
+                    )
+            pieces.append(shape)
+        return artwork_comparison(
+            number, expected, union_all(pieces), stencil=True, tolerance=_SMD_DIM_TOLERANCE_MM
+        )
+    except ValueError as error:
+        return _smd_artwork_unassessed(number, str(error))
+
+
 def _smd_check_record(
     mismatched: list[str], records: list[dict], missing: list[str], extra: list[str]
 ) -> dict:
@@ -1843,6 +1965,8 @@ def _smd_numbered_pads_finding(
     same physical pattern measures identically on either side at any
     90-degree placement.  Pin numbers are matched one to one; nothing is fitted.
     """
+    from ..spec.schema import SmdCompoundPadTarget
+
     declared = pattern.pads
     assert declared is not None
     finding: dict = {
@@ -1858,11 +1982,18 @@ def _smd_numbered_pads_finding(
     measured: dict = {"pads": [], "paste": None}
     checks: dict[str, dict] = {}
     copper_pads = _copper_smd_pads(fp)
-    counts: dict[str, int] = {}
+    groups: dict[str, list[Pad]] = {}
     for p in copper_pads:
-        counts[p.number] = counts.get(p.number, 0) + 1
+        groups.setdefault(p.number, []).append(p)
     duplicated = sorted(
-        (n for n, count in counts.items() if count > 1 and n in declared), key=_pad_number_sort_key
+        (
+            n
+            for n, group in groups.items()
+            if len(group) > 1
+            and n in declared
+            and not isinstance(declared[n], SmdCompoundPadTarget)
+        ),
+        key=_pad_number_sort_key,
     )
     if duplicated:
         reason = (
@@ -1895,7 +2026,7 @@ def _smd_numbered_pads_finding(
     by_number = {p.number: p for p in copper_pads}
     order = _smd_numbered_pads_in_order(pattern)
     missing = [number for number, _target in order if number not in by_number]
-    extra = sorted(set(counts) - set(declared), key=_pad_number_sort_key)
+    extra = sorted(set(groups) - set(declared), key=_pad_number_sort_key)
     copper_mismatched = [f"missing pad {number}" for number in missing]
     copper_mismatched.extend(f"extra pad {number}" for number in extra)
     copper_records: list[dict] = []
@@ -1904,6 +2035,22 @@ def _smd_numbered_pads_finding(
     for number, target in order:
         pad = by_number.get(number)
         if pad is None:
+            continue
+        if isinstance(target, SmdCompoundPadTarget):
+            from .smd_artwork import artwork_comparison, copper_artwork, declared_copper
+
+            try:
+                record, mismatched = artwork_comparison(
+                    number,
+                    [declared_copper(target.outline)],
+                    copper_artwork(groups[number], fp),
+                    stencil=False,
+                    tolerance=_SMD_DIM_TOLERANCE_MM,
+                )
+            except ValueError as error:
+                record, mismatched = _smd_artwork_unassessed(number, str(error))
+            copper_records.append(record)
+            copper_mismatched.extend(mismatched)
             continue
         geometry, pad_reason = _smd_local_pad(pad, fp)
         if geometry is None:
@@ -1958,6 +2105,15 @@ def _smd_numbered_pads_finding(
                 if pad is None:
                     paste_missing.append(number)
                     paste_mismatched.append(f"stencil missing pad {number}")
+                    continue
+                if isinstance(aperture_target, list) or isinstance(target, SmdCompoundPadTarget):
+                    record, mismatched = _smd_window_comparison(
+                        number, target, aperture_target, fp, groups[number], paste_only, ctx
+                    )
+                    paste_records.append(record)
+                    paste_mismatched.extend(mismatched)
+                    if record.get("window_count") == 0:
+                        paste_missing.append(number)
                     continue
                 aperture, aperture_reason = _smd_resolve_aperture(
                     pad, local.get(number), copper_reasons.get(number), paste_only, ctx, fp
@@ -2180,6 +2336,17 @@ def _format_smd_pad_records(
                 phrases.append(f"{prefix} unassessed: {record['reason']}")
             continue
         if record["status"] != "fail":
+            continue
+        if "area_mm2" in record:
+            count = (
+                f"window count {record['window_count']}, expected {record['expected_window_count']}, "
+                if "window_count" in record
+                else ""
+            )
+            phrases.append(
+                f"{prefix}: {count}area {record['area_mm2']:.4f} mm², "
+                f"missing {record['missing_area_mm2']:.4f} mm², extra {record['extra_area_mm2']:.4f} mm²"
+            )
             continue
         if record.get("aperture", "pad") is None:
             phrases.append(f"{prefix} has no paste aperture")

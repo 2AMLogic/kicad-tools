@@ -107,6 +107,42 @@ The `assembly_smd_land_pattern` result then reports three distinct things per co
 `fab_edge_allowance_mm` is the most each copper edge may move, inward or outward, during fabrication. It is the engineer's board-order assumption until the supplier accepts it, so the finished-copper result is labelled conditional and never replaces the artwork result. With 0.0254 mm per edge the R23 width finishes between 2.4992 and 2.6008 mm and misses the 2.50 mm limit by 0.0008 mm; corrected 2.60 mm artwork finishes between 2.5492 and 2.6508 mm with 0.0492 mm to spare. Verify finished copper on the physical boards according to the order's inspection requirements. [UNI-ROYAL 2010 land pattern, section 8](https://datasheet.lcsc.com/datasheet/pdf/0a975aaa49b7c97f38a963127be4a823.pdf#page=5)
 
 
+### Stepped copper lands and separate stencil windows
+
+In a numbered land pattern, use `outline.rectangles` for a stepped copper
+land and a `paste` list for its separate stencil openings. Give the copper
+outline and each window a drawing reference. Coordinates are centres in
+millimetres in the unflipped footprint frame, with positive Y pointing down.
+This example describes a two-step land on pad 2 of an illustrative footprint.
+
+```yaml
+bom_entries:
+  - ref: Q1
+    part: DEMO-3
+    land_pattern:
+      source: "Example assembly drawing, detail B"
+      pads:
+        "2":
+          outline:
+            source: "Example assembly drawing, detail B, copper"
+            rectangles:
+              - {x_mm: 0, y_mm: 0, width_mm: 1.0, height_mm: 1.2}
+              - {x_mm: 0, y_mm: 1, width_mm: 1.8, height_mm: 1.0}
+          paste:
+            - {x_mm: 0, y_mm: 0, width_mm: 0.8, height_mm: 0.9, source: "Detail B, stencil"}
+            - {x_mm: 0, y_mm: 1, width_mm: 1.5, height_mm: 0.7, source: "Detail B, stencil"}
+```
+
+Preflight compares the union of the placed copper with the declared outline,
+including interior holes. It compares the occupied stencil regions on the
+placed side with the windows in any order. A window list accepts rectangles
+by default, circles, ovals and rounded rectangles. A rounded rectangle also
+requires `corner_radius_mm`. The manufacturing manifest records the expected
+and measured window counts, their bounds and the missing and excess area.
+A single opening covering several declared windows fails. When preflight
+cannot measure a primitive or attribute a window to one pad, the record
+names the reason its geometry is unassessed.
+
 ## The Editable Project: One Basename, One Working Revision
 
 KiCad opens a project through one basename: `board.kicad_pro` pairs with
