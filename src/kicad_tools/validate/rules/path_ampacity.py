@@ -2026,11 +2026,7 @@ class PathAmpacityRule(DRCRule):
                 name = section.path or ""
                 matches = by_name.get(name, [])
                 if not matches:
-                    results.add(
-                        self._loop_issue(
-                            loop, f"{chain} section {index + 1} names unknown path {name!r}", name
-                        )
-                    )
+                    issue(f"{chain} section {index + 1} names unknown path {name!r}", name)
                     connected = False
                     previous = None
                     continue

@@ -389,17 +389,19 @@ THERMAL_BASIS_RMS = "rms"
 THERMAL_BASIS_PEAK_AS_CONTINUOUS = "peak-as-continuous"
 
 
-def _optional_number(data: dict[str, object], key: str, spec_name: str) -> float | None:
+def _optional_number(data: dict[str, object], key: str, where: str) -> float | None:
     """Read an optional numeric field, rejecting a non-numeric value.
 
     ``None``/absent means "not declared"; anything present but non-numeric
     is a declaration error rather than something to coerce or ignore.
+    ``where`` names the record kind and name (``operating loop 'X'``) so the
+    message points at the right declaration.
     """
     value = data.get(key)
     if value is None:
         return None
     if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise ValueError(f"current-path spec {spec_name!r} has non-numeric {key!r}")
+        raise ValueError(f"{where} has non-numeric {key!r}")
     return float(value)
 
 
@@ -711,9 +713,10 @@ class CurrentPathSpec:
         continuous_a = data.get("continuous_a")
         if not isinstance(continuous_a, (int, float)):
             raise ValueError(f"current-path spec {name!r} missing numeric 'continuous_a'")
-        pulsed_a = _optional_number(data, "pulsed_a", name)
-        duty_cycle = _optional_number(data, "duty_cycle", name)
-        pulse_duration_s = _optional_number(data, "pulse_duration_s", name)
+        spec_where = f"current-path spec {name!r}"
+        pulsed_a = _optional_number(data, "pulsed_a", spec_where)
+        duty_cycle = _optional_number(data, "duty_cycle", spec_where)
+        pulse_duration_s = _optional_number(data, "pulse_duration_s", spec_where)
         branch_check = data.get("branch_check")
         if branch_check is not None and not isinstance(branch_check, str):
             raise ValueError(
@@ -936,7 +939,7 @@ class ExternalConductor:
             name=name,
             source=ends[0],
             sink=ends[1],
-            rating_a=_optional_number(data, "rating_a", name),
+            rating_a=_optional_number(data, "rating_a", where),
             notes=str(data.get("notes", "")),
         )
 
@@ -1160,9 +1163,9 @@ class OperatingLoop:
         return cls(
             name=name,
             continuous_a=float(continuous_a),
-            pulsed_a=_optional_number(data, "pulsed_a", name),
-            duty_cycle=_optional_number(data, "duty_cycle", name),
-            pulse_duration_s=_optional_number(data, "pulse_duration_s", name),
+            pulsed_a=_optional_number(data, "pulsed_a", where),
+            duty_cycle=_optional_number(data, "duty_cycle", where),
+            pulse_duration_s=_optional_number(data, "pulse_duration_s", where),
             forward=chains["forward"],
             return_sections=chains["return"],
             division=None if division is None else LoopDivision.from_dict(division, name),

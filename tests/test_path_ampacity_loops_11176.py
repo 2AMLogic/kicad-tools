@@ -653,6 +653,48 @@ class TestChainBreaks:
         assert any("meet at J2.4; the load must sit between them" in e.message for e in errors)
         assert any("is listed in more than one section" in e.message for e in errors)
 
+    @pytest.mark.parametrize("chain", ["forward", "return"])
+    def test_an_unknown_path_name_breaks_the_loop_without_a_sound_notice(self, chain) -> None:
+        """An unresolved section makes the loop unsound: no "every section judged" info,
+        and no consequential division error about where the broken chain ends."""
+        typo = LoopSection(path="NOPE", direction="forward")
+        if chain == "forward":
+            loop = _loop(forward=(typo,), conductor=_harness())
+        else:
+            loop = _loop(
+                return_sections=(
+                    LoopSection(path="RET_OUT", direction="forward"),
+                    LoopSection(conductor="NEUTRAL_HARNESS"),
+                    typo,
+                ),
+                conductor=_harness(),
+            )
+        _, results = _check(_controller_pcb(), _full_paths(), [loop])
+        (error,) = _loop_findings(results, "errors")
+        assert "names unknown path 'NOPE'" in error.message
+        assert _loop_findings(results, "infos") == []
+
+    def test_an_ambiguous_path_name_breaks_the_loop_without_a_sound_notice(self) -> None:
+        specs = [*_full_paths(), _outlet_line(**_waveform(BASE_A, PEAK_A, DUTY))]
+        _, results = _check(_controller_pcb(), specs, [_loop(conductor=_harness())])
+        errors = _loop_findings(results, "errors")
+        assert any("is ambiguous" in e.message for e in errors)
+        assert not any("the return chain ends at" in e.message for e in errors)
+        assert _loop_findings(results, "infos") == []
+
+    def test_malformed_numbers_name_the_record_kind(self) -> None:
+        with pytest.raises(ValueError, match=r"operating loop 'L1' has non-numeric 'pulsed_a'"):
+            OperatingLoop.from_dict({"name": "L1", "continuous_a": 1, "pulsed_a": "big"})
+        with pytest.raises(ValueError, match=r"external conductor 'W' has non-numeric 'rating_a'"):
+            ExternalConductor.from_dict(
+                {
+                    "name": "W",
+                    "from": {"ref": "J1", "pad": "1"},
+                    "to": {"ref": "J2", "pad": "1"},
+                    "rating_a": "sixty",
+                }
+            )
+
 
 class TestDeclarationConflicts:
     def test_an_understated_return_that_passes_alone_fails_under_the_loop(self) -> None:
