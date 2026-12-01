@@ -191,6 +191,7 @@ CONTRACT_ARGV: dict[str, list[str]] = {
     "pcb center-on-sheet": ["{pcb}", "--dry-run"],
     "pcb lock-footprints": ["{pcb}", "--dry-run"],
     "footprint promote": ["{pcb}"],
+    "footprint check-fit": ["{pcb}", "--mfr", "custom-shop"],
     "pcb unlock-footprints": ["{pcb}", "--dry-run"],
     "pcb add-zone": ["{pcb}", "--net", "GND", "--layer", "B.Cu", "--dry-run"],
     "pcb add-board-info": ["{pcb}", "--text", "REV A", "--auto", "--dry-run"],

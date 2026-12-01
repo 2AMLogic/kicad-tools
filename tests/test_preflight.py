@@ -2452,6 +2452,99 @@ def _export_project(tmp_path, order: str | None = None, c1: list[str] | None = N
     return pcb
 
 
+@pytest.mark.parametrize(
+    ("mfr", "upper", "status", "exit_code"),
+    [
+        ("custom-shop", "0.0762", "OK", 0),
+        ("other-shop", "0.0762", "WARN", 0),
+        ("custom-shop", "0.13", "FAIL", 1),
+    ],
+)
+def test_check_fit_cli_for_quoted_process(tmp_path, capsys, mfr, upper, status, exit_code):
+    from kicad_tools.cli import main
+
+    pcb = _create_mounting_pcb(tmp_path)
+    order = _snap_in_order_yaml(upper_mm=upper, lower_mm="-0.0762", pitch_mm="0.0508")
+    _write_snap_in_spec(
+        tmp_path, order=order.replace("target_fab: jlcpcb", "target_fab: custom-shop")
+    )
+    original = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    assert main(["footprint", "check-fit", str(pcb), "--mfr", mfr, "--format", "json"]) == exit_code
+    report = json.loads(capsys.readouterr().out)
+    assert report["manufacturer"] == mfr
+    assert report["spec"] == str(tmp_path / "project.kct")
+    checks = {r["name"]: r for r in report["checks"]}
+    mounting = checks["assembly_mounting_hole_fit"]
+    assert mounting["status"] == status
+    assert mounting["data"]["summary"]["holes"] == 4
+    assert mounting["data"]["summary"]["pitch_pairs"] == 2
+    assert mounting["data"]["summary"]["order_unassessed"] == (4 if status == "WARN" else 0)
+    assert "assembly_lead_fit" in checks and "assembly_smd_land_pattern" in checks
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == original
+
+
+def test_check_fit_cli_missing_inputs(tmp_path, capsys):
+    from kicad_tools.cli import main
+
+    args = ["--mfr", "custom-shop", "--format", "json"]
+    assert main(["footprint", "check-fit", str(tmp_path / "missing.kicad_pcb"), *args]) == 1
+    assert json.loads(capsys.readouterr().out)["checks"][0]["status"] == "FAIL"
+    pcb = _create_mounting_pcb(tmp_path)
+    assert (
+        main(["footprint", "check-fit", str(pcb), "--spec", str(tmp_path / "missing.kct"), *args])
+        == 2
+    )
+    report = json.loads(capsys.readouterr().out)
+    assert report["checks"][-1]["name"] == "project_spec"
+    assert report["spec"] == str(tmp_path / "missing.kct")
+
+
+def test_assembly_fit_discovers_the_project_quote_above_the_board(tmp_path):
+    board_dir = tmp_path / "kicad"
+    board_dir.mkdir()
+    pcb = _create_mounting_pcb(board_dir)
+    order = _snap_in_order_yaml(upper_mm="0.0762", lower_mm="-0.0762", pitch_mm="0.0508")
+    _write_snap_in_spec(
+        tmp_path, order=order.replace("target_fab: jlcpcb", "target_fab: custom-shop")
+    )
+
+    found = PreflightChecker(pcb, manufacturer="custom-shop").run_assembly_fit()
+    explicit = PreflightChecker(
+        pcb, manufacturer="custom-shop", spec_path=tmp_path / "project.kct"
+    ).run_assembly_fit()
+    assert [result.to_dict() for result in found] == [result.to_dict() for result in explicit]
+    mounting = _find_result(found, "assembly_mounting_hole_fit")
+    assert mounting is not None and mounting.status == "OK"
+    assert mounting.data["summary"]["holes"] == 4
+    assert mounting.data["summary"]["pitch_pairs"] == 2
+
+
+def test_assembly_fit_identifies_an_unreadable_discovered_quote(tmp_path):
+    pcb = _create_mounting_pcb(tmp_path)
+    spec = tmp_path / "project.kct"
+    spec.write_text("version: deliberately-invalid\n")
+
+    result = PreflightChecker(pcb, manufacturer="custom-shop").run_assembly_fit()[-1]
+    assert result.name == "project_spec" and result.status == "FAIL"
+    assert str(spec) in result.message
+
+
+def test_check_fit_cli_absent_spec_is_an_error(tmp_path, capsys):
+    from kicad_tools.cli import main
+
+    pcb = _create_mounting_pcb(tmp_path)
+    args = ["footprint", "check-fit", str(pcb), "--mfr", "custom-shop"]
+    assert main([*args, "--format", "json"]) == 2
+    report = json.loads(capsys.readouterr().out)
+    assert report["spec"] is None
+    assert report["checks"][-1]["name"] == "project_spec"
+    assert report["checks"][-1]["status"] == "FAIL"
+    assert not any(r["name"].startswith("assembly_") for r in report["checks"])
+    assert main(args) == 2
+    out = capsys.readouterr().out
+    assert "Spec: (none found)" in out and "[FAIL] project_spec" in out
+
+
 class TestPreflightMountingHoleFit:
     """Snap-in mounting holes vs a sourced drawing and the fab's finished-hole interval."""
 
@@ -4665,6 +4758,736 @@ class TestPreflightSmdLandPattern:
             "components": 2,
             "passed": 1,
             "failed": 0,
+            "unassessed": 1,
+        }
+
+
+# ---------------------------------------------------------------------------
+# PreflightChecker -- two-terminal SMD drawing limits and etch allowance (Issue #11122)
+# ---------------------------------------------------------------------------
+
+# UNI-ROYAL land patterns whose drawings give the inner and outer copper edges
+# directly, each +/-0.10 mm.  2010 (the R23 control): gap 3.60, land depth 1.30,
+# land width 2.60, outer span 6.20 mm.  1206: gap 2.00, depth 1.10, width 1.60,
+# outer span 4.20 mm.
+_UNI_ROYAL_2010_MPN = "201007F6802T4E"
+_UNI_ROYAL_2010_SOURCE = "UNI-ROYAL 2010 land pattern, section 8"
+_UNI_ROYAL_1206_MPN = "1206W4F1001T5E"
+_UNI_ROYAL_1206_SOURCE = "UNI-ROYAL 1206 land pattern, section 11.3"
+# The engineer's conditional etch allowance: each copper edge may move by up to
+# 0.0254 mm either way until the board quotation states the real value.
+_FAB_ALLOWANCE_MM = 0.0254
+_FAB_ALLOWANCE_SOURCE = "Engineer assumption pending the board quotation"
+
+
+def _limited_land_pattern_yaml(
+    ref: str,
+    mpn: str,
+    *,
+    depth: float,
+    width: float,
+    pitch: float,
+    source: str,
+    limits: dict[str, tuple[float, float]] | None = None,
+    allowance: tuple[float, str] | None = None,
+) -> str:
+    """One ``bom_entries`` row declaring a two-terminal ``land_pattern`` with drawing limits.
+
+    *limits* maps each ``drawing_limits`` dimension to its ``(min_mm, max_mm)``
+    window; *allowance* is the ``(fab_edge_allowance_mm, fab_edge_allowance_source)``
+    pair.
+    """
+    lines = [
+        f"  - ref: {ref}\n",
+        f'    part: "{mpn}"\n',
+        "    land_pattern:\n",
+        "      pad_shape: rect\n",
+        f"      pad_depth_mm: {depth:.4f}\n",
+        f"      pad_width_mm: {width:.4f}\n",
+        f"      pitch_mm: {pitch:.4f}\n",
+        f'      source: "{source}"\n',
+    ]
+    if limits:
+        lines.append("      drawing_limits:\n")
+        for name in ("pad_depth", "pad_width", "inner_gap", "outer_span"):
+            if name in limits:
+                low, high = limits[name]
+                lines.append(f"        {name}: {{min_mm: {low:.4f}, max_mm: {high:.4f}}}\n")
+    if allowance is not None:
+        lines.append(f"      fab_edge_allowance_mm: {allowance[0]}\n")
+        lines.append(f'      fab_edge_allowance_source: "{allowance[1]}"\n')
+    return "".join(lines)
+
+
+def _uni_royal_limits(
+    depth: float, width: float, gap: float, outer: float
+) -> dict[str, tuple[float, float]]:
+    """A UNI-ROYAL drawing's four windows, each nominal +/-0.10 mm."""
+    return {
+        "pad_depth": (depth - 0.10, depth + 0.10),
+        "pad_width": (width - 0.10, width + 0.10),
+        "inner_gap": (gap - 0.10, gap + 0.10),
+        "outer_span": (outer - 0.10, outer + 0.10),
+    }
+
+
+def _chip_pads(
+    depth: float,
+    width: float,
+    pitch: float,
+    *,
+    rotation: float = 0.0,
+    side: str = "F",
+    pad2_size: tuple[float, float] | None = None,
+) -> list[str]:
+    """Rectangular lands of ``depth x width`` mm on ``pitch`` mm centres.
+
+    ``pad2_size`` overrides pad 2's ``(depth, width)`` for an unequal pair.
+    """
+    half = pitch / 2.0
+    depth2, width2 = pad2_size or (depth, width)
+    return [
+        _smd_chip_pad("1", -half, 0.0, depth, width, rotation=rotation, side=side),
+        _smd_chip_pad("2", half, 0.0, depth2, width2, rotation=rotation, side=side),
+    ]
+
+
+class TestPreflightSmdDrawingLimits:
+    """Two-terminal lands against drawing intervals and a conditional etch allowance (Issue #11122)."""
+
+    @staticmethod
+    def _r23_yaml(**overrides) -> str:
+        fields = {
+            "depth": 1.30,
+            "width": 2.60,
+            "pitch": 4.90,
+            "source": _UNI_ROYAL_2010_SOURCE,
+            "limits": _uni_royal_limits(1.30, 2.60, 3.60, 6.20),
+        }
+        fields.update(overrides)
+        return _limited_land_pattern_yaml("R23", _UNI_ROYAL_2010_MPN, **fields)
+
+    @staticmethod
+    def _feature(check: dict, feature: str) -> dict:
+        (record,) = [r for r in check["features"] if r["feature"] == feature]
+        return record
+
+    def test_narrow_artwork_passes_the_limits_while_the_nominal_fit_still_runs(self, tmp_path):
+        """R23 control: 2.55 mm wide lands clear the 2.50 mm lower bound by 0.0500 mm."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "R23", "pads": _chip_pads(1.30, 2.55, 4.90)}]
+        )
+        _write_lead_spec(tmp_path, self._r23_yaml())
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "OK"
+        (finding,) = result.data["components"]
+        assert finding["status"] == "pass"
+        assert finding["mismatched_fields"] == []
+        assert finding["expected"] == {
+            "pad_shape": "rect",
+            "pad_depth_mm": pytest.approx(1.30),
+            "pad_width_mm": pytest.approx(2.60),
+            "pitch_mm": pytest.approx(4.90),
+            "outer_span_mm": pytest.approx(6.20),
+            "source": _UNI_ROYAL_2010_SOURCE,
+            "drawing_limits": {
+                "pad_depth": {"min_mm": 1.20, "max_mm": 1.40},
+                "pad_width": {"min_mm": 2.50, "max_mm": 2.70},
+                "inner_gap": {"min_mm": 3.50, "max_mm": 3.70},
+                "outer_span": {"min_mm": 6.10, "max_mm": 6.30},
+            },
+        }
+        assert "fab_edge_allowance_mm" not in finding["expected"]
+        assert "finished" not in finding
+        # The nominal comparison still runs; a limited dimension no longer decides the verdict.
+        assert finding["nominal"] == {
+            "status": "fail",
+            "mismatched_fields": ["pad 1 width_mm", "pad 2 width_mm"],
+        }
+        artwork = finding["artwork"]
+        assert artwork["status"] == "pass"
+        assert [r["feature"] for r in artwork["features"]] == [
+            "pad 1 depth_mm",
+            "pad 1 width_mm",
+            "pad 2 depth_mm",
+            "pad 2 width_mm",
+            "inner_gap_mm",
+            "outer_span_mm",
+        ]
+        assert all(r["status"] == "pass" for r in artwork["features"])
+        assert self._feature(artwork, "pad 1 width_mm") == {
+            "feature": "pad 1 width_mm",
+            "status": "pass",
+            "value_mm": 2.55,
+            "min_mm": 2.55,
+            "max_mm": 2.55,
+            "bound": "min",
+            "limit_mm": 2.50,
+            "margin_mm": 0.05,
+        }
+        assert self._feature(artwork, "pad 2 width_mm")["margin_mm"] == pytest.approx(0.05)
+        gap = self._feature(artwork, "inner_gap_mm")
+        assert gap["value_mm"] == pytest.approx(3.60) and gap["margin_mm"] == pytest.approx(0.10)
+        assert self._feature(artwork, "outer_span_mm")["margin_mm"] == pytest.approx(0.10)
+
+        (line,) = result.details.splitlines()[:1]
+        assert line.startswith(
+            "R23 [201007F6802T4E]: pass per 'UNI-ROYAL 2010 land pattern, section 8'; "
+            "expected rect 1.300 x 2.600 mm, pitch 4.900 mm, outer span 6.200 mm; "
+            "measured pad 1 rect 1.300 x 2.550 mm, pad 2 rect 1.300 x 2.550 mm, "
+            "pitch 4.900 mm, outer span 6.200 mm; "
+        )
+        assert line.endswith(
+            "nominal drawing fit: fail (pad 1 width_mm, pad 2 width_mm); "
+            "artwork within drawing limits: pass "
+            "(worst pad 1 width_mm 2.5500 mm vs >= 2.5000 mm, margin +0.0500 mm)"
+        )
+        assert "finished copper" not in result.details
+
+    def test_narrow_artwork_fails_the_conditional_finished_copper_check(self, tmp_path):
+        """With +/-0.0254 mm per edge the finished width 2.4992 mm misses the 2.50 mm limit by 0.0008 mm."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "R23", "pads": _chip_pads(1.30, 2.55, 4.90)}]
+        )
+        _write_lead_spec(
+            tmp_path, self._r23_yaml(allowance=(_FAB_ALLOWANCE_MM, _FAB_ALLOWANCE_SOURCE))
+        )
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "FAIL"
+        assert result.message == "SMD land pattern mismatch on 1 component(s): R23"
+        assert result.data["summary"] == {
+            "components": 1,
+            "passed": 0,
+            "failed": 1,
+            "unassessed": 0,
+        }
+        (finding,) = result.data["components"]
+        assert finding["status"] == "fail"
+        assert finding["mismatched_fields"] == [
+            "pad 1 width_mm (finished)",
+            "pad 2 width_mm (finished)",
+        ]
+        assert finding["expected"]["fab_edge_allowance_mm"] == _FAB_ALLOWANCE_MM
+        assert finding["artwork"]["status"] == "pass"
+        finished = finding["finished"]
+        assert finished["status"] == "fail"
+        assert finished["conditional"] is True
+        assert finished["edge_allowance_mm"] == _FAB_ALLOWANCE_MM
+        assert finished["edge_allowance_source"] == _FAB_ALLOWANCE_SOURCE
+        assert self._feature(finished, "pad 1 width_mm") == {
+            "feature": "pad 1 width_mm",
+            "status": "fail",
+            "value_mm": 2.55,
+            "min_mm": 2.4992,
+            "max_mm": 2.6008,
+            "bound": "min",
+            "limit_mm": 2.50,
+            "margin_mm": -0.0008,
+        }
+        assert self._feature(finished, "pad 2 width_mm") == {
+            "feature": "pad 2 width_mm",
+            "status": "fail",
+            "value_mm": 2.55,
+            "min_mm": 2.4992,
+            "max_mm": 2.6008,
+            "bound": "min",
+            "limit_mm": 2.50,
+            "margin_mm": -0.0008,
+        }
+        for feature in ("pad 1 depth_mm", "pad 2 depth_mm", "inner_gap_mm", "outer_span_mm"):
+            record = self._feature(finished, feature)
+            assert record["status"] == "pass"
+            assert record["margin_mm"] == pytest.approx(0.0492)
+
+        (line,) = result.details.splitlines()[:1]
+        assert line.startswith(
+            "R23 [201007F6802T4E]: fail "
+            "(mismatches: pad 1 width_mm (finished), pad 2 width_mm (finished)) "
+            "per 'UNI-ROYAL 2010 land pattern, section 8'; "
+        )
+        assert line.endswith(
+            "nominal drawing fit: fail (pad 1 width_mm, pad 2 width_mm); "
+            "artwork within drawing limits: pass "
+            "(worst pad 1 width_mm 2.5500 mm vs >= 2.5000 mm, margin +0.0500 mm); "
+            "finished copper (conditional on +/-0.0254 mm per edge "
+            "per 'Engineer assumption pending the board quotation'): fail "
+            "(pad 1 width_mm 2.4992-2.6008 mm vs >= 2.5000 mm, margin -0.0008 mm; "
+            "pad 2 width_mm 2.4992-2.6008 mm vs >= 2.5000 mm, margin -0.0008 mm)"
+        )
+
+    def test_nominal_lands_retain_the_finished_margin_on_every_part(self, tmp_path):
+        """Corrected artwork: 12 x 1206 and 4 x 2010 keep a 0.0492 mm finished margin at every feature."""
+        footprints = [{"ref": f"R{n}", "pads": _chip_pads(1.10, 1.60, 3.10)} for n in range(1, 13)]
+        footprints += [
+            {"ref": f"R{n}", "pads": _chip_pads(1.30, 2.60, 4.90)} for n in range(13, 17)
+        ]
+        pcb = _create_pcb_with_smd_footprints(tmp_path, footprints)
+        allowance = (_FAB_ALLOWANCE_MM, _FAB_ALLOWANCE_SOURCE)
+        _write_lead_spec(
+            tmp_path,
+            _limited_land_pattern_yaml(
+                "R1-R12",
+                _UNI_ROYAL_1206_MPN,
+                depth=1.10,
+                width=1.60,
+                pitch=3.10,
+                source=_UNI_ROYAL_1206_SOURCE,
+                limits=_uni_royal_limits(1.10, 1.60, 2.00, 4.20),
+                allowance=allowance,
+            )
+            + _limited_land_pattern_yaml(
+                "R13-R16",
+                _UNI_ROYAL_2010_MPN,
+                depth=1.30,
+                width=2.60,
+                pitch=4.90,
+                source=_UNI_ROYAL_2010_SOURCE,
+                limits=_uni_royal_limits(1.30, 2.60, 3.60, 6.20),
+                allowance=allowance,
+            ),
+        )
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "OK"
+        findings = result.data["components"]
+        assert len(findings) == 16
+        assert sum(f["mpn"] == _UNI_ROYAL_1206_MPN for f in findings) == 12
+        assert sum(f["mpn"] == _UNI_ROYAL_2010_MPN for f in findings) == 4
+        for finding in findings:
+            assert finding["status"] == "pass"
+            assert finding["mismatched_fields"] == []
+            assert finding["nominal"] == {"status": "pass", "mismatched_fields": []}
+            assert len(finding["artwork"]["features"]) == 6
+            assert all(
+                r["margin_mm"] == pytest.approx(0.10) for r in finding["artwork"]["features"]
+            )
+            assert len(finding["finished"]["features"]) == 6
+            assert all(r["status"] == "pass" for r in finding["finished"]["features"])
+            assert all(
+                r["margin_mm"] == pytest.approx(0.0492) for r in finding["finished"]["features"]
+            )
+        (r13,) = [f for f in findings if f["reference"] == "R13"]
+        assert self._feature(r13["finished"], "pad 1 width_mm") == {
+            "feature": "pad 1 width_mm",
+            "status": "pass",
+            "value_mm": 2.60,
+            "min_mm": 2.5492,
+            "max_mm": 2.6508,
+            "bound": "min",
+            "limit_mm": 2.50,
+            "margin_mm": 0.0492,
+        }
+        (r13_line,) = [line for line in result.details.splitlines() if line.startswith("R13 ")]
+        assert r13_line.endswith(
+            "nominal drawing fit: pass; "
+            "artwork within drawing limits: pass "
+            "(worst pad 1 depth_mm 1.3000 mm vs >= 1.2000 mm, margin +0.1000 mm); "
+            "finished copper (conditional on +/-0.0254 mm per edge "
+            "per 'Engineer assumption pending the board quotation'): pass "
+            "(worst pad 1 depth_mm 1.2492-1.3508 mm vs >= 1.2000 mm, margin +0.0492 mm)"
+        )
+
+    def test_unequal_lands_report_the_limiting_land_and_the_actual_gap(self, tmp_path):
+        """An oversized pad 2 fails on its own depth and width and on the gap and span of the two actual lands."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [{"ref": "R23", "pads": _chip_pads(1.30, 2.50, 4.90, pad2_size=(1.60, 2.72))}],
+        )
+        _write_lead_spec(tmp_path, self._r23_yaml())
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "FAIL"
+        (finding,) = result.data["components"]
+        assert finding["status"] == "fail"
+        assert finding["mismatched_fields"] == [
+            "pad 2 depth_mm (artwork)",
+            "pad 2 width_mm (artwork)",
+            "inner_gap_mm (artwork)",
+            "outer_span_mm (artwork)",
+        ]
+        artwork = finding["artwork"]
+        assert artwork["status"] == "fail"
+        # Pad 1 sits exactly on the inclusive lower bound.
+        assert self._feature(artwork, "pad 1 width_mm") == {
+            "feature": "pad 1 width_mm",
+            "status": "pass",
+            "value_mm": 2.50,
+            "min_mm": 2.50,
+            "max_mm": 2.50,
+            "bound": "min",
+            "limit_mm": 2.50,
+            "margin_mm": 0.0,
+        }
+        assert self._feature(artwork, "pad 2 depth_mm") == {
+            "feature": "pad 2 depth_mm",
+            "status": "fail",
+            "value_mm": 1.60,
+            "min_mm": 1.60,
+            "max_mm": 1.60,
+            "bound": "max",
+            "limit_mm": 1.40,
+            "margin_mm": -0.20,
+        }
+        assert self._feature(artwork, "pad 2 width_mm") == {
+            "feature": "pad 2 width_mm",
+            "status": "fail",
+            "value_mm": 2.72,
+            "min_mm": 2.72,
+            "max_mm": 2.72,
+            "bound": "max",
+            "limit_mm": 2.70,
+            "margin_mm": -0.02,
+        }
+        # gap = pitch - (d1 + d2) / 2 = 4.90 - 1.45, from the two actual lands.
+        assert self._feature(artwork, "inner_gap_mm") == {
+            "feature": "inner_gap_mm",
+            "status": "fail",
+            "value_mm": 3.45,
+            "min_mm": 3.45,
+            "max_mm": 3.45,
+            "bound": "min",
+            "limit_mm": 3.50,
+            "margin_mm": -0.05,
+        }
+        assert self._feature(artwork, "outer_span_mm") == {
+            "feature": "outer_span_mm",
+            "status": "fail",
+            "value_mm": 6.35,
+            "min_mm": 6.35,
+            "max_mm": 6.35,
+            "bound": "max",
+            "limit_mm": 6.30,
+            "margin_mm": -0.05,
+        }
+        (line,) = result.details.splitlines()[:1]
+        assert line.endswith(
+            "artwork within drawing limits: fail "
+            "(pad 2 depth_mm 1.6000 mm vs <= 1.4000 mm, margin -0.2000 mm; "
+            "pad 2 width_mm 2.7200 mm vs <= 2.7000 mm, margin -0.0200 mm; "
+            "inner_gap_mm 3.4500 mm vs >= 3.5000 mm, margin -0.0500 mm; "
+            "outer_span_mm 6.3500 mm vs <= 6.3000 mm, margin -0.0500 mm)"
+        )
+
+    @pytest.mark.parametrize(
+        ("layer", "rotation"),
+        [("F.Cu", 0), ("F.Cu", 90), ("B.Cu", 0), ("B.Cu", 90)],
+    )
+    def test_limit_results_are_invariant_to_rotation_and_back_flip(self, tmp_path, layer, rotation):
+        """The same physical R23 control gives identical artwork and finished results at 0/90 deg on either side."""
+        allowance = (_FAB_ALLOWANCE_MM, _FAB_ALLOWANCE_SOURCE)
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {
+                    "ref": "R23",
+                    "layer": layer,
+                    "rotation": rotation,
+                    "pads": _chip_pads(1.30, 2.55, 4.90, rotation=rotation, side=layer[0]),
+                },
+                {
+                    "ref": "R24",
+                    "layer": "F.Cu",
+                    "rotation": 0,
+                    "pads": _chip_pads(1.30, 2.55, 4.90),
+                },
+            ],
+        )
+        _write_lead_spec(
+            tmp_path,
+            self._r23_yaml(allowance=allowance)
+            + _limited_land_pattern_yaml(
+                "R24",
+                _UNI_ROYAL_2010_MPN,
+                depth=1.30,
+                width=2.60,
+                pitch=4.90,
+                source=_UNI_ROYAL_2010_SOURCE,
+                limits=_uni_royal_limits(1.30, 2.60, 3.60, 6.20),
+                allowance=allowance,
+            ),
+        )
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "FAIL"
+        by_ref = _by_reference(result)
+        for ref in ("R23", "R24"):
+            assert by_ref[ref]["status"] == "fail"
+            assert by_ref[ref]["artwork"]["status"] == "pass"
+            assert by_ref[ref]["finished"]["status"] == "fail"
+        assert by_ref["R23"]["artwork"] == by_ref["R24"]["artwork"]
+        assert by_ref["R23"]["finished"] == by_ref["R24"]["finished"]
+
+    def test_allowance_larger_than_a_land_reports_an_etched_away_land(self, tmp_path):
+        """A land thinner than twice the allowance finishes at zero width, never a negative one."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "R23", "pads": _chip_pads(1.30, 2.60, 4.90)}]
+        )
+        _write_lead_spec(
+            tmp_path, self._r23_yaml(allowance=(0.70, "Illustrative oversized allowance"))
+        )
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "FAIL"
+        (finding,) = result.data["components"]
+        assert finding["artwork"]["status"] == "pass"
+        finished = finding["finished"]
+        assert finished["status"] == "fail"
+        # The etched-away land finishes at zero width; the wider upper bound is the worse violation.
+        assert self._feature(finished, "pad 1 depth_mm") == {
+            "feature": "pad 1 depth_mm",
+            "status": "fail",
+            "value_mm": 1.30,
+            "min_mm": 0.0,
+            "max_mm": 2.70,
+            "bound": "max",
+            "limit_mm": 1.40,
+            "margin_mm": -1.30,
+        }
+        assert self._feature(finished, "pad 1 width_mm") == {
+            "feature": "pad 1 width_mm",
+            "status": "fail",
+            "value_mm": 2.60,
+            "min_mm": 1.20,
+            "max_mm": 4.00,
+            "bound": "min",
+            "limit_mm": 2.50,
+            "margin_mm": -1.30,
+        }
+        for feature in ("pad 1 width_mm", "pad 2 width_mm", "inner_gap_mm", "outer_span_mm"):
+            record = self._feature(finished, feature)
+            assert record["status"] == "fail"
+            assert record["margin_mm"] == pytest.approx(-1.30)
+
+    @pytest.mark.parametrize(
+        ("ref", "mpn", "gap", "depth", "width", "artwork_margin", "margin"),
+        [
+            (
+                "C3",
+                "CL21B105KBFNNNE",
+                (0.70, 0.75, 0.725),
+                (0.75, 0.80, 0.775),
+                (1.25, 1.30, 1.275),
+                0.025,
+                -0.0258,
+            ),
+            (
+                "C18",
+                "CL21A475KAQNNNE",
+                (0.81, 0.91, 0.86),
+                (0.90, 1.00, 0.95),
+                (1.30, 1.40, 1.35),
+                0.05,
+                -0.0008,
+            ),
+        ],
+    )
+    def test_midpoint_artwork_exceeds_its_window_after_etch(
+        self, tmp_path, ref, mpn, gap, depth, width, artwork_margin, margin
+    ):
+        """Samsung 0805 windows are asymmetric: each triple is the drawing's (min, max, plotted) mm."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [{"ref": ref, "pads": _chip_pads(depth[2], width[2], round(gap[2] + depth[2], 4))}],
+        )
+        _write_lead_spec(
+            tmp_path,
+            _limited_land_pattern_yaml(
+                ref,
+                mpn,
+                depth=depth[2],
+                width=width[2],
+                pitch=gap[2] + depth[2],
+                source=f"Samsung {mpn} drawing, p. 32",
+                limits={
+                    "inner_gap": gap[:2],
+                    "pad_depth": depth[:2],
+                    "pad_width": width[:2],
+                },
+                allowance=(_FAB_ALLOWANCE_MM, _FAB_ALLOWANCE_SOURCE),
+            ),
+        )
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "FAIL"
+        (finding,) = result.data["components"]
+        assert finding["nominal"] == {"status": "pass", "mismatched_fields": []}
+        assert finding["artwork"]["status"] == "pass"
+        assert all(
+            r["margin_mm"] == pytest.approx(artwork_margin) for r in finding["artwork"]["features"]
+        )
+        finished = finding["finished"]
+        assert finished["status"] == "fail"
+        assert [r["feature"] for r in finished["features"]] == [
+            "pad 1 depth_mm",
+            "pad 1 width_mm",
+            "pad 2 depth_mm",
+            "pad 2 width_mm",
+            "inner_gap_mm",
+        ]
+        assert all(r["status"] == "fail" for r in finished["features"])
+        assert all(r["margin_mm"] == pytest.approx(margin) for r in finished["features"])
+
+    def test_dimensions_without_limits_keep_their_nominal_verdict(self, tmp_path):
+        """Only pad_width is limited: the depth and outer-span deviations from the nominal still fail."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "R23", "pads": _chip_pads(1.20, 2.55, 4.90)}]
+        )
+        _write_lead_spec(tmp_path, self._r23_yaml(limits={"pad_width": (2.50, 2.70)}))
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "FAIL"
+        (finding,) = result.data["components"]
+        assert finding["status"] == "fail"
+        assert finding["mismatched_fields"] == ["pad 1 depth_mm", "pad 2 depth_mm", "outer_span_mm"]
+        assert finding["nominal"] == {
+            "status": "fail",
+            "mismatched_fields": [
+                "pad 1 depth_mm",
+                "pad 1 width_mm",
+                "pad 2 depth_mm",
+                "pad 2 width_mm",
+                "outer_span_mm",
+            ],
+        }
+        assert finding["expected"]["drawing_limits"] == {
+            "pad_width": {"min_mm": 2.50, "max_mm": 2.70}
+        }
+        assert [r["feature"] for r in finding["artwork"]["features"]] == [
+            "pad 1 width_mm",
+            "pad 2 width_mm",
+        ]
+        assert finding["artwork"]["status"] == "pass"
+        assert "finished" not in finding
+
+    def test_nominal_only_declaration_output_is_unchanged(self, tmp_path):
+        """SCHURTER 0031.8221: nominal 6 x 6 mm lands on 17 mm pitch with no interval on that view."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "X1", "pads": _chip_pads(6.0, 6.0, 17.0)}]
+        )
+        _write_lead_spec(
+            tmp_path,
+            _limited_land_pattern_yaml(
+                "X1",
+                "0031.8221",
+                depth=6.0,
+                width=6.0,
+                pitch=17.0,
+                source="SCHURTER 0031.8221 pad drawing",
+            ),
+        )
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "OK"
+        (finding,) = result.data["components"]
+        assert set(finding) == {
+            "reference",
+            "mpn",
+            "pcb_mpn",
+            "mpn_source",
+            "footprint",
+            "source",
+            "expected",
+            "measured",
+            "mismatched_fields",
+            "status",
+        }
+        assert finding["status"] == "pass"
+        assert finding["mismatched_fields"] == []
+        assert finding["expected"] == {
+            "pad_shape": "rect",
+            "pad_depth_mm": 6.0,
+            "pad_width_mm": 6.0,
+            "pitch_mm": 17.0,
+            "outer_span_mm": 23.0,
+            "source": "SCHURTER 0031.8221 pad drawing",
+        }
+        assert result.details.splitlines() == [
+            "X1 [0031.8221]: pass per 'SCHURTER 0031.8221 pad drawing'; "
+            "expected rect 6.000 x 6.000 mm, pitch 17.000 mm, outer span 23.000 mm; "
+            "measured pad 1 rect 6.000 x 6.000 mm, pad 2 rect 6.000 x 6.000 mm, "
+            "pitch 17.000 mm, outer span 23.000 mm",
+            "Dimensional comparison tolerance: +/-0.001 mm "
+            "(two-terminal SMD copper pads; placement rotation and mirroring undone).",
+        ]
+
+    def test_nominal_outside_its_limit_is_an_unassessed_declaration(self, tmp_path):
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path, [{"ref": "R23", "pads": _chip_pads(1.30, 2.55, 4.90)}]
+        )
+        _write_lead_spec(tmp_path, self._r23_yaml(limits={"pad_width": (2.70, 2.90)}))
+
+        checker = PreflightChecker(
+            pcb_path=pcb, config=PreflightConfig(skip_drc=True, skip_erc=True)
+        )
+        _spec, spec_errors = checker._load_project_spec()
+        assert "invalid land_pattern:" in spec_errors.land_patterns[0]
+        assert (
+            "drawing_limits.pad_width (2.7-2.9 mm) must contain the declared nominal (2.6 mm)"
+            in spec_errors.land_patterns[0]
+        )
+
+        result = _run_smd_land_pattern(pcb)
+
+        assert result.status == "WARN"
+        (finding,) = result.data["components"]
+        assert finding["status"] == "unassessed"
+        assert "must contain the declared nominal" in finding["reason"]
+
+    def test_a_different_allowance_for_the_same_mpn_is_a_conflicting_declaration(self, tmp_path):
+        """Two rows that differ only in the allowance do not describe one pattern for their MPN."""
+        pcb = _create_pcb_with_smd_footprints(
+            tmp_path,
+            [
+                {"ref": "R23", "pads": _chip_pads(1.30, 2.55, 4.90)},
+                {"ref": "R24", "pads": _chip_pads(1.30, 2.55, 4.90)},
+                {"ref": "R25", "pads": _chip_pads(1.30, 2.55, 4.90)},
+            ],
+        )
+        _write_lead_spec(
+            tmp_path,
+            self._r23_yaml()
+            + _limited_land_pattern_yaml(
+                "R24",
+                _UNI_ROYAL_2010_MPN,
+                depth=1.30,
+                width=2.60,
+                pitch=4.90,
+                source=_UNI_ROYAL_2010_SOURCE,
+                limits=_uni_royal_limits(1.30, 2.60, 3.60, 6.20),
+                allowance=(_FAB_ALLOWANCE_MM, _FAB_ALLOWANCE_SOURCE),
+            )
+            + f'  - ref: R25\n    part: "{_UNI_ROYAL_2010_MPN}"\n',
+        )
+
+        result = _run_smd_land_pattern(pcb)
+
+        # R24 fails on its own row's finished copper; that failure outranks R25's unassessed conflict.
+        assert result.status == "FAIL"
+        by_ref = _by_reference(result)
+        assert by_ref["R23"]["status"] == "pass"
+        assert "finished" not in by_ref["R23"]
+        assert by_ref["R24"]["status"] == "fail"
+        assert "finished" in by_ref["R24"]
+        # R25 names the MPN but declares no pattern, and must not borrow either differently-allowed one.
+        r25 = by_ref["R25"]
+        assert r25["status"] == "unassessed"
+        assert r25["reason"] == "conflicting SMD land-pattern declarations for MPN 201007F6802T4E"
+        assert r25["expected"] is None
+        assert result.data["summary"] == {
+            "components": 3,
+            "passed": 1,
+            "failed": 1,
             "unassessed": 1,
         }
 

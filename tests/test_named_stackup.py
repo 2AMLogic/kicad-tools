@@ -184,6 +184,21 @@ def test_registered_aliases_export_named_stackup_like_canonical(tmp_path, canoni
     assert export(spelling, tmp_path / "alias") == expected
 
 
+@pytest.mark.parametrize("spelling", ["jlcpcb", "jlc", " JLC "])
+def test_manifest_records_the_manufacturer_without_padding(tmp_path, spelling):
+    """The manifest identity is the lowercased spelling, never the padding (Issue #11125)."""
+    from kicad_tools.export.manufacturing import verify_manifest
+
+    path = authored_pcb(tmp_path, "JLC04161H-3313")
+    out = tmp_path / "out"
+    result = _named_stackup_package(path, "JLC04161H-3313", spelling).export(out)
+    assert result.success, result.errors
+    assert verify_manifest(result.manifest_path) == []
+    manifest = json.loads(result.manifest_path.read_text())
+    assert manifest["manufacturer"] == spelling.strip().lower()
+    assert manifest["manufacturer"] == manifest["manufacturer"].strip()
+
+
 def test_named_stackup_still_refuses_a_non_jlcpcb_manufacturer(tmp_path):
     path = authored_pcb(tmp_path, "JLC04161H-3313")
     out = tmp_path / "must-not-exist"
