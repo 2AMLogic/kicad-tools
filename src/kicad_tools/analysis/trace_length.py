@@ -21,11 +21,11 @@ import re
 from collections import defaultdict, deque
 from dataclasses import dataclass, field
 from heapq import heappop, heappush
-from itertools import groupby, pairwise
+from itertools import chain, groupby, pairwise
 from typing import TYPE_CHECKING, Any, Iterator, NamedTuple
 
 if TYPE_CHECKING:
-    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.schema.pcb import PCB, Pad, Segment, Via
     from kicad_tools.validate.copper_contact import CopperContactGraph
 
 
@@ -567,6 +567,79 @@ def _junction_path(
     while path[-1] != start:
         path.append(parents[path[-1]])
     return path[::-1]
+
+
+def physical_series_vias(
+    pcb: PCB,
+    contacts: CopperContactGraph,
+    net_name: str,
+    source: tuple[str, str],
+    sink: tuple[str, str],
+) -> list[tuple[int, str, str]]:
+    """Via index and directed layer pair that every terminal-to-terminal route uses.
+
+    Give each via a barrel node and one land node per layer. A land still
+    joins all its same-layer neighbours when disconnected from the barrel.
+    Both land-to-barrel edges on a terminal path must be bridges: this also
+    withholds a layer pair when current enters a mandatory barrel on several
+    layers in unknown proportions.
+    """
+    from kicad_tools.validate.copper_contact import PAD, VIA, bonded_layers
+
+    net = pcb.get_net_by_name(net_name)
+    if net is None or not contacts.items or contacts.items[0].net != net.number:
+        return []
+    # The resolver already declined arcs and pours. All remaining same-net
+    # items must be in the proof, including name-only tracks and pads on
+    # unreferenced footprints that the connectivity collector can omit.
+    copper: Iterator[Pad | Segment | Via] = chain(
+        pcb.segments, pcb.vias, (pad for fp in pcb.footprints for pad in fp.pads)
+    )
+    expected = sum(item.net_name == net_name or item.net_number == net.number for item in copper)
+    if len(contacts.items) != expected:
+        return []
+    pads = {}
+    barrels = {}
+    adjacency: dict[int, set[int]] = defaultdict(set)
+    lands: dict[tuple[int, str], int] = {}
+    layer_of: dict[int, str] = {}
+    for index, item in enumerate(contacts.items):
+        if item.kind == PAD:
+            fi, pi = item.key
+            fp = pcb.footprints[fi]
+            pads[fp.reference, fp.pads[pi].number] = index
+        elif item.kind == VIA:
+            via = pcb.vias[item.key]
+            # The contact graph models a uniform annulus across the via span.
+            if via.padstack_sizes or not 0 < via.drill < via.size:
+                return []
+            barrels[index] = item.key
+            for layer in item.layers:
+                land = len(contacts.items) + len(lands)
+                lands[index, layer] = land
+                layer_of[land] = layer
+                adjacency[index].add(land)
+                adjacency[land].add(index)
+
+    if not barrels or source not in pads or sink not in pads:
+        return []
+
+    for a, b in contacts.bonds:
+        for layer in bonded_layers(contacts.items[a], contacts.items[b]):
+            first = lands.get((a, layer), a)
+            second = lands.get((b, layer), b)
+            adjacency[first].add(second)
+            adjacency[second].add(first)
+
+    route = _junction_path(adjacency, pads[source], pads[sink])
+    bridges = _simple_graph_bridges(adjacency)
+    return [
+        (barrels[node], layer_of[before], layer_of[after])
+        for before, node, after in zip(route, route[1:], route[2:], strict=False)
+        if node in barrels
+        and _edge_pair(before, node) in bridges
+        and _edge_pair(node, after) in bridges
+    ]
 
 
 class PhysicalPathSegments(NamedTuple):
