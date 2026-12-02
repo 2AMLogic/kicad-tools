@@ -21,6 +21,11 @@ against the shipped parser and checker:
   the ambiguity, exclusivity, missing-evidence and total claims the section
   makes -- and every row of its ``measurement_kind`` table -- are what the
   checker reports on a board laid out as the section describes;
+* the barrel-plating section (issue #11476, #11502) parses both of its
+  declarations, the profiles it names record the published average it
+  shows, its wall and bore precedence and its per-path unknown-guarantee
+  warning are what the rule reports, its capacities are the barrel model's,
+  and every malformation it lists is rejected when the sidecar loads;
 * the DRC guide's ``--current-paths`` mention links to the schema section.
 """
 
@@ -32,17 +37,29 @@ import math
 import re
 from collections.abc import Sequence
 from pathlib import Path
+from typing import cast
 
 import pytest
 
-from kicad_tools.physics.ampacity import width_for_current
+from kicad_tools.manufacturers import (
+    BarrelPlatingSpec,
+    load_barrel_plating,
+    load_design_rules_from_yaml,
+)
+from kicad_tools.physics.ampacity import (
+    VIA_PLATING_THICKNESS_MM,
+    via_barrel_current_capacity,
+    width_for_current,
+)
 from kicad_tools.router.current_paths import (
+    BarrelPlatingDeclarationError,
     CaseContribution,
     CurrentPathSidecar,
     CurrentPathSpec,
     MeasurementSpec,
     OperatingCase,
     PathEndpoint,
+    dump_current_path_specs,
     parse_current_path_sidecar,
     parse_current_path_specs,
     resolve_current_path,
@@ -626,6 +643,367 @@ def test_branch_check_section_states_what_the_resolver_does() -> None:
     resolved = resolve_current_path(board, force)
     assert resolved.status == "resolved"
     assert len(resolved.parallel_groups) == 1
+
+
+BARREL_HEADING = "##### Plated-barrel hole-wall copper and bore tolerance (`barrel_plating`)"
+#: The ``--mfr`` profiles the section says carry hole-wall data, by the YAML
+#: file id the loader reads (``jlcpcb_tier1`` backs ``--mfr jlcpcb-tier1``),
+#: and the ``--mfr`` profiles it says record none.
+PROFILES_WITH_WALL_DATA = {"jlcpcb": "jlcpcb", "jlcpcb-tier1": "jlcpcb_tier1"}
+PROFILES_WITHOUT_WALL_DATA = ("oshpark", "pcbway", "seeed", "flashpcb")
+PROFILE_FILE_IDS = {**PROFILES_WITH_WALL_DATA, **{m: m for m in PROFILES_WITHOUT_WALL_DATA}}
+# The sentence stating the three capacities at the minimum finished bore, and
+# the one stating JLCPCB's lower bore tolerance, on whitespace-normalized text.
+_BARREL_NUMBERS = re.compile(
+    r"a barrel carrying (?P<amps>[\d.]+) A passes at the model's "
+    r"(?P<default_um>[\d.]+) µm default \((?P<default_a>[\d.]+) A\) and at the "
+    r"published (?P<average_um>[\d.]+) µm average \((?P<average_a>[\d.]+) A\), "
+    r"but falls short at a confirmed (?P<minimum_um>[\d.]+) µm minimum "
+    r"\((?P<minimum_a>[\d.]+) A\)"
+)
+_BARREL_BORE = re.compile(
+    r"gives a −(?P<minus>[\d.]+) mm lower bore tolerance, so a "
+    r"(?P<nominal>[\d.]+) mm bore finishes as small as (?P<finished>[\d.]+) mm"
+)
+_BARREL_RECORD_FIELDS = re.compile(r"`barrel_transfers` entries \((?P<fields>[^)]*)\)")
+
+
+def _barrel_section() -> str:
+    return _section(CLI_MD.read_text(encoding="utf-8"), BARREL_HEADING)
+
+
+def _published_barrel_blocks() -> tuple[str, str]:
+    """The section's two JSON blocks, verbatim: the sidecar and the published average."""
+    blocks = _JSON_BLOCK.findall(_barrel_section())
+    assert len(blocks) == 2, f"expected the sidecar and the published average, got {len(blocks)}"
+    return blocks[0], blocks[1]
+
+
+def _published_barrel_sidecar() -> CurrentPathSidecar:
+    return parse_current_path_sidecar(json.loads(_published_barrel_blocks()[0]))
+
+
+def _published_average() -> BarrelPlatingSpec:
+    declared = parse_current_path_sidecar(
+        {"paths": [], "barrel_plating": json.loads(_published_barrel_blocks()[1])}
+    ).barrel_plating
+    assert declared is not None
+    return declared
+
+
+def _barrel_board(*, layer_changes: int = 1) -> PCB:
+    """The example's copper: J1.1 to J2.1 on /VBUS through 0, 1 or 2 plated 3.00 mm barrels."""
+    pcb = PCB.create(width=200, height=120, center=False)
+    for ref, x in (("J1", 20), ("J2", 120)):
+        _add_pad_footprint(pcb, ref=ref, x=x, y=50, net="/VBUS")
+    layer, start = "F.Cu", ("J1", "1")
+    for x in {0: (), 1: (60,), 2: (50, 70)}[layer_changes]:
+        pcb.add_trace(start, (x, 50), width=8.0, layer=layer, net="/VBUS")
+        pcb.add_via(x, 50, size=3.4, drill=3.0, net="/VBUS")
+        start, layer = (x, 50), "B.Cu" if layer == "F.Cu" else "F.Cu"
+    pcb.add_trace(start, ("J2", "1"), width=8.0, layer=layer, net="/VBUS")
+    return pcb
+
+
+def _barrel_rule(
+    declared: BarrelPlatingSpec | None, mfr: str | None, *, layer_changes: int = 1
+) -> tuple[list[dict[str, object]], list[DRCViolation]]:
+    """The example's barrel-transfer records and findings under ``mfr`` and ``declared``.
+
+    ``mfr`` is a ``--mfr`` name whose profile supplies the design rules;
+    ``None`` is a rule built on hand-set 1 oz rules with no manufacturer.
+    """
+    rules = (
+        _one_oz()
+        if mfr is None
+        else load_design_rules_from_yaml(PROFILE_FILE_IDS[mfr])["2layer_1oz"]
+    )
+    sidecar = _published_barrel_sidecar()
+    rule = PathAmpacityRule(specs=sidecar.specs, manufacturer_id=mfr, barrel_plating=declared)
+    results = rule.check(_barrel_board(layer_changes=layer_changes), rules)
+    (record,) = rule.screenings
+    transfers = cast(list[dict[str, object]], record["barrel_transfers"])
+    return transfers, results.violations
+
+
+def _capacity_errors(findings: Sequence[DRCViolation]) -> list[DRCViolation]:
+    return [v for v in findings if "combined capacity" in v.message]
+
+
+def _guarantee_warnings(findings: Sequence[DRCViolation]) -> list[DRCViolation]:
+    return [v for v in findings if "is not guaranteed" in v.message]
+
+
+def test_barrel_plating_example_parses_and_its_profiles_record_the_published_average() -> None:
+    sidecar = _published_barrel_sidecar()
+    (spec,) = sidecar.specs
+    assert (spec.name, spec.net_name, spec.source.label(), spec.sink.label()) == (
+        "VBUS_BANK",
+        "/VBUS",
+        "J1.1",
+        "J2.1",
+    )
+    assert spec.reinforcement_eligible is True
+    confirmed = sidecar.barrel_plating
+    assert confirmed == BarrelPlatingSpec(
+        min_wall_um=17.0,
+        bore_minus_mm=0.08,
+        basis="order_confirmed",
+        source="JLCPCB order 12345 confirmation",
+        retrieved="2026-12-02",
+        label="JLCPCB order 12345",
+    )
+    assert (confirmed.wall_kind, confirmed.guarantee) == ("minimum", "confirmed_minimum")
+    # ``kct route`` re-emits the section through dump_current_path_specs.
+    reemitted = dump_current_path_specs(sidecar.specs, barrel_plating=confirmed)
+    assert reemitted["barrel_plating"] == confirmed.to_dict()
+    assert parse_current_path_sidecar(reemitted).barrel_plating == confirmed
+
+    average = _published_average()
+    assert (average.wall_kind, average.guarantee, average.bore_minus_mm) == (
+        "average",
+        "unknown",
+        0.08,
+    )
+    # The section says the two JLCPCB profiles record that declaration and the
+    # rest record nothing rather than borrow it.
+    text = " ".join(_barrel_section().split())
+    for mfr, file_id in PROFILES_WITH_WALL_DATA.items():
+        assert load_barrel_plating(file_id) == average, mfr
+        assert f"`{mfr}`" in text, mfr
+    for mfr in PROFILES_WITHOUT_WALL_DATA:
+        assert load_barrel_plating(mfr) is None, mfr
+        assert f"`{mfr}`" in text, mfr
+
+
+def test_barrel_plating_numbers_are_what_the_model_reports() -> None:
+    text = " ".join(_barrel_section().split())
+    numbers = _BARREL_NUMBERS.search(text)
+    assert numbers, "the 7.35 A sentence is missing from the barrel-plating section"
+    bore = _BARREL_BORE.search(text)
+    assert bore, "the finished-bore sentence is missing from the barrel-plating section"
+    profile = load_barrel_plating("jlcpcb")
+    assert profile is not None and profile.average_wall_um is not None
+    assert profile.bore_minus_mm == pytest.approx(float(bore["minus"]))
+    finished = float(bore["finished"])
+    assert float(bore["nominal"]) - profile.bore_minus_mm == pytest.approx(finished)
+    # Each capacity is the barrel model's at that wall and the minimum bore ...
+    for wall, capacity in (
+        ("default_um", "default_a"),
+        ("average_um", "average_a"),
+        ("minimum_um", "minimum_a"),
+    ):
+        model = via_barrel_current_capacity(finished, plating_mm=float(numbers[wall]) / 1000)
+        assert f"{model:.2f}" == numbers[capacity], wall
+    # ... the walls are the model default and the profile's own average ...
+    assert float(numbers["default_um"]) == pytest.approx(VIA_PLATING_THICKNESS_MM * 1000)
+    assert float(numbers["average_um"]) == pytest.approx(profile.average_wall_um)
+    # ... and the verdict the sentence states follows at the example's current.
+    amps = float(numbers["amps"])
+    assert _published_barrel_sidecar().specs[0].continuous_a == pytest.approx(amps)
+    assert float(numbers["average_a"]) >= amps > float(numbers["minimum_a"])
+
+
+def test_barrel_plating_section_states_the_precedence_the_rule_applies() -> None:
+    """Wall: sidecar over profile over the model default. Bore: the sidecar's when stated, else the profile's."""
+    confirmed = _published_barrel_sidecar().barrel_plating
+    jlcpcb = load_barrel_plating("jlcpcb")
+    assert confirmed is not None and jlcpcb is not None
+
+    # The sidecar's confirmed minimum governs the wall, its bore tolerance the bore.
+    (transfer,), findings = _barrel_rule(confirmed, "jlcpcb")
+    assert (transfer["wall_um"], transfer["wall_kind"], transfer["wall_basis"]) == (
+        17.0,
+        "minimum",
+        "order_confirmed",
+    )
+    assert (transfer["wall_guarantee"], transfer["wall_source"]) == ("confirmed_minimum", "sidecar")
+    assert transfer["wall_provenance"] == transfer["bore_provenance"] == confirmed.to_dict()
+    assert (transfer["nominal_bore_mm"], transfer["min_finished_bore_mm"]) == (
+        3.0,
+        pytest.approx(2.92),
+    )
+    assert transfer["capacity_a"] == pytest.approx(
+        via_barrel_current_capacity(2.92, plating_mm=0.017)
+    )
+    assert transfer["status"] == "capacity_shortfall"
+    (error,) = _capacity_errors(findings)
+    assert error.severity == "error"
+    assert error.actual_value == pytest.approx(transfer["capacity_a"])
+    assert error.required_value == pytest.approx(7.35)
+    for text in (
+        "3.000mm nominal bore",
+        "2.920mm minimum finished bore",
+        "17um wall",
+        "minimum hole-wall copper, order confirmed",
+        "confirmed minimum",
+    ):
+        assert text in error.message, text
+    assert _guarantee_warnings(findings) == []
+
+    # A minimum stated without a bore tolerance keeps the profile's.
+    (transfer,), findings = _barrel_rule(
+        dataclasses.replace(confirmed, bore_minus_mm=None), "jlcpcb"
+    )
+    assert transfer["wall_source"] == "sidecar"
+    assert transfer["min_finished_bore_mm"] == pytest.approx(2.92)
+    assert transfer["bore_provenance"] == jlcpcb.to_dict()
+    (error,) = _capacity_errors(findings)
+    assert "2.920mm minimum finished bore" in error.message
+
+    # ``0`` states "no tolerance" explicitly.
+    (transfer,), findings = _barrel_rule(
+        dataclasses.replace(confirmed, bore_minus_mm=0.0), "jlcpcb"
+    )
+    assert transfer["min_finished_bore_mm"] == 3.0
+    assert (
+        transfer["bore_provenance"] == dataclasses.replace(confirmed, bore_minus_mm=0.0).to_dict()
+    )
+    (error,) = _capacity_errors(findings)
+    assert "3.000mm bore, no bore tolerance applied" in error.message
+    assert error.actual_value == pytest.approx(via_barrel_current_capacity(3.0, plating_mm=0.017))
+
+    # Without a sidecar wall the profile's published average governs: a pass
+    # whose guarantee is unknown.
+    (transfer,), findings = _barrel_rule(None, "jlcpcb")
+    assert (transfer["wall_um"], transfer["wall_kind"], transfer["wall_basis"]) == (
+        18.0,
+        "average",
+        "capability_page",
+    )
+    assert (transfer["wall_guarantee"], transfer["wall_source"]) == (
+        "unknown",
+        "manufacturer_profile",
+    )
+    assert transfer["wall_provenance"] == jlcpcb.to_dict()
+    assert transfer["min_finished_bore_mm"] == pytest.approx(2.92)
+    assert transfer["capacity_a"] == pytest.approx(
+        via_barrel_current_capacity(2.92, plating_mm=0.018)
+    )
+    assert transfer["status"] == "pass"
+    assert _capacity_errors(findings) == []
+    assert len(_guarantee_warnings(findings)) == 1
+
+    # A profile without hole-wall data: the explicit model default at the
+    # nominal bore, never a borrowed figure.
+    (transfer,), findings = _barrel_rule(None, "pcbway")
+    assert (
+        transfer["wall_um"],
+        transfer["wall_kind"],
+        transfer["wall_basis"],
+        transfer["wall_source"],
+    ) == (20.0, "model_default", "model_default", "model_default")
+    assert (transfer["wall_guarantee"], transfer["wall_provenance"]) == ("unknown", None)
+    assert (transfer["bore_minus_mm"], transfer["min_finished_bore_mm"]) == (0.0, 3.0)
+    assert transfer["capacity_a"] == pytest.approx(via_barrel_current_capacity(3.0))
+    assert transfer["status"] == "pass"
+    assert _capacity_errors(findings) == []
+    assert len(_guarantee_warnings(findings)) == 1
+
+    # The sidecar needs no profile data behind it.
+    (transfer,), findings = _barrel_rule(confirmed, "pcbway")
+    assert (transfer["wall_guarantee"], transfer["wall_source"]) == ("confirmed_minimum", "sidecar")
+    assert transfer["min_finished_bore_mm"] == pytest.approx(2.92)
+    assert _guarantee_warnings(findings) == []
+
+
+def test_unknown_guarantee_warning_is_one_per_path_and_points_at_the_fix() -> None:
+    """A sidecar average over two layer changes: one warning, naming what was assumed."""
+    average = _published_average()
+    transfers, findings = _barrel_rule(average, "jlcpcb", layer_changes=2)
+    assert len(transfers) == 2
+    assert all(
+        transfer["wall_guarantee"] == "unknown" and transfer["wall_source"] == "sidecar"
+        for transfer in transfers
+    )
+    (warning,) = _guarantee_warnings(findings)
+    assert (warning.rule_id, warning.severity) == ("path_ampacity", "warning")
+    assert warning.items == ("VBUS_BANK", "/VBUS")
+    assert warning.actual_value is None and warning.required_value is None
+    for text in (
+        "is not guaranteed for manufacturer 'jlcpcb'",
+        "18um wall",
+        "average hole-wall copper",
+        "capability page",
+        "minimum guarantee unknown",
+        f"({average.source}, retrieved {average.retrieved})",
+        "3.000mm nominal bore, 2.920mm minimum finished bore",
+        "a pass here does not establish the local wall",
+        "'barrel_plating.min_wall_um' in the current-paths sidecar",
+    ):
+        assert text in warning.message, text
+    assert _capacity_errors(findings) == []
+    assert "one `warning` per path, however many layer changes it has" in " ".join(
+        _barrel_section().split()
+    )
+
+    # The model default warns the same way under a profile without data.
+    _, findings = _barrel_rule(None, "pcbway")
+    (warning,) = _guarantee_warnings(findings)
+    assert "20um wall" in warning.message and "model default" in warning.message
+    assert "'pcbway'" in warning.message
+    assert "3.000mm bore, no bore tolerance applied" in warning.message
+
+    # A path without a layer change has nothing to warn about ...
+    transfers, findings = _barrel_rule(None, "jlcpcb", layer_changes=0)
+    assert transfers == [] and _guarantee_warnings(findings) == []
+
+    # ... and a rule built without a manufacturer records the assumption silently.
+    (transfer,), findings = _barrel_rule(None, None)
+    assert (transfer["wall_guarantee"], transfer["wall_basis"]) == ("unknown", "model_default")
+    assert findings == []
+
+
+@pytest.mark.parametrize(
+    ("mutation", "documented"),
+    [
+        pytest.param({"min_wall_um": None}, "No wall", id="no-wall"),
+        pytest.param({"average_wall_um": 18.0}, "or both", id="both-walls"),
+        pytest.param({"min_wall_um": 0.0}, "non-positive", id="zero-wall"),
+        pytest.param({"min_wall_um": -1.0}, "non-positive", id="negative-wall"),
+        pytest.param({"min_wall_um": math.nan}, "non-finite wall", id="nan-wall"),
+        pytest.param({"min_wall_um": math.inf}, "non-finite wall", id="infinite-wall"),
+        pytest.param({"bore_minus_mm": -0.01}, "a negative", id="negative-bore"),
+        pytest.param({"bore_minus_mm": math.nan}, "non-finite `bore_minus_mm`", id="nan-bore"),
+        pytest.param({"source": ""}, "a missing `source`", id="no-source"),
+        pytest.param({"retrieved": "  "}, "`retrieved`", id="blank-retrieved"),
+        pytest.param({"retrieved": "02/12/2026"}, "`YYYY-MM-DD` date", id="not-a-date"),
+        pytest.param({"basis": ""}, "`basis`", id="no-basis"),
+        pytest.param({"basis": "guess"}, "an unknown `basis`", id="unknown-basis"),
+        pytest.param({"min_wall": 17.0}, "a key the section does not define", id="unknown-key"),
+    ],
+)
+def test_barrel_plating_malformed_declarations_fail_closed_as_documented(
+    mutation: dict[str, object], documented: str
+) -> None:
+    """Each malformation the section lists is rejected when the sidecar loads.
+
+    ``BarrelPlatingDeclarationError`` is the kind ``kct check`` and ``kct
+    route`` exit 1 on even for an auto-discovered sidecar (pinned by
+    ``test_path_ampacity_barrel_plating_11476.py``).
+    """
+    assert documented in " ".join(_barrel_section().split()), documented
+    payload = json.loads(_published_barrel_blocks()[0])
+    payload["barrel_plating"].update(mutation)
+    with pytest.raises(BarrelPlatingDeclarationError, match="barrel_plating"):
+        parse_current_path_sidecar(payload)
+
+
+def test_barrel_plating_section_that_is_not_an_object_is_rejected() -> None:
+    text = " ".join(_barrel_section().split())
+    assert "a section that is not an object" in text
+    assert "even when the sidecar was auto-discovered" in text
+    with pytest.raises(BarrelPlatingDeclarationError, match="must be an object"):
+        parse_current_path_sidecar({"paths": [], "barrel_plating": "17 um, order confirmed"})
+
+
+def test_barrel_plating_record_fields_the_section_lists_are_what_the_record_carries() -> None:
+    listed = _BARREL_RECORD_FIELDS.search(" ".join(_barrel_section().split()))
+    assert listed, "the barrel_transfers field list is missing from the barrel-plating section"
+    fields = re.findall(r"`(\w+)`", listed["fields"])
+    assert len(fields) >= 10, fields
+    (transfer,), _ = _barrel_rule(_published_barrel_sidecar().barrel_plating, "jlcpcb")
+    assert set(fields) <= set(transfer), set(fields) - set(transfer)
 
 
 def _heading_slugs(markdown: str) -> set[str]:

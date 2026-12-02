@@ -2668,6 +2668,117 @@ The tolerance in force for a path is resolved in this order:
   default table prints the same as a `NET-LEVEL vs BRANCH AMPACITY` stanza
   and a `Coverage:` line on each such finding.
 
+##### Plated-barrel hole-wall copper and bore tolerance (`barrel_plating`)
+
+A path that changes layers carries its current through plated barrels -- a
+via, a row of vias or a plated through-hole pad -- and a barrel's capacity
+depends on two figures the drill file never states: the copper in the hole
+wall and the bore the fab actually finishes. The barrel screen applies the
+IPC-2221 external-layer formula to the copper annulus, `pi * t * (drill +
+t)` for a plating `t`, so capacity falls with both. A fabricator's
+published hole-wall figure is normally an **average** -- JLCPCB's
+capability page gives 18 µm -- and an average does not bound the local
+wall; only a minimum the fab confirmed for the order does. The same page
+gives a −0.08 mm lower bore tolerance, so a 3.00 mm bore finishes as small
+as 2.92 mm. Together they decide a verdict: at that minimum bore a barrel
+carrying 7.35 A passes at the model's 20 µm default (7.99 A) and at the
+published 18 µm average (7.40 A), but falls short at a confirmed 17 µm
+minimum (7.10 A) (issue #11476). Every plated-barrel layer change of a
+resolved path -- the via(s) of a layer change, each barrel of a multi-via
+row, a plated pad -- is therefore screened at the nominal drill less the
+lower bore tolerance and at the resolved wall copper. A capacity below the
+path's thermal current is the layer-change finding of `path_ampacity`
+(`error` for a `reinforcement_eligible` path, `warning` otherwise); its
+message states the nominal and minimum finished bore, the wall, its basis
+and its guarantee together.
+
+The wall copper in force is resolved in this order:
+
+1. the sidecar's top-level `barrel_plating` -- `min_wall_um` or
+   `average_wall_um`;
+2. the `--mfr` profile's own `barrel_plating` (`jlcpcb` and `jlcpcb-tier1`
+   record JLCPCB's published 18 µm *average*, citing the capability page);
+3. nothing: `oshpark`, `pcbway`, `seeed` and `flashpcb` record no hole-wall
+   data, so the screen assumes the model's explicit 20 µm default -- it
+   never borrows another fab's figure.
+
+The lower bore tolerance is resolved apart: the sidecar's `bore_minus_mm`
+when it states one, else the profile's, else none (the finished bore is
+taken as the nominal drill). A sidecar that confirms a minimum wall
+therefore keeps the profile's bore tolerance unless it sets `bore_minus_mm`
+itself; `0` states "no tolerance" explicitly.
+
+```json
+{
+  "paths": [
+    {"name": "VBUS_BANK", "net": "/VBUS",
+     "source": {"ref": "J1", "pad": "1"}, "sink": {"ref": "J2", "pad": "1"},
+     "continuous_a": 7.35, "reinforcement_eligible": true}
+  ],
+  "barrel_plating": {
+    "min_wall_um": 17.0, "bore_minus_mm": 0.08,
+    "basis": "order_confirmed",
+    "source": "JLCPCB order 12345 confirmation", "retrieved": "2026-12-02",
+    "label": "JLCPCB order 12345"
+  }
+}
+```
+
+A published average is stated the other way round; this is the declaration
+the `jlcpcb` and `jlcpcb-tier1` profiles record:
+
+```json
+{"average_wall_um": 18.0, "bore_minus_mm": 0.08,
+ "basis": "capability_page",
+ "source": "https://jlcpcb.com/capabilities/pcb-capabilities/",
+ "retrieved": "2026-12-02"}
+```
+
+- **A declaration sets exactly one wall.** `min_wall_um` (a minimum the fab
+  confirmed for this order, positive) or `average_wall_um` (a published
+  average, positive). The screen runs at either figure; what differs is the
+  *guarantee* -- `confirmed_minimum` for a minimum, `unknown` for an
+  average -- and the warning below keys on it. `bore_minus_mm` is the lower
+  finished-bore diameter tolerance in mm, optional and never negative; a
+  declaration that omits it states no bore tolerance. `label` is an
+  optional short name of the fabricator or order, shown in place of `basis`
+  when the declaration is described.
+- **Provenance is mandatory.** Every declaration carries `source`,
+  `retrieved` (an ISO date) and `basis`, one of `capability_page` (the fab's
+  published figure -- an average unless the page says otherwise) or
+  `order_confirmed` (a figure the fab confirmed for this order).
+- **Malformed data fails at load time.** No wall or both, a non-positive or
+  non-finite wall, a negative or non-finite `bore_minus_mm`, a missing
+  `source` / `retrieved` / `basis`, a `retrieved` that is not a
+  `YYYY-MM-DD` date, an unknown `basis`, a key the section does not define,
+  or a section that is not an object is rejected when the sidecar loads --
+  and, unlike a malformed path or tolerance entry, it blocks the check or
+  route even when the sidecar was auto-discovered. A declaration that read
+  like an order confirmation while a misspelled field silently dropped out
+  would screen at a looser wall than the order confirmed.
+- **A pass at an average or the model default is not a guarantee.** Under a
+  named manufacturer profile, a resolved path with a plated-barrel layer
+  change whose wall is an `average_wall_um` or the 20 µm model default gets
+  one `warning` per path, however many layer changes it has: the minimum
+  hole-wall copper is not guaranteed for that manufacturer. The finding
+  names the assumed wall with its basis and provenance and the bore, says a
+  pass here does not establish the local wall, and points at
+  `barrel_plating.min_wall_um` as the fix. A confirmed minimum produces no
+  warning. The record carries the assumption either way (`wall_guarantee`),
+  and a rule built without a manufacturer records it without a warning.
+- **Where it is judged.** `kct route`'s post-route DRC and `kct check`
+  screen at the resolved wall and bore, and `kct route` re-emits
+  `barrel_plating` next to the paths. `kct pcb reinforce`, `kct pcb prune`,
+  `kct pcb current-paths-audit` and `kct route-link` read only `paths`
+  (`kct route-link` picks its via drills at the 20 µm model default and the
+  nominal bore). `kct check --format json` carries the resolved figures on
+  each screening record's `barrel_transfers` entries (`nominal_bore_mm`,
+  `min_finished_bore_mm`, `wall_um`, `wall_kind`, `wall_basis`,
+  `wall_guarantee`, `wall_source`, `wall_provenance`, `bore_minus_mm`,
+  `bore_provenance`, `capacity_a`, `headroom_a`, `status`), and
+  `kct check --verbose` prints them per barrel transfer. A sidecar without
+  `barrel_plating` is unchanged.
+
 ##### Operating cases: paths active at the same time (`cases`)
 
 Each path above is checked against its **own** declared current. That is not
