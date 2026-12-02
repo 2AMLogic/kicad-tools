@@ -9092,6 +9092,8 @@ def _add_export_formats_parser(subparsers) -> None:
 
 
 def _add_cpl_fit_parser(subparsers) -> None:
+    from .format_options import FORMAT_JSON, add_format_flag
+
     sub = subparsers.add_parser(
         "cpl-fit", help="Check delivered CPL rotations against catalog frames and X2 pad flashes"
     )
@@ -9106,6 +9108,7 @@ def _add_cpl_fit_parser(subparsers) -> None:
         default=0.2,
         help="Maximum center residual for a fit (default: 0.2 mm)",
     )
+    add_format_flag(sub, choices=(FORMAT_JSON,), default=FORMAT_JSON)
 
 
 def _add_cpl_compare_parser(subparsers) -> None:

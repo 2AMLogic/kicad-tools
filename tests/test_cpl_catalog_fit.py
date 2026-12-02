@@ -74,6 +74,14 @@ def package(tmp_path):
     return args
 
 
+def test_explicit_json_matches_default(package, capsys):
+    assert main(package) == 0
+    default_report = json.loads(capsys.readouterr().out)
+
+    assert main([*package, "--format", "json"]) == 0
+    assert json.loads(capsys.readouterr().out) == default_report
+
+
 def test_top_bottom_and_numbering(package, capsys):
     assert main(package) == 0
     report = json.loads(capsys.readouterr().out)

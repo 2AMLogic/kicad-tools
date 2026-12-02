@@ -4980,7 +4980,8 @@ paths and `KCT_KICAD_LOCK_POLICY=warn|error|ignore` configuration.
 Use the delivered JLCPCB-style CPL and BOM, one or both outer copper Gerbers,
 and a JSON file describing the catalog parts you want to check. The CPL and
 Gerbers must use the same origin. Run the command on the files you plan to
-submit. It writes a JSON report to stdout.
+submit. It writes a JSON report to stdout by default. You can select the same
+output explicitly with `--format json`.
 
 ```bash
 kct cpl-fit cpl_jlcpcb.csv --bom bom_jlcpcb.csv --frames frames.json \
