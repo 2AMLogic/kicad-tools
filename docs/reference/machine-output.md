@@ -620,9 +620,17 @@ before the lead screen existed).
   and `margin_mm` null, no points or solids, and a `reason` with a `detail`:
   `missing_pin_assignments`, `single_fused_solid`, `no_model`,
   `non_portable_model`, `model_missing`, `model_unreadable`, or
-  `non_planar_step_geometry`. It never fails the exit code and never counts
-  as a pass: with no failing row and at least one unassessed, the block's
-  `status` is `"unassessed"` while `board_passed` stays `true`.
+  `non_planar_step_geometry`. When mapped conductor solids contain curved
+  STEP geometry (such as bent-lead `CIRCLE` or `CYLINDRICAL_SURFACE` faces)
+  and the optional `models` extra (Open CASCADE) is installed, the pair is
+  assessed via exact B-rep minimum distance and witness points rather than
+  left unassessed. If the `models` extra is not installed or Open CASCADE
+  cannot establish a minimum for the complete conductors, the row retains
+  `reason: "non_planar_step_geometry"` and `detail` distinguishes a missing
+  `models` extra from a solver failure. An unassessed row never fails the
+  exit code and never counts as a pass: with no failing row and at least one
+  unassessed, the block's `status` is `"unassessed"` while `board_passed`
+  stays `true`.
 - **`model`** is present whenever the declared model was read (assessed or
   not): a project-relative `path`, the file's SHA-256, the declared
   `geometry_basis` (`nominal_step` for a nominal body, `manufacturer_min` for
