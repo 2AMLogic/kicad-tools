@@ -373,10 +373,9 @@ def run_kct_check(routed: Path, evidence: Path) -> dict:
             str(routed),
             "--mfr",
             MANUFACTURER,
-            # Issue #8842: mask_to_copper is default-on under --mfr but has no
-            # baseline in this 0-warnings gate; skipped until #8839/#8858 land.
-            "--skip",
-            "mask_to_copper",
+            # mask_to_copper is default-on under --mfr and graded since
+            # Issue #9424 (the weld keeps a via's ring beyond the checker's
+            # reach of its served pad's opening); no rule is skipped.
             "--format",
             "json",
             "--output",

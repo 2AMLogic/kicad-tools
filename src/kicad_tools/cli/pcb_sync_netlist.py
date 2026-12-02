@@ -455,6 +455,7 @@ def sync_netlist(
                         y=place_y,
                         value=action.value,
                         schematic_path=schematic_path,
+                        board_path=pcb_path,
                     )
                     x_offset += 5.0  # Space footprints horizontally
                 except Exception as e:
@@ -514,7 +515,9 @@ def sync_netlist(
         # identical ``Failed to add footprint`` lines (and exit code).
         for action in result.added:
             try:
-                pcb.resolve_footprint_file(action.footprint, schematic_path=schematic_path)
+                pcb.resolve_footprint_file(
+                    action.footprint, schematic_path=schematic_path, board_path=pcb_path
+                )
             except Exception as e:
                 result.errors.append(f"Failed to add footprint for {action.reference}: {e}")
 

@@ -760,6 +760,7 @@ class Reconciler:
                     x=0.0,
                     y=0.0,
                     schematic_path=self._schematic_path,
+                    board_path=self._pcb_path,
                 )
             except (FileNotFoundError, ValueError) as exc:
                 logger.warning("Removed-pad scan skipped for %s: %s", ref, exc)
@@ -1456,6 +1457,7 @@ class Reconciler:
                 layer="F.Cu",
                 value=value,
                 schematic_path=self._schematic_path,
+                board_path=self._pcb_path,
             )
             self._set_new_purchasing_fields(pcb, ref, action.get("properties", {}))
             return SyncChange(
@@ -1572,6 +1574,7 @@ class Reconciler:
                 layer=old_layer,
                 value=old_fp.value or "",
                 schematic_path=self._schematic_path,
+                board_path=self._pcb_path,
             )
         except (FileNotFoundError, ValueError) as e:
             return SyncChange(

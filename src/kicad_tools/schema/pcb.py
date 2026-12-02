@@ -4933,7 +4933,11 @@ class PCB:
 
         This is a pure geometric transform: every item shifts together, so
         relative spacing -- and therefore routing and DRC validity -- is
-        preserved.  No re-routing is required.
+        preserved.  No re-routing is required.  An explicit drill/place
+        origin (``setup/aux_axis_origin``) is a datum on the board, so it
+        moves by the same delta and native CPL/drill exports taken relative
+        to it are unchanged; a board without one is given none, and
+        ``grid_origin`` is not moved (issue #11423).
 
         The transform operates directly on ``self._sexp`` (the authoritative
         tree that :meth:`save` serialises), then re-runs
@@ -4969,6 +4973,15 @@ class PCB:
             tag = child.tag
             if _is_footprint_tag(tag):
                 self._translate_footprint_sexp(child, dx_nm, dy_nm)
+            elif tag == "setup":
+                # The drill/place origin is a datum on the board, not on the
+                # sheet: move it with the artwork so native CPL/drill exports
+                # taken relative to it are unchanged (issue #11423).  It is
+                # not an item, and nothing else in ``setup`` is a coordinate
+                # (``grid_origin`` is a UI snap origin and stays put).
+                aux_origin = child.find_child("aux_axis_origin")
+                if aux_origin is not None:
+                    self._translate_coord_node(aux_origin, dx_nm, dy_nm)
             elif tag in (
                 "segment",
                 "via",
@@ -7762,6 +7775,7 @@ class PCB:
         self,
         library_id: str,
         schematic_path: str | Path | None = None,
+        board_path: str | Path | None = None,
     ) -> tuple[Path, str, str, bool]:
         """Resolve ``library_id`` to a ``.kicad_mod`` file without touching the PCB.
 
@@ -7796,18 +7810,21 @@ class PCB:
         # Project fp-lib-table resolution first -- matches KiCad's own
         # project-then-global nickname resolution order and the pattern
         # already used by sch_suggest_footprint.py / sch_assign_footprints.py.
-        if schematic_path is not None:
-            table_path = find_project_fp_lib_table(Path(schematic_path))
-            if table_path is not None:
-                for entry in parse_fp_lib_table(table_path):
-                    if entry.name != library_name:
-                        continue
-                    if entry.type != "KiCad" or entry.resolved_path is None:
-                        continue
-                    candidate = entry.resolved_path / fp_filename
-                    if candidate.is_file():
-                        return candidate, library_name, footprint_name, True
-                    break
+        for start_path in (schematic_path, board_path):
+            if start_path is None:
+                continue
+            table_path = find_project_fp_lib_table(Path(start_path))
+            if table_path is None:
+                continue
+            for entry in parse_fp_lib_table(table_path):
+                if entry.name != library_name:
+                    continue
+                if entry.type != "KiCad" or entry.resolved_path is None:
+                    continue
+                candidate = entry.resolved_path / fp_filename
+                if candidate.is_file():
+                    return candidate, library_name, footprint_name, True
+                break
 
         # Detect KiCad library path
         lib_paths = detect_kicad_library_path()
@@ -7832,13 +7849,13 @@ class PCB:
         self,
         library_id: str,
         schematic_path: str | Path | None = None,
+        board_path: str | Path | None = None,
     ) -> Path:
         """Resolve a footprint library id to its ``.kicad_mod`` path (read-only).
 
-        Performs exactly the lookup :meth:`add_footprint` performs -- project
-        ``fp-lib-table`` first (when ``schematic_path`` is given), then the
-        standard KiCad libraries -- but neither parses the footprint nor
-        mutates the PCB. Raises the same ``ValueError`` /
+        Uses the same lookup as :meth:`add_footprint`. It checks the schematic's
+        project table, the board's project table, and the standard KiCad
+        libraries in that order. Raises the same ``ValueError`` /
         ``FileNotFoundError`` (same messages) that :meth:`add_footprint`
         would, so callers can preview add failures without writing.
 
@@ -7848,11 +7865,12 @@ class PCB:
             schematic_path: Optional ``.kicad_sch``/``.kicad_pro`` whose
                 project ``fp-lib-table`` is consulted first; see
                 :meth:`add_footprint`.
+            board_path: Optional input PCB whose project table is checked next.
 
         Returns:
             Path to the resolved ``.kicad_mod`` file.
         """
-        return self._resolve_footprint_source(library_id, schematic_path)[0]
+        return self._resolve_footprint_source(library_id, schematic_path, board_path)[0]
 
     def add_footprint(
         self,
@@ -7864,6 +7882,7 @@ class PCB:
         layer: str = "F.Cu",
         value: str = "",
         schematic_path: str | Path | None = None,
+        board_path: str | Path | None = None,
     ) -> Footprint:
         """
         Add a footprint from KiCad standard libraries to the PCB.
@@ -7899,6 +7918,17 @@ class PCB:
                 non-matching project table silently falls back to the
                 standard library search below -- this parameter only ever
                 adds a resolution path, never removes one.
+            board_path: Optional path to the ``.kicad_pcb`` being edited.
+                Its project ``fp-lib-table`` (found by walking upward from
+                this path) is consulted only when ``schematic_path``'s table
+                did not resolve ``library_id`` -- no table found, nickname
+                absent, or the ``.kicad_mod`` file absent -- and still
+                before the standard KiCad library search. This covers a
+                board kept in a different folder from its schematic, which
+                can carry a table the walk from ``schematic_path`` never
+                reaches (issue #11388). Where both tables declare the
+                nickname, the schematic's wins. Like ``schematic_path``,
+                this parameter only ever adds a resolution path.
 
         Returns:
             The Footprint object that was added to the PCB
@@ -7927,7 +7957,7 @@ class PCB:
             ... )
         """
         fp_path, library_name, footprint_name, from_project_table = self._resolve_footprint_source(
-            library_id, schematic_path
+            library_id, schematic_path, board_path
         )
         resolved_id = f"{library_name}:{footprint_name.removesuffix('.kicad_mod')}"
 
@@ -10153,11 +10183,10 @@ class PCB:
             placement_spacing: Spacing between footprints in mm
             columns: Number of footprints per row in the grid
             schematic_path: Optional path to the ``.kicad_sch``/``.kicad_pro``
-                the netlist was exported from. When given, it is handed to
-                ``add_footprint`` so the project's ``fp-lib-table`` is consulted
-                before the standard KiCad library search, letting project-local
-                library nicknames (``${KIPRJMOD}/X.pretty``) resolve. Omit it
-                and only the standard library search runs (Issue #11387).
+                the netlist was exported from. With this path, footprint lookup
+                tries the schematic's project table, then the table beside the
+                loaded or saved PCB, then the standard KiCad libraries. Omitting
+                the path keeps the standard-library lookup (Issue #11387).
 
         Returns:
             Dictionary with statistics:
@@ -10187,6 +10216,7 @@ class PCB:
         col = 0
 
         # Add footprints from netlist components
+        board_path = self.source_path if schematic_path is not None else None
         for comp in netlist.components:
             ref = comp.reference
             value = comp.value
@@ -10212,6 +10242,7 @@ class PCB:
                     layer="F.Cu",
                     value=value,
                     schematic_path=schematic_path,
+                    board_path=board_path,
                 )
                 stats["footprints_added"].append(ref)
 
