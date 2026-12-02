@@ -59,7 +59,7 @@ RETRIEVED = "2026-11-29"
 NO_MODEL = {
     "varied": "Finished width of routed segments and arcs about their authored centerlines, rounded upward to 1 nm.",
     "fixed": "Pads, vias, copper graphics, saved zone fills and mask apertures retain their artwork geometry.",
-    "physical_scope": "Copper shorts and spacing under KiCad project rules and exclusions. Opens, mask bridges and native dangling-via observations are reported separately. The absence of a via warning alone does not establish a layer connection. Negative signed track gaps measure straight-track overlap. Each case's copper_gap block censuses the open slits on the unioned per-layer copper with check_physical_copper_gap, net-independent and including zone fills, scanned below scan_threshold_mm, the larger of the two order thresholds. artwork_gap measures the nominal artwork against min_artwork_gap_mm, the fabricator's submitted-artwork minimum, and gates the nominal case only. finished_gap_observed lists upper-case same-net gaps below that artwork minimum and never gates. finished_gap_requirement measures the upper geometry against min_finished_gap_mm, an independently confirmed minimum finished gap, and gates the upper case only. Both thresholds are order fields sharing the order's provenance; without them copper_gap is not_supplied.",
+    "physical_scope": "Copper shorts and spacing under KiCad project rules and exclusions. A staged .kicad_dru is screened only after KiCad's native rule engine is verified to load it; one KiCad discards fails the screen (custom_rules) instead of leaving the .kicad_pro rules to screen alone. Opens, mask bridges and native dangling-via observations are reported separately. The absence of a via warning alone does not establish a layer connection. Negative signed track gaps measure straight-track overlap. Each case's copper_gap block censuses the open slits on the unioned per-layer copper with check_physical_copper_gap, net-independent and including zone fills, scanned below scan_threshold_mm, the larger of the two order thresholds. artwork_gap measures the nominal artwork against min_artwork_gap_mm, the fabricator's submitted-artwork minimum, and gates the nominal case only. finished_gap_observed lists upper-case same-net gaps below that artwork minimum and never gates. finished_gap_requirement measures the upper geometry against min_finished_gap_mm, an independently confirmed minimum finished gap, and gates the upper case only. Both thresholds are order fields sharing the order's provenance; without them copper_gap is not_supplied.",
     "voltage_scope": "Selected conductor pairs in each declared state, using the creepage census surface and cross-face model.",
     "outside_scope": [
         "pad etch",
@@ -405,11 +405,13 @@ def test_board_without_current_paths_keeps_the_receipt_as_before(tmp_path, nativ
         "process",
         "kicad_version",
         "rule_context_sha256",
+        "custom_rules",
         "model",
         "tracks",
         "cases",
         "passed",
     ]
+    assert receipt["custom_rules"] == {"status": "not_supplied"}
     assert receipt["passed"] is True
     assert list(receipt["cases"]) == ["nominal", "upper"]
     assert receipt["model"] == NO_MODEL

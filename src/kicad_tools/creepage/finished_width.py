@@ -121,6 +121,26 @@ _ORDER_OUTLINE_FIELDS = (
     "copper_to_profile_registration_mm",
     "copper_to_profile_registration_source",
 )
+_CANARY_NET = "__kct_dru_compile_canary_net__"
+_CANARY_RULE = "__kct_dru_compile_canary__"
+_CANARY_RULE_BYTES = (
+    f'(rule "{_CANARY_RULE}" (condition "A.NetName == \'{_CANARY_NET}\'") '
+    '(constraint assertion "false"))\n'
+).encode()
+_CANARY_BOARD_BYTES = (
+    '(kicad_pcb (version 20240108) (generator "pcbnew") (general (thickness 1.6)) '
+    '(paper "A4") (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user)) '
+    '(setup (pad_to_mask_clearance 0)) (net 0 "") '
+    f'(net 1 "{_CANARY_NET}") '
+    "(gr_rect (start 0 0) (end 20 20) (stroke (width 0.05) (type default)) "
+    '(fill none) (layer "Edge.Cuts"))\n'
+    '(segment (start 5 10) (end 15 10) (width 0.25) (layer "F.Cu") (net 1) '
+    '(uuid "00000000-0000-0000-0000-000000000001")))\n'
+).encode()
+_UTF8_BOM = b"\xef\xbb\xbf"
+_DRU_VERSION = re.compile(r"\(version\s+\d+\s*\)")
+_DRU_ROOT = "(rules "
+_ISOLATION_PROBE_CAP = 12
 
 
 def _is_gap(value: Any) -> bool:
@@ -424,7 +444,13 @@ def _copper_items(pcb: PCB) -> dict[str, dict]:
     return items
 
 
-def _physical(report: dict, pcb: PCB, *, nominal_widths: dict[str, float] | None = None) -> dict:
+def _physical(
+    report: dict,
+    pcb: PCB,
+    *,
+    nominal_widths: dict[str, float] | None = None,
+    custom_rules_error: str | None = None,
+) -> dict:
     items = _copper_items(pcb)
     straight = {seg.uuid: seg for seg in pcb.segments if seg.uuid}
     findings = []
@@ -456,7 +482,7 @@ def _physical(report: dict, pcb: PCB, *, nominal_widths: dict[str, float] | None
         r["key"] for r in report.get("ignored_checks", []) if r["key"] in _COPPER_CHECKS
     )
     physical = {
-        "passed": not findings and not ignored and not unmodelled,
+        "passed": not findings and not ignored and not unmodelled and custom_rules_error is None,
         "unmodelled_native_types": dict(sorted(unmodelled.items())),
         "findings": findings,
         "ignored_copper_checks": ignored,
@@ -479,6 +505,8 @@ def _physical(report: dict, pcb: PCB, *, nominal_widths: dict[str, float] | None
             v for v in report["violations"] if v["type"] == "solder_mask_bridge"
         ],
     }
+    if custom_rules_error is not None:
+        physical["custom_rules_error"] = custom_rules_error
     if nominal_widths is not None and findings:
         if groups := channel_deficit_groups(pcb, findings, nominal_widths):
             physical["finding_groups"] = groups
@@ -817,6 +845,153 @@ def _gap_gate_failed(block: dict) -> bool:
     )
 
 
+class _RuleCompileProbe:
+    """Whether the evidence toolchain's native rule engine loads a ``.kicad_dru``.
+
+    ``kicad-cli pcb drc`` discards a rules file it cannot compile without a
+    message and screens the ``.kicad_pro`` rules alone (Issue #11448).  The
+    probe appends a canary rule to a private copy of the file, stages it beside
+    a one-track board under a default project, and reports the file loaded only
+    when that rule's assertion failure appears in the native report.
+    """
+
+    def __init__(self, directory: Path, kicad_cli: Path) -> None:
+        self.directory = directory
+        self.kicad_cli = kicad_cli
+        self.board = directory / "probe.kicad_pcb"
+        self.rules = directory / "probe.kicad_dru"
+        self.report = directory / "probe-drc.json"
+        self.runs = 0
+        self.failure: str | None = None
+        directory.mkdir()
+        self.board.write_bytes(_CANARY_BOARD_BYTES)
+        (directory / "probe.kicad_pro").write_text("{}")
+
+    def loads(self, dru_bytes: bytes) -> bool | None:
+        """Whether KiCad loaded ``dru_bytes``; ``None`` when the probe itself failed."""
+        from kicad_tools.cli.runner import run_drc
+
+        self.failure = None
+        self.rules.write_bytes(dru_bytes + b"\n" + _CANARY_RULE_BYTES)
+        self.runs += 1
+        result = run_drc(
+            self.board,
+            self.report,
+            schematic_parity=False,
+            kicad_cli=self.kicad_cli,
+            all_track_errors=True,
+        )
+        if not result.success:
+            self.failure = f"the compile probe could not run: {result.stderr or result.stdout}"
+            return None
+        try:
+            report = json.loads(self.report.read_bytes())
+        except (OSError, ValueError) as exc:
+            self.failure = f"the compile probe report is unreadable ({type(exc).__name__}: {exc})"
+            return None
+        rows = report.get("violations") if isinstance(report, dict) else None
+        return any(
+            isinstance(row, dict)
+            and row.get("type") == "assertion_failure"
+            and f"rule '{_CANARY_RULE}'" in str(row.get("description") or "")
+            for row in rows or []
+        )
+
+
+def _static_dru_findings(staged: Path, data: bytes) -> list[str]:
+    """What the static ``.kicad_dru`` checks can name in a file KiCad did not load."""
+    from kicad_tools.manufacturers.dru_generator import lint_dru_for_kicad_loadability
+    from kicad_tools.router.board_clearance_rules import parse_dru
+
+    findings = []
+    if data.startswith(_UTF8_BOM):
+        findings.append("it starts with a UTF-8 byte-order mark")
+    text = data.decode("utf-8", errors="replace")
+    if not _DRU_VERSION.search(text):
+        findings.append("it has no (version N) header")
+    findings.extend(lint_dru_for_kicad_loadability(text))
+    if (error := parse_dru(staged)[1]) is not None:
+        findings.append(error)
+    return findings
+
+
+def _isolate_rejected_rule(probe: _RuleCompileProbe, data: bytes) -> str | None:
+    """The name of the one top-level rule that stops KiCad loading ``data``, if bisected out.
+
+    Static checks have already passed, so the text parses.  The header alone
+    must load, every half is probed under a fresh ``(version 1)`` header, and
+    the survivor is confirmed alone; anything inconsistent gives ``None``.
+    """
+    from kicad_tools.sexp import parse_string, source_span
+
+    text = data.decode("utf-8", errors="replace")
+    tree = parse_string(_DRU_ROOT + text + ")")
+    offset = len(_DRU_ROOT)
+    rules: list[tuple[str, str]] = []
+    for node in tree.find_all("rule"):
+        span = source_span(node)
+        if span is not None:
+            atoms = node.get_atoms()
+            rules.append(
+                (str(atoms[0]) if atoms else "", text[span[0] - offset : span[1] - offset])
+            )
+    if not rules or probe.runs >= _ISOLATION_PROBE_CAP:
+        return None
+
+    def loads(subset: list[tuple[str, str]]) -> bool | None:
+        return probe.loads(b"(version 1)\n" + "".join(form for _, form in subset).encode())
+
+    if loads([]) is not True:
+        return None
+    low, high = 0, len(rules)
+    while high - low > 1 and probe.runs < _ISOLATION_PROBE_CAP:
+        middle = (low + high) // 2
+        verdict = loads(rules[low:middle])
+        if verdict is None:
+            return None
+        if verdict:
+            low = middle
+        else:
+            high = middle
+    if high - low != 1 or probe.runs >= _ISOLATION_PROBE_CAP:
+        return None
+    return rules[low][0] if loads(rules[low:high]) is False else None
+
+
+def _explain_rejected_dru(probe: _RuleCompileProbe, path: Path, data: bytes) -> str:
+    """Why KiCad loaded none of the ``.kicad_dru`` at *path*."""
+    staged = probe.directory / "staged.kicad_dru"
+    staged.write_bytes(data)
+    findings = _static_dru_findings(staged, data)
+    if not findings:
+        rule = _isolate_rejected_rule(probe, data)
+        findings = [
+            f"rule {rule!r} does not compile"
+            if rule
+            else "no single rule could be isolated as the cause"
+        ]
+    return (
+        f"KiCad discarded {path.name} without loading any of its custom rules "
+        f"({'; '.join(findings)}), so only the .kicad_pro rules applied"
+    )
+
+
+def _verify_custom_rules(
+    directory: Path, path: Path, data: bytes, kicad_cli: Path
+) -> dict[str, Any]:
+    """Receipt block proving the native rule engine loaded the ``.kicad_dru`` at *path*."""
+    probe = _RuleCompileProbe(directory, kicad_cli)
+    record: dict[str, Any] = {
+        "status": "compiled",
+        "file": str(path),
+        "sha256": hashlib.sha256(data).hexdigest(),
+    }
+    if probe.loads(data) is not True:
+        record["status"] = "failed"
+        record["error"] = probe.failure or _explain_rejected_dru(probe, path, data)
+    return record
+
+
 def screen(
     pcb_path: Path,
     manufacturer: str,
@@ -873,6 +1048,13 @@ def screen(
     with tempfile.TemporaryDirectory(prefix="kct-finished-width-") as temp:
         base = Path(temp).resolve()
         with evidence_toolchain([base]) as tool:
+            dru = next((path for path in rules if path.suffix == ".kicad_dru"), None)
+            custom_rules: dict[str, Any] = {"status": "not_supplied"}
+            if dru is not None:
+                custom_rules = _verify_custom_rules(
+                    base / "kct-dru-probe", dru, rules[dru], Path(tool.kicad_cli)
+                )
+            rejected = custom_rules.get("error")
             staged: list[tuple[str, str, dict[str, Any] | None, bool]] = [
                 (name, artwork, {"tolerance": tolerance, "fallback": fallback}, False)
                 for name, artwork, tolerance, fallback in (declared["lower"] if declared else [])
@@ -908,6 +1090,7 @@ def screen(
                         json.loads(native_path.read_bytes()),
                         pcb,
                         nominal_widths=nominal_widths if name == "upper" else None,
+                        custom_rules_error=rejected,
                     )
                     voltages = voltage_states(
                         pcb,
@@ -968,7 +1151,7 @@ def screen(
     model: dict[str, Any] = {
         "varied": "Finished width of routed segments and arcs about their authored centerlines, rounded upward to 1 nm.",
         "fixed": "Pads, vias, copper graphics, saved zone fills and mask apertures retain their artwork geometry.",
-        "physical_scope": "Copper shorts and spacing under KiCad project rules and exclusions. Opens, mask bridges and native dangling-via observations are reported separately. The absence of a via warning alone does not establish a layer connection. Negative signed track gaps measure straight-track overlap. Each case's copper_gap block censuses the open slits on the unioned per-layer copper with check_physical_copper_gap, net-independent and including zone fills, scanned below scan_threshold_mm, the larger of the two order thresholds. artwork_gap measures the nominal artwork against min_artwork_gap_mm, the fabricator's submitted-artwork minimum, and gates the nominal case only. finished_gap_observed lists upper-case same-net gaps below that artwork minimum and never gates. finished_gap_requirement measures the upper geometry against min_finished_gap_mm, an independently confirmed minimum finished gap, and gates the upper case only. Both thresholds are order fields sharing the order's provenance; without them copper_gap is not_supplied.",
+        "physical_scope": "Copper shorts and spacing under KiCad project rules and exclusions. A staged .kicad_dru is screened only after KiCad's native rule engine is verified to load it; one KiCad discards fails the screen (custom_rules) instead of leaving the .kicad_pro rules to screen alone. Opens, mask bridges and native dangling-via observations are reported separately. The absence of a via warning alone does not establish a layer connection. Negative signed track gaps measure straight-track overlap. Each case's copper_gap block censuses the open slits on the unioned per-layer copper with check_physical_copper_gap, net-independent and including zone fills, scanned below scan_threshold_mm, the larger of the two order thresholds. artwork_gap measures the nominal artwork against min_artwork_gap_mm, the fabricator's submitted-artwork minimum, and gates the nominal case only. finished_gap_observed lists upper-case same-net gaps below that artwork minimum and never gates. finished_gap_requirement measures the upper geometry against min_finished_gap_mm, an independently confirmed minimum finished gap, and gates the upper case only. Both thresholds are order fields sharing the order's provenance; without them copper_gap is not_supplied.",
         "voltage_scope": "Selected conductor pairs in each declared state, using the creepage census surface and cross-face model.",
         "outside_scope": [
             "pad etch",
@@ -1000,6 +1183,7 @@ def screen(
         "rule_context_sha256": {
             str(path): hashlib.sha256(data).hexdigest() for path, data in rules.items()
         },
+        "custom_rules": custom_rules,
         "model": model,
         "tracks": widths,
     }
@@ -1106,7 +1290,7 @@ def screen(
             "lower-width ampacity; the lower geometry re-resolves declared current paths only",
         ]
     receipt["cases"] = audit
-    receipt["passed"] = all(case["passed"] for case in audit.values())
+    receipt["passed"] = rejected is None and all(case["passed"] for case in audit.values())
     if upper_board is not None:
         # Publish complete bytes in one operation, preserving a racing writer or input alias.
         with tempfile.TemporaryDirectory(dir=upper_board.parent) as output_stage:

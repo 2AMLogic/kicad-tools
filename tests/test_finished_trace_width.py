@@ -1,5 +1,6 @@
 """Upper etch tolerance about the artwork centerlines (Issue #10809)."""
 
+import hashlib
 import json
 from itertools import combinations
 from uuid import UUID
@@ -1449,3 +1450,412 @@ def test_finished_width_keeps_the_interior_slot_distinct_at_the_upper_width(
     assert block["witness"]["point_b_mm"][0] == 0.2  # board-relative: x = 100.2 on the sheet
     assert row["pass"] is (artwork >= 2.0 and passes)
     assert receipt["passed"] is (artwork >= 2.0 and passes)
+
+
+# --- Custom-rule compilation probe (Issue #11448) --------------------------------
+
+_CLEARANCE_DRU = (
+    '(version 1)\n(rule "Independent clearance"\n'
+    "  (condition \"A.NetName == 'SIG1' && B.NetName == 'SIG2'\")\n"
+    "  (constraint clearance (min 1.60mm)))\n"
+)
+_BAD_PROPERTY_RULE = (
+    '(rule "Bad property"\n'
+    "  (condition \"B.Type == 'Track' && B.Track_Width > 2.0mm\")\n"
+    "  (constraint clearance (min 2.0mm)))\n"
+)
+
+
+def clearance_rule_board():
+    """The issue's SIG1/SIG2 fixture: two 0.30 mm F.Cu tracks 1.00 mm apart on test pads."""
+    items = []
+    for net, name in ((1, "SIG1"), (2, "SIG2")):
+        y = 20 + net - 1
+        for i, x in enumerate((10, 24)):
+            items.append(
+                f'(footprint "TestPoint" (layer "F.Cu") (at {x} {y}) '
+                f'(uuid "{UUID(int=0x500 + net * 10 + i)}") '
+                f'(property "Reference" "TP{net}{i}" (at 0 0) (layer "F.Fab")) '
+                f'(pad "1" smd circle (at 0 0) (size 0.48 0.48) (layers "F.Cu" "F.Mask") '
+                f'(net {net} "{name}") (uuid "{UUID(int=0x600 + net * 10 + i)}")))'
+            )
+        items.append(
+            f'(segment (start 10 {y}) (end 24 {y}) (width 0.30) (layer "F.Cu") (net {net}) '
+            f'(uuid "{UUID(int=0x700 + net)}"))'
+        )
+    return (
+        '(kicad_pcb (version 20240108) (generator "pcbnew") (general (thickness 1.6)) '
+        '(paper "A4") (layers (0 "F.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user)) '
+        '(setup (pad_to_mask_clearance 0)) (net 0 "") (net 1 "SIG1") (net 2 "SIG2") '
+        "(gr_rect (start 5 15) (end 29 26) (stroke (width 0.05) (type default)) "
+        '(fill none) (layer "Edge.Cuts"))\n' + "\n".join(items) + "\n)"
+    )
+
+
+def stub_rule_compilation(monkeypatch, loads, violations=(), probe_failure=None):
+    """Stage DRC without kicad-cli, modelling KiCad's silent ``.kicad_dru`` rejection.
+
+    ``loads(rules_text)`` decides, for each run on the canary board, whether the
+    fake native rule engine loaded the staged rules; when it did, the canary
+    rule's assertion failure is reported.  Other boards get *violations*.  With
+    *probe_failure*, every canary-board run fails with that stderr.  Returns
+    ``(probe_runs, screen_runs)``, the boards each kind of DRC ran on.
+    """
+    import contextlib
+    from pathlib import Path
+    from types import SimpleNamespace
+
+    from kicad_tools.cli import kicad_toolchain, runner
+    from kicad_tools.creepage import finished_width
+
+    probe_runs, screen_runs = [], []
+
+    @contextlib.contextmanager
+    def toolchain(_roots):
+        yield SimpleNamespace(kicad_cli="kicad-cli", version="test")
+
+    def drc(stage, out, **_):
+        stage = Path(stage)
+        if stage.read_bytes() == finished_width._CANARY_BOARD_BYTES:
+            probe_runs.append(stage)
+            if probe_failure is not None:
+                return SimpleNamespace(success=False, stderr=probe_failure)
+            fired = loads(stage.with_suffix(".kicad_dru").read_text())
+            canary = (
+                [
+                    {
+                        "type": "assertion_failure",
+                        "description": f"Assertion failure (rule '{finished_width._CANARY_RULE}')",
+                        "items": [],
+                    }
+                ]
+                if fired
+                else []
+            )
+            out.write_text(
+                json.dumps({"violations": canary, "unconnected_items": [], "ignored_checks": []})
+            )
+            return SimpleNamespace(success=True)
+        screen_runs.append(stage)
+        out.write_text(
+            json.dumps(
+                {"violations": list(violations), "unconnected_items": [], "ignored_checks": []}
+            )
+        )
+        return SimpleNamespace(success=True)
+
+    monkeypatch.setattr(kicad_toolchain, "evidence_toolchain", toolchain)
+    monkeypatch.setattr(runner, "run_drc", drc)
+    return probe_runs, screen_runs
+
+
+def _screen_with_rules(tmp_path, monkeypatch, dru, loads):
+    from kicad_tools.creepage.finished_width import screen
+
+    runs = stub_rule_compilation(monkeypatch, loads)
+    (tmp_path / "board.kicad_pcb").write_text(board_text())
+    (tmp_path / "board.kicad_pro").write_text("{}")
+    (tmp_path / "board.kicad_dru").write_bytes(dru.encode())
+    receipt = screen(tmp_path / "board.kicad_pcb", "jlcpcb", None, {}, [], allow_default_rules=True)
+    return receipt, runs
+
+
+def test_discarded_dru_fails_every_case_and_names_the_rejected_rule(tmp_path, monkeypatch):
+    receipt, (probes, screened) = _screen_with_rules(
+        tmp_path,
+        monkeypatch,
+        _CLEARANCE_DRU + _BAD_PROPERTY_RULE,
+        lambda text: "Track_Width" not in text,
+    )
+    dru = tmp_path / "board.kicad_dru"
+    rules = receipt["custom_rules"]
+    assert rules == {
+        "status": "failed",
+        "file": str(dru),
+        "sha256": hashlib.sha256(dru.read_bytes()).hexdigest(),
+        "error": (
+            "KiCad discarded board.kicad_dru without loading any of its custom rules "
+            "(rule 'Bad property' does not compile), so only the .kicad_pro rules applied"
+        ),
+    }
+    assert rules["sha256"] == receipt["rule_context_sha256"][str(dru)]
+    assert receipt["passed"] is False
+    assert [stage.parent.name for stage in screened] == ["nominal", "upper"]
+    for case in ("nominal", "upper"):
+        physical = receipt["cases"][case]["physical"]
+        assert receipt["cases"][case]["passed"] is False
+        assert physical["passed"] is False
+        assert physical["findings"] == []
+        assert physical["custom_rules_error"] == rules["error"]
+    assert "custom_rules" in receipt["model"]["physical_scope"]
+    assert 2 <= len(probes) <= 4
+
+
+def test_compiled_dru_is_recorded_and_the_screen_is_unchanged(tmp_path, monkeypatch):
+    receipt, (probes, screened) = _screen_with_rules(
+        tmp_path, monkeypatch, _CLEARANCE_DRU, lambda text: True
+    )
+    dru = tmp_path / "board.kicad_dru"
+    assert receipt["custom_rules"] == {
+        "status": "compiled",
+        "file": str(dru),
+        "sha256": hashlib.sha256(dru.read_bytes()).hexdigest(),
+    }
+    assert receipt["passed"] is True
+    assert len(probes) == 1
+    assert [stage.parent.name for stage in screened] == ["nominal", "upper"]
+    assert all(
+        "custom_rules_error" not in receipt["cases"][case]["physical"]
+        for case in ("nominal", "upper")
+    )
+
+
+def test_no_staged_dru_runs_no_probe(tmp_path, monkeypatch):
+    from kicad_tools.creepage.finished_width import screen
+
+    probes, screened = stub_rule_compilation(monkeypatch, lambda text: False)
+    (tmp_path / "board.kicad_pcb").write_text(board_text())
+    (tmp_path / "board.kicad_pro").write_text("{}")
+    receipt = screen(tmp_path / "board.kicad_pcb", "jlcpcb", None, {}, [])
+    assert receipt["custom_rules"] == {"status": "not_supplied"}
+    assert receipt["passed"] is True
+    assert probes == []
+    assert [stage.parent.name for stage in screened] == ["nominal", "upper"]
+
+
+@pytest.mark.parametrize(
+    ("dru", "loads", "finding"),
+    [
+        (
+            "\ufeff" + _CLEARANCE_DRU,
+            lambda text: not text.startswith("\ufeff"),
+            "it starts with a UTF-8 byte-order mark",
+        ),
+        (
+            _CLEARANCE_DRU.replace("(version 1)\n", ""),
+            lambda text: "(version" in text,
+            "it has no (version N) header",
+        ),
+        (
+            _CLEARANCE_DRU + '; a note\n(rule "C" (constraint clearance (min 0.3mm)))\n',
+            lambda text: ";" not in text,
+            "line 5: ';' comment",
+        ),
+        (
+            _CLEARANCE_DRU
+            + '(rule "C" (condition "A.NetName =~ /x/") (constraint clearance (min 1mm)))\n',
+            lambda text: "=~" not in text,
+            "line 5: '=~ /regex/' condition",
+        ),
+        (
+            _CLEARANCE_DRU
+            + '(rule "C" (condition "A.NetName == \'x\'") (constraint clearance (min 1mm))\n',
+            lambda text: text.count("(") == text.count(")"),
+            "it does not parse",
+        ),
+        (
+            _CLEARANCE_DRU + '(rule "C" (constraint bogus (min 1mm)))\n',
+            lambda text: "bogus" not in text,
+            "rule 'C' has an unknown constraint 'bogus'",
+        ),
+        (
+            _CLEARANCE_DRU + '(rule "C" (constraint clearance (min 1mm)) (severity whatever))\n',
+            lambda text: "whatever" not in text,
+            "rule 'C' has an unknown severity 'whatever'",
+        ),
+    ],
+    ids=[
+        "bom",
+        "no-version",
+        "semicolon-comment",
+        "regex-condition",
+        "syntax-error",
+        "unknown-constraint",
+        "unknown-severity",
+    ],
+)
+def test_statically_diagnosable_rejection_names_the_finding_without_bisecting(
+    tmp_path, monkeypatch, dru, loads, finding
+):
+    receipt, (probes, _) = _screen_with_rules(tmp_path, monkeypatch, dru, loads)
+    rules = receipt["custom_rules"]
+    assert rules["status"] == "failed"
+    assert rules["error"].startswith(
+        "KiCad discarded board.kicad_dru without loading any of its custom rules ("
+    )
+    assert finding in rules["error"]
+    assert len(probes) == 1
+    assert receipt["passed"] is False
+
+
+def test_rejected_rule_is_bisected_out_of_a_long_file_within_the_probe_cap(tmp_path, monkeypatch):
+    from kicad_tools.creepage import finished_width
+
+    filler = "".join(
+        f'(rule "R{i}" (condition "A.NetName == \'n{i}\'") '
+        f"(constraint clearance (min 0.{i % 9 + 1}mm)))\n"
+        for i in range(24)
+    )
+    receipt, (probes, _) = _screen_with_rules(
+        tmp_path,
+        monkeypatch,
+        "(version 1)\n" + filler + _BAD_PROPERTY_RULE,
+        lambda text: "Track_Width" not in text,
+    )
+    assert receipt["custom_rules"]["status"] == "failed"
+    assert "(rule 'Bad property' does not compile)" in receipt["custom_rules"]["error"]
+    assert 5 <= len(probes) <= finished_width._ISOLATION_PROBE_CAP
+
+
+@pytest.mark.parametrize(
+    ("dru", "loads"),
+    [
+        (
+            '(rule "L" (constraint clearance (min 0.3mm)))\n(version 1)\n',
+            lambda text: text.startswith("(version"),
+        ),
+        (_CLEARANCE_DRU + _BAD_PROPERTY_RULE, lambda text: text.count("(rule") < 3),
+    ],
+    ids=["misplaced-version-header", "rules-rejected-only-together"],
+)
+def test_rejection_no_single_rule_explains_is_reported_without_a_rule_name(
+    tmp_path, monkeypatch, dru, loads
+):
+    receipt, (probes, _) = _screen_with_rules(tmp_path, monkeypatch, dru, loads)
+    rules = receipt["custom_rules"]
+    assert rules["status"] == "failed"
+    assert "(no single rule could be isolated as the cause)" in rules["error"]
+    assert receipt["passed"] is False
+    assert receipt["cases"]["upper"]["physical"]["passed"] is False
+    assert len(probes) <= 5
+
+
+def test_isolation_stops_at_the_probe_cap_on_an_unnarrowable_file(tmp_path, monkeypatch):
+    from kicad_tools.creepage import finished_width
+
+    filler = "".join(
+        f'(rule "R{i}" (condition "A.NetName == \'n{i}\'") (constraint clearance (min 0.3mm)))\n'
+        for i in range(2000)
+    )
+    receipt, (probes, _) = _screen_with_rules(
+        tmp_path,
+        monkeypatch,
+        "(version 1)\n" + filler + _BAD_PROPERTY_RULE,
+        lambda text: "Track_Width" not in text,
+    )
+    assert receipt["custom_rules"]["status"] == "failed"
+    assert "(no single rule could be isolated as the cause)" in receipt["custom_rules"]["error"]
+    assert len(probes) == finished_width._ISOLATION_PROBE_CAP
+
+
+def test_probe_that_cannot_run_fails_closed_and_keeps_the_native_screen(tmp_path, monkeypatch):
+    from kicad_tools.creepage.finished_width import screen
+
+    probes, screened = stub_rule_compilation(
+        monkeypatch, lambda text: True, probe_failure="docker: daemon is not running"
+    )
+    (tmp_path / "board.kicad_pcb").write_text(board_text())
+    (tmp_path / "board.kicad_dru").write_text(_CLEARANCE_DRU)
+    receipt = screen(tmp_path / "board.kicad_pcb", "jlcpcb", None, {}, [], allow_default_rules=True)
+    assert receipt["custom_rules"] == {
+        "status": "failed",
+        "file": str(tmp_path / "board.kicad_dru"),
+        "sha256": hashlib.sha256(_CLEARANCE_DRU.encode()).hexdigest(),
+        "error": "the compile probe could not run: docker: daemon is not running",
+    }
+    assert receipt["passed"] is False
+    assert len(probes) == 1
+    assert [stage.parent.name for stage in screened] == ["nominal", "upper"]
+
+
+def test_physical_fails_closed_on_a_custom_rules_error(tmp_path):
+    from kicad_tools.creepage.finished_width import _physical
+    from kicad_tools.schema.pcb import PCB
+
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    clean = {"violations": [], "unconnected_items": [], "ignored_checks": []}
+    assert _physical(clean, PCB.load(board))["passed"]
+    gated = _physical(clean, PCB.load(board), custom_rules_error="KiCad discarded x")
+    assert gated["passed"] is False
+    assert gated["custom_rules_error"] == "KiCad discarded x"
+
+
+def test_cli_exits_one_when_kicad_discarded_the_staged_dru(tmp_path, monkeypatch, capsys):
+    from kicad_tools.cli import main
+
+    stub_rule_compilation(monkeypatch, lambda text: "Track_Width" not in text)
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(board_text())
+    board.with_suffix(".kicad_dru").write_text(_CLEARANCE_DRU + _BAD_PROPERTY_RULE)
+    rc = main(["finished-width", str(board), "--allow-default-rules"])
+    output = capsys.readouterr()
+    assert rc == 1, output.stderr
+    data = json.loads(output.out)
+    assert data["passed"] is False
+    assert data["custom_rules"]["status"] == "failed"
+    assert "rule 'Bad property'" in data["custom_rules"]["error"]
+
+
+@pytest.mark.parametrize(
+    ("dru", "compiled"),
+    [(_CLEARANCE_DRU, True), (_CLEARANCE_DRU + _BAD_PROPERTY_RULE, False)],
+    ids=["valid-control", "bad-property"],
+)
+def test_native_custom_rule_compile_probe_gates_the_clearance_screen(
+    dru, compiled, tmp_path, capsys
+):
+    from kicad_tools.cli import main
+    from kicad_tools.cli.kicad_toolchain import (
+        PINNED_KICAD_VERSION,
+        docker_fallback_enabled,
+        version_number,
+    )
+    from kicad_tools.cli.runner import get_kicad_version
+
+    if (
+        not docker_fallback_enabled()
+        and version_number(get_kicad_version()) != PINNED_KICAD_VERSION
+    ):
+        pytest.skip("native comparison requires the pinned KiCad release")
+    board = tmp_path / "sample.kicad_pcb"
+    board.write_text(clearance_rule_board())
+    project = tmp_path / "sample.kicad_pro"
+    project.write_text(
+        json.dumps({"board": {"design_settings": {"rules": {"min_clearance": 0.15}}}})
+    )
+    project.with_suffix(".kicad_dru").write_text(dru)
+    inputs = {p.name: p.read_bytes() for p in tmp_path.iterdir()}
+    rc = main(["finished-width", str(board), "--project", str(project), "--mfr", "jlcpcb"])
+    output = capsys.readouterr()
+    data = json.loads(output.out)
+    rules = data["custom_rules"]
+    assert rules["file"] == str(project.with_suffix(".kicad_dru"))
+    assert rules["sha256"] == hashlib.sha256(dru.encode()).hexdigest()
+    assert rc == 1, output.stderr
+    assert data["passed"] is False
+    nominal, upper = data["cases"]["nominal"], data["cases"]["upper"]
+    if compiled:
+        assert rules == {
+            "status": "compiled",
+            "file": str(project.with_suffix(".kicad_dru")),
+            "sha256": hashlib.sha256(dru.encode()).hexdigest(),
+        }
+        for case, track_gap in ((nominal, 0.70), (upper, 0.64)):
+            findings = case["physical"]["findings"]
+            assert case["passed"] is False
+            assert {f["type"] for f in findings} == {"clearance"}
+            assert {f["required_clearance_mm"] for f in findings} == {1.6}
+            assert any(f["measured_gap_mm"] == pytest.approx(track_gap) for f in findings)
+            assert all("rule 'Independent clearance'" in f["description"] for f in findings)
+            assert "custom_rules_error" not in case["physical"]
+    else:
+        assert rules["status"] == "failed"
+        assert "(rule 'Bad property' does not compile)" in rules["error"]
+        assert "sample.kicad_dru" in rules["error"]
+        for case in (nominal, upper):
+            assert case["passed"] is False
+            assert case["physical"]["passed"] is False
+            assert case["physical"]["findings"] == []
+            assert case["physical"]["custom_rules_error"] == rules["error"]
+    assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == inputs
