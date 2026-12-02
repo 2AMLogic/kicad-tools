@@ -2761,7 +2761,10 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=(),
             "net": item["net"],
             "margin_mm": item["margin_mm"],
             "margin_source": item.get("margin_source", "native effective expansion"),
-            "layers_wkt": {layer: shape.wkt for layer, shape in item["layers_geometry"].items()},
+            "layers_wkt": {
+                layer: geometry.exported.geometry_wkt(shape)
+                for layer, shape in item["layers_geometry"].items()
+            },
         }
         for identity, item in geometry.objects.items()
     }

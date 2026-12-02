@@ -242,6 +242,44 @@ def unqualified_native_version_reason(native_version: str) -> str:
     )
 
 
+def _bind_receipt_tools(exported, object_reader, command, timeout):
+    """Record the executing KiCad binaries, independent of the local/Docker transport."""
+    from kicad_tools.cli.kicad_toolchain import (
+        docker_image,
+        pinned_kicad_image,
+        portable_native_command,
+    )
+    from kicad_tools.cli.runner import find_kicad_cli
+
+    native = portable_native_command(command)
+    bundled = native[:2] == ["docker", "run"]
+    cli = "" if bundled else str(find_kicad_cli() or "")
+    probe = Path(__file__).with_name("_native_mask_fingerprint.py")
+    run = subprocess.run(
+        [*command, "-", cli],
+        input=probe.read_text(),
+        capture_output=True,
+        text=True,
+        check=True,
+        timeout=timeout,
+    )
+    fingerprints = json.loads(run.stdout)
+    identity = exported.export_identity
+    previous = identity.get("command_file_sha256")
+    if previous is not None and previous != fingerprints["cli"]:
+        raise ValueError("The fingerprinted KiCad executable differs from the mask plotter")
+    identity["command"] = [identity["command"][-1]]
+    # Insert executable fingerprints in the same order for both launchers.
+    identity.pop("command_file_sha256", None)
+    identity["command_file_sha256"] = fingerprints["cli"]
+    identity["evidence_reference_image"] = docker_image() if bundled else pinned_kicad_image()
+    identity["evidence_wkt_decimal_places_mm"] = 12
+    object_reader["native_python_command"] = [native[-1]]
+    object_reader["python_sha256"] = fingerprints["python"]
+    object_reader["pcbnew_sha256"] = fingerprints["pcbnew"]
+    object_reader["pcbnew_extension_sha256"] = fingerprints["pcbnew_extension"]
+
+
 def inspect_attributed_mask_geometry(
     path,
     *,
@@ -251,6 +289,7 @@ def inspect_attributed_mask_geometry(
     artifact_dir=None,
     scratch_dir=None,
     gerber_source_date_epoch=None,
+    portable_receipt=False,
 ):
     """Capture one source set and read UUID polygons without editing that board.
 
@@ -323,6 +362,11 @@ def inspect_attributed_mask_geometry(
             scratch_dir=scratch_dir,
             gerber_source_date_epoch=gerber_source_date_epoch,
         )
+        if portable_receipt:
+            # GEOS can enumerate identical rings and components differently
+            # across platforms. Normalize their order before measurements and
+            # opening inventory; this does not round or move any coordinates.
+            exported.layers = {name: shape.normalize() for name, shape in exported.layers.items()}
         result = AttributedMaskGeometry(exported)
         # Native export stderr is classified once, inside
         # inspect_exported_mask_geometry, so this caller inherits its
@@ -444,6 +488,8 @@ def inspect_attributed_mask_geometry(
             "max_error_mm_per_construction": data["max_error_mm"],
             "attribution": "native full-board object UUID; no neighbor removal",
         }
+        if portable_receipt:
+            _bind_receipt_tools(exported, result.provenance, command, options.timeout_seconds)
         for feature in inventory:
             identity = feature["source_uuid"]
             item = data["objects"].get(identity)
