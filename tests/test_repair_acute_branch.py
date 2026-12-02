@@ -24,10 +24,16 @@ from kicad_tools.validate.checker import DRCChecker
 from kicad_tools.validate.rules.redundant_copper import RedundantCopperRule
 from kicad_tools.validate.rules.sharp_trace_corner import SharpTraceCornerRule
 from kicad_tools.validate.violations import DRCViolation as Finding
+from tests.fixtures import board03_pre8900
 
 Point = tuple[float, float]
-BOARD_DIR = Path(__file__).resolve().parent.parent / "boards" / "03-usb-joystick"
-BOARD = BOARD_DIR / "output" / "usb_joystick_routed.kicad_pcb"
+SHIPPED = (
+    Path(__file__).resolve().parent.parent
+    / "boards"
+    / "03-usb-joystick"
+    / "output"
+    / "usb_joystick_routed.kicad_pcb"
+)
 
 
 @dataclass(frozen=True)
@@ -588,9 +594,12 @@ def test_veto_restores_the_tap_byte_for_byte_and_refuses_that_landing(tmp_path):
 
 
 def _board03(tmp_path: Path) -> tuple[Path, PCB]:
-    """The committed routed copper after ``kct pcb dedupe``, as readiness runs it."""
-    staged = tmp_path / "usb_joystick_routed.kicad_pcb"
-    staged.write_bytes(BOARD.read_bytes())
+    """The pre-reissue routed copper after ``kct pcb dedupe``, as readiness ran it.
+
+    The #8900 reissue applied this repair to the board, so the material is the
+    copper frozen in ``tests/fixtures/board03_pre8900.py``.
+    """
+    staged = board03_pre8900.extract(tmp_path, (board03_pre8900.ROUTED_NAME,))
     pcb = PCB.load(staged)
     pcb.dedupe_copper()
     pcb.save(staged)
@@ -690,3 +699,8 @@ def test_board03_veto_restores_the_copper_byte_for_byte(tmp_path):
     restored = tmp_path / "restored.kicad_pcb"
     repairer.save(restored)
     assert restored.read_bytes() == board.read_bytes()
+
+
+def test_board03_shipped_copper_has_no_sharp_corner():
+    """The #8900 reissue applied the repair: the committed board has none."""
+    assert _sharp(PCB.load(SHIPPED)) == []

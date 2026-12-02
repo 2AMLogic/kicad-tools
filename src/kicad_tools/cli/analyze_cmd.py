@@ -63,6 +63,10 @@ def main(argv: list[str] | None = None) -> int:
 
     add_reference_coverage_parser(subparsers)
 
+    from .loop_inductance import add_parser as add_loop_inductance_parser
+
+    add_loop_inductance_parser(subparsers)
+
     # Congestion subcommand
     congestion_parser = subparsers.add_parser(
         "congestion",
@@ -525,6 +529,11 @@ def main(argv: list[str] | None = None) -> int:
         from .reference_coverage import run
 
         return run(args)
+
+    if args.subcommand == "loop-inductance":
+        from .loop_inductance import run as run_loop_inductance
+
+        return run_loop_inductance(args)
 
     if args.subcommand == "congestion":
         return _run_congestion_analysis(args)

@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 import uuid as uuid_module
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -263,12 +264,14 @@ def inspect_exported_mask_geometry(
     native_command: Sequence[str] | None = None,
     artifact_dir: str | Path | None = None,
     scratch_dir: str | Path | None = None,
+    gerber_source_date_epoch: datetime | None = None,
 ) -> ExportedMaskGeometry:
     """Export immutable source copies and reconstruct full F/B mask and copper.
 
     ``native_command`` may be an executable or a pinned container invocation;
     the latter must mount the temporary directory at the same absolute path.
-    ``artifact_dir`` retains exact native outputs and the source-bound manifest.
+    ``artifact_dir`` retains the films used for the digests and the source-bound
+    manifest. An explicit epoch fixes the plot timestamps for reproducible receipts.
     No zone refill, source write, manufacturer policy or exposure waiver occurs.
     """
     from kicad_tools.cli.kicad_toolchain import is_docker_shim, portable_native_command
@@ -502,6 +505,10 @@ def inspect_exported_mask_geometry(
                     "reason": "Native export changed its staged source inputs",
                 }
             )
+        if gerber_source_date_epoch is not None and output.is_dir():
+            from kicad_tools.export.gerber import _normalize_gerber_timestamps
+
+            _normalize_gerber_timestamps(output, gerber_source_date_epoch)
         for layer in LAYERS:
             extension = {"F.Mask": ".gts", "B.Mask": ".gbs", "F.Cu": ".gtl", "B.Cu": ".gbl"}[layer]
             files = list(output.glob(f"*-{layer.replace('.', '_')}.gbr")) + list(
@@ -584,6 +591,7 @@ def inspect_exported_mask_geometry(
                     options=replace(options, standalone_sources=False),
                     native_command=native_command,
                     scratch_dir=scratch_dir,
+                    gerber_source_date_epoch=gerber_source_date_epoch,
                     artifact_dir=Path(artifact_dir) / "standalone" / identity
                     if artifact_dir
                     else None,

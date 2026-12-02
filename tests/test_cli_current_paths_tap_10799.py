@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from kicad_tools.physics.ampacity import width_for_current
+from kicad_tools.physics.ampacity import via_barrel_current_capacity, width_for_current
 from kicad_tools.router.current_paths import CurrentPathSpec, PathEndpoint
 
 RAIL_WIDTH_MM = 5.5
@@ -234,7 +234,14 @@ def _run_check(pcb: Path, sidecar: Path, tmp_path: Path) -> tuple[int, list[dict
         ]
     )
     data = json.loads(report.read_text())
-    return code, [v for v in data["violations"] if v.get("rule_id") == "path_ampacity"]
+    # Issue #11476: JLCPCB's average hole-wall copper adds one "minimum not
+    # guaranteed" warning per path with a layer change; these tests are about
+    # the tap verdicts, so that unrelated notice is left out.
+    return code, [
+        v
+        for v in data["violations"]
+        if v.get("rule_id") == "path_ampacity" and "is not guaranteed" not in v["message"]
+    ]
 
 
 def _probe(report: dict) -> dict:
@@ -463,11 +470,20 @@ class TestAmpacityCheck:
         sidecar = _write_sidecar(tmp_path / "cp.json", _probe_spec(continuous_a=2.0))
         assert _probe(_run_audit(pcb, sidecar))["branch_proof"]["takeoff"] == [60, 50]
         _, findings = _run_check(pcb, sidecar, tmp_path)
+        # Issue #11476: the barrel is judged at JLCPCB's -0.08 mm lower bore
+        # tolerance and 18 um average wall, so the 0.5 mm plated pad on the
+        # path now falls short of 2 A as well; this test is about the via.
         (via,) = [
-            v for v in findings if "BANK_PROBE" in v["items"] and "changes layer" in v["message"]
+            v
+            for v in findings
+            if "BANK_PROBE" in v["items"]
+            and "changes layer" in v["message"]
+            and "through 1 via(s)" in v["message"]
         ]
         assert via["location"] == [90, 50]
-        assert via["actual_value"] == pytest.approx(1.22, abs=0.01)
+        assert via["actual_value"] == pytest.approx(
+            via_barrel_current_capacity(0.2 - 0.08, plating_mm=0.018), abs=0.01
+        )
         assert via["required_value"] == 2.0
 
     def test_insufficient_arm_is_reported_as_that_arm(self, tmp_path: Path) -> None:
@@ -919,3 +935,85 @@ class TestOpposingProbesDoNotCancelOnOptionalArms:
         path.write_text(json.dumps(data))
         code, findings = _run_check(pcb, path, tmp_path)
         assert code == 2, findings
+
+
+@pytest.mark.parametrize(
+    ("start", "end_y", "back_rail", "back_land", "expected"),
+    [
+        pytest.param((25, 55), 51, True, None, "ambiguous", id="off-land"),
+        pytest.param((25, 55), 51, True, 14, "resolved", id="larger-back-land"),
+        pytest.param((50, 60), 51.5, True, None, "resolved", id="land-only"),
+        pytest.param((50, 60), 51.9, True, None, "resolved", id="separated"),
+        pytest.param((25, 55), 51, False, None, "resolved", id="other-layers"),
+    ],
+)
+@pytest.mark.parametrize("reverse", [False, True], ids=["into-terminal", "out-of-terminal"])
+def test_feed_stroke_at_parallel_rail_terminal(
+    tmp_path: Path,
+    start: tuple[int, int],
+    end_y: float,
+    back_rail: bool,
+    back_land: float | None,
+    expected: str,
+    reverse: bool,
+) -> None:
+    """A feed entering J.1 off centre can reach one rail before the terminal."""
+    layers = ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
+    stack = (
+        '(padstack (mode front_inner_back) (layer "Inner" (shape circle) (size 4 4)) '
+        f'(layer "B.Cu" (shape circle) (size {back_land} {back_land})))'
+        if back_land is not None
+        else ""
+    )
+    pads = [
+        f'(footprint "Test:Pad" (layer "F.Cu") (at {x} {y}) '
+        f'(fp_text reference "{ref}" (at 0 0) (layer "F.SilkS")) '
+        f'(pad "1" thru_hole circle (at 0 0) (size {size} {size}) '
+        f'(drill 0.5) (layers "*.Cu") (net 1 "P") {stack if ref == "J" else ""}))'
+        for ref, (x, y), size in [("A", (10, 50), 4), ("J", (50, 50), 4), ("S", start, 1)]
+    ]
+    rails = [
+        f'(segment (start 10 50) (end 50 50) (width 3) (layer "{layer}") (net 1))'
+        for layer in layers
+        if back_rail or layer != "B.Cu"
+    ]
+    feed = f'(segment (start {start[0]} {start[1]}) (end 50 {end_y}) (width 0.5) (layer "B.Cu") (net 1))'
+    pcb = tmp_path / "rail.kicad_pcb"
+    pcb.write_text(
+        '(kicad_pcb (version 20240108) (generator "test") '
+        '(layers (0 "F.Cu" signal) (1 "In1.Cu" signal) (2 "In2.Cu" signal) (31 "B.Cu" signal) (44 "Edge.Cuts" user)) '
+        "(gr_rect (start 5 40) (end 65 70) (stroke (width 0.1) (type default)) "
+        '(fill none) (layer "Edge.Cuts")) '
+        '(net 0 "") (net 1 "P")\n' + "\n".join([*pads, *rails, feed]) + ")\n"
+    )
+    sidecar = _write_sidecar(
+        tmp_path / "paths.json",
+        *(
+            {
+                "name": name,
+                "net": "P",
+                "source": {"ref": "J" if reverse else ref, "pad": "1"},
+                "sink": {"ref": ref if reverse else "J", "pad": "1"},
+                "continuous_a": 1,
+            }
+            for name, ref in [("feed", "S"), ("rail", "A")]
+        ),
+    )
+    report = _run_audit(pcb, sidecar)
+    result = next(row for row in report["resolutions"] if row["name"] == "feed")
+    assert result["status"] == expected, result
+    if expected == "ambiguous":
+        assert "parallel rail" in result["reason"]
+        assert "indeterminate" in result["reason"]
+        assert "J.1" in result["reason"]
+        witness = result["witness"]
+        assert witness["kind"] == "rail_contact"
+        assert witness["endpoint"] == "J.1"
+        assert witness["layer"] == "B.Cu"
+        x, y = witness["position"]
+        assert (x - 50) ** 2 + (y - 50) ** 2 > 2**2
+        assert 25 <= x <= 50 and 48.5 <= y <= 51.5
+        # The witness lies within the 0.5 mm feed as well as the 3 mm rail.
+        assert abs(4 * (x - 25) + 25 * (y - 55)) <= 0.25 * (25**2 + 4**2) ** 0.5
+    else:
+        assert not result.get("witness")

@@ -1418,3 +1418,44 @@ def test_native_drc_keeps_the_keepout_finding_across_centering(tmp_path: Path, b
     findings = _items_not_allowed(before, tmp_path / "before.json")
     assert len(findings) == 1 and "Track" in findings[0]
     assert _items_not_allowed(after, tmp_path / "after.json") == findings
+
+
+class TestSurfaceStripsSurviveCentering:
+    """Issue #11472: ``surface_strips`` name pads and a graphic, never a point."""
+
+    STRIPS = [
+        {
+            "layer": "B.Mask",
+            "graphic_uuid": "72aa04a6-05d0-4a28-beef-27e9b3a63731",
+            "pads": [{"ref": "Q2B", "pad": "3"}, {"ref": "Q2A", "pad": "3"}],
+        }
+    ]
+
+    def test_centering_a_board_keeps_the_strips_and_moves_only_the_wires(self, tmp_path: Path):
+        pcb = tmp_path / "board.kicad_pcb"
+        pcb.write_text(make_pcb())
+        record = sidecar_path(pcb)
+        record.write_text(render_sidecar(_wires(), self.STRIPS))
+
+        report = center_on_sheet(pcb)
+
+        assert report.dx_mm or report.dy_mm
+        data = json.loads(record.read_text())
+        assert data["surface_strips"] == self.STRIPS
+        assert data["wires"] == translate_sidecar_wires(_wires(), report.dx_mm, report.dy_mm)
+
+    def test_a_sidecar_without_strips_gains_none(self, tmp_path: Path):
+        pcb = _write_reinforced(tmp_path)
+        center_on_sheet(pcb)
+        assert "surface_strips" not in json.loads(sidecar_path(pcb).read_text())
+
+    def test_strip_only_sidecar_with_no_wires_is_carried(self, tmp_path: Path):
+        pcb = tmp_path / "board.kicad_pcb"
+        pcb.write_text(make_pcb())
+        sidecar_path(pcb).write_text(render_sidecar([], self.STRIPS))
+        center_on_sheet(pcb)
+        assert json.loads(sidecar_path(pcb).read_text()) == {
+            "version": 1,
+            "wires": [],
+            "surface_strips": self.STRIPS,
+        }

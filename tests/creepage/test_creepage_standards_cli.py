@@ -1204,3 +1204,225 @@ def test_pair_groups_reject_duplicate_keys(tmp_path, capsys, raw_json, key):
     assert rc == 1
     assert f"duplicate key {key!r}" in output.err
     assert not output.out
+
+
+# ---------------------------------------------------------------------------
+# Issue #11439: independent --rated-supply-voltage and --recurring-peak-voltage
+# ---------------------------------------------------------------------------
+
+
+def test_issue_11439_repro_fallback_vs_explicit_supply_and_peak(tmp_path, capsys):
+    source = board_two_pad_gap_source(2.0).replace('"HV_LINE"', '"N1"').replace('"SELV"', '"N2"')
+    pcb = _write(tmp_path, source)
+    vmap = _state(tmp_path, {"N1": 187, "N2": -120}, "peak.json")
+    base = [
+        "creepage",
+        str(pcb),
+        "--pair",
+        "N1",
+        "N2",
+        "--voltage-map",
+        vmap,
+        "--standard",
+        "iec60664",
+        "--pollution-degree",
+        "2",
+        "--material-group",
+        "IIIa",
+        "--format",
+        "json",
+    ]
+
+    # Default (no override flags): conservative fallback assumptions labelled.
+    rc_fb, fb = _json_run(base, capsys)
+    assert rc_fb == 1  # 2.0 mm gap < 3.2 mm creepage and 3.0 mm clearance
+    assert "rated_supply_voltage_v" not in fb
+    assert "recurring_peak_voltage_v" not in fb
+    pair_fb = fb["pairs"][0]
+    assert pair_fb["governing_voltage_v"] == pytest.approx(307.0)
+    assert pair_fb["required_creepage_mm"] == pytest.approx(3.2)
+    assert pair_fb["required_clearance_mm"] == pytest.approx(3.0)
+    clp_fb = pair_fb["provenance"]["clearance"]
+    assert clp_fb["rated_supply_basis"] == "pair_delta_v_fallback"
+    assert clp_fb["peak_basis"] == "rms_x_sqrt2_fallback"
+    assert clp_fb["rated_voltage_row_used_v"] == 600.0
+    assert clp_fb["impulse_withstand_voltage_v"] == 4000.0
+    assert clp_fb["peak_voltage_v"] == pytest.approx(307.0 * (2.0**0.5))
+
+    # Explicit 120 V RMS supply + 307 V recurring peak: clearance drops to 0.5 mm;
+    # creepage still keys on the pair's 307 V |dV| (3.2 mm).
+    rc_ex, ex = _json_run(
+        [*base, "--rated-supply-voltage", "120", "--recurring-peak-voltage", "307"],
+        capsys,
+    )
+    assert rc_ex == 1  # creepage 3.2 mm still > 2.0 mm gap, but clearance now passes
+    assert ex["rated_supply_voltage_v"] == pytest.approx(120.0)
+    assert ex["recurring_peak_voltage_v"] == pytest.approx(307.0)
+    pair_ex = ex["pairs"][0]
+    assert pair_ex["required_creepage_mm"] == pytest.approx(3.2)
+    assert pair_ex["required_clearance_mm"] == pytest.approx(0.5)
+    assert pair_ex["clearance_pass"] is True
+    assert pair_ex["creepage_pass"] is False
+    clp_ex = pair_ex["provenance"]["clearance"]
+    assert clp_ex["rated_supply_basis"] == "explicit"
+    assert clp_ex["peak_basis"] == "explicit"
+    assert clp_ex["rated_supply_voltage_v"] == pytest.approx(120.0)
+    assert clp_ex["rated_voltage_row_used_v"] == 150.0
+    assert clp_ex["impulse_withstand_voltage_v"] == 1500.0
+    assert clp_ex["peak_voltage_v"] == pytest.approx(307.0)
+    assert clp_ex["steady_state_row_used_v"] == 330.0
+
+    # Existing --overvoltage-category keeps selecting the Table F.1 column.
+    _, ex_ovc3 = _json_run(
+        [
+            *base,
+            "--rated-supply-voltage",
+            "120",
+            "--recurring-peak-voltage",
+            "307",
+            "--overvoltage-category",
+            "III",
+        ],
+        capsys,
+    )
+    clp_ovc3 = ex_ovc3["pairs"][0]["provenance"]["clearance"]
+    assert clp_ovc3["overvoltage_category"] == "III"
+    assert clp_ovc3["impulse_withstand_voltage_v"] == 2500.0
+    assert ex_ovc3["pairs"][0]["required_clearance_mm"] == pytest.approx(1.5)
+
+
+def test_two_basis_regression_independent_clearance_axes(tmp_path, capsys):
+    pcb = _write(tmp_path, board_two_pad_gap_source(4.0))
+    vmap = _state(tmp_path, {"HV_LINE": 307, "SELV": 0})
+    base = [
+        "creepage",
+        str(pcb),
+        "--voltage-map",
+        vmap,
+        "--standard",
+        "iec60664",
+        "--pollution-degree",
+        "2",
+        "--material-group",
+        "IIIa",
+        "--format",
+        "json",
+    ]
+
+    def cond_row(report):
+        return next(p for p in report["pairs"] if {p["net_a"], p["net_b"]} == {"HV_LINE", "SELV"})
+
+    _, baseline = _json_run(base, capsys)
+    _, low_peak = _json_run(
+        [*base, "--rated-supply-voltage", "120", "--recurring-peak-voltage", "307"],
+        capsys,
+    )
+    _, high_peak = _json_run(
+        [*base, "--rated-supply-voltage", "120", "--recurring-peak-voltage", "5000"],
+        capsys,
+    )
+    _, supply_only = _json_run([*base, "--rated-supply-voltage", "120"], capsys)
+
+    r_base = cond_row(baseline)
+    r_low = cond_row(low_peak)
+    r_high = cond_row(high_peak)
+    r_supply = cond_row(supply_only)
+
+    # Identical geometric witnesses and creepage across every voltage-basis run.
+    for row in (r_low, r_high, r_supply):
+        for geom_key in ("clearance_mm", "creepage_mm", "layer", "witness", "required_creepage_mm"):
+            assert row[geom_key] == r_base[geom_key]
+
+    # Varying --recurring-peak-voltage alone leaves rated_supply / impulse rows identical;
+    # only the steady-state row / governing component change.
+    c_low = r_low["provenance"]["clearance"]
+    c_high = r_high["provenance"]["clearance"]
+    for imp_key in (
+        "rated_supply_voltage_v",
+        "rated_supply_basis",
+        "rated_voltage_row_used_v",
+        "overvoltage_category",
+        "impulse_withstand_voltage_v",
+        "required_impulse_voltage_v",
+        "impulse_row_used_v",
+        "impulse_clearance_mm",
+    ):
+        assert c_low[imp_key] == c_high[imp_key]
+    assert c_low["steady_state_row_used_v"] == 330.0
+    assert c_high["steady_state_row_used_v"] == 5000.0
+    assert c_low["governing_component"] == "impulse"
+    assert c_high["governing_component"] == "steady-state"
+    assert r_low["required_clearance_mm"] == pytest.approx(0.5)
+    assert r_high["required_clearance_mm"] == pytest.approx(5.7)
+
+    # --rated-supply-voltage alone leaves the steady-state row unchanged vs baseline.
+    c_base = r_base["provenance"]["clearance"]
+    c_supply = r_supply["provenance"]["clearance"]
+    assert c_supply["rated_supply_basis"] == "explicit"
+    assert c_supply["peak_basis"] == "rms_x_sqrt2_fallback"
+    for steady_key in (
+        "peak_voltage_v",
+        "peak_basis",
+        "steady_state_factor",
+        "steady_state_voltage_v",
+        "steady_state_row_used_v",
+        "steady_state_clearance_mm",
+    ):
+        assert c_supply[steady_key] == c_base[steady_key]
+    assert c_supply["rated_voltage_row_used_v"] == 150.0
+    assert c_base["rated_voltage_row_used_v"] == 600.0
+
+
+def test_single_pass_working_voltage_supports_clearance_overrides_and_table(tmp_path, capsys):
+    pcb = _write(tmp_path, board_two_pad_gap_source(2.0))
+    ncm = _gap_hv_map_file(tmp_path)
+    rc = _run(
+        [
+            *_repro_argv(pcb, ncm),
+            "--rated-supply-voltage",
+            "120",
+            "--recurring-peak-voltage",
+            "2000",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert rc == 0  # 2.0 mm clears 1.25 mm creepage and 1.27 mm steady-state clearance
+    assert "Clearance voltage basis: rated supply = 120 V RMS, recurring peak = 2000 V peak" in out
+    assert "Derived required clearance: 1.270 mm" in out
+    assert "steady-state" in out
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        ["--rated-supply-voltage", "1200"],
+        ["--rated-supply-voltage", "0"],
+        ["--recurring-peak-voltage", "9000"],
+        ["--recurring-peak-voltage", "-50"],
+    ],
+)
+def test_explicit_clearance_override_out_of_range_fails_loud(tmp_path, capsys, extra):
+    # Even when all mapped pairs are at equal potential (dv == 0), an invalid
+    # global override on the CLI must fail loud instead of silently passing.
+    rc, cap = _run_map(tmp_path, capsys, {"L_MAINS": 90, "GND": 90}, extra=extra)
+    assert rc == 1
+    assert "standard-table lookup failed" in cap.err
+
+
+def test_clearance_overrides_require_standard(tmp_path, capsys):
+    pcb = _write(tmp_path, board_source(with_slot=False))
+    ncm = _hv_map_file(tmp_path)
+    rc = _run(
+        [
+            "creepage",
+            str(pcb),
+            "--net-class-map",
+            str(ncm),
+            "--min",
+            "1.5",
+            "--rated-supply-voltage",
+            "120",
+        ]
+    )
+    assert rc == 1
+    assert "require --standard" in capsys.readouterr().err

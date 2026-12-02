@@ -186,6 +186,32 @@ nothing and reports why (``mask_to_copper_solder_land``): an error when the
 board is at fault, a warning when the declaration is stale, ambiguous or
 otherwise does not hold. Undeclared pads are unchanged.
 
+A surface-soldered strip between two occupied lands (issue #11472)
+==================================================================
+
+A mask line can expose a same-net span on purpose between two component lands
+whose bores are already occupied by the component's own leads, so a wire laid
+on the surface and soldered onto the exposed lands and trace has nothing to do
+with a drilled anchor or a qualified current path. The owner declares the strip
+in the sidecar's top-level ``surface_strips`` list (a sibling of ``wires``, so
+no wire, ampacity, courtyard or export consumer ever reads it and the
+declaration confers no anchor treatment and no ampacity credit): the mask
+layer, the board-level graphic's UUID and exactly two footprint pads
+(:func:`surface_strip_declarations`). ``_surface_strips`` verifies it against
+the native design -- the graphic is a board-level, non-text mask graphic that
+plots mask on that layer and is attributed to no reinforce run; both pads
+resolve unambiguously, share one identified net and carry copper and mask on
+that face; the plotted opening joins both pads' openings and copper and no
+third opening; it exposes no copper of another net and is backed entirely by
+same-net copper; and that copper is one continuous connection between the
+two pads. A verified strip's overlapping same-net routing and the two pads'
+copper it exposes is ``within_surface_strip`` at info, measured and kept as
+evidence. Foreign-net copper, a third pad, copper beside the strip and every
+finding on the two pads' *own* openings keep their verdict. A rejected
+declaration clears nothing and reports why (``mask_to_copper_surface_strip``):
+an error when the board is at fault, a warning when the declaration or the
+coverage does not hold.
+
 A pad of the same footprint (issue #9420)
 =========================================
 
@@ -371,6 +397,10 @@ class MaskCopperMeasurement:
     # whose opening this measurement is taken on, when that land's
     # declaration verified. Optional, like the other triage fields.
     owner_land: str | None = None
+    # Issue #11472: the declared surface-soldered mask strip
+    # (``strip:<graphic uuid prefix>``) whose opening this measurement is taken
+    # on, when that declaration verified. Optional, like the other triage fields.
+    owner_strip: str | None = None
     # Issue #9284: for an ``own_pour_thermal`` measurement, the number of
     # thermal spokes found crossing the examined band, and the pad's declared
     # effective relief gap and spoke width (mm). None otherwise.
@@ -403,6 +433,7 @@ class MaskCopperMeasurement:
             "within_own_pad",
             "within_reinforce_run",
             "within_solder_land",
+            "within_surface_strip",
             "own_pour_thermal",
             "own_pour_solid",
             "within_own_footprint",
@@ -426,6 +457,7 @@ class MaskCopperMeasurement:
             self.owner_ref,
             self.owner_run,
             self.owner_land,
+            self.owner_strip,
         ):
             if value is not None and not isinstance(value, str):
                 raise ValueError("Invalid mask measurement triage metadata")
@@ -819,46 +851,67 @@ def _tracks_at(conductors, index, net, point, tolerance):
     return found
 
 
-def _collinear_step(current, joint, outer, heading, norm, width, joined, tol):
-    """``(identity, item, copper, far end)`` of the unbranched collinear piece at *joint*.
+def _collinear_step(current, joint, outer, heading, norm, width, joined, tol, opening, band_reach):
+    """``(identity, item, copper, far end)`` of the collinear piece at *joint* that continues the entry.
 
-    Only when *current* and one other straight, same-net segment are the only
-    tracks or vias at the joint, the other has an authored end there, is of
-    the same declared width, lies on the line through *outer* along *heading*
-    within *tol* and runs forward of the joint. ``None`` otherwise.
+    *current* must be among the tracks and vias at the joint. Of the rest,
+    exactly one must be a straight segment with an authored end there, of the
+    same declared width, lying on the line through *outer* along *heading*
+    within *tol* and running forward of the joint: the continuation. Every
+    other conductor there -- a sense tap, an arc, a via -- must lie strictly
+    outside the opening's checked mask band, ``opening.distance(copper) >
+    band_reach`` with ``band_reach = outer_limit + u`` the reach the opening is
+    measured against, so the fork adds no copper anywhere the rule looks
+    (issue #11459). A branch that reaches the band, two collinear forwards or
+    an empty opening give ``None``.
     """
-    if len(joined) != 2 or current not in (entry[0] for entry in joined):
+    if current not in (entry[0] for entry in joined):
         return None
-    following_identity, following, copper = joined[0] if joined[0][0] != current else joined[1]
-    if following["kind"] != "segment" or not following.get("endpoints_mm"):
+    others = [entry for entry in joined if entry[0] != current]
+    candidates = []
+    for following_identity, following, copper in others:
+        if following["kind"] != "segment" or not following.get("endpoints_mm"):
+            continue
+        ends = following["endpoints_mm"]
+        if not any(math.hypot(e[0] - joint[0], e[1] - joint[1]) <= tol for e in ends):
+            continue
+        far = max(ends, key=lambda e: (e[0] - joint[0]) ** 2 + (e[1] - joint[1]) ** 2)
+        off_line = abs(heading[0] * (far[1] - outer[1]) - heading[1] * (far[0] - outer[0]))
+        if (
+            abs((following.get("width_mm") or 0.0) - width) > _AUTHORED_WIDTH_TOLERANCE_MM
+            or off_line > tol * norm
+            or (far[0] - joint[0]) * heading[0] + (far[1] - joint[1]) * heading[1] <= 0
+        ):
+            continue
+        candidates.append((following_identity, following, copper, far))
+    if len(candidates) != 1:
         return None
-    ends = following["endpoints_mm"]
-    if not any(math.hypot(e[0] - joint[0], e[1] - joint[1]) <= tol for e in ends):
-        return None
-    far = max(ends, key=lambda e: (e[0] - joint[0]) ** 2 + (e[1] - joint[1]) ** 2)
-    off_line = abs(heading[0] * (far[1] - outer[1]) - heading[1] * (far[0] - outer[0]))
-    if (
-        abs((following.get("width_mm") or 0.0) - width) > _AUTHORED_WIDTH_TOLERANCE_MM
-        or off_line > tol * norm
-        or (far[0] - joint[0]) * heading[0] + (far[1] - joint[1]) * heading[1] <= 0
-    ):
-        return None
-    return following_identity, following, copper, far
+    step = candidates[0]
+    for identity, _, branch_copper in others:
+        if identity != step[0] and (
+            opening.is_empty or opening.distance(branch_copper) <= band_reach
+        ):
+            return None
+    return step
 
 
-def _continuation_end(identity, item, core, conductors, index, tolerance):
+def _continuation_end(identity, item, core, conductors, index, tolerance, opening, band_reach):
     """``(outer end, inside end, chain copper)`` when the authored continuation reaches the pad.
 
     The walk of issue #10645. From each end of the straight segment in turn,
     the joint is followed to the other same-net straight segment ending there
-    -- only when the two are the only tracks, arcs or vias at that joint
-    (counting any that pass through it), so a branch stops the walk -- which
-    must be of the same declared width, lie on the segment's own line within
-    *tolerance* and run forward of the joint, never back. After entering
-    ``core`` (the pad shrunk by the construction budget), the run must stay
-    inside and end at a joint touched only by its final piece. Each step moves
-    forward along the line and visits a new segment. The chain copper is the
-    union of all visited pieces. Return ``None`` without a proven inside end.
+    -- which must be of the same declared width, lie on the segment's own line
+    within *tolerance* and run forward of the joint, never back, and must be
+    the one collinear forward piece there. Any other track, arc or via at the
+    joint (counting any that pass through it) is a branch, and stops the walk
+    unless its copper lies strictly outside the opening's checked mask band,
+    ``opening.distance(copper) > band_reach`` (issue #11459): a sense tap
+    routed away from the pad changes nothing the rule measures, a branch that
+    reaches the band does. After entering ``core`` (the pad shrunk by the
+    construction budget), the run must stay inside and end at a joint touched
+    only by its final piece. Each step moves forward along the line and visits
+    a new segment. The chain copper is the union of all visited pieces, never
+    of a branch. Return ``None`` without a proven inside end.
     """
     from shapely.geometry import Point
     from shapely.ops import unary_union  # type: ignore[import-untyped]
@@ -879,7 +932,9 @@ def _continuation_end(identity, item, core, conductors, index, tolerance):
             joined = _tracks_at(conductors, index, net, joint, tolerance)
             if inside and len(joined) == 1 and joined[0][0] == current:
                 return (outer, joint, unary_union(pieces))
-            step = _collinear_step(current, joint, outer, heading, norm, width, joined, tolerance)
+            step = _collinear_step(
+                current, joint, outer, heading, norm, width, joined, tolerance, opening, band_reach
+            )
             if step is None or step[0] in visited:
                 break
             following_identity, _, copper, far = step
@@ -892,7 +947,18 @@ def _continuation_end(identity, item, core, conductors, index, tolerance):
     return None
 
 
-def _entry_item(identity, item, owner_copper, conductors, index, uncertainty, entry_check=None):
+def _entry_item(
+    identity,
+    item,
+    owner_copper,
+    conductors,
+    index,
+    uncertainty,
+    entry_check=None,
+    *,
+    opening,
+    band_reach,
+):
     """The conductor as the within-own-pad class reads its authored ends (issue #10645).
 
     A straight segment with an authored end strictly inside the pad is
@@ -909,6 +975,14 @@ def _entry_item(identity, item, owner_copper, conductors, index, uncertainty, en
     returned unchanged and keeps its measured verdict; so is every other
     conductor kind. The joint and collinearity tolerance is the construction
     budget ``u``: a gap or bend past it is not one straight entry.
+
+    A fork outside the pad does not break the chain when the main entry is
+    still the one collinear forward piece and every side branch lies strictly
+    outside ``opening``'s checked mask band (``opening.distance(copper) >
+    band_reach``, the reach the opening is measured against): such a tap adds
+    no copper the rule measures, so the entry keeps its unsplit assessment
+    (issue #11459). A branch that reaches the band stops the walk, and the
+    branch's copper is never part of the chain the entry is checked through.
     """
     from shapely.geometry import Point
 
@@ -917,7 +991,9 @@ def _entry_item(identity, item, owner_copper, conductors, index, uncertainty, en
     core = owner_copper.buffer(-uncertainty)
     if any(core.contains(Point(p)) for p in item["endpoints_mm"]):
         return item
-    reached = _continuation_end(identity, item, core, conductors, index, uncertainty)
+    reached = _continuation_end(
+        identity, item, core, conductors, index, uncertainty, opening, band_reach
+    )
     if reached is None:
         return item
     outer, inside, chain_copper = reached
@@ -2044,6 +2120,318 @@ def _solder_lands(geometry, policy, uncertainty, wires: Any) -> list[SolderLand]
     return lands
 
 
+#: The widest stand-off, mm, at which another mask opening is still measured
+#: as the web beside a declared surface strip (issue #11472). Beyond it the
+#: web is reported as unmeasured, never as a limit.
+_STRIP_WEB_REACH_MM = 1.0
+
+
+@dataclass(frozen=True)
+class SurfaceStripDeclaration:
+    """One ``surface_strips`` entry of the sidecar, as written (issue #11472).
+
+    ``entry`` is the JSON value under its own key; one that is not a JSON
+    object is carried as written so the audit can name it.
+    """
+
+    index: int
+    entry: Any
+
+    @property
+    def name(self) -> str:
+        """The declared graphic UUID, for findings that name the strip."""
+        uuid = self.entry.get("graphic_uuid") if isinstance(self.entry, dict) else None
+        return (
+            f"strip:{uuid[:8]}"
+            if isinstance(uuid, str) and uuid
+            else f"surface_strips[{self.index}]"
+        )
+
+
+def surface_strip_declarations(strips: Any) -> list[SurfaceStripDeclaration]:
+    """Every ``surface_strips`` entry of the board's sidecar, in file order (#11472).
+
+    Nothing is validated here: each entry is returned as written, so the
+    assessment can audit a malformed one with its reason instead of dropping
+    it.
+    """
+    return [SurfaceStripDeclaration(i, entry) for i, entry in enumerate(strips or ())]
+
+
+@dataclass
+class SurfaceStrip:
+    """One declared surface-soldered mask strip resolved against the native design.
+
+    ``reason`` is ``None`` for a verified strip (``_surface_strips`` lists every
+    condition); otherwise it names the first one that failed, and
+    ``physical_defect`` says whether that is a board defect (a misplaced,
+    unbacked, bridged or foreign-exposing opening, or disconnected backing
+    copper: an error) or a declaration the board does not bear out (a
+    malformed, stale, ambiguous or conflicting entry, a mismatched net or
+    incomplete coverage: a warning, since nothing was cleared on its word).
+    The evidence fields hold what was measured before the failure, ``None``
+    for what was never reached.
+    """
+
+    declaration: SurfaceStripDeclaration
+    label: str | None = None
+    graphic_uuid: str | None = None
+    mask_side: str | None = None
+    pad_labels: tuple[str, ...] = ()
+    pad_uuids: tuple[str, ...] = ()
+    net: str | None = None
+    location_mm: tuple[float, float] | None = None
+    reason: str | None = None
+    physical_defect: bool = False
+    opening_area_mm2: float | None = None
+    unsupported_area_mm2: float | None = None
+    foreign_exposed_mm2: float | None = None
+    mask_web_mm: float | None = None
+
+    def fail(self, reason: str, physical: bool = False) -> None:
+        self.reason = reason
+        self.physical_defect = physical
+
+    def audit(self) -> dict[str, Any]:
+        """The ``intent_audit`` entry for this strip, accepted or rejected."""
+        declaration = self.declaration
+        return {
+            "kind": "surface_strip",
+            "declaration": {"surface_strips_index": declaration.index, "strip": declaration.entry},
+            "accepted": self.reason is None,
+            "reason": self.reason or "declared strip verified against the native design",
+            "strip": self.label or declaration.name,
+            "graphic_uuid": self.graphic_uuid,
+            "layer": self.mask_side,
+            "pads": list(self.pad_labels),
+            "pad_uuids": list(self.pad_uuids),
+            "net": self.net,
+            "location_mm": self.location_mm,
+            "physical_defect": self.physical_defect,
+            "opening_area_mm2": self.opening_area_mm2,
+            "unsupported_area_mm2": self.unsupported_area_mm2,
+            "foreign_exposed_mm2": self.foreign_exposed_mm2,
+            "mask_web_mm": self.mask_web_mm,
+        }
+
+
+def _surface_strips(geometry, uncertainty, strips: Any) -> list[SurfaceStrip]:
+    """Resolve every declared surface strip against the native inventory (#11472).
+
+    A declaration is verified only when the board proves all of it, and the
+    first failure is the reason recorded on the returned strip:
+
+    1. The entry is a JSON object with a ``layer`` of ``F.Mask``/``B.Mask``, a
+       ``graphic_uuid`` and exactly two distinct ``{ref, pad}`` pairs, and no
+       other entry declares the same graphic.
+    2. The mask assessment's coverage is complete.
+    3. The graphic is a board-level, non-text mask graphic (``gr_*`` with no
+       parent footprint) that plots mask material on the layer.
+    4. Each pad resolves to exactly one native pad; both carry the same
+       identified net, and copper and mask on the layer's face.
+    5. The plotted opening joins both pads' openings and copper.
+    6. The opening exposes no copper of another net.
+    7. The opening stands off every other mask opening by more than the
+       construction budget (no third opening is bridged).
+    8. Same-net copper under the opening is one continuous connection between
+       the two pads.
+    9. Same-net copper backs all of the opening: the unsupported area is zero.
+
+    (The reinforce-run attribution of the graphic is checked by the caller,
+    which alone knows the runs' openings.) Nothing here edits the board or
+    the sidecar, and nothing is credited as a wire anchor or as ampacity.
+    """
+    from shapely.ops import unary_union
+
+    objects = geometry.objects
+    declared: dict[str, int] = {}
+    for declaration in surface_strip_declarations(strips):
+        uuid = (
+            declaration.entry.get("graphic_uuid") if isinstance(declaration.entry, dict) else None
+        )
+        if isinstance(uuid, str) and uuid:
+            declared[uuid] = declared.get(uuid, 0) + 1
+
+    resolved: list[SurfaceStrip] = []
+    for declaration in surface_strip_declarations(strips):
+        strip = SurfaceStrip(declaration=declaration)
+        resolved.append(strip)
+        entry = declaration.entry
+        if not isinstance(entry, dict):
+            strip.fail("surface_strips entry is not a JSON object")
+            continue
+        mask_side, uuid, pads = entry.get("layer"), entry.get("graphic_uuid"), entry.get("pads")
+        if mask_side not in ("F.Mask", "B.Mask"):
+            strip.fail(f"strip layer {mask_side!r} is not F.Mask or B.Mask")
+            continue
+        if not isinstance(uuid, str) or not uuid:
+            strip.fail("strip names no graphic_uuid")
+            continue
+        strip.mask_side = mask_side
+        strip.graphic_uuid = uuid
+        strip.label = f"strip:{uuid[:8]}"
+        names: list[tuple[str, str]] = []
+        for pad in pads if isinstance(pads, list) else ():
+            ref = pad.get("ref") if isinstance(pad, dict) else None
+            number = pad.get("pad") if isinstance(pad, dict) else None
+            if (
+                not isinstance(ref, str)
+                or not ref
+                or isinstance(number, bool)
+                or not isinstance(number, (str, int))
+                or str(number) == ""
+            ):
+                names = []
+                break
+            names.append((ref, str(number)))
+        if len(names) != 2 or len(set(names)) != 2:
+            strip.fail("strip must name exactly two distinct pads as {ref, pad}")
+            continue
+        strip.pad_labels = tuple(f"pad:{ref}/{number}" for ref, number in names)
+        if declared[uuid] > 1:
+            strip.fail(
+                f"graphic {uuid} is declared by {declared[uuid]} surface_strips entries "
+                "(conflicting declarations)"
+            )
+            continue
+        if geometry.errors:
+            strip.fail("mask assessment coverage is incomplete, so the strip was not measured")
+            continue
+        graphic = objects.get(uuid)
+        if graphic is None:
+            strip.fail(f"no native graphic {uuid} on the board (stale declaration)")
+            continue
+        if (
+            not graphic["kind"].startswith("gr_")
+            or graphic["kind"] in ("gr_text", "gr_text_box")
+            or graphic.get("parent_uuid")
+        ):
+            strip.fail(f"{uuid} is a {graphic['kind']}, not a board-level mask graphic")
+            continue
+        shape = graphic["layers_geometry"].get(mask_side)
+        native = geometry.exported.layers.get(mask_side)
+        if shape is None or shape.is_empty or native is None:
+            strip.fail(f"graphic {uuid} plots no mask material on {mask_side}")
+            continue
+        opening = native.intersection(shape.buffer(uncertainty))
+        if opening.is_empty:
+            strip.fail(f"graphic {uuid} plots no mask material on {mask_side}")
+            continue
+        strip.location_mm = (opening.centroid.x, opening.centroid.y)
+        strip.opening_area_mm2 = opening.area
+        copper_layer = mask_side.replace(".Mask", ".Cu")
+        pad_items: list[tuple[str, dict[str, Any]]] = []
+        for (ref, number), label in zip(names, strip.pad_labels, strict=True):
+            matches = [
+                (identity, item)
+                for identity, item in objects.items()
+                if item["kind"].startswith("pad:")
+                and item.get("footprint_ref") == ref
+                and item.get("pad_number") == number
+            ]
+            if not matches:
+                strip.fail(f"no native pad {label} on the board (stale declaration)")
+                break
+            if len(matches) > 1:
+                strip.fail(f"pad {label} is ambiguous: {len(matches)} native pads answer to it")
+                break
+            pad_items.append(matches[0])
+        if len(pad_items) != 2:
+            continue
+        strip.pad_uuids = tuple(identity for identity, _ in pad_items)
+        nets = {item["net"] for _, item in pad_items}
+        if len(nets) != 1 or not next(iter(nets)):
+            carried = (
+                " and ".join(item["net"] or "(no net)" for _, item in pad_items)
+                if len(nets) != 1
+                else "no named net"
+            )
+            strip.fail(f"pads are on {carried}: a strip joins two lands of one identified net")
+            continue
+        net = strip.net = next(iter(nets))
+        pad_masks, pad_coppers = [], []
+        for (_, item), label in zip(pad_items, strip.pad_labels, strict=True):
+            pad_mask = item["layers_geometry"].get(mask_side)
+            pad_copper = item["layers_geometry"].get(copper_layer)
+            if pad_mask is None or pad_mask.is_empty:
+                strip.fail(f"{label} plots no mask material on {mask_side}")
+                break
+            if pad_copper is None or pad_copper.is_empty:
+                strip.fail(f"{label} has no copper on {copper_layer}")
+                break
+            pad_masks.append(pad_mask)
+            pad_coppers.append(pad_copper)
+        if len(pad_masks) != 2:
+            continue
+        pad_openings = [native.intersection(m.buffer(uncertainty)) for m in pad_masks]
+        joined = [
+            not pad_open.is_empty
+            and opening.buffer(uncertainty).intersects(pad_open)
+            and opening.intersection(pad_copper).area > _AREA_EPSILON_MM2
+            for pad_open, pad_copper in zip(pad_openings, pad_coppers, strict=True)
+        ]
+        if not all(joined):
+            missed = next(name for name, ok in zip(strip.pad_labels, joined, strict=True) if not ok)
+            strip.fail(f"plotted strip opening does not join {missed}'s opening and copper", True)
+            continue
+        same_net: list[Any] = []
+        foreign: list[Any] = []
+        for other_item in objects.values():
+            other_copper = other_item["layers_geometry"].get(copper_layer)
+            if other_copper is None or other_copper.is_empty:
+                continue
+            (same_net if other_item["net"] == net else foreign).append(other_copper)
+        backing = unary_union(same_net)
+        foreign_copper = unary_union(foreign) if foreign else None
+        strip.foreign_exposed_mm2 = (
+            opening.intersection(foreign_copper).area if foreign_copper is not None else 0.0
+        )
+        if strip.foreign_exposed_mm2 > _AREA_EPSILON_MM2:
+            strip.fail(
+                f"strip opening exposes copper not on net {net} "
+                f"({strip.foreign_exposed_mm2:.6g} mm²)",
+                True,
+            )
+            continue
+        group = unary_union([opening, *pad_openings])
+        reach = group.buffer(_STRIP_WEB_REACH_MM)
+        web = None
+        for identity, item in objects.items():
+            if identity == uuid or identity in strip.pad_uuids:
+                continue
+            other = item["layers_geometry"].get(mask_side)
+            if other is None or other.is_empty or not other.intersects(reach):
+                continue
+            distance = other.distance(group)
+            web = distance if web is None else min(web, distance)
+        strip.mask_web_mm = web
+        if web is not None and web <= uncertainty:
+            strip.fail("plotted strip opening is bridged to a third mask opening", True)
+            continue
+        strip.unsupported_area_mm2 = opening.difference(backing).area
+        under = backing.buffer(uncertainty).intersection(opening.buffer(uncertainty))
+        pieces = list(under.geoms) if hasattr(under, "geoms") else [under]
+        if not any(
+            not piece.is_empty
+            and piece.intersects(pad_coppers[0])
+            and piece.intersects(pad_coppers[1])
+            for piece in pieces
+        ):
+            strip.fail(
+                f"same-net copper under the strip does not connect {strip.pad_labels[0]} "
+                f"to {strip.pad_labels[1]} continuously",
+                True,
+            )
+            continue
+        if opening.difference(backing.buffer(uncertainty)).area > _AREA_EPSILON_MM2:
+            strip.fail(
+                f"strip opening extends beyond its same-net copper backing by "
+                f"{strip.unsupported_area_mm2:.6g} mm²",
+                True,
+            )
+    return resolved
+
+
 def _clearance_band(distance, policy, uncertainty) -> str:
     """``violation`` / ``uncertain`` / ``warning`` / ``ok`` for a measured clearance.
 
@@ -2339,7 +2727,7 @@ def _own_pour_solid(opening, copper, owner_copper, owner, item, margin, band, un
     return None in shoulders or not any(shoulders)
 
 
-def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=()):
+def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=(), surface_strips=()):
     """Measure actual native mask against independently retained source copper.
 
     Distances are millimetres; exposure is area in square millimetres, never
@@ -2349,6 +2737,9 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
     ``reinforce_wires`` are the ``<board>.reinforcement.json`` records of the
     board's reinforce runs (issue #9315); their openings attribute to the run
     and the run's own copper measures as info (see the module docstring).
+    ``surface_strips`` are the sidecar's declared surface-soldered mask strips
+    (issue #11472); a verified one's opening exposes its own net's copper as
+    info, and every declaration is audited.
     """
     # The shapely.geometry stubs error is consumed at the first import site
     # (_conductor_endpoints above); a second ignore here would read as unused.
@@ -2430,6 +2821,13 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
     solder_lands = _solder_lands(geometry, policy, uncertainty, reinforce_wires)
     result.intent_audit.extend(land.audit() for land in solder_lands)
     verified_lands = {land.pad_uuid: land for land in solder_lands if land.reason is None}
+    # Issue #11472: the declared surface-soldered mask strips, resolved the
+    # same way. A strip a reinforce run attributes is withdrawn below, once
+    # the run's openings are known.
+    surface_strip_list = _surface_strips(geometry, uncertainty, surface_strips)
+    verified_strips = {
+        strip.graphic_uuid: strip for strip in surface_strip_list if strip.reason is None
+    }
     for side in ("F.Mask", "B.Mask"):
         layer = side.replace(".Mask", ".Cu")
         native = geometry.exported.layers.get(side)
@@ -2502,6 +2900,13 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
             if side_runs or far_runs
             else ({}, {})
         )
+        for strip in [v for v in verified_strips.values() if v.mask_side == side]:
+            if strip.graphic_uuid in run_by_uuid:
+                strip.fail(
+                    f"graphic {strip.graphic_uuid} is already attributed to reinforce run "
+                    f"{run_by_uuid[strip.graphic_uuid].label}"
+                )
+                del verified_strips[strip.graphic_uuid]
         # Every opening is measured against every object's copper on this layer.
         # That unindexed all-pairs scan is what dominates the check on a real
         # board (issue #8901): board 03 alone reaches ~149k shapely ``distance``
@@ -2538,6 +2943,9 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
             # Issue #11294: this opening is a declared land whose declaration
             # verified, so its same-net routing inside the contact is excused.
             solder_land = verified_lands.get(excluded) if excluded is not None else None
+            # Issue #11472: this opening is a declared surface strip whose
+            # declaration verified.
+            surface_strip = verified_strips.get(excluded) if excluded is not None else None
             result.evaluated_pairs += len(conductors) - (
                 1 if excluded is not None and excluded in conductor_ids else 0
             )
@@ -2664,6 +3072,8 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                                     uncertainty,
                                 )[0]
                             ),
+                            opening=opening,
+                            band_reach=reach,
                         ),
                         margin,
                         policy.clearance_mm,
@@ -2798,6 +3208,27 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                         and item["kind"] in _SOLDER_LAND_CONDUCTOR_KINDS
                     ):
                         disposition = "within_solder_land"
+                # Issue #11472: the verified strip's opening exposes its own
+                # net's copper on purpose -- the two declared pads and the
+                # routing between them -- measured and kept at info. The
+                # opening names its owning net and strip either way, where the
+                # bare graphic carried none; foreign-net copper, a third pad
+                # and copper beside the strip keep their measured verdict.
+                owner_strip = None
+                if surface_strip is not None:
+                    owner_strip = surface_strip.label
+                    owner_nets = [surface_strip.net]
+                    same_net = conductor_net == surface_strip.net if conductor_net else None
+                    if (
+                        disposition in ("violation", "uncertain", "warning")
+                        and same_net
+                        and relation == "overlap"
+                        and (
+                            item["kind"] in _SOLDER_LAND_CONDUCTOR_KINDS
+                            or identity in surface_strip.pad_uuids
+                        )
+                    ):
+                        disposition = "within_surface_strip"
                 point = (
                     intersection.representative_point()
                     if area > 0
@@ -2840,6 +3271,7 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                         within_own_pad_failed_condition=within_own_pad_failed_condition,
                         owner_run=owner_run,
                         owner_land=owner_land,
+                        owner_strip=owner_strip,
                         pour_spokes=pour_spokes,
                         pour_relief_gap_mm=pour_gap,
                         pour_spoke_width_mm=pour_spoke,
@@ -2854,16 +3286,20 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
             layer if layer in geometry.exported.layers else None,
             measurement_starts,
         )
+    result.intent_audit.extend(strip.audit() for strip in surface_strip_list)
     return result
 
 
-def check_mask_to_copper(path, policy=None, intents=(), reinforce_wires=None, **native_options):
+def check_mask_to_copper(
+    path, policy=None, intents=(), reinforce_wires=None, surface_strips=None, **native_options
+):
     """Public immutable-source checker. Missing policy/native coverage never passes.
 
     ``reinforce_wires`` are the ``<board>.reinforcement.json`` records naming
     the board's reinforce runs (issue #9315); ``None`` loads the sidecar from
     ``<path>.reinforcement.json`` when it exists, so no caller plumbing is
-    needed.
+    needed. ``surface_strips`` are the sidecar's declared surface-soldered mask
+    strips (issue #11472), loaded the same way when ``None``.
     """
     if policy is None:
         return MaskCopperAssessment(
@@ -2876,11 +3312,20 @@ def check_mask_to_copper(path, policy=None, intents=(), reinforce_wires=None, **
             reinforce_wires = load_wires_if_present(Path(path))
         except Exception:  # pragma: no cover - contractually silent on bad files
             reinforce_wires = []
+    if surface_strips is None:
+        from kicad_tools.pcb.reinforcement_sidecar import load_surface_strips_if_present
+
+        try:
+            surface_strips = load_surface_strips_if_present(Path(path))
+        except Exception:  # pragma: no cover - contractually silent on bad files
+            surface_strips = []
     from .mask_copper_geometry import inspect_attributed_mask_geometry
 
     try:
         geometry = inspect_attributed_mask_geometry(path, **native_options)
-        return assess_attributed_geometry(geometry, policy, intents, reinforce_wires)
+        return assess_attributed_geometry(
+            geometry, policy, intents, reinforce_wires, surface_strips
+        )
     except Exception as exc:
         return MaskCopperAssessment(coverage="incomplete", policy=policy, reasons=[str(exc)])
 
@@ -2995,6 +3440,41 @@ def _solder_land_finding(entry: dict[str, Any]) -> tuple[str, str]:
     return severity, "; ".join(parts)
 
 
+def _surface_strip_finding(entry: dict[str, Any]) -> tuple[str, str]:
+    """``(severity, message)`` of the finding for one audited surface strip (#11472).
+
+    A verified strip reports its evidence -- opening and unsupported area, the
+    mask web -- at info. A rejected one names the condition that failed: an
+    error for a board defect, a warning for a declaration or coverage that
+    does not hold; either way every ``mask_to_copper`` finding stands.
+    """
+
+    def mm2(value):
+        return "unmeasured" if value is None else f"{value:.6g} mm²"
+
+    pads = " and ".join(entry["pads"]) or "its pads"
+    if not entry["accepted"]:
+        message = (
+            f"Declared surface strip {entry['strip']} ({pads}) not verified: "
+            f"{entry['reason']}; its ordinary mask_to_copper findings stand"
+        )
+        return ("error" if entry["physical_defect"] else "warning"), message
+    web = (
+        f"no other mask opening within {_STRIP_WEB_REACH_MM:g} mm"
+        if entry["mask_web_mm"] is None
+        else f"mask web {entry['mask_web_mm']:.6g} mm"
+    )
+    parts = [
+        f"Surface strip {entry['strip']} on {entry['layer']} verified between {pads} "
+        f"on net {entry['net']}",
+        f"opening {mm2(entry['opening_area_mm2'])}",
+        f"unsupported {mm2(entry['unsupported_area_mm2'])}",
+        web,
+        "no wire-anchor or ampacity credit",
+    ]
+    return "info", "; ".join(parts)
+
+
 def assessment_results(assessment: MaskCopperAssessment) -> DRCResults:
     from .violations import DRCResults, DRCViolation
 
@@ -3051,6 +3531,7 @@ def assessment_results(assessment: MaskCopperAssessment) -> DRCResults:
             "within_own_pad",
             "within_reinforce_run",
             "within_solder_land",
+            "within_surface_strip",
             "own_pour_thermal",
             "own_pour_solid",
             "within_own_footprint",
@@ -3103,6 +3584,9 @@ def assessment_results(assessment: MaskCopperAssessment) -> DRCResults:
         # the copper sits in, whether excused or still gated.
         if measurement.owner_land:
             parts.append(f"solder land {measurement.owner_land}")
+        # Issue #11472: the declared surface strip whose opening this is.
+        if measurement.owner_strip:
+            parts.append(f"surface strip {measurement.owner_strip}")
         if measurement.pour_spokes is not None:
             parts.append(
                 f"{measurement.pour_spokes} thermal spokes "
@@ -3165,6 +3649,25 @@ def assessment_results(assessment: MaskCopperAssessment) -> DRCResults:
                 layer=declaration.get("layer"),
                 items=(entry["pad_uuid"],) if entry.get("pad_uuid") else (),
                 nets=(declaration["net"],) if isinstance(declaration.get("net"), str) else (),
+            )
+        )
+    # Issue #11472: one finding per declared surface strip -- the inspection
+    # record at info when verified; an error when the board refutes it (a
+    # misplaced, unbacked, bridged or foreign-exposing opening, disconnected
+    # backing), a warning when the declaration or coverage does not hold.
+    for entry in assessment.intent_audit:
+        if entry.get("kind") != "surface_strip":
+            continue
+        severity, message = _surface_strip_finding(entry)
+        result.add(
+            DRCViolation(
+                rule_id="mask_to_copper_surface_strip",
+                severity=severity,
+                message=message,
+                location=entry.get("location_mm"),
+                layer=entry.get("layer"),
+                items=(entry["graphic_uuid"],) if entry.get("graphic_uuid") else (),
+                nets=(entry["net"],) if isinstance(entry.get("net"), str) else (),
             )
         )
     if assessment.measurements:

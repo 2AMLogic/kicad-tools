@@ -416,7 +416,15 @@ namespace router {
 // ``kct check --mfr``.
 // v81 (Issue #9424): the mask-opening guard measures in the pad's own rotated
 // frame (``PadInfo::mask_corner_radius``), not its rotated AABB.
-constexpr int ROUTER_CPP_BUILD_VERSION = 81;
+// v82 (Issue #9424): built with ``-ffp-contract=off``.  A v81 .so contracts
+// multiply-adds wherever the target has FMA (arm64) and routes a different
+// board than x86-64; the costs and tie-breaks are ``float``.
+// v83 (Issue #11441): ``make_pad`` / ``KPad`` carry a through-hole pad's drill
+// offset (``offset_x``/``offset_y``), which translates the copper core off the
+// anchor by its rotation through the pad angle while ``cx``/``cy`` stay the
+// hole.  A v82 .so builds the core around the anchor and measures an offset
+// pad's copper where its hole is.
+constexpr int ROUTER_CPP_BUILD_VERSION = 83;
 
 
 // Issue #4071: fixed-capacity owner-set size for per-cell corridor

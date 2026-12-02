@@ -3,7 +3,8 @@
 #6729 made our net-length model match kicad-cli (via span, pad trim), and the
 committed board 03 copper then read 1.246 mm, later 1.32 mm, apart.  The
 arm C re-derivation (#7713) gave USB_D+/USB_D- equal track lengths and equal
-via counts (3 / 3), which leaves 0.224 mm of via-barrel skew.  These tests hold
+via counts (3 / 3), which left 0.224 mm of via-barrel skew; the #8900 reissue
+re-laid the connector launch (#11306) and reads 0.024 mm.  These tests hold
 the committed artifact to the 0.5 mm stretch target with our measurement and
 with kicad-cli on the same file, and keep ``usb_geometry()``'s bounds passing.
 The 2.5 mm USB2_FS gate is unchanged.
@@ -54,7 +55,8 @@ def test_usb_d_skew_is_inside_the_stretch_target():
     plan = _routing_plan()
     lengths = _our_lengths()
     skew = abs(lengths["USB_D+"] - lengths["USB_D-"])
-    assert skew == pytest.approx(0.224, abs=0.001)
+    # 0.224 mm before the #8900 reissue re-laid the connector launch (#11306).
+    assert skew == pytest.approx(0.0235, abs=0.001)
     assert skew <= plan.USB_SKEW_STRETCH_TARGET_MM == 0.5
     assert plan.USB_FS_MAX_SKEW_MM == 2.5
     # The bounds the stretch must be met inside (it raises on any failure).
@@ -117,7 +119,7 @@ def test_retuner_on_the_committed_board_is_already_satisfied(tmp_path):
 
     The operator ruling on #6730 requires the existing-board retuner to be run
     on the committed board 03 artifact, selecting the USB_D pair.  It reports
-    ``already_satisfied`` at 0.224 mm skew, and its output is byte-identical
+    ``already_satisfied`` at 0.024 mm skew (0.224 mm before the #8900 reissue), and its output is byte-identical
     to the input, so no copper (and no readiness evidence) changes.
     """
     from kicad_tools.router.pcb_retune import retune_pcb, sha256_file
@@ -140,7 +142,7 @@ def test_retuner_on_the_committed_board_is_already_satisfied(tmp_path):
     assert target.budget_ps == pytest.approx(115.16, abs=0.01)
     assert target.before_skew_ps is not None and target.before_skew_ps < target.budget_ps
     assert target.tolerance_mm > 2.5
-    assert target.before_skew_mm == pytest.approx(0.224, abs=0.001)
+    assert target.before_skew_mm == pytest.approx(0.0235, abs=0.001)
     assert target.after_skew_mm == target.before_skew_mm
     assert target.stretch_target_mm == 0.5 and target.stretch_achieved
     assert sha256_file(ROUTED) == before, "the committed input must be untouched"

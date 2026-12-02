@@ -32,6 +32,7 @@ import re
 import sys
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
+from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -56,7 +57,7 @@ from kicad_tools.manufacturers import (
     get_profile,
     resolve_pcb_fabrication_overrides,
 )
-from kicad_tools.manufacturers.base import DFM_SPACING_SCOPES, DfmEntry
+from kicad_tools.manufacturers.base import DFM_SPACING_SCOPES, BarrelPlatingSpec, DfmEntry
 from kicad_tools.manufacturers.fabrication_process import describe_selection
 from kicad_tools.manufacturers.resolve import (  # noqa: F401  (re-exported; shared resolver, #6169)
     MfrResolutionSource,
@@ -67,6 +68,7 @@ from kicad_tools.manufacturers.resolve import (  # noqa: F401  (re-exported; sha
 from kicad_tools.pcb.reinforcement_sidecar import load_wires_if_present
 from kicad_tools.physics.stackup import stackup_copper_oz
 from kicad_tools.router.current_paths import (
+    BarrelPlatingDeclarationError,
     CurrentPathSpec,
     MeasurementDeclarationError,
     MeasurementSpec,
@@ -1571,7 +1573,7 @@ def _run_waiver_migration(
     return 0
 
 
-def main(argv: list[str] | None = None) -> int:
+def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | None = None) -> int:
     """Main entry point for kct check command."""
     parser = argparse.ArgumentParser(
         prog="kct check",
@@ -2607,8 +2609,9 @@ def main(argv: list[str] | None = None) -> int:
 
     # Load optional current-paths sidecar (Issue #4980/#5124).  When
     # supplied, path_ampacity checks each declared branch-specific
-    # current-path against its OWN declared current. Invalid measurement
-    # declarations block the audit even when the sidecar is auto-discovered.
+    # current-path against its OWN declared current. Invalid measurement or
+    # barrel-plating declarations block the audit even when the sidecar is
+    # auto-discovered.
     current_path_specs: list[CurrentPathSpec] = []
     current_path_cases: list[OperatingCase] = []
     # Issue #11176: operating load loops whose return leaves the board.
@@ -2619,6 +2622,9 @@ def main(argv: list[str] | None = None) -> int:
     # Issue #10803: the sidecar's order-level / per-trace-class finished-width
     # tolerances (empty when the section is absent).
     trace_width_tolerances: TraceWidthToleranceOverrides | None = None
+    # Issue #11476: the sidecar's order-level plated-barrel wall copper and
+    # bore tolerance (``None`` when the section is absent).
+    barrel_plating: BarrelPlatingSpec | None = None
     cp_explicit = args.current_paths is not None
     cp_suppressed = bool(getattr(args, "no_current_paths", False))
     cp_candidates: list[Path] = []
@@ -2642,8 +2648,11 @@ def main(argv: list[str] | None = None) -> int:
             current_loops = sidecar.loops
             current_path_measurements = sidecar.measurements
             trace_width_tolerances = sidecar.trace_width_tolerances
+            barrel_plating = sidecar.barrel_plating
         except (OSError, ValueError) as e:
-            if cp_explicit or isinstance(e, MeasurementDeclarationError):
+            if cp_explicit or isinstance(
+                e, (MeasurementDeclarationError, BarrelPlatingDeclarationError)
+            ):
                 print(f"Error: parsing current-paths JSON: {e}", file=sys.stderr)
                 return 1
             print(
@@ -2655,6 +2664,7 @@ def main(argv: list[str] | None = None) -> int:
             current_loops = []
             current_path_measurements = []
             trace_width_tolerances = None
+            barrel_plating = None
         else:
             if not cp_explicit:
                 print(
@@ -2840,6 +2850,9 @@ def main(argv: list[str] | None = None) -> int:
     else:
         mask_copper_default_applied = False
 
+    if mask_copper_request is not None and gerber_source_date_epoch is not None:
+        mask_copper_request.native_options["gerber_source_date_epoch"] = gerber_source_date_epoch
+
     if (
         mask_copper_request is not None
         and not mask_copper_default_applied
@@ -2927,6 +2940,8 @@ def main(argv: list[str] | None = None) -> int:
             current_loops=current_loops,
             # Issue #10803: the sidecar's finished-width tolerance overrides.
             trace_width_tolerances=trace_width_tolerances,
+            # Issue #11476: the sidecar's plated-barrel wall copper / bore tolerance.
+            barrel_plating=barrel_plating,
             # Issue #11165: the sidecar's declared shunt measurements.
             current_path_measurements=current_path_measurements,
             # Issue #8746: gauge source + reinforcement-citing ampacity waivers
@@ -3914,7 +3929,8 @@ def build_check_rule_set(
             written elsewhere) to check *its* copper under the project's
             rules.
 
-    Invalid shunt measurements raise MeasurementDeclarationError. Other
+    Invalid shunt measurements raise MeasurementDeclarationError and invalid
+    barrel-plating declarations raise BarrelPlatingDeclarationError. Other
     sidecars that fail to load are skipped (with a note), as ``kct check``
     does for auto-discovered sidecars.
     """
@@ -3984,6 +4000,7 @@ def build_check_rule_set(
     current_loops: list[OperatingLoop] = []
     current_path_measurements: list[MeasurementSpec] = []
     trace_width_tolerances: TraceWidthToleranceOverrides | None = None
+    barrel_plating: BarrelPlatingSpec | None = None
     cp_path = discover_current_paths_sidecar(project_pcb_path)
     if cp_path is not None:
         try:
@@ -3992,7 +4009,8 @@ def build_check_rule_set(
             current_loops = sidecar.loops
             current_path_measurements = sidecar.measurements
             trace_width_tolerances = sidecar.trace_width_tolerances
-        except MeasurementDeclarationError:
+            barrel_plating = sidecar.barrel_plating
+        except (MeasurementDeclarationError, BarrelPlatingDeclarationError):
             raise
         except (OSError, ValueError) as exc:
             notes.append(f"ignoring malformed current-paths sidecar {cp_path}: {exc}")
@@ -4040,6 +4058,7 @@ def build_check_rule_set(
         current_path_cases=current_path_cases,
         current_loops=current_loops,
         trace_width_tolerances=trace_width_tolerances,
+        barrel_plating=barrel_plating,
         current_path_measurements=current_path_measurements,
         reinforcement_wires=load_wires_if_present(project_pcb_path),
         declared_spec_currents=resolve_declared_currents_for_pcb(project_pcb_path),
@@ -5767,6 +5786,8 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
                 print(line)
             if any(finding["parallel_member"] for finding in pulse["findings"]):
                 print(f"      {pulse['model']}")
+        for transfer in record.get("barrel_transfers", ()):
+            print(f"    {_barrel_transfer_text(transfer)}")
         for row in record.get("via_rows", ()):
             print(f"    {_via_row_text(row)}")
         for item in named:
@@ -5777,12 +5798,49 @@ def print_path_ampacity_screenings_stanza(screenings: list[dict]) -> None:
             )
 
 
+def _barrel_wall_text(record: dict) -> str:
+    """Nominal and minimum finished bore, assumed wall, its basis and guarantee (Issue #11476)."""
+    if record.get("wall_kind") == "model_default":
+        wall = f"{record['wall_um']:g}um wall (model default, no fabricator or order data)"
+    else:
+        wall = (
+            f"{record['wall_um']:g}um {record['wall_kind']} wall "
+            f"({str(record['wall_basis']).replace('_', ' ')})"
+        )
+    guarantee = (
+        "guarantee confirmed minimum"
+        if record.get("wall_guarantee") == "confirmed_minimum"
+        else "minimum guarantee unknown"
+    )
+    return (
+        f"nominal bore {record['nominal_bore_mm']:.3f}mm, minimum finished bore "
+        f"{record['min_finished_bore_mm']:.3f}mm, {wall}, {guarantee}"
+    )
+
+
+def _barrel_transfer_text(transfer: dict) -> str:
+    """One plated-barrel layer change of a path: bore, wall and resulting capacity (Issue #11476)."""
+    carrier = (
+        f"plated pad {transfer['plated_pad']}"
+        if transfer.get("plated_pad")
+        else f"{transfer['via_count']} via(s)"
+    )
+    return (
+        f"barrel transfer {transfer['from_layer']}->{transfer['to_layer']} ({carrier}): "
+        f"{_barrel_wall_text(transfer)}; capacity {transfer['capacity_a']:.2f}A for "
+        f"{transfer['current_a']:.4g}A (headroom {transfer['headroom_a']:+.3f}A) -> "
+        f"{transfer['status']}"
+    )
+
+
 def _via_row_text(row: dict) -> str:
     """One per-barrel current-sharing record of a via row (Issue #10958)."""
     head = (
         f"via row {row['from_layer']}->{row['to_layer']} ({row['via_count']} via(s)): "
         f"aggregate {row['aggregate_capacity_a']:.2f}A for {row['current_a']:.4g}A"
     )
+    if "wall_um" in row:
+        head += f" ({_barrel_wall_text(row)})"
     status = row.get("status")
     if status in ("not_estimated", "not_supported"):
         return f"{head}; {row.get('reason', status)}"

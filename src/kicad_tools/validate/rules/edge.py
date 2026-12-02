@@ -11,7 +11,12 @@ from typing import TYPE_CHECKING
 
 from kicad_tools.core.geometry import point_to_segment_distance as _core_pt_seg_dist
 
-from ..clearance_shapes import ALL_LAYERS, min_gap_to_outline, outline_shapes
+from ..clearance_shapes import (
+    ALL_LAYERS,
+    min_gap_to_outline,
+    outline_shapes,
+    pad_local_drill_offset,
+)
 from ..clearance_shapes import inside_filled_outline_region as _kernel_inside_region
 from ..clearance_shapes import make_pad as _kernel_make_pad
 from ..clearance_shapes import pad_center as _kernel_pad_center
@@ -57,16 +62,18 @@ def _pad_kernel_shape(pad: Pad, footprint: Footprint):
     """This pad's exact kernel shape, for the board-edge gap.
 
     Mirrors :func:`kicad_tools.validate.clearance_shapes.pad_shape`, the
-    canonical board-file pad translation, but reads ``shape`` /
-    ``roundrect_rratio`` / ``rotation`` / ``drill`` through ``getattr`` with
-    the same defaults a plain rectangle pad would have.  A real
-    :class:`~kicad_tools.schema.pcb.Pad` always carries every one of these
-    fields, so this is a no-op there; several of this rule's own regression
-    tests drive it with a bare ``SimpleNamespace`` carrying only
-    ``position``/``size``, and this is what keeps those fixtures valid
-    without requiring them to restate KiCad's own defaults.
+     canonical board-file pad translation, but reads ``shape`` /
+     ``roundrect_rratio`` / ``rotation`` / ``drill`` / ``drill_offset`` through
+     ``getattr`` with the same defaults a plain rectangle pad would have.  A real
+     :class:`~kicad_tools.schema.pcb.Pad` always carries every one of these
+     fields, so this is a no-op there; several of this rule's own regression
+     tests drive it with a bare ``SimpleNamespace`` carrying only
+     ``position``/``size``, and this is what keeps those fixtures valid
+     without requiring them to restate KiCad's own defaults.  The drill offset
+     moves the copper off the anchor, never the hole (Issue #11441).
     """
     cx, cy = _kernel_pad_center(pad, footprint)
+    offset_x, offset_y = pad_local_drill_offset(pad)
     return _kernel_make_pad(
         getattr(pad, "shape", "rect"),
         pad.size[0],
@@ -77,6 +84,8 @@ def _pad_kernel_shape(pad: Pad, footprint: Footprint):
         cy,
         ALL_LAYERS,
         getattr(pad, "drill", 0.0),
+        offset_x,
+        offset_y,
     )
 
 
@@ -372,8 +381,19 @@ class EdgeClearanceRule(DRCRule):
                 pad_y = fp_y + (pad_local_x * sin_rot + pad_local_y * cos_rot)
                 pad_pos = (pad_x, pad_y)
 
-                gap = min_gap_to_outline(_pad_kernel_shape(pad, footprint), edges) - geometry_error
-                hit = _first_point_inside_region(filled_regions, (pad_pos,))
+                kernel_pad = _pad_kernel_shape(pad, footprint)
+                gap = min_gap_to_outline(kernel_pad, edges) - geometry_error
+                # A drill offset moves the copper off the hole anchor, so test
+                # containment at the displaced copper centre (the mean of the
+                # core vertices), not at ``pad_pos`` (Issue #11441).
+                if kernel_pad.core:
+                    copper_pos = (
+                        sum(x for x, _ in kernel_pad.core) / len(kernel_pad.core),
+                        sum(y for _, y in kernel_pad.core) / len(kernel_pad.core),
+                    )
+                else:
+                    copper_pos = pad_pos
+                hit = _first_point_inside_region(filled_regions, (copper_pos,))
 
                 if hit is not None:
                     gap = 0.0

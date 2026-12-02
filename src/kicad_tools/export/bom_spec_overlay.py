@@ -28,6 +28,8 @@ class AssemblySpecErrors:
     """Optional declarations a malformed spec lost; everything else stays usable."""
 
     profiles: dict[tuple[int, str | None], str] = field(default_factory=dict)
+    axial_profiles: dict[tuple[int, str | None], str] = field(default_factory=dict)
+    """Invalid axial/form fields isolated from a valid cross-section lead profile (Issue #11491)."""
     pad_containers: dict[int, str] = field(default_factory=dict)
     land_patterns: dict[int, str] = field(default_factory=dict)
     limited_land_patterns: set[int] = field(default_factory=set)
@@ -35,6 +37,7 @@ class AssemblySpecErrors:
     tolerance: str | None = None
     tolerance_upper: str | None = None
     slot_tolerance: str | None = None
+    thickness_tolerance: str | None = None
     pitch_tolerance: str | None = None
     hole_position: str | None = None
     lead_pitch: dict[int, str] = field(default_factory=dict)
@@ -64,7 +67,9 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
     from pydantic import ValidationError
 
     from ..spec.parser import load_spec_data
-    from ..spec.schema import ProjectSpec
+    from ..spec.schema import LeadProfile, ProjectSpec
+
+    _AXIAL_LEAD_FIELDS = ("min_free_length_mm", "standoff_mm", "form")
 
     data = load_spec_data(path)
     errors = AssemblySpecErrors()
@@ -84,6 +89,10 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
             if loc[:3] == ("requirements", "manufacturing", "finished_slot_tolerance"):
                 data["requirements"]["manufacturing"].pop("finished_slot_tolerance", None)
                 errors.slot_tolerance = f"invalid finished_slot_tolerance: {error['msg']}"
+                continue
+            if loc[:3] == ("requirements", "manufacturing", "finished_thickness_tolerance"):
+                data["requirements"]["manufacturing"].pop("finished_thickness_tolerance", None)
+                errors.thickness_tolerance = f"invalid finished_thickness_tolerance: {error['msg']}"
                 continue
             if loc == ("requirements", "manufacturing", "finished_hole_tolerance_mm"):
                 data["requirements"]["manufacturing"].pop("finished_hole_tolerance_mm", None)
@@ -175,8 +184,32 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
                 raise
             row = loc[1]
             if loc[2] == "lead":
-                pad = None
+                pad: str | None = None
+                sub_loc = loc[3:]
+                profile_key = (row, pad)
+                if profile_key in errors.profiles:
+                    continue
+                field_path = ".".join(map(str, loc[2:]))
+                raw_profile = data["bom_entries"][row].get("lead")
+                if isinstance(raw_profile, dict) and (
+                    (bool(sub_loc) and sub_loc[0] in _AXIAL_LEAD_FIELDS)
+                    or (not sub_loc and any(k in raw_profile for k in _AXIAL_LEAD_FIELDS))
+                ):
+                    stripped = {k: v for k, v in raw_profile.items() if k not in _AXIAL_LEAD_FIELDS}
+                    try:
+                        LeadProfile.model_validate(stripped)
+                    except ValidationError:
+                        pass
+                    else:
+                        data["bom_entries"][row]["lead"] = stripped
+                        msg = f"invalid {field_path}: {error['msg']}"
+                        if profile_key in errors.axial_profiles:
+                            errors.axial_profiles[profile_key] += f"; {msg}"
+                        else:
+                            errors.axial_profiles[profile_key] = msg
+                        continue
                 data["bom_entries"][row].pop("lead", None)
+                errors.axial_profiles.pop(profile_key, None)
             elif loc[2] == "land_pattern":
                 dropped_pattern = data["bom_entries"][row].pop("land_pattern", None)
                 if isinstance(dropped_pattern, dict) and (
@@ -193,11 +226,36 @@ def load_assembly_spec(path: Path) -> tuple[ProjectSpec, AssemblySpecErrors]:
                 continue
             elif loc[2] == "pad_leads" and len(loc) >= 4 and isinstance(loc[3], str):
                 pad = loc[3]
+                sub_loc = loc[4:]
+                profile_key = (row, pad)
+                if profile_key in errors.profiles:
+                    continue
+                field_path = ".".join(map(str, loc[2:]))
                 overrides = data["bom_entries"][row]["pad_leads"]
+                matched_keys = [key for key in list(overrides) if str(key) == pad]
+                raw_profile = overrides[matched_keys[0]] if matched_keys else None
+                if isinstance(raw_profile, dict) and (
+                    (bool(sub_loc) and sub_loc[0] in _AXIAL_LEAD_FIELDS)
+                    or (not sub_loc and any(k in raw_profile for k in _AXIAL_LEAD_FIELDS))
+                ):
+                    stripped = {k: v for k, v in raw_profile.items() if k not in _AXIAL_LEAD_FIELDS}
+                    try:
+                        LeadProfile.model_validate(stripped)
+                    except ValidationError:
+                        pass
+                    else:
+                        for key in matched_keys:
+                            overrides[key] = stripped
+                        msg = f"invalid {field_path}: {error['msg']}"
+                        if profile_key in errors.axial_profiles:
+                            errors.axial_profiles[profile_key] += f"; {msg}"
+                        else:
+                            errors.axial_profiles[profile_key] = msg
+                        continue
                 # Match the raw YAML key to the normalized KiCad pad number.
-                for key in list(overrides):
-                    if str(key) == pad:
-                        del overrides[key]
+                for key in matched_keys:
+                    del overrides[key]
+                errors.axial_profiles.pop(profile_key, None)
             elif loc[2:] == ("pad_leads",):
                 data["bom_entries"][row].pop("pad_leads", None)
                 errors.pad_containers[row] = f"invalid pad_leads: {error['msg']}"

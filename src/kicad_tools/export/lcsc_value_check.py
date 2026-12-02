@@ -36,10 +36,12 @@ from __future__ import annotations
 import logging
 import math
 import re
+import unicodedata
 from collections.abc import Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Literal
+from urllib.parse import urlparse
 
 from ..cost.suggest import (
     ComponentType,
@@ -1507,3 +1509,445 @@ def verify_lcsc_assignment(
             lookups=lookups,
         )
     return LcscVerdict("match", candidates[-1][1], part=stock_part, lookups=lookups)
+
+
+# ---------------------------------------------------------------------------
+# Manufacturer and datasheet conflict review (Issue #11477)
+# ---------------------------------------------------------------------------
+
+MakerConflictKind = Literal["manufacturer_mismatch", "datasheet_maker_mismatch"]
+
+# Strip parenthetical annotations such as LCSC's bilingual names
+# ("MORNSUN(金升阳)") or regional qualifiers ("Espressif Systems (Shanghai)")
+# when non-empty text remains outside the parentheses.
+_PAREN_SEGMENT_RE = re.compile(r"[(（][^()（）]*[)）]")
+_NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+
+# Single-token trailing legal/corporate suffixes stripped during normalisation.
+_LEGAL_SUFFIXES = frozenset(
+    {
+        "ab",
+        "ag",
+        "bv",
+        "co",
+        "company",
+        "corp",
+        "corporation",
+        "enterprises",
+        "gmbh",
+        "group",
+        "holdings",
+        "inc",
+        "incorporated",
+        "kg",
+        "kk",
+        "limited",
+        "llc",
+        "llp",
+        "lp",
+        "ltd",
+        "nv",
+        "oy",
+        "plc",
+        "pte",
+        "pty",
+        "sa",
+        "sarl",
+        "sas",
+        "se",
+        "spa",
+        "srl",
+    }
+)
+
+# Two-token trailing legal suffixes (e.g. "N.V.", "S.A.", "Sdn. Bhd.").
+_LEGAL_SUFFIX_PAIRS = frozenset(
+    {
+        ("a", "s"),
+        ("b", "v"),
+        ("k", "k"),
+        ("n", "v"),
+        ("s", "a"),
+        ("sdn", "bhd"),
+    }
+)
+
+# Exact normalized-name aliases -> canonical maker key.
+_MANUFACTURER_ALIASES: dict[str, str] = {
+    "adi": "analog devices",
+    "allegro": "allegro microsystems",
+    "bosch sensortec": "bosch",
+    "cjt": "changjiang connectors",
+    "diodes": "diodes",
+    "espressif": "espressif",
+    "espressif systems": "espressif",
+    "fh": "fenghua",
+    "fenghua advanced technology": "fenghua",
+    "ftdi": "ftdi",
+    "future technology devices international": "ftdi",
+    "gigadevice": "gigadevice",
+    "gigadevice semiconductor": "gigadevice",
+    "holtek": "holtek",
+    "holtek semiconductor": "holtek",
+    "infineon": "infineon",
+    "infineon technologies": "infineon",
+    "lite on": "lite on",
+    "liteon": "lite on",
+    "mean well": "mean well",
+    "meanwell": "mean well",
+    "microchip": "microchip",
+    "microchip technology": "microchip",
+    "monolithic power": "monolithic power systems",
+    "monolithic power systems": "monolithic power systems",
+    "mornsun": "mornsun",
+    "mornsun power": "mornsun",
+    "mps": "monolithic power systems",
+    "murata": "murata",
+    "murata electronics": "murata",
+    "murata manufacturing": "murata",
+    "nanjing qinheng microelectronics": "wch",
+    "nordic": "nordic semiconductor",
+    "nordic semiconductor": "nordic semiconductor",
+    "nxp": "nxp",
+    "nxp semiconductors": "nxp",
+    "omron": "omron",
+    "omron electronic components": "omron",
+    "omron electronics": "omron",
+    "on semiconductor": "onsemi",
+    "onsemi": "onsemi",
+    "panasonic": "panasonic",
+    "panasonic electronic components": "panasonic",
+    "panasonic industry": "panasonic",
+    "realtek": "realtek",
+    "realtek semiconductor": "realtek",
+    "recom": "recom",
+    "recom power": "recom",
+    "renesas": "renesas",
+    "renesas electronics": "renesas",
+    "rohm": "rohm",
+    "rohm semiconductor": "rohm",
+    "samsung": "samsung",
+    "samsung electro mechanics": "samsung",
+    "seiko epson": "epson",
+    "semco": "samsung",
+    "silabs": "silicon labs",
+    "silicon laboratories": "silicon labs",
+    "silicon labs": "silicon labs",
+    "skyworks": "skyworks",
+    "skyworks solutions": "skyworks",
+    "st": "stmicroelectronics",
+    "st microelectronics": "stmicroelectronics",
+    "stm": "stmicroelectronics",
+    "stmicroelectronics": "stmicroelectronics",
+    "sunlord": "sunlord",
+    "te": "te connectivity",
+    "te connectivity": "te connectivity",
+    "texas instruments": "texas instruments",
+    "ti": "texas instruments",
+    "toshiba": "toshiba",
+    "toshiba electronic devices storage": "toshiba",
+    "traco": "traco power",
+    "traco electronic": "traco power",
+    "traco power": "traco power",
+    "uni ohm": "uni royal",
+    "uni royal": "uni royal",
+    "uniroyal": "uni royal",
+    "vishay": "vishay",
+    "vishay intertechnology": "vishay",
+    "wch": "wch",
+    "winchiphead": "wch",
+    "wuerth elektronik": "wurth elektronik",
+    "wurth": "wurth elektronik",
+    "wurth elektronik": "wurth elektronik",
+    "xp power": "xp power",
+    "yageo": "yageo",
+    "ylptec": "ylptec",
+}
+
+# Distinctive brand prefixes where a longer corporate name starting with the
+# brand (e.g. "Mornsun Guangzhou Science & Technology") identifies the same
+# maker.  Generic words ("analog", "national", "texas", "silicon", "power",
+# "china", "shenzhen", ...) are intentionally excluded.
+_BRAND_PREFIX_ALIASES: tuple[tuple[tuple[str, ...], str], ...] = (
+    (("allegro", "microsystems"), "allegro microsystems"),
+    (("analog", "devices"), "analog devices"),
+    (("mean", "well"), "mean well"),
+    (("monolithic", "power"), "monolithic power systems"),
+    (("nordic", "semiconductor"), "nordic semiconductor"),
+    (("samsung", "electro"), "samsung"),
+    (("silicon", "labs"), "silicon labs"),
+    (("taiyo", "yuden"), "taiyo yuden"),
+    (("te", "connectivity"), "te connectivity"),
+    (("texas", "instruments"), "texas instruments"),
+    (("wurth", "elektronik"), "wurth elektronik"),
+    (("wuerth", "elektronik"), "wurth elektronik"),
+    (("xp", "power"), "xp power"),
+    (("abracon",), "abracon"),
+    (("amphenol",), "amphenol"),
+    (("bourns",), "bourns"),
+    (("coilcraft",), "coilcraft"),
+    (("diodes",), "diodes"),
+    (("espressif",), "espressif"),
+    (("gigadevice",), "gigadevice"),
+    (("holtek",), "holtek"),
+    (("infineon",), "infineon"),
+    (("kemet",), "kemet"),
+    (("littelfuse",), "littelfuse"),
+    (("melexis",), "melexis"),
+    (("microchip",), "microchip"),
+    (("molex",), "molex"),
+    (("mornsun",), "mornsun"),
+    (("murata",), "murata"),
+    (("nexperia",), "nexperia"),
+    (("nxp",), "nxp"),
+    (("omron",), "omron"),
+    (("onsemi",), "onsemi"),
+    (("panasonic",), "panasonic"),
+    (("recom",), "recom"),
+    (("renesas",), "renesas"),
+    (("rohm",), "rohm"),
+    (("sensirion",), "sensirion"),
+    (("stmicroelectronics",), "stmicroelectronics"),
+    (("sunlord",), "sunlord"),
+    (("toshiba",), "toshiba"),
+    (("traco",), "traco power"),
+    (("vishay",), "vishay"),
+    (("yageo",), "yageo"),
+    (("ylptec",), "ylptec"),
+)
+
+# Manufacturer-owned datasheet domains -> display name.
+#
+# Only domains owned by a single component manufacturer belong here.
+# Distributor mirrors (lcsc.com, digikey.com, mouser.com, farnell.com,
+# octopart.com, rs-online.com, ...) and generic hosts are intentionally
+# absent so links to distributor-hosted PDFs stay quiet.
+_DATASHEET_HOST_TO_MAKER: dict[str, str] = {
+    # Power modules & converters (motivating issue #11477)
+    "mornsun-power.com": "Mornsun",
+    "mornsun.cn": "Mornsun",
+    "recom-power.com": "RECOM",
+    "tracopower.com": "Traco Power",
+    "meanwell.com": "MEAN WELL",
+    "xppower.com": "XP Power",
+    "cui.com": "CUI",
+    "sameskydevices.com": "Same Sky",
+    "ylptec.com": "YLPTEC",
+    # Major semiconductor manufacturers
+    "ti.com": "Texas Instruments",
+    "st.com": "STMicroelectronics",
+    "analog.com": "Analog Devices",
+    "microchip.com": "Microchip",
+    "nxp.com": "NXP",
+    "infineon.com": "Infineon",
+    "onsemi.com": "onsemi",
+    "diodes.com": "Diodes Incorporated",
+    "nexperia.com": "Nexperia",
+    "rohm.com": "ROHM",
+    "espressif.com": "Espressif",
+    "renesas.com": "Renesas",
+    "toshiba.semicon-storage.com": "Toshiba",
+    "nordicsemi.com": "Nordic Semiconductor",
+    "silabs.com": "Silicon Labs",
+    "monolithicpower.com": "Monolithic Power Systems",
+    "allegromicro.com": "Allegro MicroSystems",
+    "melexis.com": "Melexis",
+    "sensirion.com": "Sensirion",
+    "bosch-sensortec.com": "Bosch",
+    "ftdichip.com": "FTDI",
+    "skyworksinc.com": "Skyworks",
+    "qorvo.com": "Qorvo",
+    "wolfspeed.com": "Wolfspeed",
+    "holtek.com": "Holtek",
+    "gigadevice.com": "GigaDevice",
+    "wch-ic.com": "WCH",
+    "wch.cn": "WCH",
+    # Passives, magnetics, protection, connectors
+    "vishay.com": "Vishay",
+    "murata.com": "Murata",
+    "yageo.com": "YAGEO",
+    "kemet.com": "KEMET",
+    "samsungsem.com": "Samsung",
+    "yuden.co.jp": "Taiyo Yuden",
+    "we-online.com": "Wurth Elektronik",
+    "bourns.com": "Bourns",
+    "littelfuse.com": "Littelfuse",
+    "coilcraft.com": "Coilcraft",
+    "panasonic.com": "Panasonic",
+    "te.com": "TE Connectivity",
+    "molex.com": "Molex",
+    "amphenol.com": "Amphenol",
+    "jst-mfg.com": "JST",
+    "jst.com": "JST",
+    "omron.com": "Omron",
+    "abracon.com": "Abracon",
+    "sitime.com": "SiTime",
+    "sunlordinc.com": "Sunlord",
+}
+
+
+def _clean_field(value: str) -> str:
+    """Strip whitespace and treat KiCad's ``~`` placeholder as empty."""
+    cleaned = (value or "").strip()
+    return "" if cleaned in ("", "~") else cleaned
+
+
+def normalize_component_manufacturer(name: str) -> str:
+    """Normalize a component manufacturer string for equality comparison.
+
+    Handles case, diacritics, punctuation, parenthetical annotations (such as
+    LCSC bilingual names ``MORNSUN(金升阳)``), trailing legal suffixes
+    (``Co., Ltd.``, ``Inc.``, ``GmbH``, ``N.V.``, ...), and well-known brand
+    aliases (e.g. ``TI`` / ``Texas Instruments``).  Returns ``""`` for empty
+    or ``~`` placeholders.
+    """
+    cleaned = _clean_field(name)
+    if not cleaned:
+        return ""
+
+    stripped_parens = _PAREN_SEGMENT_RE.sub(" ", cleaned).strip()
+    base = stripped_parens if stripped_parens else cleaned
+
+    ascii_folded = "".join(
+        ch for ch in unicodedata.normalize("NFKD", base) if unicodedata.category(ch) != "Mn"
+    ).lower()
+    tokens = [t for t in _NON_ALNUM_RE.split(ascii_folded) if t]
+    if not tokens:
+        return ""
+
+    while len(tokens) > 1:
+        if len(tokens) > 2 and (tokens[-2], tokens[-1]) in _LEGAL_SUFFIX_PAIRS:
+            tokens.pop()
+            tokens.pop()
+            continue
+        if tokens[-1] in _LEGAL_SUFFIXES:
+            tokens.pop()
+            continue
+        break
+
+    joined = " ".join(tokens)
+    if joined in _MANUFACTURER_ALIASES:
+        return _MANUFACTURER_ALIASES[joined]
+
+    token_tuple = tuple(tokens)
+    for prefix, canonical in _BRAND_PREFIX_ALIASES:
+        if len(token_tuple) > len(prefix) and token_tuple[: len(prefix)] == prefix:
+            return canonical
+
+    return joined
+
+
+def infer_manufacturer_from_datasheet(datasheet_url: str) -> str | None:
+    """Identify a component manufacturer from a manufacturer-owned datasheet URL.
+
+    Returns the manufacturer display name only when the URL uses ``http`` or
+    ``https`` and its hostname is an exact match or subdomain of a known
+    manufacturer domain.  Distributor mirrors (``datasheet.lcsc.com``,
+    ``digikey.com``, ``mouser.com``, ...), unknown hosts, local paths, and
+    empty/``~`` placeholders return ``None``.
+    """
+    cleaned = _clean_field(datasheet_url)
+    if not cleaned:
+        return None
+    try:
+        parsed = urlparse(cleaned)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("http", "https"):
+        return None
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if not host:
+        return None
+
+    labels = host.split(".")
+    for start in range(len(labels) - 1):
+        candidate = ".".join(labels[start:])
+        maker = _DATASHEET_HOST_TO_MAKER.get(candidate)
+        if maker is not None:
+            return maker
+    return None
+
+
+@dataclass(frozen=True)
+class MakerConflict:
+    """A purchasing review item when design and catalog manufacturers disagree.
+
+    Always surfaced as a WARN review item (never FAIL) showing both makers
+    and both datasheet links so the designer can compare pinout, case
+    dimensions, and application requirements before ordering.
+    """
+
+    kind: MakerConflictKind
+    design_manufacturer: str
+    design_manufacturer_source: Literal["manufacturer_field", "datasheet_url"]
+    design_datasheet: str
+    catalog_manufacturer: str
+    catalog_datasheet: str
+
+    def describe(self) -> str:
+        """Human-readable review line showing both makers and both datasheet links."""
+        if self.design_manufacturer_source == "datasheet_url":
+            design_label = f"manufacturer empty, datasheet identifies {self.design_manufacturer}"
+        else:
+            design_label = self.design_manufacturer
+        design_ds = self.design_datasheet or "(none)"
+        catalog_ds = self.catalog_datasheet or "(none)"
+        return (
+            f"design: {design_label} [datasheet: {design_ds}] "
+            f"vs catalog: {self.catalog_manufacturer} [datasheet: {catalog_ds}]"
+        )
+
+
+def find_maker_conflict(
+    item_manufacturer: str,
+    item_datasheet: str,
+    part: Part,
+) -> MakerConflict | None:
+    """Check whether a BOM row's manufacturer or datasheet disagrees with ``part``.
+
+    Two finding kinds (Issue #11477):
+    1. Explicit contradiction: both BOM ``manufacturer`` and catalog
+       ``part.manufacturer`` are non-empty and differ after normalization.
+    2. Empty BOM ``manufacturer`` + positively identified manufacturer-owned
+       datasheet URL whose maker differs from ``part.manufacturer``.
+
+    Stays quiet (returns ``None``) whenever catalog manufacturer is empty,
+    manufacturers agree after normalization, or the datasheet URL points to a
+    distributor mirror, an unknown host, or an empty/``~`` placeholder.
+    """
+    catalog_raw = _clean_field(part.manufacturer)
+    catalog_norm = normalize_component_manufacturer(catalog_raw)
+    if not catalog_norm:
+        return None
+
+    design_mfr_raw = _clean_field(item_manufacturer)
+    design_ds = _clean_field(item_datasheet)
+    catalog_ds = _clean_field(part.datasheet_url)
+
+    if design_mfr_raw:
+        design_norm = normalize_component_manufacturer(design_mfr_raw)
+        if design_norm and design_norm != catalog_norm:
+            return MakerConflict(
+                kind="manufacturer_mismatch",
+                design_manufacturer=design_mfr_raw,
+                design_manufacturer_source="manufacturer_field",
+                design_datasheet=design_ds,
+                catalog_manufacturer=catalog_raw,
+                catalog_datasheet=catalog_ds,
+            )
+        return None
+
+    inferred_maker = infer_manufacturer_from_datasheet(design_ds)
+    if inferred_maker is None:
+        return None
+    inferred_norm = normalize_component_manufacturer(inferred_maker)
+    if inferred_norm and inferred_norm != catalog_norm:
+        return MakerConflict(
+            kind="datasheet_maker_mismatch",
+            design_manufacturer=inferred_maker,
+            design_manufacturer_source="datasheet_url",
+            design_datasheet=design_ds,
+            catalog_manufacturer=catalog_raw,
+            catalog_datasheet=catalog_ds,
+        )
+    return None

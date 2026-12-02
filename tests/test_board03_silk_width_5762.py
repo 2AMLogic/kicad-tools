@@ -28,7 +28,9 @@ def test_board03_artifacts_have_no_undersized_silk(name: str):
     result = SilkscreenRepairer(path).repair_line_widths(FLOOR, dry_run=True)
     assert result.total_fixed == 0, result.fixes[:3]
     widths = [float(m.group(2)) for m in _SILK_WIDTH.finditer(path.read_text())]
-    assert len(widths) == 139
+    # Issue #8900: the routed board's silk steps (hole clip #9065, shared
+    # legalisation #9799) take six graphics off R3, R4, R5 and R16.
+    assert len(widths) == (133 if "routed" in name else 139)
     assert min(widths) >= FLOOR
 
 
@@ -120,9 +122,14 @@ def regenerated_board03(tmp_path_factory) -> Path:
     return generated
 
 
-@pytest.mark.parametrize("name", ["usb_joystick.kicad_pcb", "usb_joystick_routed.kicad_pcb"])
-def test_committed_silk_matches_fresh_write_pcb(regenerated_board03: Path, name: str):
-    committed = BOARDS / "03-usb-joystick" / "output" / name
+def test_committed_silk_matches_fresh_write_pcb(regenerated_board03: Path):
+    """The placed board's silk is what the generator emits.
+
+    The routed board's silk is that silk after the recipe's two routed-board
+    silk steps (Issue #8900);
+    ``test_board_silk_graphics_preserved_5744.py`` replays them and compares.
+    """
+    committed = BOARDS / "03-usb-joystick" / "output" / "usb_joystick.kicad_pcb"
     assert _silk_geometry(regenerated_board03) == _silk_geometry(committed)
 
 

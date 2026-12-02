@@ -56,6 +56,7 @@ if TYPE_CHECKING:
     from .exposed_space_screen import Tolerance
     from .harness import HarnessResolution
     from .pad_pair_gap import PadPair
+    from .plated_hole_inspection import Declarations
 
 logger = logging.getLogger(__name__)
 
@@ -67,6 +68,11 @@ PURCHASING_FILENAME = "purchasing.json"
 #: Name of the harness wire list inside a bundle (Issue #11188).  Reserved like
 #: the purchasing list it travels beside, so no configured output can take it.
 HARNESS_FILENAME = "harness.json"
+
+#: Name of the plated-hole inspection sheet inside a bundle (Issue #11453).
+#: Reserved like the lists above: it addresses the first-article inspector and
+#: is hashed into the manifest beside the fabrication files it names.
+PLATED_HOLE_INSPECTION_FILENAME = "plated_hole_inspection.csv"
 
 
 @dataclass
@@ -193,6 +199,15 @@ class ManufacturingConfig(AssemblyConfig):
     # Appended last to preserve positional constructor order.
     pad_pairs: tuple[PadPair, ...] = ()
 
+    # Issue #11453: when True (``kct export --plated-hole-inspection``), the
+    # project spec's declared through-hole pairs (``mounting_holes`` with a
+    # ``pitch``, ``lead_pitch``) are located on the shipped Gerber and drill
+    # files and written to ``plated_hole_inspection.csv`` for the first-article
+    # inspector. The CLI refuses it with ``--no-gerbers``; through this API a
+    # missing archive records an unmeasured ``WARN`` and writes no sheet.
+    # Appended last to preserve positional constructor order.
+    plated_hole_inspection: bool = False
+
 
 @dataclass
 class ManufacturingResult:
@@ -279,6 +294,10 @@ class ManufacturingResult:
     # :class:`~kicad_tools.export.formed_lead_clearance.FormedLeadClearanceReport`),
     # or ``None`` when the board has no formed-lead sidecar.
     formed_lead_clearance: dict | None = None
+    # Issue #11453: the plated-hole inspection sheet staged with the bundle
+    # (``kct export --plated-hole-inspection``), or ``None`` when the export
+    # did not write one. Appended last, like the fields above it.
+    plated_hole_inspection_path: Path | None = None
 
     @property
     def success(self) -> bool:
@@ -313,6 +332,8 @@ class ManufacturingResult:
             files.append(self.purchasing_path)
         if self.harness_path:
             files.append(self.harness_path)
+        if self.plated_hole_inspection_path:
+            files.append(self.plated_hole_inspection_path)
         if self.report_path:
             files.append(self.report_path)
         if self.report_md_path:
@@ -348,6 +369,10 @@ class ManufacturingResult:
         if self.harness_path:
             lines.append(f"  Harness wires: {self.bundle_relpath(self.harness_path)}")
             lines.append(f"    {self.harness_wires} wire(s) between purchased parts and the board")
+        if self.plated_hole_inspection_path:
+            lines.append(
+                f"  Plated-hole inspection: {self.bundle_relpath(self.plated_hole_inspection_path)}"
+            )
         if self.report_path:
             lines.append(f"  Report: {self.report_path.name}")
         if self.image_paths:
@@ -378,6 +403,7 @@ class _PackageOutputs:
         *,
         purchasing: bool,
         harness: bool = False,
+        inspection: bool = False,
         simulation_files: Iterable[Path] = (),
     ) -> None:
         from kicad_tools.manufacturers import get_fab_family
@@ -410,6 +436,8 @@ class _PackageOutputs:
             reserved[PURCHASING_FILENAME] = "the purchasing list"
         if harness:
             reserved[HARNESS_FILENAME] = "the harness wire list"
+        if inspection:
+            reserved[PLATED_HOLE_INSPECTION_FILENAME] = "the plated-hole inspection sheet"
         for field_name, target in targets.items():
             resolved = target.resolve()
             # Bundle member names travel between case-sensitive and
@@ -452,6 +480,8 @@ class _PackageOutputs:
             members.add(bundle_key / PURCHASING_FILENAME)
         if harness:
             members.add(bundle_key / HARNESS_FILENAME)
+        if inspection:
+            members.add(bundle_key / PLATED_HOLE_INSPECTION_FILENAME)
         if config.include_readme:
             members.add(bundle_key / "README.txt")
         for rel in simulation_files:
@@ -1332,6 +1362,36 @@ def _previous_harness_digest(out_dir: Path) -> str | None:
     return hashlib.sha256(data).hexdigest()
 
 
+def _previous_inspection_digest(out_dir: Path, manifest_name: str) -> str | None:
+    """Identify the prior export's inspection sheet before replacing or withdrawing it (Issue #11453).
+
+    The sheet is a CSV the inspector fills in by hand, so it carries no
+    checksum of its own; the previous export's manifest names it instead. A
+    file the manifest does not record is the inspector's and is never touched;
+    one the manifest records but no longer matches was filled in or edited,
+    and is refused rather than overwritten.
+    """
+    path = out_dir / PLATED_HOLE_INSPECTION_FILENAME
+    if not path.is_file() or path.is_symlink():
+        return None
+    data = path.read_bytes()
+    try:
+        manifest = json.loads((out_dir / manifest_name).read_bytes())
+    except (FileNotFoundError, ValueError):
+        manifest = None
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    entry = files.get(PLATED_HOLE_INSPECTION_FILENAME) if isinstance(files, dict) else None
+    if not isinstance(entry, dict):
+        return None
+    digest = hashlib.sha256(data).hexdigest()
+    if entry.get("sha256") != digest or entry.get("size") != len(data):
+        raise ValueError(
+            f"{path} differs from the previous export manifest (it was filled in or edited); "
+            "move it aside before exporting again"
+        )
+    return digest
+
+
 def _has_symlink_component(root: Path, rel: Path) -> bool:
     """Return True if *rel* or any intermediate directory under *root* is a symlink."""
     current = root
@@ -1901,6 +1961,7 @@ class ManufacturingPackage:
         # Live board path while ``pcb_path`` points at a staged copy (#10091).
         self._live_pcb_path: Path | None = None
         self._pending_mutation_notices: list[tuple[int, str]] = []
+        self._export_pcb_mutations: list[str] = []
         # Set while a ``verify_reviewed_copper`` export runs (Issue #10492).
         self._reviewed: _ReviewedCopper | None = None
         self.schematic_path = Path(schematic_path) if schematic_path else None
@@ -1915,6 +1976,9 @@ class ManufacturingPackage:
         # of a previous export's list that this run replaces or withdraws.
         self._harness: dict[str, Any] | None = None
         self._prior_harness_digest: str | None = None
+        # Issue #11453: the digest of a previous export's inspection sheet that
+        # this run replaces or withdraws.
+        self._prior_inspection_digest: str | None = None
         # Issue #10468: previously exported simulation evidence paths (verified
         # against the prior manifest) and the current export's collected
         # simulation evidence, kept file-scoped so unrelated files under
@@ -1983,6 +2047,9 @@ class ManufacturingPackage:
                 out_dir, self.config.manifest_name
             )
             self._prior_harness_digest = _previous_harness_digest(out_dir)
+            self._prior_inspection_digest = _previous_inspection_digest(
+                out_dir, self.config.manifest_name
+            )
             self._load_assembly_inputs(result)
             self._prior_simulation_files = _previous_simulation_files(
                 out_dir, self.config.manifest_name
@@ -1995,6 +2062,10 @@ class ManufacturingPackage:
             _check_simulation_destinations(out_dir, simulation_paths, self._prior_simulation_files)
             manage_purchasing = bool(self._purchasing or self._prior_purchasing_digest)
             manage_harness = self._harness is not None or self._prior_harness_digest is not None
+            # Issue #11453: a sheet this export writes, or an earlier one it withdraws.
+            manage_inspection = (
+                self.config.plated_hole_inspection or self._prior_inspection_digest is not None
+            )
             layout = (
                 _PackageOutputs(
                     out_dir,
@@ -2002,11 +2073,13 @@ class ManufacturingPackage:
                     self.manufacturer,
                     purchasing=manage_purchasing,
                     harness=manage_harness,
+                    inspection=manage_inspection,
                     simulation_files=simulation_paths,
                 )
                 if self.config.include_project_zip
                 or manage_purchasing
                 or manage_harness
+                or manage_inspection
                 or simulation_paths
                 else None
             )
@@ -2027,6 +2100,17 @@ class ManufacturingPackage:
             ):
                 raise ValueError(
                     f"Harness wire list conflicts with an existing file at {harness_path}"
+                )
+            # Issue #11453: a sheet this exporter did not write is the inspector's.
+            inspection_path = out_dir / PLATED_HOLE_INSPECTION_FILENAME
+            if (
+                self.config.plated_hole_inspection
+                and self._prior_inspection_digest is None
+                and os.path.lexists(inspection_path)
+            ):
+                raise ValueError(
+                    f"Plated-hole inspection sheet conflicts with an existing file at "
+                    f"{inspection_path}"
                 )
         except (OSError, ValueError) as exc:
             result.errors.append(str(exc))
@@ -2089,6 +2173,7 @@ class ManufacturingPackage:
         # refused repair leaves the board and its siblings untouched (#10091).
         staged: _StagedSource | None = None
         self._pending_mutation_notices = []
+        self._export_pcb_mutations = []
         live_pcb = self.pcb_path
         if (
             self._reviewed is None
@@ -2148,7 +2233,7 @@ class ManufacturingPackage:
         # Step 0: Pre-flight validation
         preflight_cfg = self.config.preflight
         if preflight_cfg is None or not preflight_cfg.skip_all:
-            preflight_results = self._run_preflight()
+            preflight_results = self._explain_export_pcb_mutations(self._run_preflight())
             result.preflight_results = preflight_results
 
             # The bom_pcb_match check returns FAIL when the BOM references
@@ -2252,6 +2337,7 @@ class ManufacturingPackage:
         result.readme_path = published(result.readme_path)
         result.purchasing_path = published(result.purchasing_path)
         result.harness_path = published(result.harness_path)
+        result.plated_hole_inspection_path = published(result.plated_hole_inspection_path)
         result.report_path = published(result.report_path)
         result.report_md_path = published(result.report_md_path)
         result.image_paths = (
@@ -2313,6 +2399,9 @@ class ManufacturingPackage:
         self._write_purchasing(out_dir, result)
         # Harness wire list (Issue #11188), staged or withdrawn the same way.
         self._write_harness(out_dir, result)
+        # Plated-hole inspection sheet (Issue #11453), from the archive that
+        # now exists, before the report, README and manifest read the result.
+        self._write_plated_hole_inspection(out_dir, result)
 
         if self.config.via_land_overlap:
             self._measure_via_land_overlap(result)
@@ -2386,6 +2475,8 @@ class ManufacturingPackage:
             refill_digest = self._refresh_zone_fill(result, selected_stackup_source_hash)
             if not result.success:
                 return False, selected_stackup_source_hash
+            if refill_digest is not None:
+                self._export_pcb_mutations.append(self._ZONE_REFILL_STEP)
             if self.config.stackup_id and refill_digest is not None:
                 selected_stackup_source_hash = refill_digest
 
@@ -2441,13 +2532,28 @@ class ManufacturingPackage:
                     )
                     return False, selected_stackup_source_hash
                 result.warnings.append(message)
+            silk_fix = result.silk_fix
+            written = silk_fix.get("output_sha256") if silk_fix else None
+            if silk_fix is not None and written:
+                self._export_pcb_mutations.append(self._SILK_PASS_STEP)
+                self._emit_mutation_notice(
+                    result,
+                    (
+                        f"Export modified {Path(self.pcb_path).name} (default silk "
+                        f"legalisation pass: {silk_fix['total_fixed']} silk edit(s), "
+                        f"{silk_fix['total_moved']} reference(s) moved). Existing DRC "
+                        "reports bound to the board's previous bytes are now stale: re-run "
+                        "kct check --output against the shipped board, or pass --no-silk-fix "
+                        "to keep the authored silk byte-identical."
+                    ),
+                    logging.WARNING,
+                )
             # Issue #9990: the pass is export's own edit of the source board.
             # Re-bind the named-stackup provenance to the bytes the pass
             # itself wrote (its report carries their sha256), through the
             # same validation used at the start of export() -- so the
             # ordering record describes the bytes that ship, while an edit
             # other than the pass's own still fails the final change guard.
-            written = result.silk_fix.get("output_sha256") if result.silk_fix else None
             if self.config.stackup_id and written:
                 rebound = self._stackup_hash_after_own_edit(result, written)
                 if rebound is None:
@@ -2483,6 +2589,68 @@ class ManufacturingPackage:
             result.errors.append(f"Stackup ordering validation failed: {exc}")
             return None
         return rebound_hash
+
+    _ZONE_REFILL_STEP = "zone refill"
+    _SILK_PASS_STEP = "default silk legalisation pass"
+    _STALE_BINDING = "(stale: content changed since it was generated)"
+
+    def _emit_mutation_notice(
+        self, result: ManufacturingResult, text: str, level: int = logging.INFO
+    ) -> None:
+        """Report a change export made to a designer-owned source file (#8612).
+
+        The notice is logged and appended to ``result.warnings``.  While
+        ``pcb_path`` is a scratch copy (named-stackup staging, reviewed-copper
+        verification) it is held back in ``_pending_mutation_notices`` instead:
+        the copy's changes are only the designer's once it is published, and a
+        refused run never reports them (#10284).
+        """
+        if self._live_pcb_path is not None:
+            self._pending_mutation_notices.append((level, text))
+        else:
+            logger.log(level, text)
+            result.warnings.append(text)
+
+    def _explain_export_pcb_mutations(
+        self, preflight_results: list[PreflightResult]
+    ) -> list[PreflightResult]:
+        """Name the export step that staled a DRC report (Issue #11427).
+
+        Step 0a (zone refill) and Step 0c (default silk legalisation pass)
+        re-save the board before preflight reads it, so an auto-discovered
+        ``drc_report.json`` bound to the board's earlier bytes fails #7190's
+        content binding.  The refusal stands -- that report never checked the
+        refilled or moved silk -- but its stock wording only says the PCB
+        changed.  When this export call re-saved the board, a clause is
+        appended to that ``[drc]`` result's ``details`` naming the step(s)
+        responsible and, if the silk pass ran, ``--no-silk-fix`` as the way to
+        keep the authored bytes (and the report's binding) untouched.
+
+        Only the stale ``[drc]`` result is rewritten.  An independently stale
+        report (export made no PCB edit this call), a passing ``[drc]`` result
+        and the ``[erc]`` binding are returned as they are.
+        """
+        if not self._export_pcb_mutations:
+            return preflight_results
+        steps = " and ".join(self._export_pcb_mutations)
+        clause = (
+            " The PCB changed during this export run: export's own "
+            f"{steps} modified {Path(self.pcb_path).name} before this check ran."
+        )
+        if self._SILK_PASS_STEP in self._export_pcb_mutations:
+            clause += (
+                " Re-run kct check --output against the shipped board, or pass "
+                "--no-silk-fix to keep the authored silk byte-identical."
+            )
+        else:
+            clause += " Re-run kct check --output against the shipped board."
+        explained: list[PreflightResult] = []
+        for pr in preflight_results:
+            if pr.name == "drc" and self._STALE_BINDING in pr.message:
+                details = f"{pr.details}.{clause}" if pr.details else clause.lstrip()
+                pr = dataclasses.replace(pr, details=details)
+            explained.append(pr)
+        return explained
 
     # Substring that identifies the LCSC clause emitted by
     # ``PreflightChecker._check_bom_fields``.
@@ -3641,13 +3809,6 @@ class ManufacturingPackage:
         # the DRU, so a failed DRU write can still have changed the project.
         # Notices from a scratch copy (named-stackup staging) are held back
         # until the staged files are published to the live ones.
-        def note(text: str, level: int = logging.INFO) -> None:
-            if self._live_pcb_path is not None:
-                self._pending_mutation_notices.append((level, text))
-            else:
-                logger.log(level, text)
-                result.warnings.append(text)
-
         def report_rewrites() -> None:
             for path, before, reason in (
                 (dru_path, dru_bytes_before, "generated DRC rules"),
@@ -3668,7 +3829,7 @@ class ManufacturingPackage:
                         f" Re-run `kicad-cli pcb drc` on {Path(self.pcb_path).name} "
                         "with the packaged project settings."
                     )
-                note(msg)
+                self._emit_mutation_notice(result, msg)
 
         try:
             written = write_drc_constraints(
@@ -3697,7 +3858,7 @@ class ManufacturingPackage:
                 "sign-off DRC did not run against them. Re-run "
                 "`kicad-cli pcb drc` against the shipped .kicad_dru."
             )
-            note(msg, logging.WARNING)
+            self._emit_mutation_notice(result, msg, logging.WARNING)
 
         report_rewrites()
 
@@ -4035,6 +4196,8 @@ class ManufacturingPackage:
         if self._harness is not None:
             result.harness_path = out_dir / HARNESS_FILENAME
             result.harness_wires = len(self._harness["wires"])
+        if self.config.plated_hole_inspection and self.config.include_gerbers:
+            result.plated_hole_inspection_path = out_dir / PLATED_HOLE_INSPECTION_FILENAME
         return result
 
     def _generate_assembly(self, out_dir: Path, result: ManufacturingResult) -> bool:
@@ -4359,6 +4522,131 @@ class ManufacturingPackage:
             return
         result.harness_path = path
         logger.info(f"Generated harness wire list: {path}")
+
+    def _write_plated_hole_inspection(self, out_dir: Path, result: ManufacturingResult) -> None:
+        """Stage the plated-hole inspection sheet, or withdraw an earlier one (Issue #11453).
+
+        Opt-in through ``ManufacturingConfig.plated_hole_inspection``. The sheet
+        is read off the archive Step 1 just wrote, and its ``plated_hole_inspection``
+        result is appended before the report and the manifest read
+        ``preflight_results``. When the sheet was not asked for, or could not be
+        measured, an earlier one is withdrawn: its coordinates describe artwork
+        this package no longer ships, which is the stale-sheet hazard the
+        sheet exists to prevent. Neither case blocks the export.
+        """
+        path = out_dir / PLATED_HOLE_INSPECTION_FILENAME
+        text: str | None = None
+        if self.config.plated_hole_inspection:
+            text = self._measure_plated_hole_inspection(result)
+        if text is None and self._prior_inspection_digest is None:
+            # Nothing to write, and a file of that name is not this exporter's to touch.
+            return
+        try:
+            staged_digest = _sha256_file(path) if path.is_file() else None
+            if staged_digest != self._prior_inspection_digest:
+                raise OSError(f"{path.name} changed while preparing the export")
+            if text is None:
+                path.unlink()
+                logger.info(f"Withdrew plated-hole inspection sheet: {path}")
+                return
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8")
+        except OSError as exc:
+            result.errors.append(f"Plated-hole inspection sheet generation failed: {exc}")
+            logger.error("Plated-hole inspection sheet generation failed: %s", exc)
+            return
+        result.plated_hole_inspection_path = path
+        logger.info(f"Generated plated-hole inspection sheet: {path}")
+
+    def _plated_hole_declarations(self) -> tuple[Declarations, str]:
+        """The declared through-hole pairs (DNP footprints skipped) and the board revision.
+
+        The spec is selected as the BOM overlay selects it (``no_spec``,
+        ``spec_path``, or a ``.kct`` discovered beside the PCB). The revision is
+        the board's ``title_block`` one, or the spec's when the board names
+        none; it is never invented. A spec that cannot be read declares
+        nothing, as it does for pin-in-paste (Issue #11275).
+        """
+        from ..schema.pcb import PCB
+        from .plated_hole_inspection import Declarations, load_declared_pairs
+
+        board = PCB.load(str(self.pcb_path))
+        declarations = Declarations((), "")
+        if not self.config.no_spec:
+            from .bom_spec_overlay import find_spec_file
+
+            try:
+                spec_path = self.config.spec_path or find_spec_file(self.pcb_path.parent)
+                if spec_path is not None:
+                    dnp = {fp.reference for fp in board.footprints if fp.dnp}
+                    declarations = load_declared_pairs(spec_path, dnp=dnp)
+            except Exception as exc:  # noqa: BLE001 - an optional input never fails the export
+                logger.warning("Plated-hole pairs not read from the project spec: %s", exc)
+        return declarations, board.revision or declarations.revision
+
+    def _measure_plated_hole_inspection(self, result: ManufacturingResult) -> str | None:
+        """Locate the declared plated-hole pairs on the shipped archive (Issue #11453).
+
+        Appends the ``plated_hole_inspection`` result to ``preflight_results``
+        and returns the inspection sheet as CSV text. A missing or unreadable
+        archive, or a failure of the measurement itself, is recorded as an
+        unmeasured ``WARN`` result and returns ``None``: no sheet is written
+        against artwork that was not read, and the export is never blocked.
+        """
+        from ..manufacturers import get_fab_family
+        from .assembly import plot_use_aux_origin
+        from .plated_hole_inspection import (
+            Declarations,
+            measure_plated_hole_inspection,
+            render_inspection_csv,
+            unmeasured_plated_hole_inspection,
+        )
+
+        assembly = result.assembly_result
+        archive = Path(assembly.gerber_path) if assembly and assembly.gerber_path else None
+        name = result.bundle_relpath(archive) if archive is not None else None
+        use_aux_origin = plot_use_aux_origin(get_fab_family(self.manufacturer), self.config)
+        try:
+            declarations, revision = self._plated_hole_declarations()
+        except Exception:  # noqa: BLE001 - a sheet never fails an export
+            logger.exception("Plated-hole inspection: declarations not read")
+            declarations, revision = Declarations((), ""), ""
+
+        def unmeasured(reasons: list[str]) -> None:
+            result.preflight_results.append(
+                unmeasured_plated_hole_inspection(
+                    reasons,
+                    declarations.pairs,
+                    board_revision=revision,
+                    use_aux_origin=use_aux_origin,
+                    archive_name=name,
+                )
+            )
+
+        if archive is None or not archive.is_file():
+            unmeasured(["archive_missing"])
+            return None
+        try:
+            measurement = measure_plated_hole_inspection(
+                archive,
+                declarations.pairs,
+                board_revision=revision,
+                board_name=self.pcb_path.stem,
+                use_aux_origin=use_aux_origin,
+                archive_name=name,
+                archive_sha256=_sha256_file(archive),
+            )
+        except (zipfile.BadZipFile, OSError) as exc:
+            logger.warning("Plated-hole inspection: archive %s is unreadable: %s", archive, exc)
+            unmeasured(["archive_unreadable"])
+            return None
+        except Exception as exc:  # noqa: BLE001 - a nominal sheet must never fail an export
+            logger.exception("Plated-hole inspection measurement failed")
+            unmeasured([f"measurement_failed:{type(exc).__name__}"])
+            return None
+        result.preflight_results.append(measurement)
+        assert measurement.data is not None  # every result carries its record
+        return render_inspection_csv(measurement.data)
 
     def _generate_report(self, out_dir: Path, result: ManufacturingResult) -> None:
         """Generate a Markdown design report."""
@@ -4943,6 +5231,10 @@ class ManufacturingPackage:
                 "Harness wire list",
                 "Point-to-point wires between purchased parts, chassis points and verified board landings",
             ),
+            "inspection": (
+                "Plated-hole inspection sheet",
+                "Declared through-hole pairs located on the shipped artwork, for first-article inspection",
+            ),
         }
 
         if result.assembly_result:
@@ -4990,6 +5282,16 @@ class ManufacturingPackage:
             lines.append(f"    {desc[0]}: {desc[1]}")
             lines.append(
                 f"    {result.harness_wires} wire(s) to assemble by hand; each end names its part and terminal, a chassis point, or a board pad and net"
+            )
+            lines.append("")
+
+        if result.plated_hole_inspection_path:
+            desc = file_descriptions["inspection"]
+            lines.append(f"  {result.bundle_relpath(result.plated_hole_inspection_path)}")
+            lines.append(f"    {desc[0]}: {desc[1]}")
+            lines.append(
+                "    Coordinates are millimetres in the front-view frame of the submitted artwork; "
+                "a review row names why its site could not be located"
             )
             lines.append("")
 

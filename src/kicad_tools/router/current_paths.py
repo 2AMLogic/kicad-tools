@@ -104,6 +104,9 @@ bounded model cannot see and rule out.
 Mid-path via groups also use the shared physical copper-contact graph to
 check whether their two bars remain connected after removing the barrels.
 This detects bypasses through width-only contacts anywhere on their feeders.
+At a declared terminal, a feed whose stroke reaches a parallel rail outside
+the land also has an indeterminate split, even when pad contraction puts
+both tracks at the same junction.
 Partial reinforcement also checks each piece of a candidate track between
 physical junctions for a return around that piece.
 
@@ -303,7 +306,8 @@ understated return passed. A conductor without ``rating_a`` is legal and is
 reported as *unqualified* by the check.
 
 The object form also carries optional ``cases`` (Issue #10361),
-``trace_width_tolerance`` (Issue #10803) and ``measurements``
+``trace_width_tolerance`` (Issue #10803), ``barrel_plating``
+(Issue #11476) and ``measurements``
 (Issue #11165) sections; a sidecar without them parses, audits and
 re-emits exactly as before they existed. A ``measurements`` entry says
 what a shunt and its sense amplifier are declared to measure -- the
@@ -333,8 +337,11 @@ from kicad_tools.geometry.copper import (
     collinear_interval_overlap,
     collinear_overlap_length,
     extends_collinear,
+    padstack_is_modeled,
+    padstack_layer_pads,
 )
-from kicad_tools.manufacturers.base import TraceWidthTolerance
+from kicad_tools.manufacturers.base import BarrelPlatingSpec, TraceWidthTolerance
+from kicad_tools.physics.ampacity import VIA_PLATING_THICKNESS_MM, via_barrel_current_capacity
 from kicad_tools.router.pad_geometry import routing_pad_chamfer
 
 if TYPE_CHECKING:
@@ -346,7 +353,7 @@ if TYPE_CHECKING:
     from kicad_tools.manufacturers import DesignRules
     from kicad_tools.schema.pcb import PCB, Footprint, Net, Pad, Segment, Via, Zone
     from kicad_tools.sexp.parser import SExp
-    from kicad_tools.validate.copper_contact import CopperContactGraph
+    from kicad_tools.validate.copper_contact import CopperContactGraph, CopperItem
 
 __all__ = [
     "BRANCH_CHECK_CONSERVATIVE",
@@ -1059,10 +1066,15 @@ class CurrentPathSpec:
         )
 
 
-#: Allowed ``pulse_overlap`` values of an :class:`OperatingCase` (Issue #10361).
+#: Allowed ``pulse_overlap`` values of an :class:`OperatingCase` (Issues #10361, #11493).
 PULSE_OVERLAP_COINCIDENT = "coincident"
 PULSE_OVERLAP_DISJOINT = "disjoint"
-PULSE_OVERLAPS = (PULSE_OVERLAP_COINCIDENT, PULSE_OVERLAP_DISJOINT)
+PULSE_OVERLAP_BOUNDED = "bounded"
+PULSE_OVERLAPS = (
+    PULSE_OVERLAP_COINCIDENT,
+    PULSE_OVERLAP_DISJOINT,
+    PULSE_OVERLAP_BOUNDED,
+)
 
 
 @dataclass(frozen=True)
@@ -1101,8 +1113,11 @@ class OperatingCase:
         name: Case identifier used in findings.
         contributions: The active paths and their signed currents.
         pulse_overlap: How the pulsed members' pulses relate in time --
-            :data:`PULSE_OVERLAP_COINCIDENT` (they overlap) or
-            :data:`PULSE_OVERLAP_DISJOINT` (never at the same time) -- or
+            :data:`PULSE_OVERLAP_COINCIDENT` (they overlap),
+            :data:`PULSE_OVERLAP_DISJOINT` (never at the same time), or
+            :data:`PULSE_OVERLAP_BOUNDED` (unknown relative phase; bounds the
+            long-term RMS across feasible overlap fractions for two pulsed
+            members with declared duties) -- or
             ``None`` when the author did not say, which leaves the combined
             RMS/peak of shared copper undetermined (and reported as such).
         notes: Free-text rationale.
@@ -1787,6 +1802,8 @@ class CurrentPathSidecar:
     loops: list[OperatingLoop] = field(default_factory=list)
     # Issue #11165: what each shunt and sense amplifier is declared to measure.
     measurements: list[MeasurementSpec] = field(default_factory=list)
+    # Issue #11476: order-level plated-barrel wall copper / bore tolerance.
+    barrel_plating: BarrelPlatingSpec | None = None
 
 
 def parse_current_path_specs(data: object) -> list[CurrentPathSpec]:
@@ -1820,6 +1837,17 @@ def parse_current_path_specs(data: object) -> list[CurrentPathSpec]:
 
 class MeasurementDeclarationError(ValueError):
     """A malformed shunt declaration blocks even an auto-discovered sidecar."""
+
+
+class BarrelPlatingDeclarationError(ValueError):
+    """A malformed barrel-plating declaration blocks even an auto-discovered sidecar."""
+
+
+def _parse_barrel_plating(raw: object) -> BarrelPlatingSpec:
+    try:
+        return BarrelPlatingSpec.from_dict(raw, where="current-paths sidecar 'barrel_plating'")
+    except ValueError as exc:
+        raise BarrelPlatingDeclarationError(str(exc)) from exc
 
 
 def _parse_measurements(raw: object) -> list[MeasurementSpec]:
@@ -1862,7 +1890,10 @@ def parse_current_path_sidecar(data: object) -> CurrentPathSidecar:
     cases: list[OperatingCase] = []
     loops: list[OperatingLoop] = []
     tolerances = TraceWidthToleranceOverrides()
+    barrel_plating: BarrelPlatingSpec | None = None
     if isinstance(data, dict):
+        if data.get("barrel_plating") is not None:
+            barrel_plating = _parse_barrel_plating(data["barrel_plating"])
         if data.get("cases") is not None:
             raw = data["cases"]
             if not isinstance(raw, list):
@@ -1889,6 +1920,7 @@ def parse_current_path_sidecar(data: object) -> CurrentPathSidecar:
         trace_width_tolerances=tolerances,
         loops=loops,
         measurements=measurements,
+        barrel_plating=barrel_plating,
     )
 
 
@@ -1909,6 +1941,7 @@ def dump_current_path_specs(
     trace_width_tolerances: TraceWidthToleranceOverrides | None = None,
     measurements: Sequence[MeasurementSpec] = (),
     loops: Sequence[OperatingLoop] = (),
+    barrel_plating: BarrelPlatingSpec | None = None,
 ) -> dict[str, object]:
     """Serialize specs (and any optional sections) back to the sidecar form.
 
@@ -1924,6 +1957,8 @@ def dump_current_path_specs(
         section = trace_width_tolerances.to_dict()
         if section:
             payload["trace_width_tolerance"] = section
+    if barrel_plating is not None:
+        payload["barrel_plating"] = barrel_plating.to_dict()
     if measurements:
         payload["measurements"] = [measurement.to_dict() for measurement in measurements]
     return payload
@@ -2447,6 +2482,15 @@ def _pad_centre(fp: Footprint, pad: Pad) -> tuple[float, float]:
     return (fp.position[0] + offset[0], fp.position[1] + offset[1])
 
 
+def _pad_copper_centre(fp: Footprint, land: Pad) -> tuple[float, float]:
+    """A pad land's copper centre: its anchor plus the land's offset, turned by its angle."""
+    from kicad_tools.core.geometry import rotate_pad_offset
+
+    x, y = _pad_centre(fp, land)
+    ox, oy = rotate_pad_offset(land.drill_offset[0], land.drill_offset[1], land.rotation)
+    return (x + ox, y + oy)
+
+
 def _via_row_geometry(
     pcb: PCB,
     net: Net | None,
@@ -2548,18 +2592,23 @@ def _via_row_geometry(
                     rest.remove(piece)
                     grown = True
 
-        layer_pads = [(fp, pad) for fp, pad in pads if copper_on(pad, layer)]
-        for fp, pad in layer_pads:
-            if any(_physical_pad_covers(fp, pad, point_at(s)) for s, _ in barrels):
+        layer_pads = [
+            (fp, land)
+            for fp, pad in pads
+            if copper_on(pad, layer) and (land := _pad_land_on(pad, layer)) is not None
+        ]
+        for fp, land in layer_pads:
+            if any(_physical_pad_covers(fp, land, point_at(s)) for s, _ in barrels):
                 return None, f"the row runs under a pad on {layer}"
-            # The pad's inscribed disc: where it covers a rail piece's
+            # The land's inscribed disc: where it covers a rail piece's
             # interior, without reaching either of its ends, the rail runs
             # through the pad and the current leaves it over that stretch.
-            offset_pad = offset(_pad_centre(fp, pad))
-            radius = min(float(pad.size[0]), float(pad.size[1])) / 2.0
+            copper_centre = _pad_copper_centre(fp, land)
+            offset_pad = offset(copper_centre)
+            radius = min(float(land.size[0]), float(land.size[1])) / 2.0
             if offset_pad > radius:
                 continue
-            centre = station(_pad_centre(fp, pad))
+            centre = station(copper_centre)
             half = math.sqrt(radius * radius - offset_pad * offset_pad)
             for lo, hi, _ in connected:
                 covered = (max(centre - half, lo), min(centre + half, hi))
@@ -2574,7 +2623,7 @@ def _via_row_geometry(
         ports: set[float] = set()
         for lo, hi, _ in connected:
             for end in (lo, hi):
-                if any(_physical_pad_covers(fp, pad, point_at(end)) for fp, pad in layer_pads):
+                if any(_physical_pad_covers(fp, land, point_at(end)) for fp, land in layer_pads):
                     ports.add(end)
         for seg in segments:
             if seg.layer != layer:
@@ -2675,11 +2724,23 @@ class LayerChange:
     def pad_diameter(self) -> float:
         return min(v[2] for v in (*self.vias, *self.tie_vias))
 
-    def current_capacity_a(self) -> float:
-        """Summed barrel capacity (A) of the parallel vias (issue #8745)."""
-        from kicad_tools.physics.ampacity import via_barrel_current_capacity
+    def current_capacity_a(
+        self,
+        *,
+        plating_mm: float = VIA_PLATING_THICKNESS_MM,
+        bore_minus_mm: float = 0.0,
+    ) -> float:
+        """Summed barrel capacity (A) of the parallel vias (issue #8745).
 
-        return sum(via_barrel_current_capacity(v[1]) for v in (*self.vias, *self.tie_vias))
+        ``plating_mm`` is the assumed hole-wall copper (the 20 um model
+        default) and ``bore_minus_mm`` the lower finished-bore tolerance
+        subtracted from every drill (Issue #11476); the defaults keep the
+        nominal-bore, default-wall figure.
+        """
+        return sum(
+            via_barrel_current_capacity(max(0.0, v[1] - bore_minus_mm), plating_mm=plating_mm)
+            for v in (*self.vias, *self.tie_vias)
+        )
 
 
 #: Clearance allowance (mm) in the packed tie-row gap bound of
@@ -3297,6 +3358,12 @@ class PathResolution:
     #: ``"unmodeled_via_row_tracks"`` (layer, start, end, and uuid when the
     #: board has one) for a track that kept a via row a loop (Issue #11281).
     #: An unproved endpoint fanout reports its pad centre (kind "pad").
+    #: An unmodeled terminal bond reports the single track end that missed a
+    #: round PTH's whole barrel (kind "barrel_overlap": endpoint, role,
+    #: position, track_uuid, layer, start, end, drill_mm, track_width_mm,
+    #: center_offset_mm and the signed barrel_overlap_margin_mm, Issue #11457).
+    #: A width-only rail tap reports a point in the shared copper outside
+    #: the terminal land (kind "rail_contact", endpoint, layer and position).
     #: Rendered by :func:`describe_witness`. Empty otherwise.
     witness: dict[str, object] = field(default_factory=dict)
     #: Doubled-copper groups the resolution relied on to clear a cycle
@@ -3792,39 +3859,90 @@ def _via_row_ports(
     return ports, [joint for joint in joints if id(joint.first) in row_tracks]
 
 
+@dataclass(frozen=True)
+class _SingleCap:
+    """One terminal pad's single-cap barrel test (Issue #11457).
+
+    ``outcome`` is ``"open"`` when no routed copper is bonded to the pad,
+    ``"unsupported"`` when its pad or drill geometry is outside the test,
+    ``"multiple"`` when more than one copper contact is bonded to it,
+    ``"not_segment"`` when its one contact is not a straight track segment,
+    and ``"missed"`` / ``"bound"`` / ``"enclosed"`` when 0 / 1 / 2 ends of
+    that segment surround the whole barrel.
+    """
+
+    outcome: str
+    item: CopperItem | None = None
+    track: CopperItem | None = None
+    ends: tuple[tuple[float, float], ...] = ()
+
+
+def _round_plated_drill(pad: Pad) -> bool:
+    """A centered round plated drill inside a circular land.
+
+    The one pad geometry the single-cap barrel test supports: the drill is
+    round (no slot), concentric with the land, and smaller than the land.
+    """
+    return (
+        pad.type == "thru_hole"
+        and pad.shape == "circle"
+        and 0 < pad.drill < min(pad.size)
+        and pad.drill_offset == (0.0, 0.0)
+        and pad.drill_size in (None, (pad.drill, pad.drill))
+    )
+
+
+def _single_cap_barrel(
+    pad: Pad, pad_key: tuple[int, int], contacts: CopperContactGraph
+) -> _SingleCap:
+    """Classify one terminal pad for the single-cap barrel test.
+
+    The one classification both the binding (:func:`_single_barrel_contact`)
+    and the diagnostic (:func:`_unattached_terminal_diagnostic`) read, so the
+    two cannot disagree about which case is which.
+    """
+    from kicad_tools.validate.copper_contact import PAD, TRACK, VIA
+
+    index = next(
+        (
+            i
+            for i, item in enumerate(contacts.items)
+            if item.kind == PAD and item.key == pad_key and item.center is not None
+        ),
+        None,
+    )
+    if index is None:
+        return _SingleCap("open")
+    neighbours = [b if a == index else a for a, b in contacts.bonds if index in (a, b)]
+    if not any(contacts.items[n].kind in (TRACK, VIA) for n in neighbours):
+        return _SingleCap("open")
+    if not _round_plated_drill(pad):
+        return _SingleCap("unsupported", item=contacts.items[index])
+    if len(neighbours) != 1:
+        return _SingleCap("multiple", item=contacts.items[index])
+    item, track = contacts.items[index], contacts.items[neighbours[0]]
+    if track.kind != TRACK or not track.straight or track.key[0] != "segment":
+        return _SingleCap("not_segment", item=item, track=track)
+    center = item.center
+    assert center is not None
+    ends = tuple(
+        point
+        for point in track.endpoints
+        if math.dist(point, center) + pad.drill / 2 < track.half_width
+    )
+    outcome = {0: "missed", 1: "bound"}.get(len(ends), "enclosed")
+    return _SingleCap(outcome, item=item, track=track, ends=ends)
+
+
 def _single_barrel_contact(
     pad: Pad, pad_key: tuple[int, int], physical_contacts: Callable[[], CopperContactGraph]
 ) -> _Node | None:
     """Bind a round PTH to the single track end that surrounds its entire barrel."""
-    from kicad_tools.validate.copper_contact import PAD, TRACK
-
-    if (
-        pad.type != "thru_hole"
-        or pad.shape != "circle"
-        or not 0 < pad.drill < min(pad.size)
-        or pad.drill_offset != (0.0, 0.0)
-        or pad.drill_size not in (None, (pad.drill, pad.drill))
-    ):
+    found = _single_cap_barrel(pad, pad_key, physical_contacts())
+    if found.outcome != "bound":
         return None
-
-    contacts = physical_contacts()
-    for index, item in enumerate(contacts.items):
-        if item.kind != PAD or item.key != pad_key or item.center is None:
-            continue
-        neighbours = [b if a == index else a for a, b in contacts.bonds if index in (a, b)]
-        if len(neighbours) != 1:
-            return None
-        track = contacts.items[neighbours[0]]
-        if track.kind != TRACK or not track.straight or track.key[0] != "segment":
-            return None
-        ends = [
-            point
-            for point in track.endpoints
-            if math.dist(point, item.center) + pad.drill / 2 < track.half_width
-        ]
-        if len(ends) == 1:
-            return _copper_node(ends[0], next(iter(track.layers)))
-    return None
+    assert found.track is not None
+    return _copper_node(found.ends[0], next(iter(found.track.layers)))
 
 
 def _build_graph(
@@ -3840,8 +3958,9 @@ def _build_graph(
 
     Supported contacts are same-layer track endpoints (including a T landing
     in a segment interior), via centers on a track, round track endpoints
-    covering the drilled via barrel, nodes inside supported pad copper, and a
-    single bonded end cap covering a round terminal barrel. A packed pair of
+    covering the drilled via barrel, nodes inside supported pad copper on the
+    node's own layer (a padstack's land there, Issue #11465), and a single
+    bonded end cap covering a round terminal barrel. A packed pair of
     vias physically bonded to two common bars may also attach at the nearest
     track stations on those bars. Collinear
     end caps on a bonded run join at their measured copper neck. Other
@@ -4045,11 +4164,13 @@ def _build_graph(
             occurrences[pad.number] = occurrence + 1
             if pad.net_name != net_name or pad.type == "np_thru_hole":
                 continue
+            lands = padstack_layer_pads(pad, layers)
             nodes = [
                 node
                 for node in parents
                 if (node[2] in pad.layers or "*.Cu" in pad.layers)
-                and _physical_pad_covers(fp, pad, node[:2])
+                and (land := pad if lands is None else lands.get(node[2])) is not None
+                and _physical_pad_covers(fp, land, node[:2])
             ]
             if not nodes:
                 terminal = _single_barrel_contact(pad, (fp_index, pad_index), physical_contacts)
@@ -4726,7 +4847,9 @@ def _endpoint_via_array(
         if seg is None or seg.layer != hub[2] or top in nodes or len(graph.adjacency[top]) != 2:
             return None
         anchors = [
-            p for p in (seg.start, seg.end) if _pad_covers(pcb, endpoint.ref, endpoint.pad, p)
+            p
+            for p in (seg.start, seg.end)
+            if _pad_covers(pcb, endpoint.ref, endpoint.pad, p, seg.layer)
         ]
         if len(anchors) != 1:
             return None
@@ -5316,6 +5439,67 @@ def _loop_free_path_segments(
                 merged.append((first, last))
         series[track_id] = merged
     return tuple(found.values()), series
+
+
+def _terminal_rail_contact(
+    pcb: PCB,
+    graph: _CopperGraph,
+    endpoint: PathEndpoint,
+    hub: _Node,
+    feed: Segment,
+    rail_ids: set[int],
+    contacts: CopperContactGraph,
+) -> dict[str, object]:
+    """Locate a width-only bond between the terminal feed and a parallel arm.
+
+    The contracted hub accounts for copper shared inside the terminal land.
+    A second contact outside it can divert current into the rail earlier.
+    """
+    from kicad_tools.geometry.copper import padstack_copper_outlines
+    from kicad_tools.validate.copper_contact import PAD, TRACK
+
+    feed_index = None
+    rails = set()
+    land = None
+    for index, item in enumerate(contacts.items):
+        if feed.layer not in item.layers:
+            continue
+        if item.kind == PAD:
+            fi, pi = item.key
+            fp = pcb.footprints[fi]
+            pad = fp.pads[pi]
+            if (fp.reference, pad.number) == (endpoint.ref, endpoint.pad):
+                stack = padstack_copper_outlines(fp, pad, {feed.layer})
+                land = item.geom if stack is None else stack.get(feed.layer)
+        elif item.kind == TRACK and item.key[0] == "segment":
+            track = pcb.segments[item.key[1]]
+            if track is feed:
+                feed_index = index
+            elif id(track) in rail_ids and hub in graph.item_nodes.get(id(track), ()):
+                rails.add(index)
+    if feed_index is None or not rails:
+        return {}
+    feed_item = contacts.items[feed_index]
+    for a, b in contacts.bonds:
+        if a != feed_index and b != feed_index:
+            continue
+        other = b if a == feed_index else a
+        if other not in rails:
+            continue
+        rail = contacts.items[other]
+        if feed_item.line.intersects(rail.line):
+            continue  # The centrelines themselves already meet.
+        overlap = feed_item.geom.intersection(rail.geom)
+        outside = overlap.difference(land) if land is not None else overlap
+        if not outside.is_empty:
+            point = outside.representative_point()
+            return {
+                "kind": "rail_contact",
+                "layer": feed.layer,
+                "position": [point.x, point.y],
+                "endpoint": endpoint.label(),
+            }
+    return {}
 
 
 def _unmodeled_bonds(
@@ -6227,6 +6411,61 @@ def _witness_point(point: object, origin: tuple[float, float]) -> str:
     return f"({x + origin[0]:.3f}, {y + origin[1]:.3f})"
 
 
+def shift_witness(witness: dict[str, object], origin: tuple[float, float]) -> dict[str, object]:
+    """A copy of ``witness`` quoted in the frame offset by ``origin``.
+
+    :attr:`PathResolution.witness` is board-relative, like every router
+    coordinate. This moves its ``position``, ``start`` and ``end`` -- and those
+    of every nested branch or barrel record -- by ``origin`` (pass
+    ``PCB.board_origin`` for the sheet frame the KiCad GUI shows). Absent keys
+    stay absent, never injecting ``0``; the input is not mutated. The one
+    shifter behind the structured ``witness`` every JSON report emits, so it
+    lands in the same frame :func:`witness_text` renders (Issue #8928, #11457).
+    """
+    out = dict(witness)
+
+    def sheet(point: object) -> list[float]:
+        x, y = cast("list[float]", point)[:2]
+        return [x + origin[0], y + origin[1]]
+
+    for key in ("start", "end", "position"):
+        if key in out:
+            out[key] = sheet(out[key])
+    for key in ("blocking_branches", "loop_branches", "unmodeled_via_row_tracks"):
+        branches = cast("list[dict[str, object]]", out.get(key) or [])
+        if not branches:
+            continue
+        shifted: list[dict[str, object]] = []
+        for branch in branches:
+            record = {**branch, "start": sheet(branch["start"]), "end": sheet(branch["end"])}
+            barrels = cast("list[dict[str, object]]", branch.get("barrels") or [])
+            if barrels:
+                record["barrels"] = [
+                    {**barrel, "position": sheet(barrel["position"])} for barrel in barrels
+                ]
+            shifted.append(record)
+        out[key] = shifted
+    return out
+
+
+def _barrel_overlap_text(witness: dict[str, object], origin: tuple[float, float]) -> str:
+    """A round PTH whose single track end covers only part of its barrel."""
+    track = cast("str | None", witness.get("track_uuid"))
+    if track:
+        track = f"[track {track}]"
+    else:
+        track = (
+            f"{_witness_point(witness['start'], origin)}->{_witness_point(witness['end'], origin)}"
+        )
+    return (
+        f"barrel overlap at {witness['endpoint']}: "
+        f"{cast('float', witness['track_width_mm']):.3f} mm track {track} on {witness['layer']} "
+        f"ends {cast('float', witness['center_offset_mm']):.6f} mm from the "
+        f"{cast('float', witness['drill_mm']):.3f} mm drill centre; full-barrel overlap margin "
+        f"{cast('float', witness['barrel_overlap_margin_mm']):+.6f} mm"
+    )
+
+
 def witness_text(witness: dict[str, object], origin: tuple[float, float] = (0.0, 0.0)) -> str:
     """The witness object alone, e.g. ``segment (x, y)->(x, y) on B.Cu`` (Issue #8928).
 
@@ -6244,6 +6483,12 @@ def witness_text(witness: dict[str, object], origin: tuple[float, float] = (0.0,
         start = _witness_point(witness["start"], origin)
         end = _witness_point(witness["end"], origin)
         return f"segment {start}->{end} on {witness['layer']}"
+    if witness.get("kind") == "rail_contact":
+        return (
+            f"rail contact at {_witness_point(witness['position'], origin)} on {witness['layer']}"
+        )
+    if witness.get("kind") == "barrel_overlap":
+        return _barrel_overlap_text(witness, origin)
     return f"via barrel at {_witness_point(witness['position'], origin)}"
 
 
@@ -6370,14 +6615,20 @@ def _blocking_branches_witness(blockers: list[list[Segment]]) -> list[dict[str, 
     return witness
 
 
-def _pad_covers(pcb: PCB, ref: str, pad_number: str, point: tuple[float, float]) -> bool:
+def _pad_covers(
+    pcb: PCB,
+    ref: str,
+    pad_number: str,
+    point: tuple[float, float],
+    layer: str | None = None,
+) -> bool:
     """Test a uniquely authored endpoint; ambiguous selectors cannot pick a pad."""
     footprints = [fp for fp in pcb.footprints if fp.reference == ref]
     if len(footprints) != 1:
         return False
     fp = footprints[0]
     pads = [pad for pad in fp.pads if pad.number == pad_number]
-    return len(pads) == 1 and _physical_pad_covers(fp, pads[0], point)
+    return len(pads) == 1 and _physical_pad_covers(fp, pads[0], point, layer)
 
 
 def _custom_land_supports_contacts(
@@ -6427,7 +6678,34 @@ def _custom_land_supports_contacts(
     return False
 
 
-def _physical_pad_covers(fp: Footprint, pad: Pad, point: tuple[float, float]) -> bool:
+def _pad_copper_layers(pad: Pad, board_layers: Iterable[str]) -> frozenset[str]:
+    """The copper layers a pad is on: every board layer for ``*.Cu``, else its named ones."""
+    layers: set[str] = set()
+    for name in pad.layers:
+        if name == "*.Cu":
+            layers.update(board_layers)
+        elif name == "F&B.Cu":
+            layers.update(("F.Cu", "B.Cu"))
+        elif name.endswith(".Cu"):
+            layers.add(name)
+    return frozenset(layers)
+
+
+def _pad_land_on(pad: Pad, layer: str) -> Pad | None:
+    """The pad's land on ``layer``: its own, or the one its padstack defines there.
+
+    ``None`` when a padstack neither names nor models that layer, which then
+    cannot be covered (Issue #11465).
+    """
+    lands = padstack_layer_pads(pad, (layer,))
+    if lands is None:
+        return pad
+    return lands.get(layer)
+
+
+def _physical_pad_covers(
+    fp: Footprint, pad: Pad, point: tuple[float, float], layer: str | None = None
+) -> bool:
     """True if ``point`` lies on the named pad's copper.
 
     Exact extent test in the pad's own rotated frame rather than a fixed
@@ -6440,9 +6718,20 @@ def _physical_pad_covers(fp: Footprint, pad: Pad, point: tuple[float, float]) ->
     ``pad.rotation`` is absolute (it already includes the footprint's
     rotation -- see :class:`~kicad_tools.schema.pcb.Pad`), so the point is
     un-rotated by that angle alone.
+
+    With ``layer``, the copper is the pad's land on that layer
+    (:func:`_pad_land_on`): a padstack gives its back and inner layers lands
+    of their own, so a track ending on an enlarged back land is on the pad
+    while one in that land's shadow off the smaller front land is not
+    (Issue #11465).
     """
     from kicad_tools.core.geometry import rotate_pad_offset
 
+    if layer is not None:
+        land = _pad_land_on(pad, layer)
+        if land is None:
+            return False
+        pad = land
     offset = rotate_pad_offset(pad.position[0], pad.position[1], fp.rotation)
     center = (fp.position[0] + offset[0], fp.position[1] + offset[1])
     if pad.shape == "custom":
@@ -6564,25 +6853,93 @@ def _resolve_endpoint(
     )
 
 
-def _unattached_terminal_reason(
+def _unattached_terminal_diagnostic(
     pcb: PCB, endpoint: ResolvedEndpoint, role: str, contacts: CopperContactGraph
-) -> str:
-    """Describe a physical terminal bond that the current-path graph could not model."""
-    from kicad_tools.validate.copper_contact import PAD, TRACK, VIA
+) -> tuple[str, dict[str, object]]:
+    """Why a physical terminal has no modeled attachment, and what broke the proof.
+
+    Returns ``(reason, witness)``. ``reason`` is prose only (Issue #8928); the
+    witness is board-relative and rendered by :func:`describe_witness`. Only
+    a centered round plated terminal bonded to one straight track segment
+    that stops short of its whole barrel carries a witness (Issue #11457):
+    a partial contact is a physical bond the current-path graph cannot model
+    -- not an open circuit and not a measured thermal capacity. Every other
+    case keeps ``{}`` and names its own cause, so the reasons a reader sees
+    are exactly the cases :func:`_single_cap_barrel` tells apart.
+    """
+    from kicad_tools.validate.copper_contact import VIA
 
     label = f"{role} pad {endpoint.ref}.{endpoint.pad}"
-    for i, item in enumerate(contacts.items):
-        if item.kind != PAD:
-            continue
-        fp_index, pad_index = item.key
-        fp = pcb.footprints[fp_index]
-        if fp.reference != endpoint.ref or fp.pads[pad_index].number != endpoint.pad:
-            continue
-        for a, b in contacts.bonds:
-            if i in (a, b) and contacts.items[b if a == i else a].kind in (TRACK, VIA):
-                return f"{label} touches routed copper but has no modeled terminal attachment"
-        break
-    return f"{label} has no routed copper touching it"
+    found = next(
+        (
+            (fp_index, pad_index)
+            for fp_index, fp in enumerate(pcb.footprints)
+            if fp.reference == endpoint.ref
+            for pad_index, pad in enumerate(fp.pads)
+            if pad.number == endpoint.pad
+        ),
+        None,
+    )
+    if found is None:
+        return f"{label} has no routed copper touching it", {}
+    pad = pcb.footprints[found[0]].pads[found[1]]
+    cap = _single_cap_barrel(pad, found, contacts)
+    unmodeled = f"{label} touches routed copper but has no modeled terminal attachment"
+    if cap.outcome == "open":
+        return f"{label} has no routed copper touching it", {}
+    if cap.outcome == "unsupported":
+        return (
+            f"{unmodeled}: its pad or drill geometry is not supported by the "
+            "single-cap full-barrel test",
+            {},
+        )
+    if cap.outcome == "multiple":
+        return (
+            f"{unmodeled}: multiple bonded copper contacts prevent the single-cap full-barrel test",
+            {},
+        )
+    if cap.outcome == "not_segment":
+        assert cap.track is not None
+        contact = "a via barrel" if cap.track.kind == VIA else "an arc"
+        return (
+            f"{unmodeled}: its single bonded contact is {contact}, not a straight track segment",
+            {},
+        )
+    if cap.outcome == "enclosed":
+        return (
+            f"{unmodeled}: its single bonded track segment encloses the barrel at both "
+            "ends, so neither end alone can be bound",
+            {},
+        )
+    if cap.outcome != "missed":
+        # A bound end the graph could not place (e.g. a zero-length segment):
+        # nothing geometric to report.
+        return unmodeled, {}
+    assert cap.track is not None and cap.item is not None and cap.item.center is not None
+    segment = pcb.segments[cap.track.key[1]]
+    center: tuple[float, float] = cap.item.center
+    nearest = min(cap.track.endpoints, key=lambda point: math.dist(point, center))
+    offset = math.dist(nearest, center)
+    margin = round(cap.track.half_width - offset - pad.drill / 2, 6) + 0.0
+    witness: dict[str, object] = {
+        "kind": "barrel_overlap",
+        "endpoint": f"{endpoint.ref}.{endpoint.pad}",
+        "role": role,
+        "position": [center[0], center[1]],
+        "track_uuid": segment.uuid or None,
+        "layer": segment.layer,
+        "start": [segment.start[0], segment.start[1]],
+        "end": [segment.end[0], segment.end[1]],
+        "drill_mm": pad.drill,
+        "track_width_mm": segment.width,
+        "center_offset_mm": round(offset, 6),
+        "barrel_overlap_margin_mm": margin,
+    }
+    return (
+        f"{unmodeled}: its single bonded track segment misses the single-cap "
+        "full-barrel overlap (partial barrel contact, not an open circuit)",
+        witness,
+    )
 
 
 def resolve_current_path(
@@ -6656,28 +7013,34 @@ def resolve_current_path(
 
         return build_copper_contact_graph(ConnectivityValidator(pcb), net_number, with_bonds=True)
 
-    # Unknown shapes or repeated physical pad numbers might hide alternate
-    # routes. Refuse the net rather than silently ignoring their copper.
+    # Unknown shapes, an unmodelled padstack or repeated physical pad numbers
+    # might hide alternate routes. Refuse the net rather than silently
+    # ignoring their copper.
+    layers = {layer.name for layer in pcb.copper_layers}
     unsupported = None
     for fp_index, fp in enumerate(pcb.footprints):
         seen_numbers: set[str] = set()
         for pad_index, pad in enumerate(fp.pads):
             if pad.net_name != spec.net_name or pad.type == "np_thru_hole":
                 continue
-            supported = pad.shape in {
-                "rect",
-                "roundrect",
-                "circle",
-                "oval",
-            }
+            modeled = padstack_is_modeled(pad, _pad_copper_layers(pad, layers))
+            supported = (
+                pad.shape
+                in {
+                    "rect",
+                    "roundrect",
+                    "circle",
+                    "oval",
+                }
+                and modeled
+            )
             if pad.shape == "custom":
-                supported = _custom_land_supports_contacts(
+                supported = modeled and _custom_land_supports_contacts(
                     fp, pad, (fp_index, pad_index), physical_contacts()
                 )
             if pad.number in seen_numbers or not supported:
                 unsupported = f"unsupported physical pad contact at {fp.reference}.{pad.number}"
             seen_numbers.add(pad.number)
-    layers = {layer.name for layer in pcb.copper_layers}
     if any(seg.layer not in layers for seg in net_segments):
         unsupported = "routed copper uses a layer absent from the board stackup"
     if unsupported:
@@ -6710,12 +7073,16 @@ def resolve_current_path(
 
     if start is None or goal is None:
         role, unattached = ("source", source) if start is None else ("sink", sink)
+        reason, witness = _unattached_terminal_diagnostic(
+            pcb, unattached, role, physical_contacts()
+        )
         return PathResolution(
             spec=spec,
             status=STATUS_UNRESOLVED,
-            reason=_unattached_terminal_reason(pcb, unattached, role, physical_contacts()),
+            reason=reason,
             source=source,
             sink=sink,
+            witness=witness,
         )
 
     route = _bfs_path(adjacency, start, goal)
@@ -6989,6 +7356,8 @@ def resolve_current_path(
             reason="physical via-to-bar contacts do not form a proved parallel layer change",
         )
 
+    # Retain off-route arms for the terminal check before pruning path evidence.
+    rail_ids = {id(seg) for group in parallel_groups for seg in group.segments}
     if parallel_groups and proved is None:
         parallel_groups = route_groups
     if parallel_groups:
@@ -7047,6 +7416,32 @@ def resolve_current_path(
             sink=sink,
         )
 
+    # Include proved rails pruned from the terminal path: their shared pad
+    # hub masks a width-only tap from the ordinary missing-bond check below.
+    if rail_ids and route_steps:
+        for endpoint, hub, edge in (
+            (spec.source, start, route_steps[0][2]),
+            (spec.sink, goal, route_steps[-1][2]),
+        ):
+            feed = edge.segment
+            if feed is None or id(feed) in rail_ids:
+                continue
+            witness = _terminal_rail_contact(
+                pcb, adjacency, endpoint, hub, feed, rail_ids, physical_contacts()
+            )
+            if witness:
+                return PathResolution(
+                    spec=spec,
+                    status=STATUS_AMBIGUOUS,
+                    source=source,
+                    sink=sink,
+                    reason=(
+                        f"the modeled {endpoint.label()} land does not cover the feed's "
+                        "contact with a parallel rail. The current split is indeterminate"
+                    ),
+                    witness=witness,
+                )
+
     # A branch can join the routed path at one modeled station and touch it
     # again through track width. Check physical bonds for off-path tracks
     # even when the centerline graph has no cycle.
@@ -7084,9 +7479,7 @@ def resolve_current_path(
         # A proved branch check judges the copper its proof traverses -- each
         # rail arm and the spur -- and nothing else of the trunk (#10799).
         traversed = {id(span.segment): span.segment for span in proved.proof.spans()}
-        trunk_ids = ordinary_group_ids | {
-            id(seg) for group in proved.groups for seg in group.segments
-        }
+        trunk_ids = ordinary_group_ids | rail_ids
         path_segments = [s for s in path_segments if id(s) not in trunk_ids]
         have = {id(s) for s in path_segments}
         path_segments.extend(

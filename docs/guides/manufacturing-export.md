@@ -474,6 +474,47 @@ bom_entries:
 
 For a 2.50 × 1.65 mm slot, this example gives a minimum finished size of 2.37 × 1.52 mm and 0.275 mm from the centred lead to the nearest wall. Preflight measures the corners of a rectangular lead against the rounded ends of the slot. Round leads and prepared wires use their maximum outside diameter. An unspecified slot tolerance leaves the minimum-finish result unassessed. The calculation assumes the declared orientation and a centred lead. [JLCPCB slot tolerances](https://jlcpcb.com/capabilities/pcb-capabilities/)
 
+### Formed through-hole lead reach and bore entry
+
+Transverse shank clearance alone cannot detect a formed lead that ends inside the PCB or whose curved bend intersects the bore entrance. To screen axial reach and swept-bore clearance alongside transverse hole fit in `assembly_lead_fit`, declare the lead's minimum free length below the body (`min_free_length_mm`), the body standoff above front copper (`standoff_mm`), and a `form` profile (`kind: straight` or `kind: two_bend_offset`), plus the fabricator's upper finished board-thickness tolerance (`finished_thickness_tolerance`) when checking maximum finished thickness:
+
+```yaml
+requirements:
+  manufacturing:
+    target_fab: jlcpcb
+    order_thickness_mm: 1.60
+    finished_slot_tolerance:
+      lower_mm: -0.13
+      source: "JLCPCB capabilities, plated slot size tolerance"
+    finished_thickness_tolerance:
+      upper_mm: 0.16
+      source: "JLCPCB capabilities, board thickness tolerance (+10%)"
+bom_entries:
+  - ref: Q1A
+    part: STW70N60DM2
+    pad_leads:
+      "1":
+        shape: rectangular
+        width_mm: 1.40
+        thickness_mm: 0.80
+        slot_angle_deg: 0
+        min_free_length_mm: 14.20
+        standoff_mm: 7.30
+        form:
+          kind: two_bend_offset
+          bend_angle_deg: 90
+          bend_radius_mm: 1.30
+          transverse_offset_mm: 6.51
+          upper_straight_mm: 0.0
+          bend_plane: thickness
+          source: "Controller forming drawing, Rev E"
+        source: "STW70N60DM2 datasheet Table 8 and Figure 19"
+```
+
+- **Reach (`reach`)**: computes extra developed length consumed by the bends, vertical reach below front copper, and solder-side projection against nominal board thickness (`order_thickness_mm`, or unambiguous PCB `setup.stackup`/`general_thickness` — never a default) and against `board_thickness_mm + finished_thickness_tolerance.upper_mm`. No arbitrary positive fillet floor is assumed: projection `< 0` (before display rounding) fails reach, while `>= 0` passes and reports the numeric projection.
+- **Swept bore entry (`bore_sweep`)**: evaluates the metal swept through the finished bore (`z` from front copper to the shallower of the lead tip and board thickness) against both nominal and minimum finished holes/slots. For rectangular leads, `form.bend_plane` (`thickness` or `width`) fixes the bend orientation relative to `slot_angle_deg`; for formed round leads in a plated slot, declare `form.bend_slot_angle_deg`.
+- **Missing or partial evidence**: cross-section-only declarations keep existing straight-lead `OK`/`FAIL` behavior while reporting `reach` and `bore_sweep` as `unassessed` (`evidence_declared: false`). Declaring partial axial/form evidence, omitting or conflicting board thickness, or omitting/mismatching `finished_thickness_tolerance` flags the missing piece as `unassessed` and elevates `assembly_lead_fit` to `WARN` when no failure is present.
+
 ## Routing Completeness Preflight
 
 The default `kct build` sequence runs a routing-completeness preflight
@@ -1612,6 +1653,125 @@ The result is `OK` only with complete coverage and no failing pair, and
 `WARN` otherwise; it never blocks the export. A standard export does not run
 it, and its output is unchanged. Pair files and config keys are deliberately
 out of scope: the flag is the whole interface.
+
+## Plated-Hole Inspection Sheet (`--plated-hole-inspection`)
+
+A first-article inspector measures each checked hole pair on the exact
+artwork that was submitted for quotation. Neither the CPL nor a sheet copied
+from the previous revision can locate those holes: the CPL omits
+hand-installed parts and reports footprint centroids rather than individual
+bores, and a copied sheet keeps the right nominal pitch while pointing at
+where the holes *were*. On a board translated by 5 mm between revisions, a
+Rev A sheet sends the inspector 5 mm away from every hole.
+
+`--plated-hole-inspection` writes `plated_hole_inspection.csv` beside the
+BOM and CPL, with every through-hole pair the project spec already declares
+(Issue #11453):
+
+```bash
+kct export board.kicad_pcb --mfr jlcpcb --plated-hole-inspection
+```
+
+- **What is declared is what is listed.** A pair is a
+  `bom_entries[].mounting_holes` entry *with* a `pitch` (its two pads), or a
+  `bom_entries[].lead_pitch`. Hand-soldered (`exempt: hand_solder`) and
+  consigned parts are included even though the CPL omits them; a footprint
+  marked DNP on the board is skipped. A `mounting_holes` pattern without a
+  `pitch` is a per-hole diameter declaration, not a pair. A malformed
+  declaration the spec loader dropped is kept as a `review` row rather than
+  silently lost.
+- **Coordinates come from the submitted files, never the board file.** Each
+  pad is the flash plotted on `F.Cu` / `B.Cu` with exactly its X2 `%TO.P`
+  reference and pad number -- never matched by net or by component centre --
+  and both faces must agree where both plot it. That position is joined to
+  the round hits of the Excellon drill files within their own coordinate
+  step, and only a plated `ComponentDrill` / `MechanicalDrill` satisfies the
+  match: an unplated `-NPTH.drl` hit or a `NonPlated` tool never does. The
+  reported XY and diameter are the drill file's values, so an artwork or
+  drill shift, a missing X2 attribute or a stale archive shows up instead of
+  being papered over by `.kicad_pcb` positions.
+- **Frame.** `units` is always `mm`, `view` is `front_y_up` (the front of the
+  board, Y up, exactly as the Gerber and drill files are plotted), and
+  `origin` is `aux_axis_origin` or `absolute` as the export's plot options
+  resolved them (`--use-drill-file-origin` moves the artwork origin to the
+  board's aux origin).
+- **Hash binding.** Every row carries the SHA-256 of the Gerber archive, of
+  the drill member and of both outer copper members it was read from, and the
+  `plated_hole_inspection.csv` is itself hashed into `manifest.json`. A sheet
+  whose hashes do not match the files being quoted describes a stale
+  drawing; do not measure from it.
+- **Inspector fields.** `actual_pad_1_diameter_mm`, `actual_pad_2_diameter_mm`,
+  `actual_pitch_mm` and `inspector_notes` are written blank for the inspector
+  to fill in. Finished-hole and finished-pitch pass/fail is reported
+  separately by `assembly_mounting_hole_fit` and `assembly_lead_pitch`; this
+  sheet locates sites and does not judge them.
+
+```csv
+board_revision,designator,declaration,pad_1,pad_2,units,view,origin,pad_1_x_mm,pad_1_y_mm,pad_1_drill_diameter_mm,pad_2_x_mm,pad_2_y_mm,pad_2_drill_diameter_mm,nominal_pitch_mm,status,review_reason,gerber_archive_sha256,drill_file,drill_sha256,f_cu_sha256,b_cu_sha256,actual_pad_1_diameter_mm,actual_pad_2_diameter_mm,actual_pitch_mm,inspector_notes
+B,C1,mounting_holes,1,2,mm,front_y_up,aux_axis_origin,80.7500,-35.5000,1.6500,73.2500,-35.5000,1.6500,7.5000,ok,,9d3f…,board-PTH.drl,41ab…,c07e…,5e21…,,,,
+B,C2,lead_pitch,1,2,mm,front_y_up,aux_axis_origin,42.1000,18.3000,0.9000,39.6000,18.3000,0.9000,,review,unplated_hit_only,9d3f…,board-PTH.drl,41ab…,c07e…,5e21…,,,,
+```
+
+- A row is `ok` only when both pads are uniquely matched and the whole
+  archive was read; its `nominal_pitch_mm` is the centre distance of the two
+  matched drill hits. Anything else is `review`, with a specific
+  `review_reason` and the unresolved fields left blank so that nothing from
+  the board file or an unplated hole is silently substituted:
+
+  | `review_reason` | Why the site could not be located |
+  |---|---|
+  | `copper_flash_not_found` | No outer copper layer plots a flash with that `%TO.P` |
+  | `F.Cu:ambiguous_copper_flash:2` | More than one flash on a face carries the pad's attribute |
+  | `copper_face_mismatch` | `F.Cu` and `B.Cu` plot the pad at different places |
+  | `unplated_hit_only` | Only an unplated (NPTH) hit sits at the flash |
+  | `via_drill_only` | Only a plated `ViaDrill` sits at the flash |
+  | `classification_unknown` | A plated tool the drill writer never labelled |
+  | `no_plated_hit` | No plated hit within the join window (shifted or offset drill file, a routed slot) |
+  | `ambiguous_drill_hit:2` | More than one plated component hit at the flash |
+  | `shared_drill_hit` | Two distinct declared pads resolve to the one bore |
+  | `F.Cu:missing_artwork`, `board-NPTH.drl:format_unknown` | An outer copper layer or drill member could not be read; every site is then held for review |
+  | `invalid_declaration:…` | The spec loader dropped this declaration as malformed |
+
+- The `plated_hole_inspection` preflight result is `OK` only when every
+  declared pair is `ok` and the archive was read completely, `WARN`
+  otherwise, and never `FAIL`: an inspection sheet does not block an export.
+  With no declared pair the sheet is header-only and the result `OK`.
+- A sheet this exporter wrote is replaced by the next opt-in export and
+  withdrawn by the next export without the flag, so no stale sheet travels
+  with a package. A `plated_hole_inspection.csv` the previous manifest did
+  not record is the inspector's and is never touched; one the manifest
+  records but no longer matches was filled in by hand, and the export refuses
+  to overwrite it (move it aside first).
+- The flag is refused with `--no-gerbers`, before anything is written: there
+  is no artwork to locate the holes on. Through the Python API, a missing or
+  unreadable archive records an unmeasured `WARN` and writes no sheet.
+
+```json
+{
+  "name": "plated_hole_inspection",
+  "status": "WARN",
+  "message": "Plated-hole inspection sheet: 2 declared pairs, 1 ok, 1 review",
+  "data": {
+    "schema_version": 1,
+    "archive": "gerbers/gerbers.zip", "archive_sha256": "…",
+    "board_revision": "B",
+    "frame": {"units": "mm", "view": "front_y_up", "origin": "aux_axis_origin"},
+    "columns": ["…"],
+    "rows": [{"designator": "C1", "declaration": "mounting_holes", "pad_1": "1", "pad_2": "2",
+              "pad_1_x_mm": "80.7500", "pad_1_y_mm": "-35.5000",
+              "pad_1_drill_diameter_mm": "1.6500", "pad_2_x_mm": "73.2500",
+              "pad_2_y_mm": "-35.5000", "pad_2_drill_diameter_mm": "1.6500",
+              "nominal_pitch_mm": "7.5000", "status": "ok", "review_reason": ""}],
+    "summary": {"declared": 2, "ok": 1, "review": 1},
+    "coverage": {"status": "complete", "reasons": []}
+  }
+}
+```
+
+Gerber-format drill files (`-drl.gbr`), routed or canned slots, and
+slotted holes are not located: the row says so and the site is reviewed by
+hand. Without the flag a standard export writes no sheet and its output is
+unchanged.
 
 ## Publish Only Reviewed Copper (`--verify-reviewed-copper`)
 

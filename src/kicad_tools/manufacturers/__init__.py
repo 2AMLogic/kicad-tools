@@ -25,13 +25,16 @@ Usage:
 """
 
 from .base import (
+    BARREL_PLATING_BASES,
     TRACE_WIDTH_TOLERANCE_BASES,
     AssemblyCapabilities,
+    BarrelPlatingSpec,
     DesignRules,
     FileNamingConvention,
     ManufacturerProfile,
     PartsLibrary,
     TraceWidthTolerance,
+    load_barrel_plating,
     load_design_rules_from_yaml,
     load_rotation_corrections,
     load_trace_width_tolerance,
@@ -76,6 +79,10 @@ __all__ = [
     "TraceWidthTolerance",
     "TRACE_WIDTH_TOLERANCE_BASES",
     "load_trace_width_tolerance",
+    # Plated-hole wall copper and bore tolerance with provenance (Issue #11476)
+    "BarrelPlatingSpec",
+    "BARREL_PLATING_BASES",
+    "load_barrel_plating",
     # Fabrication process model (Issue #5009)
     "FabricationProcess",
     "FABRICATION_PROCESSES",

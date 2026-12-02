@@ -103,6 +103,21 @@ class StackupLayer:
         return name.endswith(".cu") and self.copper_role != "power"
 
 
+@dataclass(frozen=True)
+class CopperLayerHeight:
+    """Vertical extent of one copper layer (Issue #11479).
+
+    Heights are measured from the outer surface of the bottom copper layer
+    (``z = 0``) upward; see :meth:`Stackup.copper_layer_heights`.
+    """
+
+    name: str
+    z_min_mm: float
+    z_center_mm: float
+    z_max_mm: float
+    thickness_mm: float
+
+
 #: JLCPCB's published four-layer, 1.6 mm constructions, keyed by factory id:
 #: ``(prepreg total mm, prepreg Er, core mm, prepreg material)``.  Prepreg totals
 #: combine the plies between each outer layer and the core.  The one record
@@ -807,6 +822,64 @@ class Stackup:
             if layer.copper_weight_oz:
                 return copper_thickness_from_oz(layer.copper_weight_oz)
         return 0.035  # Default 1oz
+
+    @property
+    def stackup_source(self) -> str:
+        """``"explicit"`` for a parsed ``(setup (stackup ...))``, else ``"default"``."""
+        return "explicit" if self.has_explicit_data else "default"
+
+    def copper_layer_heights(self) -> dict[str, CopperLayerHeight]:
+        """Per-copper-layer heights above the bottom copper surface (Issue #11479).
+
+        Datum: ``z = 0`` is the outer (board-exterior) surface of the bottom
+        copper layer (the last copper layer in the stackup, ``B.Cu`` on a
+        conventional board) and ``+z`` points up toward ``F.Cu``. Only the
+        structural stackup between the first and last copper layers is
+        accumulated -- exterior solder mask and silkscreen are excluded.
+        ``z_center_mm`` of ``F.Cu`` minus ``z_center_mm`` of ``B.Cu`` is then
+        exactly the intervening dielectric/inner copper plus half of each
+        outer copper thickness.
+
+        Returns an empty dict when the stackup has no copper layers.
+        """
+        copper_idx = [i for i, layer in enumerate(self.layers) if layer.is_copper]
+        if not copper_idx:
+            return {}
+        heights: dict[str, CopperLayerHeight] = {}
+        z = 0.0
+        for layer in reversed(self.layers[copper_idx[0] : copper_idx[-1] + 1]):
+            if layer.is_copper:
+                thickness = self.get_copper_thickness(layer.name)
+            else:
+                thickness = layer.thickness_mm
+            if layer.is_copper:
+                heights[layer.name] = CopperLayerHeight(
+                    name=layer.name,
+                    z_min_mm=z,
+                    z_center_mm=z + thickness / 2.0,
+                    z_max_mm=z + thickness,
+                    thickness_mm=thickness,
+                )
+            z += thickness
+        return heights
+
+    def copper_layer_center_heights_mm(self) -> dict[str, tuple[float, float, float]]:
+        """``{layer: (z_min, z_center, z_max)}`` in mm; see :meth:`copper_layer_heights`."""
+        return {
+            name: (h.z_min_mm, h.z_center_mm, h.z_max_mm)
+            for name, h in self.copper_layer_heights().items()
+        }
+
+    def layer_center_z_mm(self, layer_name: str) -> float:
+        """Center height (mm) of a copper layer above the bottom copper surface.
+
+        Raises:
+            KeyError: ``layer_name`` is not a copper layer of this stackup.
+        """
+        try:
+            return self.copper_layer_heights()[layer_name].z_center_mm
+        except KeyError:
+            raise KeyError(f"{layer_name!r} is not a copper layer of this stackup") from None
 
     def get_dielectric_above(self, layer_name: str) -> StackupLayer | None:
         """Get the dielectric layer above a copper layer.

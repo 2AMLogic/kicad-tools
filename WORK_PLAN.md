@@ -7,33 +7,31 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-11-30T15:25:20Z (snapshot; compare against live labels)_
+_Generated: 2026-12-02T15:53:30Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
 
-- **#10670**: fix(boards): group Board 06 connector headers in the JLCPCB BOM *(held: The author kept the reviewed Board 06 BOM in draft for a maintainer decision on repository reissue. Five boards require 20 SN65LVDS1DR drivers. The uncached JL…)*
-- **#10771**: fix(boards): preserve tapped tracks during Board 04 staircase repair *(held: The proposed updated Board 04 archive fails the current registered publisher on 52 schematic-parity findings. Re-evaluate the package against the repaired proj…)*
-- **#10774**: fix(boards): match Board 04 pad identities and rules to its schematic *(held: champion merge-risk hold: submitted ZIP fails the registered parity gate with 52 findings. The corrected recipe and a matched editable package need a coordinat…)*
-- **#10796**: fix(board04): preserve copper contacts when merging fragment runs *(held: The proposed updated Board 04 archive still fails the registered publisher on 52 schematic-parity findings. Recheck the fragment fix with the repaired project …)*
-- **#10874**: chore(loom): resync installed Loom to v0.20.59 *(held: fleet daemon rollout: this resync raises requires-daemon to 0.20.58 and the maintainer records the fleet rollout as a separate open decision on #10712 (comment…)*
-- **#10877**: fix: provision nested scratch directories for native mask checks *(held: champion merge-risk hold)*
-- **#10895**: feat: name the Edge.Cuts contour in creepage edge witnesses *(held: champion merge-risk hold)*
-- **#10919**: feat: add kct footprint promote for repeated edited footprint instances *(held: champion merge-risk hold)*
+- **#10771**: fix(boards): preserve tapped tracks during Board 04 staircase repair *(held: Champion merge-risk hold: the archived editable project carries 52 schematic-parity findings (51 net-conflict, 1 footprint-symbol-field-mismatch). Verified byt…)*
+- **#10796**: fix(board04): preserve copper contacts when merging fragment runs *(held: champion merge-risk hold)*
+- **#11179**: feat: validate firmware-target pin assignments against schematic and board *(held: champion merge-risk hold)*
+- **#11370**: ci: give slow-tests scheduled runs their own queue and a failure signal *(held: champion critical-file hold)*
+- **#11394**: ci: run the pinned Champion title-prefix suites in CI *(held: champion merge-risk hold)*
+- **#11449**: ci: run the container jobs on the derived KiCad image and verify its base digest *(held: champion critical-file hold)*
+- **#11469**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
+- **#11475**: ci: move the CodeQL daily scan off the top of the hour *(held: champion critical-file hold)*
 
 ## Very Important
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#8900**: CI red on main: board 03 gates fail on default-on mask_to_copper (334 errors) *(held)*
+- **#8900**: CI red on main: board 03 gates fail on default-on mask_to_copper (334 errors)
 
 ## Important
 
 `loom:important`; taken before unlabelled work.
 
-- **#9424**: Board 05 unattended gate: repair route, then drop the last --skip mask_to_copper
-- **#10611**: Board 03 exporter appends a second rules filename that makes the editable project fail readiness *(held)*
-- **#10854**: Board 03 pre-fill resets Power and Clock routing widths to the 0.1016 mm fabrication minimum *(held)*
+- **#11381**: Boards 01 and 02 ship with reviewed kct check warnings (mask_to_copper, sharp_trace_corner, tht_smd_spacing): clear at the source and drop the known_issues advisories
 
 ## Ready
 
@@ -45,56 +43,46 @@ _None._
 
 `loom:issue` issues an open linked PR already holds — native admission would refuse them (`OPEN_PR`); listed with the PR and its stage, not counted above.
 
-- **#10876**: Create the configured mask-check scratch directory on a clean workspace — open PR #10877 (held)
-- **#10891**: Distinguish perimeter and internal cutout in creepage edge witnesses — open PR #10895 (held)
-- **#10984**: Show outer-face copper witnesses when an internal layer binds a creepage pair — open PR #10986 (in review)
+_None._
 
 ## In Progress
 
 Issues currently being built (`loom:building`).
 
-- **#9381**: Committed demo-board BOMs still carry the pre-#9323 duplicate-LCSC lines
-- **#9424**: Board 05 unattended gate: repair route, then drop the last --skip mask_to_copper
+- **#8486**: Reduce repeated full-budget reroutes of six narrow nets on the 97-net board
 - **#10752**: board 04: committed artifact predates #10627's router change (0.5 mm pour welds, stock-size LQFP VSS stitch vias)
 - **#10766**: Board 04 STM32 pads and project rules disagree with the schematic netlist
 - **#10770**: Build/runtime failure on main: Board 04 staircase compression can disconnect a pad at a tapped track
 - **#10781**: Board 04 fragment cleanup disconnects a tap when it shortens the neighbouring track
-- **#10812**: Distinguish bare plated probe points from unverified component leads in assembly preflight
-- **#10903**: Promote identical edited footprint instances into a project-local library
-- **#10925**: Collect heavy-inner DFM evidence and bind named order constructions to the measured table
-- **#10929**: Account for routed-edge tolerance in conductor-to-perimeter spacing
-- **#11008**: Evaluate Gerber spacing against net classes with an absolute opposing-edge etch allowance
-- **#11014**: Use declared copper weights for current-path proofs in finished-width
-- **#11065**: Diagnose the 99% bulk Test job timeout after an xdist worker crash
-- **#11066**: Validate pattern-level paste aperture axes when inherited by circular numbered pads
-- **#11071**: Preserve pour clearance when routing a fixed-pad approach on Board 03
-- **#11072**: Intermittent segfault in rtree Index.__del__ during test_concurrent_access_with_queries (concurrent query_move reads one shared index)
+- **#11159**: Check target-specific firmware pin assignments and intentional no-connects against the board and schematic
+- **#11352**: Slow Tests has not passed since 2026-10-27 and its push trigger starves the scheduled runs
+- **#11357**: CodeQL default setup scans every push to main: move main to a daily scheduled scan
+- **#11381**: Boards 01 and 02 ship with reviewed kct check warnings (mask_to_copper, sharp_trace_corner, tht_smd_spacing): clear at the source and drop the known_issues advisories
+- **#11384**: CI: adopt derived CI image in container jobs and measure (stage 2 of #11377)
+- **#11386**: Pinned repo-owned Champion regression suites are never run by CI
+- **#11502**: Document the current-paths sidecar's `barrel_plating` section in docs/reference/cli.md
+- **#11505**: Confirm the first real run of nightly-models-ocp and record its cold-install time
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
-- **#9083**: fix(board03): clip silk off drilled holes in the recipe and gate silk_hole_overlap = 0 *(held)*
 - **#10767**: fix(board04): restore the reviewed STM32 ground stitch vias *(held)*
-- **#10986**: Show outer-face copper gaps when a buried spacing witness binds
-- **#11067**: fix(spec): reject a pattern-level paste with unequal axes inherited by a circular pad
-- **#11073**: ci: keep the bulk Test job finishing after an xdist worker crash
-- **#11075**: chore(deps): bump the uv-minor-patch group across 1 directory with 3 updates
-- **#11076**: chore(deps-dev): bump cmake from 4.4.4 to 4.4.5
-- **#11077**: fix: serialise PlacementSession and SpatialIndex against concurrent callers
+- **#11513**: chore(loom): resync installed Loom to v0.20.69
 
 ## Approved (Awaiting Merge)
 
 PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-merge, PRs marked `*(held …)*` are not (the hold decides).
 
-- **#10670**: fix(boards): group Board 06 connector headers in the JLCPCB BOM — closes #9381 *(held: The author kept the reviewed Board 06 BOM in draft for a maintainer decision on repository reissue. Five boards require 20 SN65LVDS1DR drivers. The uncached JL…)*
-- **#10771**: fix(boards): preserve tapped tracks during Board 04 staircase repair — closes #10770 *(held: The proposed updated Board 04 archive fails the current registered publisher on 52 schematic-parity findings. Re-evaluate the package against the repaired proj…)*
-- **#10774**: fix(boards): match Board 04 pad identities and rules to its schematic — closes #10766 *(held: champion merge-risk hold: submitted ZIP fails the registered parity gate with 52 findings. The corrected recipe and a matched editable package need a coordinat…)*
-- **#10796**: fix(board04): preserve copper contacts when merging fragment runs — closes #10781 *(held: The proposed updated Board 04 archive still fails the registered publisher on 52 schematic-parity findings. Recheck the fragment fix with the repaired project …)*
-- **#10874**: chore(loom): resync installed Loom to v0.20.59 *(held: fleet daemon rollout: this resync raises requires-daemon to 0.20.58 and the maintainer records the fleet rollout as a separate open decision on #10712 (comment…)*
-- **#10877**: fix: provision nested scratch directories for native mask checks — closes #10876 *(held: champion merge-risk hold)*
-- **#10895**: feat: name the Edge.Cuts contour in creepage edge witnesses — closes #10891 *(held: champion merge-risk hold)*
-- **#10919**: feat: add kct footprint promote for repeated edited footprint instances — closes #10903 *(held: champion merge-risk hold)*
+- **#10771**: fix(boards): preserve tapped tracks during Board 04 staircase repair — closes #10770 *(held: Champion merge-risk hold: the archived editable project carries 52 schematic-parity findings (51 net-conflict, 1 footprint-symbol-field-mismatch). Verified byt…)*
+- **#10796**: fix(board04): preserve copper contacts when merging fragment runs — closes #10781 *(held: champion merge-risk hold)*
+- **#11179**: feat: validate firmware-target pin assignments against schematic and board — closes #11159 *(held: champion merge-risk hold)*
+- **#11249**: Recognize isolated KiCad no-connect nets in firmware target validation
+- **#11370**: ci: give slow-tests scheduled runs their own queue and a failure signal — closes #11352 *(held: champion critical-file hold)*
+- **#11394**: ci: run the pinned Champion title-prefix suites in CI — closes #11386 *(held: champion merge-risk hold)*
+- **#11449**: ci: run the container jobs on the derived KiCad image and verify its base digest — closes #11384 *(held: champion critical-file hold)*
+- **#11469**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
+- **#11475**: ci: move the CodeQL daily scan off the top of the hour — closes #11357 *(held: champion critical-file hold)*
 
 ## Proposed
 
@@ -102,41 +90,33 @@ Issues carrying `loom:curated`.
 
 - **#7487**: Re-rule or remove board 03 usb_geometry via-in-pad window exception by 2027-10-19 (#7457 / #7084 Q10) *(curated)* *(held)*
 - **#7856**: [Epic #6441] Phase 5 measurement: coupled-trunk retention >= 95% on boards 03, 06b, 06rf, 07 *(curated)* *(held)*
-- **#8486**: Reduce repeated full-budget reroutes of six narrow nets on the 97-net board *(curated)* *(held)*
+- **#8486**: Reduce repeated full-budget reroutes of six narrow nets on the 97-net board *(curated)*
 - **#8629**: submit-jlcpcb --website: SELECTORS are placeholders that match nothing on the live quote page; CDP attach fails on a Chrome with no open tabs *(curated)* *(held)*
-- **#8900**: CI red on main: board 03 gates fail on default-on mask_to_copper (334 errors) *(curated)* *(held)*
+- **#8900**: CI red on main: board 03 gates fail on default-on mask_to_copper (334 errors) *(curated)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
-- **#9065**: Wire the silk-vs-drill tools into board 03's recipe and gate silk_hole_overlap = 0 in CI *(curated)* *(held)*
 - **#9093**: submit-jlcpcb: attended, exact-total-approved JLC parts purchase leg *(curated)* *(held)*
 - **#9298**: Repository moved to the 2AMLogic organization: update hard-coded owner slug and the PyPI trusted publisher *(curated)* *(held)*
-- **#9381**: Committed demo-board BOMs still carry the pre-#9323 duplicate-LCSC lines *(curated)*
-- **#9424**: Board 05 unattended gate: repair route, then drop the last --skip mask_to_copper *(curated)*
 - **#9454**: No migration path for evidence-bound waivers across the ev3 -> ev4 bump: every consumer waiver goes stale *(curated)* *(held)*
-- **#9464**: Boards 03, 07 and 09 have parts off the 0.1 mm grid that pad_grid now reports (surfaced by #9434) *(curated)* *(held)*
 - **#9748**: optimize-traces --drc-aware --mfr jlcpcb introduces mask_to_copper errors at pad entries that the un-optimised board does not have *(curated)* *(held)*
 - **#9800**: Boards 02/03/05: drop per-board silk wiring and retire silk tolerances (#9795 phase 4) *(curated)* *(held)*
 - **#9893**: docs: surface JLCPCB assembly and submission automation on kicad-tools.org and in the README *(curated)* *(held)*
-- **#10105**: Support a repository layout with editable KiCad sources and a sibling generated-output directory *(curated)* *(held)*
-- **#10575**: Preserve Board 03’s connector and MCU USB widths in the routed KiCad project *(curated)* *(held)*
-- **#10611**: Board 03 exporter appends a second rules filename that makes the editable project fail readiness *(curated)* *(held)*
 - **#10752**: board 04: committed artifact predates #10627's router change (0.5 mm pour welds, stock-size LQFP VSS stitch vias) *(curated)*
 - **#10770**: Build/runtime failure on main: Board 04 staircase compression can disconnect a pad at a tapped track *(curated)*
 - **#10781**: Board 04 fragment cleanup disconnects a tap when it shortens the neighbouring track *(curated)*
-- **#10812**: Distinguish bare plated probe points from unverified component leads in assembly preflight *(curated)*
-- **#10854**: Board 03 pre-fill resets Power and Clock routing widths to the 0.1016 mm fabrication minimum *(curated)* *(held)*
-- **#10876**: Create the configured mask-check scratch directory on a clean workspace *(curated)*
-- **#10891**: Distinguish perimeter and internal cutout in creepage edge witnesses *(curated)*
-- **#10903**: Promote identical edited footprint instances into a project-local library *(curated)*
-- **#10925**: Collect heavy-inner DFM evidence and bind named order constructions to the measured table *(curated)*
-- **#10929**: Account for routed-edge tolerance in conductor-to-perimeter spacing *(curated)*
-- **#10984**: Show outer-face copper witnesses when an internal layer binds a creepage pair *(curated)*
-- **#11008**: Evaluate Gerber spacing against net classes with an absolute opposing-edge etch allowance *(curated)*
-- **#11014**: Use declared copper weights for current-path proofs in finished-width *(curated)*
+- **#11008**: Evaluate Gerber spacing against net classes with an absolute opposing-edge etch allowance *(curated)* *(held)*
 - **#11041**: Board 04 bundle refresh refused by the schematic-parity gate (52 findings; nightly bundle drift red) *(curated)* *(held)*
-- **#11065**: Diagnose the 99% bulk Test job timeout after an xdist worker crash *(curated)*
-- **#11066**: Validate pattern-level paste aperture axes when inherited by circular numbered pads *(curated)*
-- **#11071**: Preserve pour clearance when routing a fixed-pad approach on Board 03 *(curated)*
-- **#11072**: Intermittent segfault in rtree Index.__del__ during test_concurrent_access_with_queries (concurrent query_move reads one shared index) *(curated)*
+- **#11159**: Check target-specific firmware pin assignments and intentional no-connects against the board and schematic *(curated)*
+- **#11352**: Slow Tests has not passed since 2026-10-27 and its push trigger starves the scheduled runs *(curated)*
+- **#11353**: Move the slowest non-required PR tests into the existing ci_extended lane (after main is green) *(curated)* *(held)*
+- **#11357**: CodeQL default setup scans every push to main: move main to a daily scheduled scan *(curated)*
+- **#11363**: Confirm the nightly failure-issue jobs fire once and dedupe on a real post-merge run *(curated)* *(held)*
+- **#11381**: Boards 01 and 02 ship with reviewed kct check warnings (mask_to_copper, sharp_trace_corner, tht_smd_spacing): clear at the source and drop the known_issues advisories *(curated)*
+- **#11384**: CI: adopt derived CI image in container jobs and measure (stage 2 of #11377) *(curated)*
+- **#11386**: Pinned repo-owned Champion regression suites are never run by CI *(curated)*
+- **#11461**: Nightly Board 05 unattended route failed *(curated)*
+- **#11500**: Open CASCADE package-lead backend has no CI coverage (models extra absent) and no non-unit-scale test *(curated)* *(held)*
+- **#11502**: Document the current-paths sidecar's `barrel_plating` section in docs/reference/cli.md *(curated)*
+- **#11505**: Confirm the first real run of nightly-models-ocp and record its cold-install time *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -147,7 +127,6 @@ _None._
 - **#4431**: route: per-net scalar clearance cannot express HV isolation — need class-pair (net-class × net-class) clearance rules in the router; both workarounds proven inadequate on a mains board *(held)*
 - **#5952**: Epic: Harness-neutral kicad-tools (Claude Code, Codex CLI, opencode)
 - **#8838**: Epic: fab DFM parity - a board that passes kct check --mfr jlcpcb must pass JLCPCB's DFM tool
-- **#10105**: Support a repository layout with editable KiCad sources and a sibling generated-output directory *(held)*
 
 ## Backlog Balance
 
@@ -155,15 +134,15 @@ _None._
 |------|-------|
 | Operator merge-risk holds | 8 |
 | Very important | 1 |
-| Important | 3 |
+| Important | 1 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 16 |
-| Held, no other bucket | 22 |
-| PRs awaiting review | 8 |
-| Approved PRs awaiting merge | 8 |
-| Curated | 37 |
+| In Progress (`loom:building`) | 13 |
+| Held, no other bucket | 25 |
+| PRs awaiting review | 2 |
+| Approved PRs awaiting merge | 9 |
+| Curated | 29 |
 | Architect / Hermit proposals | 0 |
-| Active epics | 4 |
+| Active epics | 3 |
 <!-- guide:plan-body:end -->
 
 ## Release History (static archive)
