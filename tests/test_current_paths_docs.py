@@ -41,6 +41,7 @@ from typing import cast
 
 import pytest
 
+from kicad_tools.cli.check_cmd import _barrel_transfer_text
 from kicad_tools.manufacturers import (
     BarrelPlatingSpec,
     load_barrel_plating,
@@ -1018,9 +1019,26 @@ def test_barrel_plating_section_limits_screening_to_series_layer_changes() -> No
 
 
 def test_barrel_plating_section_separates_verbose_output_from_the_json_record() -> None:
+    declared = _published_barrel_sidecar().barrel_plating
+    assert declared is not None and declared.label
+    (transfer,), _ = _barrel_rule(declared, "jlcpcb")
+    line = _barrel_transfer_text(transfer)
+    assert "17um minimum wall (order confirmed), guarantee confirmed minimum" in line
+    assert declared.label not in line
+    assert declared.source not in line
+    assert declared.retrieved not in line
+    assert transfer["wall_provenance"] == declared.to_dict()
+    assert transfer["bore_provenance"] == declared.to_dict()
+
+    for mfr, expected_wall in (
+        ("jlcpcb", "18um average wall (capability page)"),
+        ("pcbway", "20um wall (model default, no fabricator or order data)"),
+    ):
+        (transfer,), _ = _barrel_rule(None, mfr)
+        assert f"{expected_wall}, minimum guarantee unknown" in _barrel_transfer_text(transfer)
+
     text = " ".join(_barrel_section().split())
-    assert "not the `label`, `basis` or any provenance" in text
-    assert "are in the JSON record only" in text
+    assert "resolved wall (minimum, average or model default), its basis and its guarantee" in text
 
 
 def test_barrel_plating_record_fields_the_section_lists_are_what_the_record_carries() -> None:

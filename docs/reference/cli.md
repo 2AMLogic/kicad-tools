@@ -2741,8 +2741,9 @@ the `jlcpcb` and `jlcpcb-tier1` profiles record:
   average -- and the warning below keys on it. `bore_minus_mm` is the lower
   finished-bore diameter tolerance in mm, optional and never negative; a
   declaration that omits it states no bore tolerance. `label` is an
-  optional short name of the fabricator or order, shown in place of `basis`
-  when the declaration is described.
+  short, optional name for the fabricator or order. The JSON provenance
+  objects include this label. Findings and verbose transfer lines identify
+  the wall by its basis.
 - **Provenance is mandatory.** Every declaration carries `source`,
   `retrieved` (an ISO date) and `basis`, one of `capability_page` (the fab's
   published figure -- an average unless the page says otherwise) or
@@ -2783,11 +2784,11 @@ the `jlcpcb` and `jlcpcb-tier1` profiles record:
   `min_finished_bore_mm`, `wall_um`, `wall_kind`, `wall_basis`,
   `wall_guarantee`, `wall_source`, `wall_provenance`, `bore_minus_mm`,
   `bore_provenance`, `capacity_a`, `headroom_a`, `status`), and
-  `kct check --verbose` prints a per-transfer line with the minimum wall and
-  its guarantee, the nominal and minimum bores, capacity, current, headroom
-  and status -- not the `label`, `basis` or any provenance. The order label
-  and the wall and bore provenance (`wall_source`, `wall_provenance`,
-  `bore_provenance`) are in the JSON record only. A sidecar without
+  `kct check --verbose` prints the resolved wall (minimum, average or model
+  default), its basis and its guarantee on each transfer line. The line also
+  gives the nominal and minimum finished bores, capacity, current, headroom
+  and status. For the declaration's label, source and retrieval date, see
+  `wall_provenance` and `bore_provenance` in the JSON transfer record. A sidecar without
   `barrel_plating` is unchanged.
 
 ##### Operating cases: paths active at the same time (`cases`)
