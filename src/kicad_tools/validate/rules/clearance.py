@@ -369,6 +369,21 @@ class CopperElement:
                 max(bounds[2], px2),
                 max(bounds[3], py2),
             )
+        # The tessellated polygon is inscribed in the true copper, and a pad
+        # with a drill offset puts that copper away from the anchor box, so
+        # neither can bound the displaced shape the exact predicates measure.
+        # Enclose the kernel shape's core plus its corner radius as well
+        # (Issue #11441).
+        from kicad_tools.validate.clearance_shapes import shape_extent_bounds
+
+        extent = shape_extent_bounds(self.kernel_shape())
+        if extent is not None:
+            bounds = (
+                min(bounds[0], extent[0]),
+                min(bounds[1], extent[1]),
+                max(bounds[2], extent[2]),
+                max(bounds[3], extent[3]),
+            )
         return bounds
 
     def kernel_shape(self) -> KShape:

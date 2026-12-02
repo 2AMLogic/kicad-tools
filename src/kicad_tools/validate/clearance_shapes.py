@@ -319,6 +319,23 @@ def _shape_query_bbox(shape: KShape) -> tuple[float, float, float, float, float]
     return None
 
 
+def shape_extent_bounds(shape: KShape) -> tuple[float, float, float, float] | None:
+    """Axis-aligned box enclosing a kernel shape's copper, corner radius included.
+
+    ``_shape_query_bbox`` boxes only the *core* (the point set the kernel
+    measures from); this widens it by the Minkowski term so the box covers the
+    copper itself.  A tessellated polygon of the same pad is inscribed in that
+    copper, so its bounds can fall short of it -- and a broad phase gated on
+    them can drop a pair whose exact gap is below the requirement (#11441).
+    ``None`` when the shape has no core.
+    """
+    query = _shape_query_bbox(shape)
+    if query is None:
+        return None
+    min_x, min_y, max_x, max_y, half = query
+    return (min_x - half, min_y - half, max_x + half, max_y + half)
+
+
 def _min_gap_vectorized(
     shape: KShape,
     outline: tuple[KEdge, ...],

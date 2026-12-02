@@ -381,8 +381,19 @@ class EdgeClearanceRule(DRCRule):
                 pad_y = fp_y + (pad_local_x * sin_rot + pad_local_y * cos_rot)
                 pad_pos = (pad_x, pad_y)
 
-                gap = min_gap_to_outline(_pad_kernel_shape(pad, footprint), edges) - geometry_error
-                hit = _first_point_inside_region(filled_regions, (pad_pos,))
+                kernel_pad = _pad_kernel_shape(pad, footprint)
+                gap = min_gap_to_outline(kernel_pad, edges) - geometry_error
+                # A drill offset moves the copper off the hole anchor, so test
+                # containment at the displaced copper centre (the mean of the
+                # core vertices), not at ``pad_pos`` (Issue #11441).
+                if kernel_pad.core:
+                    copper_pos = (
+                        sum(x for x, _ in kernel_pad.core) / len(kernel_pad.core),
+                        sum(y for _, y in kernel_pad.core) / len(kernel_pad.core),
+                    )
+                else:
+                    copper_pos = pad_pos
+                hit = _first_point_inside_region(filled_regions, (copper_pos,))
 
                 if hit is not None:
                     gap = 0.0

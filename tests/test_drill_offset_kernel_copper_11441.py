@@ -387,6 +387,61 @@ def test_edge_clearance_measures_the_displaced_copper() -> None:
     assert violations(None) == []
 
 
+def _shaped_pad(shape: str, size: tuple[float, float], angle: float, offset, net: int) -> str:
+    extra = " (roundrect_rratio 0.25)" if shape == "roundrect" else ""
+    return (
+        f'\t(pad "1" thru_hole {shape} (at 0 0 {angle:g}) (size {size[0]:g} {size[1]:g}) '
+        f'{_drill(offset)}{extra} (layers "*.Cu") (net {net} "N{net}"))'
+    )
+
+
+@pytest.mark.parametrize(
+    ("shape", "size", "offset", "neighbour"),
+    [
+        ("oval", (8.0, 4.0), (1.0, 0.0), (16.4954, 9.8528)),
+        ("roundrect", (10.0, 6.0), (1.5, 0.0), (18.0666, 11.2529)),
+    ],
+)
+def test_rotated_offset_pad_bounds_enclose_the_kernel_copper(
+    shape, size, offset, neighbour
+) -> None:
+    """A tessellated polygon is inscribed in the pad, so its box can fall short of
+    the displaced copper and drop the pair before the exact distance check
+    (Issue #11441 review): bounds must enclose core plus corner radius."""
+    board = (
+        _HEADER
+        + _footprint("A1", 1, (10.0, 10.0), _shaped_pad(shape, size, 2.8125, offset, 1))
+        + _footprint("B1", 2, neighbour, _circle_pad(0.0, None, 2).replace("1.0", "2.0"))
+        + ")\n"
+    )
+    (pad_a, fp_a), (pad_b, fp_b) = _offset_pads(board)
+    elem_a = CopperElement.from_pad(pad_a, fp_a)
+    kernel = elem_a.kernel_shape()
+    assert isinstance(kernel, ck.KPad)
+    r = kernel.corner_radius
+    minx, miny, maxx, maxy = elem_a.bounds()
+    assert minx <= min(x for x, _ in kernel.core) - r + 1e-9
+    assert maxx >= max(x for x, _ in kernel.core) + r - 1e-9
+    assert miny <= min(y for _, y in kernel.core) - r + 1e-9
+    assert maxy >= max(y for _, y in kernel.core) + r - 1e-9
+
+
+def test_filled_cutout_contains_the_displaced_copper_not_the_anchor() -> None:
+    """The hole anchor sits outside a filled Edge.Cuts rectangle but the displaced
+    copper lies wholly inside it: containment must use the copper centre."""
+    cutout = (
+        "\t(gr_rect (start 10 5) (end 25 20) (stroke (width 0.05) (type solid))\n"
+        '\t\t(layer "Edge.Cuts") (fill yes))\n'
+    )
+    board = (
+        _HEADER + cutout + _footprint("P1", 1, (9.0, 10.0), _circle_pad(0.0, (3.0, 0.0), 1)) + ")\n"
+    )
+    results = EdgeClearanceRule().check(PCB(parse_string(board)), _EdgeRules())
+    hits = [v for v in results.violations if v.rule_id.startswith("edge_clearance")]
+    assert hits, "copper inside a filled cut-out must violate"
+    assert any(v.actual_value == pytest.approx(0.0, abs=1e-6) for v in hits)
+
+
 def test_cli_check_only_clearance_flags_the_repro(tmp_path: Path, capsys) -> None:
     """End to end: ``kct check --only clearance --drc-only`` exits non-zero on the
     repro and clean on the control, with the displaced copper's gap as
