@@ -429,7 +429,6 @@ class TestBoard03PartialRouteFastFail:
         )
         # Steps 5.49 / 5.495 (Issue #8900) edit the routed board's silk; the
         # same stubbed route leaves them nothing to open.
-        monkeypatch.setattr(module, "repair_silk_over_holes", lambda *a, **k: 0)
         monkeypatch.setattr(module, "finalize_silk", lambda *a, **k: {})
 
         lvs_called: list[bool] = []

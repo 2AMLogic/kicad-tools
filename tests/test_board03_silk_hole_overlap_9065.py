@@ -1,12 +1,10 @@
 """Board 03's routed silkscreen and its drilled holes (Issues #9065, #8900).
 
-PR #9061 shipped ``kct fix-silkscreen --clip-to-holes`` and
-``kct place-silk-refs --over-holes`` but did not call them from board 03's
-recipe.  The #8900 reissue runs both (their library equivalents) after
-routing, then the shared legalisation pass every export runs (#9799), so the
-checks, the fill and the package all read finished artwork.
+Board 03's shared finalizer runs on placement and after routing, so the
+checks, fill and manufacturing package read finished artwork.
 
-The five original hole overlaps must remain cleared on both JLCPCB profiles.
+Both profiles must clear component and NPTH holes. Filled-via findings use
+the shared informational grading from the #9795 operator ruling.
 The final artwork must also be stable when the shared export pass runs again.
 """
 
@@ -21,7 +19,7 @@ import pytest
 from kicad_tools.manufacturers import get_profile
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.validate.checker import DRCChecker
-from kicad_tools.validate.rules.silkscreen import check_all_silkscreen
+from kicad_tools.validate.rules.silkscreen import check_all_silkscreen, check_silk_hole_overlap
 
 BOARD = Path(__file__).resolve().parent.parent / "boards" / "03-usb-joystick"
 ROUTED = BOARD / "output" / "usb_joystick_routed.kicad_pcb"
@@ -29,10 +27,13 @@ PROFILES = ("jlcpcb", "jlcpcb-tier1")
 
 
 @pytest.mark.parametrize("profile", PROFILES)
-def test_shipped_board_has_no_silkscreen_findings(profile: str):
+def test_shipped_board_clears_component_and_npth_holes_on_both_profiles(profile: str):
+    pcb = PCB.load(ROUTED)
     rules = get_profile(profile).get_design_rules(layers=4)
-    findings = check_all_silkscreen(PCB.load(ROUTED), rules).violations
-    assert [(violation.rule_id, violation.message) for violation in findings] == []
+    assert not check_silk_hole_overlap(pcb, rules, include_vias=False).violations
+    for finding in check_all_silkscreen(pcb, rules).violations:
+        assert (finding.rule_id, finding.severity) == ("silk_hole_overlap", "info")
+        assert finding.items[1].startswith("via at "), finding
 
 
 @pytest.mark.parametrize("profile", PROFILES)

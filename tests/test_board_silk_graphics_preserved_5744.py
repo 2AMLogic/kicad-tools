@@ -129,15 +129,9 @@ def _assert_board02_shared_silk(unrouted: Path, routed: Path, tmp_path: Path) ->
 
 
 def _assert_board03_shared_silk(unrouted: Path, routed: Path, tmp_path: Path) -> None:
-    """Replay Board 03's two silk steps on the original graphics (Issue #8900).
-
-    The recipe clips silk off drilled holes (#9065) and then runs the shared
-    legalisation pass (#9799) on the routed board, so the shipped graphics
-    are the source graphics after those two tools, not the source graphics.
-    """
+    """Replay the shared finalizer on the source graphics at their routed positions."""
     replay, actual = _source_silk_on_routed_board(unrouted, routed, tmp_path)
     recipe = runpy.run_path(str(BOARD_03 / "generate_design.py"))
-    recipe["repair_silk_over_holes"](replay)
     recipe["finalize_silk"](replay)
     for ref, footprint in _footprints_by_reference(parse_file(replay)).items():
         assert actual[ref] == _silk_geometry(footprint), ref
