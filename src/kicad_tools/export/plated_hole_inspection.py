@@ -80,11 +80,14 @@ import io
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import chain
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 from zipfile import ZipFile
 
-from .drill_via_match import DrillHit, ParsedDrill, _PointIndex, parse_excellon
+from kicad_tools.geometry.copper import segment_centerline_distance
+
+from .drill_via_match import DrillHit, DrillSlot, ParsedDrill, _PointIndex, parse_excellon
 from .exposed_space_screen import (
     COMPLETE,
     INCOMPLETE,
@@ -575,6 +578,21 @@ SLOT_ACTUAL_COLUMNS = (
 SLOT_COLUMNS = ("pad", *SLOT_GEOMETRY_COLUMNS, *SLOT_ACTUAL_COLUMNS)
 
 
+def _overlaps_other_cut(
+    slot: DrillSlot, candidates: Sequence[tuple[_DrillMember, DrillSlot]], hits: Sequence[DrillHit]
+) -> bool:
+    """Whether another tool's swept disk meets this slot, including its two round ends."""
+    paths = chain(
+        ((hit.center_mm, hit.center_mm, hit.diameter_mm) for hit in hits),
+        ((cut.start_mm, cut.end_mm, cut.width_mm) for _, cut in candidates if cut is not slot),
+    )
+    return any(
+        segment_centerline_distance(slot.start_mm, slot.end_mm, start, end)
+        <= (slot.width_mm + width) / 2 + _BOUNDARY_MM
+        for start, end, width in paths
+    )
+
+
 def _slot_rows(
     data: dict[str, Any],
     slots: Sequence[DeclaredSlot],
@@ -631,6 +649,9 @@ def _slot_rows(
         row.update(drill_file=member.name, drill_sha256=member.sha256)
         if cut.plated is not True or not cut.component:
             row["review_reason"] = "not_plated_component_slot"
+            continue
+        if _overlaps_other_cut(cut, candidates, drills.hits):
+            row["review_reason"] = AMBIGUOUS_DRILL_HIT
             continue
         if slot.expected_axis_deg is not None:
             # Endpoint rounding bounds the transverse error in the tool-center vector.

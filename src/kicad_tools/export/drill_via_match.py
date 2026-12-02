@@ -43,13 +43,25 @@ class DrillHit:
 class DrillSlot:
     """A straight capsule swept by one tool in the exported plot frame."""
 
-    center_mm: Point
+    start_mm: Point
+    end_mm: Point
     width_mm: float
-    length_mm: float
-    axis_deg: float
     tolerance_mm: Point
     plated: bool | None
     component: bool
+
+    @property
+    def center_mm(self) -> Point:
+        return ((self.start_mm[0] + self.end_mm[0]) / 2, (self.start_mm[1] + self.end_mm[1]) / 2)
+
+    @property
+    def length_mm(self) -> float:
+        return math.dist(self.start_mm, self.end_mm) + self.width_mm
+
+    @property
+    def axis_deg(self) -> float:
+        x, y = self.start_mm
+        return math.degrees(math.atan2(self.end_mm[1] - y, self.end_mm[0] - x)) % 180
 
 
 @dataclass(frozen=True)
@@ -251,15 +263,12 @@ def _straight_slot(header: _Header, tool: _Tool | None, start: str, stop: str) -
 
     (x1, tx1), (y1, ty1) = point(start)
     (x2, tx2), (y2, ty2) = point(stop)
-    travel = math.hypot(x2 - x1, y2 - y1)
-    if tool is None or travel == 0:
+    if tool is None or (x1, y1) == (x2, y2):
         raise ValueError("slot_geometry_unknown")
-    width = tool.diameter * header.scale
     return DrillSlot(
-        ((x1 + x2) / 2, (y1 + y2) / 2),
-        width,
-        travel + width,
-        math.degrees(math.atan2(y2 - y1, x2 - x1)) % 180,
+        (x1, y1),
+        (x2, y2),
+        tool.diameter * header.scale,
         ((tx1 + tx2) / 2, (ty1 + ty2) / 2),
         _tool_plating(header, tool.plating),
         "COMPONENTDRILL" in tool.functions,

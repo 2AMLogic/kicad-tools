@@ -1197,6 +1197,52 @@ _FIRST_CUT = "X132.56Y-142.7G85X131.24Y-142.7"
 _SLOT_PAD = ("Q1A", "1", (131.9, -142.7))
 
 
+@pytest.mark.parametrize("routed", [False, True])
+@pytest.mark.parametrize(
+    ("other_cut", "overlaps"),
+    [
+        ("X131.9Y-143.2", True),  # A 1 mm bore widens the cut to 1.640 mm.
+        ("X131.9Y-143.840", True),  # Tangent at the slot wall.
+        ("X131.9Y-143.841", False),
+        ("X131.9Y-144.2", False),
+        ("X133.2Y-143.2", True),  # Hits the slot's round end.
+        ("X133.7Y-143.3", False),
+        ("X131.5Y-140.0G85X131.5Y-143.0", True),  # Crossing cut, different midpoint.
+        ("X131.5Y-140.0G85X131.5Y-141.3", False),
+    ],
+)
+def test_another_drill_cut_must_clear_the_slot_sweep(routed, other_cut, overlaps):
+    program = _slot_program(routed).replace(
+        "%\n", "; #@! TA.AperFunction,Plated,PTH,ComponentDrill\nT3C1.000\n%\n"
+    )
+    program = program.replace("M30", f"T3\n{other_cut}\nM30")
+    result = _measure(
+        {FRONT: _front(_SLOT_PAD), BACK: _back(_SLOT_PAD), PTH: program},
+        [],
+        slots=[DeclaredSlot("Q1A", "1", 0)],
+    )
+    (row,) = _rows(result)
+    if overlaps:
+        assert row["status"] == "review" and row["review_reason"] == AMBIGUOUS_DRILL_HIT
+        assert not any(
+            row[k] for k in ("center_x_mm", "axis_deg", "nominal_length_mm", "nominal_width_mm")
+        )
+    else:
+        assert row["status"] == "ok" and row["nominal_width_mm"] == "1.2800"
+
+
+def test_overlapping_cut_in_a_separate_nonplated_drill_program_requires_review():
+    members = {
+        FRONT: _front(_SLOT_PAD),
+        BACK: _back(_SLOT_PAD),
+        PTH: _slot_program(False),
+        NPTH: _excellon([(131.9, -143.2, 1.0, NON_PLATED)], function="NonPlated,1,4,NPTH"),
+    }
+    (row,) = _rows(_measure(members, [], slots=[DeclaredSlot("Q1A", "1", 0)]))
+    assert row["status"] == "review" and row["review_reason"] == AMBIGUOUS_DRILL_HIT
+    assert row["nominal_width_mm"] == ""
+
+
 @pytest.mark.parametrize(
     ("original", "replacement", "back_pad", "reason"),
     [

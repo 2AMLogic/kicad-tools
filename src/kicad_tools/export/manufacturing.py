@@ -1932,8 +1932,6 @@ class _ReviewedCopper:
     workspace: ReviewedCopperExport
     #: Copper layers both plots must carry, in plot order.
     layers: list[str]
-    #: The package is always built as a candidate, never written to the destination first.
-    layout: _PackageOutputs
     live_pcb: Path
     live_schematic: Path | None
     live_config: ManufacturingConfig
@@ -2082,7 +2080,8 @@ class ManufacturingPackage:
                     inspection=manage_inspection,
                     simulation_files=simulation_paths,
                 )
-                if self.config.include_project_zip
+                if self.config.verify_reviewed_copper
+                or self.config.include_project_zip
                 or manage_purchasing
                 or manage_harness
                 or manage_inspection
@@ -2160,7 +2159,10 @@ class ManufacturingPackage:
         if self.config.verify_reviewed_copper and not self._open_reviewed_copper(result, out_dir):
             return result
         if self._reviewed is not None:
-            layout = self._reviewed.layout
+            # Keep the same set of public members, including withdrawals. Only
+            # the project inputs move to the reviewed working copy.
+            assert layout is not None
+            layout.config.project_root = self._reviewed.workspace.dir
         try:
             return self._export_prepared(out_dir, result, selected_stackup_source_hash, layout)
         finally:
@@ -2736,15 +2738,6 @@ class ManufacturingPackage:
             )
             config = copy(self.config)
             config.project_root = workspace.dir
-            # Always staged: with --no-project-zip the ordinary path writes the
-            # destination directly, which a verification must never do first.
-            layout = _PackageOutputs(
-                out_dir,
-                config,
-                self.manufacturer,
-                purchasing=bool(self._purchasing or self._prior_purchasing_digest),
-                simulation_files=self._simulation_member_paths(),
-            )
         except (KiCadToolsError, OSError, ValueError) as exc:
             workspace.close()
             result.errors.append(
@@ -2759,7 +2752,6 @@ class ManufacturingPackage:
         self._reviewed = _ReviewedCopper(
             workspace=workspace,
             layers=layers,
-            layout=layout,
             live_pcb=live,
             live_schematic=self.schematic_path,
             live_config=self.config,
