@@ -27,6 +27,7 @@ BOARD = Path(__file__).resolve().parent.parent / "boards" / "03-usb-joystick"
 ROUTED = BOARD / "output" / "usb_joystick_routed.kicad_pcb"
 PROFILES = ("jlcpcb", "jlcpcb-tier1")
 
+
 @pytest.mark.parametrize("profile", PROFILES)
 def test_shipped_board_has_no_silkscreen_findings(profile: str):
     rules = get_profile(profile).get_design_rules(layers=4)

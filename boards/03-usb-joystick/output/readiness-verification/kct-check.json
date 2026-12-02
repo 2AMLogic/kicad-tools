@@ -1,12 +1,12 @@
 {
   "file": "output/usb_joystick_routed.kicad_pcb",
   "manufacturer": "jlcpcb-tier1",
-  "pcb_sha256": "10918b1b4cb215be5fe00f4b9abb0610602fa64fff2ccdcc1b397d6d6b1dbbae",
+  "pcb_sha256": "05441562b6d369ff5b91684ee51f84915cdf3e33b81e5bc14dd41dfe1d45136b",
   "layers": 4,
   "summary": {
     "errors": 0,
     "warnings": 97,
-    "infos": 279,
+    "infos": 278,
     "waived": 0,
     "rules_checked": 94,
     "rules_checked_by_rule": {
@@ -562,33 +562,6 @@
       "waived": false,
       "key": "bypass_distance_unassociated|C5|VCC|",
       "evidence_hash": "ev4:2b17465342209c5f"
-    },
-    {
-      "rule_id": "silk_hole_overlap",
-      "type": "silk_overlap",
-      "severity": "info",
-      "message": "Silkscreen R4 (reference) overlaps drilled hole of via at (146.100, 73.900)",
-      "location": [
-        146.53,
-        73.57
-      ],
-      "layer": "F.SilkS",
-      "actual_value": 0.0,
-      "required_value": 0.0,
-      "items": [
-        "R4 (reference)",
-        "via at (146.100, 73.900)"
-      ],
-      "nets": [],
-      "witnesses": [],
-      "same_net": null,
-      "fab_band": null,
-      "corner_class": null,
-      "margin_status": null,
-      "status": "info",
-      "waived": false,
-      "key": "silk_hole_overlap|R4 (reference),via at (146.100, 73.900)||F.SilkS",
-      "evidence_hash": "ev4:c852a2c0cc4ae5fc"
     },
     {
       "rule_id": "mask_to_copper",
@@ -10962,10 +10935,10 @@
         "warning_clearance_mm": 0.15
       },
       "binding": {
-        "source_sha256": "10918b1b4cb215be5fe00f4b9abb0610602fa64fff2ccdcc1b397d6d6b1dbbae",
+        "source_sha256": "05441562b6d369ff5b91684ee51f84915cdf3e33b81e5bc14dd41dfe1d45136b",
         "project_sha256": "07413195bab345def59fde49d7bd39524085d9ec3b878502fac1737ca6b143cf",
         "rules_sha256": "e0a93cdb4858da328198affe43b1c0c6e7e892249829491ceb10beb161222989",
-        "export_profile_sha256": "413c77e5157f9d00dd48dd1ebac0363f8ce1633c47ede3f04f3fc8f3a5a22b10"
+        "export_profile_sha256": "5f6ac7da49c8a067baca27c3069d813fd15a98ba7c5518b9e83e6fb870b71ef5"
       },
       "measurements": [
         {
@@ -25505,7 +25478,7 @@
       "intent_audit": [],
       "geometry_provenance": {
         "export": {
-          "source_sha256": "10918b1b4cb215be5fe00f4b9abb0610602fa64fff2ccdcc1b397d6d6b1dbbae",
+          "source_sha256": "05441562b6d369ff5b91684ee51f84915cdf3e33b81e5bc14dd41dfe1d45136b",
           "project_sha256": "07413195bab345def59fde49d7bd39524085d9ec3b878502fac1737ca6b143cf",
           "rules_sha256": "e0a93cdb4858da328198affe43b1c0c6e7e892249829491ceb10beb161222989",
           "native_version": "10.0.6",
@@ -25530,7 +25503,7 @@
             "profile": "macro-free-native-gerber",
             "board_plot_params": false,
             "variables": [],
-            "plot_profile_source_sha256": "10918b1b4cb215be5fe00f4b9abb0610602fa64fff2ccdcc1b397d6d6b1dbbae",
+            "plot_profile_source_sha256": "05441562b6d369ff5b91684ee51f84915cdf3e33b81e5bc14dd41dfe1d45136b",
             "stdout": "Plotted to '<scratch>/gerbers/usb_joystick_routed-F_Cu.gbr'.\nPlotted to '<scratch>/gerbers/usb_joystick_routed-B_Cu.gbr'.\nPlotted to '<scratch>/gerbers/usb_joystick_routed-F_Mask.gbr'.\nPlotted to '<scratch>/gerbers/usb_joystick_routed-B_Mask.gbr'.\n",
             "stderr": ""
           },
@@ -38131,7 +38104,7 @@
             "python3"
           ],
           "native_version": "10.0.6",
-          "objects_sha256": "2a68be9257d1f92782cd9529c0b2c5b13b9934fc4ab280dffd604d58ca68f81e",
+          "objects_sha256": "b8e361958369af9fa4cb6a167005c04c8cacf78ab1bd1dab129f0365c9f8480f",
           "max_error_mm_per_construction": 0.005,
           "attribution": "native full-board object UUID; no neighbor removal"
         },
@@ -54573,22 +54546,6 @@
       ],
       "bbox": null,
       "layer": null,
-      "waived": false
-    },
-    {
-      "schema_version": 1,
-      "rule_id": "silk_hole_overlap",
-      "severity": "info",
-      "message": "Silkscreen R4 (reference) overlaps drilled hole of via at (146.100, 73.900)",
-      "refs": [],
-      "pads": [],
-      "nets": [],
-      "point": [
-        146.53,
-        73.57
-      ],
-      "bbox": null,
-      "layer": "F.SilkS",
       "waived": false
     },
     {

@@ -160,7 +160,6 @@ GPIO and ADC map is fixed to Microchip TQFP-44 pinout
 |----------------|-------|
 | hole_to_hole_clearance | 14 |
 | diffpair_routing_continuity | 1 |
-| silk_hole_overlap | 1 |
 
 
 

@@ -1,7 +1,7 @@
 {
   "version": "1.0",
   "kicad_tools_version": "0.29.0",
-  "generated_at": "2026-12-01T22:08:40.860808+00:00",
+  "generated_at": "2026-12-01T23:55:31.519142+00:00",
   "manufacturer": "jlcpcb-tier1",
   "files": {
     "DESIGN_REVIEW.md": {
@@ -29,8 +29,8 @@
       "size": 1033
     },
     "check-report.json": {
-      "sha256": "42298c9f24db4f08cf672941b1b18b94f22d8228f306c9ce7a769a2af18c0588",
-      "size": 29977
+      "sha256": "83060274f613b2ff03ffcaa0d1683db719c017863d45de3785a4bd1a9f21eff7",
+      "size": 28864
     },
     "cpl_jlcpcb.csv": {
       "sha256": "3da4dffb7d01a9dde44dea0a46fa3fe8ae69e38a73ae477482e2a7703d2496a4",
@@ -177,12 +177,12 @@
       "size": 2192
     },
     "gerbers/gerbers.zip": {
-      "sha256": "6a2d6608e07b0b3b337cd5d3674ca914579ab6b05f8a6ceb9971ccf636bba786",
-      "size": 130816
+      "sha256": "0104634ba6c7e6a3ed6beab732c6ac3c1f0d48988de530c1ebd632da3c21cdf3",
+      "size": 130823
     },
     "images/assembly.png": {
-      "sha256": "df38d9c6049df5b5cc694f0645c074c8017f70139768521469ff2de99832612f",
-      "size": 477094
+      "sha256": "25abafd4a76fb7bb510e39cfb7a4e12d255dd2d031f0afa8ba465849c6717b7a",
+      "size": 477348
     },
     "images/layer_B_Cu.png": {
       "sha256": "4ca9d26ff6eae0da4bce06ed3480e48da7c8b83c02891666e8caf0fcf96ec56a",
@@ -209,15 +209,15 @@
       "size": 341437
     },
     "images/pcb_front.png": {
-      "sha256": "95d0adb206d9a68ecedfac4ba80f3e80d6c5aa13292cad2d42c68f94d547319a",
-      "size": 500119
+      "sha256": "cc00a393a35b07a6729ed395a192f4d707c7e9f50100e85c0de63e1f60f97745",
+      "size": 500670
     },
     "images/schematic_usb_joystick.png": {
       "sha256": "435c684096c4c22d4f460823a2584c6e3f09f6663b89176976bbbaec2728eea2",
       "size": 486460
     },
     "kicad_project.zip": {
-      "sha256": "587679c4cf3190819276cd48f1fa2f0c0d42f3ddccacd6504c3d2133e802f785",
+      "sha256": "04f5713ca25c75111f2be2bd526449bd9dc5e0949dcb3a4edd97e40032e9fb37",
       "size": 184852
     },
     "manufacturing-requirements.json": {
@@ -317,12 +317,12 @@
       "size": 3153
     },
     "report.md": {
-      "sha256": "9188cf278375ac75c4321dda06586bd710077099781d656970b76e1e07e0d0d5",
-      "size": 4632
+      "sha256": "1b4306b5348c8758f8a50357075713504e14cd9b45ee252fd64b1fa1e49fcb54",
+      "size": 4606
     },
     "report.pdf": {
-      "sha256": "0019b2be62ce2078f46b2bcdff5daac38fd88a3b7b5fe6b203084019da8f9500",
-      "size": 3165138
+      "sha256": "28a2065c3e8d3eb1d9dbcd1bb2c0a7cdc570f16c41324a32fbe6840e2ffcfc89",
+      "size": 3165407
     },
     "schematic.pdf": {
       "sha256": "6fe021a9ea56eb056b2fc6dc24e3fee47c4f6555c6141a4ad1ec755b51aa0d98",

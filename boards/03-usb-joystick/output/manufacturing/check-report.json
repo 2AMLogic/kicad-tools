@@ -1,12 +1,12 @@
 {
   "file": "boards/03-usb-joystick/output/usb_joystick_routed.kicad_pcb",
   "manufacturer": "jlcpcb-tier1",
-  "pcb_sha256": "10918b1b4cb215be5fe00f4b9abb0610602fa64fff2ccdcc1b397d6d6b1dbbae",
+  "pcb_sha256": "05441562b6d369ff5b91684ee51f84915cdf3e33b81e5bc14dd41dfe1d45136b",
   "layers": 4,
   "summary": {
     "errors": 0,
     "warnings": 0,
-    "infos": 20,
+    "infos": 19,
     "waived": 0,
     "rules_checked": 93,
     "rules_checked_by_rule": {
@@ -552,33 +552,6 @@
       "waived": false,
       "key": "bypass_distance_unassociated|C5|VCC|",
       "evidence_hash": null
-    },
-    {
-      "rule_id": "silk_hole_overlap",
-      "type": "silk_overlap",
-      "severity": "info",
-      "message": "Silkscreen R4 (reference) overlaps drilled hole of via at (146.100, 73.900)",
-      "location": [
-        146.53,
-        73.57
-      ],
-      "layer": "F.SilkS",
-      "actual_value": 0.0,
-      "required_value": 0.0,
-      "items": [
-        "R4 (reference)",
-        "via at (146.100, 73.900)"
-      ],
-      "nets": [],
-      "witnesses": [],
-      "same_net": null,
-      "fab_band": null,
-      "corner_class": null,
-      "margin_status": null,
-      "status": "info",
-      "waived": false,
-      "key": "silk_hole_overlap|R4 (reference),via at (146.100, 73.900)||F.SilkS",
-      "evidence_hash": null
     }
   ],
   "mask_copper_assessments": [],
@@ -922,22 +895,6 @@
       ],
       "bbox": null,
       "layer": null,
-      "waived": false
-    },
-    {
-      "schema_version": 1,
-      "rule_id": "silk_hole_overlap",
-      "severity": "info",
-      "message": "Silkscreen R4 (reference) overlaps drilled hole of via at (146.100, 73.900)",
-      "refs": [],
-      "pads": [],
-      "nets": [],
-      "point": [
-        146.53,
-        73.57
-      ],
-      "bbox": null,
-      "layer": "F.SilkS",
       "waived": false
     }
   ],
