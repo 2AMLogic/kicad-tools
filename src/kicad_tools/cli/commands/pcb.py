@@ -24,39 +24,20 @@ def _sheet_reporters(
     quotes must be sheet-absolute so pasting it into the KiCad GUI's locator
     finds the copper. Returns ``(origin_x, origin_y, sheet_point,
     sheet_witness)``: ``sheet_point`` shifts a ``(x, y)`` pair by the board's
-    ``board_origin`` and ``sheet_witness`` shifts a witness dict's coordinate
-    keys in place, leaving absent keys absent (never injecting ``0``).
+    ``board_origin`` and ``sheet_witness`` is the shared
+    :func:`kicad_tools.router.current_paths.shift_witness`` bound to that
+    origin, shifting a witness dict's coordinate keys (nested branches
+    included) and leaving absent keys absent (never injecting ``0``).
     """
+    from kicad_tools.router.current_paths import shift_witness
+
     origin_x, origin_y = getattr(pcb, "board_origin", None) or (0.0, 0.0)
 
     def sheet(point) -> list[float]:
         return [point[0] + origin_x, point[1] + origin_y]
 
     def sheet_witness(witness: dict[str, Any]) -> dict[str, Any]:
-        out = dict(witness)
-        for key in ("start", "end", "position"):
-            if key in out:
-                out[key] = sheet(out[key])
-        for key in ("blocking_branches", "loop_branches", "unmodeled_via_row_tracks"):
-            if out.get(key):
-                out[key] = [
-                    {
-                        **b,
-                        "start": sheet(b["start"]),
-                        "end": sheet(b["end"]),
-                        **(
-                            {
-                                "barrels": [
-                                    {**v, "position": sheet(v["position"])} for v in b["barrels"]
-                                ]
-                            }
-                            if b.get("barrels")
-                            else {}
-                        ),
-                    }
-                    for b in out[key]
-                ]
-        return out
+        return shift_witness(witness, (origin_x, origin_y))
 
     return origin_x, origin_y, sheet, sheet_witness
 
