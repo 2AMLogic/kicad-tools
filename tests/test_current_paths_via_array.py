@@ -431,6 +431,8 @@ def test_via_fed_load_on_remote_parallel_rail(reverse, damage):
         if ref in ("R40", "R41"):
             pad = pcb.get_footprint(ref).pads[0]
             pad.type, pad.shape, pad.layers = "smd", "rect", ["F.Cu"]
+    # The load and the wide rail share copper only inside this terminal.
+    pcb.get_footprint("J1").pads[0].size = (3.5, 3.5)
 
     def trace(a, b, layer="F.Cu", width=0.4):
         pcb.add_trace(a, b, width=width, layer=layer, net="NET1")
@@ -485,6 +487,7 @@ def test_via_fed_load_on_remote_parallel_rail(reverse, damage):
 def _doubled_rail_beyond_j2():
     """``fixture()`` plus one plated pad Q9 and a coincident F.Cu/B.Cu J2-to-Q9 rail."""
     pcb = fixture()
+    pcb.get_footprint("J2").pads[0].size = (4.0, 4.0)
     _add_pad_footprint(pcb, ref="Q9", x=160, y=50, net="NET1")
     pcb.add_trace((120, 50), (160, 50), width=3, layer="F.Cu", net="NET1")
     pcb.add_trace((120, 50), (160, 50), width=3, layer="B.Cu", net="NET1")
