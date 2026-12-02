@@ -8,7 +8,7 @@ import logging
 import shutil
 import subprocess
 import zipfile
-from dataclasses import fields
+from inspect import Parameter, signature
 from pathlib import Path
 
 import pytest
@@ -1804,8 +1804,15 @@ class TestReadmeGeneration:
             preflight=PreflightConfig(skip_all=True),
         )
         # Before readme_text was added, the 35th positional argument disabled rule emission.
-        prefix = [getattr(options, item.name) for item in fields(options)[:34]]
+        positional = [
+            name
+            for name, parameter in signature(ManufacturingConfig).parameters.items()
+            if parameter.kind is Parameter.POSITIONAL_OR_KEYWORD
+        ]
+        assert positional[34] == "emit_drc_constraints"
+        prefix = [getattr(options, name) for name in positional[:34]]
         config = ManufacturingConfig(*prefix, False, silk_fix=False)
+        assert config.emit_drc_constraints is False
         package = ManufacturingPackage(pcb, manufacturer="jlcpcb-tier1", config=config)
         result = package.export(tmp_path / "output")
 
