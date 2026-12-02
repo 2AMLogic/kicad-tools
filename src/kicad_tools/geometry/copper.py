@@ -399,6 +399,132 @@ def pad_copper_outline(
     return core
 
 
+PADSTACK_MODES: frozenset[str] = frozenset({"front_inner_back", "custom"})
+
+
+def _padstack(pad: Any) -> SExp | None:
+    """The pad's ``(padstack ...)`` node, when its retained source has one."""
+    node = getattr(pad, "_sexp_node", None)
+    return node.find_child("padstack") if node is not None else None
+
+
+def _padstack_mode(stack: SExp) -> tuple[str | None, list[SExp]]:
+    """The padstack's ``(mode ...)`` name and its ``(layer ...)`` entries."""
+    mode = stack.find_child("mode")
+    return (mode.get_string(0) if mode is not None else None), stack.find_children("layer")
+
+
+def _padstack_layer_pad(pad: Any, entry: SExp) -> Any | None:
+    """The detached land one ``(padstack (layer ...))`` entry describes, or None.
+
+    Modelled only as a standard shape of :data:`EXACT_PAD_SHAPES` with two
+    finite positive sizes, a finite ``(offset ...)`` and a finite
+    ``(roundrect_rratio ...)``: a land that omits the ratio has square corners,
+    as KiCad 10 plots it (Issue #11060). A chamfer, a ``rect_delta`` or
+    primitives describe copper that is not that shape's plain outline, so the
+    entry is refused rather than approximated. The returned ``Pad`` shares the
+    pad's anchor and absolute angle and is detached from the board: mutation
+    of a linked Pad writes through to the board.
+    """
+    size, shape = entry.find_child("size"), entry.find_child("shape")
+    if size is None or shape is None:
+        return None
+    kind = shape.get_string(0)
+    w, h = size.get_float(0), size.get_float(1)
+    if kind not in EXACT_PAD_SHAPES or any(
+        entry.find_child(tag) is not None for tag in ("chamfer", "rect_delta", "primitives")
+    ):
+        return None
+    if w is None or h is None or not (math.isfinite(w) and math.isfinite(h) and w > 0 and h > 0):
+        return None
+    offset = entry.find_child("offset")
+    dx, dy = (offset.get_float(0), offset.get_float(1)) if offset is not None else (0.0, 0.0)
+    rounding = entry.find_child("roundrect_rratio")
+    ratio = rounding.get_float(0) if rounding is not None else 0.0
+    if any(value is None or not math.isfinite(value) for value in (dx, dy, ratio)):
+        return None
+    return replace(
+        pad,
+        _sexp_node=None,
+        shape=kind,
+        size=(w, h),
+        drill_offset=(dx, dy),
+        roundrect_rratio=ratio,
+    )
+
+
+def padstack_layer_pads(pad: Any, layers: Collection[str]) -> dict[str, Any] | None:
+    """The pad's land per copper layer, or None when the pad has no padstack.
+
+    KiCad keeps the front definition on the pad and the other definitions under
+    its padstack, so ``F.Cu`` maps to the pad itself and each inner layer of a
+    ``front_inner_back`` padstack to its ``Inner`` entry. A layer the padstack
+    does not name, or names with a land :func:`_padstack_layer_pad` refuses,
+    is absent: it cannot establish contact. A padstack whose mode is not in
+    :data:`PADSTACK_MODES` gives ``{}``; a bare ``normal`` one is the pad's
+    own land on every layer and gives ``None``.
+    """
+    stack = _padstack(pad)
+    if stack is None:
+        return None
+    name, entries = _padstack_mode(stack)
+    if name == "normal" and not entries:
+        return None
+    if name not in PADSTACK_MODES:
+        return {}
+
+    by_name: dict[str, Any] = {}
+    if pad_outline_is_exact(pad):
+        by_name["F.Cu"] = pad
+    for entry in entries:
+        if (layer := entry.get_string(0)) is not None and (
+            land := _padstack_layer_pad(pad, entry)
+        ) is not None:
+            by_name[layer] = land
+    result = {}
+    for layer in layers:
+        key = "Inner" if name == "front_inner_back" and layer.startswith("In") else layer
+        if (land := by_name.get(key)) is not None:
+            result[layer] = land
+    return result
+
+
+def padstack_is_modeled(pad: Any, layers: Collection[str]) -> bool:
+    """Whether ``pad`` has a modelled standard land on every layer in ``layers``.
+
+    True for a pad whose copper is its own land on every layer (no padstack, or
+    a bare ``normal`` one). False when the padstack's mode is not in
+    :data:`PADSTACK_MODES`, an entry is refused by :func:`_padstack_layer_pad`,
+    is duplicated, or names a layer the mode does not define, or when a layer
+    of ``layers`` has no entry: KiCad plots the front land on a layer a
+    padstack leaves out (measured on kicad-cli 10.0.8), which is not inferred
+    here. A ``front_inner_back`` padstack defines ``Inner`` and ``B.Cu``; a
+    ``custom`` one defines every other copper layer of the pad, the front land
+    staying on the pad.
+    """
+    stack = _padstack(pad)
+    if stack is None:
+        return True
+    name, entries = _padstack_mode(stack)
+    if name == "normal" and not entries:
+        return True
+    if name not in PADSTACK_MODES or not pad_outline_is_exact(pad):
+        return False
+    wanted = set(layers) - {"F.Cu"}
+    if name == "front_inner_back":
+        allowed = {"Inner", "B.Cu"}
+        named = {"Inner" if layer.startswith("In") else layer for layer in wanted}
+    else:
+        allowed = named = wanted
+    seen: set[str] = set()
+    for entry in entries:
+        layer = entry.get_string(0)
+        if layer not in allowed or layer in seen or _padstack_layer_pad(pad, entry) is None:
+            return False
+        seen.add(layer)
+    return named <= seen
+
+
 def padstack_copper_outlines(fp: Any, pad: Any, layers: Collection[str]) -> dict[str, Any] | None:
     """Standard copper outlines per layer, or None when the pad has uniform geometry.
 
@@ -409,57 +535,12 @@ def padstack_copper_outlines(fp: Any, pad: Any, layers: Collection[str]) -> dict
     the front land's own ratio (Issue #11060). Only the pad's own land
     defaults to 0.25 (:func:`pad_copper_outline`).
     """
-    node = getattr(pad, "_sexp_node", None)
-    stack = node.find_child("padstack") if node is not None else None
-    if stack is None:
+    lands = padstack_layer_pads(pad, layers)
+    if lands is None:
         return None
-    mode = stack.find_child("mode")
-    name = mode.get_string(0) if mode is not None else None
-    if name == "normal" and not stack.find_children("layer"):
-        return None
-    if name not in ("front_inner_back", "custom"):
-        return {}
-
-    by_name: dict[str, Any] = {}
-    if pad_outline_is_exact(pad):
-        by_name["F.Cu"] = pad_copper_outline(pad, fp.position, fp.rotation)
-    for entry in stack.find_children("layer"):
-        layer = entry.get_string(0)
-        size, shape = entry.find_child("size"), entry.find_child("shape")
-        if layer is None or size is None or shape is None:
-            continue
-        kind = shape.get_string(0)
-        w, h = size.get_float(0), size.get_float(1)
-        if kind not in EXACT_PAD_SHAPES or entry.find_child("chamfer") is not None:
-            continue
-        if (
-            w is None
-            or h is None
-            or not (math.isfinite(w) and math.isfinite(h) and w > 0 and h > 0)
-        ):
-            continue
-        offset = entry.find_child("offset")
-        dx, dy = (offset.get_float(0), offset.get_float(1)) if offset is not None else (0.0, 0.0)
-        rounding = entry.find_child("roundrect_rratio")
-        ratio = rounding.get_float(0) if rounding is not None else 0.0
-        if any(value is None or not math.isfinite(value) for value in (dx, dy, ratio)):
-            continue
-        # Detach the view: mutation of a linked Pad writes through to the board.
-        land = replace(
-            pad,
-            _sexp_node=None,
-            shape=kind,
-            size=(w, h),
-            drill_offset=(dx, dy),
-            roundrect_rratio=ratio,
-        )
-        by_name[layer] = pad_copper_outline(land, fp.position, fp.rotation)
-    result = {}
-    for layer in layers:
-        key = "Inner" if name == "front_inner_back" and layer.startswith("In") else layer
-        if (outline := by_name.get(key)) is not None:
-            result[layer] = outline
-    return result
+    return {
+        layer: pad_copper_outline(land, fp.position, fp.rotation) for layer, land in lands.items()
+    }
 
 
 def segment_copper_polygon(
