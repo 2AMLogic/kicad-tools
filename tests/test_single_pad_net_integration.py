@@ -3,8 +3,8 @@
 These tests load the canonical board fixtures (boards/0X-...) and verify
 that:
 
-- Board 04 (STM32 dev board, **with** STM32F103C8T6 MCU now placed) does
-  not produce any single-pad-net violations.  Historical context: before
+- Board 04 (STM32 dev board with the STM32F103C8T6 MCU) reports its explicit
+  no-connect pins at informational severity. Before
   issue #2531 the board generator emitted a stub PCB without the MCU
   footprint, leaving SWDIO/SWCLK/SWO/NRST as ghost nets; this test now
   serves as a regression guard that the MCU placement keeps those signals
@@ -32,6 +32,20 @@ _REPO_ROOT = Path(__file__).resolve().parent.parent
 _BOARD_04_PCB = _REPO_ROOT / "boards" / "04-stm32-devboard" / "output" / "stm32_devboard.kicad_pcb"
 
 
+def _assert_explicit_no_connects(pcb, results):
+    expected = {
+        pad.net_name
+        for footprint in pcb.footprints
+        for pad in footprint.pads
+        if pad.net_name and pad.net_name.startswith("unconnected-(")
+    }
+    assert len(expected) == 31
+    findings = [v for v in results.violations if v.rule_id == "single_pad_net"]
+    assert len(findings) == len(expected)
+    assert {v.nets for v in findings} == {(name,) for name in expected}
+    assert all(v.severity == "info" for v in findings)
+
+
 @pytest.mark.skipif(
     not _BOARD_04_PCB.exists(),
     reason=(
@@ -40,70 +54,38 @@ _BOARD_04_PCB = _REPO_ROOT / "boards" / "04-stm32-devboard" / "output" / "stm32_
     ),
 )
 class TestBoard04SwdSignals:
-    """Regression: with the STM32F103C8T6 MCU placed, board 04 should not
-    report any single-pad-net violations.  The four SWD signals
-    (SWDIO/SWCLK/SWO/NRST) that historically formed ghost nets now
-    terminate on PA13/PA14/PB3/NRST of U2.
-    """
+    """The SWD header reaches the MCU and the remaining one-pad signals are explicit NCs."""
 
-    def test_check_all_no_single_pad_errors(self):
-        """DRCChecker.check_all() emits 0 single_pad_net errors on board 04."""
+    @pytest.fixture
+    def checker(self):
         from kicad_tools.schema.pcb import PCB
         from kicad_tools.validate import DRCChecker
 
-        pcb = PCB.load(str(_BOARD_04_PCB))
-        checker = DRCChecker(pcb, manufacturer="jlcpcb", layers=2)
-        results = checker.check_all()
+        return DRCChecker(PCB.load(str(_BOARD_04_PCB)), manufacturer="jlcpcb", layers=2)
 
-        single_pad_violations = [v for v in results.violations if v.rule_id == "single_pad_net"]
-        assert len(single_pad_violations) == 0, (
-            f"Board 04 (post-#2531) should have 0 single_pad_net errors, "
-            f"got {len(single_pad_violations)}: "
-            f"{[v.message for v in single_pad_violations]}"
-        )
+    def test_check_all_no_single_pad_errors(self, checker):
+        _assert_explicit_no_connects(checker.pcb, checker.check_all())
 
-    def test_check_single_pad_nets_in_isolation(self):
-        """check_single_pad_nets() returns 0 errors on board 04 (post-#2531)."""
-        from kicad_tools.schema.pcb import PCB
-        from kicad_tools.validate import DRCChecker
-
-        pcb = PCB.load(str(_BOARD_04_PCB))
-        checker = DRCChecker(pcb, manufacturer="jlcpcb", layers=2)
-        results = checker.check_single_pad_nets()
-
-        assert len(results.violations) == 0, (
-            f"Board 04 (post-#2531) unexpectedly produced "
-            f"{len(results.violations)} single_pad_net violations: "
-            f"{[v.message for v in results.violations]}"
-        )
+    def test_check_single_pad_nets_in_isolation(self, checker):
+        _assert_explicit_no_connects(checker.pcb, checker.check_single_pad_nets())
 
     def test_swd_nets_have_two_pads(self):
-        """Each SWD signal connects MCU U2 -> SWD header J1 (two pads each).
-
-        This is the constructive flip-side of test_check_single_pad_nets:
-        not just absent of errors, but explicitly multi-pad.
-        """
-        from collections import defaultdict
-
         from kicad_tools.schema.pcb import PCB
 
         pcb = PCB.load(str(_BOARD_04_PCB))
-        net_pad_counts: dict[str, int] = defaultdict(int)
-        net_refs: dict[str, set[str]] = defaultdict(set)
-        for fp in pcb.footprints:
-            for pad in fp.pads:
-                if pad.net_name:
-                    net_pad_counts[pad.net_name] += 1
-                    net_refs[pad.net_name].add(fp.reference or fp.name)
-
-        for net in ("SWDIO", "SWCLK", "SWO", "NRST"):
-            assert net_pad_counts[net] >= 2, (
-                f"Net {net} should connect both U2 (MCU) and J1 (SWD header), "
-                f"got {net_pad_counts[net]} pads on {net_refs[net]}"
-            )
-            # Both U2 and J1 should appear on each SWD signal.
-            assert "U2" in net_refs[net], f"{net} missing MCU U2 connection"
-            assert "J1" in net_refs[net], f"{net} missing SWD header J1 connection"
+        for net, header, mcu in (
+            ("/SWDIO", "2", "34"),
+            ("/SWCLK", "3", "37"),
+            ("/SWO", "4", "39"),
+            ("/NRST", "5", "7"),
+        ):
+            pads = {
+                (footprint.reference, pad.number)
+                for footprint in pcb.footprints
+                for pad in footprint.pads
+                if pad.net_name == net
+            }
+            assert pads == {("J1", header), ("U2", mcu)}, net
 
 
 _REGRESSION_BOARDS = [

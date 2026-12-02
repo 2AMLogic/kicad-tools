@@ -522,6 +522,29 @@ def test_local_retry_reserves_the_stranded_pads_alone() -> None:
     assert len(router._plane_via_keepout_areas) == 2 * len(local.sites)
 
 
+@pytest.mark.parametrize("has_existing_track", [False, True])
+def test_reroutable_signal_pads_keep_their_clearance_halo(has_existing_track: bool) -> None:
+    """Planning over stale tracks must leave the same room beside an LQFP pad."""
+    from kicad_tools.router.primitives import Segment
+
+    rules = PlaneViaSiteRules(clearance=0.2, exact_pads=True)
+    (control,) = reserve_plane_via_sites(_lqfp_row_grid(), [PLANE], rules).sites
+    grid = _lqfp_row_grid()
+    if has_existing_track:
+        # Capture the static blockage snapshot with a track far from the via.
+        grid.mark_route(
+            Route(
+                net=1,
+                net_name="S1",
+                segments=[Segment(16.0, 3.0, 17.0, 3.0, 0.2, Layer.F_CU, net=1, net_name="S1")],
+            )
+        )
+    transient_nets = {pad.net for pad in grid._pads if pad.net}
+    (site,) = reserve_plane_via_sites(grid, [PLANE], rules, transient_nets=transient_nets).sites
+    assert site.pads == control.pads == ("U2.5",)
+    assert (site.x, site.y) == (control.x, control.y)
+
+
 def test_stale_copper_of_a_rerouted_net_does_not_block_a_site() -> None:
     """Issue #11375: under ``--nets`` the listed nets' OLD tracks are on the
     grid as obstacles they own, while the run replaces them.  The lattice

@@ -1782,3 +1782,32 @@ still compile with their compiler's default contraction.
 **Not run.** Apple silicon itself: that the three seeds pass there rests on
 the contracted build reproducing that host's board byte for byte and the flag
 removing every fused instruction from that build, not on a run on the host.
+
+### Reroutable signal pads retain their clearance, 2026-12-02 UTC (issue #11461)
+
+The last green nightly run routed 46/46 nets on all three seeds. The next
+run left U2.16 open on +5V. On the first parent of #11425, the planner
+reserved U2.16 at (142.605, 103.580) mm. The merge moved it to
+(142.475, 103.580) mm by treating a neighbouring signal pad's clearance
+as reroutable copper. The generated input had 42 routable nets and no
+existing tracks. A second site at U2.20 moved inward by the same 0.130 mm.
+[Green hosted run](https://github.com/2AMLogic/kicad-tools/actions/runs/46506427403) · [Failing hosted run](https://github.com/2AMLogic/kicad-tools/actions/runs/46813207639)
+
+I ran the unchanged unattended harness on Apple silicon with the pinned
+KiCad 10.0.6 container. Columns show native DRC errors, warnings and
+unconnected items, followed by strict manufacturing errors and warnings.
+
+| Router revision | Seed | Nets | Connections | DRC | Strict check | Copper LVS | Vias | Route seconds |
+| --- | ---: | --- | --- | --- | --- | --- | ---: | ---: |
+| First parent `3dcfd849f2f4`, native 82 | 42 | 46/46 | 143/143 | 0/0/0 | 0/0 | clean | 120 | 181.8 |
+| First bad merge `e1f616d3436c`, native 82 | 42 | 45/46 | 142/143 | 0/0/1 | 3/3 | open | 127 | 284.5 |
+| Fixed static blockage mask, native 83 | 42 | 46/46 | 143/143 | 0/0/0 | 0/0 | clean | 120 | 198.2 |
+| Same fix | 7 | 46/46 | 143/143 | 0/0/0 | 0/0 | clean | 120 | 175.3 |
+| Same fix | 1337 | 46/46 | 143/143 | 0/0/0 | 0/0 | clean | 120 | 176.9 |
+
+The fix uses the grid's snapshot of fixed obstacles taken before its first
+route mark. All three fixed boards had zero ERC findings, clean label LVS
+and the same SHA-256 as the first parent's seed 42,
+`1ba388b3db1b2c09a80bd80445c0b8a06eee4c9339ddd4f5b3c0b692e2725625`.
+The original Board 03 ARMC route also passed its parity, gap, LVS and
+geometry gates with the fix. [Measurements](https://github.com/2AMLogic/kicad-tools/issues/11461#issuecomment-7355984683)

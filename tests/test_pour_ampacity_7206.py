@@ -354,9 +354,15 @@ class TestCoverage:
 
 def test_board04_pours_are_measured_not_unknown():
     out = REPO / "boards" / "04-stm32-devboard" / "output"
-    ncm = json.loads((out / "net_class_map.json").read_text())
-    specs = {net: entry["target_ampacity"] for net, entry in ncm.items()}
-    pcb = PCB.load(str(out / "stm32_devboard_routed.kicad_pcb"))
+    from kicad_tools.router.rules import net_class_map_from_path
+    from kicad_tools.validate.ampacity_specs import derive_ampacity_specs
+
+    board = out / "stm32_devboard_routed.kicad_pcb"
+    classes = net_class_map_from_path(out / "net_class_map.json", pcb_path=board)
+    assert classes["GND"].target_ampacity is None
+    specs = derive_ampacity_specs(classes)
+    assert specs == {"+5V": 0.5, "+3.3V": 0.3}
+    pcb = PCB.load(str(board))
     result = measure_pour_ampacity(pcb, specs, _rules())
     assert result.unmeasured == {}
     assert result.violations == []

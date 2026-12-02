@@ -938,13 +938,17 @@ class TestOpposingProbesDoNotCancelOnOptionalArms:
 
 
 @pytest.mark.parametrize(
-    ("start", "end_y", "back_rail", "back_land", "expected"),
+    ("start", "end_y", "back_rail", "back_land", "feed_width", "expected"),
     [
-        pytest.param((25, 55), 51, True, None, "ambiguous", id="off-land"),
-        pytest.param((25, 55), 51, True, 14, "resolved", id="larger-back-land"),
-        pytest.param((50, 60), 51.5, True, None, "resolved", id="land-only"),
-        pytest.param((50, 60), 51.9, True, None, "resolved", id="separated"),
-        pytest.param((25, 55), 51, False, None, "resolved", id="other-layers"),
+        pytest.param((25, 55), 51, True, None, 0.5, "ambiguous", id="off-land"),
+        pytest.param((25, 55), 51, True, 14, 0.5, "resolved", id="larger-back-land"),
+        pytest.param((50, 60), 51.5, True, None, 0.5, "resolved", id="land-only"),
+        pytest.param((50, 60), 51.9, True, None, 0.5, "resolved", id="separated"),
+        pytest.param((25, 55), 51, False, None, 0.5, "resolved", id="other-layers"),
+        pytest.param((25, 55), 50, True, 20, 0.5, "resolved", id="center-larger-back-land"),
+        pytest.param((25, 55), 50, False, None, 0.5, "resolved", id="center-other-layers"),
+        pytest.param((60, 50), 50, True, 3, 3, "resolved", id="collinear-pad-boundary"),
+        pytest.param((60, 50), 50, True, 2.99999999, 3, "resolved", id="sub-tolerance-sliver"),
     ],
 )
 @pytest.mark.parametrize("reverse", [False, True], ids=["into-terminal", "out-of-terminal"])
@@ -954,10 +958,11 @@ def test_feed_stroke_at_parallel_rail_terminal(
     end_y: float,
     back_rail: bool,
     back_land: float | None,
+    feed_width: float,
     expected: str,
     reverse: bool,
 ) -> None:
-    """A feed entering J.1 off centre can reach one rail before the terminal."""
+    """Only copper shared outside the land on the feed's layer bypasses the terminal."""
     layers = ["F.Cu", "In1.Cu", "In2.Cu", "B.Cu"]
     stack = (
         '(padstack (mode front_inner_back) (layer "Inner" (shape circle) (size 4 4)) '
@@ -977,7 +982,7 @@ def test_feed_stroke_at_parallel_rail_terminal(
         for layer in layers
         if back_rail or layer != "B.Cu"
     ]
-    feed = f'(segment (start {start[0]} {start[1]}) (end 50 {end_y}) (width 0.5) (layer "B.Cu") (net 1))'
+    feed = f'(segment (start {start[0]} {start[1]}) (end 50 {end_y}) (width {feed_width}) (layer "B.Cu") (net 1))'
     pcb = tmp_path / "rail.kicad_pcb"
     pcb.write_text(
         '(kicad_pcb (version 20240108) (generator "test") '
@@ -1017,3 +1022,69 @@ def test_feed_stroke_at_parallel_rail_terminal(
         assert abs(4 * (x - 25) + 25 * (y - 55)) <= 0.25 * (25**2 + 4**2) ** 0.5
     else:
         assert not result.get("witness")
+
+
+@pytest.mark.parametrize(
+    ("rail_width", "feed_width", "expected"),
+    [(3.45, 1.0, "ambiguous"), (4.14, 1.2, "ambiguous"), (2.76, 0.8, "resolved")],
+    ids=["nominal", "wide", "enclosed"],
+)
+@pytest.mark.parametrize("reverse", [False, True])
+def test_charge_feed_meeting_parallel_rail_at_pad_center(
+    tmp_path: Path, rail_width: float, feed_width: float, expected: str, reverse: bool
+) -> None:
+    """The reported J1.1 junction (#11516), with nominal and finished trace widths."""
+    from shapely.geometry import LineString, Point
+
+    from kicad_tools.geometry.copper import pad_copper_outline
+    from kicad_tools.schema.pcb import PCB
+
+    pcb = tmp_path / "center.kicad_pcb"
+    pcb.write_text(f"""(kicad_pcb (version 20260206) (generator "pcbnew")
+      (general (thickness 1.6)) (layers (0 "F.Cu" signal) (2 "B.Cu" signal))
+      (footprint "fixture:J1" (layer "F.Cu") (at 52.8 55.3) (property "Reference" "J1")
+        (pad "1" thru_hole roundrect (at 0 0) (size 3.8 4.5) (drill 2.15)
+          (layers "*.Cu" "*.Mask") (roundrect_rratio 0.13) (net "VBANK")))
+      (footprint "fixture:Q1" (layer "F.Cu") (at 47.6 60.7) (property "Reference" "Q1")
+        (pad "1" thru_hole roundrect (at 0 0) (size 3 3) (drill 2.15)
+          (layers "*.Cu" "*.Mask") (roundrect_rratio 0.13) (net "VBANK")))
+      (footprint "fixture:D1" (layer "F.Cu") (at 47 52.8) (property "Reference" "D1")
+        (pad "1" smd rect (at 0 0) (size 2 2) (layers "F.Cu" "F.Mask") (net "VBANK")))
+      (segment (start 52.8 55.3) (end 47.6 60.2) (width {rail_width}) (layer "F.Cu") (net "VBANK"))
+      (segment (start 52.8 55.3) (end 47.6 60.2) (width {rail_width}) (layer "B.Cu") (net "VBANK"))
+      (segment (start 47 52.8) (end 52.8 55.3) (width {feed_width}) (layer "F.Cu") (net "VBANK")))""")
+    sidecar = _write_sidecar(
+        tmp_path / "paths.json",
+        *(
+            {
+                "name": name,
+                "net": "VBANK",
+                "source": {"ref": ref if reverse else "J1", "pad": "1"},
+                "sink": {"ref": "J1" if reverse else ref, "pad": "1"},
+                "continuous_a": amps,
+            }
+            for name, ref, amps in [("power", "Q1", 13.42), ("charge", "D1", 1.32)]
+        ),
+    )
+    rows = {row["name"]: row for row in _run_audit(pcb, sidecar)["resolutions"]}
+    assert rows["power"]["status"] == "resolved"
+    charge = rows["charge"]
+    assert charge["status"] == expected, charge
+    if expected == "resolved":
+        assert not charge["witness"]
+        return
+    assert "J1.1 land does not cover the feed's contact with a parallel rail" in charge["reason"]
+    assert "current split is indeterminate" in charge["reason"]
+    witness = charge["witness"]
+    assert (witness["kind"], witness["endpoint"], witness["layer"]) == (
+        "rail_contact",
+        "J1.1",
+        "F.Cu",
+    )
+    point = Point(witness["position"])
+    hub = (52.8, 55.3)
+    assert LineString([hub, (47.6, 60.2)]).distance(point) < rail_width / 2
+    assert LineString([hub, (47, 52.8)]).distance(point) < feed_width / 2
+    fp = PCB.load(pcb).get_footprint("J1")
+    land = pad_copper_outline(fp.pads[0], fp.position, fp.rotation)
+    assert land.disjoint(point)
