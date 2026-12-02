@@ -550,15 +550,22 @@ def _simple_graph_bridges(
 
 
 def _junction_path(
-    adjacency: dict[int, set[int]], start: int, target: int, skip: tuple[int, int] | None = None
+    adjacency: dict[int, set[int]],
+    start: int,
+    target: int,
+    skip: tuple[int, int] | None = None,
+    *,
+    skip_node: int | None = None,
 ) -> list[int]:
-    """One pad-to-pad path, optionally with a single copper span cut."""
+    """One pad-to-pad path, optionally cutting a span or removing a copper item."""
+    if start == skip_node:
+        return []
     parents = {start: start}
     pending = deque([start])
     while pending and target not in parents:
         node = pending.popleft()
         for other in sorted(adjacency.get(node, ())):
-            if other not in parents and _edge_pair(node, other) != skip:
+            if other != skip_node and other not in parents and _edge_pair(node, other) != skip:
                 parents[other] = node
                 pending.append(other)
     if target not in parents:
@@ -772,10 +779,9 @@ def load_side_series_tracks(
 ) -> tuple[Segment, ...]:
     """Whole, unavoidable tracks from the load up to the first shared copper.
 
-    Walk actual item bonds, including a wide stroke that touches the load
-    pad directly. A unique chain cannot pass a split or continue beyond
-    the shared terminal feed. Require the centreline span proof as well:
-    two contacts on one end of a track do not load its full width in series.
+    Follow physical bonds toward the terminal until the current can split.
+    Dead-end spurs can add alternative bonds to the same series item.
+    The separate centreline proof requires current to cross the full track.
     """
     from kicad_tools.validate.copper_contact import PAD, TRACK
 
@@ -794,14 +800,21 @@ def load_side_series_tracks(
         neighbours[a].add(b)
         neighbours[b].add(a)
     path = _junction_path(neighbours, pads[load], pads[terminal])
-    if not path or len(neighbours[path[0]]) != 1:
+    if not path:
         return ()
+    bridges = _simple_graph_bridges(neighbours)
     whole = physical_path_segments(pcb, contacts, load, terminal).unavoidable
     found = []
-    for i in path[1:-1]:
-        if len(neighbours[i]) != 2:
+    for before, node, after in zip(path, path[1:], path[2:], strict=False):
+        # A bridge on either side proves every terminal route uses this item.
+        # With redundant contacts at both ends, cut the item itself to decide.
+        if (
+            _edge_pair(before, node) not in bridges
+            and _edge_pair(node, after) not in bridges
+            and _junction_path(neighbours, path[0], path[-1], skip_node=node)
+        ):
             break
-        item = contacts.items[i]
+        item = contacts.items[node]
         if item.kind == TRACK:
             kind, index = item.key
             if kind != "segment" or index not in whole:
