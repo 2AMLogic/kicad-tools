@@ -549,6 +549,16 @@ def _bonded(a: CopperItem, b: CopperItem) -> bool:
     )
 
 
+def bonded_layers(a: CopperItem, b: CopperItem) -> frozenset[str]:
+    """Layers on which an already bonded pair meets, respecting padstack lands."""
+    shared = a.layers & b.layers
+    if a.layer_geoms is None and b.layer_geoms is None:
+        return shared
+    return frozenset(
+        layer for layer in shared if _bonded_on(a, b, a.geom_on(layer), b.geom_on(layer))
+    )
+
+
 def _bonded_on(a: CopperItem, b: CopperItem, geom_a: Any, geom_b: Any) -> bool:
     """Contact between ``a`` and ``b`` on one shared layer, by their copper there."""
     if _KIND_ORDER[a.kind] > _KIND_ORDER[b.kind]:
