@@ -42,59 +42,27 @@ REVIEWED_CLASSES = {
 REVIEWED_WIDTHS = {
     net: width for width, _clearance, nets in REVIEWED_CLASSES.values() for net in nets
 }
+#: Issue #11381 re-pins these: R5, C1 and C2 moved clear of the THT pads beside
+#: them and the board re-routed from the new placement (161 segments; 121
+#: signal at 0.20 mm, 40 power at 0.50 mm).
 EXPECTED_SEGMENTS = {
-    "GND": 18,
+    "GND": 15,
     "VCC": 25,
     "ISP_SCK": 2,
     "LINE_A": 7,
     "LINE_B": 4,
-    "LINE_C": 9,
-    "LINE_D": 6,
-    "NODE_A": 16,
-    "NODE_B": 20,
-    "NODE_C": 18,
-    "NODE_D": 9,
-    "RESET": 8,
+    "LINE_C": 17,
+    "LINE_D": 8,
+    "NODE_A": 18,
+    "NODE_B": 22,
+    "NODE_C": 22,
+    "NODE_D": 10,
+    "RESET": 11,
 }
 ROUTED_SIDECARS = (
     "charlieplex_3x3_routed.kicad_pro",
     "charlieplex_3x3_routed.kicad_dru",
 )
-
-#: The five through-hole-to-SMD spacing pairs of the existing Board 02 warning
-#: review: (sorted item ids, reported location, distance rounded to 1 um, floor).
-REVIEWED_THT_SMD_FINDINGS = {
-    (
-        ("952137cb-6367-589a-bf72-41ce1a9f8f41", "c4ebcd42-772c-5e63-88bf-c3fccec88356"),
-        (129.35, 121.438),
-        2.425,
-        3.05,
-    ),
-    (
-        ("92fcdf7c-5c83-5053-8cae-03107bf2bd19", "952137cb-6367-589a-bf72-41ce1a9f8f41"),
-        (130.206, 121.416),
-        3.0024,
-        3.05,
-    ),
-    (
-        ("8ca2c009-383b-5834-8c6e-c153aab144fd", "bb59d3e0-70ca-58e3-85e6-8e82e12a2cb4"),
-        (141.813, 118.95),
-        2.5295,
-        3.05,
-    ),
-    (
-        ("1ab7b4f8-809c-51c6-be33-98d2a47234cb", "90c61153-9acf-58ca-8451-6aff8d392c1c"),
-        (152.384, 119.025),
-        2.2863,
-        3.05,
-    ),
-    (
-        ("2a762dac-9e64-504e-967e-5e0c65cff1af", "568f8156-8e82-52a7-a1b9-8b18a464a6a1"),
-        (164.325, 127.54),
-        2.6512,
-        3.05,
-    ),
-}
 
 
 def _load_recipe():
@@ -252,20 +220,17 @@ def test_default_cleanup_preserves_the_reviewed_copper(tmp_path: Path) -> None:
     assert staged.read_bytes() == before, "default cleanup rewrote the reviewed copper"
 
 
-def test_committed_receipt_keeps_the_five_reviewed_spacing_findings_traceable() -> None:
-    """Each reviewed through-hole-to-SMD pair keeps its items, place and distance."""
+def test_committed_receipt_carries_no_reviewed_spacing_findings() -> None:
+    """No through-hole-to-SMD pair sits inside ``tht_smd_spacing``'s band (Issue #11381)."""
     report = _load_json(OUTPUT / "readiness" / "kct-check.json")
-    found = {
-        (
-            tuple(sorted(item["items"])),
-            tuple(item["location"]),
-            round(item["actual_value"], 4),
-            item["required_value"],
-        )
+    found = [
+        (item["type"], tuple(item["location"]))
         for item in report["violations"]
-        if item["type"] == "tht_smd_spacing"
-    }
-    assert found == REVIEWED_THT_SMD_FINDINGS, found ^ REVIEWED_THT_SMD_FINDINGS
+        if item["type"] in ("tht_smd_spacing", "mask_to_copper", "sharp_trace_corner")
+        and item["severity"] == "warning"
+    ]
+    assert found == [], found
+    assert not (OUTPUT / "readiness" / "known-issues.json").exists()
 
 
 def test_committed_release_evidence_is_the_reviewed_copper() -> None:

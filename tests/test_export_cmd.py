@@ -1385,6 +1385,7 @@ _EXPORT_PASS_THROUGH_CASES = {
     ),
     "output_format": (["--format", "json"], "json"),
     # Issue #11453: the plated-hole inspection sheet, opt-in.
+    "plated_slot_inspection": (["--plated-slot-inspection"], True),
     "plated_hole_inspection": (["--plated-hole-inspection"], True),
 }
 
@@ -1822,20 +1823,18 @@ def test_unified_export_rejects_empty_edge_allowance_text(tmp_path, capsys, flag
 
 # Issue #11453: the inspection sheet locates its sites on the package's Gerber
 # and drill files, so it is refused with --no-gerbers before any output exists.
-def test_plated_hole_inspection_needs_gerbers(tmp_path, capsys):
+@pytest.mark.parametrize("flag", ["--plated-hole-inspection", "--plated-slot-inspection"])
+def test_plated_hole_inspection_needs_gerbers(tmp_path, capsys, flag):
     from kicad_tools.cli import main as cli_main
     from kicad_tools.cli.export_cmd import main
 
     pcb = tmp_path / "board.kicad_pcb"
     pcb.write_text("(kicad_pcb)")
     out = tmp_path / "out"
-    assert main([str(pcb), "--plated-hole-inspection", "--no-gerbers", "-o", str(out)]) == 1
+    assert main([str(pcb), flag, "--no-gerbers", "-o", str(out)]) == 1
     assert "cannot be combined" in capsys.readouterr().err
     assert not out.exists()
-    assert (
-        cli_main(["export", str(pcb), "--plated-hole-inspection", "--no-gerbers", "-o", str(out)])
-        == 1
-    )
+    assert cli_main(["export", str(pcb), flag, "--no-gerbers", "-o", str(out)]) == 1
     assert "cannot be combined" in capsys.readouterr().err
     assert not out.exists()
 
