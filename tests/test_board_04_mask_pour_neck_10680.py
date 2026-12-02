@@ -40,9 +40,9 @@ BOARD = REPO_ROOT / "boards" / "04-stm32-devboard"
 RECIPE = BOARD / "generate_design.py"
 ROUTED = BOARD / "output" / "stm32_devboard_routed.kicad_pcb"
 
-#: What the issue measured on the necked pour at U2/9.
-NECKED_EXPOSED_MM2 = 0.401942049
-NECKED_BESIDE_OWNER_MM2 = 0.0549111147
+#: Pinned KiCad 10.0.6 on the reissued board after the foreign-pad carve.
+NECKED_EXPOSED_MM2 = 0.367549462
+NECKED_BESIDE_OWNER_MM2 = 0.0478111246
 #: What the whole pour reads once KiCad's own fill reaches the pad (the
 #: committed artifact carries the same figures).
 WHOLE_EXPOSED_MM2 = 0.437003
@@ -155,8 +155,7 @@ def test_control_the_carved_fill_necks_u2_9_and_the_authoritative_refill_clears_
     """The issue's exact finding, reproduced from the committed artifact, then cleared.
 
     The committed routed PCB already carries KiCad's whole pour at U2/9.  The
-    carved fill ``kct zones fill`` applies re-creates the neck with the figures
-    the issue measured; the recipe's authoritative refill restores the whole
+    carved fill ``kct zones fill`` applies re-creates the neck on the reissued pad geometry; the recipe's authoritative refill restores the whole
     pour.  Native DRC and connectivity are re-checked on the refilled copy.
     """
     from kicad_tools.cli.runner import find_kicad_cli, run_fill_zones

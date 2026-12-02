@@ -544,9 +544,21 @@ def test_findings_of_other_rules_in_the_list_are_passed_through(tmp_path):
     other = Finding(
         rule_id="pour_slot", severity="warning", message="slot", location=None, layer=""
     )
-    result = _repairer(path).plan([*_sharp(PCB.load(path)), other])
+    findings = [*_sharp(PCB.load(path)), other]
+    result = _repairer(path).plan(findings)
     assert result.repaired == 1 and result.total == 2
     assert [(u.rule_id, u.reason) for u in result.unrepaired] == [("pour_slot", "unsupported_rule")]
+
+    repairer = _repairer(path)
+    unrelated = repairer.plan(findings, rule_ids=frozenset({"pour_slot"}))
+    assert unrelated.total == 1 and unrelated.edits == []
+    assert [(u.rule_id, u.reason) for u in unrelated.unrepaired] == [
+        ("pour_slot", "unsupported_rule")
+    ]
+
+    sharp = repairer.plan(findings, rule_ids=frozenset({"sharp_trace_corner"}))
+    assert sharp.total == sharp.repaired == 1
+    assert sharp.unrepaired == []
 
 
 # --- veto ------------------------------------------------------------------

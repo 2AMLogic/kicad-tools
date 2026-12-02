@@ -67,12 +67,17 @@ and nothing is grandfathered by rule name alone:
 from __future__ import annotations
 
 import json
+import os
 import runpy
 import subprocess
 import sys
+from collections import Counter
 from pathlib import Path
 
 import pytest
+
+from kicad_tools.schema.pcb import PCB
+from kicad_tools.schema.schematic import Schematic
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 BOARD_04_DIR = REPO_ROOT / "boards" / "04-stm32-devboard"
@@ -191,6 +196,48 @@ def test_reviewed_process_overrides_exactly_the_three_via_dimension_floors() -> 
         )
 
 
+# Board-relative off-pad locations on the reviewed seed-42 route (mm).
+_VSS_BONDS = {
+    "U2.8": (28.08, 23.25),
+    "U2.23": (33.75, 27.40),
+    "U2.35": (36.40, 19.25),
+    "U2.47": (29.25, 19.08),
+}
+
+
+def _assert_vss_bonds(board: PCB) -> None:
+    rules = _reviewed_design_rules()
+    for pad, center in _VSS_BONDS.items():
+        matches = [
+            via
+            for via in board.vias
+            if via.net_name == "GND" and via.position == pytest.approx(center, abs=1e-6, rel=0)
+        ]
+        assert len(matches) == 1, f"{pad} needs one ground bond at {center}"
+        via = matches[0]
+        assert via.via_type is None and via.layers == ["F.Cu", "B.Cu"], pad
+        assert via.drill == rules.min_via_drill_mm, pad
+        for layer in via.layers:
+            diameter = via.copper_diameter(layer)
+            assert diameter == rules.min_via_diameter_mm, (pad, layer)
+            assert (diameter - via.drill) / 2 == pytest.approx(rules.min_annular_ring_mm), pad
+
+
+def _routed_copper(board: PCB) -> tuple[Counter, Counter]:
+    # KiCad can reorder records, reverse a track or assign a fresh UUID.
+    tracks = Counter(
+        (s.net_name, s.layer, s.width, *sorted((s.start, s.end))) for s in board.segments
+    )
+    vias = Counter(
+        (v.net_name, v.position, tuple(v.layers), v.via_type, v.size, v.drill) for v in board.vias
+    )
+    return tracks, vias
+
+
+def test_committed_vss_bonds_use_reviewed_through_vias() -> None:
+    _assert_vss_bonds(PCB.load(BOARD_04_DIR / "output/stm32_devboard_routed.kicad_pcb"))
+
+
 @pytest.mark.slow
 def test_fresh_regen_is_tier1_hole_to_hole_clean(tmp_path: Path) -> None:
     """End-to-end: a fresh ``generate_design.py`` run is manufacturable.
@@ -214,6 +261,7 @@ def test_fresh_regen_is_tier1_hole_to_hole_clean(tmp_path: Path) -> None:
         capture_output=True,
         text=True,
         timeout=1200,
+        env={**os.environ, "PYTHONHASHSEED": "42"},
         check=False,
     )
 
@@ -224,6 +272,23 @@ def test_fresh_regen_is_tier1_hole_to_hole_clean(tmp_path: Path) -> None:
             f"stdout tail:\n{proc.stdout[-2000:]}\n"
             f"stderr tail:\n{proc.stderr[-2000:]}"
         )
+
+    fresh = PCB.load(routed)
+    _assert_vss_bonds(fresh)
+    committed = PCB.load(BOARD_04_DIR / "output" / routed.name)
+    assert _routed_copper(fresh) == _routed_copper(committed), (
+        "Board 04's committed traces and vias must match the seed-42 recipe (#10752)"
+    )
+
+    schematic = Schematic.load(out_dir / "stm32_devboard.kicad_sch")
+    for reference in ("U1", "U2"):
+        symbol = schematic.get_symbol(reference)
+        assert symbol is not None
+        datasheet = symbol.properties["Datasheet"].value
+        assert datasheet
+        for pcb in (committed, fresh):
+            footprint = pcb.get_footprint(reference)
+            assert footprint is not None and footprint.properties.get("Datasheet") == datasheet
 
     check = subprocess.run(
         [
