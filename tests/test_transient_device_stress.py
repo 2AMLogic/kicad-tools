@@ -11,6 +11,7 @@ import pytest
 
 from kicad_tools.analysis.transient_device_stress import (
     DeviceStressError,
+    SoaCurve,
     build_device_stress_report,
 )
 from kicad_tools.cli import main
@@ -260,6 +261,21 @@ def test_soa_ignores_reverse_conduction(tmp_path):
     assert dev["soa"]["exceeded_sample_count"] == 0
 
 
+def test_soa_curve_limit_a_enforces_domain_bounds():
+    curve = SoaCurve(
+        points=tuple((float(p["vds_v"]), float(p["id_a"])) for p in SOA["points"]),
+        vds_max_v=float(SOA["vds_max_v"]),
+        case_temperature_c=float(SOA["case_temperature_c"]),
+        pulse_duration_s=float(SOA["pulse_duration_s"]),
+    )
+    assert curve.limit_a(10.0) == pytest.approx(100.0)
+    assert curve.limit_a(50.0) == pytest.approx(20.0)
+    assert curve.limit_a(100.0) == pytest.approx(10.0)
+    for out_of_bounds in (5.0, 110.0, 150.0, float("nan")):
+        with pytest.raises(ValueError, match="outside SOA curve domain"):
+            curve.limit_a(out_of_bounds)
+
+
 def gap_codes(dev):
     return {g["code"] for g in dev["information_gaps"]}
 
@@ -469,6 +485,39 @@ def test_missing_required_fields_are_refused(tmp_path):
 )
 def test_spec_refusals(tmp_path, spec, match):
     refused(tmp_path, match=match, spec=spec)
+
+
+@pytest.mark.parametrize(
+    "field",
+    ["time_unit", "voltage_unit", "current_unit", "current_sign_convention"],
+)
+@pytest.mark.parametrize("bad_value", [["s"], {"unit": "s"}])
+def test_device_enum_unhashable_values_raise_device_stress_error(tmp_path, field, bad_value):
+    refused(tmp_path, match=f"{field} must be one of", devices=[device(**{field: bad_value})])
+
+
+def test_padded_device_id_accepted_and_stored_trimmed(tmp_path):
+    dev = report(tmp_path, REGRESSION, devices=[device(id=" Q1 ")])
+    assert dev["id"] == "Q1"
+
+
+@pytest.mark.parametrize("ids", [("Q1", " Q1 "), (" Q1 ", "Q1")])
+def test_padded_duplicate_device_ids_refused_in_either_order(tmp_path, ids):
+    first, second = ids
+    spec = {
+        "capture": "c.csv",
+        "devices": [
+            device(id=first),
+            device(id=second, drain_current_channel="id2"),
+        ],
+    }
+    refused(
+        tmp_path,
+        rows=["0,500,0,1,1,r1", "1,100,0,50,50,r1"],
+        header="time,vd,vs,id,id2,run",
+        match="duplicate device id 'Q1'",
+        spec=spec,
+    )
 
 
 def test_missing_spec_and_capture_and_bad_json(tmp_path):
