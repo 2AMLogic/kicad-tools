@@ -6,6 +6,7 @@ import hashlib
 import json
 import math
 import re
+import subprocess
 import tempfile
 from collections import Counter
 from collections.abc import Callable
@@ -581,6 +582,55 @@ def _lower_binding(
     return process, None, TOLERANCE_SOURCE_MANUFACTURER, problem
 
 
+def _resolve_stack_profile(
+    pcb_path: Path, manufacturer: str, *, unmatched_context: str = "current-paths"
+) -> dict[str, Any]:
+    """Resolve the board's stackup against ``manufacturer``'s design rules and lower tolerance."""
+    pcb = PCB.load(pcb_path)
+    layers = len(pcb.copper_layers)
+    outer_oz, inner_oz = stackup_copper_oz(pcb)
+    profile = get_profile(manufacturer)
+    notes: list[dict[str, Any]] = []
+    weight = 1.0 if outer_oz is None else outer_oz
+    exact = profile.design_rules.get(f"{layers}layer_{preset_copper_oz(weight)}oz")
+    if exact is not None and abs(float(exact.outer_copper_oz) - weight) < 1e-6:
+        stack_resolution = "fallback" if outer_oz is None else "declared"
+        design_rules = profile.get_design_rules(layers, weight, inner_copper_oz=inner_oz)
+        profile_tolerance = design_rules.trace_width_tolerance
+    else:
+        # No profile entry for this stack: screen against the profile's fallback
+        # preset, but never let another stack's order-specific tolerance stand in
+        # for this one's.
+        stack_resolution = "unmatched"
+        design_rules = profile.get_design_rules(
+            layers, weight, strict=False, inner_copper_oz=inner_oz
+        )
+        profile_tolerance = None
+        notes.append(
+            {
+                "severity": "warning",
+                "message": (
+                    f"The board's stack ({layers} layers, {weight:g} oz outer "
+                    f"copper) has no matching {manufacturer!r} profile entry; its clearance "
+                    f"floors come from the fallback "
+                    f"{profile.design_rules_key(layers, weight)!r} preset "
+                    f"({design_rules.min_clearance_mm:.4f} mm min clearance) and it "
+                    "inherits no profile 'trace_width_tolerance'. Only a current-paths "
+                    "sidecar 'trace_width_tolerance' applies"
+                ),
+            }
+        )
+    return {
+        "layers": layers,
+        "design_rules": design_rules,
+        "stack_resolution": stack_resolution,
+        "stackup_outer_oz": outer_oz,
+        "stackup_inner_oz": inner_oz,
+        "profile_tolerance": profile_tolerance,
+        "notes": notes,
+    }
+
+
 def _declared_paths(pcb_path: Path, source: str, manufacturer: str) -> dict | None:
     """The board's current-paths sidecar: its paths, notes and staged lower geometries.
 
@@ -602,45 +652,9 @@ def _declared_paths(pcb_path: Path, source: str, manufacturer: str) -> dict | No
         loaded = load_current_path_sidecar(sidecar)
     except ValueError as exc:
         raise ValueError(f"current-paths sidecar {sidecar}: {exc}") from exc
-    pcb = PCB.load(pcb_path)
-    layers = len(pcb.copper_layers)
-    outer_oz, inner_oz = stackup_copper_oz(pcb)
-    profile = get_profile(manufacturer)
-    notes = []
-    if outer_oz is None:
-        # No declared stack: the 1 oz preset stands in, as it always has.
-        stack_resolution = "fallback"
-        design_rules = profile.get_design_rules(layers, 1.0, inner_copper_oz=inner_oz)
-        profile_tolerance = design_rules.trace_width_tolerance
-    else:
-        exact = profile.design_rules.get(f"{layers}layer_{preset_copper_oz(outer_oz)}oz")
-        if exact is not None and abs(float(exact.outer_copper_oz) - outer_oz) < 1e-6:
-            stack_resolution = "declared"
-            design_rules = profile.get_design_rules(layers, outer_oz, inner_copper_oz=inner_oz)
-            profile_tolerance = design_rules.trace_width_tolerance
-        else:
-            # No profile entry for this stack: screen against the profile's fallback
-            # preset, but never let another stack's order-specific tolerance stand in
-            # for this one's.
-            stack_resolution = "unmatched"
-            design_rules = profile.get_design_rules(
-                layers, outer_oz, strict=False, inner_copper_oz=inner_oz
-            )
-            profile_tolerance = None
-            notes.append(
-                {
-                    "severity": "warning",
-                    "message": (
-                        f"The board's declared stack ({layers} layers, {outer_oz:g} oz outer "
-                        f"copper) has no matching {manufacturer!r} profile entry; its clearance "
-                        f"floors come from the fallback "
-                        f"{profile.design_rules_key(layers, outer_oz)!r} preset "
-                        f"({design_rules.min_clearance_mm:.4f} mm min clearance) and it "
-                        "inherits no profile 'trace_width_tolerance'. Only a current-paths "
-                        "sidecar 'trace_width_tolerance' applies"
-                    ),
-                }
-            )
+    stack = _resolve_stack_profile(pcb_path, manufacturer)
+    notes = list(stack["notes"])
+    profile_tolerance = stack["profile_tolerance"]
     cases: dict[tuple[TraceWidthTolerance, TraceWidthTolerance | None], str] = {}
     specs = []
     for spec in loaded.specs:
@@ -655,21 +669,427 @@ def _declared_paths(pcb_path: Path, source: str, manufacturer: str) -> dict | No
             if case is None:
                 case = "lower" if not cases else f"lower_{len(cases) + 1}"
                 cases[(tolerance, fallback)] = case
-        specs.append({"spec": spec, "case": case, "tolerance": tolerance, "source": origin})
+        specs.append(
+            {
+                "spec": spec,
+                "case": case,
+                "tolerance": tolerance,
+                "fallback": fallback,
+                "source": origin,
+            }
+        )
     lower = [
         (name, narrow_tracks(source, tolerance, fallback), tolerance, fallback)
         for (tolerance, fallback), name in cases.items()
     ]
     return {
         "sidecar": sidecar,
-        "layers": layers,
-        "design_rules": design_rules,
-        "stack_resolution": stack_resolution,
-        "stackup_outer_oz": outer_oz,
-        "stackup_inner_oz": inner_oz,
+        "layers": stack["layers"],
+        "design_rules": stack["design_rules"],
+        "stack_resolution": stack["stack_resolution"],
+        "stackup_outer_oz": stack["stackup_outer_oz"],
+        "stackup_inner_oz": stack["stackup_inner_oz"],
+        "profile_tolerance": profile_tolerance,
+        "overrides": loaded.trace_width_tolerances,
+        "cases": cases,
         "specs": specs,
         "notes": notes,
         "lower": lower,
+    }
+
+
+def _wire_path_names(record: dict[str, Any]) -> list[str]:
+    names: list[str] = []
+    path = record.get("path")
+    if isinstance(path, str) and path.strip():
+        names.append(path.strip())
+    paths = record.get("paths")
+    if isinstance(paths, list):
+        for entry in paths:
+            if isinstance(entry, str) and entry.strip() and entry.strip() not in names:
+                names.append(entry.strip())
+    return names
+
+
+def _reinforcement_plan(
+    pcb_path: Path,
+    source: str,
+    manufacturer: str,
+    declared: dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Resolve the board's reinforcement sidecar and its applicable minimum-width films (#11467)."""
+    from kicad_tools.pcb.reinforcement_sidecar import load_wires, sidecar_path
+    from kicad_tools.validate.mask_copper import reinforcement_run_records
+    from kicad_tools.validate.rules.path_ampacity import (
+        TOLERANCE_SOURCE_MANUFACTURER,
+        TOLERANCE_SOURCE_ORDER_DEFAULT,
+    )
+
+    sidecar = sidecar_path(pcb_path)
+    if not sidecar.is_file():
+        return None
+    raw_sidecar = sidecar.read_bytes()
+    try:
+        raw_wires = load_wires(sidecar)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"reinforcement sidecar {sidecar}: {exc}") from exc
+    wires = []
+    for index, wire in enumerate(raw_wires):
+        if not isinstance(wire, dict):
+            continue
+        if "anchors" in wire and not isinstance(wire["anchors"], list):
+            raise ValueError(
+                f"reinforcement sidecar {sidecar}: wires[{index}].anchors must be a list"
+            )
+        wires.append(wire)
+    if declared is not None:
+        stack = {
+            "layers": declared["layers"],
+            "design_rules": declared["design_rules"],
+            "stack_resolution": declared["stack_resolution"],
+            "stackup_outer_oz": declared["stackup_outer_oz"],
+            "stackup_inner_oz": declared["stackup_inner_oz"],
+            "profile_tolerance": declared["profile_tolerance"],
+            "notes": list(declared["notes"]),
+        }
+        cases: dict[tuple[TraceWidthTolerance, TraceWidthTolerance | None], str] = dict(
+            declared["cases"]
+        )
+        overrides = declared["overrides"]
+        specs_by_key = {
+            (entry["spec"].name, entry["spec"].net_name): entry for entry in declared["specs"]
+        }
+    else:
+        stack = _resolve_stack_profile(pcb_path, manufacturer, unmatched_context="reinforcement")
+        cases = {}
+        overrides = None
+        specs_by_key = {}
+
+    profile_tolerance: TraceWidthTolerance | None = stack["profile_tolerance"]
+    notes = list(stack["notes"])
+    existing_cases = set(cases.values())
+    extra_lower: list[tuple[str, str, TraceWidthTolerance, TraceWidthTolerance | None]] = []
+    runs: list[dict[str, Any]] = []
+    for record in wires:
+        parsed_runs = reinforcement_run_records([record])
+        if not parsed_runs:
+            continue
+        run = parsed_runs[0]
+        tolerance: TraceWidthTolerance | None = None
+        fallback: TraceWidthTolerance | None = None
+        origin: str | None = None
+        case: str | None = None
+        missing_detail: str | None = None
+
+        missing_reason = "missing_lower_bound"
+        matching = {
+            (spec["case"], spec["tolerance"], spec["fallback"], spec["source"])
+            for name in _wire_path_names(record)
+            if (spec := specs_by_key.get((name, run.net))) is not None
+        }
+        if len(matching) > 1:
+            missing_reason = "ambiguous_lower_bound"
+            missing_detail = f"Paths sharing run {run.label!r} select different lower width cases or tolerance sources."
+        elif matching:
+            case, tolerance, fallback, origin = matching.pop()
+        elif overrides is not None and overrides.default is not None:
+            tolerance = overrides.default
+            fallback = profile_tolerance
+            origin = TOLERANCE_SOURCE_ORDER_DEFAULT
+        elif profile_tolerance is not None:
+            tolerance = profile_tolerance
+            fallback = None
+            origin = TOLERANCE_SOURCE_MANUFACTURER
+
+        if tolerance is not None and case is None:
+            key = (tolerance, fallback)
+            case = cases.get(key)
+            if case is None:
+                case = "lower" if not cases else f"lower_{len(cases) + 1}"
+                cases[key] = case
+            if case not in existing_cases:
+                extra_lower.append(
+                    (case, narrow_tracks(source, tolerance, fallback), tolerance, fallback)
+                )
+                existing_cases.add(case)
+        elif tolerance is None:
+            missing_detail = missing_detail or (
+                f"Reinforcement run {run.label!r} on net {run.net!r}: finished-width lower "
+                f"tolerance is unavailable for manufacturer {manufacturer!r} (no applicable "
+                "profile 'trace_width_tolerance' and no sidecar 'trace_width_tolerance'); "
+                "no minimum-width copper film was staged"
+            )
+            notes.append(
+                {
+                    "run": run.label,
+                    "net": run.net,
+                    "severity": "warning",
+                    "message": missing_detail,
+                }
+            )
+        runs.append(
+            {
+                "run": run,
+                "case": case,
+                "tolerance": tolerance,
+                "source": origin,
+                "fallback": fallback,
+                "fallback_source": TOLERANCE_SOURCE_ORDER_DEFAULT
+                if overrides is not None and fallback is not None and fallback is overrides.default
+                else TOLERANCE_SOURCE_MANUFACTURER,
+                "missing_reason": missing_reason,
+                "missing_detail": missing_detail,
+            }
+        )
+    return {
+        "sidecar": sidecar,
+        "sidecar_sha256": hashlib.sha256(raw_sidecar).hexdigest(),
+        "wires": wires,
+        "runs": runs,
+        "needed_lower_cases": sorted(
+            {entry["case"] for entry in runs if entry["case"] is not None}
+        ),
+        "extra_lower": extra_lower,
+        "layers": stack["layers"],
+        "design_rules": stack["design_rules"],
+        "stack_resolution": stack["stack_resolution"],
+        "stackup_outer_oz": stack["stackup_outer_oz"],
+        "stackup_inner_oz": stack["stackup_inner_oz"],
+        "notes": notes,
+    }
+
+
+def _plot_gerbers(
+    pcb_path: Path,
+    output_dir: Path,
+    layers: tuple[str, ...],
+    kicad_cli: Path,
+) -> str | None:
+    """Plot ``layers`` of ``pcb_path`` into ``output_dir`` with ``kicad_cli``; return error or ``None``."""
+    output_dir.mkdir(parents=True, exist_ok=True)
+    cmd = [
+        str(kicad_cli),
+        "pcb",
+        "export",
+        "gerbers",
+        "--layers",
+        ",".join(layers),
+        "--disable-aperture-macros",
+        "--no-protel-ext",
+        "--precision",
+        "6",
+        "-o",
+        str(output_dir),
+        str(pcb_path),
+    ]
+    try:
+        completed = subprocess.run(cmd, capture_output=True, text=True, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return f"kicad-cli pcb export gerbers could not run: {exc}"
+    if completed.returncode != 0:
+        detail = (completed.stderr or completed.stdout or "").strip()
+        return f"kicad-cli pcb export gerbers failed (exit {completed.returncode}): {detail}"
+    return None
+
+
+def _backing_floor_bound(
+    pcb: PCB, measured: Any, tolerance: TraceWidthTolerance, fallback: TraceWidthTolerance | None
+) -> tuple[TraceWidthTolerance | None, str | None]:
+    """Find the governing bound of own-net routed copper in the reviewed measurement region."""
+    from shapely.affinity import translate  # type: ignore[import-untyped]
+    from shapely.geometry import LineString, Point  # type: ignore[import-untyped]
+
+    from kicad_tools.schema.pcb import Arc
+
+    ox, oy = getattr(pcb, "board_origin", None) or (0.0, 0.0)
+    px, py = measured.plot_origin_mm
+    region = measured._measured_region
+    if (px, py) != (0.0, 0.0):
+        region = translate(region, xoff=px, yoff=py)
+    governing = set()
+    for track in (*pcb.segments_on_layer(measured.layer), *pcb.arcs_on_layer(measured.layer)):
+        if track.net_name != measured.net:
+            continue
+        raw_points = (
+            track.centerline_points() if isinstance(track, Arc) else [track.start, track.end]
+        )
+        points = [(x + ox, y + oy) for x, y in raw_points]
+        centerline = (
+            Point(points[0])
+            if points[0] == points[-1] and len(set(points)) == 1
+            else LineString(points)
+        )
+        if region.distance(centerline) <= track.width / 2:
+            governing.add(tolerance.derated_width_bound(track.width, fallback=fallback)[1])
+    if len(governing) > 1:
+        return None, "ambiguous_lower_bound"
+    return governing.pop() if governing else None, None
+
+
+def _reinforcement_backing_receipt(
+    reinforcement: dict[str, Any],
+    nominal_pcb: PCB,
+    plotted_films: dict[str, tuple[Path | None, str | None]],
+    radius_mm: float | None,
+) -> dict[str, Any]:
+    """Measure registered strip backing across reviewed and minimum-width copper films (#11467)."""
+    from kicad_tools.export.reinforcement_clearance import measure_reinforcement_span_backing
+
+    wires = reinforcement["wires"]
+    plot_origin = (0.0, 0.0)
+    nom_dir, nom_err = plotted_films.get("nominal", (None, "reviewed film was not plotted"))
+
+    reviewed_report = (
+        measure_reinforcement_span_backing(
+            nom_dir,
+            wires,
+            plot_origin_mm=plot_origin,
+            mask_registration_mm=radius_mm,
+            copper_problem=nom_err,
+            mask_problem=nom_err,
+        )
+        if reinforcement["runs"]
+        else None
+    )
+    lower_reports: dict[str, Any] = {}
+    for case_name in reinforcement["needed_lower_cases"]:
+        low_dir, low_err = plotted_films.get(
+            case_name, (None, f"minimum-width film {case_name!r} was not plotted")
+        )
+        lower_reports[case_name] = measure_reinforcement_span_backing(
+            low_dir,
+            wires,
+            mask_archive=nom_dir,
+            plot_origin_mm=plot_origin,
+            mask_registration_mm=radius_mm,
+            copper_problem=low_err,
+            mask_problem=nom_err,
+        )
+
+    def _film_entry(
+        measured_run: Any,
+        *,
+        width_case: str,
+        tolerance: dict[str, Any] | None,
+        tolerance_source: str,
+    ) -> dict[str, Any]:
+        return {
+            "width_case": width_case,
+            "tolerance": tolerance,
+            "tolerance_source": tolerance_source,
+            "plot_origin_mm": list(measured_run.plot_origin_mm),
+            "mask_registration_mm": measured_run.mask_registration_mm,
+            "status": measured_run.status,
+            "reason": measured_run.reason,
+            "detail": measured_run.detail,
+            "members": measured_run.members,
+            "drawn": measured_run.drawn,
+            "registration_envelope": measured_run.registration_envelope,
+        }
+
+    run_records: list[dict[str, Any]] = []
+    for index, entry in enumerate(reinforcement["runs"]):
+        assert reviewed_report is not None
+        reviewed_run = reviewed_report.runs[index]
+        case_name = entry["case"]
+        tolerance = entry["tolerance"]
+        origin = entry["source"]
+        reason, detail = entry["missing_reason"], entry["missing_detail"]
+        if tolerance is not None and tolerance.min_finished_width_mm is not None:
+            if reviewed_run._measured_region is None:
+                tolerance = None
+                reason, detail = reviewed_run.reason, reviewed_run.detail
+            else:
+                tolerance, ambiguity = _backing_floor_bound(
+                    nominal_pcb, reviewed_run, tolerance, entry["fallback"]
+                )
+                if tolerance is None:
+                    reason = ambiguity or "missing_lower_bound"
+                    detail = "No single applicable tolerance governs the routed copper backing this strip."
+                elif tolerance is entry["fallback"]:
+                    origin = entry["fallback_source"]
+            if tolerance is None:
+                case_name = origin = None
+        tol_dict = tolerance.to_dict() if tolerance is not None else None
+        reviewed_film = _film_entry(
+            reviewed_run,
+            width_case="nominal",
+            tolerance=None,
+            tolerance_source="reviewed_artwork",
+        )
+        if case_name is not None:
+            lower_run = lower_reports[case_name].runs[index]
+            minimum_width_film = _film_entry(
+                lower_run,
+                width_case=case_name,
+                tolerance=tol_dict,
+                tolerance_source=origin,
+            )
+        else:
+            minimum_width_film = {
+                "width_case": None,
+                "tolerance": None,
+                "tolerance_source": None,
+                "plot_origin_mm": list(plot_origin),
+                "mask_registration_mm": radius_mm,
+                "status": "unavailable",
+                "reason": reason,
+                "detail": detail,
+                "members": {
+                    "copper": {
+                        "layer": reviewed_run.layer,
+                        "member": None,
+                        "sha256": None,
+                    },
+                    "mask": reviewed_run.members["mask"],
+                },
+                "drawn": None,
+                "registration_envelope": None,
+            }
+        run_records.append(
+            {
+                "run": reviewed_run.run,
+                "net": reviewed_run.net,
+                "layer": reviewed_run.layer,
+                "face": reviewed_run.face,
+                "anchors_mm": list(reviewed_run.anchors_mm),
+                "lower_case": case_name,
+                "tolerance": tol_dict,
+                "tolerance_source": origin,
+                "films": {
+                    "reviewed": reviewed_film,
+                    "minimum_width": minimum_width_film,
+                },
+            }
+        )
+
+    rules_used = reinforcement["design_rules"]
+    return {
+        "sidecar": str(reinforcement["sidecar"]),
+        "sidecar_sha256": reinforcement["sidecar_sha256"],
+        "plot_origin_mm": list(plot_origin),
+        "coordinate_frame": "sheet-absolute (sidecar frame), y down, mm",
+        "mask_registration_mm": radius_mm,
+        "registration_assumption": "disk_buffer_envelope" if radius_mm is not None else "none",
+        "scope": (
+            "Measured registered strip backing before drilling on the reviewed (nominal) and "
+            "applicable minimum-width (lower) copper films, keeping the solder mask, terminal "
+            "pads and other fixed artwork at reviewed geometry. When mask_registration_mm is "
+            "supplied, each film also reports a registration_envelope: the union of the drawn "
+            "span translated by every offset within that radius (a disk buffer), not the area "
+            "exposed at any single offset. Partial backing is an observation for engineering "
+            "review and does not change the finished-width verdict or establish thermal, "
+            "solder-joint or fabrication/release approval."
+        ),
+        "design_rules": {
+            "layers": reinforcement["layers"],
+            "stack_resolution": reinforcement["stack_resolution"],
+            "copper_oz": rules_used.outer_copper_oz,
+            "stackup_outer_oz": reinforcement["stackup_outer_oz"],
+            "stackup_inner_oz": reinforcement["stackup_inner_oz"],
+        },
+        "notes": reinforcement["notes"],
+        "runs": run_records,
     }
 
 
@@ -1030,10 +1450,12 @@ def screen(
     project: Path | None = None,
     upper_board: Path | None = None,
     allow_default_rules: bool = False,
+    mask_registration_mm: float | None = None,
     **census_options: Any,
 ) -> dict:
     from kicad_tools.cli.kicad_toolchain import evidence_toolchain
     from kicad_tools.cli.runner import run_drc
+    from kicad_tools.export.reinforcement_clearance import validate_mask_registration_mm
     from kicad_tools.router.current_paths import resolve_current_path
 
     if upper_board is not None and (upper_board.exists() or upper_board.is_symlink()):
@@ -1042,6 +1464,7 @@ def screen(
         raise ValueError(
             f"--upper-board {upper_board}: directory {upper_board.parent} does not exist"
         )
+    radius_mm = validate_mask_registration_mm(mask_registration_mm)
     _prepare_voltage_states(pcb_path, states, pairs, census_options.get("standard", "iec60664"))
     bound = upper_bound(manufacturer, order)
     # Routed-edge tolerance (Issue #10929): every `<board edge>` pair is also
@@ -1070,9 +1493,23 @@ def screen(
     percent = Decimal(str(bound.get("plus_pct", 0)))
     extra_mm = Decimal(str(bound.get("plus_mm", 0)))
     declared = _declared_paths(pcb_path, source, bound["manufacturer"])
+    reinforcement = _reinforcement_plan(pcb_path, source, bound["manufacturer"], declared)
+    lower_stages = list(declared["lower"] if declared else [])
+    if reinforcement is not None:
+        lower_stages.extend(reinforcement["extra_lower"])
+    declared_cases = (
+        {name for name, *_ in declared["lower"]} | {"nominal", "upper"}
+        if declared is not None
+        else set()
+    )
+    reinforcement_lower_cases = (
+        set(reinforcement["needed_lower_cases"]) if reinforcement is not None else set()
+    )
     audit: dict[str, dict] = {}
     nominal_widths: dict[str, float] = {}
     proofs: dict[str, list[dict]] = {}
+    plotted_films: dict[str, tuple[Path | None, str | None]] = {}
+    reinforcement_backing: dict[str, Any] | None = None
     with tempfile.TemporaryDirectory(prefix="kct-finished-width-") as temp:
         base = Path(temp).resolve()
         with evidence_toolchain([base]) as tool:
@@ -1085,7 +1522,7 @@ def screen(
             rejected = custom_rules.get("error")
             staged: list[tuple[str, str, dict[str, Any] | None, bool]] = [
                 (name, artwork, {"tolerance": tolerance, "fallback": fallback}, False)
-                for name, artwork, tolerance, fallback in (declared["lower"] if declared else [])
+                for name, artwork, tolerance, fallback in lower_stages
             ]
             staged += [("nominal", source, None, True), ("upper", upper, None, True)]
             for name, artwork, lower_bound, native_drc in staged:
@@ -1147,7 +1584,7 @@ def screen(
                         if lower_bound["fallback"] is not None
                         else None,
                     }
-                if declared is not None:
+                if declared is not None and name in declared_cases:
                     origin = tuple(getattr(pcb, "board_origin", None) or (0.0, 0.0))
                     proofs[name] = [
                         _proof_record(
@@ -1158,8 +1595,28 @@ def screen(
                         )
                         for entry_spec in declared["specs"]
                     ]
+                if reinforcement is not None and reinforcement["runs"]:
+                    if name == "nominal":
+                        gerber_dir = stage.parent / "gerbers"
+                        plot_err = _plot_gerbers(
+                            stage,
+                            gerber_dir,
+                            ("F.Cu", "B.Cu", "F.Mask", "B.Mask"),
+                            Path(tool.kicad_cli),
+                        )
+                        plotted_films[name] = (None if plot_err else gerber_dir, plot_err)
+                    elif name in reinforcement_lower_cases:
+                        gerber_dir = stage.parent / "gerbers"
+                        plot_err = _plot_gerbers(
+                            stage,
+                            gerber_dir,
+                            ("F.Cu", "B.Cu"),
+                            Path(tool.kicad_cli),
+                        )
+                        plotted_films[name] = (None if plot_err else gerber_dir, plot_err)
                 audit[name] = entry
                 if name == "nominal":
+                    nominal_pcb = pcb
                     widths = []
                     for kind, tracks in (("segment", pcb.segments), ("arc", pcb.arcs)):
                         for seg in tracks:
@@ -1172,12 +1629,16 @@ def screen(
                                 "nominal_mm": seg.width,
                                 "upper_mm": float(_width_mm(nominal, percent, extra_mm)),
                             }
-                            if declared is not None and declared["lower"]:
+                            if lower_stages:
                                 row["lower_mm"] = {
                                     case: float(_lower_width_mm(nominal, tolerance, fallback))
-                                    for case, _, tolerance, fallback in declared["lower"]
+                                    for case, _, tolerance, fallback in lower_stages
                                 }
                             widths.append(row)
+            if reinforcement is not None:
+                reinforcement_backing = _reinforcement_backing_receipt(
+                    reinforcement, nominal_pcb, plotted_films, radius_mm
+                )
     model: dict[str, Any] = {
         "varied": "Finished width of routed segments and arcs about their authored centerlines, rounded upward to 1 nm.",
         "fixed": "Pads, vias, copper graphics, saved zone fills and mask apertures retain their artwork geometry.",
@@ -1342,6 +1803,30 @@ def screen(
             "mask registration",
             "lower-width ampacity; the lower geometry re-resolves declared current paths only",
         ]
+    if reinforcement_backing is not None:
+        receipt["reinforcement_backing"] = reinforcement_backing
+        model["reinforcement_backing_scope"] = reinforcement_backing["scope"]
+        if declared is None and lower_stages:
+            model["varied"] = (
+                "Finished width of routed segments and arcs about their authored centerlines, "
+                "rounded upward to 1 nm for the upper geometry and downward to 1 nm for the "
+                "lower geometry staged to measure reinforcement strip backing."
+            )
+        elif declared is not None and lower_stages:
+            model["varied"] = (
+                "Finished width of routed segments and arcs about their authored centerlines, "
+                "rounded upward to 1 nm for the upper geometry and downward to 1 nm for the "
+                "lower geometry staged for declared current paths and reinforcement strip backing."
+            )
+        if radius_mm is not None:
+            model["outside_scope"] = [
+                (
+                    "mask registration outside the supplied reinforcement strip-backing envelope"
+                    if item == "mask registration"
+                    else item
+                )
+                for item in model["outside_scope"]
+            ]
     receipt["cases"] = audit
     receipt["passed"] = rejected is None and all(case["passed"] for case in audit.values())
     if upper_board is not None:

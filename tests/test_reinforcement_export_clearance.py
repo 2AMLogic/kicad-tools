@@ -1110,3 +1110,277 @@ def test_missing_span_has_no_backing_measurement(tmp_path):
     assert span["status"] == "incomplete"
     assert span["reason"] == "opening_not_plotted"
     assert span["copper_backing"] is None
+
+
+# --- Registered strip backing with minimum-width copper & registration envelope (#11467) ---
+
+
+def _straight_strip_layers(
+    track_width_mm: float,
+    *,
+    pad_size_mm: float = 3.2,
+    strip_width_mm: float = 2.4,
+    x1: float = 10.0,
+    x2: float = 30.0,
+    y: float = 10.0,
+    unattributed_rect: tuple[float, float, float, float] | None = None,
+    shift_mask_x: float = 0.0,
+    include_strip: bool = True,
+):
+    """Centered straight 2.40 mm strip between square pads covering both ends."""
+    cu = Gerber("B.Cu")
+    cu.attribute(net="PGND")
+    cu.stroke((x1, y), (x2, y), track_width_mm)
+    pad_template = f"R,{pad_size_mm:.6f}X{pad_size_mm:.6f}"
+    cu.flash(x1, y, pad_template)
+    cu.flash(x2, y, pad_template)
+    cu.reset()
+    if unattributed_rect is not None:
+        rx0, ry0, rx1, ry1 = unattributed_rect
+        cu.flash((rx0 + rx1) / 2.0, (ry0 + ry1) / 2.0, _rect(rx0, ry0, rx1, ry1))
+
+    mask = Gerber("B.Mask")
+    if include_strip:
+        mask.stroke((x1 + shift_mask_x, y), (x2 + shift_mask_x, y), strip_width_mm)
+    mask.flash(x1 + shift_mask_x, y, pad_template)
+    mask.flash(x2 + shift_mask_x, y, pad_template)
+
+    f_cu = Gerber("F.Cu")
+    f_cu.attribute(net="PGND")
+    f_cu.flash(x1, y, pad_template)
+    f_cu.flash(x2, y, pad_template)
+    f_cu.reset()
+
+    f_mask = Gerber("F.Mask")
+    f_mask.flash(x1, y, pad_template)
+    f_mask.flash(x2, y, pad_template)
+    return {"B.Cu": cu, "B.Mask": mask, "F.Cu": f_cu, "F.Mask": f_mask}
+
+
+def _straight_wire(label: str = "PGND_STRIP", x1: float = 10.0, x2: float = 30.0, y: float = 10.0):
+    return {
+        "net": "PGND",
+        "layer": "B.Cu",
+        "path": label,
+        "status": "full",
+        "anchors": [{"x": x1, "y": y}, {"x": x2, "y": y}],
+    }
+
+
+def _write_dir(directory: Path, layer_map: dict[str, Gerber]) -> dict[str, str]:
+    directory.mkdir(parents=True, exist_ok=True)
+    digests: dict[str, str] = {}
+    for layer, gerber in layer_map.items():
+        suffix = layer.replace(".", "_")
+        name = f"board-{suffix}.{EXTENSION[layer]}"
+        data = gerber.text().encode("utf-8")
+        (directory / name).write_bytes(data)
+        digests[layer] = hashlib.sha256(data).hexdigest()
+    return digests
+
+
+def test_span_backing_drawn_and_registration_envelope_on_two_widths(tmp_path: Path):
+    from kicad_tools.export.reinforcement_clearance import measure_reinforcement_span_backing
+
+    # Straight 20 mm run between 3.20 mm square pads -> 16.80 mm clear straight span.
+    clear_len = 20.0 - 3.2
+    wire_rec = [_straight_wire()]
+
+    reviewed_240 = tmp_path / "reviewed_240"
+    reviewed_digests = _write_dir(reviewed_240, _straight_strip_layers(2.40))
+    lower_192 = tmp_path / "lower_192"
+    lower_digests = _write_dir(
+        lower_192,
+        {k: v for k, v in _straight_strip_layers(1.92).items() if k.endswith(".Cu")},
+    )
+
+    # Omitted radius: drawn only, no registration assumption.
+    nom_omitted = measure_reinforcement_span_backing(reviewed_240, wire_rec).to_dict()
+    assert nom_omitted["mask_registration_mm"] is None
+    assert nom_omitted["plot_origin_mm"] == [0.0, 0.0]
+    run_nom = nom_omitted["runs"][0]
+    assert run_nom["run"] == "PGND_STRIP"
+    assert run_nom["net"] == "PGND"
+    assert run_nom["face"] == "B"
+    assert run_nom["status"] == "complete"
+    assert run_nom["registration_envelope"] is None
+    assert run_nom["drawn"]["opening_area_mm2"] == pytest.approx(clear_len * 2.40, abs=1e-4)
+    assert run_nom["drawn"]["outside_own_net_mm2"] == 0.0
+    assert run_nom["drawn"]["uncovered_area_mm2"] == 0.0
+
+    # Zero radius reproduces the drawn result identically.
+    nom_zero = measure_reinforcement_span_backing(
+        reviewed_240, wire_rec, mask_registration_mm=0.0
+    ).to_dict()
+    run_zero = nom_zero["runs"][0]
+    assert run_zero["registration_envelope"]["kind"] == "envelope"
+    assert run_zero["registration_envelope"]["radius_mm"] == 0.0
+    for key in (
+        "status",
+        "reason",
+        "opening_area_mm2",
+        "outside_own_net_mm2",
+        "unattributed_within_outside_mm2",
+        "uncovered_area_mm2",
+    ):
+        assert run_zero["registration_envelope"][key] == run_zero["drawn"][key]
+
+    # 0.05 mm disk-buffer envelope on reviewed 2.40 mm and lower 1.92 mm films.
+    nom_env = measure_reinforcement_span_backing(
+        reviewed_240, wire_rec, mask_registration_mm=0.05
+    ).to_dict()
+    low_env = measure_reinforcement_span_backing(
+        lower_192, wire_rec, mask_archive=reviewed_240, mask_registration_mm=0.05
+    ).to_dict()
+
+    r_nom = nom_env["runs"][0]
+    r_low = low_env["runs"][0]
+    assert r_nom["drawn"]["outside_own_net_mm2"] == 0.0
+    assert r_nom["registration_envelope"]["kind"] == "envelope"
+    assert r_nom["registration_envelope"]["radius_mm"] == 0.05
+    assert r_nom["registration_envelope"]["outside_own_net_mm2"] == pytest.approx(
+        clear_len * 0.10, abs=1e-4
+    )
+    assert r_low["drawn"]["opening_area_mm2"] == pytest.approx(clear_len * 2.40, abs=1e-4)
+    assert r_low["drawn"]["outside_own_net_mm2"] == pytest.approx(clear_len * 0.48, abs=1e-4)
+    assert r_low["drawn"]["uncovered_area_mm2"] == pytest.approx(clear_len * 0.48, abs=1e-4)
+    assert r_low["registration_envelope"]["outside_own_net_mm2"] == pytest.approx(
+        clear_len * 0.58, abs=1e-4
+    )
+    assert r_low["registration_envelope"]["uncovered_area_mm2"] == pytest.approx(
+        clear_len * 0.58, abs=1e-4
+    )
+
+    # Member identities carry distinct copper hashes and the identical reviewed mask hash.
+    assert r_nom["members"]["copper"]["sha256"] == reviewed_digests["B.Cu"]
+    assert r_low["members"]["copper"]["sha256"] == lower_digests["B.Cu"]
+    assert r_nom["members"]["copper"]["sha256"] != r_low["members"]["copper"]["sha256"]
+    assert r_nom["members"]["mask"]["sha256"] == reviewed_digests["B.Mask"]
+    assert r_low["members"]["mask"]["sha256"] == reviewed_digests["B.Mask"]
+
+    # Control: 3.20 mm track -> 2.56 mm lower film backs the entire 2.50 mm envelope.
+    reviewed_320 = tmp_path / "reviewed_320"
+    _write_dir(reviewed_320, _straight_strip_layers(3.20))
+    lower_256 = tmp_path / "lower_256"
+    _write_dir(
+        lower_256,
+        {k: v for k, v in _straight_strip_layers(2.56).items() if k.endswith(".Cu")},
+    )
+    ctrl_low = measure_reinforcement_span_backing(
+        lower_256, wire_rec, mask_archive=reviewed_320, mask_registration_mm=0.05
+    ).to_dict()["runs"][0]
+    assert ctrl_low["drawn"]["outside_own_net_mm2"] == 0.0
+    assert ctrl_low["registration_envelope"]["outside_own_net_mm2"] == 0.0
+    assert ctrl_low["registration_envelope"]["uncovered_area_mm2"] == 0.0
+
+
+@pytest.mark.parametrize(
+    "bad_radius", [-0.01, -1.0, float("nan"), float("inf"), float("-inf"), True]
+)
+def test_span_backing_rejects_invalid_registration_radius(tmp_path: Path, bad_radius):
+    from kicad_tools.export.reinforcement_clearance import measure_reinforcement_span_backing
+
+    reviewed = tmp_path / "reviewed"
+    _write_dir(reviewed, _straight_strip_layers(2.40))
+    with pytest.raises(ValueError, match="mask_registration_mm"):
+        measure_reinforcement_span_backing(
+            reviewed, [_straight_wire()], mask_registration_mm=bad_radius
+        )
+
+
+def test_span_backing_preserves_unattributed_copper_distinction(tmp_path: Path):
+    from kicad_tools.export.reinforcement_clearance import measure_reinforcement_span_backing
+
+    # 1.92 mm lower track leaves y in [8.80, 9.04] and [10.96, 11.20] unbacked.
+    # Place an unattributed copper strip along half of the upper unbacked band (x in [14, 24], y in [10.96, 11.25]).
+    unattr_dir = tmp_path / "unattr"
+    _write_dir(
+        unattr_dir,
+        _straight_strip_layers(1.92, unattributed_rect=(14.0, 10.96, 24.0, 11.25)),
+    )
+    report = measure_reinforcement_span_backing(
+        unattr_dir, [_straight_wire()], mask_registration_mm=0.05
+    ).to_dict()
+    run = report["runs"][0]
+    assert report["coverage"] == "incomplete"
+    assert run["status"] == "incomplete"
+    assert run["reason"] == "unattributed_copper"
+    # Drawn: outside = 16.8 * 0.48 = 8.064, unattributed = 10.0 * 0.24 = 2.40.
+    assert run["drawn"]["status"] == "incomplete"
+    assert run["drawn"]["reason"] == "unattributed_copper"
+    assert run["drawn"]["outside_own_net_mm2"] == pytest.approx(16.8 * 0.48, abs=1e-4)
+    assert run["drawn"]["unattributed_within_outside_mm2"] == pytest.approx(10.0 * 0.24, abs=1e-4)
+    assert run["drawn"]["uncovered_area_mm2"] is None
+    # Envelope: outside = 16.8 * 0.58 = 9.744, unattributed = 10.0 * 0.29 = 2.90.
+    env = run["registration_envelope"]
+    assert env["status"] == "incomplete"
+    assert env["reason"] == "unattributed_copper"
+    assert env["outside_own_net_mm2"] == pytest.approx(16.8 * 0.58, abs=1e-4)
+    assert env["unattributed_within_outside_mm2"] == pytest.approx(10.0 * 0.29, abs=1e-4)
+    assert env["uncovered_area_mm2"] is None
+
+
+def test_span_backing_keeps_unavailable_cases_explicit(tmp_path: Path):
+    from kicad_tools.export.reinforcement_clearance import measure_reinforcement_span_backing
+
+    wire_rec = [_straight_wire()]
+
+    # Unreadable / missing copper film.
+    missing = measure_reinforcement_span_backing(
+        None, wire_rec, mask_registration_mm=0.05
+    ).to_dict()
+    assert missing["coverage"] == "incomplete"
+    assert missing["runs"][0]["status"] == "unavailable"
+    assert missing["runs"][0]["reason"] == "missing_artwork"
+    assert missing["runs"][0]["drawn"] is None
+    assert missing["runs"][0]["registration_envelope"] is None
+
+    # Shifted mask -> unregistered span.
+    shifted = tmp_path / "shifted"
+    _write_dir(shifted, _straight_strip_layers(2.40, shift_mask_x=0.5))
+    unreg = measure_reinforcement_span_backing(
+        shifted, wire_rec, mask_registration_mm=0.05
+    ).to_dict()
+    assert unreg["runs"][0]["status"] == "unavailable"
+    assert unreg["runs"][0]["reason"] == "unverified_registration"
+    assert unreg["runs"][0]["drawn"] is None
+    assert unreg["runs"][0]["registration_envelope"] is None
+
+    # Ambiguous strip ownership (two sidecar records claiming the same plotted strip).
+    clean = tmp_path / "clean"
+    _write_dir(clean, _straight_strip_layers(2.40))
+    ambig = measure_reinforcement_span_backing(
+        clean,
+        [_straight_wire("RUN_A"), _straight_wire("RUN_B")],
+        mask_registration_mm=0.05,
+    ).to_dict()
+    assert len(ambig["runs"]) == 2
+    for run in ambig["runs"]:
+        assert run["status"] == "unavailable"
+        assert run["reason"] == "ambiguous_run_ownership"
+        assert run["drawn"] is None
+        assert run["registration_envelope"] is None
+
+    # Non-zero plot origin corroborates shifted artwork; mismatched origin refuses.
+    shifted_origin = tmp_path / "origin"
+    _write_dir(
+        shifted_origin,
+        _straight_strip_layers(2.40, x1=0.0, x2=20.0, y=5.0),
+    )
+    ok_origin = measure_reinforcement_span_backing(
+        shifted_origin,
+        [_straight_wire(x1=10.0, x2=30.0, y=10.0)],
+        plot_origin_mm=(10.0, 5.0),
+    ).to_dict()
+    assert ok_origin["plot_origin_mm"] == [10.0, 5.0]
+    assert ok_origin["runs"][0]["status"] == "complete"
+    assert ok_origin["runs"][0]["drawn"]["outside_own_net_mm2"] == 0.0
+
+    bad_origin = measure_reinforcement_span_backing(
+        shifted_origin,
+        [_straight_wire(x1=10.0, x2=30.0, y=10.0)],
+        plot_origin_mm=(0.0, 0.0),
+    ).to_dict()
+    assert bad_origin["runs"][0]["status"] == "unavailable"
+    assert bad_origin["runs"][0]["reason"] == "unverified_registration"
+    assert bad_origin["runs"][0]["drawn"] is None

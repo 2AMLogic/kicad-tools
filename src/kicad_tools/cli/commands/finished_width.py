@@ -75,6 +75,14 @@ def add_parser(subparsers) -> None:
     parser.add_argument(
         "--order-thickness-mm", type=float, help="Purchased board thickness for cross-face paths"
     )
+    parser.add_argument(
+        "--mask-registration-mm",
+        type=float,
+        default=None,
+        metavar="MM",
+        help="Optional finite, nonnegative radial mask-registration allowance in mm for "
+        "reinforcement strip-backing envelopes (default: omitted; no registration assumption)",
+    )
 
 
 def run(args) -> int:
@@ -114,6 +122,7 @@ def run(args) -> int:
             project=args.project,
             upper_board=args.upper_board,
             allow_default_rules=args.allow_default_rules,
+            mask_registration_mm=args.mask_registration_mm,
             standard=args.standard,
             pollution_degree=args.pollution_degree,
             material_group=args.material_group,
