@@ -68,6 +68,10 @@ class TestTriggers:
         assert (day_of_month, month, weekday) == ("*", "*", "*")
         assert minute.isdigit() and hour.isdigit()
 
+    def test_daily_scan_is_off_the_top_of_the_hour(self) -> None:
+        minute = int(_trigger_block()["schedule"][0]["cron"].split()[0])
+        assert minute != 0
+
     def test_workflow_dispatch(self) -> None:
         assert "workflow_dispatch" in _trigger_block()
 

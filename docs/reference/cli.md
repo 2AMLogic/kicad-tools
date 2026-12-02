@@ -1317,6 +1317,65 @@ instance, reference, pin or field, and expected and observed values. A missing
 component produces one `Reference` finding per affected source. JSON represents
 a missing observation as `null`.
 
+#### Firmware target pins
+
+Use `--firmware-target NAME` when two layouts share a revision letter and a
+KiCad basename but wire the same MCU pins differently, so the image built for
+one must not be run on the other (#11159). It checks the pins a `.kct` spec
+declares for the named target against the schematic netlist and the PCB
+independently. The target is always named; nothing is inferred from the
+project basename or the revision letter. Schematic input requires `kicad-cli`
+to export the design; an existing exported netlist can be checked without it.
+
+```bash
+kct validate --firmware-target relay-free project.kct
+kct validate --firmware-target k1-diagnostic project.kct other.kicad_sch other.kicad_pcb
+kct validate --firmware-target relay-free project.kct --netlist board.net --pcb board.kicad_pcb --format json
+```
+
+Without explicit paths the spec's `project.artifacts` name the schematic and
+the board (`pcb_routed` is preferred over `pcb`). In the spec, `firmware.targets`
+each carry a `name` and `pins`; `firmware.shared_pins` apply to every target,
+so both images can share identical ADC, fault and gate assignments:
+
+```yaml
+firmware:
+  shared_pins:
+    - {ref: U1, pin: 10, net: ADC_SENSE}
+  targets:
+    - name: relay-free
+      pins:
+        - {ref: U1, pin: 20, no_connect: true}
+        - {ref: U1, pin: 1, no_connect: true}
+    - name: k1-diagnostic
+      pins:
+        - {ref: U1, pin: 20, net: CHARGE_REQ}
+        - {ref: U1, pin: 1, net: BUS_CONTACT_N}
+```
+
+Each pin declares a `net` or `no_connect: true`, never both. Net names are
+exact KiCad strings, including a leading `/` for a root-sheet local label.
+An intentional no-connect is established only by the native node's electrical
+type carrying `no_connect`; a generated `unconnected-(...)` net name, or the
+board pad's copied `pintype`, never establishes one. KiCad may assign the
+isolated PCB pad the same generated no-connect net as the schematic. The
+check accepts that representation when the net belongs to that pad alone
+and has no assigned tracks, arcs, vias or copper pours. Exit code 0 means every
+declared pin agreed on both artifacts, 1 means mismatches, and 2 means an
+input or declaration error. Each finding reports the target, reference, pin,
+native pin function, expected net or `no-connect`, the separately observed
+schematic and board values, and one `reason`:
+
+| `reason` | Meaning |
+|----------|---------|
+| `missing_symbol` | The schematic has no component with that reference |
+| `missing_pin` | The symbol has no pin with that number |
+| `missing_footprint` | The board has no footprint with that reference |
+| `missing_pad` | The footprint has no pad with that number |
+| `no_connect_marked` | A signal is required, but the schematic marks the pin no-connect |
+| `net_mismatch` | A required net, or a required no-connect, is not what the design has on either artifact |
+| `floating_unmarked` | The target expects no-connect, but the pin floats without an intentional marker |
+
 ---
 
 ### `audit`
@@ -2667,6 +2726,129 @@ The tolerance in force for a path is resolved in this order:
   a trunk split at a junction does not multiply what a reader sees. The
   default table prints the same as a `NET-LEVEL vs BRANCH AMPACITY` stanza
   and a `Coverage:` line on each such finding.
+
+##### Plated-barrel hole-wall copper and bore tolerance (`barrel_plating`)
+
+A path that changes layers carries its current through plated barrels -- a
+via, a row of vias or a plated through-hole pad -- and a barrel's capacity
+depends on two figures the drill file never states: the copper in the hole
+wall and the bore the fab actually finishes. The barrel screen applies the
+IPC-2221 external-layer formula to the copper annulus, `pi * t * (drill +
+t)` for a plating `t`, so capacity falls with both. A fabricator's
+published hole-wall figure is normally an **average** -- JLCPCB's
+capability page gives 18 µm -- and an average does not bound the local
+wall; only a minimum the fab confirmed for the order does. The same page
+gives a −0.08 mm lower bore tolerance, so a 3.00 mm bore finishes as small
+as 2.92 mm. Together they decide a verdict: at that minimum bore a barrel
+carrying 7.35 A passes at the model's 20 µm default (7.99 A) and at the
+published 18 µm average (7.40 A), but falls short at a confirmed 17 µm
+minimum (7.10 A) (issue #11476). Every plated-barrel **series** layer change of a
+resolved path -- the via(s) at which the path's current changes layer, each
+barrel of a multi-via row, a plated pad -- is therefore screened at the nominal drill less the
+lower bore tolerance and at the resolved wall copper. A capacity below the
+path's thermal current is the layer-change finding of `path_ampacity`
+(`error` for a `reinforcement_eligible` path, `warning` otherwise); its
+message states the nominal and minimum finished bore, the wall, its basis
+and its guarantee together.
+
+The wall copper in force is resolved in this order:
+
+1. the sidecar's top-level `barrel_plating` -- `min_wall_um` or
+   `average_wall_um`;
+2. the `--mfr` profile's own `barrel_plating` (`jlcpcb` and `jlcpcb-tier1`
+   record JLCPCB's published 18 µm *average*, citing the capability page);
+3. nothing: `oshpark`, `pcbway`, `seeed` and `flashpcb` record no hole-wall
+   data, so the screen assumes the model's explicit 20 µm default -- it
+   never borrows another fab's figure.
+
+The lower bore tolerance is resolved apart: the sidecar's `bore_minus_mm`
+when it states one, else the profile's, else none (the finished bore is
+taken as the nominal drill). A sidecar that confirms a minimum wall
+therefore keeps the profile's bore tolerance unless it sets `bore_minus_mm`
+itself; `0` states "no tolerance" explicitly.
+
+```json
+{
+  "paths": [
+    {"name": "VBUS_BANK", "net": "/VBUS",
+     "source": {"ref": "J1", "pad": "1"}, "sink": {"ref": "J2", "pad": "1"},
+     "continuous_a": 7.35, "reinforcement_eligible": true}
+  ],
+  "barrel_plating": {
+    "min_wall_um": 17.0, "bore_minus_mm": 0.08,
+    "basis": "order_confirmed",
+    "source": "JLCPCB order 12345 confirmation", "retrieved": "2026-12-02",
+    "label": "JLCPCB order 12345"
+  }
+}
+```
+
+A published average is stated the other way round; this is the declaration
+the `jlcpcb` and `jlcpcb-tier1` profiles record:
+
+```json
+{"average_wall_um": 18.0, "bore_minus_mm": 0.08,
+ "basis": "capability_page",
+ "source": "https://jlcpcb.com/capabilities/pcb-capabilities/",
+ "retrieved": "2026-12-02"}
+```
+
+- **A declaration sets exactly one wall.** `min_wall_um` (a minimum the fab
+  confirmed for this order, positive) or `average_wall_um` (a published
+  average, positive). The screen runs at either figure; what differs is the
+  *guarantee* -- `confirmed_minimum` for a minimum, `unknown` for an
+  average -- and the warning below keys on it. `bore_minus_mm` is the lower
+  finished-bore diameter tolerance in mm, optional and never negative; a
+  declaration that omits it states no bore tolerance. `label` is an
+  short, optional name for the fabricator or order. The JSON provenance
+  objects include this label. Findings and verbose transfer lines identify
+  the wall by its basis.
+- **Provenance is mandatory.** Every declaration carries `source`,
+  `retrieved` (an ISO date) and `basis`, one of `capability_page` (the fab's
+  published figure -- an average unless the page says otherwise) or
+  `order_confirmed` (a figure the fab confirmed for this order).
+- **Malformed data fails at load time.** No wall or both, a non-positive or
+  non-finite wall, a negative or non-finite `bore_minus_mm`, a missing
+  `source` / `retrieved` / `basis`, a `retrieved` that is not a
+  `YYYY-MM-DD` date, an unknown `basis`, a key the section does not define,
+  or a section that is not an object (`null` is the exception: it reads as
+  an omitted section) is rejected when the sidecar loads -- and, unlike a
+  malformed path or tolerance entry, it blocks the check or route even when
+  the sidecar was auto-discovered. That holds only once `paths` has parsed:
+  `paths` is parsed first, so an auto-discovered sidecar whose `paths` are
+  malformed is ignored with a warning (zero screenings) and its
+  `barrel_plating` is never examined. A declaration that read
+  like an order confirmation while a misspelled field silently dropped out
+  would screen at a looser wall than the order confirmed.
+- **A pass at an average or the model default is not a guarantee.** Under a
+  named manufacturer profile, a resolved path with a plated-barrel layer
+  change whose wall is an `average_wall_um` or the 20 µm model default gets
+  one `warning` per path, however many layer changes it has: the minimum
+  hole-wall copper is not guaranteed for that manufacturer. Only a *series*
+  layer change counts: a via that merely stitches two continuous parallel
+  traces mid-run carries no series current, produces no barrel transfer and
+  no warning. The finding
+  names the assumed wall with its basis and provenance and the bore, says a
+  pass here does not establish the local wall, and points at
+  `barrel_plating.min_wall_um` as the fix. A confirmed minimum produces no
+  warning. The record carries the assumption either way (`wall_guarantee`),
+  and a rule built without a manufacturer records it without a warning.
+- **Where it is judged.** `kct route`'s post-route DRC and `kct check`
+  screen at the resolved wall and bore, and `kct route` re-emits
+  `barrel_plating` next to the paths. `kct pcb reinforce`, `kct pcb prune`,
+  `kct pcb current-paths-audit` and `kct route-link` read only `paths`
+  (`kct route-link` picks its via drills at the 20 µm model default and the
+  nominal bore). `kct check --format json` carries the resolved figures on
+  each screening record's `barrel_transfers` entries (`nominal_bore_mm`,
+  `min_finished_bore_mm`, `wall_um`, `wall_kind`, `wall_basis`,
+  `wall_guarantee`, `wall_source`, `wall_provenance`, `bore_minus_mm`,
+  `bore_provenance`, `capacity_a`, `headroom_a`, `status`), and
+  `kct check --verbose` prints the resolved wall (minimum, average or model
+  default), its basis and its guarantee on each transfer line. The line also
+  gives the nominal and minimum finished bores, capacity, current, headroom
+  and status. For the declaration's label, source and retrieval date, see
+  `wall_provenance` and `bore_provenance` in the JSON transfer record. A sidecar without
+  `barrel_plating` is unchanged.
 
 ##### Operating cases: paths active at the same time (`cases`)
 

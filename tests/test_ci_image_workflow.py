@@ -1,17 +1,32 @@
-"""The derived CI image is built from the one KiCad pin and published only from main (Issue #11383).
+"""The derived CI image is built from the one KiCad pin, published only from main, and adopted through the bridge.
 
 Stage 1 of #11377 adds ``docker/ci/Dockerfile`` (the digest-pinned
 ``kicad/kicad`` image with ci.yml's per-job apt packages, uv and actionlint
 baked in) and ``.github/workflows/ci-image.yml``, which builds it and pushes
-``ghcr.io/2amlogic/kicad-tools-ci``. Nothing consumes the image yet (stage 2
-adopts it through ``kicad_pin``), so what can go wrong before then is a build
-from the wrong base, a recipe that drifts from the steps it replaces, or a
-publish path holding more permission than it needs. These tests pin:
+``ghcr.io/2amlogic/kicad-tools-ci``. Stage 2 (Issue #11384) adopts it: ci.yml
+grows a second workflow env, ``KICAD_CI_IMAGE``, the ``kicad_pin`` bridge
+publishes that into the ``needs`` context the 13 container jobs run on, and
+the per-job installs disappear. So what can go wrong is a build from the
+wrong base, a recipe that drifts from the steps it replaced, a publish path
+holding more permission than it needs, a bridge that republishes the wrong
+image, or a derived image that is not built from the pin. These tests pin:
 
 * The Dockerfile's ``KICAD_IMAGE`` default equals ``ci.yml``'s
   ``env.KICAD_IMAGE`` (the single upstream pin), its ``FROM`` uses that arg
-  rather than a literal, and its apt list and actionlint pins equal the ci.yml
-  steps it mirrors. uv is pinned by version, never the astral.sh installer.
+  rather than a literal, and it is the one place the apt list and the
+  actionlint pins live: no container job installs them any more. uv is pinned
+  by version, never the astral.sh installer.
+* ``KICAD_CI_IMAGE`` is a digest reference that appears once; ``KICAD_IMAGE``
+  is still the single ``kicad/kicad`` literal; the bridge's ``pin`` step
+  writes ``image=${KICAD_CI_IMAGE}``; every container job consumes the bridge
+  output and declares no ``credentials`` (the package is public, so a fork PR
+  pulls it with no secret).
+* The bridge's base-digest check is ordered after the hourly ``skip`` check
+  and *evaluating* its ``if:`` shows it runs for every skip value but
+  ``'true'``. Its script, executed here against a loopback registry, passes a
+  matching base digest and fails closed on a mismatch, a missing label, an
+  HTTP error and a body that does not hash to its digest -- while the recipe
+  label is only ever logged.
 * The workflow's triggers: ``push`` to ``main`` and ``pull_request``, both
   path-filtered to the recipe, the workflow and the pin, plus
   ``workflow_dispatch`` -- never ``pull_request_target``.
@@ -29,11 +44,15 @@ consumers (``tests/test_kicad_toolchain_6962.py``).
 
 from __future__ import annotations
 
+import base64
 import hashlib
+import json
 import os
 import re
 import shutil
 import subprocess
+import threading
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
 
@@ -69,6 +88,44 @@ APT_PACKAGES = {"ca-certificates", "curl", "git", "cmake", "build-essential", "n
 BASE_DIGEST_LABEL = "org.opencontainers.image.base.digest"
 RECIPE_LABEL = "io.github.2amlogic.kicad-tools.recipe-sha256"
 TOOL_PROBES = ("kicad-cli --version", "uv --version", "actionlint -version")
+
+# Stage 2 (Issue #11384): how ci.yml adopts the image.
+UPSTREAM_PIN = r"kicad/kicad@sha256:[0-9a-f]{64}"
+DERIVED_PIN = re.escape(IMAGE) + r"@sha256:[0-9a-f]{64}"
+PIN_JOB = "kicad_pin"
+PIN_STEP = "Publish KICAD_CI_IMAGE into the needs context"
+SKIP_STEP = "Skip the hourly run if newest main is already verified"
+BASE_CHECK_STEP = "Verify the derived image is built from the KiCad pin"
+PROBE_STEP = "Verify KiCad version"
+LIBRARY_INIT = "python3 scripts/ci/init_kicad_libraries.py"
+CONTAINER_JOBS = {
+    "test",
+    "test-extended",
+    "kicad-cli-smoke",
+    "diffpair-routing-regression",
+    "matchgroup-routing-regression",
+    "board-00-end-to-end",
+    "board-01-end-to-end",
+    "board-02-end-to-end",
+    "board-03-end-to-end",
+    "board-04-end-to-end",
+    "board-05-routing-regression",
+    "board-06-end-to-end",
+    "board-07-end-to-end",
+}
+# Steps and commands the derived image made redundant in every container job.
+PER_JOB_INSTALLS = (
+    "Ensure container has prerequisites",
+    "Install uv",
+    "Install pinned actionlint",
+)
+INSTALL_COMMANDS = ("apt-get install", "astral.sh/uv/install.sh")
+REGISTRY_ORIGIN = "https://ghcr.io"
+REGISTRY_PATH = "/v2/2amlogic/kicad-tools-ci"
+ACCEPT_MANIFESTS = (
+    "application/vnd.oci.image.manifest.v1+json, "
+    "application/vnd.docker.distribution.manifest.v2+json"
+)
 
 # Every event the triggers admit, with the `github` fields the job gates read.
 EVENTS: dict[str, dict[str, str]] = {
@@ -217,9 +274,21 @@ class TestDockerfileBase:
 
 
 class TestDockerfileTools:
-    def test_apt_list_equals_the_ci_test_job(self, dockerfile: str, ci: dict[str, Any]) -> None:
-        step = _step(ci["jobs"]["test"], "Ensure container has prerequisites")
-        assert _apt_packages(dockerfile) == _apt_packages(step["run"]) == APT_PACKAGES
+    def _container_jobs(self, ci: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        return {name: ci["jobs"][name] for name in CONTAINER_JOBS}
+
+    def test_apt_list_lives_in_the_dockerfile_alone(
+        self, dockerfile: str, ci: dict[str, Any]
+    ) -> None:
+        # Issue #11384: the Dockerfile is the one place the package list is
+        # installed from, and its list is exactly what the Test job used to
+        # apt-get install per run (a superset of every other job's list).
+        assert _apt_packages(dockerfile) == APT_PACKAGES
+        for name, job in self._container_jobs(ci).items():
+            for step in job["steps"]:
+                text = " ".join(str(step.get(key, "")) for key in ("name", "run", "uses", "with"))
+                for command in INSTALL_COMMANDS:
+                    assert command not in text, f"{name} still runs `{command}` per job"
 
     def test_uv_is_pinned_by_version(self, dockerfile: str) -> None:
         copy = re.search(
@@ -231,10 +300,20 @@ class TestDockerfileTools:
         assert re.fullmatch(r"\d+\.\d+\.\d+", copy.group(1)), copy.group(1)
         assert "astral.sh/uv/install.sh" not in dockerfile
 
-    def test_actionlint_pin_equals_the_ci_step(self, dockerfile: str, ci: dict[str, Any]) -> None:
-        step = _step(ci["jobs"]["test"], "Install pinned actionlint")
-        assert _arg(dockerfile, "ACTIONLINT_VERSION") == step["env"]["ACTIONLINT_VERSION"]
-        assert _arg(dockerfile, "ACTIONLINT_SHA256") == step["env"]["ACTIONLINT_SHA256"]
+    def test_actionlint_pin_lives_in_the_dockerfile_alone(
+        self, dockerfile: str, ci: dict[str, Any]
+    ) -> None:
+        # Issue #11384: the Dockerfile is the single source of truth for the
+        # actionlint the Test job's tests lint with; ci.yml carries no copy
+        # of the version or the checksum and installs nothing per job.
+        assert re.fullmatch(r"\d+\.\d+\.\d+", _arg(dockerfile, "ACTIONLINT_VERSION"))
+        assert re.fullmatch(r"[0-9a-f]{64}", _arg(dockerfile, "ACTIONLINT_SHA256"))
+        ci_text = CI_YAML_PATH.read_text()
+        assert "ACTIONLINT_VERSION" not in ci_text and "ACTIONLINT_SHA256" not in ci_text
+        for name, job in self._container_jobs(ci).items():
+            assert "Install pinned actionlint" not in {step.get("name") for step in job["steps"]}, (
+                name
+            )
 
     def test_actionlint_install_keeps_retry_and_the_checksum_gate(self, dockerfile: str) -> None:
         text = _collapse(dockerfile)
@@ -395,3 +474,414 @@ def test_meta_step_resolves_the_pin_and_the_content_tag(
         "recipe": recipe,
         "tag": f"{digest.removeprefix('sha256:')[:12]}-{recipe[:12]}",
     }
+
+
+# ---------------------------------------------------------------------------
+# ci.yml: the bridge adopts the derived image (stage 2, Issue #11384)
+# ---------------------------------------------------------------------------
+
+
+def _container_jobs(ci: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    return {name: job for name, job in ci["jobs"].items() if "container" in job}
+
+
+def _step_text(step: dict[str, Any]) -> str:
+    return " ".join(str(step.get(key, "")) for key in ("name", "run", "uses", "with"))
+
+
+class TestBridgeAdoptsTheDerivedImage:
+    def test_the_two_pins_sit_side_by_side_and_each_appears_once(self, ci: dict[str, Any]) -> None:
+        env = ci["env"]
+        # The upstream pin is untouched: everything that needs kicad/kicad
+        # itself still reads this one literal (kicad_toolchain
+        # .pinned_kicad_image(), the routed-DRC `docker run`, the image build,
+        # the nightly workflows).
+        assert re.fullmatch(UPSTREAM_PIN, env["KICAD_IMAGE"])
+        # The derived image is referenced by digest, never by its content tag:
+        # a tag can be pushed again under the same name; a digest cannot.
+        assert re.fullmatch(DERIVED_PIN, env["KICAD_CI_IMAGE"])
+        text = CI_YAML_PATH.read_text()
+        for digest in (env["KICAD_IMAGE"].split("@")[1], env["KICAD_CI_IMAGE"].split("@")[1]):
+            assert text.count(digest) == 1, digest
+
+    def test_bridge_publishes_the_derived_image_and_only_it(self, ci: dict[str, Any]) -> None:
+        bridge = ci["jobs"][PIN_JOB]
+        assert bridge["outputs"]["image"] == "${{ steps.pin.outputs.image }}"
+        pin = _step(bridge, PIN_STEP)
+        assert pin["id"] == "pin"
+        assert pin["run"].strip() == 'echo "image=${KICAD_CI_IMAGE}" >> "$GITHUB_OUTPUT"'
+        # Never the upstream pin: that is what the container jobs used to get.
+        assert "KICAD_IMAGE" not in pin["run"].replace("KICAD_CI_IMAGE", "")
+
+    def test_every_container_job_consumes_the_bridge_with_no_credentials(
+        self, ci: dict[str, Any]
+    ) -> None:
+        jobs = _container_jobs(ci)
+        assert set(jobs) == CONTAINER_JOBS
+        for name, job in jobs.items():
+            assert PIN_JOB in job.get("needs", []), name
+            assert job["container"]["image"] == "${{ needs.kicad_pin.outputs.image }}", name
+            # The package is public and a fork PR has no secret to give: a
+            # `credentials:` here fails every fork PR at Initialize containers.
+            assert "credentials" not in job["container"], name
+        # Exactly the container jobs consume the bridge output; the upstream
+        # pin's other consumers keep reading env.KICAD_IMAGE.
+        assert CI_YAML_PATH.read_text().count("needs.kicad_pin.outputs.image") == len(
+            CONTAINER_JOBS
+        )
+
+    @pytest.mark.parametrize("name", sorted(CONTAINER_JOBS))
+    def test_container_jobs_install_nothing_per_job_and_keep_the_probe(
+        self, ci: dict[str, Any], name: str
+    ) -> None:
+        steps = ci["jobs"][name]["steps"]
+        assert not {step.get("name") for step in steps} & set(PER_JOB_INSTALLS)
+        for step in steps:
+            for command in INSTALL_COMMANDS:
+                assert command not in _step_text(step), (name, step.get("name"), command)
+        # What stays: the probe that makes a missing kicad-cli fail early and
+        # attributably, and the pinned-library init ahead of every native run.
+        probe = _step(ci["jobs"][name], PROBE_STEP)
+        assert "kicad-cli --version" in probe["run"]
+        if name == "kicad-cli-smoke":
+            # The smoke job also pins the major version it round-trips with.
+            assert r"grep -qE '(^|[[:space:]])10\.'" in probe["run"]
+        assert (
+            _step(ci["jobs"][name], "Initialize stock KiCad libraries")["run"].strip()
+            == LIBRARY_INIT
+        )
+        names = [step.get("name") for step in steps]
+        assert names.index(PROBE_STEP) < names.index("Initialize stock KiCad libraries")
+
+    def test_base_digest_check_runs_whenever_the_run_is_not_skipped(
+        self, ci: dict[str, Any]
+    ) -> None:
+        steps = ci["jobs"][PIN_JOB]["steps"]
+        names = [step.get("name") for step in steps]
+        assert names.index(PIN_STEP) < names.index(SKIP_STEP) < names.index(BASE_CHECK_STEP)
+        check = _step(ci["jobs"][PIN_JOB], BASE_CHECK_STEP)
+        gate = _unwrap(check["if"])
+        # `green` is skipped off the hourly schedule, so its output is the
+        # empty string there: the check must run then and whenever skip is
+        # 'false', and must not run when the hour is skipped.
+        runs = {
+            skip: _truthy(_evaluate(gate, {"steps": {"green": {"outputs": {"skip": skip}}}}))
+            for skip in ("true", "false", "")
+        }
+        assert runs == {"true": False, "false": True, "": True}
+        # No checkout: the check reads the registry and the API only, so the
+        # bridge stays off the critical path for as short as possible.
+        assert not any("checkout" in step.get("uses", "") for step in steps)
+
+
+# ---------------------------------------------------------------------------
+# The bridge's base-digest check, executed against a loopback registry
+# ---------------------------------------------------------------------------
+
+_CHECK_TOOLS = ("bash", "curl", "jq", "sha256sum", "base64", "mktemp")
+_BASE = "sha256:" + "a" * 64
+_UPSTREAM = "kicad/kicad@" + _BASE
+_TREE_SHA = "f" * 40
+_FAKE_GH = '#!/bin/sh\nprintf "%s\\n" "$@" > "$FAKE_GH_ARGS"\nexec cat "$FAKE_GH_CONTENT"\n'
+_FAKE_GH_UNAVAILABLE = "#!/bin/sh\nexit 1\n"
+
+
+def _digest(payload: bytes) -> str:
+    return "sha256:" + hashlib.sha256(payload).hexdigest()
+
+
+def _oci_documents(labels: dict[str, str]) -> tuple[bytes, bytes]:
+    """An OCI image config carrying ``labels`` and the manifest naming it: the
+    two documents a registry serves for a single-platform image."""
+    config = json.dumps(
+        {"architecture": "amd64", "os": "linux", "config": {"Labels": labels}}
+    ).encode()
+    manifest = json.dumps(
+        {
+            "schemaVersion": 2,
+            "mediaType": "application/vnd.oci.image.manifest.v1+json",
+            "config": {
+                "mediaType": "application/vnd.oci.image.config.v1+json",
+                "digest": _digest(config),
+                "size": len(config),
+            },
+            "layers": [],
+        }
+    ).encode()
+    return manifest, config
+
+
+class _Registry:
+    """What the loopback registry answers, and what it was asked for."""
+
+    def __init__(
+        self, manifest: bytes, config: bytes, *, statuses: dict[str, list[int]] | None = None
+    ) -> None:
+        self.manifest = manifest
+        self.config = config
+        self.statuses = statuses or {}
+        # (path, Authorization header, Accept header) per request, in order.
+        self.requests: list[tuple[str, str | None, str | None]] = []
+
+    def _document(self, path: str) -> tuple[str, bytes]:
+        if path.startswith("/token"):
+            return "token", b'{"token":"anonymous-pull-token"}'
+        if "/manifests/" in path:
+            return "manifest", self.manifest
+        return "blob", self.config
+
+    def answer(self, path: str) -> tuple[int, bytes]:
+        document, payload = self._document(path)
+        # The current request is already recorded: it is attempt number
+        # (count - 1), and the scripted statuses are consumed one per attempt.
+        seen = sum(1 for asked, _, _ in self.requests if self._document(asked)[0] == document)
+        scripted = self.statuses.get(document)
+        status = scripted[min(seen - 1, len(scripted) - 1)] if scripted else 200
+        return status, payload if status == 200 else b"<html><body>error</body></html>\n"
+
+
+class _RegistryHandler(BaseHTTPRequestHandler):
+    registry: _Registry
+
+    def do_GET(self) -> None:
+        registry = self.registry
+        registry.requests.append(
+            (self.path, self.headers.get("Authorization"), self.headers.get("Accept"))
+        )
+        status, payload = registry.answer(self.path)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(payload)))
+            self.end_headers()
+            self.wfile.write(payload)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+
+    def log_message(self, *args: object) -> None:
+        pass
+
+
+def _run_check(
+    tmp_path: Path,
+    registry: _Registry,
+    *,
+    image_digest: str | None = None,
+    tree_recipe: bytes | None = None,
+) -> tuple[subprocess.CompletedProcess[str], Path]:
+    """Run the bridge's own ``run`` block against a scripted registry.
+
+    ``tree_recipe`` is what a stand-in ``gh api .../contents/docker/ci/Dockerfile``
+    answers; ``None`` makes it fail, as when the API is unreachable.
+    """
+    step = _step(_load(CI_YAML_PATH)["jobs"][PIN_JOB], BASE_CHECK_STEP)
+    script = step["run"]
+    assert script.count(REGISTRY_ORIGIN) == 1, "the check must name its registry origin once"
+    for directory in ("bin", "scratch", "home"):
+        (tmp_path / directory).mkdir()
+    gh = tmp_path / "bin" / "gh"
+    if tree_recipe is None:
+        gh.write_text(_FAKE_GH_UNAVAILABLE)
+    else:
+        content = tmp_path / "content.b64"
+        content.write_bytes(base64.b64encode(tree_recipe) + b"\n")
+        gh.write_text(_FAKE_GH)
+    gh.chmod(0o755)
+    gh_args = tmp_path / "gh-args.txt"
+    handler = type("Handler", (_RegistryHandler,), {"registry": registry})
+    server = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    thread = threading.Thread(
+        target=server.serve_forever, kwargs={"poll_interval": 0.05}, daemon=True
+    )
+    thread.start()
+    try:
+        result = subprocess.run(
+            [
+                "bash",
+                "--noprofile",
+                "--norc",
+                "-eo",
+                "pipefail",
+                "-c",
+                script.replace(REGISTRY_ORIGIN, f"http://127.0.0.1:{server.server_port}"),
+            ],
+            cwd=tmp_path,
+            env={
+                "PATH": f"{tmp_path / 'bin'}{os.pathsep}{os.environ['PATH']}",
+                "HOME": str(tmp_path / "home"),
+                "TMPDIR": str(tmp_path / "scratch"),
+                "KICAD_IMAGE": _UPSTREAM,
+                "KICAD_CI_IMAGE": f"{IMAGE}@{image_digest or _digest(registry.manifest)}",
+                "GITHUB_REPOSITORY": "2AMLogic/kicad-tools",
+                "GITHUB_SHA": _TREE_SHA,
+                "FAKE_GH_ARGS": str(gh_args),
+                "FAKE_GH_CONTENT": str(tmp_path / "content.b64"),
+            },
+            capture_output=True,
+            text=True,
+            timeout=60,
+        )
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join(timeout=5)
+    return result, gh_args
+
+
+@pytest.mark.skipif(
+    any(shutil.which(tool) is None for tool in _CHECK_TOOLS),
+    reason="the base-digest check needs bash, curl, jq, sha256sum, base64 and mktemp",
+)
+class TestBaseDigestCheck:
+    _RECIPE = _digest(b"FROM scratch\n")[7:]
+
+    def _documents(self, **overrides: str) -> tuple[bytes, bytes]:
+        """The two registry documents for an image built from the pin, with
+        ``overrides`` replacing (or ``None`` removing) a label."""
+        labels = {BASE_DIGEST_LABEL: _BASE, RECIPE_LABEL: self._RECIPE}
+        for key, value in overrides.items():
+            if value is None:
+                labels.pop(key, None)
+            else:
+                labels[key] = value
+        return _oci_documents(labels)
+
+    def _paths(self, registry: _Registry) -> list[str]:
+        return [path.split("?")[0] for path, _, _ in registry.requests]
+
+    def test_matching_base_digest_passes_with_anonymous_metadata_requests(
+        self, tmp_path: Path
+    ) -> None:
+        tree_recipe = b"FROM scratch\n"
+        manifest, config = self._documents()
+        registry = _Registry(manifest, config)
+        result, gh_args = _run_check(tmp_path, registry, tree_recipe=tree_recipe)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert f"{BASE_DIGEST_LABEL}={_BASE} (== KICAD_IMAGE)" in result.stdout
+        assert f"{RECIPE_LABEL}={self._RECIPE}" in result.stdout
+        assert f"recipe sha256 label == sha256(docker/ci/Dockerfile@{_TREE_SHA})" in result.stdout
+        # Token, then the manifest by the pinned digest, then its config blob.
+        assert self._paths(registry) == [
+            "/token",
+            f"{REGISTRY_PATH}/manifests/{_digest(manifest)}",
+            f"{REGISTRY_PATH}/blobs/{_digest(config)}",
+        ]
+        scope = registry.requests[0][0].split("?", 1)[1]
+        assert scope == "scope=repository:2amlogic/kicad-tools-ci:pull"
+        # Anonymous: the token request carries no credential, and the two
+        # document requests carry exactly the token the registry handed out.
+        assert [auth for _, auth, _ in registry.requests] == [
+            None,
+            "Bearer anonymous-pull-token",
+            "Bearer anonymous-pull-token",
+        ]
+        assert registry.requests[1][2] == ACCEPT_MANIFESTS
+        # The tree's recipe is read through the API, never a checkout.
+        assert gh_args.read_text().splitlines() == [
+            "api",
+            f"repos/2AMLogic/kicad-tools/contents/docker/ci/Dockerfile?ref={_TREE_SHA}",
+            "--jq",
+            ".content",
+        ]
+        # The scratch directory the check worked in is cleaned up.
+        assert list((tmp_path / "scratch").iterdir()) == []
+
+    def test_a_transient_registry_error_is_retried(self, tmp_path: Path) -> None:
+        manifest, config = self._documents()
+        registry = _Registry(manifest, config, statuses={"manifest": [503, 200]})
+        result, _ = _run_check(tmp_path, registry)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert self._paths(registry).count(f"{REGISTRY_PATH}/manifests/{_digest(manifest)}") == 2
+
+    @pytest.mark.parametrize(
+        "override, error",
+        [
+            (
+                {BASE_DIGEST_LABEL: "sha256:" + "b" * 64},
+                f"is built from sha256:{'b' * 64}, but KICAD_IMAGE pins {_BASE}",
+            ),
+            ({BASE_DIGEST_LABEL: ""}, "carries no org.opencontainers.image.base.digest label"),
+            ({BASE_DIGEST_LABEL: None}, "carries no org.opencontainers.image.base.digest label"),
+        ],
+        ids=["mismatched-base-digest", "empty-base-label", "base-label-missing"],
+    )
+    def test_an_image_not_built_from_the_pin_fails_closed(
+        self, tmp_path: Path, override: dict[str, str | None], error: str
+    ) -> None:
+        manifest, config = self._documents(**override)
+        registry = _Registry(manifest, config)
+        result, _ = _run_check(tmp_path, registry)
+        assert result.returncode != 0, result.stdout
+        assert f"::error::{IMAGE}@{_digest(manifest)} {error}" in result.stdout
+        # It stopped there: the recipe, which is only logged, was never read.
+        assert RECIPE_LABEL not in result.stdout
+        assert len(registry.requests) == 3
+
+    @pytest.mark.parametrize(
+        "document, phrase",
+        [("manifest", "manifest"), ("blob", "config blob")],
+    )
+    def test_an_http_error_fails_closed(self, tmp_path: Path, document: str, phrase: str) -> None:
+        manifest, config = self._documents()
+        registry = _Registry(manifest, config, statuses={document: [404]})
+        result, _ = _run_check(tmp_path, registry)
+        assert result.returncode != 0, result.stdout
+        assert f"::error::could not fetch the {phrase} " in result.stdout
+        assert RECIPE_LABEL not in result.stdout
+
+    @pytest.mark.parametrize(
+        "document, phrase",
+        [("manifest", "manifest"), ("blob", "config blob")],
+    )
+    def test_a_document_that_does_not_hash_to_its_digest_fails_closed(
+        self, tmp_path: Path, document: str, phrase: str
+    ) -> None:
+        manifest, config = self._documents()
+        registry = _Registry(manifest, config.replace(b"amd64", b"arm64"))
+        result, _ = _run_check(
+            tmp_path,
+            registry,
+            image_digest="sha256:" + "e" * 64 if document == "manifest" else None,
+        )
+        assert result.returncode != 0, result.stdout
+        assert f"::error::the {phrase} of {IMAGE}@sha256:" in result.stdout
+        assert "does not hash to" in result.stdout
+        assert RECIPE_LABEL not in result.stdout
+
+    def test_a_manifest_that_is_not_json_fails_closed(self, tmp_path: Path) -> None:
+        registry = _Registry(b"not json", b"{}")
+        result, _ = _run_check(tmp_path, registry, image_digest=_digest(b"not json"))
+        assert result.returncode != 0, result.stdout
+        assert (
+            f"::error::the manifest of {IMAGE}@{_digest(b'not json')} is not JSON" in result.stdout
+        )
+
+    @pytest.mark.parametrize(
+        "tree_recipe, expected",
+        [
+            (b"FROM scratch\n", f"recipe sha256 label == sha256(docker/ci/Dockerfile@{_TREE_SHA})"),
+            (b"FROM other\n", "::notice::the image was built from recipe"),
+            (
+                None,
+                f"docker/ci/Dockerfile@{_TREE_SHA}: could not read its recipe hash (not enforced)",
+            ),
+        ],
+        ids=["recipe-matches", "recipe-differs", "tree-unreadable"],
+    )
+    def test_the_recipe_label_is_logged_never_enforced(
+        self, tmp_path: Path, tree_recipe: bytes | None, expected: str
+    ) -> None:
+        # A recipe-only PR edits the Dockerfile while ci.yml still points at
+        # the previous image: the base digest matches, the recipe does not,
+        # and the PR's run must still pass until its merge publishes the new
+        # image ("Publish, then adopt").
+        manifest, _ = self._documents()
+        result, _ = _run_check(tmp_path, _Registry(manifest, _), tree_recipe=tree_recipe)
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert expected in result.stdout
+
+    def test_a_missing_recipe_label_is_logged_not_enforced(self, tmp_path: Path) -> None:
+        manifest, config = _oci_documents({BASE_DIGEST_LABEL: _BASE})
+        result, _ = _run_check(tmp_path, _Registry(manifest, config))
+        assert result.returncode == 0, result.stdout + result.stderr
+        assert f"{RECIPE_LABEL}=<unset>" in result.stdout

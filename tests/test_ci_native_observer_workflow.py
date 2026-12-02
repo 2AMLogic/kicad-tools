@@ -58,6 +58,15 @@ def test_opt_in_and_resources_and_artifact_retention():
     assert re.fullmatch(r"kicad/kicad@sha256:[0-9a-f]{64}", pinned), pinned
     bridge = WORKFLOW["jobs"]["kicad_pin"]
     assert bridge["outputs"]["image"] == "${{ steps.pin.outputs.image }}"
+    # Issue #11384: what the bridge republishes is the DERIVED image
+    # (KICAD_CI_IMAGE, FROM the KICAD_IMAGE pin above), pinned by digest next
+    # to the upstream pin it is checked against, and pulled with no
+    # credentials: the package is public, so a fork PR needs no secret.
+    derived = WORKFLOW["env"]["KICAD_CI_IMAGE"]
+    assert re.fullmatch(r"ghcr\.io/2amlogic/kicad-tools-ci@sha256:[0-9a-f]{64}", derived), derived
+    pin = next(step for step in bridge["steps"] if step.get("id") == "pin")
+    assert 'echo "image=${KICAD_CI_IMAGE}" >> "$GITHUB_OUTPUT"' in pin["run"]
+    assert "credentials" not in JOB["container"]
     assert "--memory 12g" in JOB["container"]["options"]
     steps = {s.get("name"): s for s in JOB["steps"]}
     for name in GROUPS.values():

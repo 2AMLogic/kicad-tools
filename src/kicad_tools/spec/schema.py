@@ -71,6 +71,9 @@ __all__ = [
     "LeadProfile",
     "WireTermination",
     "NoLeadPad",
+    "FirmwarePin",
+    "FirmwareTarget",
+    "FirmwareDeclarations",
     "SmdLandPattern",
     "SmdPadTarget",
     "SmdPasteAperture",
@@ -1626,6 +1629,151 @@ class NoLeadPad(SpecModel):
                 "(assembly drawing note or design record)"
             )
         return source
+
+
+NO_CONNECT_EXPECTATION = "no-connect"
+
+
+class FirmwarePin(SpecModel):
+    """One package pin a firmware target expects on a named net or left unconnected.
+
+    Two layouts can share a revision letter and a KiCad basename yet wire the
+    same MCU pin differently, so the image selected for one must not be run on
+    the other (Issue #11159).  ``ref`` and ``pin`` name the symbol pin and the
+    footprint pad by the number they share; ``net`` is the signal the target
+    reads or drives there, or ``no_connect`` records that it deliberately
+    leaves the pin unused.  Declaring neither, or both, is an error.
+    """
+
+    ref: str = Field(..., description="Reference designator of the component (e.g. 'U1')")
+    pin: str = Field(
+        ...,
+        description="Package pin number, as the symbol and the footprint both number it",
+    )
+    net: str | None = Field(
+        default=None,
+        description="Net the target expects on this pin; omit for an intentional no-connect",
+    )
+    no_connect: bool = Field(
+        default=False,
+        description="True when the target expects this pin intentionally unconnected",
+    )
+
+    @field_validator("ref")
+    @classmethod
+    def validate_reference(cls, ref: str) -> str:
+        if not ref.strip():
+            raise ValueError("a firmware pin declaration requires a reference designator")
+        return ref.strip()
+
+    @field_validator("pin", mode="before")
+    @classmethod
+    def normalize_pin(cls, value: Any) -> Any:
+        """Accept the pin number as a string or integer, like ``WireTermination.pad``."""
+        if type(value) is int:
+            value = str(value)
+        if not isinstance(value, str) or not value.strip():
+            raise ValueError("a firmware pin declaration requires a pin number (string or integer)")
+        return value.strip()
+
+    @field_validator("net")
+    @classmethod
+    def validate_net(cls, net: str | None) -> str | None:
+        if net is not None and not net.strip():
+            raise ValueError("a firmware pin's net must be non-blank when set")
+        return net.strip() if net is not None else None
+
+    @model_validator(mode="after")
+    def net_or_no_connect(self) -> FirmwarePin:
+        if self.net is not None and self.no_connect:
+            raise ValueError(
+                f"firmware pin {self.ref} pin {self.pin}: declare net or no_connect, not both"
+            )
+        if self.net is None and not self.no_connect:
+            raise ValueError(
+                f"firmware pin {self.ref} pin {self.pin}: needs a net or no_connect: true"
+            )
+        return self
+
+    @property
+    def expected(self) -> str:
+        """The declared state as a finding reports it: the net name, or ``no-connect``."""
+        return self.net if self.net is not None else NO_CONNECT_EXPECTATION
+
+
+class FirmwareTarget(SpecModel):
+    """A named firmware image whose pin expectations are checked against a design."""
+
+    name: str = Field(
+        ...,
+        description="Target name, selected explicitly by `kct validate --firmware-target`",
+    )
+    description: str | None = Field(
+        default=None, description="What this image runs on, in the project's own words"
+    )
+    pins: list[FirmwarePin] = Field(
+        default_factory=list,
+        description="Pins only this target declares; `firmware.shared_pins` apply to every target",
+    )
+
+    @field_validator("name")
+    @classmethod
+    def validate_name(cls, name: str) -> str:
+        if not name.strip():
+            raise ValueError("a firmware target requires a name")
+        return name.strip()
+
+
+class FirmwareDeclarations(SpecModel):
+    """Firmware-target pin declarations: a shared set plus one set per named target.
+
+    Selecting a target never infers an image from the project basename or the
+    revision letter; the operator names it.  The assembly a target belongs to
+    is described separately by the project, not here.
+    """
+
+    shared_pins: list[FirmwarePin] | None = Field(
+        default=None,
+        description=("Pins every target declares identically, such as ADC, fault and gate inputs"),
+    )
+    targets: list[FirmwareTarget] = Field(
+        ...,
+        min_length=1,
+        description="Named firmware targets, each with the pins it alone declares",
+    )
+
+    @model_validator(mode="after")
+    def unique_pins(self) -> FirmwareDeclarations:
+        names = [target.name for target in self.targets]
+        repeated = sorted({name for name in names if names.count(name) > 1})
+        if repeated:
+            raise ValueError(f"duplicate firmware target names: {repeated}")
+        shared = {(pin.ref, pin.pin) for pin in self.shared_pins or []}
+        if len(shared) != len(self.shared_pins or []):
+            raise ValueError("firmware shared_pins declares a pin more than once")
+        for target in self.targets:
+            own = {(pin.ref, pin.pin) for pin in target.pins}
+            if overlap := shared & own:
+                raise ValueError(
+                    f"firmware target '{target.name}': {sorted(overlap)} are also shared pins"
+                )
+            if len(own) != len(target.pins):
+                raise ValueError(
+                    f"firmware target '{target.name}': a pin is declared more than once"
+                )
+        return self
+
+    def pins_for(self, target: str) -> list[FirmwarePin]:
+        """The shared pins plus the named target's own, in declaration order.
+
+        Raises:
+            ValueError: When no target carries that name.
+        """
+        for candidate in self.targets:
+            if candidate.name == target:
+                return [*(self.shared_pins or []), *candidate.pins]
+        declared = ", ".join(candidate.name for candidate in self.targets)
+        raise ValueError(f"no firmware target named {target!r}; declared: {declared}")
 
 
 class SmdPasteAperture(SpecModel):
@@ -3238,6 +3386,13 @@ class ProjectSpec(SpecModel):
             "Issue #10812: plated through-hole pads declared to have no inserted "
             "component lead or wire (e.g. bare probe-only test points), with an "
             "auditable source."
+        ),
+    )
+    firmware: FirmwareDeclarations | None = Field(
+        default=None,
+        description=(
+            "Issue #11159: pin expectations of each named firmware target, checked "
+            "against the schematic and the board by `kct validate --firmware-target`."
         ),
     )
     progress: Progress | None = Field(default=None, description="Progress tracking")
