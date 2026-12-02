@@ -25291,13 +25291,11 @@ def _budget_retry_argv(
     actions = parser._option_string_actions  # argparse's own option table
     long_opts = [o for o in actions if o.startswith("--")]
 
-    def _resolve(tok: str):
-        """(dest, takes_value, inline_value, short_cluster_rest) for an option token.
+    def _resolve(tok: str) -> tuple[str, bool, str | None, str] | None:
+        """Return the destination, value arity, inline value and option spelling.
 
-        Resolution mirrors argparse: exact match, a unique ``--long`` prefix
-        (``--export-failed`` is ``--export-failed-nets``), ``--opt=value`` and
-        an attached short value (``-oout.kicad_pcb``).  ``None`` for anything
-        that is not a recognised option (positional, value, unknown flag).
+        The spelling includes any leading short flags, or the separator in
+        ``--option=value``, so swapping an inline value preserves the options.
         """
         if tok.startswith("--"):
             name, eq, val = tok.partition("=")
@@ -25307,14 +25305,17 @@ def _budget_retry_argv(
                 action = hits.pop() if len(hits) == 1 else None
             if action is None:
                 return None
-            return action.dest, action.nargs != 0, (val if eq else None), None
-        if tok.startswith("-") and len(tok) > 1:
-            action = actions.get(tok[:2])
-            if action is None:
-                return None
-            if action.nargs == 0:
-                return None if len(tok) > 2 else (action.dest, False, None, None)
-            return action.dest, True, (tok[2:] if len(tok) > 2 else None), None
+            return action.dest, action.nargs != 0, (val if eq else None), name + eq
+        if tok.startswith("-"):
+            # argparse groups flags until the first option that takes a value.
+            # In -qvoPATH, -q and -v are flags and PATH belongs to -o.
+            for end, flag in enumerate(tok[1:], start=2):
+                action = actions.get("-" + flag)
+                if action is None:
+                    return None
+                takes_value = action.nargs != 0
+                if takes_value or end == len(tok):
+                    return action.dest, takes_value, tok[end:] or None, tok[:end]
         return None
 
     delimiter = base.index("--") if "--" in base else len(base)
@@ -25342,13 +25343,15 @@ def _budget_retry_argv(
             # ``pcb`` is the parser's only positional, so the first
             # non-option token is the input board.
             if pcb is not None and not pcb_set:
-                out.append(str(pcb))
+                # Path("./-board") loses the ./ that keeps it positional here.
+                written = str(pcb)
+                out.append(os.path.join(os.curdir, written) if written.startswith("-") else written)
                 pcb_set = True
             else:
                 out.append(tok)
             i += 1
             continue
-        dest, takes_value, inline, _ = res
+        dest, takes_value, inline, spelling = res
         consumed = 1
         value = inline
         if takes_value and inline is None:
@@ -25359,9 +25362,7 @@ def _budget_retry_argv(
             """The operator's own spelling of this option, value swapped."""
             if inline is None:
                 return [tok, new_value]
-            if tok.startswith("--"):
-                return [f"{tok.partition('=')[0]}={new_value}"]
-            return [f"{tok[:2]}{new_value}"]
+            return [spelling + new_value]
 
         if dest == "grid" and grid_mm is not None:
             out.extend(_respell(f"{grid_mm:g}"))

@@ -449,6 +449,38 @@ def test_retry_argv_reads_the_written_board_and_keeps_extra_options_before_the_d
     ]
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["-qo", "out", "--seed", "42", "--", "in"],
+        ["-qvoout", "in", "--seed=42"],
+        ["-vv", "-q", "in", "-o", "out"],
+        ["in", "-vq", "-oout"],
+        ["-qv", "-o", "out", "--", "-in"],
+        ["in", "-qo./-first-pass"],
+    ],
+)
+@pytest.mark.parametrize("local", [True, False], ids=["local", "replay"])
+def test_retry_argv_preserves_grouped_short_options(argv, local):
+    parser = route_cmd._route_parser()
+    outer = parser.parse_args(argv)
+    staged = Path("staged")
+    written = Path(outer.output)
+    retry = _budget_retry_argv(
+        argv,
+        None,
+        staged,
+        pcb=written if local else None,
+        extra=["--nets", "A,B"] if local else None,
+    )
+    expected = vars(outer) | {"pcb": written if local else Path(outer.pcb), "output": str(staged)}
+    inner = parser.parse_args(retry)
+    if local:
+        expected["nets"] = "A,B"
+    assert vars(inner) | {"pcb": Path(inner.pcb)} == expected
+    assert ("--" in retry) == ("--" in argv)
+
+
 def test_open_signal_nets_is_the_completion_pass_probe(monkeypatch, tmp_path, _no_open_signal_nets):
     """Unrouted nets included, ``--complete-exclude-nets`` and placement-invalid
     nets excluded, and an unreadable report is ``None`` (unknown), never a
