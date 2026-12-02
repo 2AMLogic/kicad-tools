@@ -22,6 +22,19 @@ from kicad_tools.router.access_ripup import (
 )
 
 from .test_relief_cycle_6363 import VICTIM, _fixture
+from .test_via_blocked_drained_repeat_8486 import (
+    FOREIGN as _VIA_FOREIGN,
+)
+from .test_via_blocked_drained_repeat_8486 import (
+    _flip_an_irrelevant_cell,
+    _tree_cells,
+)
+from .test_via_blocked_drained_repeat_8486 import (
+    _pads as _via_pads,
+)
+from .test_via_blocked_drained_repeat_8486 import (
+    _pathfinder as _via_pathfinder,
+)
 
 SEAL = ("seal", ((("Q1", "2"),), ("/GATE", "Q1.1", "Q1.3")))
 OTHER = ("seal", ((("Q1", "2"),), ("Q1.1", "Q1.3")))
@@ -1231,11 +1244,19 @@ def test_an_irrelevant_copper_accretion_keeps_the_partial_backoff():
 
 
 @pytest.mark.requires_router_cpp
-def test_negotiated_entry_point_backs_off_the_partial_net_and_keeps_its_pads():
+def test_negotiated_entry_point_backs_off_the_partial_net_and_keeps_its_pads(monkeypatch):
     """The issue's public reproduction, end to end: the normal negotiated entry
     point on the three-pad board assigns the partial net's ordinary reroutes a
-    backing-off budget and never drops its connected pads."""
+    backing-off budget and never drops its connected pads.
+
+    December 2026 scope: the sealed pair's exact repeat -- the same request on
+    a byte-identical grid -- is the one repeated native search the measured run
+    still paid; it is now replayed, and the run's connected pads are the same.
+    """
+    _repeat_skips_on(monkeypatch)
     router = _three_pad_board(gap=False)
+    cpp = router.router
+    cpp.enable_per_call_timing(True)
     caps = []
     orig = router._route_net_negotiated
 
@@ -1258,6 +1279,18 @@ def test_negotiated_entry_point_backs_off_the_partial_net_and_keeps_its_pads():
     net1 = [r for r in routes if r.net == 1]
     assert net1, "the partial net must keep its copper"
     assert _net_pad_pairs(router, 1, net1), "connected pads were lost"
+
+    sealed = [r for r in cpp.get_and_clear_per_call_timings() if r["net"] == 1]
+    searched = [r for r in sealed if r["searches"]]
+    replays = [r for r in sealed if "drained_repeat" in r]
+    assert replays, "the sealed pair's exact repeat was searched again"
+    for replay in replays:
+        assert (replay["start_pad"], replay["end_pad"]) == ("AUX.1", "U1.2")
+        assert replay["drained_repeat"]["failure_reason"] == "no_path"
+        assert replay["python_fallback"]["action"] == "skipped_proven_unreachable"
+    assert cpp.fallback_stats["native_drained_skips"] == len(replays)
+    # Every other net-1 call was a distinct request or a changed grid.
+    assert all(r["succeeded"] or r["searches"][-1]["failure_reason"] == "no_path" for r in searched)
 
 
 # --- remote copper outside the reachable search space (November 2026) --------
@@ -1898,3 +1931,334 @@ def test_removing_a_drill_restores_the_budget_only_within_its_search_reach(remov
         assert run.call_args.kwargs["per_net_timeout"] == (
             30.0 if remove_near else KNOWN_FAILURE_BACKOFF_FLOOR_S
         )
+
+
+# --- the same native request is not re-drained on an unchanged grid (December 2026) ---
+#
+# Measured on the public three-pad control (``route_all_negotiated``, 30 s cap,
+# 5 iterations): 19 native searches, of which 4 repeat an identical request on
+# a byte-identical grid (``_py_grid_state_stamp``).  Three are ~8 ms successful
+# re-searches of a connected pair whose copper differs with the iteration's
+# cost knobs, so they are left alone; the fourth is the sealed pair re-draining
+# its open set (0.285 s, 49,793 expansions).  That native drain had no memo:
+# #6098 / #8370 skip only the Python fallback behind it.  A DRAINED start-side
+# verdict (open set exhausted) is the search's own answer -- independent of the
+# cost knobs the stamp leaves out and of machine load -- so the identical
+# request on the identical grid replays it.  The hand-off is what the search
+# would have produced, so every Python-side memo and recovery keeps its say.
+
+
+def _native_launches(cpp):
+    """Count native search launches: every ``_run_fresh_search`` syncs the
+    pairwise domains first, so that call is one launch."""
+    return patch.object(
+        cpp, "_sync_pairwise_domains_to_cpp", wraps=cpp._sync_pairwise_domains_to_cpp
+    )
+
+
+def _repeat_skips_on(monkeypatch):
+    monkeypatch.delenv("KICAD_ROUTER_SKIP_REPEAT_FALLBACK", raising=False)
+    monkeypatch.delenv("KICAD_ROUTER_SKIP_PROVEN_FALLBACK", raising=False)
+
+
+def _drain_once(pathfinder) -> dict | None:
+    """One real native via-verdict drain; its trace record, or ``None`` untraced."""
+    assert pathfinder.route(*_via_pads(), per_net_timeout=30.0) is None
+    records = pathfinder.get_and_clear_per_call_timings()
+    if not records:
+        return None
+    (first,) = records
+    assert [s["failure_reason"] for s in first["searches"]] == ["via_via_blocked"]
+    return first
+
+
+@pytest.mark.requires_router_cpp
+def test_the_same_drained_request_on_an_unchanged_grid_is_not_searched_again(monkeypatch):
+    """The core policy on the public via-verdict grid: one real native drain,
+    then the identical request on the identical grid launches no search."""
+    _repeat_skips_on(monkeypatch)
+    pathfinder = _via_pathfinder()
+    first = _drain_once(pathfinder)
+    assert first["python_fallback"]["outcome"] == "drained"
+    with _native_launches(pathfinder) as launch:
+        assert pathfinder.route(*_via_pads(), per_net_timeout=30.0) is None
+    assert launch.call_count == 0  # the avoided work
+    (repeat,) = pathfinder.get_and_clear_per_call_timings()
+    assert repeat["searches"] == []
+    replay = repeat["drained_repeat"]
+    assert replay["failure_reason"] == "via_via_blocked"
+    assert replay["recorded_expansions"] == first["searches"][0]["expansions"]
+    assert abs(replay["recorded_elapsed"] - first["searches"][0]["elapsed"]) < 0.05
+    # The hand-off is what the search would have produced: the #6098 proof.
+    assert repeat["python_fallback"]["action"] == "skipped_proven_unreachable"
+    stats = pathfinder.fallback_stats
+    assert stats["native_drained_skips"] == 1
+    assert stats["native_drained_seconds_saved"] == pytest.approx(replay["recorded_elapsed"])
+
+
+@pytest.mark.requires_router_cpp
+def test_a_changed_grid_runs_the_native_search_again(monkeypatch):
+    """Only the identical passability state replays: churn misses, as before."""
+    _repeat_skips_on(monkeypatch)
+    pathfinder = _via_pathfinder()
+    _drain_once(pathfinder)
+    _flip_an_irrelevant_cell(pathfinder)  # churns the stamp only
+    with _native_launches(pathfinder) as launch:
+        assert pathfinder.route(*_via_pads(), per_net_timeout=30.0) is None
+    assert launch.call_count == 1
+    (repeat,) = pathfinder.get_and_clear_per_call_timings()
+    assert "drained_repeat" not in repeat
+    assert [s["failure_reason"] for s in repeat["searches"]] == ["via_via_blocked"]
+    assert repeat["python_fallback"]["action"] == "skipped_drained_repeat"  # #8370, as before
+    assert pathfinder.fallback_stats["native_drained_skips"] == 0
+
+
+@pytest.mark.requires_router_cpp
+def test_ripping_up_the_blocker_opens_the_connection_with_the_same_copper(monkeypatch):
+    """Recovery control: a real copper change misses the memo, and the native
+    search connects with exactly the copper the opt-out arm produces."""
+    copper = []
+    for opt_out in (True, False):
+        if opt_out:
+            monkeypatch.setenv("KICAD_ROUTER_SKIP_REPEAT_FALLBACK", "0")
+        else:
+            _repeat_skips_on(monkeypatch)
+        pathfinder = _via_pathfinder()
+        _drain_once(pathfinder)
+        grid = pathfinder._grid._py_grid
+        grid.unmark_route(next(r for r in grid.routes if r.net == _VIA_FOREIGN))
+        with _native_launches(pathfinder) as launch:
+            route = pathfinder.route(*_via_pads(), per_net_timeout=30.0)
+        assert launch.call_count >= 1  # searched, never replayed
+        assert route is not None and route.vias, "the connection needs, and now gets, a via"
+        copper.append(
+            (
+                [(s.x1, s.y1, s.x2, s.y2, s.width, s.layer) for s in route.segments],
+                [(v.x, v.y, v.diameter, v.layers) for v in route.vias],
+            )
+        )
+        (opened,) = pathfinder.get_and_clear_per_call_timings()
+        assert "python_fallback" not in opened
+        assert pathfinder.fallback_stats["native_drained_skips"] == 0
+    assert copper[0] == copper[1]
+
+
+@pytest.mark.requires_router_cpp
+def test_a_tree_goal_keeps_its_full_python_fallback_after_a_replayed_drain(monkeypatch):
+    """The maintainer's retained control under the memo.  The native search
+    never sees Steiner goals, so the tree-goal call's native search is the
+    identical drained request and is replayed; its Python fallback -- a
+    different request -- still runs at the full budget and routes."""
+    _repeat_skips_on(monkeypatch)
+    pathfinder = _via_pathfinder()
+    _drain_once(pathfinder)
+    with _native_launches(pathfinder) as launch:
+        route = pathfinder.route(*_via_pads(), per_net_timeout=30.0, extra_goal_cells=_tree_cells())
+    assert launch.call_count == 0
+    assert route is not None and route.vias == []
+    (tree,) = pathfinder.get_and_clear_per_call_timings()
+    assert tree["searches"] == []
+    assert tree["drained_repeat"]["failure_reason"] == "via_via_blocked"
+    assert tree["python_fallback"]["request"] == "changed_request"
+    assert tree["python_fallback"]["action"] == "ran"
+    assert tree["python_fallback"]["outcome"] == "found"
+    assert tree["python_fallback"]["reduced_budget"] is False
+    assert tree["python_fallback"]["budget_s"] == pytest.approx(30.0, abs=0.5)
+
+
+@pytest.mark.requires_router_cpp
+def test_reset_fallback_for_net_restores_the_native_search(monkeypatch):
+    """The negotiated valve: a witness change / periodic re-probe buys a real
+    native attempt, not a replay."""
+    _repeat_skips_on(monkeypatch)
+    pathfinder = _via_pathfinder()
+    _drain_once(pathfinder)
+    pathfinder.reset_fallback_for_net(1)
+    assert pathfinder._native_drained == {}
+    with _native_launches(pathfinder) as launch:
+        assert pathfinder.route(*_via_pads(), per_net_timeout=30.0) is None
+    assert launch.call_count == 1
+    assert pathfinder.fallback_stats["native_drained_skips"] == 0
+    pathfinder.get_and_clear_per_call_timings()
+
+
+@pytest.mark.requires_router_cpp
+def test_relief_mode_never_records_or_replays_a_drain(monkeypatch):
+    """Relief probes stress the search; they always run and record nothing."""
+    _repeat_skips_on(monkeypatch)
+    pathfinder = _via_pathfinder()
+    pathfinder.set_relief_mode(True)
+    with _native_launches(pathfinder) as launch:
+        assert pathfinder.route(*_via_pads(), per_net_timeout=30.0) is None
+        assert pathfinder.route(*_via_pads(), per_net_timeout=30.0) is None
+    assert launch.call_count == 2
+    assert pathfinder._native_drained == {}
+    assert pathfinder.fallback_stats["native_drained_skips"] == 0
+    pathfinder.get_and_clear_per_call_timings()
+
+
+@pytest.mark.requires_router_cpp
+def test_opt_out_env_restores_the_repeat_native_search(monkeypatch):
+    _repeat_skips_on(monkeypatch)
+    monkeypatch.setenv("KICAD_ROUTER_SKIP_REPEAT_FALLBACK", "0")
+    pathfinder = _via_pathfinder()
+    _drain_once(pathfinder)
+    with _native_launches(pathfinder) as launch:
+        assert pathfinder.route(*_via_pads(), per_net_timeout=30.0) is None
+    assert launch.call_count == 1
+    assert pathfinder.fallback_stats["native_drained_skips"] == 0
+    pathfinder.get_and_clear_per_call_timings()
+
+
+@pytest.mark.requires_router_cpp
+@pytest.mark.parametrize(
+    ("reason", "recorded"),
+    [
+        ("FAILURE_NO_PATH", True),
+        ("FAILURE_PAIRWISE_BLOCKED", True),
+        ("FAILURE_VIA_VIA_BLOCKED", True),
+        ("FAILURE_TIMEOUT", False),
+        ("FAILURE_ITERATION_LIMIT", False),
+        ("FAILURE_NONE", False),
+    ],
+)
+def test_only_a_drained_open_set_is_recorded_as_a_proof(reason, recorded):
+    """A wall-clock stop or the memory backstop is a budget artifact, not a
+    verdict on reachability: neither is replayed."""
+    from kicad_tools.router.cpp_backend import router_cpp
+
+    pathfinder = _via_pathfinder()
+    start, end = _via_pads()
+    pathfinder._note_native_drained(
+        start,
+        end,
+        net_class=None,
+        negotiated_mode=False,
+        start_layers=None,
+        end_layers=None,
+        result=SimpleNamespace(
+            failure_reason=getattr(router_cpp, reason),
+            blocking_via_net=0,
+            failure_x=0.0,
+            failure_y=0.0,
+        ),
+        elapsed=0.1,
+    )
+    assert bool(pathfinder._native_drained) is recorded
+
+
+@pytest.mark.requires_router_cpp
+def test_a_wall_clock_stop_is_not_replayed(monkeypatch):
+    """Drained vs deadline on the native side.  A search the per-net deadline
+    ended is no verdict on reachability: a board with only such stops never
+    replays.  A drain is: the same request at a smaller budget on the same
+    grid replays, because less time cannot turn a drained search into a route
+    (the #10544 timeout record, by contrast, needs its budget re-earned)."""
+    _repeat_skips_on(monkeypatch)
+    pads_by_board = []
+    for _ in range(2):
+        board = _three_pad_board(gap=False)
+        board.router.enable_per_call_timing(True)
+        pads = [board.pads[k] for k in board.nets[1] if k in board.pads]
+        start = next(p for p in pads if (round(p.x, 3), round(p.y, 3)) == (5.0, 13.5))
+        end = next(p for p in pads if (round(p.x, 3), round(p.y, 3)) == (24.0, 14.0))
+        pads_by_board.append((board.router, start, end))
+    (drained_board, start, end), (clock_board, _, _) = pads_by_board
+
+    # Native verdicts only: the fallback's own drain is not what is under test.
+    with patch("kicad_tools.router.pathfinder.Router.route", return_value=None):
+        assert drained_board.route(start, end, negotiated_mode=True, per_net_timeout=30.0) is None
+        (drained,) = drained_board.get_and_clear_per_call_timings()
+        assert [s["failure_reason"] for s in drained["searches"]] == ["no_path"]
+        stop = 0.6 * drained["searches"][0]["elapsed"]  # too short for that drain
+
+        with _native_launches(clock_board) as launch:
+            assert clock_board.route(start, end, negotiated_mode=True, per_net_timeout=stop) is None
+            assert clock_board.route(start, end, negotiated_mode=True, per_net_timeout=stop) is None
+        # Each call ran its start-side search to the clock (the #10544 goal-side
+        # probe may precede the second one).
+        assert launch.call_count >= 2
+        first, second = clock_board.get_and_clear_per_call_timings()
+        for record in (first, second):
+            assert record["searches"][-1]["failure_reason"] == "timeout"
+            assert "drained_repeat" not in record
+        assert clock_board._native_drained == {}
+        assert clock_board.fallback_stats["native_drained_skips"] == 0
+
+        with _native_launches(drained_board) as launch:
+            assert (
+                drained_board.route(start, end, negotiated_mode=True, per_net_timeout=stop) is None
+            )
+        assert launch.call_count == 0
+        (replay,) = drained_board.get_and_clear_per_call_timings()
+        assert replay["searches"] == []
+        assert replay["drained_repeat"]["failure_reason"] == "no_path"
+        assert "python_fallback" in replay  # handed off, as the drain would have
+
+
+@pytest.mark.requires_router_cpp
+def test_a_request_drained_on_alternating_grid_states_replays_on_each(monkeypatch):
+    """The public control's actual shape: the sealed pair is re-presented on
+    two alternating grid states (the ordinary reroute and the targeted fallback
+    each leave the net's own copper differently), so one slot per request
+    would have forgotten the first state's proof by the time it returned."""
+    _repeat_skips_on(monkeypatch)
+    pathfinder = _via_pathfinder()
+    _drain_once(pathfinder)  # state A
+    _flip_an_irrelevant_cell(pathfinder)
+    _drain_once(pathfinder)  # state B
+    for _ in range(2):
+        _flip_an_irrelevant_cell(pathfinder)  # back to A, then to B again
+        with _native_launches(pathfinder) as launch:
+            assert pathfinder.route(*_via_pads(), per_net_timeout=30.0) is None
+        assert launch.call_count == 0
+        (replay,) = pathfinder.get_and_clear_per_call_timings()
+        assert replay["drained_repeat"]["failure_reason"] == "via_via_blocked"
+    assert pathfinder.fallback_stats["native_drained_skips"] == 2
+    (verdicts,) = pathfinder._native_drained.values()
+    assert len(verdicts) == 2
+
+
+@pytest.mark.requires_router_cpp
+def test_the_memo_keeps_a_bounded_number_of_grid_states_per_request():
+    """Oldest state first: a request seen on many grids cannot grow without bound."""
+    from kicad_tools.router.cpp_backend import NATIVE_DRAINED_STAMPS_PER_REQUEST, router_cpp
+
+    pathfinder = _via_pathfinder()
+    start, end = _via_pads()
+    key = pathfinder._native_request_key(start, end, net_class=None, negotiated_mode=False)
+    pathfinder._native_drained[key] = {
+        ("old", i): (0, 0, 0.0, 0.0, 0, 0.0) for i in range(NATIVE_DRAINED_STAMPS_PER_REQUEST)
+    }
+    pathfinder._note_native_drained(
+        start,
+        end,
+        net_class=None,
+        negotiated_mode=False,
+        result=SimpleNamespace(
+            failure_reason=router_cpp.FAILURE_NO_PATH,
+            blocking_via_net=0,
+            failure_x=0.0,
+            failure_y=0.0,
+        ),
+        elapsed=0.1,
+    )
+    verdicts = pathfinder._native_drained[key]
+    assert len(verdicts) == NATIVE_DRAINED_STAMPS_PER_REQUEST
+    assert ("old", 0) not in verdicts
+    assert ("old", 1) in verdicts
+
+
+@pytest.mark.requires_router_cpp
+def test_tracing_does_not_change_the_replay(monkeypatch):
+    """The trace observes the replay; it never steers it."""
+    _repeat_skips_on(monkeypatch)
+    results = []
+    for traced in (False, True):
+        pathfinder = _via_pathfinder(traced=traced)
+        _drain_once(pathfinder)
+        with _native_launches(pathfinder) as launch:
+            assert pathfinder.route(*_via_pads(), per_net_timeout=30.0) is None
+        assert launch.call_count == 0
+        results.append(pathfinder.fallback_stats["native_drained_skips"])
+    assert results == [1, 1]

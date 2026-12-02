@@ -73,6 +73,12 @@ STAGE_FALLBACK_BUDGET_FRACTION: float = 0.15
 REVERSE_PROBE_FRACTION: float = 0.10
 REVERSE_PROBE_MAX_S: float = 5.0
 
+# Issue #8486 (December 2026): drained-verdict memo, per native request.  The
+# negotiated loop re-presents a sealed request on a handful of alternating grid
+# states, so each request keeps its last ``NATIVE_DRAINED_STAMPS_PER_REQUEST``
+# drained verdicts by grid state stamp; an older one is dropped first.
+NATIVE_DRAINED_STAMPS_PER_REQUEST: int = 8
+
 # Required C++ binding-surface version (Issue #2501).
 #
 # This MUST match ``ROUTER_CPP_BUILD_VERSION`` in
@@ -1834,6 +1840,26 @@ class CppPathfinder:
         self._native_reverse_probes: int = 0
         self._native_reverse_proofs: int = 0
         self._native_reverse_seconds_saved: float = 0.0
+        # Issue #8486 (December 2026): pad-pair requests whose start-side
+        # native search DRAINED its open set -- ``FAILURE_NO_PATH``,
+        # ``FAILURE_PAIRWISE_BLOCKED`` or ``FAILURE_VIA_VIA_BLOCKED``, the
+        # search's own verdict, as opposed to a wall-clock or memory-backstop
+        # stop.  Key: :meth:`_native_request_key`; value: the drained verdicts
+        # by grid state stamp (:meth:`_py_grid_state_stamp`), each
+        # ``(failure code, blocking via net, failure x, failure y, expansions,
+        # seconds)``, all taken after that search.  Several stamps are kept
+        # per request because the negotiated loop re-presents a sealed request
+        # on alternating grid states (the ordinary reroute and the targeted
+        # fallback each leave the net's own copper differently); each stamp is
+        # an independent proof.  The same request on the same passability
+        # content can only drain the same way (the cost knobs the stamp leaves
+        # out reorder a drained search but cannot change which cells it
+        # reaches), so the repeat replays the verdict and hands off exactly as
+        # the search would have.  A changed grid misses it;
+        # :meth:`reset_fallback_for_net` drops it.
+        self._native_drained: dict[tuple, dict[tuple, tuple]] = {}
+        self._native_drained_skips: int = 0
+        self._native_drained_seconds_saved: float = 0.0
         # Issue #6329: nets whose search was ended by a per-net WALL-CLOCK
         # deadline while the tuned per-net iteration cap was active (i.e.
         # under ``--deterministic-budget``).  Net name -> what bound.  Each
@@ -2219,6 +2245,12 @@ class CppPathfinder:
         ``reverse_probe`` set, with the attempt's ``reverse_probe`` dict
         naming its ``budget_s`` and ``outcome`` (``proved`` / ``connected`` /
         ``timeout`` / ``iteration_limit`` / ``stopped``).
+
+        Issue #8486 (December 2026): a call whose start-side search was
+        replayed from the drained-verdict memo (:meth:`_native_drained_repeat`)
+        has an empty ``searches`` and carries ``drained_repeat``: the replayed
+        ``failure_reason`` token and the recorded search's
+        ``recorded_expansions`` and ``recorded_elapsed``.
 
         Returns:
             The list of timing records since the last drain (or since
@@ -3307,6 +3339,63 @@ class CppPathfinder:
             if pending_routable is not None:
                 saved_routable_layers = list(self._routable_layers)
                 self.set_routable_layers(pending_routable)
+            # Issue #8486 (December 2026): a request whose start-side search
+            # drained this exact passability state replays that verdict
+            # instead of searching (``None``: nothing on record).  Evaluated
+            # after ``pending_routable`` so the key sees this call's active
+            # layers.  The hand-off is the one the drained search produced, so
+            # the #6098 / #8370 / #8485 fallback rules keep their say, and a
+            # tree-goal call -- whose native search is this same request, the
+            # native search never seeing Steiner goals -- still gets its full
+            # Python fallback.
+            replay = self._native_drained_repeat(
+                start,
+                end,
+                net_class=net_class,
+                negotiated_mode=negotiated_mode,
+                start_layers=start_layers,
+                end_layers=end_layers,
+            )
+            if replay is not None:
+                _stamp, (_reason, _blocking, _fx, _fy, _expansions, _elapsed) = replay
+                self._native_drained_skips += 1
+                self._native_drained_seconds_saved += _elapsed
+                verdict = SimpleNamespace(
+                    failure_reason=_reason, blocking_via_net=_blocking, failure_x=_fx, failure_y=_fy
+                )
+                logger.debug(
+                    "Net %s: the start-side search already drained its open set for this "
+                    "request on an unchanged grid; replaying its verdict (%s) without "
+                    "searching (issue #8486)",
+                    start.net_name,
+                    self._describe_cpp_failure(verdict),
+                )
+                if diag is not None:
+                    diag["drained_repeat"] = {
+                        "failure_reason": _failure_reason_token(verdict),
+                        "recorded_expansions": _expansions,
+                        "recorded_elapsed": _elapsed,
+                    }
+                # The same diagnostics the drained search left behind, for the
+                # negotiated strategy's targeted rip-up (``iterations`` too:
+                # the extension's counter still holds an earlier search's).
+                self._capture_failure_info(verdict)
+                if self._last_failure_info is not None:
+                    self._last_failure_info["iterations"] = _expansions
+                return self._try_python_fallback(
+                    start,
+                    end,
+                    net_class=net_class,
+                    negotiated_mode=negotiated_mode,
+                    present_cost_factor=present_cost_factor,
+                    weight=weight,
+                    per_net_timeout=per_net_timeout,
+                    extra_goal_cells=extra_goal_cells,
+                    deadline=route_deadline,
+                    reason=self._describe_cpp_failure(verdict),
+                    cpp_failure_reason=_reason,
+                    passability_stamp=_stamp,
+                )
             # Issue #8486: a direct request that already ended on this deadline
             # on an unchanged grid gets a goal-side probe before its next
             # start-side search (``None``: no probe).  Evaluated after
@@ -3385,6 +3474,9 @@ class CppPathfinder:
                     else 0.0
                 )
                 route_deadline = time.monotonic() + timeout_seconds if timeout_seconds > 0 else None
+            # Issue #8486: the start-side flow's wall time, kept with its drained
+            # verdict so a replay can report what it did not spend.
+            _start_search_t0 = time.monotonic()
             result = _run_fresh_search(timeout_seconds, self._effective_search_iterations)
             # Issue #9696: Python's band-relaxed wrapper returns a deadline-hit
             # search as-is (``last_route_deadline_hit``), so the two backends
@@ -3439,6 +3531,19 @@ class CppPathfinder:
                 # strategy can target rip-up at that net rather than a
                 # blanket retry.  We capture even when the Python fallback
                 # also fails, since the cpp diagnostic is still actionable.
+                # Issue #8486: the fresh search's own drained verdict is also
+                # what an identical repeat on this grid replays; its stamp is
+                # the hand-off's too (the grid does not change in between).
+                _drained_stamp = self._note_native_drained(
+                    start,
+                    end,
+                    net_class=net_class,
+                    negotiated_mode=negotiated_mode,
+                    start_layers=start_layers,
+                    end_layers=end_layers,
+                    result=result,
+                    elapsed=time.monotonic() - _start_search_t0,
+                )
                 self._note_native_outcome(
                     start,
                     end,
@@ -3462,6 +3567,7 @@ class CppPathfinder:
                     deadline=route_deadline,
                     reason=self._describe_cpp_failure(result),
                     cpp_failure_reason=getattr(result, "failure_reason", None),
+                    passability_stamp=_drained_stamp,
                 )
 
             # Issue #5599: per-attempt instrumentation for the post-route
@@ -4943,6 +5049,7 @@ class CppPathfinder:
         deadline: float | None = None,
         reason: str = "unknown",
         cpp_failure_reason: int | None = None,
+        passability_stamp: tuple | None = None,
     ) -> Route | None:
         """Attempt to route using the Python pathfinder as a fallback.
 
@@ -4994,6 +5101,13 @@ class CppPathfinder:
                 prevents.  When the iteration limit is the 12M MEMORY backstop
                 (no tuned cap) the fallback still runs.  ``None`` (the default)
                 preserves pre-#3876 behavior.
+            passability_stamp: Issue #8486: the grid state stamp
+                (:meth:`_py_grid_state_stamp`) the caller just took of the grid
+                this hand-off reads -- the native drained-verdict memo's.  It is
+                reused for the #6098 proof and the trace instead of scanning the
+                grid a second time; the grid does not change in between, and
+                ``route`` does not mutate it.  ``None`` (the default) scans as
+                before.
 
         Returns:
             Route object if fallback succeeds, None if also fails (or the
@@ -5193,7 +5307,16 @@ class CppPathfinder:
         )
         _memo_key = _pair_key if _memo_enabled else None
         _proof = self._python_unreachable.get(_memo_key) if _memo_key is not None else None
-        _proof_stamp = self._py_grid_state_stamp(py_grid) if _proof is not None else None
+        # Issue #8486: reuse the stamp the native drained-verdict memo just took
+        # of this grid (nothing changes it before the search) instead of scanning
+        # again; it then also serves the trace below.
+        _proof_stamp = (
+            passability_stamp
+            if passability_stamp is not None
+            else self._py_grid_state_stamp(py_grid)
+            if _proof is not None
+            else None
+        )
         if _proof is not None and _proof[0] == _proof_stamp:
             self._python_fallback_proven_skips += 1
             self._python_fallback_seconds_saved += _proof[1]
@@ -5519,7 +5642,11 @@ class CppPathfinder:
             and _memo_key is not None
             and getattr(self._py_router, "last_route_exhausted", False) is True
         ):
-            _proof_stamp = self._py_grid_state_stamp(py_grid)
+            _proof_stamp = (
+                passability_stamp
+                if passability_stamp is not None
+                else self._py_grid_state_stamp(py_grid)
+            )
             self._python_unreachable[_memo_key] = (_proof_stamp, dt)
 
         # A diagnostic-only scan runs after the search so it cannot consume its deadline.
@@ -5720,6 +5847,7 @@ class CppPathfinder:
             self._python_drained_nets,
             self._resume_clearance_exhaustions,
             self._native_timed_out,
+            self._native_drained,
         ):
             for key in [pair for pair in failures if pair[0] == net]:
                 del failures[key]
@@ -5937,6 +6065,105 @@ class CppPathfinder:
                 ),
                 None,
             )
+
+    def _note_native_drained(
+        self,
+        start: Pad,
+        end: Pad,
+        *,
+        net_class: NetClassRouting | None,
+        negotiated_mode: bool,
+        result: router_cpp.RouteResult,
+        elapsed: float,
+        start_layers: list[int] | None = None,
+        end_layers: list[int] | None = None,
+    ) -> tuple | None:
+        """Remember a fresh start-side search that drained; any other end is no verdict (#8486).
+
+        Only the open-set-exhausted codes (``NO_PATH`` and its via / pairwise
+        refinements) say anything about reachability.  A wall-clock stop, the
+        memory backstop and a resumed search's drain after rejected goal cells
+        do not, and are never recorded.  Never in relief-probe mode.  Returns
+        the grid state stamp it recorded under, for the Python hand-off to
+        reuse (the grid does not change between the two), or ``None``.
+        """
+        if self._relief_mode or router_cpp is None:
+            return None
+        reason = int(getattr(result, "failure_reason", router_cpp.FAILURE_NONE))
+        if reason not in (
+            int(router_cpp.FAILURE_NO_PATH),
+            int(router_cpp.FAILURE_PAIRWISE_BLOCKED),
+            int(router_cpp.FAILURE_VIA_VIA_BLOCKED),
+        ):
+            return None
+        py_grid = self._grid._py_grid
+        if py_grid is None:
+            return None
+        key = self._native_request_key(
+            start,
+            end,
+            net_class=net_class,
+            negotiated_mode=negotiated_mode,
+            start_layers=start_layers,
+            end_layers=end_layers,
+        )
+        stamp = self._py_grid_state_stamp(py_grid)
+        verdicts = self._native_drained.setdefault(key, {})
+        verdicts[stamp] = (
+            reason,
+            int(getattr(result, "blocking_via_net", 0)),
+            float(getattr(result, "failure_x", 0.0)),
+            float(getattr(result, "failure_y", 0.0)),
+            int(getattr(self._impl, "iterations", 0)),
+            float(elapsed),
+        )
+        while len(verdicts) > NATIVE_DRAINED_STAMPS_PER_REQUEST:
+            verdicts.pop(next(iter(verdicts)))
+        return stamp
+
+    def _native_drained_repeat(
+        self,
+        start: Pad,
+        end: Pad,
+        *,
+        net_class: NetClassRouting | None,
+        negotiated_mode: bool,
+        start_layers: list[int] | None = None,
+        end_layers: list[int] | None = None,
+    ) -> tuple | None:
+        """The drained verdict this request earned on this exact grid, or ``None`` (#8486).
+
+        Returns ``(grid state stamp, verdict)``.  The request key and the grid
+        passability content (:meth:`_py_grid_state_stamp`) must both match what
+        a recorded search saw; anything else is a distinct request or a changed
+        grid and searches as before.  The stamp is only computed once a record
+        exists for the key, so first attempts and healthy nets pay a dict
+        lookup.  Never a relief probe.  Opt out with
+        ``KICAD_ROUTER_SKIP_REPEAT_FALLBACK=0``.
+        """
+        if not self._native_drained or self._relief_mode:
+            return None
+        if os.environ.get("KICAD_ROUTER_SKIP_REPEAT_FALLBACK", "1").strip() == "0":
+            return None
+        key = self._native_request_key(
+            start,
+            end,
+            net_class=net_class,
+            negotiated_mode=negotiated_mode,
+            start_layers=start_layers,
+            end_layers=end_layers,
+        )
+        verdicts = self._native_drained.get(key)
+        if not verdicts:
+            return None
+        py_grid = self._grid._py_grid
+        if py_grid is None:
+            return None
+        stamp = self._py_grid_state_stamp(py_grid)
+        verdict = verdicts.get(stamp)
+        if verdict is None:
+            return None
+        return stamp, verdict
 
     def _python_unreachable_key(
         self,
@@ -6267,6 +6494,8 @@ class CppPathfinder:
             "native_reverse_probes": self._native_reverse_probes,
             "native_reverse_proofs": self._native_reverse_proofs,
             "native_reverse_seconds_saved": self._native_reverse_seconds_saved,
+            "native_drained_skips": self._native_drained_skips,
+            "native_drained_seconds_saved": self._native_drained_seconds_saved,
         }
 
     @property
