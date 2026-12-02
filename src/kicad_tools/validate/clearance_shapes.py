@@ -123,6 +123,14 @@ def pad_center(pad: Pad, footprint: Footprint) -> tuple[float, float]:
     return footprint.position[0] + rotated_x, footprint.position[1] + rotated_y
 
 
+def pad_local_drill_offset(pad: Pad) -> tuple[float, float]:
+    """Return the local copper displacement, treating an incomplete offset as absent."""
+    ox, oy = getattr(pad, "drill_offset", (0.0, 0.0)) or (0.0, 0.0)
+    if not (math.isfinite(ox) and math.isfinite(oy)):
+        return (0.0, 0.0)
+    return ox, oy
+
+
 def pad_shape(pad: Pad, footprint: Footprint) -> KPad:
     """A :class:`~kicad_tools.schema.pcb.Pad` as kernel copper.
 
@@ -138,8 +146,17 @@ def pad_shape(pad: Pad, footprint: Footprint) -> KPad:
     hole queries (:func:`~kicad_tools.router.clearance_kernel.hole_gap`) have
     something to read.  ``np_thru_hole`` keeps its drill too: it is a bare hole
     with pad-sized copper in the file, and the hole rules are the ones that care.
+
+    A pad's ``(drill ... (offset X Y))`` separates its hole from its copper:
+    the hole stays at the anchor ``cx``/``cy`` and the copper lands at the
+    anchor plus the offset rotated through the pad's absolute angle -- the
+    convention ``_pad_polygon`` already applies (#11437) and the KiCad image
+    pins (``tests/test_fix_vias.py``).  The offset is handed to
+    :func:`make_pad` so the kernel measures the copper where it is and the hole
+    where it is (Issue #11441); without one every argument is what it was.
     """
     cx, cy = pad_center(pad, footprint)
+    offset_x, offset_y = pad_local_drill_offset(pad)
     return make_pad(
         pad.shape,
         pad.size[0],
@@ -150,6 +167,8 @@ def pad_shape(pad: Pad, footprint: Footprint) -> KPad:
         cy,
         ALL_LAYERS,
         pad.drill,
+        offset_x,
+        offset_y,
     )
 
 
@@ -298,6 +317,23 @@ def _shape_query_bbox(shape: KShape) -> tuple[float, float, float, float, float]
             return None
         return (min(zone_xs), min(zone_ys), max(zone_xs), max(zone_ys), 0.0)
     return None
+
+
+def shape_extent_bounds(shape: KShape) -> tuple[float, float, float, float] | None:
+    """Axis-aligned box enclosing a kernel shape's copper, corner radius included.
+
+    ``_shape_query_bbox`` boxes only the *core* (the point set the kernel
+    measures from); this widens it by the Minkowski term so the box covers the
+    copper itself.  A tessellated polygon of the same pad is inscribed in that
+    copper, so its bounds can fall short of it -- and a broad phase gated on
+    them can drop a pair whose exact gap is below the requirement (#11441).
+    ``None`` when the shape has no core.
+    """
+    query = _shape_query_bbox(shape)
+    if query is None:
+        return None
+    min_x, min_y, max_x, max_y, half = query
+    return (min_x - half, min_y - half, max_x + half, max_y + half)
 
 
 def _min_gap_vectorized(
