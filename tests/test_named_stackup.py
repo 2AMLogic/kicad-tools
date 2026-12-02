@@ -673,6 +673,43 @@ def test_linkless_refusal_restores_authored_sidecars(tmp_path, monkeypatch, capl
 
 
 @pytest.mark.skipif(not has_shapely(), reason="silk pass needs shapely")
+def test_refused_staging_holds_back_the_silk_pcb_mutation_notice(tmp_path, monkeypatch, caplog):
+    """Issue #11427: a refused staging never reports the staged silk rewrite.
+
+    Step 0c does rewrite the scratch copy before the change guard refuses it
+    (a foreign edit lands on the staged board right after the pass wrote), so
+    the #8612 notice for that rewrite is queued with the sidecar notices and
+    discarded with the staging (#10284): neither ``result.warnings`` nor the
+    log may describe a PCB change the checkout never received.
+    """
+    from kicad_tools.cli import silk_default_pass
+
+    path = _silk_defect_stackup_board(tmp_path)
+    before = path.read_bytes()
+    passes = []
+    real_pass = silk_default_pass.run_default_silk_pass
+
+    def pass_then_foreign_edit(board, **kwargs):
+        document = real_pass(board, **kwargs)
+        passes.append(document)
+        if document and document.get("applied"):
+            Path(board).write_text(Path(board).read_text() + "\n")
+        return document
+
+    monkeypatch.setattr(silk_default_pass, "run_default_silk_pass", pass_then_foreign_edit)
+    caplog.set_level("INFO", logger="kicad_tools.export.manufacturing")
+    result = _stackup_package(path).export(tmp_path / "out")
+
+    assert not result.success
+    assert "changed during" in result.errors[-1]
+    assert passes and passes[0]["output_sha256"]  # the staged board was rewritten...
+    assert path.read_bytes() == before  # ...and the checkout never saw it
+    for message in ("Export modified", "silk legalisation pass"):
+        assert not any(message in warning for warning in result.warnings)
+        assert message not in caplog.text
+
+
+@pytest.mark.skipif(not has_shapely(), reason="silk pass needs shapely")
 def test_linkless_refusal_preserves_editor_save_during_export(tmp_path, monkeypatch):
     """Issue #10091: an editor save landing mid-export is not clobbered.
 

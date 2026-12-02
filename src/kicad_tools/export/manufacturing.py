@@ -1901,6 +1901,7 @@ class ManufacturingPackage:
         # Live board path while ``pcb_path`` points at a staged copy (#10091).
         self._live_pcb_path: Path | None = None
         self._pending_mutation_notices: list[tuple[int, str]] = []
+        self._export_pcb_mutations: list[str] = []
         # Set while a ``verify_reviewed_copper`` export runs (Issue #10492).
         self._reviewed: _ReviewedCopper | None = None
         self.schematic_path = Path(schematic_path) if schematic_path else None
@@ -2089,6 +2090,7 @@ class ManufacturingPackage:
         # refused repair leaves the board and its siblings untouched (#10091).
         staged: _StagedSource | None = None
         self._pending_mutation_notices = []
+        self._export_pcb_mutations = []
         live_pcb = self.pcb_path
         if (
             self._reviewed is None
@@ -2148,7 +2150,7 @@ class ManufacturingPackage:
         # Step 0: Pre-flight validation
         preflight_cfg = self.config.preflight
         if preflight_cfg is None or not preflight_cfg.skip_all:
-            preflight_results = self._run_preflight()
+            preflight_results = self._explain_export_pcb_mutations(self._run_preflight())
             result.preflight_results = preflight_results
 
             # The bom_pcb_match check returns FAIL when the BOM references
@@ -2386,6 +2388,8 @@ class ManufacturingPackage:
             refill_digest = self._refresh_zone_fill(result, selected_stackup_source_hash)
             if not result.success:
                 return False, selected_stackup_source_hash
+            if refill_digest is not None:
+                self._export_pcb_mutations.append(self._ZONE_REFILL_STEP)
             if self.config.stackup_id and refill_digest is not None:
                 selected_stackup_source_hash = refill_digest
 
@@ -2441,13 +2445,28 @@ class ManufacturingPackage:
                     )
                     return False, selected_stackup_source_hash
                 result.warnings.append(message)
+            silk_fix = result.silk_fix
+            written = silk_fix.get("output_sha256") if silk_fix else None
+            if silk_fix is not None and written:
+                self._export_pcb_mutations.append(self._SILK_PASS_STEP)
+                self._emit_mutation_notice(
+                    result,
+                    (
+                        f"Export modified {Path(self.pcb_path).name} (default silk "
+                        f"legalisation pass: {silk_fix['total_fixed']} silk edit(s), "
+                        f"{silk_fix['total_moved']} reference(s) moved). Existing DRC "
+                        "reports bound to the board's previous bytes are now stale: re-run "
+                        "kct check --output against the shipped board, or pass --no-silk-fix "
+                        "to keep the authored silk byte-identical."
+                    ),
+                    logging.WARNING,
+                )
             # Issue #9990: the pass is export's own edit of the source board.
             # Re-bind the named-stackup provenance to the bytes the pass
             # itself wrote (its report carries their sha256), through the
             # same validation used at the start of export() -- so the
             # ordering record describes the bytes that ship, while an edit
             # other than the pass's own still fails the final change guard.
-            written = result.silk_fix.get("output_sha256") if result.silk_fix else None
             if self.config.stackup_id and written:
                 rebound = self._stackup_hash_after_own_edit(result, written)
                 if rebound is None:
@@ -2483,6 +2502,68 @@ class ManufacturingPackage:
             result.errors.append(f"Stackup ordering validation failed: {exc}")
             return None
         return rebound_hash
+
+    _ZONE_REFILL_STEP = "zone refill"
+    _SILK_PASS_STEP = "default silk legalisation pass"
+    _STALE_BINDING = "(stale: content changed since it was generated)"
+
+    def _emit_mutation_notice(
+        self, result: ManufacturingResult, text: str, level: int = logging.INFO
+    ) -> None:
+        """Report a change export made to a designer-owned source file (#8612).
+
+        The notice is logged and appended to ``result.warnings``.  While
+        ``pcb_path`` is a scratch copy (named-stackup staging, reviewed-copper
+        verification) it is held back in ``_pending_mutation_notices`` instead:
+        the copy's changes are only the designer's once it is published, and a
+        refused run never reports them (#10284).
+        """
+        if self._live_pcb_path is not None:
+            self._pending_mutation_notices.append((level, text))
+        else:
+            logger.log(level, text)
+            result.warnings.append(text)
+
+    def _explain_export_pcb_mutations(
+        self, preflight_results: list[PreflightResult]
+    ) -> list[PreflightResult]:
+        """Name the export step that staled a DRC report (Issue #11427).
+
+        Step 0a (zone refill) and Step 0c (default silk legalisation pass)
+        re-save the board before preflight reads it, so an auto-discovered
+        ``drc_report.json`` bound to the board's earlier bytes fails #7190's
+        content binding.  The refusal stands -- that report never checked the
+        refilled or moved silk -- but its stock wording only says the PCB
+        changed.  When this export call re-saved the board, a clause is
+        appended to that ``[drc]`` result's ``details`` naming the step(s)
+        responsible and, if the silk pass ran, ``--no-silk-fix`` as the way to
+        keep the authored bytes (and the report's binding) untouched.
+
+        Only the stale ``[drc]`` result is rewritten.  An independently stale
+        report (export made no PCB edit this call), a passing ``[drc]`` result
+        and the ``[erc]`` binding are returned as they are.
+        """
+        if not self._export_pcb_mutations:
+            return preflight_results
+        steps = " and ".join(self._export_pcb_mutations)
+        clause = (
+            " The PCB changed during this export run: export's own "
+            f"{steps} modified {Path(self.pcb_path).name} before this check ran."
+        )
+        if self._SILK_PASS_STEP in self._export_pcb_mutations:
+            clause += (
+                " Re-run kct check --output against the shipped board, or pass "
+                "--no-silk-fix to keep the authored silk byte-identical."
+            )
+        else:
+            clause += " Re-run kct check --output against the shipped board."
+        explained: list[PreflightResult] = []
+        for pr in preflight_results:
+            if pr.name == "drc" and self._STALE_BINDING in pr.message:
+                details = f"{pr.details}.{clause}" if pr.details else clause.lstrip()
+                pr = dataclasses.replace(pr, details=details)
+            explained.append(pr)
+        return explained
 
     # Substring that identifies the LCSC clause emitted by
     # ``PreflightChecker._check_bom_fields``.
@@ -3641,13 +3722,6 @@ class ManufacturingPackage:
         # the DRU, so a failed DRU write can still have changed the project.
         # Notices from a scratch copy (named-stackup staging) are held back
         # until the staged files are published to the live ones.
-        def note(text: str, level: int = logging.INFO) -> None:
-            if self._live_pcb_path is not None:
-                self._pending_mutation_notices.append((level, text))
-            else:
-                logger.log(level, text)
-                result.warnings.append(text)
-
         def report_rewrites() -> None:
             for path, before, reason in (
                 (dru_path, dru_bytes_before, "generated DRC rules"),
@@ -3668,7 +3742,7 @@ class ManufacturingPackage:
                         f" Re-run `kicad-cli pcb drc` on {Path(self.pcb_path).name} "
                         "with the packaged project settings."
                     )
-                note(msg)
+                self._emit_mutation_notice(result, msg)
 
         try:
             written = write_drc_constraints(
@@ -3697,7 +3771,7 @@ class ManufacturingPackage:
                 "sign-off DRC did not run against them. Re-run "
                 "`kicad-cli pcb drc` against the shipped .kicad_dru."
             )
-            note(msg, logging.WARNING)
+            self._emit_mutation_notice(result, msg, logging.WARNING)
 
         report_rewrites()
 
