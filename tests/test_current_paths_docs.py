@@ -363,11 +363,19 @@ def test_burst_illustration_is_what_the_checker_sizes_the_feed_for() -> None:
             '| `"disjoint"` |',
             "`duty_cycle` on every pulsed path, summing to at most 1",
         ),
+        (
+            "bounded",
+            (0.1, None),
+            "combined RMS current",
+            "'duty_cycle'",
+            '| `"bounded"` |',
+            "Exactly two pulsed paths, each with a declared `duty_cycle`",
+        ),
     ],
 )
 def test_pulse_overlap_rows_match_what_the_checker_reports(
     overlap: str | None,
-    duties: tuple[float, float],
+    duties: tuple[float | None, float | None],
     not_determined: str,
     checker_says: str,
     row: str,
@@ -391,7 +399,27 @@ def test_disjoint_pulses_with_duties_summing_to_one_at_most_are_determined() -> 
     assert not any("NOT determined" in v.message for v in findings)
 
 
-@pytest.mark.parametrize("overlap", [None, "coincident", "disjoint"])
+def test_bounded_unequal_duty_pulses_report_phase_independent_rms_bound() -> None:
+    specs = [
+        dataclasses.replace(spec, pulsed_a=peak, duty_cycle=duty, pulse_duration_s=dur)
+        for spec, peak, duty, dur in zip(
+            _published_sidecar().specs,
+            (6.0, 4.0),
+            (0.2, 0.05),
+            (0.0005, 0.15),
+            strict=True,
+        )
+    ]
+    findings = _case_findings(specs, [_burst_case("bounded")])
+    assert not any("NOT determined" in v.message for v in findings)
+    assert any("phase-independent RMS bound" in v.message for v in findings)
+    assert any(
+        "shared pulse fusing was not checked" in v.message and "relative pulse edges" in v.message
+        for v in findings
+    )
+
+
+@pytest.mark.parametrize("overlap", [None, "coincident", "disjoint", "bounded"])
 def test_pulse_overlap_is_read_only_where_two_pulsed_members_share_copper(
     overlap: str | None,
 ) -> None:
