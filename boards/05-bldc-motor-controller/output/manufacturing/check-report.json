@@ -8,7 +8,7 @@
     "warnings": 0,
     "infos": 432,
     "waived": 0,
-    "rules_checked": 90,
+    "rules_checked": 91,
     "rules_checked_by_rule": {
       "connectivity": 1,
       "copper_sliver": 1,
@@ -41,6 +41,7 @@
       "spec_conformance_layers": 1,
       "spec_conformance_min_trace": 1,
       "spec_conformance_min_drill": 1,
+      "spec_conformance_min_space": 1,
       "spec_conformance_target_fab": 1,
       "mask_to_copper": 1,
       "mask_negative_expansion": 1,
@@ -36124,10 +36125,10 @@
             }
           },
           "gerber_sha256": {
-            "F.Mask": "8738a7ce3baac2fd2cc7c34afa15968bfd1312efabc0d024ef941c9dfa81d8b7",
-            "B.Mask": "7e89af31dc2011a00ff3fc688e06d605f56d65c5fa9a01dbd4dd9b2c5f1c7082",
-            "F.Cu": "5bf967c34264dfdbe646c75be30c13a33c8813a2e778ce1fca2bd444fa26aaa7",
-            "B.Cu": "1a274fb97edc6b32703412d6d47fca0d5214f6ffe3f09e85acaef17287ba84c8"
+            "F.Mask": "7dbd9e067f73a00b09f19ebad27ac572cedd15b488f51bfddda8b98362d0fd85",
+            "B.Mask": "2a533bc53ec9f74c3aad5c027c8a2ac73bfb736ef031a356525cb092ebcdd91c",
+            "F.Cu": "44ef429b0351cf507005be77cb238ec5a39a30c6ddafcb7951b67c3afc54a243",
+            "B.Cu": "371cf3fbbe23b032d69553ce9255d29a6dd65d75995ffd88f5c953184eac403f"
           },
           "unsupported": [],
           "source_geometries": {}
@@ -46014,8 +46015,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "F.Mask": "8738a7ce3baac2fd2cc7c34afa15968bfd1312efabc0d024ef941c9dfa81d8b7",
-              "F.Cu": "5bf967c34264dfdbe646c75be30c13a33c8813a2e778ce1fca2bd444fa26aaa7"
+              "F.Mask": "7dbd9e067f73a00b09f19ebad27ac572cedd15b488f51bfddda8b98362d0fd85",
+              "F.Cu": "44ef429b0351cf507005be77cb238ec5a39a30c6ddafcb7951b67c3afc54a243"
             },
             "openings": [
               {
@@ -49752,8 +49753,8 @@
             "status": "complete",
             "missing_layers": [],
             "gerber_sha256": {
-              "B.Mask": "7e89af31dc2011a00ff3fc688e06d605f56d65c5fa9a01dbd4dd9b2c5f1c7082",
-              "B.Cu": "1a274fb97edc6b32703412d6d47fca0d5214f6ffe3f09e85acaef17287ba84c8"
+              "B.Mask": "2a533bc53ec9f74c3aad5c027c8a2ac73bfb736ef031a356525cb092ebcdd91c",
+              "B.Cu": "371cf3fbbe23b032d69553ce9255d29a6dd65d75995ffd88f5c953184eac403f"
             },
             "openings": [
               {
@@ -59007,7 +59008,7 @@
   "meta_checks": {
     "drc": {
       "status": "PASSED",
-      "detail": "90 rules checked, 0 error(s), 0 warning(s)"
+      "detail": "91 rules checked, 0 error(s), 0 warning(s)"
     },
     "erc": {
       "status": "PASSED",
@@ -59339,9 +59340,9 @@
       "blocking": true
     },
     "spec_conformance": {
-      "status": "unknown:unread_spec_keys:requirements.electrical.input_voltage,requirements.electrical.motor_current,requirements.electrical.notes,requirements.manufacturing.min_space,requirements.mechanical.board_size",
+      "status": "unknown:unread_spec_keys:requirements.electrical.input_voltage,requirements.electrical.motor_current,requirements.electrical.notes,requirements.mechanical.board_size",
       "state": "unknown",
-      "reason": "unread_spec_keys:requirements.electrical.input_voltage,requirements.electrical.motor_current,requirements.electrical.notes,requirements.manufacturing.min_space,requirements.mechanical.board_size",
+      "reason": "unread_spec_keys:requirements.electrical.input_voltage,requirements.electrical.motor_current,requirements.electrical.notes,requirements.mechanical.board_size",
       "blocking": false
     },
     "thermal_asymmetry": {

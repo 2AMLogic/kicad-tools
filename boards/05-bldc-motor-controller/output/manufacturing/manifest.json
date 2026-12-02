@@ -25,8 +25,8 @@
       "size": 1375
     },
     "check-report.json": {
-      "sha256": "1b63187197f0a1895c8eca2c08d90484789f4511d59b2f0e9ad2f1f7d653d274",
-      "size": 1941049
+      "sha256": "f017370e92e653f6da585d2e38869c31ebcdfff93e48063f17d63b4fef86b3f1",
+      "size": 1941014
     },
     "cpl_jlcpcb.csv": {
       "sha256": "e0e0a3bb5a5570ebd65474cb1cc4e3fbc01eae1ce88495c7adb29d2b260502a2",
@@ -93,8 +93,8 @@
       "size": 443637
     },
     "kct-check.json": {
-      "sha256": "1b63187197f0a1895c8eca2c08d90484789f4511d59b2f0e9ad2f1f7d653d274",
-      "size": 1941049
+      "sha256": "f017370e92e653f6da585d2e38869c31ebcdfff93e48063f17d63b4fef86b3f1",
+      "size": 1941014
     },
     "kicad_project.zip": {
       "sha256": "dd5892abd05bd341a527d5ad31234e3b96a5e031feb29a525fce2a810ac513bf",
