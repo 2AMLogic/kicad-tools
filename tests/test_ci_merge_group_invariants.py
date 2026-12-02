@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import copy
 import re
+import subprocess
 from pathlib import Path
 from typing import Any
 
@@ -422,13 +423,51 @@ def test_pr_only_job_needed_without_cancelled_is_detected() -> None:
     assert any(p.startswith("lint:") for p in problems)
 
 
-@pytest.mark.parametrize("result", ["success", "failure", "cancelled", "skipped"])
-def test_aggregate_test_gate_runs_for_every_unskipped_matrix(result: str) -> None:
-    gate = _unwrap(WORKFLOW["jobs"]["test-result"]["if"])
+@pytest.mark.parametrize(
+    ("lint", "typecheck", "shards", "expected"),
+    [
+        ("success", "success", "success", "success"),
+        ("success", "success", "failure", "failure"),
+        ("success", "success", "cancelled", "failure"),
+        ("failure", "success", "skipped", "failure"),
+        ("success", "failure", "skipped", "failure"),
+        ("failure", "failure", "skipped", "failure"),
+        ("failure", "success", "success", "failure"),
+        ("success", "failure", "success", "failure"),
+        ("success", "skipped", "success", "success"),
+    ],
+)
+def test_aggregate_test_reports_prerequisites_and_shards(
+    lint: str, typecheck: str, shards: str, expected: str
+) -> None:
+    job = WORKFLOW["jobs"]["test-result"]
     context = _merge_group_context(
-        needs={"test": {"result": result}}, __cancelled__=result == "cancelled"
+        needs={
+            "lint": {"result": lint},
+            "typecheck": {"result": typecheck},
+            "test": {"result": shards},
+        },
+        __cancelled__=shards == "cancelled",
     )
-    assert _evaluate(gate, context) is (result != "skipped")
+    assert _evaluate(_unwrap(job["if"]), context) is True
+    step = job["steps"][0]
+    env = {name: _interpolate(value, context) for name, value in step["env"].items()}
+    proc = subprocess.run(["bash", "-e", "-c", step["run"]], env=env)
+    assert proc.returncode == (0 if expected == "success" else 1)
+
+
+@pytest.mark.parametrize("event", ["pull_request", "schedule"])
+def test_aggregate_test_preserves_intentional_skips(event: str) -> None:
+    if event == "pull_request":
+        context = _gating_context(event)
+        context["needs"]["changes"]["outputs"] = {}  # docs-only PR
+    else:
+        context = _gating_context(event, typecheck="skipped", skip="true")
+
+    jobs = WORKFLOW["jobs"]
+    assert _evaluate(_unwrap(jobs["test"]["if"]), context) is False
+    context["needs"]["test"] = {"result": "skipped"}
+    assert _evaluate(_unwrap(jobs["test-result"]["if"]), context) is False
 
 
 def test_merge_group_concurrency_is_sha_scoped_and_never_cancels() -> None:

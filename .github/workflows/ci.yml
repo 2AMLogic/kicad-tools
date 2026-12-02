@@ -944,14 +944,18 @@ jobs:
   test-result:
     # The release planner consumes the existing 'Test' check by name.
     name: Test
-    needs: test
-    if: ${{ always() && needs.test.result != 'skipped' }}
+    needs: [lint, typecheck, test]
+    if: ${{ always() && (needs.test.result != 'skipped' || needs.lint.result == 'failure' || needs.typecheck.result == 'failure') }}
     runs-on: ubuntu-latest
     steps:
-      - name: Check both shards
+      - name: Check prerequisites and bulk shards
         env:
+          LINT_RESULT: ${{ needs.lint.result }}
+          TYPECHECK_RESULT: ${{ needs.typecheck.result }}
           SHARD_RESULT: ${{ needs.test.result }}
-        run: test "$SHARD_RESULT" = success
+        run: |
+          echo "Lint & Format=$LINT_RESULT, Type Check=$TYPECHECK_RESULT, bulk shards=$SHARD_RESULT"
+          [[ "$LINT_RESULT" != failure && "$TYPECHECK_RESULT" != failure && "$SHARD_RESULT" == success ]]
 
   test-extended:
     # Issue #6013: the slow tail of the bulk pool. "Test" deselects every test
