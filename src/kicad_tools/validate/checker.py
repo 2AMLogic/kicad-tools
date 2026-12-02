@@ -56,6 +56,7 @@ if TYPE_CHECKING:
 if TYPE_CHECKING:
     from collections.abc import Iterable, Sequence
 
+    from kicad_tools.manufacturers.base import BarrelPlatingSpec
     from kicad_tools.router.current_paths import (
         CurrentPathSpec,
         MeasurementSpec,
@@ -183,6 +184,7 @@ class DRCChecker:
         trace_width_tolerances: TraceWidthToleranceOverrides | None = None,
         apply_trace_width_tolerance: bool = True,
         current_path_measurements: Sequence[MeasurementSpec] | None = None,
+        barrel_plating: BarrelPlatingSpec | None = None,
     ) -> None:
         """Initialize the DRC checker.
 
@@ -315,6 +317,11 @@ class DRCChecker:
                 threaded into :meth:`check_path_ampacity`. ``None`` leaves
                 the manufacturer profile's ``trace_width_tolerance`` as the
                 only process-level figure.
+            barrel_plating: The current-paths sidecar's order-level plated-barrel
+                wall copper and bore tolerance (Issue #11476), threaded into
+                :meth:`check_path_ampacity`. It overrides the manufacturer
+                profile's ``barrel_plating``; ``None`` leaves the profile's
+                figure, or the explicit 20 um model default when it has none.
             current_loops: The sidecar's operating load loops (Issue #11176):
                 forward and return chains through named conductors off the
                 board, each judged at the loop's waveform by
@@ -402,6 +409,9 @@ class DRCChecker:
         # screens at the finished-width lower bound at all.
         self.trace_width_tolerances = trace_width_tolerances
         self.apply_trace_width_tolerance = apply_trace_width_tolerance
+        # Issue #11476: the sidecar's order-level plated-barrel wall copper
+        # and bore tolerance, over the profile's ``barrel_plating``.
+        self.barrel_plating = barrel_plating
         # Issue #11165: declared shunt measurements of the same sidecar
         # (what a shunt and sense amplifier are claimed to measure). Empty
         # keeps the rule judging paths only.
@@ -1745,6 +1755,7 @@ class DRCChecker:
             trace_width_tolerances=self.trace_width_tolerances,
             manufacturer_id=self.manufacturer,
             apply_trace_width_tolerance=self.apply_trace_width_tolerance,
+            barrel_plating=self.barrel_plating,
             # Issue #11165: judge the sidecar's declared shunt measurements
             # in the same stage, on the same declared paths.
             measurements=self.current_path_measurements,
@@ -1799,6 +1810,9 @@ class DRCChecker:
                     data[port] = {**data[port], "location": shifted(data[port].get("location"))}
             return data
 
+        def shifted_transfer(transfer: dict) -> dict:
+            return {**transfer, "location": shifted(transfer.get("location"))}
+
         shifted_records: list[dict] = []
         for record in screenings:
             elements = []
@@ -1811,6 +1825,10 @@ class DRCChecker:
             copy = dict(record)
             copy["elements"] = elements
             copy["via_rows"] = [shifted_row(row) for row in record.get("via_rows", ())]
+            if "barrel_transfers" in record:
+                copy["barrel_transfers"] = [
+                    shifted_transfer(transfer) for transfer in record["barrel_transfers"]
+                ]
             pulse = record.get("pulse_fusing")
             if pulse is not None:
                 copy["pulse_fusing"] = {

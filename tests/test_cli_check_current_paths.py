@@ -552,7 +552,10 @@ def test_cli_cross_layer_path_requires_via(tmp_path, bridge):
     violations = _path_ampacity_violations(report)
     if bridge:
         assert status == 0
-        assert violations == []
+        # Issue #11476: the JLCPCB profile publishes an average hole-wall
+        # copper only, so the barrel transfer warns that the minimum is unknown;
+        # nothing else may be reported.
+        assert [v for v in violations if "is not guaranteed" not in v["message"]] == []
     else:
         assert status == 2
         assert any("unresolved" in v["message"].lower() for v in violations)

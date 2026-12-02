@@ -303,7 +303,8 @@ understated return passed. A conductor without ``rating_a`` is legal and is
 reported as *unqualified* by the check.
 
 The object form also carries optional ``cases`` (Issue #10361),
-``trace_width_tolerance`` (Issue #10803) and ``measurements``
+``trace_width_tolerance`` (Issue #10803), ``barrel_plating``
+(Issue #11476) and ``measurements``
 (Issue #11165) sections; a sidecar without them parses, audits and
 re-emits exactly as before they existed. A ``measurements`` entry says
 what a shunt and its sense amplifier are declared to measure -- the
@@ -334,7 +335,8 @@ from kicad_tools.geometry.copper import (
     collinear_overlap_length,
     extends_collinear,
 )
-from kicad_tools.manufacturers.base import TraceWidthTolerance
+from kicad_tools.manufacturers.base import BarrelPlatingSpec, TraceWidthTolerance
+from kicad_tools.physics.ampacity import VIA_PLATING_THICKNESS_MM, via_barrel_current_capacity
 from kicad_tools.router.pad_geometry import routing_pad_chamfer
 
 if TYPE_CHECKING:
@@ -1787,6 +1789,8 @@ class CurrentPathSidecar:
     loops: list[OperatingLoop] = field(default_factory=list)
     # Issue #11165: what each shunt and sense amplifier is declared to measure.
     measurements: list[MeasurementSpec] = field(default_factory=list)
+    # Issue #11476: order-level plated-barrel wall copper / bore tolerance.
+    barrel_plating: BarrelPlatingSpec | None = None
 
 
 def parse_current_path_specs(data: object) -> list[CurrentPathSpec]:
@@ -1862,7 +1866,12 @@ def parse_current_path_sidecar(data: object) -> CurrentPathSidecar:
     cases: list[OperatingCase] = []
     loops: list[OperatingLoop] = []
     tolerances = TraceWidthToleranceOverrides()
+    barrel_plating: BarrelPlatingSpec | None = None
     if isinstance(data, dict):
+        if data.get("barrel_plating") is not None:
+            barrel_plating = BarrelPlatingSpec.from_dict(
+                data["barrel_plating"], where="current-paths sidecar 'barrel_plating'"
+            )
         if data.get("cases") is not None:
             raw = data["cases"]
             if not isinstance(raw, list):
@@ -1889,6 +1898,7 @@ def parse_current_path_sidecar(data: object) -> CurrentPathSidecar:
         trace_width_tolerances=tolerances,
         loops=loops,
         measurements=measurements,
+        barrel_plating=barrel_plating,
     )
 
 
@@ -1909,6 +1919,7 @@ def dump_current_path_specs(
     trace_width_tolerances: TraceWidthToleranceOverrides | None = None,
     measurements: Sequence[MeasurementSpec] = (),
     loops: Sequence[OperatingLoop] = (),
+    barrel_plating: BarrelPlatingSpec | None = None,
 ) -> dict[str, object]:
     """Serialize specs (and any optional sections) back to the sidecar form.
 
@@ -1924,6 +1935,8 @@ def dump_current_path_specs(
         section = trace_width_tolerances.to_dict()
         if section:
             payload["trace_width_tolerance"] = section
+    if barrel_plating is not None:
+        payload["barrel_plating"] = barrel_plating.to_dict()
     if measurements:
         payload["measurements"] = [measurement.to_dict() for measurement in measurements]
     return payload
@@ -2675,11 +2688,23 @@ class LayerChange:
     def pad_diameter(self) -> float:
         return min(v[2] for v in (*self.vias, *self.tie_vias))
 
-    def current_capacity_a(self) -> float:
-        """Summed barrel capacity (A) of the parallel vias (issue #8745)."""
-        from kicad_tools.physics.ampacity import via_barrel_current_capacity
+    def current_capacity_a(
+        self,
+        *,
+        plating_mm: float = VIA_PLATING_THICKNESS_MM,
+        bore_minus_mm: float = 0.0,
+    ) -> float:
+        """Summed barrel capacity (A) of the parallel vias (issue #8745).
 
-        return sum(via_barrel_current_capacity(v[1]) for v in (*self.vias, *self.tie_vias))
+        ``plating_mm`` is the assumed hole-wall copper (the 20 um model
+        default) and ``bore_minus_mm`` the lower finished-bore tolerance
+        subtracted from every drill (Issue #11476); the defaults keep the
+        nominal-bore, default-wall figure.
+        """
+        return sum(
+            via_barrel_current_capacity(max(0.0, v[1] - bore_minus_mm), plating_mm=plating_mm)
+            for v in (*self.vias, *self.tie_vias)
+        )
 
 
 #: Clearance allowance (mm) in the packed tie-row gap bound of

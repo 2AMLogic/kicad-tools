@@ -365,7 +365,10 @@ def test_recorded_back_wire_preserves_shared_front_feed_checks(fault):
     checker = DRCChecker(pcb, current_path_specs=specs, reinforcement_wires=records)
     findings = [v.message for v in checker.check_path_ampacity()]
     if fault == "none":
-        assert not findings
+        # Issue #11476: JLCPCB publishes only an average hole-wall copper, so
+        # a path with a barrel transfer carries the unknown-guarantee warning;
+        # every other finding must still be absent.
+        assert not [m for m in findings if "is not guaranteed" not in m]
     elif fault == "feed":
         for path in ("TRUNK", "SENSE"):
             assert any(path in m and "F.Cu too narrow" in m for m in findings)

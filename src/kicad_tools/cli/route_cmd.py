@@ -89,6 +89,7 @@ from .route_placement import for_attempt, select_result
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Sequence
 
+    from kicad_tools.manufacturers.base import BarrelPlatingSpec
     from kicad_tools.router import Autorouter, LayerStack
     from kicad_tools.router.checkpoint import BestCheckpointWriter
     from kicad_tools.router.clearance_resolver import DeclaredClearanceRules
@@ -6272,6 +6273,7 @@ def _write_current_paths_sidecar(
     trace_width_tolerances: "TraceWidthToleranceOverrides | None" = None,
     current_loops: "Sequence[OperatingLoop]" = (),
     measurements: "Sequence[MeasurementSpec]" = (),
+    barrel_plating: "BarrelPlatingSpec | None" = None,
 ) -> None:
     """Persist the declared current-path intent next to the routed PCB (#4980).
 
@@ -6315,6 +6317,9 @@ def _write_current_paths_sidecar(
         measurements: The sidecar's declared shunt measurements (Issue
             #11165), re-emitted so the later ``kct check`` judges the same
             claims the route step did.
+        barrel_plating: The sidecar's plated-barrel wall copper and bore
+            tolerance (Issue #11476), re-emitted verbatim so the later
+            ``kct check`` screens at the same order-confirmed data.
     """
     import json
 
@@ -6329,6 +6334,7 @@ def _write_current_paths_sidecar(
         and not current_loops
         and not trace_width_tolerances
         and not measurements
+        and barrel_plating is None
     ):
         return
 
@@ -6346,6 +6352,7 @@ def _write_current_paths_sidecar(
             trace_width_tolerances,
             loops=current_loops,
             measurements=measurements,
+            barrel_plating=barrel_plating,
         )
         sidecar_path.write_text(json.dumps(payload, indent=2))
     except (OSError, TypeError, ValueError) as e:
@@ -6404,6 +6411,9 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
     # Issue #10803: the sidecar's finished-width tolerance section, so the
     # post-route DRC screens at it and the re-emitted sidecar keeps it.
     args._loaded_trace_width_tolerances = None
+    # Issue #11476: the sidecar's plated-barrel wall copper / bore tolerance,
+    # screened by the post-route DRC and kept by the re-emitted sidecar.
+    args._loaded_barrel_plating = None
     # Issue #11165: the sidecar's declared shunt measurements, judged in the
     # post-route DRC and kept by the re-emitted sidecar.
     args._loaded_current_path_measurements = []
@@ -6460,6 +6470,7 @@ def _preload_current_paths(args, pcb_path: Path) -> int:
         args._loaded_current_path_cases = sidecar.cases
         args._loaded_current_loops = sidecar.loops
         args._loaded_trace_width_tolerances = sidecar.trace_width_tolerances
+        args._loaded_barrel_plating = sidecar.barrel_plating
         args._loaded_current_path_measurements = sidecar.measurements
     except (OSError, ValueError) as e:
         if explicit is not None or isinstance(e, MeasurementDeclarationError):
@@ -6992,6 +7003,7 @@ def run_post_route_drc(
     trace_width_tolerances: "TraceWidthToleranceOverrides | None" = None,
     current_loops: "Sequence[OperatingLoop]" = (),
     measurements: "Sequence[MeasurementSpec]" = (),
+    barrel_plating: "BarrelPlatingSpec | None" = None,
 ) -> tuple[int, int]:
     """Run DRC validation on the routed PCB.
 
@@ -7046,6 +7058,9 @@ def run_post_route_drc(
         measurements: The sidecar's declared shunt measurements (Issue
             #11165): judged by the post-route ``path_ampacity`` check and
             re-emitted with the specs.
+        barrel_plating: The sidecar's plated-barrel wall copper and bore
+            tolerance (Issue #11476): screened by the post-route
+            ``path_ampacity`` check and re-emitted with the specs.
         preserve_filled_copper: Judge saved fills without refilling fixed
             placement-excluded copper in memory before checking it.
         current_paths_input_path: The resolved ``--current-paths`` INPUT
@@ -7130,6 +7145,7 @@ def run_post_route_drc(
         trace_width_tolerances=trace_width_tolerances,
         current_loops=current_loops,
         measurements=measurements,
+        barrel_plating=barrel_plating,
     )
 
     # Issue #5519 (Epic #5510, Phase 1): persist the report-only
@@ -7243,6 +7259,8 @@ def run_post_route_drc(
             # Issue #10803: screen the declared paths at the sidecar's
             # finished-width tolerances too.
             trace_width_tolerances=trace_width_tolerances,
+            # Issue #11476: screen plated barrels at the sidecar's wall copper.
+            barrel_plating=barrel_plating,
             # Issue #11165: judge the sidecar's declared shunt measurements.
             current_path_measurements=measurements,
         )
@@ -15628,6 +15646,7 @@ def route_with_layer_escalation(
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
             current_loops=getattr(args, "_loaded_current_loops", ()),
             trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
+            barrel_plating=getattr(args, "_loaded_barrel_plating", None),
             measurements=getattr(args, "_loaded_current_path_measurements", ()),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
@@ -16694,6 +16713,7 @@ def route_with_rule_relaxation(
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
             current_loops=getattr(args, "_loaded_current_loops", ()),
             trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
+            barrel_plating=getattr(args, "_loaded_barrel_plating", None),
             measurements=getattr(args, "_loaded_current_path_measurements", ()),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
@@ -19321,6 +19341,7 @@ def route_with_combined_escalation(
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
             current_loops=getattr(args, "_loaded_current_loops", ()),
             trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
+            barrel_plating=getattr(args, "_loaded_barrel_plating", None),
             measurements=getattr(args, "_loaded_current_path_measurements", ()),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
@@ -29086,6 +29107,7 @@ def _run_main_impl(args, parser, argv) -> int:
             current_path_cases=getattr(args, "_loaded_current_path_cases", ()),
             current_loops=getattr(args, "_loaded_current_loops", ()),
             trace_width_tolerances=getattr(args, "_loaded_trace_width_tolerances", None),
+            barrel_plating=getattr(args, "_loaded_barrel_plating", None),
             measurements=getattr(args, "_loaded_current_path_measurements", ()),
             current_paths_input_path=getattr(args, "_current_paths_input_path", None),
             # Issue #5519 (Epic #5510, Phase 1): thread the report-only
