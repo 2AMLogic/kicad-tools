@@ -1,7 +1,7 @@
 {
   "version": "1.0",
   "kicad_tools_version": "0.29.0",
-  "generated_at": "2026-11-30T09:37:16.686598+00:00",
+  "generated_at": "2026-12-02T21:34:14.671304+00:00",
   "manufacturer": "jlcpcb",
   "files": {
     "HARDWARE.md": {
@@ -13,28 +13,28 @@
       "size": 1702
     },
     "assembly-back.pdf": {
-      "sha256": "339a18c458ab89a5daf17b377604605a4aac288be417ff184ca824f6f48b9d4e",
-      "size": 87242
+      "sha256": "4d73c1d26a78de6208775b8ecb73cd5e10bc6fbe67f7524e3ec2492a477b3b51",
+      "size": 87168
     },
     "assembly-front.pdf": {
-      "sha256": "e8941a470ee111984a17d7662a0ca6c6f33764a971a284f1126f53bfd8aa525b",
-      "size": 141784
+      "sha256": "90a024f85c145e4edc633328d1f1ad6eec84cdc2b544b585b77dda63b99848e4",
+      "size": 141055
     },
     "bom_jlcpcb.csv": {
       "sha256": "3a329b2d8b85809a5f89926df663974199dc6ad5e845f4dc9f8b3bde4e015edb",
       "size": 1375
     },
     "check-report.json": {
-      "sha256": "c006fde00e431b5e2fb9eca042404846425b718982f2b81d86681d7afea224cd",
-      "size": 1868031
+      "sha256": "12a455ddfc0900ebd9afbbd4ac9be216d74d1861df6d019c06dba28e07dba8cb",
+      "size": 1933151
     },
     "cpl_jlcpcb.csv": {
       "sha256": "e0e0a3bb5a5570ebd65474cb1cc4e3fbc01eae1ce88495c7adb29d2b260502a2",
       "size": 3255
     },
     "design-source.zip": {
-      "sha256": "714630fd7c1414d1aa1d4efd90ff4876be69d58313d724f6865440fefea6176d",
-      "size": 129916
+      "sha256": "25d8ef02c0eb278112627e873625d859174686068a3fa6d39091abcb9cef0475",
+      "size": 130164
     },
     "firmware/Makefile": {
       "sha256": "f105bf145347705a625a825aad34614c3e4001c7260793991f68cca37587516c",
@@ -53,63 +53,63 @@
       "size": 3516
     },
     "gerbers/gerbers.zip": {
-      "sha256": "84491108ef081a76596b538885e0dd694cb5846d5a3dca4a582d851d0b1f3bbd",
-      "size": 212849
+      "sha256": "904cf582d903803bb3f5f5bfbbc83f5d861c0671cd8918e4fa3fd8d6da9a9558",
+      "size": 211683
     },
     "images/assembly.png": {
-      "sha256": "853f8a7cbb9df90f2c8afa89d34491ae7001938308f361fc6cfe04c7d90d4480",
-      "size": 475960
+      "sha256": "36444dee5353cc1b6f2de32d063bd7dc8af42ffdd2b6bc17a34443be0f318b8a",
+      "size": 476557
     },
     "images/layer_B_Cu.png": {
-      "sha256": "25ed52c11a9c706f608c6019a6a585123631ea3f35f637816edc2706c69c7271",
-      "size": 292097
+      "sha256": "ade0d3a6a534b3865be170fb59cd19f8be526e3f478793607d529da6a1dc9b0b",
+      "size": 292640
     },
     "images/layer_F_Cu.png": {
-      "sha256": "ac1c92994900792e6e8ed79c899c805a2dae46a3484f922bc0817bbdbc2585d0",
-      "size": 402446
+      "sha256": "37cbacb0926b2736209da940197d9bcccb6a922dd10441498b9b9fe561808830",
+      "size": 402048
     },
     "images/layer_In1_Cu.png": {
-      "sha256": "2caeade92622fc41611e9fc011628ae34578bd33efc45da7d85a81297105aa77",
-      "size": 302992
+      "sha256": "386639594bff95a28132c7eb0a5f4f0c658cd22fe7feb9d2dd0ecaebfd028387",
+      "size": 303247
     },
     "images/layer_In2_Cu.png": {
-      "sha256": "ad848a2d0fdc1f0984a0667d9c97db697b8cb367aa49cef64943fd8679e6fe02",
-      "size": 311182
+      "sha256": "27ee7130b70e48ec0a82caec4125bb284bf0a175d2a229ec08b7ece61a3fc38a",
+      "size": 311420
     },
     "images/pcb_back.png": {
-      "sha256": "bdf122bcdc854e94593f248e6eeff459bdd89af5d23f080853b94bdae8f36970",
-      "size": 296607
+      "sha256": "ed56f5d92f59339e18b65f1c74b77f20b2edfc4657e2d926c5180481e6b4d96d",
+      "size": 297159
     },
     "images/pcb_copper.png": {
-      "sha256": "ef06094963b1122d17e072147881127d0f9e642a56326029bc7bfe62b6808561",
-      "size": 362444
+      "sha256": "d5f66010c4e30d7f1353c81418d4bc278b71c2ab947c784759dd52582e6d438a",
+      "size": 362780
     },
     "images/pcb_front.png": {
-      "sha256": "0cdd8fdd1dd1c32490ae0441e45a562c27bf513ef4481af38a34c5e4cdd01e8c",
-      "size": 538830
+      "sha256": "04d086a3d3994b4d1e732ebe28d06e3b99d02164e6f45bd86c5fdff54693831b",
+      "size": 538256
     },
     "images/schematic_bldc_controller.png": {
-      "sha256": "168b34d16070f2cb31711d3f784cbe45a07b45c57d0d777825c288499b2b8db3",
-      "size": 443637
+      "sha256": "badad5270e7907400b905d164b757cdee0830e5cbb721a6bc5a0ce860729c22b",
+      "size": 443644
     },
     "kct-check.json": {
-      "sha256": "c006fde00e431b5e2fb9eca042404846425b718982f2b81d86681d7afea224cd",
-      "size": 1868031
+      "sha256": "12a455ddfc0900ebd9afbbd4ac9be216d74d1861df6d019c06dba28e07dba8cb",
+      "size": 1933151
     },
     "kicad_project.zip": {
-      "sha256": "b44d1757f6a3432fd2be5e5e663b499fb620d25b30f2205610522ff8bd835c86",
-      "size": 284215
+      "sha256": "93ba2be4c7557c4d07be928d0217c04e47ee54ffe3a43e46276596c349a47f2b",
+      "size": 283189
     },
     "lvs.json": {
       "sha256": "52fed944df95bc4d3650b2774ce6b714e731e310d9d9a761553b25055b3e1a25",
       "size": 215
     },
     "native-drc.json": {
-      "sha256": "d9b3381aadb89ca3419d146ae40dc9f4051c28d2de674080debafe1a995ef482",
+      "sha256": "734638eafa52f90a90f684e2277c42238575ba10f4e1cae2bacd0414e3a7f1aa",
       "size": 1146
     },
     "native-erc.json": {
-      "sha256": "03d7706b4763ca3c094e59eed6ed76778b4503778f13048be9a1bdc6c030f924",
+      "sha256": "a249556c3354afc0f420e04264ecdd10338f5cb41c2ef73968aac57179c78511",
       "size": 988
     },
     "project.kct": {
@@ -117,39 +117,39 @@
       "size": 3917
     },
     "renders/3d-back.png": {
-      "sha256": "c60510ae984e45ee07e6693862b3a7e38f98a33ec82dc7fe7ca10cb852ee96bb",
-      "size": 173866
+      "sha256": "f535492a567c4a1ecc4a021d369d33e9ef15ce3bd1e5e702bcc86056deeb4091",
+      "size": 173719
     },
     "renders/3d-front.png": {
-      "sha256": "ee62afa1873e17bf63a9daecf0852cfc3462220f2cc059eea7d42f4fc8ed66c5",
-      "size": 252470
+      "sha256": "869a36fa7d8b0a4fc2dfabe1ea8f924de7799c5fef69ccfe0e12e1d92dde246d",
+      "size": 252970
     },
     "renders/model-coverage.json": {
       "sha256": "73c92ad5b634c359b48edf8fd0f0affd2a943588e2b4cb01336b6aaa6600971b",
       "size": 310
     },
     "renders/pcb-back.svg": {
-      "sha256": "a4a8996b049056dfe2c4c36b212826acbda0331af37271cc40263cc026474dac",
-      "size": 197723
+      "sha256": "30dedf74557e29f2abdcc4147064d0241b9c17bb3151b03ade862cd5c3365c79",
+      "size": 197195
     },
     "renders/pcb-front.svg": {
-      "sha256": "f3253ed4559d7fc08bed8009fa684962dbe31436a7dab51f83421b9ef8c082f8",
-      "size": 425269
+      "sha256": "a7ab14ea05e335fb756519412875c3208675b0bba177b6303309a9327dba3741",
+      "size": 422773
     },
     "renders/render-provenance.json": {
-      "sha256": "77e6a93d16bd65b621af0f46d6fd10f4b549f2a3d3d85fe921c28eeaa15d212d",
+      "sha256": "ebc1bc9370a4358e73bcc2a4cfa3d774bb34116f2abbc55fc76fdddb9e89ceaf",
       "size": 532
     },
     "report.md": {
-      "sha256": "82e4a0ce9a0df614e6e3691ea1732084ee49813ff835ee95cc4c3a776f16b3f0",
+      "sha256": "0dd123bb2e79d6f541c3b7be9bf1bb2ba74128cc6db9591ed4bf6f218730e916",
       "size": 5517
     },
     "report.pdf": {
-      "sha256": "4f8efdbea01e7703a7a9d67b9dc88e48debe6c579ee97c9f0f79194d897f807f",
-      "size": 3621073
+      "sha256": "54cad2565472f06a67e24aabc8d09486bd33f0982e2e6d1f1604b9fd32f2101a",
+      "size": 3654560
     },
     "schematic.pdf": {
-      "sha256": "b2f9fc1f2532d02371e272d1e1ccff550d3f0ecdcca6fc0a0fdef18235bac065",
+      "sha256": "79d289b4425dad772567d5e26bcc9f19be9cd846f3360edad8080e22a9b0d185",
       "size": 159563
     }
   },
@@ -211,8 +211,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 1 of 2.54-2*3P"
+            "reason": "no verified lead dimensions declared for pad 1 of 2.54-2*3P",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J4",
@@ -224,8 +246,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 2 of 2.54-2*3P"
+            "reason": "no verified lead dimensions declared for pad 2 of 2.54-2*3P",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J4",
@@ -237,8 +281,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 3 of 2.54-2*3P"
+            "reason": "no verified lead dimensions declared for pad 3 of 2.54-2*3P",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J4",
@@ -250,8 +316,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 4 of 2.54-2*3P"
+            "reason": "no verified lead dimensions declared for pad 4 of 2.54-2*3P",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J4",
@@ -263,8 +351,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 5 of 2.54-2*3P"
+            "reason": "no verified lead dimensions declared for pad 5 of 2.54-2*3P",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J4",
@@ -276,8 +386,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 6 of 2.54-2*3P"
+            "reason": "no verified lead dimensions declared for pad 6 of 2.54-2*3P",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -289,8 +421,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -302,8 +456,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -315,8 +491,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -328,8 +526,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -341,8 +561,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -354,8 +596,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -367,8 +631,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -380,8 +666,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -393,8 +701,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -406,8 +736,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -419,8 +771,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -432,8 +806,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -445,8 +841,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -458,8 +876,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -471,8 +911,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -484,8 +946,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -497,8 +981,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -510,8 +1016,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -523,8 +1051,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -536,8 +1086,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -549,8 +1121,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -562,8 +1156,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -575,8 +1191,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U2",
@@ -588,8 +1226,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR"
+            "reason": "no verified lead dimensions declared for pad 29 of DRV8313PWPR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J3",
@@ -601,8 +1261,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 1 of 2.54-1*6P"
+            "reason": "no verified lead dimensions declared for pad 1 of 2.54-1*6P",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J3",
@@ -614,8 +1296,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 2 of 2.54-1*6P"
+            "reason": "no verified lead dimensions declared for pad 2 of 2.54-1*6P",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J3",
@@ -627,8 +1331,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 3 of 2.54-1*6P"
+            "reason": "no verified lead dimensions declared for pad 3 of 2.54-1*6P",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J3",
@@ -640,8 +1366,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 4 of 2.54-1*6P"
+            "reason": "no verified lead dimensions declared for pad 4 of 2.54-1*6P",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J3",
@@ -653,8 +1401,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 5 of 2.54-1*6P"
+            "reason": "no verified lead dimensions declared for pad 5 of 2.54-1*6P",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J3",
@@ -666,8 +1436,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 6 of 2.54-1*6P"
+            "reason": "no verified lead dimensions declared for pad 6 of 2.54-1*6P",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -679,8 +1471,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 1 of ZX-PZ2.54-1-2PZZ"
+            "reason": "no verified lead dimensions declared for pad 1 of ZX-PZ2.54-1-2PZZ",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J1",
@@ -692,8 +1506,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 2 of ZX-PZ2.54-1-2PZZ"
+            "reason": "no verified lead dimensions declared for pad 2 of ZX-PZ2.54-1-2PZZ",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U3",
@@ -705,8 +1541,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 9 of TPS7A1650DGNR"
+            "reason": "no verified lead dimensions declared for pad 9 of TPS7A1650DGNR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U3",
@@ -718,8 +1576,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 9 of TPS7A1650DGNR"
+            "reason": "no verified lead dimensions declared for pad 9 of TPS7A1650DGNR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U3",
@@ -731,8 +1611,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 9 of TPS7A1650DGNR"
+            "reason": "no verified lead dimensions declared for pad 9 of TPS7A1650DGNR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "U3",
@@ -744,8 +1646,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 9 of TPS7A1650DGNR"
+            "reason": "no verified lead dimensions declared for pad 9 of TPS7A1650DGNR",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J5",
@@ -757,8 +1681,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 1 of ZX-PZ2.54-1-2PZZ"
+            "reason": "no verified lead dimensions declared for pad 1 of ZX-PZ2.54-1-2PZZ",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J5",
@@ -770,8 +1716,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 2 of ZX-PZ2.54-1-2PZZ"
+            "reason": "no verified lead dimensions declared for pad 2 of ZX-PZ2.54-1-2PZZ",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "RV1",
@@ -783,8 +1751,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 1 of 3296W-1-103LF"
+            "reason": "no verified lead dimensions declared for pad 1 of 3296W-1-103LF",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "RV1",
@@ -796,8 +1786,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 2 of 3296W-1-103LF"
+            "reason": "no verified lead dimensions declared for pad 2 of 3296W-1-103LF",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "RV1",
@@ -809,8 +1821,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 3 of 3296W-1-103LF"
+            "reason": "no verified lead dimensions declared for pad 3 of 3296W-1-103LF",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J2",
@@ -822,8 +1856,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 1 of 2.54-1*3P"
+            "reason": "no verified lead dimensions declared for pad 1 of 2.54-1*3P",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J2",
@@ -835,8 +1891,30 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 2 of 2.54-1*3P"
+            "reason": "no verified lead dimensions declared for pad 2 of 2.54-1*3P",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           },
           {
             "reference": "J2",
@@ -848,16 +1926,45 @@
             },
             "lead": null,
             "wire": null,
+            "no_lead": null,
             "status": "unassessed",
-            "reason": "no verified lead dimensions declared for pad 3 of 2.54-1*3P"
+            "reason": "no verified lead dimensions declared for pad 3 of 2.54-1*3P",
+            "transverse_status": "unassessed",
+            "reach": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            },
+            "bore_sweep": {
+              "status": "unassessed",
+              "evidence_declared": false,
+              "missing": [
+                "min_free_length_mm",
+                "standoff_mm",
+                "form"
+              ],
+              "reason": "no verified lead profile declared"
+            }
           }
         ],
         "wire_terminations_not_applied": [],
+        "no_lead_pads_not_applied": [],
         "summary": {
           "pads": 50,
           "failed": 0,
           "unassessed": 50,
+          "no_lead": 0,
           "tolerance_unassessed": 0,
+          "reach_failed": 0,
+          "bore_sweep_failed": 0,
+          "reach_unassessed": 0,
+          "reach_tolerance_unassessed": 0,
+          "bore_sweep_unassessed": 0,
           "finished_hole_tolerance_mm": null,
           "finished_hole_tolerance_source": null
         }
@@ -866,7 +1973,7 @@
     {
       "name": "assembly_smd_land_pattern",
       "status": "WARN",
-      "message": "SMD land pattern unverified: 33 two-terminal SMD component(s) unassessed (missing MPN, source, or usable geometry); no failures",
+      "message": "SMD land pattern unverified: 33 two-terminal SMD component(s) unassessed (missing MPN, source, or usable geometry); no failures. 3 multi-pad SMD component(s) had no applicable land-pattern declaration",
       "details": "C1 [EEEFT1H221AP]: unassessed: no verified SMD land pattern declared for MPN EEEFT1H221AP (measured: pad 1 roundrect 4.400 x 2.500 mm, pad 2 roundrect 4.400 x 2.500 mm, pitch 7.400 mm, outer span 11.800 mm)\nC2 [CC0805KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0805KRX7R9BB104 (measured: pad 1 roundrect 1.000 x 1.450 mm, pad 2 roundrect 1.000 x 1.450 mm, pitch 1.900 mm, outer span 2.900 mm)\nC3 [CC0805KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0805KRX7R9BB104 (measured: pad 1 roundrect 1.000 x 1.450 mm, pad 2 roundrect 1.000 x 1.450 mm, pitch 1.900 mm, outer span 2.900 mm)\nC4 [CL21B103KBANNNC]: unassessed: no verified SMD land pattern declared for MPN CL21B103KBANNNC (measured: pad 1 roundrect 1.000 x 1.450 mm, pad 2 roundrect 1.000 x 1.450 mm, pitch 1.900 mm, outer span 2.900 mm)\nC5 [CC0805KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0805KRX7R9BB104 (measured: pad 1 roundrect 1.000 x 1.450 mm, pad 2 roundrect 1.000 x 1.450 mm, pitch 1.900 mm, outer span 2.900 mm)\nC6 [CL21B474KBFNNNE]: unassessed: no verified SMD land pattern declared for MPN CL21B474KBFNNNE (measured: pad 1 roundrect 1.000 x 1.450 mm, pad 2 roundrect 1.000 x 1.450 mm, pitch 1.900 mm, outer span 2.900 mm)\nC7 [CL21B105KBFNNNE]: unassessed: no verified SMD land pattern declared for MPN CL21B105KBFNNNE (measured: pad 1 roundrect 1.000 x 1.450 mm, pad 2 roundrect 1.000 x 1.450 mm, pitch 1.900 mm, outer span 2.900 mm)\nC8 [CL21A106KAYNNNE]: unassessed: no verified SMD land pattern declared for MPN CL21A106KAYNNNE (measured: pad 1 roundrect 1.000 x 1.450 mm, pad 2 roundrect 1.000 x 1.450 mm, pitch 1.900 mm, outer span 2.900 mm)\nC9 [CC0805KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0805KRX7R9BB104 (measured: pad 1 roundrect 1.000 x 1.450 mm, pad 2 roundrect 1.000 x 1.450 mm, pitch 1.900 mm, outer span 2.900 mm)\nC10 [CC0805KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0805KRX7R9BB104 (measured: pad 1 roundrect 1.000 x 1.450 mm, pad 2 roundrect 1.000 x 1.450 mm, pitch 1.900 mm, outer span 2.900 mm)\nC11 [CC0805KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0805KRX7R9BB104 (measured: pad 1 roundrect 1.000 x 1.450 mm, pad 2 roundrect 1.000 x 1.450 mm, pitch 1.900 mm, outer span 2.900 mm)\nC12 [CC0805KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0805KRX7R9BB104 (measured: pad 1 roundrect 1.000 x 1.450 mm, pad 2 roundrect 1.000 x 1.450 mm, pitch 1.900 mm, outer span 2.900 mm)\nC13 [CL21B103KBANNNC]: unassessed: no verified SMD land pattern declared for MPN CL21B103KBANNNC (measured: pad 1 roundrect 1.000 x 1.450 mm, pad 2 roundrect 1.000 x 1.450 mm, pitch 1.900 mm, outer span 2.900 mm)\nC14 [CC0805KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0805KRX7R9BB104 (measured: pad 1 roundrect 1.000 x 1.450 mm, pad 2 roundrect 1.000 x 1.450 mm, pitch 1.900 mm, outer span 2.900 mm)\nC15 [CC0805KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0805KRX7R9BB104 (measured: pad 1 roundrect 1.000 x 1.450 mm, pad 2 roundrect 1.000 x 1.450 mm, pitch 1.900 mm, outer span 2.900 mm)\nC16 [CC0805KRX7R9BB104]: unassessed: no verified SMD land pattern declared for MPN CC0805KRX7R9BB104 (measured: pad 1 roundrect 1.000 x 1.450 mm, pad 2 roundrect 1.000 x 1.450 mm, pitch 1.900 mm, outer span 2.900 mm)\nD1 [SS36]: unassessed: no verified SMD land pattern declared for MPN SS36 (measured: pad 1 roundrect 2.500 x 1.800 mm, pad 2 roundrect 2.500 x 1.800 mm, pitch 4.000 mm, outer span 6.500 mm)\nD2 [SMBJ24A]: unassessed: no verified SMD land pattern declared for MPN SMBJ24A (measured: pad 1 roundrect 2.500 x 2.300 mm, pad 2 roundrect 2.500 x 2.300 mm, pitch 4.300 mm, outer span 6.800 mm)\nD3 [NCD0805R1]: unassessed: no verified SMD land pattern declared for MPN NCD0805R1 (measured: pad 1 roundrect 0.975 x 1.400 mm, pad 2 roundrect 0.975 x 1.400 mm, pitch 1.875 mm, outer span 2.850 mm)\nF1 [SF-1206S100-2]: unassessed: no verified SMD land pattern declared for MPN SF-1206S100-2 (measured: pad 1 roundrect 1.250 x 1.750 mm, pad 2 roundrect 1.250 x 1.750 mm, pitch 2.800 mm, outer span 4.050 mm)\nR1 [WSL2512R5000FEA]: unassessed: no verified SMD land pattern declared for MPN WSL2512R5000FEA (measured: pad 1 roundrect 1.225 x 3.350 mm, pad 2 roundrect 1.225 x 3.350 mm, pitch 5.925 mm, outer span 7.150 mm)\nR2 [0805W8F5602T5E]: unassessed: no verified SMD land pattern declared for MPN 0805W8F5602T5E (measured: pad 1 roundrect 1.025 x 1.400 mm, pad 2 roundrect 1.025 x 1.400 mm, pitch 1.825 mm, outer span 2.850 mm)\nR3 [0805W8F1002T5E]: unassessed: no verified SMD land pattern declared for MPN 0805W8F1002T5E (measured: pad 1 roundrect 1.025 x 1.400 mm, pad 2 roundrect 1.025 x 1.400 mm, pitch 1.825 mm, outer span 2.850 mm)\nR4 [0805W8F1001T5E]: unassessed: no verified SMD land pattern declared for MPN 0805W8F1001T5E (measured: pad 1 roundrect 1.025 x 1.400 mm, pad 2 roundrect 1.025 x 1.400 mm, pitch 1.825 mm, outer span 2.850 mm)\nR5 [0805W8F1002T5E]: unassessed: no verified SMD land pattern declared for MPN 0805W8F1002T5E (measured: pad 1 roundrect 1.025 x 1.400 mm, pad 2 roundrect 1.025 x 1.400 mm, pitch 1.825 mm, outer span 2.850 mm)\nR6 [0805W8F1002T5E]: unassessed: no verified SMD land pattern declared for MPN 0805W8F1002T5E (measured: pad 1 roundrect 1.025 x 1.400 mm, pad 2 roundrect 1.025 x 1.400 mm, pitch 1.825 mm, outer span 2.850 mm)\nR7 [0805W8F1002T5E]: unassessed: no verified SMD land pattern declared for MPN 0805W8F1002T5E (measured: pad 1 roundrect 1.025 x 1.400 mm, pad 2 roundrect 1.025 x 1.400 mm, pitch 1.825 mm, outer span 2.850 mm)\nR8 [0805W8F1002T5E]: unassessed: no verified SMD land pattern declared for MPN 0805W8F1002T5E (measured: pad 1 roundrect 1.025 x 1.400 mm, pad 2 roundrect 1.025 x 1.400 mm, pitch 1.825 mm, outer span 2.850 mm)\nR9 [0805W8F1002T5E]: unassessed: no verified SMD land pattern declared for MPN 0805W8F1002T5E (measured: pad 1 roundrect 1.025 x 1.400 mm, pad 2 roundrect 1.025 x 1.400 mm, pitch 1.825 mm, outer span 2.850 mm)\nR10 [0805W8F1002T5E]: unassessed: no verified SMD land pattern declared for MPN 0805W8F1002T5E (measured: pad 1 roundrect 1.025 x 1.400 mm, pad 2 roundrect 1.025 x 1.400 mm, pitch 1.825 mm, outer span 2.850 mm)\nR11 [0805W8F1002T5E]: unassessed: no verified SMD land pattern declared for MPN 0805W8F1002T5E (measured: pad 1 roundrect 1.025 x 1.400 mm, pad 2 roundrect 1.025 x 1.400 mm, pitch 1.825 mm, outer span 2.850 mm)\nR12 [0805W8F1002T5E]: unassessed: no verified SMD land pattern declared for MPN 0805W8F1002T5E (measured: pad 1 roundrect 1.025 x 1.400 mm, pad 2 roundrect 1.025 x 1.400 mm, pitch 1.825 mm, outer span 2.850 mm)\nR13 [0805W8F1001T5E]: unassessed: no verified SMD land pattern declared for MPN 0805W8F1001T5E (measured: pad 1 roundrect 1.025 x 1.400 mm, pad 2 roundrect 1.025 x 1.400 mm, pitch 1.825 mm, outer span 2.850 mm)\nDimensional comparison tolerance: +/-0.001 mm (two-terminal SMD copper pads; placement rotation and mirroring undone).",
       "data": {
         "components": [
@@ -1867,7 +2974,12 @@
           "passed": 0,
           "failed": 0,
           "unassessed": 33
-        }
+        },
+        "undeclared_multi_pad_references": [
+          "U1",
+          "U2",
+          "U3"
+        ]
       }
     },
     {
@@ -1924,7 +3036,7 @@
     {
       "name": "bom_lcsc_values",
       "status": "OK",
-      "message": "42 of 42 assigned item(s) verified against offline catalog and parts cache; no LCSC value/package mismatches"
+      "message": "42 of 42 assigned item(s) verified against offline catalog; no LCSC value/package mismatches"
     },
     {
       "name": "bom_lcsc_stock",
@@ -1941,6 +3053,7 @@
               "C6"
             ],
             "per_board": 1,
+            "min_order": 1,
             "stock": 375499,
             "verified": false,
             "source": "offline_catalog",
@@ -1952,6 +3065,7 @@
               "U1"
             ],
             "per_board": 1,
+            "min_order": 1,
             "stock": 47571,
             "verified": false,
             "source": "offline_catalog",
@@ -1963,10 +3077,11 @@
               "C8"
             ],
             "per_board": 1,
-            "stock": 9199177,
+            "min_order": 1,
+            "stock": 3710191,
             "verified": false,
-            "source": "live",
-            "age_days": 1
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C16015",
@@ -1974,6 +3089,7 @@
               "D1"
             ],
             "per_board": 1,
+            "min_order": 1,
             "stock": 420221,
             "verified": false,
             "source": "offline_catalog",
@@ -1986,6 +3102,7 @@
               "C4"
             ],
             "per_board": 2,
+            "min_order": 1,
             "stock": 1669883,
             "verified": false,
             "source": "offline_catalog",
@@ -2005,10 +3122,11 @@
               "R9"
             ],
             "per_board": 9,
-            "stock": 43010792,
+            "min_order": 1,
+            "stock": 56926084,
             "verified": false,
-            "source": "live",
-            "age_days": 1
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C17513",
@@ -2017,10 +3135,11 @@
               "R4"
             ],
             "per_board": 2,
-            "stock": 40767188,
+            "min_order": 1,
+            "stock": 44597805,
             "verified": false,
-            "source": "live",
-            "age_days": 23
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C17756",
@@ -2028,6 +3147,7 @@
               "R2"
             ],
             "per_board": 1,
+            "min_order": 1,
             "stock": 351812,
             "verified": false,
             "source": "offline_catalog",
@@ -2039,6 +3159,7 @@
               "C1"
             ],
             "per_board": 1,
+            "min_order": 1,
             "stock": 38016,
             "verified": false,
             "source": "offline_catalog",
@@ -2050,6 +3171,7 @@
               "D2"
             ],
             "per_board": 1,
+            "min_order": 1,
             "stock": 13387,
             "verified": false,
             "source": "offline_catalog",
@@ -2061,6 +3183,7 @@
               "C7"
             ],
             "per_board": 1,
+            "min_order": 1,
             "stock": 2117383,
             "verified": false,
             "source": "offline_catalog",
@@ -2072,10 +3195,11 @@
               "F1"
             ],
             "per_board": 1,
-            "stock": 9344,
-            "verified": true,
-            "source": "live",
-            "age_days": 0
+            "min_order": 1,
+            "stock": 10633,
+            "verified": false,
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C34846",
@@ -2083,6 +3207,7 @@
               "RV1"
             ],
             "per_board": 1,
+            "min_order": 1,
             "stock": 31887,
             "verified": false,
             "source": "offline_catalog",
@@ -2094,6 +3219,7 @@
               "J3"
             ],
             "per_board": 1,
+            "min_order": 1,
             "stock": 279306,
             "verified": false,
             "source": "offline_catalog",
@@ -2105,6 +3231,7 @@
               "U3"
             ],
             "per_board": 1,
+            "min_order": 1,
             "stock": 118,
             "verified": false,
             "source": "offline_catalog",
@@ -2116,6 +3243,7 @@
               "J2"
             ],
             "per_board": 1,
+            "min_order": 1,
             "stock": 253882,
             "verified": false,
             "source": "offline_catalog",
@@ -2136,10 +3264,11 @@
               "C9"
             ],
             "per_board": 10,
-            "stock": 19399067,
+            "min_order": 1,
+            "stock": 21550379,
             "verified": false,
-            "source": "live",
-            "age_days": 1
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C511023",
@@ -2147,6 +3276,7 @@
               "R1"
             ],
             "per_board": 1,
+            "min_order": 1,
             "stock": 19278,
             "verified": false,
             "source": "offline_catalog",
@@ -2158,6 +3288,7 @@
               "J4"
             ],
             "per_board": 1,
+            "min_order": 1,
             "stock": 59462,
             "verified": false,
             "source": "offline_catalog",
@@ -2170,6 +3301,7 @@
               "J5"
             ],
             "per_board": 2,
+            "min_order": 1,
             "stock": 27339,
             "verified": false,
             "source": "offline_catalog",
@@ -2181,10 +3313,11 @@
               "D3"
             ],
             "per_board": 1,
-            "stock": 3222636,
+            "min_order": 1,
+            "stock": 3971921,
             "verified": false,
-            "source": "live",
-            "age_days": 4
+            "source": "offline_catalog",
+            "age_days": null
           },
           {
             "lcsc": "C92482",
@@ -2192,6 +3325,7 @@
               "U2"
             ],
             "per_board": 1,
+            "min_order": 1,
             "stock": 5937,
             "verified": false,
             "source": "offline_catalog",
@@ -2200,7 +3334,7 @@
         ],
         "unresolved": [],
         "sources": {
-          "parts_cache": "hit",
+          "parts_cache": "miss",
           "offline_catalog": "hit"
         }
       }
@@ -2255,7 +3389,15 @@
     "board_thickness_mm": 1.6,
     "ordered_outer_oz": 1.0,
     "ordered_inner_oz": 1.0,
-    "status": "match"
+    "status": "match",
+    "construction": null,
+    "dfm_table": {
+      "version": 5,
+      "construction": null,
+      "entry": "4layer_1oz_inner1oz",
+      "resolved_by": "weight",
+      "unsourced": []
+    }
   },
   "mode": "assembly",
   "warning_counts": {},

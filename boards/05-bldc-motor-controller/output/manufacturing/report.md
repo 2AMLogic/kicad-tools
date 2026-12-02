@@ -2,7 +2,7 @@
 title: "bldc_controller_routed"
 subtitle: "Design Report"
 author: "kicad-tools 0.29.0"
-date: "Rev B | 2026-11-30 | jlcpcb"
+date: "Rev B | 2026-12-02 | jlcpcb"
 geometry: "margin=1in"
 fontsize: 11pt
 colorlinks: true
@@ -20,7 +20,7 @@ header-includes:
 | Layers | 4 copper (F.Cu, In1.Cu, In2.Cu, B.Cu) |
 | Footprints | 45 (39 SMD, 6 THT, 0 other) |
 | Nets | 46 |
-| Traces | 473 segments |
+| Traces | 476 segments |
 | Vias | 133 |
 | Board Size | 70.0 x 90.0 mm |
 

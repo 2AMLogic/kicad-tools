@@ -662,11 +662,11 @@ def generate(output):
     )
     # These minima are honoured by default (#6191: stricter authored values
     # survive `kct check --emit-dru`), so they must describe the copper this
-    # board actually ships, not an aspiration.  routing.json is routed and
-    # native-DRC-reviewed against the JLCPCB 4-layer 0.1016 mm (4 mil)
-    # clearance floor -- its tightest gaps are ~0.112 mm -- so clearance is
-    # authored at that floor.  Every routed track is >= 0.15 mm and every via
-    # is >= 0.45/0.2 mm, so the remaining minima are genuine.
+    # board actually ships, not an aspiration.  routing.json and the refilled
+    # zones meet the declared 0.127 mm (5 mil) project.kct spacing floor
+    # (#11534), so clearance is authored at that floor and both base and
+    # attach-zone rules hold all copper to >= 0.127 mm.  Every routed track is
+    # >= 0.15 mm and every via is >= 0.45/0.2 mm, so all minima are genuine.
     (output / "bldc_controller.kicad_pro").write_text(
         json.dumps(
             {
@@ -675,7 +675,7 @@ def generate(output):
                 "board": {
                     "design_settings": {
                         "rules": {
-                            "min_clearance": 0.1016,
+                            "min_clearance": 0.127,
                             "min_through_hole_diameter": 0.2,
                             "min_track_width": 0.15,
                             "min_via_diameter": 0.45,
@@ -690,7 +690,7 @@ def generate(output):
                     "classes": [
                         {
                             "name": "Default",
-                            "clearance": 0.1016,
+                            "clearance": 0.127,
                             "track_width": 0.2,
                             "via_diameter": 0.6,
                             "via_drill": 0.3,

@@ -358,3 +358,45 @@ def test_routed_board_reports_zero_silk_hole_overlaps(tmp_path, hardware):
     )
     results = check_silk_hole_overlap(pcb, rules)
     assert not results.violations, [v.message for v in results.violations]
+
+
+def test_routed_copper_meets_declared_project_min_space(tmp_path, hardware):
+    """Both replayed and shipped copper meet project.kct's 0.127 mm min_space (Issue #11534)."""
+    import json
+
+    from kicad_tools.router.board_clearance_rules import _parse_length_mm
+    from kicad_tools.spec.parser import load_spec
+    from kicad_tools.validate.rules.clearance import ClearanceRule, _build_diff_pair_set
+
+    board_dir = SOURCE.parent
+    spec = load_spec(board_dir / "project.kct")
+    min_space = _parse_length_mm(spec.requirements.manufacturing.min_space)
+    assert min_space == pytest.approx(0.127)
+
+    # Check both freshly replayed recipe copper and the shipped routed PCB.
+    replayed = tmp_path / "replayed.kicad_pcb"
+    hardware.build_pcb().save(replayed)
+    load("routing").apply_routing(replayed)
+    shipped = board_dir / "output" / "bldc_controller_routed.kicad_pcb"
+
+    rule = ClearanceRule()
+    for label, path in (("replayed", replayed), ("shipped", shipped)):
+        pcb = PCB.load(path)
+        diff_pairs = _build_diff_pair_set(pcb, detected_pairs=None)
+        gaps = [
+            f
+            for layer in pcb.copper_layers
+            for f in rule._check_layer(pcb, layer.name, min_space, diff_pairs)
+        ]
+        assert not gaps, f"{label} copper has gaps below {min_space} mm: " + "; ".join(
+            f"{g.layer} {g.nets} {g.actual_value:.4f}mm at {g.location}" for g in gaps
+        )
+
+    # Authored project and DRU sidecars hold the same 0.127 mm floor so zone refills match.
+    project = json.loads((board_dir / "output" / "bldc_controller_routed.kicad_pro").read_text())
+    assert project["board"]["design_settings"]["rules"]["min_clearance"] == pytest.approx(min_space)
+    default_class = next(c for c in project["net_settings"]["classes"] if c["name"] == "Default")
+    assert default_class["clearance"] == pytest.approx(min_space)
+    dru = (board_dir / "output" / "bldc_controller_routed.kicad_dru").read_text()
+    assert "(constraint clearance (min 0.1016mm))" not in dru
+    assert '(rule "Clearance - jlcpcb"\n  (constraint clearance (min 0.127mm)))' in dru

@@ -129,10 +129,13 @@ def test_recipe_reproduces_reviewed_dru(staged, tmp_path):
     assert routed.with_suffix(".kicad_dru") in result.drc_constraint_paths
     exported = routed.with_suffix(".kicad_dru").read_bytes()
     _assert_u3_pour_clearance(exported.decode())
-    # Fingerprint of the reviewed revision-B export. The released DRU is
-    # replayed separately below until its matching copper ships (#9921).
+    # Fingerprint of the reviewed revision-B export (#11534: 0.127 mm floor).
+    assert "(constraint clearance (min 0.1016mm))" not in exported.decode()
+    assert (
+        '(rule "Clearance - jlcpcb"\n  (constraint clearance (min 0.127mm)))' in exported.decode()
+    )
     assert hashlib.sha256(exported).hexdigest() == (
-        "d7735690d5770e95de757b78f16b45bd9d049c4141efd912befc5274d0e3b2d7"
+        "fbcb5829fd3c63deb2e902e0daa26d7b1817d62ee7d4672cfe4e8c71aa030387"
     )
 
 
