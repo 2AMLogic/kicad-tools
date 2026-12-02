@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-02T04:53:42Z (snapshot; compare against live labels)_
+_Generated: 2026-12-02T06:25:09Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -36,7 +36,7 @@ _None._
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-_None._
+- **#11357**: CodeQL default setup scans every push to main: move main to a daily scheduled scan
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -60,15 +60,19 @@ Issues currently being built (`loom:building`).
 - **#11386**: Pinned repo-owned Champion regression suites are never run by CI
 - **#11438**: Screen exposed package lead-to-lead air clearance separately from PCB land spacing
 - **#11441**: kct check clearance still measures an offset through-hole pad's copper at its anchor (clearance kernel KPad has no hole/copper split)
-- **#11453**: Export Gerber-registered plated-hole inspection sites for first-article quotations
-- **#11454**: Reviewed-copper export rejects KiCad RotRect centre-line aperture primitive 21
+- **#11457**: Report signed barrel-overlap margin for unresolved round PTH current-path attachments
+- **#11459**: mask_to_copper flags a straight own-pad entry when a sense tap branches outside the mask web
+- **#11465**: Current-path audit misses a trace on the enlarged back land of a standard PTH padstack
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#10767**: fix(board04): restore the reviewed STM32 ground stitch vias *(held)*
-- **#11456**: fix: expand Gerber macro primitive 21 in the native Gerber reader
+- **#11460**: fix(validate): measure a drill-offset pad's clearance at its displaced copper, not its hole
+- **#11463**: feat: screen exposed package-lead air clearance separately in kct creepage
+- **#11464**: feat: report signed barrel-overlap margin for unmodeled round PTH current-path terminals
+- **#11466**: fix: keep a split own-pad entry's allowance when a sense tap forks outside the mask band
 
 ## Approved (Awaiting Merge)
 
@@ -108,15 +112,17 @@ Issues carrying `loom:curated`.
 - **#11159**: Check target-specific firmware pin assignments and intentional no-connects against the board and schematic *(curated)*
 - **#11352**: Slow Tests has not passed since 2026-10-27 and its push trigger starves the scheduled runs *(curated)*
 - **#11353**: Move the slowest non-required PR tests into the existing ci_extended lane (after main is green) *(curated)* *(held)*
-- **#11357**: CodeQL default setup scans every push to main: move main to a daily scheduled scan *(curated)* *(held)*
+- **#11357**: CodeQL default setup scans every push to main: move main to a daily scheduled scan *(curated)*
 - **#11363**: Confirm the nightly failure-issue jobs fire once and dedupe on a real post-merge run *(curated)* *(held)*
 - **#11381**: Boards 01 and 02 ship with reviewed kct check warnings (mask_to_copper, sharp_trace_corner, tht_smd_spacing): clear at the source and drop the known_issues advisories *(curated)*
 - **#11384**: CI: adopt derived CI image in container jobs and measure (stage 2 of #11377) *(curated)*
 - **#11386**: Pinned repo-owned Champion regression suites are never run by CI *(curated)*
 - **#11438**: Screen exposed package lead-to-lead air clearance separately from PCB land spacing *(curated)*
 - **#11441**: kct check clearance still measures an offset through-hole pad's copper at its anchor (clearance kernel KPad has no hole/copper split) *(curated)*
-- **#11453**: Export Gerber-registered plated-hole inspection sites for first-article quotations *(curated)*
-- **#11454**: Reviewed-copper export rejects KiCad RotRect centre-line aperture primitive 21 *(curated)*
+- **#11457**: Report signed barrel-overlap margin for unresolved round PTH current-path attachments *(curated)*
+- **#11459**: mask_to_copper flags a straight own-pad entry when a sense tap branches outside the mask web *(curated)*
+- **#11461**: Nightly Board 05 unattended route failed *(curated)*
+- **#11465**: Current-path audit misses a trace on the enlarged back land of a standard PTH padstack *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -135,12 +141,12 @@ _None._
 | Operator merge-risk holds | 7 |
 | Very important | 1 |
 | Important | 0 |
-| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 0 |
-| In Progress (`loom:building`) | 14 |
+| Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
+| In Progress (`loom:building`) | 15 |
 | Held, no other bucket | 25 |
-| PRs awaiting review | 2 |
+| PRs awaiting review | 5 |
 | Approved PRs awaiting merge | 8 |
-| Curated | 30 |
+| Curated | 32 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->

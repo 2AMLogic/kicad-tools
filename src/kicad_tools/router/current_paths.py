@@ -348,7 +348,7 @@ if TYPE_CHECKING:
     from kicad_tools.manufacturers import DesignRules
     from kicad_tools.schema.pcb import PCB, Footprint, Net, Pad, Segment, Via, Zone
     from kicad_tools.sexp.parser import SExp
-    from kicad_tools.validate.copper_contact import CopperContactGraph
+    from kicad_tools.validate.copper_contact import CopperContactGraph, CopperItem
 
 __all__ = [
     "BRANCH_CHECK_CONSERVATIVE",
@@ -3313,6 +3313,10 @@ class PathResolution:
     #: ``"unmodeled_via_row_tracks"`` (layer, start, end, and uuid when the
     #: board has one) for a track that kept a via row a loop (Issue #11281).
     #: An unproved endpoint fanout reports its pad centre (kind "pad").
+    #: An unmodeled terminal bond reports the single track end that missed a
+    #: round PTH's whole barrel (kind "barrel_overlap": endpoint, role,
+    #: position, track_uuid, layer, start, end, drill_mm, track_width_mm,
+    #: center_offset_mm and the signed barrel_overlap_margin_mm, Issue #11457).
     #: Rendered by :func:`describe_witness`. Empty otherwise.
     witness: dict[str, object] = field(default_factory=dict)
     #: Doubled-copper groups the resolution relied on to clear a cycle
@@ -3808,39 +3812,90 @@ def _via_row_ports(
     return ports, [joint for joint in joints if id(joint.first) in row_tracks]
 
 
+@dataclass(frozen=True)
+class _SingleCap:
+    """One terminal pad's single-cap barrel test (Issue #11457).
+
+    ``outcome`` is ``"open"`` when no routed copper is bonded to the pad,
+    ``"unsupported"`` when its pad or drill geometry is outside the test,
+    ``"multiple"`` when more than one copper contact is bonded to it,
+    ``"not_segment"`` when its one contact is not a straight track segment,
+    and ``"missed"`` / ``"bound"`` / ``"enclosed"`` when 0 / 1 / 2 ends of
+    that segment surround the whole barrel.
+    """
+
+    outcome: str
+    item: CopperItem | None = None
+    track: CopperItem | None = None
+    ends: tuple[tuple[float, float], ...] = ()
+
+
+def _round_plated_drill(pad: Pad) -> bool:
+    """A centered round plated drill inside a circular land.
+
+    The one pad geometry the single-cap barrel test supports: the drill is
+    round (no slot), concentric with the land, and smaller than the land.
+    """
+    return (
+        pad.type == "thru_hole"
+        and pad.shape == "circle"
+        and 0 < pad.drill < min(pad.size)
+        and pad.drill_offset == (0.0, 0.0)
+        and pad.drill_size in (None, (pad.drill, pad.drill))
+    )
+
+
+def _single_cap_barrel(
+    pad: Pad, pad_key: tuple[int, int], contacts: CopperContactGraph
+) -> _SingleCap:
+    """Classify one terminal pad for the single-cap barrel test.
+
+    The one classification both the binding (:func:`_single_barrel_contact`)
+    and the diagnostic (:func:`_unattached_terminal_diagnostic`) read, so the
+    two cannot disagree about which case is which.
+    """
+    from kicad_tools.validate.copper_contact import PAD, TRACK, VIA
+
+    index = next(
+        (
+            i
+            for i, item in enumerate(contacts.items)
+            if item.kind == PAD and item.key == pad_key and item.center is not None
+        ),
+        None,
+    )
+    if index is None:
+        return _SingleCap("open")
+    neighbours = [b if a == index else a for a, b in contacts.bonds if index in (a, b)]
+    if not any(contacts.items[n].kind in (TRACK, VIA) for n in neighbours):
+        return _SingleCap("open")
+    if not _round_plated_drill(pad):
+        return _SingleCap("unsupported", item=contacts.items[index])
+    if len(neighbours) != 1:
+        return _SingleCap("multiple", item=contacts.items[index])
+    item, track = contacts.items[index], contacts.items[neighbours[0]]
+    if track.kind != TRACK or not track.straight or track.key[0] != "segment":
+        return _SingleCap("not_segment", item=item, track=track)
+    center = item.center
+    assert center is not None
+    ends = tuple(
+        point
+        for point in track.endpoints
+        if math.dist(point, center) + pad.drill / 2 < track.half_width
+    )
+    outcome = {0: "missed", 1: "bound"}.get(len(ends), "enclosed")
+    return _SingleCap(outcome, item=item, track=track, ends=ends)
+
+
 def _single_barrel_contact(
     pad: Pad, pad_key: tuple[int, int], physical_contacts: Callable[[], CopperContactGraph]
 ) -> _Node | None:
     """Bind a round PTH to the single track end that surrounds its entire barrel."""
-    from kicad_tools.validate.copper_contact import PAD, TRACK
-
-    if (
-        pad.type != "thru_hole"
-        or pad.shape != "circle"
-        or not 0 < pad.drill < min(pad.size)
-        or pad.drill_offset != (0.0, 0.0)
-        or pad.drill_size not in (None, (pad.drill, pad.drill))
-    ):
+    found = _single_cap_barrel(pad, pad_key, physical_contacts())
+    if found.outcome != "bound":
         return None
-
-    contacts = physical_contacts()
-    for index, item in enumerate(contacts.items):
-        if item.kind != PAD or item.key != pad_key or item.center is None:
-            continue
-        neighbours = [b if a == index else a for a, b in contacts.bonds if index in (a, b)]
-        if len(neighbours) != 1:
-            return None
-        track = contacts.items[neighbours[0]]
-        if track.kind != TRACK or not track.straight or track.key[0] != "segment":
-            return None
-        ends = [
-            point
-            for point in track.endpoints
-            if math.dist(point, item.center) + pad.drill / 2 < track.half_width
-        ]
-        if len(ends) == 1:
-            return _copper_node(ends[0], next(iter(track.layers)))
-    return None
+    assert found.track is not None
+    return _copper_node(found.ends[0], next(iter(found.track.layers)))
 
 
 def _build_graph(
@@ -6248,6 +6303,61 @@ def _witness_point(point: object, origin: tuple[float, float]) -> str:
     return f"({x + origin[0]:.3f}, {y + origin[1]:.3f})"
 
 
+def shift_witness(witness: dict[str, object], origin: tuple[float, float]) -> dict[str, object]:
+    """A copy of ``witness`` quoted in the frame offset by ``origin``.
+
+    :attr:`PathResolution.witness` is board-relative, like every router
+    coordinate. This moves its ``position``, ``start`` and ``end`` -- and those
+    of every nested branch or barrel record -- by ``origin`` (pass
+    ``PCB.board_origin`` for the sheet frame the KiCad GUI shows). Absent keys
+    stay absent, never injecting ``0``; the input is not mutated. The one
+    shifter behind the structured ``witness`` every JSON report emits, so it
+    lands in the same frame :func:`witness_text` renders (Issue #8928, #11457).
+    """
+    out = dict(witness)
+
+    def sheet(point: object) -> list[float]:
+        x, y = cast("list[float]", point)[:2]
+        return [x + origin[0], y + origin[1]]
+
+    for key in ("start", "end", "position"):
+        if key in out:
+            out[key] = sheet(out[key])
+    for key in ("blocking_branches", "loop_branches", "unmodeled_via_row_tracks"):
+        branches = cast("list[dict[str, object]]", out.get(key) or [])
+        if not branches:
+            continue
+        shifted: list[dict[str, object]] = []
+        for branch in branches:
+            record = {**branch, "start": sheet(branch["start"]), "end": sheet(branch["end"])}
+            barrels = cast("list[dict[str, object]]", branch.get("barrels") or [])
+            if barrels:
+                record["barrels"] = [
+                    {**barrel, "position": sheet(barrel["position"])} for barrel in barrels
+                ]
+            shifted.append(record)
+        out[key] = shifted
+    return out
+
+
+def _barrel_overlap_text(witness: dict[str, object], origin: tuple[float, float]) -> str:
+    """A round PTH whose single track end covers only part of its barrel."""
+    track = cast("str | None", witness.get("track_uuid"))
+    if track:
+        track = f"[track {track}]"
+    else:
+        track = (
+            f"{_witness_point(witness['start'], origin)}->{_witness_point(witness['end'], origin)}"
+        )
+    return (
+        f"barrel overlap at {witness['endpoint']}: "
+        f"{cast('float', witness['track_width_mm']):.3f} mm track {track} on {witness['layer']} "
+        f"ends {cast('float', witness['center_offset_mm']):.6f} mm from the "
+        f"{cast('float', witness['drill_mm']):.3f} mm drill centre; full-barrel overlap margin "
+        f"{cast('float', witness['barrel_overlap_margin_mm']):+.6f} mm"
+    )
+
+
 def witness_text(witness: dict[str, object], origin: tuple[float, float] = (0.0, 0.0)) -> str:
     """The witness object alone, e.g. ``segment (x, y)->(x, y) on B.Cu`` (Issue #8928).
 
@@ -6265,6 +6375,8 @@ def witness_text(witness: dict[str, object], origin: tuple[float, float] = (0.0,
         start = _witness_point(witness["start"], origin)
         end = _witness_point(witness["end"], origin)
         return f"segment {start}->{end} on {witness['layer']}"
+    if witness.get("kind") == "barrel_overlap":
+        return _barrel_overlap_text(witness, origin)
     return f"via barrel at {_witness_point(witness['position'], origin)}"
 
 
@@ -6629,25 +6741,93 @@ def _resolve_endpoint(
     )
 
 
-def _unattached_terminal_reason(
+def _unattached_terminal_diagnostic(
     pcb: PCB, endpoint: ResolvedEndpoint, role: str, contacts: CopperContactGraph
-) -> str:
-    """Describe a physical terminal bond that the current-path graph could not model."""
-    from kicad_tools.validate.copper_contact import PAD, TRACK, VIA
+) -> tuple[str, dict[str, object]]:
+    """Why a physical terminal has no modeled attachment, and what broke the proof.
+
+    Returns ``(reason, witness)``. ``reason`` is prose only (Issue #8928); the
+    witness is board-relative and rendered by :func:`describe_witness`. Only
+    a centered round plated terminal bonded to one straight track segment
+    that stops short of its whole barrel carries a witness (Issue #11457):
+    a partial contact is a physical bond the current-path graph cannot model
+    -- not an open circuit and not a measured thermal capacity. Every other
+    case keeps ``{}`` and names its own cause, so the reasons a reader sees
+    are exactly the cases :func:`_single_cap_barrel` tells apart.
+    """
+    from kicad_tools.validate.copper_contact import VIA
 
     label = f"{role} pad {endpoint.ref}.{endpoint.pad}"
-    for i, item in enumerate(contacts.items):
-        if item.kind != PAD:
-            continue
-        fp_index, pad_index = item.key
-        fp = pcb.footprints[fp_index]
-        if fp.reference != endpoint.ref or fp.pads[pad_index].number != endpoint.pad:
-            continue
-        for a, b in contacts.bonds:
-            if i in (a, b) and contacts.items[b if a == i else a].kind in (TRACK, VIA):
-                return f"{label} touches routed copper but has no modeled terminal attachment"
-        break
-    return f"{label} has no routed copper touching it"
+    found = next(
+        (
+            (fp_index, pad_index)
+            for fp_index, fp in enumerate(pcb.footprints)
+            if fp.reference == endpoint.ref
+            for pad_index, pad in enumerate(fp.pads)
+            if pad.number == endpoint.pad
+        ),
+        None,
+    )
+    if found is None:
+        return f"{label} has no routed copper touching it", {}
+    pad = pcb.footprints[found[0]].pads[found[1]]
+    cap = _single_cap_barrel(pad, found, contacts)
+    unmodeled = f"{label} touches routed copper but has no modeled terminal attachment"
+    if cap.outcome == "open":
+        return f"{label} has no routed copper touching it", {}
+    if cap.outcome == "unsupported":
+        return (
+            f"{unmodeled}: its pad or drill geometry is not supported by the "
+            "single-cap full-barrel test",
+            {},
+        )
+    if cap.outcome == "multiple":
+        return (
+            f"{unmodeled}: multiple bonded copper contacts prevent the single-cap full-barrel test",
+            {},
+        )
+    if cap.outcome == "not_segment":
+        assert cap.track is not None
+        contact = "a via barrel" if cap.track.kind == VIA else "an arc"
+        return (
+            f"{unmodeled}: its single bonded contact is {contact}, not a straight track segment",
+            {},
+        )
+    if cap.outcome == "enclosed":
+        return (
+            f"{unmodeled}: its single bonded track segment encloses the barrel at both "
+            "ends, so neither end alone can be bound",
+            {},
+        )
+    if cap.outcome != "missed":
+        # A bound end the graph could not place (e.g. a zero-length segment):
+        # nothing geometric to report.
+        return unmodeled, {}
+    assert cap.track is not None and cap.item is not None and cap.item.center is not None
+    segment = pcb.segments[cap.track.key[1]]
+    center: tuple[float, float] = cap.item.center
+    nearest = min(cap.track.endpoints, key=lambda point: math.dist(point, center))
+    offset = math.dist(nearest, center)
+    margin = round(cap.track.half_width - offset - pad.drill / 2, 6) + 0.0
+    witness: dict[str, object] = {
+        "kind": "barrel_overlap",
+        "endpoint": f"{endpoint.ref}.{endpoint.pad}",
+        "role": role,
+        "position": [center[0], center[1]],
+        "track_uuid": segment.uuid or None,
+        "layer": segment.layer,
+        "start": [segment.start[0], segment.start[1]],
+        "end": [segment.end[0], segment.end[1]],
+        "drill_mm": pad.drill,
+        "track_width_mm": segment.width,
+        "center_offset_mm": round(offset, 6),
+        "barrel_overlap_margin_mm": margin,
+    }
+    return (
+        f"{unmodeled}: its single bonded track segment misses the single-cap "
+        "full-barrel overlap (partial barrel contact, not an open circuit)",
+        witness,
+    )
 
 
 def resolve_current_path(
@@ -6781,12 +6961,16 @@ def resolve_current_path(
 
     if start is None or goal is None:
         role, unattached = ("source", source) if start is None else ("sink", sink)
+        reason, witness = _unattached_terminal_diagnostic(
+            pcb, unattached, role, physical_contacts()
+        )
         return PathResolution(
             spec=spec,
             status=STATUS_UNRESOLVED,
-            reason=_unattached_terminal_reason(pcb, unattached, role, physical_contacts()),
+            reason=reason,
             source=source,
             sink=sink,
+            witness=witness,
         )
 
     route = _bfs_path(adjacency, start, goal)
