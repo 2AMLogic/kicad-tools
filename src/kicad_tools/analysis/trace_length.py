@@ -569,6 +569,25 @@ def _junction_path(
     return path[::-1]
 
 
+def _complete_series_contacts(pcb: PCB, contacts: CopperContactGraph, net_name: str) -> bool:
+    """Every same-net object must participate before a missing bypass is evidence."""
+    from kicad_tools.validate.copper_contact import VIA
+
+    net = pcb.get_net_by_name(net_name)
+    if net is None or not contacts.items or contacts.items[0].net != net.number:
+        return False
+    # The contact collector can omit name-only tracks and unreferenced pads.
+    copper: Iterator[Pad | Segment | Via] = chain(
+        pcb.segments, pcb.vias, (pad for fp in pcb.footprints for pad in fp.pads)
+    )
+    expected = sum(item.net_name == net_name or item.net_number == net.number for item in copper)
+    if len(contacts.items) != expected:
+        return False
+    # The contact graph models a uniform annulus across each via's span.
+    vias = (pcb.vias[item.key] for item in contacts.items if item.kind == VIA)
+    return all(not via.padstack_sizes and 0 < via.drill < via.size for via in vias)
+
+
 def physical_series_vias(
     pcb: PCB,
     contacts: CopperContactGraph,
@@ -586,17 +605,7 @@ def physical_series_vias(
     """
     from kicad_tools.validate.copper_contact import PAD, VIA, bonded_layers
 
-    net = pcb.get_net_by_name(net_name)
-    if net is None or not contacts.items or contacts.items[0].net != net.number:
-        return []
-    # The resolver already declined arcs and pours. All remaining same-net
-    # items must be in the proof, including name-only tracks and pads on
-    # unreferenced footprints that the connectivity collector can omit.
-    copper: Iterator[Pad | Segment | Via] = chain(
-        pcb.segments, pcb.vias, (pad for fp in pcb.footprints for pad in fp.pads)
-    )
-    expected = sum(item.net_name == net_name or item.net_number == net.number for item in copper)
-    if len(contacts.items) != expected:
+    if not _complete_series_contacts(pcb, contacts, net_name):
         return []
     pads = {}
     barrels = {}
@@ -609,10 +618,6 @@ def physical_series_vias(
             fp = pcb.footprints[fi]
             pads[fp.reference, fp.pads[pi].number] = index
         elif item.kind == VIA:
-            via = pcb.vias[item.key]
-            # The contact graph models a uniform annulus across the via span.
-            if via.padstack_sizes or not 0 < via.drill < via.size:
-                return []
             barrels[index] = item.key
             for layer in item.layers:
                 land = len(contacts.items) + len(lands)
@@ -755,6 +760,57 @@ def physical_path_segments(
                 _physical_loop_witness(graph, contacts, modeled_path, alternative, index),
             )
     return PhysicalPathSegments(unavoidable, partial, {})
+
+
+def load_side_series_tracks(
+    pcb: PCB,
+    contacts: CopperContactGraph,
+    net_name: str,
+    load: tuple[str, str],
+    terminal: tuple[str, str],
+    shared_tracks: set[int],
+) -> tuple[Segment, ...]:
+    """Whole, unavoidable tracks from the load up to the first shared copper.
+
+    Walk actual item bonds, including a wide stroke that touches the load
+    pad directly. A unique chain cannot pass a split or continue beyond
+    the shared terminal feed. Require the centreline span proof as well:
+    two contacts on one end of a track do not load its full width in series.
+    """
+    from kicad_tools.validate.copper_contact import PAD, TRACK
+
+    if not _complete_series_contacts(pcb, contacts, net_name):
+        return ()
+    pads = {}
+    for i, item in enumerate(contacts.items):
+        if item.kind == PAD:
+            fi, pi = item.key
+            fp = pcb.footprints[fi]
+            pads[fp.reference, fp.pads[pi].number] = i
+    if load not in pads or terminal not in pads:
+        return ()
+    neighbours: dict[int, set[int]] = defaultdict(set)
+    for a, b in contacts.bonds:
+        neighbours[a].add(b)
+        neighbours[b].add(a)
+    path = _junction_path(neighbours, pads[load], pads[terminal])
+    if not path or len(neighbours[path[0]]) != 1:
+        return ()
+    whole = physical_path_segments(pcb, contacts, load, terminal).unavoidable
+    found = []
+    for i in path[1:-1]:
+        if len(neighbours[i]) != 2:
+            break
+        item = contacts.items[i]
+        if item.kind == TRACK:
+            kind, index = item.key
+            if kind != "segment" or index not in whole:
+                break
+            track = pcb.segments[index]
+            if id(track) in shared_tracks:
+                break
+            found.append(track)
+    return tuple(found)
 
 
 def _two_edge_connected_labels(

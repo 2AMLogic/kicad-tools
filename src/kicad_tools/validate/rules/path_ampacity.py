@@ -973,7 +973,7 @@ class PathAmpacityRule(DRCRule):
         for resolution in audit.resolutions:
             if resolution.status in (STATUS_UNRESOLVED, STATUS_AMBIGUOUS):
                 results.add(self._unresolved_violation(resolution, origin))
-                if resolution.series_layer_changes:
+                if resolution.series_layer_changes and not resolution.load_side_segments:
                     spec = resolution.spec
                     thermal = spec.thermal_design_current()
                     screening = self._new_screening(spec, thermal, None, None)
@@ -982,7 +982,8 @@ class PathAmpacityRule(DRCRule):
                         resolution, thermal, screening, design_rules, wire_areas, results
                     )
                     self.screenings.append(screening)
-                continue
+                if not resolution.load_side_segments:
+                    continue
 
             spec = resolution.spec
             for segment in resolution.off_path_loops:
@@ -999,7 +1000,7 @@ class PathAmpacityRule(DRCRule):
             thermal = spec.thermal_design_current()
             if thermal.assumption:
                 results.add(self._assumption_notice(spec, thermal))
-            if spec.pulsed_a is not None and spec.pulse_duration_s is None:
+            if resolution.ok and spec.pulsed_a is not None and spec.pulse_duration_s is None:
                 results.add(self._unchecked_fusing_violation(spec))
 
             binding = self._resolve_tolerance(spec, design_rules, results)
@@ -1024,7 +1025,7 @@ class PathAmpacityRule(DRCRule):
                 # lean on, so no segment is exempt as "judged by its group".
                 grouped_ids = set()
                 results.add(self._branch_proof_notice(spec, thermal, branch))
-            roles: dict[int, str] = {}
+            roles = {id(segment): "load-side " for segment in resolution.load_side_segments}
             if branch is not None:
                 for index, arm in enumerate(branch.arm_spans, start=1):
                     for arm_span in arm:
@@ -1058,7 +1059,8 @@ class PathAmpacityRule(DRCRule):
                     results.add(violation)
             # The minimum at a cap-only joint is the common chord of the two
             # rounded ends. Check its local copper and wire credit at that point.
-            tracks = ((segment, None) for segment in resolution.segments)
+            width_segments = resolution.segments if resolution.ok else resolution.load_side_segments
+            tracks = ((segment, None) for segment in width_segments)
             joints = ((joint.span, joint.pinch) for joint in resolution.cap_joints)
             for segment, pinch in chain(tracks, joints):
                 layer = getattr(segment, "layer", "F.Cu")
@@ -1132,6 +1134,8 @@ class PathAmpacityRule(DRCRule):
                                 )
                             )
 
+                    if not resolution.ok:
+                        continue
                     fusing = self._fusing_violation(
                         spec=spec,
                         segment=segment,
@@ -1156,6 +1160,12 @@ class PathAmpacityRule(DRCRule):
                             )
                         )
             self._finish_screening(screening, elements)
+            if not resolution.ok:
+                # Each element has its own width verdict. The rail split,
+                # the complete path and any combined operating case are unproved.
+                screening["evidence_scope"] = "declared_path_contribution"
+                screening["status"] = resolution.status
+                continue
             for transfer in barrel_transfers:
                 status = str(transfer["status"])
                 if status in (BARREL_CAPACITY_SHORTFALL, BARREL_HOTTEST_OVER_LIMIT):
