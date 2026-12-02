@@ -279,8 +279,26 @@ _REVIEWED_SIGNAL_RUNS = {
 _POWER_BRIDGE = [(30.67, 19.85), (31.47, 19.05), (31.52, 19.05)]
 
 
-def repair_reviewed_signal_runs(pcb_path):
-    """Restore four mask-safe signal paths and their resulting continuous front pour."""
+# Keep the same tented, paid-drill ground bonds when the stitcher finds a
+# different off-pad position. Each tail starts at the named ground pad. Its
+# final point is the through via onto the back ground plane.
+_REVIEWED_GROUND_BONDS = (
+    ("U2", "8", 0.2, [(28.08, 22.75)], [(28.08, 22.75), (28.08, 23.25)]),
+    ("U2", "23", 0.2, [(33.25, 27.4)], [(33.25, 27.4), (33.75, 27.4)]),
+    ("U2", "35", 0.2, [(36.4, 19.75)], [(36.4, 19.75), (36.4, 19.25)]),
+    ("U2", "47", 0.2, [(28.75, 19.08)], [(28.75, 19.08), (29.25, 19.08)]),
+    (
+        "J1",
+        "6",
+        0.5,
+        [(55.5, 28.85), (56.55, 28.85)],
+        [(56.35, 28.35), (56.35, 28.85), (56.2, 28.85)],
+    ),
+)
+
+
+def repair_reviewed_routes(pcb_path):
+    """Restore the reviewed signal paths, ground bonds and continuous front power plane."""
     from collections import defaultdict
     from itertools import pairwise
 
@@ -296,6 +314,12 @@ def repair_reviewed_signal_runs(pcb_path):
 
     def hole(net, size, at):
         return net, size, 0.15, ("F.Cu", "B.Cu"), point(at)
+
+    def ground_bond_keys(path, width):
+        return [
+            hole("GND", 0.3, path[-1]),
+            *(edge("GND", "F.Cu", width, a, b) for a, b in pairwise(path)),
+        ]
 
     nodes = {
         n.find_child("uuid").get_string(0): n
@@ -313,6 +337,15 @@ def repair_reviewed_signal_runs(pcb_path):
     edits = {}
     reviewed = set()
     affected = set()
+    additions = []
+
+    def plan_run(net, layer, width, old, new):
+        for i, (a, b) in enumerate(pairwise(old)):
+            fields = {"start": new[i], "end": new[i + 1]} if i + 1 < len(new) else None
+            edits[edge(net, layer, width, a, b)] = fields
+        for a, b in pairwise(new[len(old) - 1 :]):
+            additions.append((net, layer, width, a, b))
+        affected.update((net, p) for p in set(old) - set(new))
 
     for label, runs in _REVIEWED_SIGNAL_RUNS.items():
         net = _project_signal_name(pcb, label)
@@ -320,11 +353,8 @@ def repair_reviewed_signal_runs(pcb_path):
             if index:
                 edits[hole(net, 0.6, old[0])] = {"at": new[0]}
                 reviewed.add(hole(net, 0.6, new[0]))
-            for i, (a, b) in enumerate(pairwise(old)):
-                fields = {"start": new[i], "end": new[i + 1]} if i + 1 < len(new) else None
-                edits[edge(net, layer, width, a, b)] = fields
+            plan_run(net, layer, width, old, new)
             reviewed.update(edge(net, layer, width, a, b) for a, b in pairwise(new))
-            affected.update((net, p) for p in set(old) - set(new))
 
     rail = "+3.3V"
     for a, b in pairwise(_POWER_BRIDGE):
@@ -334,25 +364,45 @@ def repair_reviewed_signal_runs(pcb_path):
     affected.update((rail, p) for p in _POWER_BRIDGE)
     rail_items = [item for item in (*pcb.segments, *pcb.arcs, *pcb.vias) if item.net_name == rail]
     if not rail_items and all(len(by_geometry[k]) == 1 for k in reviewed):
-        return
-    if len(rail_items) != 4 or any(len(by_geometry[k]) != 1 for k in edits):
+        edits.clear()
+        affected.clear()
+        additions.clear()
+    elif len(rail_items) != 4 or any(len(by_geometry[k]) != 1 for k in edits):
         raise ValueError("Board04 signal repair requires the four known routes and 3.3 V bridge")
 
+    for ref, pin, width, old_tail, new_tail in _REVIEWED_GROUND_BONDS:
+        pad = pcb.get_pad_position(ref, pin)
+        if pad is None:
+            raise ValueError(f"Board04 ground bond requires pad {ref}.{pin}")
+        old, new = [point(pad), *old_tail], [point(pad), *new_tail]
+
+        if all(len(by_geometry[k]) == 1 for k in ground_bond_keys(new, width)):
+            continue
+        if any(len(by_geometry[k]) != 1 for k in ground_bond_keys(old, width)):
+            raise ValueError(f"Board04 ground repair requires the known bond on {ref}.{pin}")
+        plan_run("GND", "F.Cu", width, old, new)
+        edits[hole("GND", 0.3, old[-1])] = {"at": new[-1]}
+        affected.add(("GND", old[-1]))
+
+    if not edits:
+        return
+    if any(by_geometry[edge(net, layer, width, a, b)] for net, layer, width, a, b in additions):
+        raise ValueError("Board04 route repair found a partially installed ground tail")
     owned = {by_geometry[k][0] for k in edits}
     for item in (*pcb.segments, *pcb.arcs):
         if item.uuid in owned:
             if item.locked:
-                raise ValueError(f"Board04 signal repair would move locked track {item.uuid}")
+                raise ValueError(f"Board04 route repair would move locked track {item.uuid}")
         elif any((item.net_name, point(p)) in affected for p in (item.start, item.end)):
-            raise ValueError(f"Board04 signal repair would disconnect track {item.uuid}")
+            raise ValueError(f"Board04 route repair would disconnect track {item.uuid}")
     for via in pcb.vias:
         if via.uuid in owned:
             if via.locked or via.via_type not in (None, "through") or via.padstack_sizes:
                 raise ValueError(
-                    f"Board04 signal repair requires an unlocked through via {via.uuid}"
+                    f"Board04 route repair requires an unlocked through via {via.uuid}"
                 )
         elif (via.net_name, point(via.position)) in affected:
-            raise ValueError(f"Board04 signal repair would disconnect via {via.uuid}")
+            raise ValueError(f"Board04 route repair would disconnect via {via.uuid}")
 
     for key, fields in edits.items():
         node = nodes[by_geometry[key][0]]
@@ -363,6 +413,8 @@ def repair_reviewed_signal_runs(pcb_path):
             child = node.find_child(name)
             child.set_atom(0, round(ox + x, 6))
             child.set_atom(1, round(oy + y, 6))
+    for net, layer, width, a, b in additions:
+        pcb.add_trace(a, b, net=net, layer=layer, width=width)
     Path(pcb_path).write_text(serialize_sexp(doc))
 
 

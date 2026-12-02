@@ -51,6 +51,49 @@ def process():
 
 
 @pytest.mark.parametrize("back_track", [False, True])
+def test_reviewed_ground_bond_preserves_a_back_layer_branch(tmp_path, process, back_track):
+    from kicad_tools.schema.pcb import PCB
+
+    path = tmp_path / "vss.kicad_pcb"
+    doc = parse_file(BOARD / "output/stm32_devboard_routed.kicad_pcb")
+    pcb = PCB(doc)
+    old, new = (28.08, 22.75), (28.08, 23.25)  # U2.8 on the two seed-42 variants.
+    via = next(v for v in pcb.vias if v.net_name == "GND" and v.position == pytest.approx(new))
+
+    def is_tail(segment):
+        ends = {tuple(round(coord, 6) for coord in p) for p in (segment.start, segment.end)}
+        return segment.net_name == "GND" and segment.layer == "F.Cu" and ends == {old, new}
+
+    tail = next(s for s in pcb.segments if is_tail(s))
+    nodes = {
+        n.find_child("uuid").get_string(0): n
+        for kind in ("via", "segment")
+        for n in doc.find_children(kind)
+    }
+    doc.remove(nodes[tail.uuid])
+    ox, oy = pcb.board_origin
+    at = nodes[via.uuid].find_child("at")
+    at.set_atom(0, ox + old[0])
+    at.set_atom(1, oy + old[1])
+    if back_track:
+        pcb.add_trace(old, (28.28, 22.95), width=0.2, layer="B.Cu", net="GND")
+    path.write_text(serialize_sexp(doc))
+    before = path.read_bytes()
+    if back_track:
+        with pytest.raises(ValueError, match="disconnect track"):
+            process.repair_reviewed_routes(path)
+        assert path.read_bytes() == before
+    else:
+        process.repair_reviewed_routes(path)
+        fixed = PCB.load(path)
+        assert next(v for v in fixed.vias if v.uuid == via.uuid).position == pytest.approx(new)
+        assert any(is_tail(s) for s in fixed.segments)
+        repaired = path.read_bytes()
+        process.repair_reviewed_routes(path)
+        assert path.read_bytes() == repaired
+
+
+@pytest.mark.parametrize("back_track", [False, True])
 def test_bypass_ground_via_moves_only_with_its_unbranched_front_tail(tmp_path, process, back_track):
     from kicad_tools.schema.pcb import PCB
 
