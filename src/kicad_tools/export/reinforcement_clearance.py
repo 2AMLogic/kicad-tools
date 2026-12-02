@@ -195,6 +195,8 @@ class SpanBackingMeasurement:
     members: dict[str, Any]
     drawn: SpanBacking | None
     registration_envelope: RegistrationEnvelopeBacking | None
+    # Internal measurement region in plot coordinates for track-width provenance.
+    _measured_region: Any = field(default=None, repr=False, compare=False)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -1263,9 +1265,11 @@ def measure_reinforcement_span_backing(
             )
             continue
         drawn = face.span_backing(opening, plan.run.net)
+        region = opening
         envelope: RegistrationEnvelopeBacking | None = None
         if radius is not None:
-            env_backing = face.span_backing(_registration_envelope(opening, radius), plan.run.net)
+            region = _registration_envelope(opening, radius)
+            env_backing = face.span_backing(region, plan.run.net)
             envelope = {
                 "kind": "envelope",
                 "radius_mm": radius,
@@ -1294,6 +1298,7 @@ def measure_reinforcement_span_backing(
                 members=members,
                 drawn=drawn,
                 registration_envelope=envelope,
+                _measured_region=region,
             )
         )
 
