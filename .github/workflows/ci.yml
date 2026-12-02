@@ -392,8 +392,8 @@ jobs:
 
   test:
     name: Test (bulk ${{ matrix.shard }}/2)
-    needs: [changes, kicad_pin]
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || (github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.code == 'true' || needs.changes.result == 'failure') }}
+    needs: [changes, kicad_pin, lint, typecheck]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.typecheck.result != 'failure' && (github.event_name == 'merge_group' || (github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.code == 'true' || needs.changes.result == 'failure') }}
     strategy:
       fail-fast: false
       matrix:
@@ -825,9 +825,39 @@ jobs:
           BOARD_07_CI_ENABLED: ${{ vars.BOARD_07_CI_ENABLED }}
           # Issue #8098: the actionlint test fails instead of skipping here.
           KCT_REQUIRE_ACTIONLINT: "1"
+          # Issue #11355: pull_request runs stop the bulk pool after ~10
+          # failures instead of running 49-102 min to the end; every other
+          # event (merge_group, schedule, workflow_dispatch) and the local
+          # gate keep the full failure list. Passed through test.sh's "$@",
+          # so the script itself is unchanged. Intentionally unquoted below:
+          # empty means no argument.
+          KCT_BULK_EXTRA: ${{ github.event_name == 'pull_request' && '--maxfail=10' || '' }}
         run: |
+          # pipefail so tee below never masks pytest's exit code.
+          set -o pipefail
+          # shellcheck disable=SC2086
           python3 scripts/ci/run_observed.py bulk -- bash scripts/ci/jobs/test.sh bulk \
-            --bulk-shard "$KCT_BULK_SHARD" --junitxml "$RUNNER_TEMP/junit/bulk-$KCT_BULK_SHARD.xml"
+            --bulk-shard "$KCT_BULK_SHARD" --junitxml "$RUNNER_TEMP/junit/bulk-$KCT_BULK_SHARD.xml" \
+            $KCT_BULK_EXTRA \
+            2>&1 | tee "$RUNNER_TEMP/bulk-$KCT_BULK_SHARD.log"
+
+      - name: Flag a maxfail-truncated failure list
+        # Issue #11355: pytest/xdist print "stopping after N failures" when
+        # --maxfail is reached (captured with `pytest -n 2 --maxfail=2`; the
+        # banner is `!!! stopping after 4 failures !!!`). JUnit XML does not
+        # carry it, hence the tee'd log above. Report-only.
+        if: ${{ failure() && github.event_name == 'pull_request' }}
+        run: |
+          log="$RUNNER_TEMP/bulk-$KCT_BULK_SHARD.log"
+          if [ -f "$log" ] && grep -Eq 'stopping after [0-9]+ failures' "$log"; then
+            msg="Failure list truncated by --maxfail=10 (shard $KCT_BULK_SHARD); more tests may fail (xdist can overshoot 10)"
+            echo "::warning::$msg"
+            {
+              echo "### Test shard $KCT_BULK_SHARD: failure list truncated"
+              echo ""
+              echo "$msg. Re-run on a branch without \`--maxfail\` (or see main/merge_group runs) for the full list."
+            } >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Retain test timings
         # Input for scripts/ci/update_ci_extended.py (Issue #6013).
@@ -914,14 +944,18 @@ jobs:
   test-result:
     # The release planner consumes the existing 'Test' check by name.
     name: Test
-    needs: test
-    if: ${{ always() && needs.test.result != 'skipped' }}
+    needs: [lint, typecheck, test]
+    if: ${{ always() && (needs.test.result != 'skipped' || needs.lint.result == 'failure' || needs.typecheck.result == 'failure') }}
     runs-on: ubuntu-latest
     steps:
-      - name: Check both shards
+      - name: Check prerequisites and bulk shards
         env:
+          LINT_RESULT: ${{ needs.lint.result }}
+          TYPECHECK_RESULT: ${{ needs.typecheck.result }}
           SHARD_RESULT: ${{ needs.test.result }}
-        run: test "$SHARD_RESULT" = success
+        run: |
+          echo "Lint & Format=$LINT_RESULT, Type Check=$TYPECHECK_RESULT, bulk shards=$SHARD_RESULT"
+          [[ "$LINT_RESULT" != failure && "$TYPECHECK_RESULT" != failure && "$SHARD_RESULT" == success ]]
 
   test-extended:
     # Issue #6013: the slow tail of the bulk pool. "Test" deselects every test
@@ -1012,8 +1046,8 @@ jobs:
     # ROUTER_CPP_BUILD_VERSION (or vice versa) the import-time guard will
     # fall back to Python and fail this check with an actionable message.
     name: C++ Build Check
-    needs: [changes, kicad_pin]
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || (github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.code == 'true' || needs.changes.result == 'failure') }}
+    needs: [changes, kicad_pin, lint, typecheck]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.typecheck.result != 'failure' && (github.event_name == 'merge_group' || (github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.code == 'true' || needs.changes.result == 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -1066,10 +1100,10 @@ jobs:
     # (issue #7478) does one real atomic write + PCB.save; it does not run the
     # test suite. Advisory: not a required check.
     name: Windows Smoke
-    needs: [changes, kicad_pin]
+    needs: [changes, kicad_pin, lint, typecheck]
     # Issue #7327: main runs (schedule/workflow_dispatch) gate on
     # `!= 'pull_request'`, never `== 'push'` (no push trigger since #5986).
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || (github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.code == 'true' || needs.changes.result == 'failure') }}
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.typecheck.result != 'failure' && (github.event_name == 'merge_group' || (github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.code == 'true' || needs.changes.result == 'failure') }}
     runs-on: windows-latest
     timeout-minutes: 15
     steps:
@@ -1169,8 +1203,8 @@ jobs:
 
   kicad-cli-smoke:
     name: kicad-cli Round-trip Smoke
-    needs: [changes, kicad_pin]
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || (github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.code == 'true' || needs.changes.result == 'failure') }}
+    needs: [changes, kicad_pin, lint, typecheck]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.typecheck.result != 'failure' && (github.event_name == 'merge_group' || (github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.code == 'true' || needs.changes.result == 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     # Separate job: a regression gate that PCB files emitted by kicad-tools'
@@ -1300,8 +1334,8 @@ jobs:
     # error counts. The gate is "allowed minus epsilon" -- regressions still
     # fail, but the gate can land before every board reaches 0 errors.
     name: Routed PCB DRC Check
-    needs: [changes, kicad_pin]
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || (github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.code == 'true' || needs.changes.result == 'failure') }}
+    needs: [changes, kicad_pin, lint, typecheck]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.typecheck.result != 'failure' && (github.event_name == 'merge_group' || (github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.code == 'true' || needs.changes.result == 'failure') }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -1766,8 +1800,8 @@ jobs:
     # suspension switch for PR and main runs; on a merge group a suspended
     # board's failure is advisory (it gates merges only if the rollout makes
     # it a required queue check).
-    needs: [changes, kicad_pin]
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || ((vars.BOARD_07_CI_ENABLED == 'true') && ((github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.board07 == 'true' || needs.changes.result == 'failure'))) }}
+    needs: [changes, kicad_pin, lint, typecheck]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.typecheck.result != 'failure' && (github.event_name == 'merge_group' || ((vars.BOARD_07_CI_ENABLED == 'true') && ((github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.board07 == 'true' || needs.changes.result == 'failure'))) }}
     # Issue #2726 / Epic #2661 Phase 3N: re-route board 07 (the
     # N-trace match-group testbench, #2724 Phase 3L) from scratch on
     # every PR and verify that
@@ -2061,8 +2095,8 @@ jobs:
     # block the merge button.  Same pattern as
     # ``diffpair-routing-regression`` and ``matchgroup-routing-regression``.
     name: Board 00 End-to-End
-    needs: [changes, kicad_pin]
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || (github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.board00 == 'true' || needs.changes.result == 'failure') }}
+    needs: [changes, kicad_pin, lint, typecheck]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.typecheck.result != 'failure' && (github.event_name == 'merge_group' || (github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.board00 == 'true' || needs.changes.result == 'failure') }}
     runs-on: ubuntu-latest
     # The recipe is ~30 seconds locally (1 signal net + 2 pour nets),
     # the C++ backend build is ~2 min, ``kct export`` + ``kct check`` +
@@ -2368,8 +2402,8 @@ jobs:
     # Advisory until a repo admin adds it to branch protection (same as the
     # board 00/01 e2e jobs).
     name: Board 06 End-to-End (LVS)
-    needs: [changes, kicad_pin]
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || (github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.board06 == 'true' || needs.changes.result == 'failure') }}
+    needs: [changes, kicad_pin, lint, typecheck]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.typecheck.result != 'failure' && (github.event_name == 'merge_group' || (github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.board06 == 'true' || needs.changes.result == 'failure') }}
     # Runs on the fleet's dedicated CI runner (2AMLogic/2am#29; ten slots for
     # this repo since the 2026-09-11 resize) for main pushes AND same-repo PRs;
     # fork PRs route back to GitHub-hosted instead of being skipped, so no
@@ -2469,8 +2503,8 @@ jobs:
     # (#5097 suspension ended; #5164). Merge-group runs bypass the variable
     # deliberately -- same rationale as `matchgroup-routing-regression` above
     # (Issue #9299).
-    needs: [changes, kicad_pin]
-    if: ${{ !cancelled() && (github.event_name == 'merge_group' || ((vars.BOARD_07_CI_ENABLED == 'true') && ((github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.board07 == 'true' || needs.changes.result == 'failure'))) }}
+    needs: [changes, kicad_pin, lint, typecheck]
+    if: ${{ !cancelled() && needs.lint.result != 'failure' && needs.typecheck.result != 'failure' && (github.event_name == 'merge_group' || ((vars.BOARD_07_CI_ENABLED == 'true') && ((github.event_name != 'pull_request' && needs.kicad_pin.outputs.skip != 'true') || needs.changes.outputs.board07 == 'true' || needs.changes.result == 'failure'))) }}
     # Issue #3779: end-to-end gate for board 07 ("matchgroup-test").  The
     # fixture schematic is FULLY WIRED (#4012: 244/244 pads bound), so the
     # copper comparator carries real evidence.  Issue #7557 moved U4's TMDS
