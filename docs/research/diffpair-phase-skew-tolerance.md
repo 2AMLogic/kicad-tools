@@ -278,8 +278,8 @@ the surrounding dielectric's ε_r, since a stripline is TEM. "Today" is the limi
 
 | Board | Pair | Class (protocol) | Rate | f_eval, GHz (basis) | ps/mm outer / inner | Today, mm (at f_eval) | −30 dB: ps | mm outer / slowest | −36 dB: mm | Proposed, mm | Change |
 |---|---|---|---|---|---|---|---|---|---|---|---|
-| 03 | USB_D+/USB_D- | HighSpeed (USB2_FS) | 12 Mb/s | 0.087 (knee) | 5.88 / 7.15 | 2.5 (0.56°, −46.2 dB) | 115.2 | 19.58 / 16.10 | 8.07 | **16.10** | loosen ×6.44 |
-| 03 | USB_MCU_D+/USB_MCU_D- | HighSpeed (USB2_FS) | 12 Mb/s | 0.087 (knee) | 5.95 / 7.15 | 2.5 (0.56°, −46.2 dB) | 115.2 | 19.37 / 16.10 | 8.07 | **16.10** | loosen ×6.44 |
+| 03 | USB_D+/USB_D- | USBConnector (USB2_FS) | 12 Mb/s | 0.087 (knee) | 5.88 / 7.15 | 2.5 (0.56°, −46.2 dB) | 115.2 | 19.58 / 16.10 | 8.07 | **16.10** | loosen ×6.44 |
+| 03 | USB_MCU_D+/USB_MCU_D- | USBMCU (USB2_FS) | 12 Mb/s | 0.087 (knee) | 5.95 / 7.15 | 2.5 (0.56°, −46.2 dB) | 115.2 | 19.37 / 16.10 | 8.07 | **16.10** | loosen ×6.44 |
 | 06 | LVDS1..4_P/N (4 pairs) | LVDS (LVDS) | 400 Mb/s | 0.583 (knee) | 5.96 / 7.15 | 0.1 (0.15°, −57.7 dB) | 17.3 | 2.90 / 2.41 | 1.21 | **2.41** | loosen ×24.1 |
 | 06rf | MIPI_CLK, MIPI_D0 | MIPI (MIPI_DPHY) | 1 Gb/s | 0.500 (Nyquist) | 5.60 / 6.94 | 0.3 (0.37°, −49.7 dB) | 20.1 | 3.59 / 2.90 | 1.45 | **2.90** | loosen ×9.68 |
 | 06rf | PCIE_RX, PCIE_TX | PCIe (PCIE_G1) | 2.5 Gb/s | 1.250 (Nyquist) | 5.60 / 6.94 | 0.5 (1.56°, −37.3 dB) | 8.1 | 1.44 / 1.16 | 0.58 | **1.16** | loosen ×2.32 |
@@ -327,7 +327,7 @@ millimetre at the outer-layer delay, plus the extra inner-layer delay for track 
 | MIPI_CLK | 1.350 | 4.4 | FAIL | pass (20.1) |
 | MIPI_D0 | 5.546 | 58.2 | FAIL | FAIL (20.1) |
 
-Board 03's pairs (3.1 and 0.8 ps) and board 06's LVDS pairs (0 ps) pass both ways.
+Board 03's pairs (4.5 and 0.4 ps) and board 06's LVDS pairs (0 ps) pass both ways.
 
 **F.Cu microstrip and inner-layer copper differ by about 23 % in delay here** (5.66 against
 6.94 ps/mm). The difference follows from ε_eff and is not specific to the model: microstrip has
@@ -367,7 +367,8 @@ A derived limit does not make #7864 or #7867 go away. It might close #7869's ver
 
   | Board | Class | w / s (mm) | Zdiff at s | at 2s (1× bump) | at 3s (2× bump, Q35) |
   |---|---|---|---|---|---|
-  | 03 | HighSpeed | 0.2 / 0.15 | 101.7 | 117.3 | 123.9 |
+  | 03 | USBConnector | 0.2 / 0.15 | 101.7 | 117.3 | 123.9 |
+  | 03 | USBMCU | 0.25 / 0.15 | 93.2 | 106.5 | 112.2 |
   | 06 | LVDS | 0.26 / 0.15 | 91.7 | 104.6 | 110.1 |
   | 06rf | MIPI, PCIe | 0.225 / 0.1 | 92.1 | 109.0 | 117.4 |
   | 06rf | USB2 | 0.25 / 0.075 | 82.0 | 98.0 | 106.7 |

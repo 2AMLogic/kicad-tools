@@ -4172,26 +4172,21 @@ def test_hole_floor_custom_pad_proven_extent_or_named_refusal(tmp_path, primitiv
         assert "unproven for custom pad" in _check_hole_to_copper(pcb, via, 10.7016, 9.7, 0.25)
 
 
-def test_board03_distant_shield_slot_no_longer_rejects_nearby_via():
+def test_board03_distant_shield_slot_no_longer_rejects_nearby_via(tmp_path):
     from kicad_tools.cli.relocate_in_pad_vias import (
         _check_hole_to_copper,
         _check_stub_clearance,
     )
+    from tests.fixtures import board03_pre8900
 
     # Issue #9902's witness: on Board 03's routed release, J1's USB-C shield
     # slots used to veto this via -- 41.662 mm away in file coordinates --
     # with a board-wide "unmodeled drill" refusal. Modelled as rotated
     # stadiums at the pad anchors they no longer reject it, while a probe
     # 1.4 mm from the nearest slot center is still measurably blocked.
-    board = (
-        Path(__file__).resolve().parents[1]
-        / "boards"
-        / "03-usb-joystick"
-        / "output"
-        / "usb_joystick_routed.kicad_pcb"
-    )
-    if not board.exists():  # pragma: no cover - repo checkout always has it
-        pytest.skip("Board 03 release PCB not checked out")
+    # The #8900 reissue moved that via, so the witness is the release as it
+    # stood when the issue was measured (tests/fixtures/board03_pre8900.py).
+    board = board03_pre8900.extract(tmp_path, (board03_pre8900.ROUTED_NAME,))
     pcb = PCB.load(board)
     ox, oy = pcb.board_origin
     via = min(

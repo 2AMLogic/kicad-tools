@@ -1822,3 +1822,262 @@ def test_thin_loop_on_an_arm_of_a_doubled_trunk():
     result = resolve_current_path(pcb, _j_spec())
     assert result.ok and len(result.parallel_groups) == 1 and len(result.off_path_loops) == 1
     assert all(s.width != 0.2 for s in result.segments)
+
+
+class TestBarrelOverlapWitness:
+    """A partial barrel contact reports its signed margin (Issue #11457).
+
+    Two circular 3.00 mm PTH lands with 2.20 mm drills, 20 mm apart, joined by
+    one straight B.Cu track stopping 2.286154 mm short of the second centre.
+    At 6.850 mm the end cap surrounds the whole barrel (margin +0.038846 mm)
+    and the path resolves; at 5.480 mm it covers only part of it
+    (margin -0.646154 mm). That is a physical bond the graph cannot model:
+    the path stays ``unresolved`` with a structured witness -- not an open
+    circuit, and no measured thermal capacity.
+    """
+
+    OFFSET = 2.286154
+
+    @staticmethod
+    def _pcb(width: float, *, end_x: float = 40.0 - OFFSET, layer: str = "B.Cu"):
+        from kicad_tools.schema.pcb import PCB
+
+        pcb = PCB.create(width=160, height=85, center=False)
+        _add_pad_footprint(pcb, ref="J1", x=20, y=50, net="NET1")
+        _add_pad_footprint(pcb, ref="J2", x=40, y=50, net="NET1")
+        terminal = pcb.get_footprint("J2")
+        assert terminal is not None
+        terminal.pads[0].size = (3.0, 3.0)
+        terminal.pads[0].drill = 2.2
+        pcb.add_trace((20, 50), (end_x, 50), width=width, layer=layer, net="NET1")
+        return pcb
+
+    @staticmethod
+    def _terminal(pcb) -> Pad:
+        terminal = pcb.get_footprint("J2")
+        assert terminal is not None
+        return terminal.pads[0]
+
+    def test_negative_control_resolves_or_reports_signed_margin(self):
+        resolved = resolve_current_path(self._pcb(6.850), _trunk_spec())
+        assert resolved.ok and resolved.witness == {}
+
+        pcb = self._pcb(5.480)
+        uuid = pcb.segments[0].uuid
+        assert uuid
+        r = resolve_current_path(pcb, _trunk_spec())
+        assert r.status == "unresolved"
+        assert r.min_width is None
+        assert r.reason == (
+            "sink pad J2.1 touches routed copper but has no modeled terminal attachment: "
+            "its single bonded track segment misses the single-cap full-barrel overlap "
+            "(partial barrel contact, not an open circuit)"
+        )
+        assert r.witness == {
+            "kind": "barrel_overlap",
+            "endpoint": "J2.1",
+            "role": "sink",
+            "position": [40.0, 50.0],
+            "track_uuid": uuid,
+            "layer": "B.Cu",
+            "start": [20.0, 50.0],
+            "end": [40.0 - self.OFFSET, 50.0],
+            "drill_mm": 2.2,
+            "track_width_mm": 5.48,
+            "center_offset_mm": 2.286154,
+            "barrel_overlap_margin_mm": -0.646154,
+        }
+
+    @pytest.mark.parametrize("reverse", [False, True])
+    def test_witness_names_the_unattached_role(self, reverse):
+        from dataclasses import replace
+
+        spec = _trunk_spec()
+        if reverse:
+            spec = replace(spec, source=spec.sink, sink=spec.source)
+        r = resolve_current_path(self._pcb(5.480), spec)
+        assert r.status == "unresolved"
+        assert r.witness["role"] == ("source" if reverse else "sink")
+        assert r.witness["endpoint"] == "J2.1"
+        assert r.reason.startswith("source pad J2.1" if reverse else "sink pad J2.1")
+
+    def test_uuid_less_track_reports_null_uuid(self):
+        pcb = self._pcb(5.480)
+        pcb.segments[0].uuid = ""
+        r = resolve_current_path(pcb, _trunk_spec())
+        assert r.status == "unresolved"
+        assert r.witness["track_uuid"] is None
+        assert "barrel" in describe_witness(r.witness)
+
+    def test_zero_margin_is_strictly_unresolved(self):
+        # 5.25 / 2 - 1.625 - 2.0 / 2 == 0 exactly; binding needs strict <.
+        pcb = self._pcb(5.25, end_x=40.0 - 1.625)
+        self._terminal(pcb).drill = 2.0
+        r = resolve_current_path(pcb, _trunk_spec())
+        assert r.status == "unresolved"
+        assert r.witness["barrel_overlap_margin_mm"] == 0.0
+
+    @pytest.mark.parametrize(
+        ("geometry", "expected"),
+        [
+            ("open", "has no routed copper touching it"),
+            ("rect", "pad or drill geometry is not supported"),
+            ("slot", "pad or drill geometry is not supported"),
+            ("offset", "pad or drill geometry is not supported"),
+            ("nonplated", "pad or drill geometry is not supported"),
+            ("second_track", "multiple bonded copper contacts"),
+        ],
+    )
+    def test_other_cases_keep_their_own_reason_and_no_witness(self, geometry, expected):
+        pcb = self._pcb(5.480, end_x=35.0 if geometry == "open" else 40.0 - self.OFFSET)
+        pad = self._terminal(pcb)
+        if geometry == "rect":
+            pad.shape = "rect"
+        elif geometry == "slot":
+            pad.drill_size = (2.2, 2.6)
+        elif geometry == "offset":
+            pad.drill_offset = (0.5, 0.0)
+        elif geometry == "nonplated":
+            pad.type = "np_thru_hole"
+        elif geometry == "second_track":
+            pcb.add_trace((42.286154, 50), (50, 50), width=5.48, layer="F.Cu", net="NET1")
+        r = resolve_current_path(pcb, _trunk_spec())
+        assert r.status == "unresolved"
+        assert r.witness == {}
+        if geometry == "open":
+            assert r.reason == "sink pad J2.1 has no routed copper touching it"
+        else:
+            assert r.reason.startswith(
+                "sink pad J2.1 touches routed copper but has no modeled terminal attachment: "
+            )
+            assert expected in r.reason
+
+    @pytest.mark.parametrize("contact", ["smd", "via", "arc"])
+    def test_unsupported_pad_or_non_segment_contact(self, contact):
+        from kicad_tools.schema.pcb import PCB
+
+        pcb = PCB.create(width=160, height=85, center=False)
+        _add_pad_footprint(pcb, ref="J1", x=20, y=50, net="NET1")
+        _add_pad_footprint(pcb, ref="J2", x=40, y=50, net="NET1")
+        pad = self._terminal(pcb)
+        if contact == "smd":
+            pad.type = "smd"
+            pad.layers = ["F.Cu", "F.Mask"]
+            pad.drill = 0.0
+            # A 0.50 mm F.Cu run brushing the pad edge: bonded, no node inside.
+            for a, b in (((20, 50), (30, 50.6)), ((30, 50.6), (50, 50.6))):
+                pcb.add_trace(a, b, width=0.5, layer="F.Cu", net="NET1")
+            expected = "pad or drill geometry is not supported"
+        elif contact == "via":
+            # The 3.00 mm land reaches the via's annulus; its centre (1.7 mm
+            # out) lies outside the copper, so no graph node lands on the pad.
+            pad.size, pad.drill = (3.0, 3.0), 2.2
+            for a, b in (((20, 50), (20, 40)), ((20, 40), (41.7, 40)), ((41.7, 40), (41.7, 50))):
+                pcb.add_trace(a, b, width=0.3, layer="F.Cu", net="NET1")
+            pcb.add_via(41.7, 50, size=0.5, drill=0.25, net="NET1")
+            expected = "single bonded contact is a via barrel"
+        else:
+            # An arc bulging 0.05 mm into the land's edge, both ends far away.
+            pad.size, pad.drill = (3.0, 3.0), 2.2
+            pcb.add_trace((20, 50), (36, 55.7), width=0.3, layer="F.Cu", net="NET1")
+            pcb.add_arc((36, 55.7), (41.7, 50), (36, 44.3), width=0.5, layer="F.Cu", net="NET1")
+            expected = "single bonded contact is an arc"
+        r = resolve_current_path(pcb, _trunk_spec())
+        assert r.status == "unresolved"
+        assert r.witness == {}
+        assert r.reason.startswith(
+            "sink pad J2.1 touches routed copper but has no modeled terminal attachment: "
+        )
+        assert expected in r.reason
+
+    def test_segment_enclosing_the_barrel_at_both_ends_binds_neither(self):
+        from kicad_tools.router.current_paths import _unattached_terminal_diagnostic
+        from kicad_tools.validate.connectivity import ConnectivityValidator
+        from kicad_tools.validate.copper_contact import build_copper_contact_graph
+
+        pcb = self._pcb(5.5)
+        pcb.segments[0].start, pcb.segments[0].end = (39.0, 50), (41.0, 50)
+        sink = _resolve_sink(pcb)
+        contacts = build_copper_contact_graph(
+            ConnectivityValidator(pcb), sink.net_number, with_bonds=True
+        )
+        reason, witness = _unattached_terminal_diagnostic(pcb, sink, "sink", contacts)
+        assert witness == {}
+        assert reason == (
+            "sink pad J2.1 touches routed copper but has no modeled terminal attachment: "
+            "its single bonded track segment encloses the barrel at both ends, so neither "
+            "end alone can be bound"
+        )
+
+    def test_witness_text_and_describe_witness_render_the_miss(self):
+        pcb = self._pcb(5.480)
+        uuid = pcb.segments[0].uuid
+        r = resolve_current_path(pcb, _trunk_spec())
+        assert witness_text(r.witness) == (
+            f"barrel overlap at J2.1: 5.480 mm track [track {uuid}] on B.Cu ends "
+            "2.286154 mm from the 2.200 mm drill centre; full-barrel overlap margin "
+            "-0.646154 mm"
+        )
+        assert describe_witness(r.witness, (48.5, 55.0)) == (
+            f" [witness: barrel overlap at J2.1: 5.480 mm track [track {uuid}] on B.Cu ends "
+            "2.286154 mm from the 2.200 mm drill centre; full-barrel overlap margin "
+            "-0.646154 mm]"
+        )
+        assert "via barrel" not in describe_witness(r.witness)
+
+    def test_witness_text_quotes_endpoints_when_the_track_has_no_uuid(self):
+        r = resolve_current_path(self._pcb(5.480), _trunk_spec())
+        assert r.witness["track_uuid"] is not None
+        r.witness["track_uuid"] = None
+        assert witness_text(r.witness, (48.5, 55.0)) == (
+            "barrel overlap at J2.1: 5.480 mm track (68.500, 105.000)->(86.214, 105.000) "
+            "on B.Cu ends 2.286154 mm from the 2.200 mm drill centre; full-barrel overlap "
+            "margin -0.646154 mm"
+        )
+
+    def test_shift_witness_moves_every_coordinate_once(self):
+        from kicad_tools.router.current_paths import shift_witness
+
+        r = resolve_current_path(self._pcb(5.480), _trunk_spec())
+        shifted = shift_witness(r.witness, (48.5, 55.0))
+        assert shifted["position"] == pytest.approx([88.5, 105.0])
+        assert shifted["start"] == pytest.approx([68.5, 105.0])
+        assert shifted["end"] == pytest.approx([86.213846, 105.0])
+        assert {k: v for k, v in shifted.items() if k not in ("position", "start", "end")} == {
+            k: v for k, v in r.witness.items() if k not in ("position", "start", "end")
+        }
+        # The input is not mutated, absent keys stay absent, and nested records move too.
+        assert r.witness["position"] == [40.0, 50.0]
+        loop = {
+            "kind": "via",
+            "position": [10.0, 20.0],
+            "loop_branches": [
+                {
+                    "start": [1.0, 2.0],
+                    "end": [3.0, 4.0],
+                    "barrels": [{"position": [5.0, 6.0], "layers": ["F.Cu"]}],
+                }
+            ],
+        }
+        moved = shift_witness(loop, (1.0, -1.0))
+        assert moved == {
+            "kind": "via",
+            "position": [11.0, 19.0],
+            "loop_branches": [
+                {
+                    "start": [2.0, 1.0],
+                    "end": [4.0, 3.0],
+                    "barrels": [{"position": [6.0, 5.0], "layers": ["F.Cu"]}],
+                }
+            ],
+        }
+        assert "start" not in shift_witness({"kind": "via", "position": [1.0, 1.0]}, (1.0, 1.0))
+        assert shift_witness({}, (1.0, 1.0)) == {}
+
+
+def _resolve_sink(pcb):
+    from kicad_tools.router.current_paths import _resolve_endpoint
+
+    sink, err = _resolve_endpoint(pcb, PathEndpoint("J2", "1"), "NET1")
+    assert sink is not None and err is None
+    return sink

@@ -1166,6 +1166,10 @@ class CreepageReport:
     # Insulation type the derived requirement assumed (issue #7082): "basic",
     # "supplementary" or "reinforced".  None in phase-1 (manual --min) mode.
     insulation: str | None = None
+    # Optional explicit clearance voltage overrides (issue #11439).  None when
+    # omitted (and omitted from JSON so default reports are unchanged).
+    rated_supply_voltage: float | None = None
+    recurring_peak_voltage: float | None = None
     # Count of net-0 (netless) copper items seen across all copper layers
     # (#8548).  They are treated as floating conductors: a single hop through one
     # can shorten an HV<->other path.  Net-0 zone fills are NOT collected, so they
@@ -1392,6 +1396,10 @@ class CreepageReport:
                 for name, iv in self.voltage_map.items()
             }
             d["edge_voltage_v"] = self.edge_voltage
+        if self.rated_supply_voltage is not None:
+            d["rated_supply_voltage_v"] = self.rated_supply_voltage
+        if self.recurring_peak_voltage is not None:
+            d["recurring_peak_voltage_v"] = self.recurring_peak_voltage
         return d
 
 
@@ -3373,6 +3381,8 @@ def compute_creepage_census(
     edge_voltage: float = 0.0,
     overvoltage_category: str = "II",
     insulation: str = DEFAULT_INSULATION,
+    rated_supply_voltage: float | None = None,
+    recurring_peak_voltage: float | None = None,
     attach_zones: Sequence[Any] | None = None,
     pair_bounds: Mapping[frozenset[str], tuple[float, str]] | None = None,
     exceptions: Sequence[CreepageException] | None = None,
@@ -3485,6 +3495,14 @@ def compute_creepage_census(
     # Per-net voltage mode (#4371) requires BOTH a map and a resolved standard
     # table (the table is the only source of a derived requirement).
     map_mode = voltage_map is not None and standard_obj is not None
+    if standard_obj is not None and pollution_degree is not None:
+        standard_obj.validate_clearance_overrides(
+            int(pollution_degree),
+            overvoltage_category,
+            insulation,
+            rated_supply_rms=rated_supply_voltage,
+            peak_voltage=recurring_peak_voltage,
+        )
 
     report = CreepageReport(
         net_class=net_class,
@@ -3507,6 +3525,8 @@ def compute_creepage_census(
         ),
         edge_voltage=edge_voltage,
         insulation=insulation if standard is not None else None,
+        rated_supply_voltage=rated_supply_voltage if standard is not None else None,
+        recurring_peak_voltage=recurring_peak_voltage if standard is not None else None,
         outline_uncertainty=outline_uncertainty,
     )
 
@@ -3563,7 +3583,10 @@ def compute_creepage_census(
             if selected_mode and name != voltage_key and voltage_key in voltage_map:
                 continue  # The map supplies the exact board spelling as well.
             norm_vmap[voltage_key] = _as_interval(voltage)
-    _req_cache: dict[float, tuple[float, float, dict[str, Any], dict[str, Any]]] = {}
+    _req_cache: dict[
+        tuple[float, float | None, float | None],
+        tuple[float, float, dict[str, Any], dict[str, Any]],
+    ] = {}
 
     def _voltage(name: str) -> VoltageInterval:
         # Unmapped nets default to the degenerate 0 V interval.
@@ -3574,12 +3597,13 @@ def compute_creepage_census(
     ) -> tuple[float, float, dict[str, Any], dict[str, Any]]:
         """Derive ``(req_creepage, req_clearance, creep_prov, clear_prov)`` at ``dv``.
 
-        Memoised by ``dv`` (rounded) so the ~1500-pair census performs at most
-        one table lookup per distinct voltage difference.  ``dv <= _ZERO_DV_EPS``
-        short-circuits to a trivial ``0.0`` requirement (no lookup).  An
-        out-of-range ``dv`` propagates ``StandardLookupError`` (fail loud).
+        Memoised by ``(dv, rated_supply_voltage, recurring_peak_voltage)`` so
+        the ~1500-pair census performs at most one table lookup per distinct
+        voltage difference.  ``dv <= _ZERO_DV_EPS`` short-circuits to a trivial
+        ``0.0`` requirement (no lookup).  An out-of-range ``dv`` propagates
+        ``StandardLookupError`` (fail loud).
         """
-        key = round(dv, 6)
+        key = (round(dv, 6), rated_supply_voltage, recurring_peak_voltage)
         cached = _req_cache.get(key)
         if cached is not None:
             return cached
@@ -3590,11 +3614,16 @@ def compute_creepage_census(
             creep, cprov = standard_obj.required_creepage(
                 dv, int(pollution_degree), material_group or "IIIa", insulation
             )
-            # ``dv`` (RMS) plays the role of the rated voltage for the Table
-            # F.1 impulse lookup -- the same approximation the creepage lookup
-            # makes (issue #7057); the steady-state peak is derived inside.
+            # ``dv`` (RMS) is the fallback for the Table F.1 impulse lookup
+            # (issue #7057) unless an explicit rated supply or recurring peak
+            # override is given (issue #11439).
             clr, clprov = standard_obj.required_clearance(
-                dv, int(pollution_degree), overvoltage_category, insulation
+                dv,
+                int(pollution_degree),
+                overvoltage_category,
+                insulation,
+                rated_supply_rms=rated_supply_voltage,
+                peak_voltage=recurring_peak_voltage,
             )
             res = (creep, clr, cprov, clprov)
         _req_cache[key] = res

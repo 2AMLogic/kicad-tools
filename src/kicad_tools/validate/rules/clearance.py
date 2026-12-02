@@ -612,6 +612,24 @@ def _custom_pad_zone_shape(outline) -> KShape:
     return _kernel_zone_shape(rings)
 
 
+def _pad_copper_offset(pad: Pad) -> tuple[float, float]:
+    """A pad's ``(drill D (offset x y))`` copper displacement, in board axes.
+
+    KiCad keeps the hole at the pad anchor and moves the copper outline by the
+    offset, which the file stores in the pad's own axes (Issue #11437). It is
+    turned by the pad's ABSOLUTE angle -- ``pad.rotation`` already folds the
+    footprint rotation in (issue #3902) -- with the same convention the router
+    loaders apply (``kicad_tools.router.io._pad_copper_offset``), pinned
+    natively in ``tests/test_fix_vias.py::
+    test_hole_floor_drill_offset_displaces_copper_not_the_hole``. A component
+    the file omits parses to NaN and is no offset, as the router treats it.
+    """
+    ox, oy = getattr(pad, "drill_offset", (0.0, 0.0)) or (0.0, 0.0)
+    if not (math.isfinite(ox) and math.isfinite(oy)):
+        return (0.0, 0.0)
+    return _rotate_pad_offset(ox, oy, getattr(pad, "rotation", 0.0))
+
+
 def _pad_polygon(pad: Pad, footprint: Footprint):
     """Return a shapely polygon of a pad's copper in board coordinates.
 
@@ -633,9 +651,11 @@ def _pad_polygon(pad: Pad, footprint: Footprint):
     which already includes ``footprint.rotation`` per KiCad's file convention,
     issue #3902). KiCad's board-coordinate forward transform negates the
     stored angle, whereas Shapely uses the usual positive-angle matrix.
-    The result is translated to the pad's absolute board position. Modeling the
-    rounded geometry instead of an AABB removes the sub-10-micron phantom
-    corner overlaps that KiCad's true geometry never sees (issue #3826).
+    The result is translated to the pad's copper centre: its absolute board
+    anchor plus the rotated drill offset (:func:`_pad_copper_offset`, Issue
+    #11437). Modeling the rounded geometry instead of an AABB removes the
+    sub-10-micron phantom corner overlaps that KiCad's true geometry never
+    sees (issue #3826).
 
     Returns ``None`` for degenerate (non-positive) sizes so callers can
     skip them.
@@ -652,9 +672,10 @@ def _pad_polygon(pad: Pad, footprint: Footprint):
     custom = custom_pad_board_outline(pad, (cx, cy))
     if custom is not None:
         return custom
+    ox, oy = _pad_copper_offset(pad)
     return standard_pad_polygon(
-        cx,
-        cy,
+        cx + ox,
+        cy + oy,
         *pad.size,
         pad.shape,
         getattr(pad, "rotation", 0.0),

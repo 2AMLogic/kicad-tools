@@ -117,10 +117,23 @@ def drop_bytecode(board: Path) -> None:
         shutil.rmtree(cache)
 
 
+#: Recipe modules added since a board's design-source directory was first
+#: published, by board directory name.  Board 03's recipe imports
+#: ``usb_project_rules.py`` (Issue #10575).
+DESIGN_SOURCE_ADDITIONS: dict[str, tuple[str, ...]] = {
+    "03-usb-joystick": ("usb_project_rules.py",),
+}
+
+
 def refresh_design_source(board: Path) -> None:
     source = board / "output/manufacturing/design-source"
-    for path in sorted(source.iterdir()):
-        bundle_links.copy_into_bundle(board / path.name, path, board / "output/manufacturing")
+    # An added module is archived even on the first run after it landed, when
+    # the published directory does not hold it yet.
+    members = {path.name for path in source.iterdir()} | set(
+        DESIGN_SOURCE_ADDITIONS.get(board.name, ())
+    )
+    for name in sorted(members):
+        bundle_links.copy_into_bundle(board / name, source / name, board / "output/manufacturing")
 
 
 # --------------------------------------------------------------------------- board 04 remap
@@ -226,6 +239,7 @@ SUPPLEMENTAL_BINDINGS = (
     "generate_design.py",
     "check_manufacturing.py",
     "routing_plan.py",
+    "usb_project_rules.py",
 )
 
 #: The public native reports at the top of board 03's ``output/manufacturing/``
@@ -422,7 +436,13 @@ def board03(
     changed = refresh_native_reports(out, engines)
     log(f"  native reports: {', '.join(changed) or 'unchanged'}")
     refresh_tools.refresh_manifest_files(mfg)
-    refresh_tools.rebuild_archive(out / "manufacturing.zip", [mfg])
+    refresh_tools.rebuild_archive(
+        out / "manufacturing.zip",
+        [mfg],
+        additional_members=tuple(
+            f"design-source/{name}" for name in DESIGN_SOURCE_ADDITIONS[board.name]
+        ),
+    )
     board03_receipt(base_commit, checked_at, known)
 
 
@@ -548,7 +568,11 @@ def main() -> int:
     known: tuple[str, ...] = receipt_argv(args)
 
     try:
-        with evidence_toolchain(mounts=[REPO_ROOT]):
+        # The recipe embeds library footprints through host-side reads
+        # (``PCB.add_footprint``: every part, and the Step 5.48 fiducials).
+        # Under the Docker route, read them from the pinned image's library
+        # rather than the host KiCad's, whatever release that is (#6962/#9526).
+        with evidence_toolchain(mounts=[REPO_ROOT], pin_host_footprints=True):
             if args.receipt_only:
                 board03_receipt(args.base_commit, args.checked_at, known)
                 return 0

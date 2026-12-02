@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import shutil
 from pathlib import Path
 
@@ -9,6 +10,8 @@ import pytest
 
 from kicad_tools.manufacturers import get_all_manufacturer_names
 from kicad_tools.mcp.tools.registry import get_tool
+from kicad_tools.parts.cache import PartsCache
+from kicad_tools.parts.models import Part
 
 REPO = Path(__file__).resolve().parent.parent
 BOARD03 = REPO / "boards" / "03-usb-joystick"
@@ -80,9 +83,23 @@ def _call(copy: Path, out: Path, **kw):
 
 
 @pytest.mark.slow
-def test_export_assembly_tier_omitted_and_jlcpcb(board03_copy, tmp_path):
+def test_export_assembly_tier_omitted_and_jlcpcb(board03_copy, tmp_path, monkeypatch):
+    # Exercise strict preflight against a fixed inventory for this five-board order.
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.delenv("KCT_JLCPARTS_CATALOG", raising=False)
+    fixture = REPO / "tests/fixtures/lcsc_fleet_packages_7166.json"
+    records = json.loads(fixture.read_text())["parts"]
+    PartsCache().put_many(
+        [
+            Part(lcsc_part=code, stock=100, stock_source="cache", **part)
+            for code, part in records.items()
+        ]
+    )
+
     # Explicit tier id: strict export succeeds.
     ok = _call(board03_copy, tmp_path / "tier", manufacturer="jlcpcb-tier1")
+    stock = next(check for check in ok["preflight"] if check["name"] == "bom_lcsc_stock")
+    assert stock["status"] == "OK", stock
     assert ok["success"], ok["error"]
     assert ok["manufacturer"] == "jlcpcb-tier1"
     assert ok["bom"] and ok["pnp"] and ok["gerbers"]

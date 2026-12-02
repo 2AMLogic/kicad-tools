@@ -80,6 +80,10 @@ class TestCopperElementNetName:
         # Absolute pad angle (issue #3902); a bare MagicMock attribute would
         # break the cardinal-rotation comparisons in _transform_pad_dimensions.
         pad.rotation = 0.0
+        # Through-hole drill offset (issue #11437); a bare MagicMock attribute is
+        # truthy but iterates empty, breaking the (ox, oy) unpack in
+        # _pad_copper_offset.
+        pad.drill_offset = (0.0, 0.0)
 
         footprint = MagicMock()
         footprint.reference = "U1"
@@ -98,6 +102,10 @@ class TestCopperElementNetName:
         pad.layers = ["F.Cu"]
         # Absolute pad angle (issue #3902); see test_from_pad_carries_net_name.
         pad.rotation = 0.0
+        # Through-hole drill offset (issue #11437); a bare MagicMock attribute is
+        # truthy but iterates empty, breaking the (ox, oy) unpack in
+        # _pad_copper_offset.
+        pad.drill_offset = (0.0, 0.0)
 
         footprint = MagicMock()
         footprint.reference = "U1"

@@ -330,6 +330,7 @@ def apply_manufacturing_profile(routed_path: Path, *, manufacturer: str = "jlcpc
         layers=layers,
         copper_oz=1.0,
         router_net_classes=router_net_class_map(routed_path),
+        router_track_width_classes=("Power", "Clock"),
     )
     if written:
         print("   DRC-constraint sidecars: " + ", ".join(str(p) for p in written))
@@ -687,6 +688,105 @@ def add_gnd_stitching_vias(routed_path: Path) -> int:
     return len(vias)
 
 
+def repair_silk_over_holes(routed_path: Path) -> int:
+    """Clip silkscreen off drilled holes; move refs out from over them (#9065).
+
+    The routed PCB carries footprint silk crossing via drills and reference
+    labels sitting over holes.  This step runs the library equivalents of
+    ``kct fix-silkscreen --clip-to-holes`` and
+    ``kct place-silk-refs --over-holes`` on ``routed_path`` -- after routing
+    so the vias exist, before the zone fill because silk edits do not touch
+    copper -- with no hand-placed coordinates, then hard-gates
+    ``silk_hole_overlap == 0`` so the ``board-03-end-to-end`` CI job keeps
+    it there on every main push.  Each save fires only when its pass
+    actually changed something, so a second run on its own output is a
+    byte-identical no-op.
+
+    Returns the number of silk elements clipped plus references moved.
+    Raises RuntimeError when any ``silk_hole_overlap`` finding remains.
+    """
+    from kicad_tools.drc.repair_silkscreen import SilkscreenRepairer
+    from kicad_tools.manufacturers import get_profile
+    from kicad_tools.schema.pcb import PCB
+    from kicad_tools.silkscreen.place_refs import SilkRefPlacer, references_over_holes
+    from kicad_tools.validate.rules.silkscreen import check_all_silkscreen
+
+    print("\nRepairing silkscreen over drilled holes (issue #9065)...")
+
+    repairer = SilkscreenRepairer(routed_path)
+    hole_result = repairer.repair_hole_clearance()
+    if hole_result.total_fixed:
+        repairer.save()
+    for fix in hole_result.fixes:
+        print(f"   {fix.footprint_ref}: {fix.element_type} {fix.action} ({', '.join(fix.holes)})")
+
+    placer = SilkRefPlacer(routed_path)
+    moved = 0
+    over = references_over_holes(placer.pcb)
+    if over:
+        placement = placer.plan(only=over)
+        moved = placer.apply(placement)
+        if moved:
+            placer.save()
+        for p in placement.placements:
+            print(f"   {p.footprint_ref}: {p.status} -> {p.new_position}")
+
+    rules = get_profile("jlcpcb").get_design_rules(layers=4)
+    remaining = [
+        v
+        for v in check_all_silkscreen(PCB.load(routed_path), rules).violations
+        if v.rule_id == "silk_hole_overlap"
+    ]
+    if remaining:
+        for v in remaining:
+            print(f"   silk_hole_overlap: {v.message}")
+        raise RuntimeError(
+            f"silk hole clearance gate: {len(remaining)} silk_hole_overlap finding(s) "
+            "remain after repair_hole_clearance + place-silk-refs --over-holes; "
+            "see the messages above."
+        )
+
+    print(
+        f"   {hole_result.total_fixed} clip(s) + {moved} ref move(s); "
+        "silk_hole_overlap = 0 (jlcpcb, 4 layers)"
+    )
+    return hole_result.total_fixed + moved
+
+
+def finalize_silk(routed_path: Path, *, manufacturer: str = "jlcpcb-tier1") -> dict:
+    """Run the shared silk legalisation pass before any board-bound check.
+
+    ``kct export`` runs this same pass by default (#9799) and saves the board
+    when it changes anything.  Left to the export step, that save lands after
+    Step 6 has written ``drc_report.json`` and after the LVS and saved-copper
+    reports, so those describe bytes that never ship and ``kct fleet status``
+    reads the DRC report as unbound (the Board 04 defect of #10449).  Running
+    the pass here, before the fill, finalizes the artwork first: the fill,
+    DRC, LVS and export all read the same bytes, and the export's own pass
+    finds nothing left to change.
+
+    Silk edits do not touch copper.  The pass applies the manufacturer's
+    default silk rules, under which a reference over a filled-and-capped via
+    is informational; it may therefore re-place a label that Step 5.49 moved.
+
+    Returns the pass's report.  Raises RuntimeError when the pass could not
+    run or left a finding it could not resolve.
+    """
+    from kicad_tools.cli.silk_default_pass import run_default_silk_pass
+
+    print(f"\nFinalizing silkscreen with the shared {manufacturer} pass (issue #9799)...")
+    report = run_default_silk_pass(routed_path, mfr=manufacturer, quiet=True)
+    if report is None or not report.get("applied"):
+        reason = "no manufacturer profile resolved" if report is None else report.get("error")
+        raise RuntimeError(f"shared silk legalisation pass did not run: {reason}")
+    if report.get("unresolved"):
+        raise RuntimeError(
+            f"shared silk legalisation pass left unresolved findings: {report['unresolved']}"
+        )
+    print(f"   {report['total_fixed']} repair(s), {report['total_moved']} reference move(s)")
+    return report
+
+
 def require_saved_copper_connected(routed_path: Path) -> None:
     """Gate Board03 on native connectivity of the exact saved copper (#5358).
 
@@ -832,6 +932,16 @@ def route_pcb(input_path: Path, output_path: Path, *, use_saved_plan: bool = Tru
     # read-then-write is a no-op (not a SameFileError) when regenerating in place
     overrides_sidecar.write_text(COMMITTED_FABRICATION_OVERRIDES.read_text())
     print(f"   Wrote fabrication-overrides sidecar: {overrides_sidecar}")
+    # Issue #10575: name the two USB pairs' classes in the router map and
+    # declare their reviewed widths (0.20 mm connector pair, 0.25 mm MCU
+    # pair) in the project before the first rule writer runs.  A saved-plan
+    # build's project belongs to the output PCB; an exploratory route stages
+    # its project from the input PCB.
+    from usb_project_rules import stage_usb_classes
+
+    stage_usb_classes(
+        output_path if use_saved_plan else input_path, net_class_map_path=sidecar_path
+    )
     if use_saved_plan:
         from routing_plan import PLAN, apply_plan
 
@@ -1017,12 +1127,15 @@ def export_manufacturing_bundle(routed_path: Path, output_dir: Path) -> bool:
     # after extraction, without relying on this checkout's library table.
     # Its ``${KIPRJMOD}/3dshapes`` bodies (issue #7685) travel the same way.
     with zipfile.ZipFile(mfg_dir / "kicad_project.zip", "a", zipfile.ZIP_DEFLATED) as archive:
-        additions = [routed_path.with_suffix(".kicad_dru"), output_dir / "fp-lib-table"]
+        # The shared writer gives the routed rules the editable project's basename.
+        if (
+            archive.read("usb_joystick.kicad_dru")
+            != routed_path.with_suffix(".kicad_dru").read_bytes()
+        ):
+            raise ValueError("Editable project rules differ from the routed board's rules")
+        additions = [output_dir / "fp-lib-table"]
         additions.extend(sorted((output_dir / "footprints").rglob("*.kicad_mod")))
         additions.extend(sorted((output_dir / "3dshapes").glob("*.wrl")))
-        # The exporter already archives the board's sibling .kicad_dru; a
-        # second member of the same name is a duplicate file identity that
-        # readiness provenance rejects (Issue #6076 regeneration).
         present = set(archive.namelist())
         for path in additions:
             name = path.relative_to(output_dir).as_posix()
@@ -1233,6 +1346,21 @@ def main() -> int:
             raise RuntimeError("pcb add-fiducials failed")
         if run_add_board_info(routed_path, auto=True) != 0:
             raise RuntimeError("pcb add-board-info failed")
+
+        # Step 5.49: Clip silkscreen off drilled holes and move reference
+        # labels out from over them (#9065).  Runs AFTER routing and the
+        # Step 5.48 markings (the vias and the board-ID text must exist to
+        # be cleared) and BEFORE the zone fill: silk edits do not touch
+        # copper, so the fill below still sees the same copper the DRC/LVS
+        # gates re-derive.  Hard-gates ``silk_hole_overlap == 0``.
+        repair_silk_over_holes(routed_path)
+
+        # Step 5.495: Finalize the silkscreen with the shared legalisation
+        # pass ``kct export`` applies by default, BEFORE the fill and every
+        # board-bound check, so drc_report.json, the LVS report and the
+        # package all describe the bytes that ship (#9799, as #10449 did for
+        # board 04).
+        finalize_silk(routed_path)
 
         # Step 5.5: Fill the zone polygons in the routed PCB so DRC's
         # ``connectivity`` rule sees the power-net pads as connected.  This
