@@ -955,3 +955,426 @@ def test_open_shunt_faults_refuses_the_assembly_flags(tmp_path):
     ]
     assert _run([*argv, "--assembly-clearance"]) == 1
     assert _run([*argv, "--package-leads", str(leads)]) == 1
+
+
+# ---------------------------------------------------------------------------
+# Curved STEP leads via the optional Open CASCADE (models) backend (#11488)
+# ---------------------------------------------------------------------------
+
+
+def _write_to247_curved_shoulder_step(
+    path: Path, *, sub_offset: tuple[float, float, float] = (0.0, 1.0, 0.5)
+) -> Path:
+    """TO-247-style leads: 5.45 mm pitch, 3.20 mm centre / 2.20 mm outer shoulders,
+    cylindrical-bend shanks below the shoulders so the 2.750 mm shoulder gap governs.
+    Placed inside a non-identity sub-assembly to exercise assembly locations.
+    """
+    cq = pytest.importorskip("cadquery")
+
+    def bent_lead(shoulder_w: float, shank_w: float = 0.8) -> object:
+        shoulder = (
+            cq.Workplane("XY")
+            .box(shoulder_w, 1.0, 2.0, centered=(True, True, False))
+            .translate((0.0, 0.0, 2.0))
+        )
+        shank = (
+            cq.Workplane("YZ")
+            .moveTo(-0.3, 2.0)
+            .lineTo(-0.3, 0.6)
+            .tangentArcPoint((0.3, 0.0), relative=False)
+            .lineTo(1.5, 0.0)
+            .lineTo(1.5, 0.6)
+            .lineTo(0.3, 0.6)
+            .lineTo(0.3, 2.0)
+            .close()
+            .extrude(shank_w / 2.0, both=True)
+        )
+        return shoulder.union(shank)
+
+    sub = cq.Assembly(name="LeadsSub")
+    sub.add(bent_lead(2.20), name="Gate", loc=cq.Location((-PITCH, 0.0, 0.0)))
+    sub.add(bent_lead(3.20), name="Drain", loc=cq.Location((0.0, 0.0, 0.0)))
+    sub.add(bent_lead(2.20), name="Source", loc=cq.Location((PITCH, 0.0, 0.0)))
+    root = cq.Assembly(name="TO247_Curved")
+    root.add(sub, name="LeadsPlacement", loc=cq.Location(sub_offset))
+    root.export(str(path))
+    return path
+
+
+def _write_curved_shank_governing_step(
+    path: Path, *, sub_offset: tuple[float, float, float] = (0.0, 0.5, 0.25)
+) -> Path:
+    """Bent-lead fixture whose shoulders pass (3.650 mm > 3.00 mm) while curved
+    cylindrical shanks bow inward to an exact 1.850 mm gap (< 3.00 mm).
+    """
+    cq = pytest.importorskip("cadquery")
+
+    def bowed_outer(direction: int) -> object:
+        shoulder = (
+            cq.Workplane("XY")
+            .box(1.80, 1.0, 1.5, centered=(True, True, False))
+            .translate((0.0, 0.0, 3.0))
+        )
+        stem = cq.Workplane("XY").box(0.80, 0.80, 3.0, centered=(True, True, False))
+        arm = (
+            cq.Workplane("XZ")
+            .moveTo(0.0, 1.1)
+            .lineTo(direction * 2.25, 1.1)
+            .lineTo(direction * 2.25, 1.9)
+            .lineTo(0.0, 1.9)
+            .close()
+            .extrude(0.4, both=True)
+        )
+        bulge = (
+            cq.Workplane("XZ").center(direction * 2.25, 1.5).circle(0.80).extrude(0.4, both=True)
+        )
+        return shoulder.union(stem).union(arm).union(bulge)
+
+    def drain_cyl() -> object:
+        shoulder = (
+            cq.Workplane("XY")
+            .box(1.80, 1.0, 1.5, centered=(True, True, False))
+            .translate((0.0, 0.0, 3.0))
+        )
+        shank = cq.Workplane("XY").circle(0.55).extrude(3.0)
+        return shoulder.union(shank)
+
+    sub = cq.Assembly(name="ShankSub")
+    sub.add(bowed_outer(+1), name="Gate", loc=cq.Location((-PITCH, 0.0, 0.0)))
+    sub.add(drain_cyl(), name="Drain", loc=cq.Location((0.0, 0.0, 0.0)))
+    sub.add(bowed_outer(-1), name="Source", loc=cq.Location((PITCH, 0.0, 0.0)))
+    root = cq.Assembly(name="BentShank_Governing")
+    root.add(sub, name="ShankPlacement", loc=cq.Location(sub_offset))
+    root.export(str(path))
+    return path
+
+
+def _setup_custom_step(
+    tmp_path: Path, board: str, decl: dict, step_writer
+) -> tuple[Path, Path, Path]:
+    directory = tmp_path / "board"
+    directory.mkdir(parents=True, exist_ok=True)
+    pcb = directory / "board.kicad_pcb"
+    pcb.write_text(board)
+    step = directory / "to247_leads.step"
+    step_writer(step)
+    leads = directory / "leads.json"
+    leads.write_text(json.dumps(decl))
+    return pcb, leads, step
+
+
+def test_curved_to247_shoulders_govern_with_assembly_placement(tmp_path, capsys):
+    """AC1: curved TO-247 shanks do not block the 2.750 mm shoulder failure."""
+    sub_offset = (0.0, 1.0, 0.5)
+    pins = {"1": "Gate", "2": "Drain", "3": "Source"}
+    pcb, leads, step = _setup_custom_step(
+        tmp_path,
+        board_source(),
+        declaration(pins),
+        lambda p: _write_to247_curved_shoulder_step(p, sub_offset=sub_offset),
+    )
+    step_text = step.read_text()
+    assert "CIRCLE(" in step_text and "CYLINDRICAL_SURFACE(" in step_text
+
+    rc = _run(["creepage", str(pcb), "--package-leads", str(leads), *STANDARD, "--format", "json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    assert payload["passed"] is False
+    assert payload["gate_passed"] is False
+    assert payload["board_passed"] is True
+    assembly = payload["assembly_clearance"]
+    assert assembly["basis"] == NOTICE
+    assert assembly["status"] == "fail"
+    assert (
+        assembly["assessed_count"],
+        assembly["failing_count"],
+        assembly["unassessed_count"],
+    ) == (
+        2,
+        2,
+        0,
+    )
+
+    digest = hashlib.sha256(step.read_bytes()).hexdigest()
+    rows = _rows(payload)
+    # Board frame: x = 20 + x_model, y = 10 - (y_local + 1.0), z = z_local + 0.5.
+    # Shoulders span y_local in [-0.5, 0.5] -> y_board in [8.5, 9.5], z_board in [2.5, 4.5].
+    for key, (solid_a, solid_b), (x_a, x_b) in (
+        (("1", "2"), ("Gate", "Drain"), (15.65, 18.4)),
+        (("2", "3"), ("Drain", "Source"), (21.6, 24.35)),
+    ):
+        row = rows[key]
+        assert row["status"] == "fail" and row["pass"] is False
+        assert row["air_clearance_mm"] == pytest.approx(LEAD_GAP, abs=1e-4)
+        assert row["margin_mm"] == pytest.approx(-0.250, abs=1e-4)
+        assert (row["solid_a"], row["solid_b"]) == (solid_a, solid_b)
+        assert row["model"]["path"] == MODEL_REF
+        assert row["model"]["sha256"] == digest
+        assert row["model"]["geometry_basis"] == "nominal_step"
+        a, b = row["point_a_mm"], row["point_b_mm"]
+        assert (a[0], b[0]) == pytest.approx((x_a, x_b), abs=1e-3)
+        assert 8.5 - 1e-3 <= a[1] <= 9.5 + 1e-3
+        assert 8.5 - 1e-3 <= b[1] <= 9.5 + 1e-3
+        assert a[1] == pytest.approx(b[1], abs=1e-3)
+        assert 2.5 - 1e-3 <= a[2] <= 4.5 + 1e-3
+        assert 2.5 - 1e-3 <= b[2] <= 4.5 + 1e-3
+        assert a[2] == pytest.approx(b[2], abs=1e-3)
+        assert math.dist(a, b) == pytest.approx(row["air_clearance_mm"], abs=1e-4)
+
+
+def test_curved_shank_governs_over_passing_shoulders(tmp_path, capsys):
+    """AC2: shoulders clear 3.00 mm (3.650 mm), but bowed cylindrical shanks fail at 1.850 mm."""
+    sub_offset = (0.0, 0.5, 0.25)
+    pins = {"1": "Gate", "2": "Drain", "3": "Source"}
+    pcb, leads, step = _setup_custom_step(
+        tmp_path,
+        board_source(),
+        declaration(pins),
+        lambda p: _write_curved_shank_governing_step(p, sub_offset=sub_offset),
+    )
+    rc = _run(["creepage", str(pcb), "--package-leads", str(leads), *STANDARD, "--format", "json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    assert payload["board_passed"] is True
+    assert payload["passed"] is False and payload["gate_passed"] is False
+    assert payload["assembly_clearance"]["status"] == "fail"
+    assert payload["assembly_clearance"]["basis"] == NOTICE
+
+    rows = _rows(payload)
+    # Closest points on the cylindrical shanks in model frame:
+    # Gate-Drain: (-2.40, 0.50, 1.75) <-> (-0.55, 0.50, 1.75)
+    # Drain-Source: (0.55, 0.50, 1.75) <-> (2.40, 0.50, 1.75)
+    # Board frame (ANCHOR=(20, 10), y_board = 10 - y_model):
+    # y_board = 9.50, z_board = 1.75 (strictly below shoulder z in [3.25, 4.75]).
+    for key, (solid_a, solid_b), (x_a, x_b) in (
+        (("1", "2"), ("Gate", "Drain"), (17.60, 19.45)),
+        (("2", "3"), ("Drain", "Source"), (20.55, 22.40)),
+    ):
+        row = rows[key]
+        assert row["status"] == "fail" and row["pass"] is False
+        assert row["air_clearance_mm"] == pytest.approx(1.850, abs=1e-4)
+        assert row["margin_mm"] == pytest.approx(-1.150, abs=1e-4)
+        assert (row["solid_a"], row["solid_b"]) == (solid_a, solid_b)
+        a, b = row["point_a_mm"], row["point_b_mm"]
+        assert a == pytest.approx([x_a, 9.50, 1.75], abs=1e-3)
+        assert b == pytest.approx([x_b, 9.50, 1.75], abs=1e-3)
+        assert a[2] < 3.25 and b[2] < 3.25  # on the shanks, below the shoulders
+        assert math.dist(a, b) == pytest.approx(row["air_clearance_mm"], abs=1e-4)
+
+
+@pytest.mark.parametrize(
+    ("layer", "at"),
+    [
+        ("F.Cu", (120.0, 110.0, 90.0)),
+        ("B.Cu", (120.0, 110.0, 0.0)),
+    ],
+    ids=["fcu-rot90", "bcu"],
+)
+def test_curved_leads_respect_footprint_rotation_and_back_side(tmp_path, capsys, layer, at):
+    """Curved-lead witnesses follow the same board-frame transform as planar leads."""
+    pins = {"1": "Gate", "2": "Drain", "3": "Source"}
+    board = board_source(layer=layer, at=at).replace(
+        "(offset (xyz 0 0 0))", "(offset (xyz 0 0 1.25))"
+    )
+    pcb, leads, _ = _setup_custom_step(
+        tmp_path,
+        board,
+        declaration(pins),
+        lambda p: _write_curved_shank_governing_step(p, sub_offset=(0.0, 0.0, 0.0)),
+    )
+    rc = _run(["creepage", str(pcb), "--package-leads", str(leads), *STANDARD, "--format", "json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    rows = _rows(payload)
+    # Local z = 1.5 + 1.25 = 2.75; negated on B.Cu.
+    expected_z = -2.75 if layer == "B.Cu" else 2.75
+    for key in (("1", "2"), ("2", "3")):
+        row = rows[key]
+        assert row["air_clearance_mm"] == pytest.approx(1.850, abs=1e-4)
+        a, b = row["point_a_mm"], row["point_b_mm"]
+        assert a[2] == pytest.approx(expected_z, abs=1e-3)
+        assert b[2] == pytest.approx(expected_z, abs=1e-3)
+        assert math.dist(a, b) == pytest.approx(1.850, abs=1e-4)
+
+
+def test_curved_pair_unassessed_when_models_backend_absent(tmp_path, capsys, monkeypatch):
+    """AC3 (missing backend): keeps non_planar_step_geometry and names the missing models extra."""
+    import kicad_tools.creepage.package_leads as pl
+
+    assert pl.UNASSESSED_REASONS == (
+        "missing_pin_assignments",
+        "single_fused_solid",
+        "no_model",
+        "non_portable_model",
+        "model_missing",
+        "model_unreadable",
+        "non_planar_step_geometry",
+    )
+
+    # Force the absent-backend path even when running under --extra models.
+    monkeypatch.setattr(pl, "_import_ocp_backend", lambda: None)
+
+    directory = tmp_path / "board"
+    pcb, leads = _setup(tmp_path, board_source(), declaration(ONE_SOLID_PER_PIN))
+    step = directory / "to247_leads.step"
+    step.write_text(step.read_text().replace("PLANE(", "CYLINDRICAL_SURFACE(", 1))
+
+    rc = _run(["creepage", str(pcb), "--package-leads", str(leads), *STANDARD, "--format", "json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1  # (2, 3) planar pair still fails
+    assert payload["board_passed"] is True
+    assert payload["assembly_clearance"]["basis"] == NOTICE
+    rows = _rows(payload)
+    row12 = rows["1", "2"]
+    assert row12["status"] == "unassessed"
+    assert row12["reason"] == "non_planar_step_geometry"
+    assert row12["air_clearance_mm"] is None
+    assert row12["margin_mm"] is None
+    assert row12["point_a_mm"] is None and row12["point_b_mm"] is None
+    assert row12["solid_a"] is None and row12["solid_b"] is None
+    assert row12["pass"] is None
+    assert "CYLINDRICAL_SURFACE" in row12["detail"]
+    assert "models" in row12["detail"].lower()
+    assert "solver" not in row12["detail"].lower()
+    # Planar pair (2, 3) still measured normally.
+    assert rows["2", "3"]["status"] == "fail"
+    assert rows["2", "3"]["air_clearance_mm"] == pytest.approx(LEAD_GAP, abs=1e-4)
+
+
+def test_curved_pair_unassessed_when_solver_fails(tmp_path, capsys, monkeypatch):
+    """AC3 (solver failure): distinct detail from missing models extra; other pairs survive."""
+    import kicad_tools.creepage.package_leads as pl
+
+    pytest.importorskip("cadquery")
+
+    # Case 1: malformed curved solid on pin 1 fails to resolve in Open CASCADE; planar (2, 3) still fails.
+    directory = tmp_path / "corrupt"
+    directory.mkdir()
+    pcb = directory / "board.kicad_pcb"
+    pcb.write_text(board_source())
+    step = write_model(directory, shoulders())
+    step.write_text(step.read_text().replace("PLANE(", "CYLINDRICAL_SURFACE(", 1))
+    leads = directory / "leads.json"
+    leads.write_text(json.dumps(declaration(ONE_SOLID_PER_PIN)))
+
+    rc = _run(["creepage", str(pcb), "--package-leads", str(leads), *STANDARD, "--format", "json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    rows = _rows(payload)
+    row12 = rows["1", "2"]
+    assert row12["status"] == "unassessed"
+    assert row12["reason"] == "non_planar_step_geometry"
+    assert row12["air_clearance_mm"] is None and row12["pass"] is None
+    assert row12["point_a_mm"] is None and row12["point_b_mm"] is None
+    assert "CYLINDRICAL_SURFACE" in row12["detail"]
+    assert "Open CASCADE" in row12["detail"]
+    assert "install" not in row12["detail"].lower()
+    assert rows["2", "3"]["status"] == "fail"
+    assert rows["2", "3"]["air_clearance_mm"] == pytest.approx(LEAD_GAP, abs=1e-4)
+
+    # Case 2: valid curved fixture where distance solver raises -> unassessed with solver detail.
+    pins = {"1": "Gate", "2": "Drain", "3": "Source"}
+    pcb2, leads2, _ = _setup_custom_step(
+        tmp_path / "solver_err",
+        board_source(),
+        declaration(pins),
+        lambda p: _write_to247_curved_shoulder_step(p),
+    )
+
+    def _boom(*_args, **_kwargs):
+        raise RuntimeError("extrema failed to converge")
+
+    monkeypatch.setattr(pl, "_ocp_solid_distance", _boom)
+    rc2 = _run(
+        ["creepage", str(pcb2), "--package-leads", str(leads2), *STANDARD, "--format", "json"]
+    )
+    payload2 = json.loads(capsys.readouterr().out)
+    assert rc2 == 0  # all pairs unassessed, copper passes
+    assert payload2["board_passed"] is True
+    assert payload2["assembly_clearance"]["status"] == "unassessed"
+    for row in _rows(payload2).values():
+        assert row["status"] == "unassessed"
+        assert row["reason"] == "non_planar_step_geometry"
+        assert row["air_clearance_mm"] is None and row["pass"] is None
+        assert row["point_a_mm"] is None and row["point_b_mm"] is None
+        assert "extrema failed to converge" in row["detail"]
+        assert "install" not in row["detail"].lower()
+
+
+def test_curved_pair_incomplete_multi_solid_conductor_stays_unassessed(tmp_path, capsys):
+    """AC3: if any solid of a multi-solid curved pin fails to resolve, the whole pair is unassessed."""
+    pytest.importorskip("cadquery")
+
+    directory = tmp_path / "partial_solid"
+    directory.mkdir()
+    pcb = directory / "board.kicad_pcb"
+    pcb.write_text(board_source())
+    step = write_model(directory, stepped_leads())
+    # Corrupt only pin1_shank (the 4th solid in stepped_leads) so pin1_shoulder is valid
+    # while pin1_shank cannot form a complete solid in Open CASCADE.
+    text = step.read_text()
+    # Replace the last PLANE( in the file (belongs to pin3_shank); corrupt pin1_shank specifically.
+    marker = "MANIFOLD_SOLID_BREP('pin1_shank'"
+    idx = text.index(marker)
+    prev_plane = text.rindex("PLANE(", 0, idx)
+    step.write_text(text[:prev_plane] + "CYLINDRICAL_SURFACE(" + text[prev_plane + len("PLANE(") :])
+    pins = {str(i): [f"pin{i}_shoulder", f"pin{i}_shank"] for i in (1, 2, 3)}
+    leads = directory / "leads.json"
+    leads.write_text(json.dumps(declaration(pins)))
+
+    rc = _run(["creepage", str(pcb), "--package-leads", str(leads), *STANDARD, "--format", "json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1  # (2, 3) planar pair still fails at 2.750 mm
+    rows = _rows(payload)
+    row12 = rows["1", "2"]
+    assert row12["status"] == "unassessed"
+    assert row12["reason"] == "non_planar_step_geometry"
+    assert row12["air_clearance_mm"] is None and row12["pass"] is None
+    assert "pin1_shank" in row12["detail"]
+    assert "Open CASCADE" in row12["detail"]
+    assert rows["2", "3"]["status"] == "fail"
+    assert rows["2", "3"]["air_clearance_mm"] == pytest.approx(LEAD_GAP, abs=1e-4)
+
+
+def test_curved_pair_solver_failure_detail_without_models_extra(tmp_path, capsys, monkeypatch):
+    """AC3 contract check runnable in --extra dev without cadquery installed."""
+    import kicad_tools.creepage.package_leads as pl
+
+    monkeypatch.setattr(pl, "_import_ocp_backend", lambda: object())
+    monkeypatch.setattr(
+        pl,
+        "_load_ocp_model",
+        lambda _path, _api: pl._OcpModel(problem="STEP reader could not read file"),
+    )
+
+    directory = tmp_path / "board"
+    pcb, leads = _setup(tmp_path, board_source(), declaration(ONE_SOLID_PER_PIN))
+    step = directory / "to247_leads.step"
+    step.write_text(step.read_text().replace("PLANE(", "CYLINDRICAL_SURFACE(", 1))
+
+    rc = _run(["creepage", str(pcb), "--package-leads", str(leads), *STANDARD, "--format", "json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    rows = _rows(payload)
+    row12 = rows["1", "2"]
+    assert row12["status"] == "unassessed"
+    assert row12["reason"] == "non_planar_step_geometry"
+    assert row12["air_clearance_mm"] is None and row12["pass"] is None
+    assert "CYLINDRICAL_SURFACE" in row12["detail"]
+    assert "Open CASCADE solver failed" in row12["detail"]
+    assert "install" not in row12["detail"].lower()
+    assert rows["2", "3"]["status"] == "fail"
+
+
+def test_package_leads_imports_ocp_lazily():
+    """OCP is never imported at module scope in package_leads.py."""
+    import ast
+
+    import kicad_tools.creepage.package_leads as pl
+
+    tree = ast.parse(Path(pl.__file__).read_text(encoding="utf-8"))
+    for node in tree.body:
+        if isinstance(node, ast.Import):
+            assert not any(a.name.split(".")[0] in ("OCP", "cadquery") for a in node.names)
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            assert node.module.split(".")[0] not in ("OCP", "cadquery")

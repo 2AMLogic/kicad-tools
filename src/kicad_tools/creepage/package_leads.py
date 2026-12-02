@@ -17,13 +17,18 @@ Pin-to-solid assignments come from a reviewed sidecar (``<board>.package-
 leads.json`` or ``--package-leads``); nothing is inferred from pad proximity,
 because bent leads, exposed tabs and fused compounds make that unsafe.
 
-Geometry is read with a pure-Python / NumPy STEP reader (no ``cadquery``):
-every planar face of an assigned solid becomes a planar polygon with holes,
-and the distance between two solids is the exact minimum over vertex-to-face
-and edge-to-edge candidates -- the only two places the closest points of
-disjoint polyhedra can lie -- with ``0.0 mm`` when the surfaces cross or one
-solid contains the other.  Curved or free-form surfaces on an assigned
-conductor are reported ``non_planar_step_geometry`` rather than approximated.
+Geometry is read with a pure-Python / NumPy STEP reader (no ``cadquery``) for
+planar solids: every planar face of an assigned solid becomes a planar polygon
+with holes, and the distance between two solids is the exact minimum over
+vertex-to-face and edge-to-edge candidates -- the only two places the closest
+points of disjoint polyhedra can lie -- with ``0.0 mm`` when the surfaces cross
+or one solid contains the other.  When an assigned conductor carries curved or
+free-form STEP surfaces (for example bent leads with ``CIRCLE`` and
+``CYLINDRICAL_SURFACE`` shanks), the optional ``models`` extra (Open CASCADE
+``OCP`` / ``BRepExtrema_DistShapeShape``) is queried lazily for the exact
+B-rep minimum and witness points; if the optional backend is absent or cannot
+establish a minimum for the complete conductors, the pair stays unassessed
+under ``non_planar_step_geometry`` rather than being approximated.
 
 Placement: the footprint's ``(model ...)`` node is applied as
 ``Rz(-rz) . Ry(-ry) . Rx(-rx) . (scale * p) + offset`` in the y-up model frame
@@ -1561,6 +1566,304 @@ def _declaration_for(
 class _ResolvedModel:
     provenance: dict[str, Any]
     placed: list[_PlacedSolid]
+    path: Path
+    transform: ModelTransform
+
+
+@dataclass(frozen=True)
+class _OcpApi:
+    """Lazy bundle of Open CASCADE classes from the optional ``models`` extra."""
+
+    BRepBuilderAPI_GTransform: Any
+    BRepExtrema_DistShapeShape: Any
+    IFSelect_RetDone: Any
+    STEPCAFControl_Reader: Any
+    TCollection_ExtendedString: Any
+    TDF_Label: Any
+    TDF_LabelSequence: Any
+    TDataStd_Name: Any
+    TDocStd_Document: Any
+    TopAbs_FACE: Any
+    TopAbs_SOLID: Any
+    TopExp_Explorer: Any
+    TopLoc_Location: Any
+    XCAFDoc_DocumentTool: Any
+    gp_GTrsf: Any
+    gp_Mat: Any
+    gp_XYZ: Any
+
+
+@dataclass
+class _OcpModel:
+    """Named Open CASCADE solids in the STEP root frame, or ``problem`` on load failure."""
+
+    solids: dict[str, list[Any]] = field(default_factory=dict)
+    problem: str | None = None
+
+
+def _import_ocp_backend() -> _OcpApi | None:
+    """Import Open CASCADE lazily; returns ``None`` when the ``models`` extra is absent."""
+    try:
+        from OCP.BRepBuilderAPI import BRepBuilderAPI_GTransform
+        from OCP.BRepExtrema import BRepExtrema_DistShapeShape
+        from OCP.gp import gp_GTrsf, gp_Mat, gp_XYZ
+        from OCP.IFSelect import IFSelect_RetDone
+        from OCP.STEPCAFControl import STEPCAFControl_Reader
+        from OCP.TCollection import TCollection_ExtendedString
+        from OCP.TDataStd import TDataStd_Name
+        from OCP.TDF import TDF_Label, TDF_LabelSequence
+        from OCP.TDocStd import TDocStd_Document
+        from OCP.TopAbs import TopAbs_FACE, TopAbs_SOLID
+        from OCP.TopExp import TopExp_Explorer
+        from OCP.TopLoc import TopLoc_Location
+        from OCP.XCAFDoc import XCAFDoc_DocumentTool
+    except ImportError:
+        return None
+    return _OcpApi(
+        BRepBuilderAPI_GTransform=BRepBuilderAPI_GTransform,
+        BRepExtrema_DistShapeShape=BRepExtrema_DistShapeShape,
+        IFSelect_RetDone=IFSelect_RetDone,
+        STEPCAFControl_Reader=STEPCAFControl_Reader,
+        TCollection_ExtendedString=TCollection_ExtendedString,
+        TDF_Label=TDF_Label,
+        TDF_LabelSequence=TDF_LabelSequence,
+        TDataStd_Name=TDataStd_Name,
+        TDocStd_Document=TDocStd_Document,
+        TopAbs_FACE=TopAbs_FACE,
+        TopAbs_SOLID=TopAbs_SOLID,
+        TopExp_Explorer=TopExp_Explorer,
+        TopLoc_Location=TopLoc_Location,
+        XCAFDoc_DocumentTool=XCAFDoc_DocumentTool,
+        gp_GTrsf=gp_GTrsf,
+        gp_Mat=gp_Mat,
+        gp_XYZ=gp_XYZ,
+    )
+
+
+def _load_ocp_model(path: Path, api: _OcpApi) -> _OcpModel:
+    """Read a STEP assembly via XDE and return named ``TopAbs_SOLID``s in the root frame."""
+    try:
+        doc = api.TDocStd_Document(api.TCollection_ExtendedString("MDTV-XCAF"))
+        reader = api.STEPCAFControl_Reader()
+        reader.SetNameMode(True)
+        if reader.ReadFile(str(path)) != api.IFSelect_RetDone:
+            return _OcpModel(problem="STEP reader could not read file")
+        if not reader.Transfer(doc):
+            return _OcpModel(problem="STEP reader could not transfer document")
+        shape_tool = api.XCAFDoc_DocumentTool.ShapeTool_s(doc.Main())
+        transfer_reader = reader.Reader().WS().TransferReader()
+    except Exception as exc:
+        return _OcpModel(problem=f"could not load STEP model: {exc}")
+
+    name_id = api.TDataStd_Name.GetID_s()
+
+    def label_name(label: Any) -> str:
+        # Guard FindAttribute with IsAttribute to avoid dereferencing a null handle in OCP.
+        if label.IsAttribute(name_id):
+            attr = api.TDataStd_Name()
+            if label.FindAttribute(name_id, attr):
+                return str(attr.Get().ToExtString())
+        return ""
+
+    def entity_solid_name(solid: Any) -> str:
+        ent = transfer_reader.EntityFromShapeResult(solid, 1)
+        if ent is None and not solid.Location().IsIdentity():
+            ent = transfer_reader.EntityFromShapeResult(solid.Located(api.TopLoc_Location()), 1)
+        if ent is not None and hasattr(ent, "Name"):
+            raw = ent.Name()
+            if raw is not None:
+                return str(raw.ToCString() or "")
+        return ""
+
+    def has_faces(solid: Any) -> bool:
+        return bool(api.TopExp_Explorer(solid, api.TopAbs_FACE).More())
+
+    solids: dict[str, list[Any]] = {}
+
+    def walk(label: Any, loc: Any, fallback_name: str = "", depth: int = 0) -> None:
+        if depth > 64:
+            return
+        own_name = label_name(label)
+        if shape_tool.IsReference_s(label):
+            ref_loc = shape_tool.GetLocation_s(label)
+            target = api.TDF_Label()
+            if shape_tool.GetReferredShape_s(label, target):
+                walk(target, loc.Multiplied(ref_loc), own_name or fallback_name, depth + 1)
+            return
+        if shape_tool.IsAssembly_s(label):
+            comps = api.TDF_LabelSequence()
+            shape_tool.GetComponents_s(label, comps)
+            for i in range(1, comps.Length() + 1):
+                walk(comps.Value(i), loc, "", depth + 1)
+            return
+        shape = shape_tool.GetShape_s(label)
+        if shape.IsNull():
+            return
+        part_name = own_name or fallback_name
+        explorer = api.TopExp_Explorer(shape, api.TopAbs_SOLID)
+        while explorer.More():
+            solid = explorer.Current()
+            if not solid.IsNull() and has_faces(solid):
+                solid_name = entity_solid_name(solid)
+                if not solid_name:
+                    sub_label = shape_tool.FindShape(solid, False)
+                    if not sub_label.IsNull() and not sub_label.IsEqual(label):
+                        solid_name = label_name(sub_label)
+                name = solid_name or part_name
+                if name:
+                    solids.setdefault(name, []).append(solid.Moved(loc))
+            explorer.Next()
+
+    try:
+        free = api.TDF_LabelSequence()
+        shape_tool.GetFreeShapes(free)
+        for i in range(1, free.Length() + 1):
+            walk(free.Value(i), api.TopLoc_Location())
+    except Exception as exc:
+        return _OcpModel(problem=f"could not traverse STEP assembly: {exc}")
+
+    if not solids:
+        return _OcpModel(problem="no named complete solids transferred")
+    return _OcpModel(solids=solids)
+
+
+def _ocp_transform_shape(shape: Any, matrix: np.ndarray, api: _OcpApi) -> Any:
+    """Apply an arbitrary 4x4 affine matrix to an Open CASCADE shape."""
+    m = matrix[:3, :3]
+    t = matrix[:3, 3]
+    gtrsf = api.gp_GTrsf()
+    gtrsf.SetVectorialPart(
+        api.gp_Mat(
+            float(m[0, 0]),
+            float(m[0, 1]),
+            float(m[0, 2]),
+            float(m[1, 0]),
+            float(m[1, 1]),
+            float(m[1, 2]),
+            float(m[2, 0]),
+            float(m[2, 1]),
+            float(m[2, 2]),
+        )
+    )
+    gtrsf.SetTranslationPart(api.gp_XYZ(float(t[0]), float(t[1]), float(t[2])))
+    op = api.BRepBuilderAPI_GTransform(shape, gtrsf, True)
+    if not op.IsDone():
+        raise RuntimeError("non-uniform model transform failed")
+    transformed = op.Shape()
+    if transformed.IsNull():
+        raise RuntimeError("non-uniform model transform produced null shape")
+    return transformed
+
+
+def _ocp_solid_distance(
+    solid_a: Any, solid_b: Any, transform: ModelTransform, api: _OcpApi
+) -> tuple[float, np.ndarray, np.ndarray]:
+    """Exact minimum distance and witness pair between two Open CASCADE solids in the model frame."""
+    matrix = _model_matrix(transform)
+    sx, sy, sz = (abs(float(v)) for v in transform.scale)
+    if min(sx, sy, sz) <= _COINCIDENT_TOL:
+        raise RuntimeError("model transform has zero scale")
+    uniform_scale = abs(sx - sy) <= 1e-12 and abs(sx - sz) <= 1e-12
+    if uniform_scale:
+        shape_a, shape_b = solid_a, solid_b
+    else:
+        shape_a = _ocp_transform_shape(solid_a, matrix, api)
+        shape_b = _ocp_transform_shape(solid_b, matrix, api)
+
+    extrema = api.BRepExtrema_DistShapeShape(shape_a, shape_b)
+    extrema.Perform()
+    if not extrema.IsDone() or extrema.NbSolution() < 1:
+        raise RuntimeError("BRepExtrema_DistShapeShape found no solution")
+    raw_distance = float(extrema.Value())
+    if not math.isfinite(raw_distance) or raw_distance < -_COINCIDENT_TOL:
+        raise RuntimeError(f"invalid extrema distance {raw_distance!r}")
+    raw_distance = max(0.0, raw_distance)
+    p1 = extrema.PointOnShape1(1)
+    p2 = extrema.PointOnShape2(1)
+    pt_a = np.array([float(p1.X()), float(p1.Y()), float(p1.Z())], dtype=float)
+    pt_b = np.array([float(p2.X()), float(p2.Y()), float(p2.Z())], dtype=float)
+    if not (np.all(np.isfinite(pt_a)) and np.all(np.isfinite(pt_b))):
+        raise RuntimeError("non-finite witness coordinates")
+    separation = float(np.linalg.norm(pt_a - pt_b))
+    if abs(separation - raw_distance) > max(1e-4, 1e-4 * raw_distance):
+        raise RuntimeError(
+            f"witness separation {separation:.6f} mm disagrees with distance {raw_distance:.6f} mm"
+        )
+    if uniform_scale:
+        distance = raw_distance * sx
+        local_a: np.ndarray = matrix[:3, :3] @ pt_a + matrix[:3, 3]
+        local_b: np.ndarray = matrix[:3, :3] @ pt_b + matrix[:3, 3]
+    else:
+        distance = raw_distance
+        local_a = pt_a
+        local_b = pt_b
+    return distance, local_a, local_b
+
+
+def _curved_pair_distance(
+    model: _ResolvedModel,
+    names_a: tuple[str, ...],
+    names_b: tuple[str, ...],
+    non_planar: list[str],
+    ocp_cache: dict[Path, _OcpModel],
+) -> tuple[tuple[float, np.ndarray, np.ndarray, str, str] | None, str | None]:
+    """Compute exact distance for a curved pin pair via Open CASCADE, or return an unassessed detail."""
+    tokens = ", ".join(non_planar)
+    api = _import_ocp_backend()
+    if api is None:
+        return (
+            None,
+            f"assigned conductor solids use {tokens}; install the optional 'models' extra "
+            "(Open CASCADE) to assess curved STEP geometry",
+        )
+    if model.path not in ocp_cache:
+        ocp_cache[model.path] = _load_ocp_model(model.path, api)
+    ocp_model = ocp_cache[model.path]
+    if ocp_model.problem is not None:
+        return (
+            None,
+            f"assigned conductor solids use {tokens}; Open CASCADE solver failed: "
+            f"{ocp_model.problem}",
+        )
+    shapes_a: list[tuple[str, Any]] = []
+    shapes_b: list[tuple[str, Any]] = []
+    for target, names in ((shapes_a, names_a), (shapes_b, names_b)):
+        for name in names:
+            hits = ocp_model.solids.get(name, [])
+            if len(hits) != 1:
+                why = (
+                    f"solid {name!r} could not be resolved as a complete solid"
+                    if not hits
+                    else f"solid {name!r} is ambiguous ({len(hits)} solids)"
+                )
+                return (
+                    None,
+                    f"assigned conductor solids use {tokens}; Open CASCADE solver failed: {why}",
+                )
+            target.append((name, hits[0]))
+
+    best: tuple[float, np.ndarray, np.ndarray, str, str] | None = None
+    for name_a, solid_a in shapes_a:
+        for name_b, solid_b in shapes_b:
+            try:
+                distance, local_a, local_b = _ocp_solid_distance(
+                    solid_a, solid_b, model.transform, api
+                )
+            except Exception as exc:
+                return (
+                    None,
+                    f"assigned conductor solids use {tokens}; Open CASCADE solver failed "
+                    f"for {name_a!r} vs {name_b!r}: {exc}",
+                )
+            if best is None or distance < best[0]:
+                best = (distance, local_a, local_b, name_a, name_b)
+    if best is None:
+        return (
+            None,
+            f"assigned conductor solids use {tokens}; Open CASCADE solver failed: "
+            "no conductor solid pairs to evaluate",
+        )
+    return best, None
 
 
 def _resolve_model(
@@ -1627,7 +1930,11 @@ def _resolve_model(
         provenance["description"] = model.description
     if decl.source:
         provenance["source"] = decl.source
-    return _ResolvedModel(provenance=provenance, placed=placed), None, None
+    return (
+        _ResolvedModel(provenance=provenance, placed=placed, path=path, transform=node.transform),
+        None,
+        None,
+    )
 
 
 def _check_solid_names(decl: PackageLeadDeclaration, placed: list[_PlacedSolid]) -> None:
@@ -1704,8 +2011,11 @@ def _pin_pair_row(
     net_b: str,
     requirement: _Requirement,
     by_name: dict[str, _PlacedSolid],
-    provenance: dict[str, Any],
+    model: _ResolvedModel,
+    ocp_cache: dict[Path, _OcpModel],
 ) -> PinPairClearance:
+    provenance = model.provenance
+
     def unassessed(reason: str, detail: str) -> PinPairClearance:
         return _unassessed(
             footprint, pin_a, pin_b, net_a, net_b, requirement, reason, detail, provenance
@@ -1719,21 +2029,26 @@ def _pin_pair_row(
     solids_a = [by_name[name] for name in names_a]
     solids_b = [by_name[name] for name in names_b]
     non_planar = sorted({token for solid in (*solids_a, *solids_b) for token in solid.non_planar})
-    if non_planar:
-        return unassessed(
-            REASON_NON_PLANAR, f"assigned conductor solids use {', '.join(non_planar)}"
-        )
-    problems = sorted({solid.problem for solid in (*solids_a, *solids_b) if solid.problem})
-    if problems:
-        return unassessed(REASON_MODEL_UNREADABLE, "; ".join(problems))
     best: tuple[float, np.ndarray, np.ndarray, str, str] | None = None
-    for candidate_a in solids_a:
-        for candidate_b in solids_b:
-            if best is not None and _aabb_gap(candidate_a, candidate_b) > best[0] + _COINCIDENT_TOL:
-                continue
-            distance, point_a, point_b = _solid_distance(candidate_a, candidate_b)
-            if best is None or distance < best[0]:
-                best = (distance, point_a, point_b, candidate_a.name, candidate_b.name)
+    if non_planar:
+        best, curved_detail = _curved_pair_distance(model, names_a, names_b, non_planar, ocp_cache)
+        if best is None:
+            assert curved_detail is not None
+            return unassessed(REASON_NON_PLANAR, curved_detail)
+    else:
+        problems = sorted({solid.problem for solid in (*solids_a, *solids_b) if solid.problem})
+        if problems:
+            return unassessed(REASON_MODEL_UNREADABLE, "; ".join(problems))
+        for candidate_a in solids_a:
+            for candidate_b in solids_b:
+                if (
+                    best is not None
+                    and _aabb_gap(candidate_a, candidate_b) > best[0] + _COINCIDENT_TOL
+                ):
+                    continue
+                distance, point_a, point_b = _solid_distance(candidate_a, candidate_b)
+                if best is None or distance < best[0]:
+                    best = (distance, point_a, point_b, candidate_a.name, candidate_b.name)
     assert best is not None
     distance, local_a, local_b, solid_a, solid_b = best
     mirror = np.array([1.0, 1.0 if footprint.back else -1.0, -1.0 if footprint.back else 1.0])
@@ -1775,6 +2090,7 @@ def evaluate_assembly_clearance(
     _validate_declarations(declarations, footprints)
 
     cache: dict[Path, _Model] = {}
+    ocp_cache: dict[Path, _OcpModel] = {}
     declared = [_declaration_for(fp, declarations) for fp in footprints]
     resolved: list[tuple[_ResolvedModel | None, str | None, str | None]] = []
     # Every declared model is read and its solid names checked, even for a
@@ -1858,7 +2174,8 @@ def evaluate_assembly_clearance(
                         net_b,
                         requirement,
                         by_name,
-                        model.provenance,
+                        model,
+                        ocp_cache,
                     )
                 )
     return AssemblyClearanceReport(pin_pairs=rows)
