@@ -2111,7 +2111,9 @@ class TestPadstackLands:
         result = resolve_current_path(pcb, _terminal_spec())
         assert result.status == "unresolved"
         assert result.reason == (
-            "sink pad J2.1 touches routed copper but has no modeled terminal attachment"
+            "sink pad J2.1 touches routed copper but has no modeled terminal attachment: "
+            "its single bonded track segment misses the single-cap full-barrel overlap "
+            "(partial barrel contact, not an open circuit)"
         )
 
     @pytest.mark.parametrize("layer", ["B.Cu", "F.Cu"])
