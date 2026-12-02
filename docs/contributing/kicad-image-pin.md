@@ -89,19 +89,18 @@ build without a recipe hash. `ci.yml` never references the tag: it pins the
 published image by digest (`KICAD_CI_IMAGE`), which cannot be pushed again
 under the same name.
 
-Who may push what is pinned by `tests/test_ci_image_workflow.py`:
+Who may publish an image is covered by `tests/test_ci_image_workflow.py`.
 
-- A **pull request** touching the Dockerfile, the workflow or `ci.yml` runs the
-  `build` job only: it builds the image and never pushes. That job holds
-  `contents: read` and never logs in to GHCR, so a fork PR cannot publish.
-- A **push to `main`** (same path filter), or a **`workflow_dispatch` on
-  `main`**, runs `publish`: the one job granted `packages: write`. Its gate
-  excludes `pull_request` and every ref but `main`, so a PR run never mints a
-  write token. `pull_request_target` is not a trigger. `publish` skips the
-  build when the content tag already exists, which is what happens on most
-  `ci.yml` edits, and then verifies what the registry holds against the inputs.
-- The `meta` job reads the pin from `ci.yml`; neither the workflow nor the
-  Dockerfile's `FROM` carries a second copy of the digest.
+- A **pull request** touching the Dockerfile, image workflow or `ci.yml`
+  runs `meta` and a read-only `build`. Both use `contents: read`.
+- A **push to `main`** touching those files or a **manual dispatch on a
+  branch in this repository** runs `publish` with `packages: write`. Tag
+  dispatches and pushes to other branches cannot start that job. A maintainer
+  can select the bump branch to publish its proposed image before merge.
+- The publisher reuses an existing content tag when possible. It verifies the
+  published digest, base and recipe labels, and tool versions on both paths.
+  Its summary identifies the selected ref, commit and `KICAD_CI_IMAGE`.
+- The `meta` job reads the upstream pin from `ci.yml`.
 
 ### Adoption: the `kicad_pin` bridge
 
@@ -194,45 +193,33 @@ message).
    for the first image; every later adoption is one of the two sequences
    below.
 
-**A KiCad pin bump (`KICAD_IMAGE` moves).** The base-digest check makes this
-a strictly ordered sequence: a derived image built from the new pin cannot
-exist until it is published, `ci-image.yml` publishes only from `main`, and
-`kicad_pin` refuses to run the container jobs on an image that is not built
-from the pinned KiCad.
+**A KiCad pin bump (`KICAD_IMAGE` moves).** Publish the derived image from
+the bump branch so the PR's native gates can run on the proposed KiCad.
+[Decision in issue #11450](https://github.com/2AMLogic/kicad-tools/issues/11450)
 
-1. Open the bump PR with `ci.yml`'s `KICAD_IMAGE`, the Dockerfile's two ARG
-   defaults and the toolchain constants (steps 2–4 of the bump procedure), and
-   leave `KICAD_CI_IMAGE` on the previous digest. Expected: the PR's
-   `ci-image.yml` build goes green — the first gate that the new base carries
-   everything the recipe installs — while its `ci.yml` run fails at
-   `kicad_pin` with "is built from <old digest>, but KICAD_IMAGE pins <new>".
-   That is the check working, not a reason to widen it: without it the PR's
-   native gates would silently re-run on the previous KiCad.
-2. Publish the image for the new pin **before** merging, so the PR's own run
-   can be the evidence for step 5 of the bump procedure. A maintainer builds
-   and pushes it the way `publish` does (same platform, no attestation
-   manifest, the three build arguments `meta` computes, the content tag), and
-   records the digest the registry reports:
+1. Open a PR from a branch in this repository. Update `KICAD_IMAGE`, the
+   Dockerfile's two ARG defaults and the toolchain constants as described in
+   steps 2–4 of the bump procedure. The PR's read-only image build tests the
+   new base. The initial `ci.yml` run stops at `kicad_pin` while
+   `KICAD_CI_IMAGE` still points to an image built on the old base.
+2. Review the bump branch's workflow and recipe. From the pushed branch, a
+   maintainer dispatches the publisher and checks its run summary.
+
    ```bash
-   base="$(sed -nE 's|^[[:space:]]*KICAD_IMAGE:[[:space:]]*(kicad/kicad@sha256:[0-9a-f]{64})[[:space:]]*$|\1|p' .github/workflows/ci.yml)"
-   recipe="$(sha256sum docker/ci/Dockerfile | cut -d' ' -f1)"
-   tag="${base#*@sha256:}"; tag="${tag:0:12}-${recipe:0:12}"
-   docker buildx build --platform linux/amd64 --provenance=false --push \
-     -t "ghcr.io/2amlogic/kicad-tools-ci:${tag}" \
-     --build-arg "KICAD_IMAGE=${base}" --build-arg "BASE_DIGEST=${base#*@}" \
-     --build-arg "RECIPE_SHA256=${recipe}" docker/ci
-   docker buildx imagetools inspect "ghcr.io/2amlogic/kicad-tools-ci:${tag}" \
-     --format '{{.Manifest.Digest}}'
+   gh workflow run ci-image.yml --ref "$(git branch --show-current)"
+   git rev-parse HEAD
    ```
-   Push `KICAD_CI_IMAGE` to that `image@sha256:<digest>` in the same PR; its
-   `ci.yml` run then goes green with the native gates on the new KiCad, and
-   `kicad_pin`'s log is the live check that the image is built from the new
-   pin.
-3. On merge, the push to `main` runs `publish`, which finds the content tag
-   already there, skips the build and verifies the registry holds an image
-   whose labels match the inputs. An old tag stays in the registry untouched,
-   so a consumer can be rolled back by pointing `KICAD_CI_IMAGE` at the
-   previous digest.
+
+   Match the summary's selected ref and commit to the reviewed branch and
+   SHA. If the branch moved, review its new head and dispatch the branch again.
+3. Copy the verified `KICAD_CI_IMAGE: ghcr.io/2amlogic/kicad-tools-ci@sha256:…`
+   entry from that summary into `ci.yml` and push the change to the same PR.
+   Check the new PR run for the successful `kicad_pin` base-digest check and
+   the native gates using the published image. Record the dispatch URL,
+   digest and PR CI run in the bump PR and in issue #11450 for the first bump.
+4. Merge after the native gates pass. The push to `main` finds the existing
+   content tag and verifies the published image again. The previous digest
+   remains available for rollback.
 
 **A recipe change (the Dockerfile moves, the pin does not).**
 
