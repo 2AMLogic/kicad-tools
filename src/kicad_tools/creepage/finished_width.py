@@ -896,7 +896,7 @@ def _backing_floor_bound(
     pcb: PCB, measured: Any, tolerance: TraceWidthTolerance, fallback: TraceWidthTolerance | None
 ) -> tuple[TraceWidthTolerance | None, str | None]:
     """Find the governing bound of own-net routed copper in the reviewed measurement region."""
-    from shapely.geometry import LineString
+    from shapely.geometry import LineString  # type: ignore[import-untyped]
 
     from kicad_tools.schema.pcb import Arc
 
