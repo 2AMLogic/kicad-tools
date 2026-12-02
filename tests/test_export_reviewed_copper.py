@@ -1263,6 +1263,60 @@ def test_working_copy_restores_only_selected_sheets_inside_an_output(tmp_path):
 
 
 @needs_kicad_cli
+@pytest.mark.parametrize("review_mode", ["--use-project-rules", "--verify-reviewed-copper"])
+def test_reviewed_export_publishes_and_withdraws_the_bound_slot_sheet(tmp_path, review_mode):
+    import csv
+
+    board = _four_layer_board(tmp_path / "probe.kicad_pcb")
+    board.write_text(board.read_text().replace("(drill 1.0)", "(drill oval 1.5 1.0)", 1))
+    board.with_suffix(".kicad_pro").write_text("{}\n")
+    spec = tmp_path / "project.kct"
+    spec.write_text(
+        "kct_version: '1.0'\nproject: {name: inspection}\nbom_entries:\n"
+        "  - ref: U1\n    part: header\n    pad_leads:\n"
+        "      '1': {shape: rectangular, width_mm: 0.8, thickness_mm: 0.4, source: drawing}\n"
+    )
+    out = tmp_path / "mfg"
+    args = [
+        "export",
+        str(board),
+        *_EXPORT_ARGS,
+        review_mode,
+        "--no-project-zip",
+        "--no-silk-fix",
+        "--spec",
+        str(spec),
+        "-o",
+        str(out),
+    ]
+    assert cli_main([*args, "--plated-slot-inspection"]) == 0
+    sheet = out / "plated_hole_inspection.csv"
+    with sheet.open() as csv_file:
+        (row,) = csv.DictReader(csv_file)
+    assert (row["designator"], row["pad"], row["status"], row["nominal_length_mm"]) == (
+        "U1",
+        "1",
+        "ok",
+        "1.5000",
+    )
+    manifest = out / "manifest.json"
+    original = sheet.read_bytes()
+    assert verify_manifest(manifest) == []
+    assert (
+        json.loads(manifest.read_text())["files"][sheet.name]["sha256"]
+        == hashlib.sha256(original).hexdigest()
+    )
+    sheet.write_bytes(original + b"inspector notes\n")
+    assert cli_main(args) == 1
+    assert sheet.read_bytes() == original + b"inspector notes\n"
+    sheet.write_bytes(original)
+    assert cli_main(args) == 0
+    assert not sheet.exists()
+    assert sheet.name not in json.loads(manifest.read_text())["files"]
+    assert verify_manifest(manifest) == []
+
+
+@needs_kicad_cli
 def test_use_project_rules_ships_authored_project_and_saved_copper(tmp_path):
     board = _four_layer_board(tmp_path / "board.kicad_pcb", inner_zone=True)
     project = board.with_suffix(".kicad_pro")
