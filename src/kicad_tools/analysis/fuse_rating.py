@@ -290,12 +290,13 @@ def evaluate_declaration(sidecar: str | Path) -> dict[str, Any]:
 
     schematic_missing: list[str] = []
     identities: dict[str, str | None] = {}
+    ambiguous_references: set[str] = set()
     try:
         schematic_path = _bound_path(declaration.schematic, base)
         sch = Schematic.load(schematic_path)
         for symbol in sch.symbols:
             if symbol.reference in identities:
-                raise ValueError(f"ambiguous schematic reference: {symbol.reference}")
+                ambiguous_references.add(symbol.reference)
             identities[symbol.reference] = symbol.get_property("MPN")
     except (OSError, ValueError) as exc:
         schematic_missing.append(str(exc))
@@ -304,7 +305,9 @@ def evaluate_declaration(sidecar: str | Path) -> dict[str, Any]:
     for fuse in declaration.fuses:
         subject_missing = list(schematic_missing)
         if not schematic_missing:
-            if fuse.reference not in identities:
+            if fuse.reference in ambiguous_references:
+                subject_missing.append(f"ambiguous schematic reference: {fuse.reference}")
+            elif fuse.reference not in identities:
                 subject_missing.append(f"schematic reference not found: {fuse.reference}")
             elif identities[fuse.reference] != fuse.mpn:
                 subject_missing.append(f"schematic MPN missing or mismatched for {fuse.reference}")
@@ -404,24 +407,22 @@ def evaluate_declaration(sidecar: str | Path) -> dict[str, Any]:
                             f"covering {_fmt_num(case.frequency_hz)} Hz service"
                         )
 
-            if (
-                case.power_factor is not None
-                and rating.power_factor is not None
-                and case.power_factor < rating.power_factor
-            ):
-                applicability_missing.append(
-                    f"unsupported AC power factor: service {_fmt_num(case.power_factor)} "
-                    f"is more inductive than rating {_fmt_num(rating.power_factor)}"
-                )
-            if (
-                case.time_constant_ms is not None
-                and rating.time_constant_ms is not None
-                and case.time_constant_ms > rating.time_constant_ms
-            ):
-                applicability_missing.append(
-                    f"unsupported DC time constant: service {_fmt_num(case.time_constant_ms)} ms "
-                    f"exceeds rating {_fmt_num(rating.time_constant_ms)} ms"
-                )
+            if case.current_type == "ac" and rating.power_factor is not None:
+                if case.power_factor is None:
+                    applicability_missing.append("service AC power factor missing for rated limit")
+                elif case.power_factor < rating.power_factor:
+                    applicability_missing.append(
+                        f"unsupported AC power factor: service {_fmt_num(case.power_factor)} "
+                        f"is more inductive than rating {_fmt_num(rating.power_factor)}"
+                    )
+            if case.current_type == "dc" and rating.time_constant_ms is not None:
+                if case.time_constant_ms is None:
+                    applicability_missing.append("service DC time constant missing for rated limit")
+                elif case.time_constant_ms > rating.time_constant_ms:
+                    applicability_missing.append(
+                        f"unsupported DC time constant: service {_fmt_num(case.time_constant_ms)} ms "
+                        f"exceeds rating {_fmt_num(rating.time_constant_ms)} ms"
+                    )
 
             source_only_estimate = case.source_scope == "source_only"
             if source_only_estimate:

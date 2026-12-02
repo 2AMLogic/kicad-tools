@@ -309,6 +309,28 @@ def test_different_ordered_part_in_rating_or_schematic_precludes_pass(declaratio
     assert any("schematic MPN" in m for m in report["rows"][0]["missing"])
 
 
+def test_only_ambiguous_declared_references_affect_a_fuse(declaration):
+    data, run, path, evidence = declaration
+    data["fuses"][0]["cases"] = data["fuses"][0]["cases"][:1]
+    name = data["schematic"]["path"]
+    schematic = (path.parent / name).read_text().rstrip()
+    units = "".join(
+        f'(symbol (lib_id "Amplifier_Operational:LM358") (at {x} 30 0) (unit {unit}) '
+        f'(uuid "{uuid}") (property "Reference" "U9") (property "Value" "LM358"))'
+        for unit, x, uuid in [
+            (1, 30, "f74c3422-61fd-49e8-a91a-1eb47a83d79a"),
+            (2, 60, "77e26002-b8e8-42b1-a327-77b09f1d928b"),
+        ]
+    )
+    data["schematic"] = evidence(name, schematic[:-1] + units + ")")
+    assert run()["rows"][0]["status"] == "pass"
+
+    data["schematic"] = evidence(name, schematic[:-1] + units.replace('"U9"', '"F2"') + ")")
+    row = run()["rows"][0]
+    assert row["status"] == "incomplete"
+    assert "ambiguous schematic reference: F2" in row["missing"]
+
+
 def test_unaccounted_source_contribution_visible_below_and_alongside_exceedance(declaration):
     data, run, _, _ = declaration
     for case in data["fuses"][0]["cases"]:
@@ -458,6 +480,11 @@ def test_dc_rating_power_factor_time_constant_and_partial_scope(declaration):
     assert report["status"] == "incomplete"
     assert any("time constant" in m.lower() for m in report["rows"][0]["missing"])
 
+    del fuse["cases"][0]["time_constant_ms"]
+    row = run()["rows"][0]
+    assert row["status"] == "incomplete"
+    assert "service DC time constant missing for rated limit" in row["missing"]
+
     fuse["cases"][0]["time_constant_ms"] = 5
     fuse["cases"][0]["available_fault_current_a"] = 60
     assert run()["status"] == "fail"
@@ -480,6 +507,9 @@ def test_ac_power_factor_conditions_missing_and_document_binding(declaration):
     doc = evidence("datasheet-extract.txt", "35 A @ 250 VAC 50/60 Hz resistive (pf=1.0)")
     fuse["rating"]["document"] = doc
     fuse["rating"]["power_factor"] = 1.0
+    row = run()["rows"][0]
+    assert row["status"] == "incomplete"
+    assert "service AC power factor missing for rated limit" in row["missing"]
     case["power_factor"] = 1.0
     assert run()["status"] == "pass"
 
