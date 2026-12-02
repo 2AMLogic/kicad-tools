@@ -123,6 +123,14 @@ def pad_center(pad: Pad, footprint: Footprint) -> tuple[float, float]:
     return footprint.position[0] + rotated_x, footprint.position[1] + rotated_y
 
 
+def pad_local_drill_offset(pad: Pad) -> tuple[float, float]:
+    """Return the local copper displacement, treating an incomplete offset as absent."""
+    ox, oy = getattr(pad, "drill_offset", (0.0, 0.0)) or (0.0, 0.0)
+    if not (math.isfinite(ox) and math.isfinite(oy)):
+        return (0.0, 0.0)
+    return ox, oy
+
+
 def pad_shape(pad: Pad, footprint: Footprint) -> KPad:
     """A :class:`~kicad_tools.schema.pcb.Pad` as kernel copper.
 
@@ -148,7 +156,7 @@ def pad_shape(pad: Pad, footprint: Footprint) -> KPad:
     where it is (Issue #11441); without one every argument is what it was.
     """
     cx, cy = pad_center(pad, footprint)
-    offset_x, offset_y = getattr(pad, "drill_offset", (0.0, 0.0)) or (0.0, 0.0)
+    offset_x, offset_y = pad_local_drill_offset(pad)
     return make_pad(
         pad.shape,
         pad.size[0],

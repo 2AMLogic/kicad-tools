@@ -201,6 +201,25 @@ def test_pad_shape_displaces_the_copper_and_keeps_the_hole_at_the_anchor() -> No
     assert ck.hole_gap(a, b) == pytest.approx(3.0 - DRILL / 2.0 - DRILL / 2.0, abs=1e-9)
 
 
+def test_incomplete_drill_offset_keeps_clearance_and_edge_violations() -> None:
+    # A missing Y parses as NaN. Both checks should measure from the anchor.
+    board = (
+        _HEADER
+        + _footprint("A1", 1, (1.2, 10.0), _circle_pad(0.0, None, 1))
+        + _footprint("B1", 2, (3.4, 10.0), _circle_pad(0.0, None, 2))
+        + ")\n"
+    )
+    drill = _drill(None)
+    malformed = board.replace(drill, drill[:-1] + " (offset 0.9))", 1)
+    (pad, _), _ = _offset_pads(malformed)
+    assert math.isnan(pad.drill_offset[1])
+    assert _clearance_violations(malformed)[0].actual_value == pytest.approx(0.2)
+    edge = EdgeClearanceRule().check(PCB(parse_string(malformed)), _EdgeRules())
+    assert [v.actual_value for v in edge.violations if v.rule_id == "edge_clearance_pad_hole"] == [
+        pytest.approx(0.2)
+    ]
+
+
 def test_kernel_shape_is_the_displaced_copper() -> None:
     """``CopperElement.kernel_shape()`` -- what ``ClearanceRule`` and
     ``redundant_copper`` both consume -- carries the displaced core with the

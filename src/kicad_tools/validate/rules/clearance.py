@@ -41,6 +41,7 @@ from ..clearance_shapes import (
     KSegment,
     KShape,
     KVia,
+    pad_local_drill_offset,
 )
 from ..clearance_shapes import (
     copper_gap as _kernel_copper_gap,
@@ -624,9 +625,7 @@ def _pad_copper_offset(pad: Pad) -> tuple[float, float]:
     test_hole_floor_drill_offset_displaces_copper_not_the_hole``. A component
     the file omits parses to NaN and is no offset, as the router treats it.
     """
-    ox, oy = getattr(pad, "drill_offset", (0.0, 0.0)) or (0.0, 0.0)
-    if not (math.isfinite(ox) and math.isfinite(oy)):
-        return (0.0, 0.0)
+    ox, oy = pad_local_drill_offset(pad)
     return _rotate_pad_offset(ox, oy, getattr(pad, "rotation", 0.0))
 
 

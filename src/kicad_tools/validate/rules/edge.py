@@ -11,7 +11,12 @@ from typing import TYPE_CHECKING
 
 from kicad_tools.core.geometry import point_to_segment_distance as _core_pt_seg_dist
 
-from ..clearance_shapes import ALL_LAYERS, min_gap_to_outline, outline_shapes
+from ..clearance_shapes import (
+    ALL_LAYERS,
+    min_gap_to_outline,
+    outline_shapes,
+    pad_local_drill_offset,
+)
 from ..clearance_shapes import inside_filled_outline_region as _kernel_inside_region
 from ..clearance_shapes import make_pad as _kernel_make_pad
 from ..clearance_shapes import pad_center as _kernel_pad_center
@@ -68,7 +73,7 @@ def _pad_kernel_shape(pad: Pad, footprint: Footprint):
      moves the copper off the anchor, never the hole (Issue #11441).
     """
     cx, cy = _kernel_pad_center(pad, footprint)
-    offset_x, offset_y = getattr(pad, "drill_offset", (0.0, 0.0)) or (0.0, 0.0)
+    offset_x, offset_y = pad_local_drill_offset(pad)
     return _kernel_make_pad(
         getattr(pad, "shape", "rect"),
         pad.size[0],
