@@ -14,6 +14,7 @@ import shutil
 import sys
 import uuid as uuidlib
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -251,6 +252,33 @@ def test_canonicalize_copper_adds_missing_uuid(
     assert pcb_path.read_bytes() == first_bytes
 
 
+def test_release_cleanup_rechecks_the_refilled_optimizer_input(tmp_path, monkeypatch):
+    from kicad_tools.cli import runner
+
+    recipe = _load_recipe(monkeypatch)
+    pcb = tmp_path / "refill.kicad_pcb"
+    pcb.write_text(PCB_TEMPLATE.format(items='(title_block (rev "initial"))'))
+    checked = []
+
+    def optimize(path):
+        text = path.read_text()
+        if '"refill-exposed"' in text:
+            path.write_text(text.replace('"refill-exposed"', '"settled"'))
+
+    def refill(path):
+        text = path.read_text()
+        checked.append('"settled"' in text)
+        path.write_text(text.replace('"initial"', '"refill-exposed"'))
+        return SimpleNamespace(success=True)
+
+    monkeypatch.setattr(recipe, "_optimize_release_traces", optimize)
+    monkeypatch.setattr(runner, "run_refill_zones", refill)
+    recipe.stabilize_release_copper(pcb)
+
+    assert '"settled"' in pcb.read_text()
+    assert checked[-2:] == [True, True]
+
+
 def test_canonicalize_copper_on_board02_routed_copy(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -262,7 +290,7 @@ def test_canonicalize_copper_on_board02_routed_copy(
     recipe._canonicalize_copper(copy)
     first_bytes = copy.read_bytes()
     segs = _read_segments(copy)
-    assert len(segs) == 142
+    assert len(segs) == 161  # re-routed from the #11381 placement (was 142)
     keys = [_node_key(s) for s in segs]
     assert keys == sorted(keys)
     for index, (seg_node, seg_key) in enumerate(zip(segs, keys, strict=True)):

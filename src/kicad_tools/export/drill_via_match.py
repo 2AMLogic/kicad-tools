@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from bisect import bisect_left, bisect_right
 from collections.abc import Iterable, Iterator, Mapping
@@ -39,12 +40,39 @@ class DrillHit:
 
 
 @dataclass(frozen=True)
+class DrillSlot:
+    """A straight capsule swept by one tool in the exported plot frame."""
+
+    start_mm: Point
+    end_mm: Point
+    width_mm: float
+    tolerance_mm: Point
+    plated: bool | None
+    component: bool
+
+    @property
+    def center_mm(self) -> Point:
+        return ((self.start_mm[0] + self.end_mm[0]) / 2, (self.start_mm[1] + self.end_mm[1]) / 2)
+
+    @property
+    def length_mm(self) -> float:
+        return math.dist(self.start_mm, self.end_mm) + self.width_mm
+
+    @property
+    def axis_deg(self) -> float:
+        x, y = self.start_mm
+        return math.degrees(math.atan2(self.end_mm[1] - y, self.end_mm[0] - x)) % 180
+
+
+@dataclass(frozen=True)
 class ParsedDrill:
     filename: str
     units: str | None
     layer_numbers: tuple[int, int] | None  # FileFunction's one-based copper ordinals
     hits: tuple[DrillHit, ...]
     reasons: tuple[str, ...]
+    slots: tuple[DrillSlot, ...] = ()
+    slot_reasons: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -93,6 +121,13 @@ def _filename_span(filename: str, board_name: str = "") -> Span | None:
     return None
 
 
+@dataclass(frozen=True)
+class _Tool:
+    diameter: float
+    plating: str | None
+    functions: tuple[str, ...]
+
+
 @dataclass
 class _Header:
     units: str | None = None
@@ -100,7 +135,7 @@ class _Header:
     zeros: str | None = None  # Excellon names the zeros retained
     plating: str | None = None
     span: tuple[int, int] | None = None
-    tools: dict[int, tuple[float, str | None, bool, bool]] = field(default_factory=dict)
+    tools: dict[int, _Tool] = field(default_factory=dict)
 
     @property
     def scale(self) -> float:
@@ -133,8 +168,7 @@ class _Header:
 def _read_header(lines: list[str], filename: str, board_name: str = "") -> _Header:
     header = _Header()
     tool_plating = None
-    component = False
-    classified = False
+    functions: tuple[str, ...] = ()
     declared_units = None
     declared_zeros = None
     for line in lines:
@@ -168,8 +202,7 @@ def _read_header(lines: list[str], filename: str, board_name: str = "") -> _Head
             if "TA.APERFUNCTION," in line:
                 attrs = line.split("TA.APERFUNCTION,", 1)[1].split(",")
                 tool_plating = attrs[0] if attrs[0] in _PLATING else None
-                component = "COMPONENTDRILL" in attrs or "MECHANICALDRILL" in attrs
-                classified = True
+                functions = tuple(attrs)
             continue
         if units := _UNITS.fullmatch(line):
             if header.units is not None:
@@ -185,8 +218,8 @@ def _read_header(lines: list[str], filename: str, board_name: str = "") -> _Head
             number, diameter = int(tool[1]), float(tool[2])
             if diameter <= 0 or number in header.tools:
                 raise ValueError("format_unknown")
-            header.tools[number] = diameter, tool_plating, component, classified
-            tool_plating, component, classified = None, False, False
+            header.tools[number] = _Tool(diameter, tool_plating, functions)
+            tool_plating, functions = None, ()
         elif line not in ("FMAT,2", "ICI,OFF"):
             raise ValueError("registration_unknown" if line == "ICI,ON" else "format_unknown")
     if header.units is None or (header.digits and max(header.digits) > 12):
@@ -209,6 +242,39 @@ def _read_header(lines: list[str], filename: str, board_name: str = "") -> _Head
     return header
 
 
+def _tool_plating(header: _Header, tool_plating: str | None) -> bool | None:
+    if (
+        tool_plating
+        and header.plating in ("PLATED", "NONPLATED")
+        and tool_plating != header.plating
+    ):
+        return None
+    return _PLATING.get(tool_plating or header.plating or "")
+
+
+def _straight_slot(header: _Header, tool: _Tool | None, start: str, stop: str) -> DrillSlot:
+    """Decode two explicit tool-center endpoints from a KiCad slot command."""
+
+    def point(command: str) -> tuple[Point, Point]:
+        coords = _XY.fullmatch(command)
+        if coords is None or not coords[1] or not coords[2]:
+            raise ValueError("slot_geometry_unknown")
+        return header.coordinate(coords[1]), header.coordinate(coords[2])
+
+    (x1, tx1), (y1, ty1) = point(start)
+    (x2, tx2), (y2, ty2) = point(stop)
+    if tool is None or (x1, y1) == (x2, y2):
+        raise ValueError("slot_geometry_unknown")
+    return DrillSlot(
+        (x1, y1),
+        (x2, y2),
+        tool.diameter * header.scale,
+        ((tx1 + tx2) / 2, (ty1 + ty2) / 2),
+        _tool_plating(header, tool.plating),
+        "COMPONENTDRILL" in tool.functions,
+    )
+
+
 def parse_excellon(filename: str, content: str, board_name: str = "") -> ParsedDrill:
     """Read a KiCad drill member. Unsupported input produces a coverage reason."""
     lines = [line.strip().upper() for line in content.splitlines() if line.strip()]
@@ -228,10 +294,19 @@ def parse_excellon(filename: str, content: str, board_name: str = "") -> ParsedD
     routing = False
     # Axis omission in drill mode repeats the last absolute coordinate.
     axes: list[tuple[float, float] | None] = [None, None]
-    for line in lines[end + 1 :]:
+    slots: list[DrillSlot] = []
+    slot_reasons: set[str] = set()
+    program = [line for line in lines[end + 1 :] if not line.startswith(";")]
+    route_end = -1
+    for i, line in enumerate(program):
         if line == "M30":
             break
-        if line.startswith(";") or line in ("G90", "M15", "M16"):
+        if i <= route_end:
+            continue
+        if line in ("M15", "M16"):
+            slot_reasons.add("slot_geometry_unknown")
+            continue
+        if line == "G90":
             continue
         if line in ("G05", "G5"):
             routing = False
@@ -241,6 +316,23 @@ def parse_excellon(filename: str, content: str, board_name: str = "") -> ParsedD
             continue
         if line.startswith(("G00", "G01")) or "G85" in line:
             # Routed and canned slots have endpoints, not round drill hits.
+            try:
+                if "G85" in line:
+                    start, stop = line.split("G85", 1)
+                elif (
+                    line.startswith("G00")
+                    and i + 3 < len(program)
+                    and program[i + 1] == "M15"
+                    and program[i + 2].startswith("G01")
+                    and program[i + 3] == "M16"
+                ):
+                    start, stop = line[3:], program[i + 2][3:]
+                    route_end = i + 3
+                else:
+                    raise ValueError("slot_geometry_unknown")
+                slots.append(_straight_slot(header, selected, start, stop))
+            except ValueError as exc:
+                slot_reasons.add(str(exc))
             routing = "G85" not in line
             axes = [None, None]
             continue
@@ -253,6 +345,7 @@ def parse_excellon(filename: str, content: str, board_name: str = "") -> ParsedD
             )
             break  # Unknown modal command may change all subsequent coordinates.
         if routing:
+            slot_reasons.add("slot_geometry_unknown")
             continue
         try:
             for i, token in enumerate(coords.groups()):
@@ -266,29 +359,30 @@ def parse_excellon(filename: str, content: str, board_name: str = "") -> ParsedD
         if x is None or y is None or selected is None:
             reasons.add("format_unknown")
             continue
-        diameter, tool_plating, component, classified = selected
-        plating = _PLATING.get(tool_plating or header.plating or "")
-        if (
-            tool_plating
-            and header.plating in ("PLATED", "NONPLATED")
-            and tool_plating != header.plating
-        ):
-            plating = None
+        plating = _tool_plating(header, selected.plating)
         if plating is None:
             reasons.add("plating_unknown")
         hits.append(
             DrillHit(
                 (x[0], y[0]),
-                diameter * header.scale,
+                selected.diameter * header.scale,
                 (x[1], y[1]),
                 plating,
-                component,
-                classified,
+                "COMPONENTDRILL" in selected.functions or "MECHANICALDRILL" in selected.functions,
+                bool(selected.functions),
             )
         )
     else:
         reasons.add("format_unknown")  # truncated program
-    return ParsedDrill(filename, header.units, header.span, tuple(hits), tuple(sorted(reasons)))
+    return ParsedDrill(
+        filename,
+        header.units,
+        header.span,
+        tuple(hits),
+        tuple(sorted(reasons)),
+        tuple(slots),
+        tuple(sorted(slot_reasons)),
+    )
 
 
 def _members(files: Mapping[str, str] | ZipFile, board_name: str = "") -> Iterator[ParsedDrill]:

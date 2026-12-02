@@ -86,12 +86,17 @@ AUDITED_RAM_BYTES = 22
 #: (``LED_SMD:LED_0805_2012Metric``) until a4fa5481 (#5152) taught
 #: ``match_rotation_correction`` to also match the package name.
 ACCEPTED_CPL_CHANGES = {f"D{i}": ("0.0", "180.0") for i in range(1, 10)}
-#: Reviewed CPL placement moves: ref -> ((old X, old Y), (new X, new Y)).
-#: Issue #8979: R5 moved 1 mm left (hardware_design.py) so its RESET pad
-#: clears U1 pin 1's through-hole copper by the 2.0 mm ``tht_smd_spacing``
-#: floor (it was 1.872 mm).
+#: Reviewed CPL placement moves: ref -> ((old X, old Y), (new X, new Y)),
+#: each against the package it replaces.  Issue #8979: R5 moved 1 mm left
+#: (hardware_design.py) so its RESET pad clears U1 pin 1's through-hole
+#: copper by the 2.0 mm ``tht_smd_spacing`` floor (it was 1.872 mm).
+#: Issue #11381: R5, C1 and C2 move again so every pad keeps 3.05 mm
+#: (copper edge) from the through-hole pad beside it -- the rule's observed
+#: JLC band (#9421) -- and the board re-routes from the new placement.
 ACCEPTED_CPL_MOVES = {
-    "R5": (("140.5000mm", "-117.5000mm"), ("139.5000mm", "-117.5000mm")),
+    "C1": (("154.5000mm", "-117.5000mm"), ("156.0000mm", "-117.5000mm")),
+    "C2": (("130.5000mm", "-119.5000mm"), ("130.5000mm", "-118.5000mm")),
+    "R5": (("139.5000mm", "-117.5000mm"), ("138.5000mm", "-117.5000mm")),
 }
 
 RENDERS = ("3d-back.png", "3d-front.png", "pcb-back.svg", "pcb-front.svg")
