@@ -201,6 +201,7 @@ CONTRACT_ARGV: dict[str, list[str]] = {
     "pcb stackup": ["{pcb}"],
     "pcb strip": ["{pcb}", "--dry-run"],
     "pcb reinforce": ["{pcb}", "--net", "VIN", "--dry-run"],
+    "pcb protective-bond": ["{pcb}", "--net", "NET1", "--source", "R1.2", "--sink", "C1.1"],
     "pcb current-paths-audit": ["{pcb}", "--current-paths", "{dir}/missing_current_paths.yaml"],
     "pcb dedupe": ["{pcb}", "--dry-run"],
     "pcb prune": ["{pcb}", "--dry-run", "--no-drc"],
