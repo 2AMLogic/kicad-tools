@@ -161,6 +161,7 @@ jobs:
       board06: ${{ steps.shared.outcome == 'failure' || steps.shared.outputs.shared == 'true' || ((steps.filter.outcome == 'failure' || steps.filter.outputs.code == 'true') && (steps.boards.outcome == 'failure' || steps.boards.outputs.board06 == 'true')) }}
       board07: ${{ steps.shared.outcome == 'failure' || steps.shared.outputs.shared == 'true' || ((steps.filter.outcome == 'failure' || steps.filter.outputs.code == 'true') && (steps.boards.outcome == 'failure' || steps.boards.outputs.board07 == 'true')) }}
       site: ${{ steps.site.outcome == 'failure' || steps.site.outputs.site == 'true' }}
+      loom_champion: ${{ steps.loom_champion.outcome == 'failure' || steps.loom_champion.outputs.loom_champion == 'true' }}
     steps:
       # Issue #5366: a single combined `!(a|b|c|...)` extglob only excludes
       # one path segment below each alternative (picomatch/extglob
@@ -263,10 +264,32 @@ jobs:
               - 'src/kicad_tools/mcp/tools/registry.py'
               - 'src/kicad_tools/agent_skills/kct/**'
 
+      # Issue #11386: the two repo-owned Champion regression suites pinned in
+      # .loom/resync-ignore (the #5791 / #5837 title-prefix guards) are the only
+      # automated coverage of the local champion-epic.md / champion-common.md
+      # divergence, and nothing ran them: `code` and `shared` both exclude
+      # .loom/** and .claude/**, and neither suite has an upstream counterpart
+      # in ci-wired.txt. Default `some` quantifier (any listed path), like the
+      # `site` step above. The children suite pins champion-common.md and the
+      # phase-progress suite pins champion-epic.md, so both prompts are listed.
+      # The workflow itself is listed so an edit to the job that runs them is
+      # exercised. Deliberately narrow: the other Loom suites stay out of CI.
+      - uses: dorny/paths-filter@v4
+        id: loom_champion
+        continue-on-error: true  # Issue #9245: transient listFiles 5xx -> assume changed
+        with:
+          filters: |
+            loom_champion:
+              - '.loom/scripts/tests/test-champion-epic-children-title-prefix.sh'
+              - '.loom/scripts/tests/test-champion-epic-phase-progress-title-prefix.sh'
+              - '.claude/commands/loom/champion-common.md'
+              - '.claude/commands/loom/champion-epic.md'
+              - '.github/workflows/ci.yml'
+
       # Issue #9245: make the over-run visible. A failed filter step is
       # tolerated (continue-on-error) and its output treated as "changed".
       - name: Warn on failed path filter
-        if: ${{ steps.filter.outcome == 'failure' || steps.boards.outcome == 'failure' || steps.shared.outcome == 'failure' || steps.site.outcome == 'failure' }}
+        if: ${{ steps.filter.outcome == 'failure' || steps.boards.outcome == 'failure' || steps.shared.outcome == 'failure' || steps.site.outcome == 'failure' || steps.loom_champion.outcome == 'failure' }}
         run: |
           echo "::warning title=paths-filter failed::A dorny/paths-filter step failed (likely a transient GitHub API error). Treating its outputs as changed so dependent jobs run (fail-open)."
 
@@ -298,6 +321,28 @@ jobs:
       # CI).
       - name: Site checks (install, test, check, build, links)
         run: bash scripts/ci/jobs/site.sh
+
+  # Issue #11386: run the two repo-owned Champion regression suites pinned in
+  # .loom/resync-ignore (nothing else in this repo executed them). Same
+  # fail-open shape as `site`: always on schedule/dispatch/merge_group, and on
+  # a failed `changes` job. One step per suite so the log names the one that
+  # failed. They need only bash, jq and awk, so a plain hosted runner -- no
+  # KiCad container. Making this a *required* check is a repo-admin
+  # branch-protection action; the check name is "Loom pinned Champion suites".
+  loom-champion-suites:
+    name: Loom pinned Champion suites
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.loom_champion == 'true' || needs.changes.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: test-champion-epic-children-title-prefix.sh (#5791, champion-common.md)
+        run: bash .loom/scripts/tests/test-champion-epic-children-title-prefix.sh
+
+      - name: test-champion-epic-phase-progress-title-prefix.sh (#5837, champion-epic.md)
+        run: bash .loom/scripts/tests/test-champion-epic-phase-progress-title-prefix.sh
 
   lint:
     # Deliberately unconditional (no `needs`/`if`): the content contracts must
