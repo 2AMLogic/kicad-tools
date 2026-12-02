@@ -92,6 +92,7 @@ def _init_type_category_map() -> None:
             ViolationType.PHYSICAL_COPPER_GAP: ViolationCategory.MANUFACTURING,
             ViolationType.PHYSICAL_COPPER_GAP_INCOMPLETE: ViolationCategory.MANUFACTURING,
             ViolationType.MASK_TO_COPPER_SOLDER_LAND: ViolationCategory.MANUFACTURING,
+            ViolationType.MASK_TO_COPPER_SURFACE_STRIP: ViolationCategory.MANUFACTURING,
             ViolationType.EDGE_CLEARANCE_TRACE: ViolationCategory.MANUFACTURING,
             ViolationType.EDGE_CLEARANCE_PAD: ViolationCategory.MANUFACTURING,
             ViolationType.EDGE_CLEARANCE_PAD_HOLE: ViolationCategory.MANUFACTURING,
@@ -317,6 +318,10 @@ class ViolationType(Enum):
     # declaration. Not a ``mask_to_copper`` pair finding: fix-drc must not
     # read a refuted declaration as a repairable exposure.
     MASK_TO_COPPER_SOLDER_LAND = "mask_to_copper_solder_land"
+    # Issue #11472: the audit of one declared surface-soldered mask strip
+    # between two occupied lands. Same reasoning as the solder-land audit:
+    # not a repairable ``mask_to_copper`` pair finding.
+    MASK_TO_COPPER_SURFACE_STRIP = "mask_to_copper_surface_strip"
     MASK_NEGATIVE_EXPANSION = "mask_negative_expansion"
     MASK_MULTI_SEGMENT = "mask_multi_segment"
     MIN_PAD_SIZE = "min_pad_size"
@@ -532,6 +537,8 @@ class ViolationType(Enum):
             # Issue #11294: explicit for the same reason -- the fuzzy fallback
             # reads "solder" and "mask" in the id as a solder-mask bridge.
             "mask_to_copper_solder_land": cls.MASK_TO_COPPER_SOLDER_LAND,
+            # Issue #11472: explicit for the same reason.
+            "mask_to_copper_surface_strip": cls.MASK_TO_COPPER_SURFACE_STRIP,
             # Issue #9498 incomplete-coverage ids.  Explicit for the same
             # reason as the three above: the fuzzy fallback would misroute
             # ``clearance_incomplete`` to CLEARANCE and

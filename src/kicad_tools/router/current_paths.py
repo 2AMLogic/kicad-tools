@@ -104,6 +104,9 @@ bounded model cannot see and rule out.
 Mid-path via groups also use the shared physical copper-contact graph to
 check whether their two bars remain connected after removing the barrels.
 This detects bypasses through width-only contacts anywhere on their feeders.
+At a declared terminal, a feed whose stroke reaches a parallel rail outside
+the land also has an indeterminate split, even when pad contraction puts
+both tracks at the same junction.
 Partial reinforcement also checks each piece of a candidate track between
 physical junctions for a return around that piece.
 
@@ -3335,6 +3338,8 @@ class PathResolution:
     #: round PTH's whole barrel (kind "barrel_overlap": endpoint, role,
     #: position, track_uuid, layer, start, end, drill_mm, track_width_mm,
     #: center_offset_mm and the signed barrel_overlap_margin_mm, Issue #11457).
+    #: A width-only rail tap reports a point in the shared copper outside
+    #: the terminal land (kind "rail_contact", endpoint, layer and position).
     #: Rendered by :func:`describe_witness`. Empty otherwise.
     witness: dict[str, object] = field(default_factory=dict)
     #: Doubled-copper groups the resolution relied on to clear a cycle
@@ -5407,6 +5412,67 @@ def _loop_free_path_segments(
     return tuple(found.values()), series
 
 
+def _terminal_rail_contact(
+    pcb: PCB,
+    graph: _CopperGraph,
+    endpoint: PathEndpoint,
+    hub: _Node,
+    feed: Segment,
+    rail_ids: set[int],
+    contacts: CopperContactGraph,
+) -> dict[str, object]:
+    """Locate a width-only bond between the terminal feed and a parallel arm.
+
+    The contracted hub accounts for copper shared inside the terminal land.
+    A second contact outside it can divert current into the rail earlier.
+    """
+    from kicad_tools.geometry.copper import padstack_copper_outlines
+    from kicad_tools.validate.copper_contact import PAD, TRACK
+
+    feed_index = None
+    rails = set()
+    land = None
+    for index, item in enumerate(contacts.items):
+        if feed.layer not in item.layers:
+            continue
+        if item.kind == PAD:
+            fi, pi = item.key
+            fp = pcb.footprints[fi]
+            pad = fp.pads[pi]
+            if (fp.reference, pad.number) == (endpoint.ref, endpoint.pad):
+                stack = padstack_copper_outlines(fp, pad, {feed.layer})
+                land = item.geom if stack is None else stack.get(feed.layer)
+        elif item.kind == TRACK and item.key[0] == "segment":
+            track = pcb.segments[item.key[1]]
+            if track is feed:
+                feed_index = index
+            elif id(track) in rail_ids and hub in graph.item_nodes.get(id(track), ()):
+                rails.add(index)
+    if feed_index is None or not rails:
+        return {}
+    feed_item = contacts.items[feed_index]
+    for a, b in contacts.bonds:
+        if a != feed_index and b != feed_index:
+            continue
+        other = b if a == feed_index else a
+        if other not in rails:
+            continue
+        rail = contacts.items[other]
+        if feed_item.line.intersects(rail.line):
+            continue  # The centrelines themselves already meet.
+        overlap = feed_item.geom.intersection(rail.geom)
+        outside = overlap.difference(land) if land is not None else overlap
+        if not outside.is_empty:
+            point = outside.representative_point()
+            return {
+                "kind": "rail_contact",
+                "layer": feed.layer,
+                "position": [point.x, point.y],
+                "endpoint": endpoint.label(),
+            }
+    return {}
+
+
 def _unmodeled_bonds(
     pcb: PCB,
     graph: _CopperGraph,
@@ -6388,6 +6454,10 @@ def witness_text(witness: dict[str, object], origin: tuple[float, float] = (0.0,
         start = _witness_point(witness["start"], origin)
         end = _witness_point(witness["end"], origin)
         return f"segment {start}->{end} on {witness['layer']}"
+    if witness.get("kind") == "rail_contact":
+        return (
+            f"rail contact at {_witness_point(witness['position'], origin)} on {witness['layer']}"
+        )
     if witness.get("kind") == "barrel_overlap":
         return _barrel_overlap_text(witness, origin)
     return f"via barrel at {_witness_point(witness['position'], origin)}"
@@ -7207,6 +7277,8 @@ def resolve_current_path(
             reason="physical via-to-bar contacts do not form a proved parallel layer change",
         )
 
+    # Retain off-route arms for the terminal check before pruning path evidence.
+    rail_ids = {id(seg) for group in parallel_groups for seg in group.segments}
     if parallel_groups and proved is None:
         parallel_groups = route_groups
     if parallel_groups:
@@ -7265,6 +7337,32 @@ def resolve_current_path(
             sink=sink,
         )
 
+    # Include proved rails pruned from the terminal path: their shared pad
+    # hub masks a width-only tap from the ordinary missing-bond check below.
+    if rail_ids and route_steps:
+        for endpoint, hub, edge in (
+            (spec.source, start, route_steps[0][2]),
+            (spec.sink, goal, route_steps[-1][2]),
+        ):
+            feed = edge.segment
+            if feed is None or id(feed) in rail_ids:
+                continue
+            witness = _terminal_rail_contact(
+                pcb, adjacency, endpoint, hub, feed, rail_ids, physical_contacts()
+            )
+            if witness:
+                return PathResolution(
+                    spec=spec,
+                    status=STATUS_AMBIGUOUS,
+                    source=source,
+                    sink=sink,
+                    reason=(
+                        f"the modeled {endpoint.label()} land does not cover the feed's "
+                        "contact with a parallel rail. The current split is indeterminate"
+                    ),
+                    witness=witness,
+                )
+
     # A branch can join the routed path at one modeled station and touch it
     # again through track width. Check physical bonds for off-path tracks
     # even when the centerline graph has no cycle.
@@ -7302,9 +7400,7 @@ def resolve_current_path(
         # A proved branch check judges the copper its proof traverses -- each
         # rail arm and the spur -- and nothing else of the trunk (#10799).
         traversed = {id(span.segment): span.segment for span in proved.proof.spans()}
-        trunk_ids = ordinary_group_ids | {
-            id(seg) for group in proved.groups for seg in group.segments
-        }
+        trunk_ids = ordinary_group_ids | rail_ids
         path_segments = [s for s in path_segments if id(s) not in trunk_ids]
         have = {id(s) for s in path_segments}
         path_segments.extend(

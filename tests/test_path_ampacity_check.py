@@ -1644,6 +1644,67 @@ class TestButtressWireCreditThroughChecker:
         assert "too narrow" in errors[0].message
 
 
+class TestSurfaceStripGrantsNoAmpacityCredit:
+    """A declared surface-soldered mask strip is not a buttress wire (Issue #11472).
+
+    ``surface_strips`` sit beside ``wires`` in the sidecar and no ampacity
+    consumer reads them, so declaring one between the path's two pads leaves
+    ``fully_wired_legs`` empty and an under-width path failing exactly as before.
+    """
+
+    STRIPS = [
+        {
+            "layer": "B.Mask",
+            "graphic_uuid": "72aa04a6-05d0-4a28-beef-27e9b3a63731",
+            "pads": [{"ref": "J1", "pad": "1"}, {"ref": "J2", "pad": "1"}],
+        }
+    ]
+
+    def _sidecar_wires(self, tmp_path, strips):
+        from kicad_tools.pcb.reinforcement_sidecar import (
+            load_wires_if_present,
+            render_sidecar,
+            sidecar_path,
+        )
+
+        board = tmp_path / "board.kicad_pcb"
+        board.write_text("(kicad_pcb)")
+        sidecar_path(board).write_text(render_sidecar([], strips))
+        return load_wires_if_present(board)
+
+    def test_declared_strip_yields_no_wired_leg_and_no_credit(self, tmp_path) -> None:
+        from kicad_tools.validate.checker import DRCChecker
+
+        pcb, _ = _wired_trunk(trace_width=2.0, reinforced=False)
+        spec = _force_spec(15.0)
+        outcomes = {}
+        for label, strips in (("without", None), ("with", self.STRIPS)):
+            wires = self._sidecar_wires(tmp_path, strips)
+            assert wires == []
+            assert _wired_legs(pcb, wires, spec) == []
+            checker = DRCChecker(pcb, current_path_specs=[spec], reinforcement_wires=wires)
+            errors = checker.check_path_ampacity().errors
+            assert len(errors) == 1 and "too narrow" in errors[0].message
+            outcomes[label] = [(e.message, e.location) for e in errors]
+        assert outcomes["with"] == outcomes["without"]
+
+    def test_a_real_wire_alongside_strips_is_credited_exactly_as_without(self, tmp_path) -> None:
+        from kicad_tools.pcb.reinforcement_sidecar import (
+            load_wires_if_present,
+            render_sidecar,
+            sidecar_path,
+        )
+
+        pcb, wires = _wired_trunk(trace_width=2.0, end_width=16.0)
+        spec = _force_spec(15.0)
+        board = tmp_path / "board.kicad_pcb"
+        board.write_text("(kicad_pcb)")
+        sidecar_path(board).write_text(render_sidecar(wires, self.STRIPS))
+        with_strips = load_wires_if_present(board)
+        assert with_strips == wires
+        assert _wired_legs(pcb, with_strips, spec) == _wired_legs(pcb, wires, spec)
+
+
 class TestButtressWireCreditFromReinforceNet:
     """The uncovered-stretch verdict on legs the placer itself derived (#9666).
 

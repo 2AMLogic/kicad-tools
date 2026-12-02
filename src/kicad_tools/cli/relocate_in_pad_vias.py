@@ -946,8 +946,7 @@ def _pad_copper_extent(
         model = pad_shape(pad, fp)
         if not model.core:
             return None
-        points = [(x + shift[0], y + shift[1]) for x, y in model.core]
-        core = Point(points[0]) if len(points) == 1 else LineString(points)
+        core = Point(model.core[0]) if len(model.core) == 1 else LineString(model.core)
         if not unplated:
             return core, model.corner_radius
         # The unplated drill must be cut out of an enclosing outer polygon.

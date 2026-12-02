@@ -436,6 +436,11 @@ def _dispatch_command(args) -> int:
 
         return run_transient_pair_stress_command(args)
 
+    elif args.command == "transient-device-stress":
+        from .commands.transient_device_stress import run_transient_device_stress_command
+
+        return run_transient_device_stress_command(args)
+
     elif args.command == "sch":
         from .commands.schematic import run_sch_command
 

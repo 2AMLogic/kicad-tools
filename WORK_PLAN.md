@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-02T06:25:09Z (snapshot; compare against live labels)_
+_Generated: 2026-12-02T10:23:17Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -17,8 +17,10 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 - **#11179**: feat: validate firmware-target pin assignments against schematic and board *(held: Operator sequencing for the named firmware validator. The current head rejects a matching Softstart Rev D target. The independently reviewed single-pad fix is …)*
 - **#11370**: ci: give slow-tests scheduled runs their own queue and a failure signal *(held: champion critical-file hold)*
 - **#11394**: ci: run the pinned Champion title-prefix suites in CI *(held: champion merge-risk hold)*
-- **#11447**: chore(loom): resync installed Loom to v0.20.69 *(held: champion merge-risk hold)*
 - **#11449**: ci: run the container jobs on the derived KiCad image and verify its base digest *(held: champion critical-file hold)*
+- **#11469**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
+- **#11475**: ci: move the CodeQL daily scan off the top of the hour *(held: champion critical-file hold)*
+- **#11486**: chore(loom): resync installed Loom to v0.20.69 *(held: champion merge-risk hold)*
 
 ## Very Important
 
@@ -36,7 +38,7 @@ _None._
 
 Human-approved issues (`loom:issue`) ready for implementation — excluding held (`loom:blocked`/`loom:operator`/`loom:frozen`), `loom:building`, and issues with an open linked PR (native admission `OPEN_PR`; listed under Issues with Open PRs).
 
-- **#11357**: CodeQL default setup scans every push to main: move main to a daily scheduled scan
+- **#11381**: Boards 01 and 02 ship with reviewed kct check warnings (mask_to_copper, sharp_trace_corner, tht_smd_spacing): clear at the source and drop the known_issues advisories
 
 ## Issues with Open PRs (Not Dispatchable)
 
@@ -55,24 +57,31 @@ Issues currently being built (`loom:building`).
 - **#10781**: Board 04 fragment cleanup disconnects a tap when it shortens the neighbouring track
 - **#11159**: Check target-specific firmware pin assignments and intentional no-connects against the board and schematic
 - **#11352**: Slow Tests has not passed since 2026-10-27 and its push trigger starves the scheduled runs
-- **#11381**: Boards 01 and 02 ship with reviewed kct check warnings (mask_to_copper, sharp_trace_corner, tht_smd_spacing): clear at the source and drop the known_issues advisories
+- **#11357**: CodeQL default setup scans every push to main: move main to a daily scheduled scan
 - **#11384**: CI: adopt derived CI image in container jobs and measure (stage 2 of #11377)
 - **#11386**: Pinned repo-owned Champion regression suites are never run by CI
-- **#11438**: Screen exposed package lead-to-lead air clearance separately from PCB land spacing
 - **#11441**: kct check clearance still measures an offset through-hole pad's copper at its anchor (clearance kernel KPad has no hole/copper split)
-- **#11457**: Report signed barrel-overlap margin for unresolved round PTH current-path attachments
-- **#11459**: mask_to_copper flags a straight own-pad entry when a sense tap branches outside the mask web
 - **#11465**: Current-path audit misses a trace on the enlarged back land of a standard PTH padstack
+- **#11467**: Measure reinforcement solder-strip backing at minimum finished copper width and mask registration
+- **#11472**: Declare a surface-soldered mask strip between occupied component lands without wire-anchor or ampacity credit
+- **#11476**: Use order-confirmed minimum hole-wall copper for plated-barrel current screening
+- **#11477**: Surface manufacturer and datasheet conflicts for an assigned LCSC part with a shared model number
+- **#11479**: Export routed clamp branches with component ports for loop-inductance analysis
+- **#11485**: Report simultaneous MOSFET terminal voltage, current and SOA witnesses from transient captures
+- **#11488**: Assess air clearance between bent STEP leads when the nominal solids contain cylindrical faces
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#10767**: fix(board04): restore the reviewed STM32 ground stitch vias *(held)*
-- **#11460**: fix(validate): measure a drill-offset pad's clearance at its displaced copper, not its hole
-- **#11463**: feat: screen exposed package-lead air clearance separately in kct creepage
-- **#11464**: feat: report signed barrel-overlap margin for unmodeled round PTH current-path terminals
-- **#11466**: fix: keep a split own-pad entry's allowance when a sense tap forks outside the mask band
+- **#11471**: fix: resolve current-path pad contacts against the land on the track's layer
+- **#11478**: feat: measure reinforcement strip backing across finished widths
+- **#11482**: feat: export routed series branches as 3D conductors with partial-inductance replay
+- **#11483**: feat(export): warn on LCSC manufacturer and datasheet conflicts
+- **#11484**: feat: verify surface-soldered mask strips declared in the reinforcement sidecar
+- **#11487**: feat: screen plated barrels at minimum finished bore and stated hole-wall copper
+- **#11490**: feat: add transient-device-stress report of simultaneous MOSFET Vds x Id witnesses
 
 ## Approved (Awaiting Merge)
 
@@ -84,8 +93,11 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 - **#11249**: Recognize isolated KiCad no-connect nets in firmware target validation
 - **#11370**: ci: give slow-tests scheduled runs their own queue and a failure signal — closes #11352 *(held: champion critical-file hold)*
 - **#11394**: ci: run the pinned Champion title-prefix suites in CI — closes #11386 *(held: champion merge-risk hold)*
-- **#11447**: chore(loom): resync installed Loom to v0.20.69 *(held: champion merge-risk hold)*
 - **#11449**: ci: run the container jobs on the derived KiCad image and verify its base digest — closes #11384 *(held: champion critical-file hold)*
+- **#11460**: fix(validate): measure a drill-offset pad's clearance at its displaced copper, not its hole — closes #11441
+- **#11469**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
+- **#11475**: ci: move the CodeQL daily scan off the top of the hour — closes #11357 *(held: champion critical-file hold)*
+- **#11486**: chore(loom): resync installed Loom to v0.20.69 *(held: champion merge-risk hold)*
 
 ## Proposed
 
@@ -117,12 +129,16 @@ Issues carrying `loom:curated`.
 - **#11381**: Boards 01 and 02 ship with reviewed kct check warnings (mask_to_copper, sharp_trace_corner, tht_smd_spacing): clear at the source and drop the known_issues advisories *(curated)*
 - **#11384**: CI: adopt derived CI image in container jobs and measure (stage 2 of #11377) *(curated)*
 - **#11386**: Pinned repo-owned Champion regression suites are never run by CI *(curated)*
-- **#11438**: Screen exposed package lead-to-lead air clearance separately from PCB land spacing *(curated)*
 - **#11441**: kct check clearance still measures an offset through-hole pad's copper at its anchor (clearance kernel KPad has no hole/copper split) *(curated)*
-- **#11457**: Report signed barrel-overlap margin for unresolved round PTH current-path attachments *(curated)*
-- **#11459**: mask_to_copper flags a straight own-pad entry when a sense tap branches outside the mask web *(curated)*
 - **#11461**: Nightly Board 05 unattended route failed *(curated)*
 - **#11465**: Current-path audit misses a trace on the enlarged back land of a standard PTH padstack *(curated)*
+- **#11467**: Measure reinforcement solder-strip backing at minimum finished copper width and mask registration *(curated)*
+- **#11472**: Declare a surface-soldered mask strip between occupied component lands without wire-anchor or ampacity credit *(curated)*
+- **#11476**: Use order-confirmed minimum hole-wall copper for plated-barrel current screening *(curated)*
+- **#11477**: Surface manufacturer and datasheet conflicts for an assigned LCSC part with a shared model number *(curated)*
+- **#11479**: Export routed clamp branches with component ports for loop-inductance analysis *(curated)*
+- **#11485**: Report simultaneous MOSFET terminal voltage, current and SOA witnesses from transient captures *(curated)*
+- **#11488**: Assess air clearance between bent STEP leads when the nominal solids contain cylindrical faces *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -138,15 +154,15 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 7 |
+| Operator merge-risk holds | 9 |
 | Very important | 1 |
 | Important | 0 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 15 |
-| Held, no other bucket | 25 |
-| PRs awaiting review | 5 |
-| Approved PRs awaiting merge | 8 |
-| Curated | 32 |
+| In Progress (`loom:building`) | 19 |
+| Held, no other bucket | 26 |
+| PRs awaiting review | 8 |
+| Approved PRs awaiting merge | 11 |
+| Curated | 36 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->

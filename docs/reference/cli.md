@@ -37,6 +37,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `creepage-export-rules` | Export voltage-domain netclasses + pairwise HV clearance rules so kicad-cli DRC enforces creepage |
 | | `creepage-coverage` | Coverage preflight for a grouped creepage review of a board revision: changed-copper nets and the changed-net/peer pairs a `--pair-groups` selection never requests |
 | | `transient-pair-stress` | Time-aligned max \|dV\| per net pair from a CSV transient capture, with the witness row beside the independent range bound |
+| | `transient-device-stress` | Simultaneous per-MOSFET Vds × Id peak, quadrant-separated terminal energy, power spans and optional single-pulse SOA witnesses from a CSV transient capture |
 | | `creepage-compare` | Diff two saved `kct creepage --format json` reports of a board revision: resolved, newly failing and worsened pairs per metric, with before/after layers and witness items |
 | | `transient-rearm-check` | Check a time-aligned transient capture for a fresh command edge on each channel after every fault re-arm (edge ordering, not level sampling) |
 | | `validate` | Validation tools (schematic-to-PCB sync) |
@@ -490,7 +491,10 @@ record: its hand-soldered contact lands (`ref`, `pad`, a bounded `contact`
 polygon and the physical `tail` polyline that terminates on it,
 sheet-absolute), which `kct check`'s `mask_to_copper` verifies against the
 native design and measures as their own contact (Issue #11294; see the
-mask-to-copper guide). `--clear` / `--replace` remove
+mask-to-copper guide). A top-level `surface_strips` list, beside `wires`, declares a
+surface-soldered mask strip between two occupied lands (`layer`,
+`graphic_uuid`, two `pads`); it is never a wire record and confers no anchor or
+ampacity credit (Issue #11472; see the mask-to-copper guide). `--clear` / `--replace` remove
 exactly the recorded copy tracks and stitching vias (under the same
 connectivity guard as anchors) and the record, and `reinforcement_incomplete`
 does not ask such a leg -- nor its copy -- for anchors or a mask opening, once
@@ -4385,6 +4389,81 @@ Comparability is read from the reports. A differing standard context (standard, 
 Exit 0 means no pair newly fails or worsened, also when comparisons are unavailable, so a partial comparison keeps working; `--fail-on-unavailable` exits 2 instead when any comparison is unavailable, for CI. Exit 2 on a regression lets a locally edited board use the same protection as an automated repair. Exit 1 means an input could not be read or is not a creepage report (a board file is refused: save its census first). `--format` with `json` carries `comparable`, `scope`, a `creepage` and a `clearance` block and `regression` (see [Machine output](machine-output.md)).
 
 ---
+
+### `transient-device-stress`
+
+Simultaneous MOSFET terminal voltage, current and SOA witnesses from a
+transient capture (Issue #11485). A switching fault can stay inside a device's
+absolute drain-voltage and drain-current ratings and still leave its forward
+safe operating area, because the two only matter at the **same sample**.
+`transient-pair-stress` reports simultaneous voltage differences; this command
+is its per-device `Vds × Id` counterpart, so a simulation and a first-article
+bench capture can be compared mechanically. It is descriptive: every unit,
+sign convention and channel binding comes from the spec, nothing is resampled
+and an SOA curve is never extrapolated.
+
+```bash
+kct transient-device-stress devices.json --format json
+kct transient-device-stress devices.json --capture fault.csv -o stress.json
+```
+
+`devices.json` (unknown fields are refused):
+
+```json
+{
+  "capture": "fault.csv",
+  "devices": [
+    {"id": "Q1",
+     "drain_voltage_channel": "V(d)", "source_voltage_channel": "V(s)",
+     "drain_current_channel": "I(d)",
+     "time_column": "time", "time_unit": "us",
+     "voltage_unit": "V", "current_unit": "A",
+     "current_sign_convention": "into_drain_positive",
+     "case_id": "fault-3",
+     "power_threshold_w": 2000,
+     "capture_case_temperature_c": 25,
+     "model_assumptions": {"terminal_capacitance": "Coss 120 pF"},
+     "soa": {"points": [{"vds_v": 10, "id_a": 100}, {"vds_v": 100, "id_a": 10}],
+             "vds_max_v": 120, "case_temperature_c": 25, "pulse_duration_s": 1e-4}}
+  ]
+}
+```
+
+| Option / field | Description |
+|--------|-------------|
+| `SPEC.json` | The device spec. Relative `capture` paths resolve against the spec's directory. |
+| `--capture` `CAPTURE.csv` | Default capture for devices that declare none; overrides the spec's top-level `capture`. A device's own `capture` still wins. |
+| `-o`, `--output` `PATH` | Also write the JSON report to `PATH`. A refusal writes nothing. |
+| `--format` `{text,json}` | `json` emits the report as one document on stdout. |
+| `time_unit` / `voltage_unit` / `current_unit` | Required: `s\|ms\|us\|ns`, `V\|mV\|kV`, `A\|mA\|uA\|kA`. |
+| `current_sign_convention` | Required: `into_drain_positive` or `out_of_drain_positive`. |
+| `case_id` | The run id, declared and/or taken from a single-valued `run` / `case` / `case_id` / `run_id` (or `case_column`) column; a declared id must match the column. One of the two is required. |
+
+A device's drain voltage, source voltage, drain current and time are read from
+**one** capture and paired at the same row; another device or acquisition never
+supplies a channel. Two devices on one capture may share a voltage node (a
+half-bridge switch node) but not a `drain_current_channel`.
+
+Per device the report carries `peak_forward_power` (the first row attaining the
+largest forward-quadrant `Vds × Id`: `row_index`, `time_s`, `vds_v`, `id_a`,
+`vd_v`, `vs_v`, `id_raw`, `power_w`, `tie_count`, `case_id`, `capture`),
+`reverse_conduction` (kept out of the forward peak and the SOA comparison),
+`terminal_energy` (trapezoidal forward, reverse-conduction, negative and net
+energy — **terminal** energy, including reactive output-capacitance
+displacement energy, never labelled channel dissipation), `coverage` (sample
+count, span, min/max/median step), `power_threshold` spans, provenance (spec and
+capture sha256, columns, units, sign convention), `model_assumptions` verbatim
+(`null` when absent) and `information_gaps`. With an `soa`, forward samples inside
+the polyline's voltage domain are compared by log-log interpolation
+(`max_ratio_witness`, exceedance spans and witnesses, `vds_max_v` exceedances);
+samples outside the domain are counted under `undefined_domain` and prevent an
+unqualified `within_soa`. Missing SOA or capture temperature, a missing pulse
+duration, a capture hotter than the curve, an excursion longer than the pulse,
+several excursions against a single-pulse curve and sampling coarser than the
+pulse each become an `information_gaps` entry with a stable `code`.
+
+Exit 0 on a valid report (whether or not a device exceeds its SOA), 1 on a refused
+spec or capture.
 
 ### `transient-rearm-check`
 

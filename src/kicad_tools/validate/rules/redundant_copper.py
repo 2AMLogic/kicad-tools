@@ -907,7 +907,16 @@ class RedundantCopperRule(DRCRule):
         poly = getattr(elem, "polygon", None)
         if poly is not None and not poly.is_empty:
             minx, miny, maxx, maxy = poly.bounds
-            return (float(minx), float(miny), float(maxx), float(maxy))
+            # The tessellated polygon is inscribed in the true (possibly
+            # drill-offset) copper; union the element's conservative box
+            # so a shortcut cannot be cleared past undersized bounds (#11441).
+            ex1, ey1, ex2, ey2 = elem.bounds()
+            return (
+                min(float(minx), ex1),
+                min(float(miny), ey1),
+                max(float(maxx), ex2),
+                max(float(maxy), ey2),
+            )
         cx, cy, w, h = elem.geometry[:4]
         r = math.hypot(w, h) / 2.0
         return (cx - r, cy - r, cx + r, cy + r)
