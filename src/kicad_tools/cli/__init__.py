@@ -421,6 +421,11 @@ def _dispatch_command(args) -> int:
 
         return run_creepage_compare_command(args)
 
+    elif args.command == "converter-isolation":
+        from .commands.converter_isolation import run_converter_isolation_command
+
+        return run_converter_isolation_command(args)
+
     elif args.command == "voltage-map-merge":
         from .commands.voltage_map_merge import run_voltage_map_merge_command
 

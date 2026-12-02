@@ -73,6 +73,7 @@ CONTRACT_ARGV: dict[str, list[str]] = {
     "probe": ["{pcb}", "{dir}/probe_items.json"],
     "apply": ["{pcb}", "{dir}/probe_items.json", "--checked"],
     "creepage": ["{pcb}", "--min", "1.0"],
+    "converter-isolation": ["{pcb}", "{dir}/missing_converters.json"],
     "creepage-export-rules": ["{pro}"],
     # Issue #10909: a deliberately-absent peers file walks the JSON error path
     # ({"error": ..., "success": false}); the real document is exercised in
