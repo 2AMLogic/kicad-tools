@@ -171,6 +171,89 @@ class SpanBacking(TypedDict):
     uncovered_area_mm2: float | None
 
 
+class RegistrationEnvelopeBacking(SpanBacking):
+    """Disk-buffer registration envelope backing for a registered strip opening."""
+
+    kind: Literal["envelope"]
+    radius_mm: float
+
+
+@dataclass
+class SpanBackingMeasurement:
+    """Span backing measurement of one sidecar run on one copper/mask film pair."""
+
+    run: str
+    net: str
+    layer: str
+    face: str
+    anchors_mm: list[list[float]]
+    plot_origin_mm: list[float]
+    mask_registration_mm: float | None
+    status: Literal["complete", "incomplete", "unavailable"]
+    reason: str | None
+    detail: str | None
+    members: dict[str, Any]
+    drawn: SpanBacking | None
+    registration_envelope: RegistrationEnvelopeBacking | None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "run": self.run,
+            "net": self.net,
+            "layer": self.layer,
+            "face": self.face,
+            "anchors_mm": self.anchors_mm,
+            "plot_origin_mm": self.plot_origin_mm,
+            "mask_registration_mm": self.mask_registration_mm,
+            "status": self.status,
+            "reason": self.reason,
+            "detail": self.detail,
+            "members": self.members,
+            "drawn": self.drawn,
+            "registration_envelope": self.registration_envelope,
+        }
+
+
+@dataclass
+class SpanBackingReport:
+    """Registered strip backing measurements on one copper/mask film pair."""
+
+    coverage: str
+    plot_origin_mm: list[float]
+    mask_registration_mm: float | None
+    members: dict[str, dict[str, Any]]
+    runs: list[SpanBackingMeasurement]
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "coverage": self.coverage,
+            "plot_origin_mm": self.plot_origin_mm,
+            "coordinate_frame": "sheet-absolute (sidecar frame), y down, mm",
+            "mask_registration_mm": self.mask_registration_mm,
+            "members": self.members,
+            "runs": [run.to_dict() for run in self.runs],
+        }
+
+
+def validate_mask_registration_mm(value: float | None) -> float | None:
+    """Validate an optional finite, nonnegative radial mask-registration allowance in mm."""
+    if value is None:
+        return None
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError("mask_registration_mm must be a finite, nonnegative radius in millimetres")
+    radius = float(value)
+    if not math.isfinite(radius) or radius < 0.0:
+        raise ValueError("mask_registration_mm must be a finite, nonnegative radius in millimetres")
+    return radius
+
+
+def _registration_envelope(opening: Any, radius_mm: float) -> Any:
+    """Union of ``opening`` translated by every offset within ``radius_mm`` (a disk buffer)."""
+    if radius_mm == 0.0:
+        return opening
+    return opening.buffer(radius_mm, quad_segs=64)
+
+
 @dataclass
 class OpeningMeasurement:
     """Foreign-copper minima and, on a measured span, the run's copper backing."""
@@ -358,11 +441,16 @@ class _Layer:
         }
 
 
-def _load_layers(names: Iterable[str], read: Callable[[str], bytes]) -> dict[str, _Layer]:
+def _load_layers(
+    names: Iterable[str],
+    read: Callable[[str], bytes],
+    *,
+    requested: Iterable[str] = LAYERS,
+) -> dict[str, _Layer]:
     """Select each layer by its full member name before reading any payloads."""
     names = sorted(names)
     layers = {}
-    for layer in LAYERS:
+    for layer in requested:
         entry = layers[layer] = _Layer(layer)
         matches = [name for name in names if _MEMBER_RE[layer].search(name)]
         if not matches:
@@ -379,6 +467,41 @@ def _load_layers(names: Iterable[str], read: Callable[[str], bytes]) -> dict[str
                 entry.sha256 = hashlib.sha256(data).hexdigest()
                 entry.problem = _read_layer(entry, data)
     return layers
+
+
+def _read_source_layers(
+    source: Path | None,
+    requested: Iterable[str],
+    *,
+    missing_message: str,
+) -> tuple[dict[str, _Layer], str | None]:
+    """Load ``requested`` Gerber layers from a ZIP archive or loose directory."""
+    requested_tuple = tuple(requested)
+    problem = None
+    archive_digest = None
+    if source is None:
+        problem = missing_message
+    else:
+        try:
+            if source.is_dir():
+                layers = _load_layers(
+                    (p.name for p in source.iterdir() if p.is_file()),
+                    lambda name: (source / name).read_bytes(),
+                    requested=requested_tuple,
+                )
+            else:
+                archive_digest = hashlib.sha256(source.read_bytes()).hexdigest()
+                with zipfile.ZipFile(source) as archive_file:
+                    layers = _load_layers(
+                        archive_file.namelist(),
+                        archive_file.read,
+                        requested=requested_tuple,
+                    )
+        except (OSError, zipfile.BadZipFile) as exc:
+            problem = f"Gerber archive unreadable: {exc}"
+    if problem:
+        layers = {layer: _Layer(layer, problem=problem) for layer in requested_tuple}
+    return layers, archive_digest
 
 
 def _read_layer(entry: _Layer, data: bytes) -> str | None:
@@ -880,26 +1003,37 @@ def _face_refusal(plan: _RunPlan, face: _Face, anchor: _AnchorPlan) -> tuple[str
     return None
 
 
-def _span(plan: _RunPlan, face: _Face, origin: list[float], tolerance: float) -> OpeningMeasurement:
-    def fail(reason: str, detail: str) -> OpeningMeasurement:
-        return _unmeasured("span", face, None, None, reason, detail, plan.run.label)
-
+def _resolve_span_opening(
+    plan: _RunPlan, face: _Face, tolerance: float
+) -> tuple[Any | None, str | None, str | None]:
+    """Resolve one run's anchor-excluded strip opening, or return ``(None, reason, detail)``."""
+    if len(plan.anchors) != 2:
+        return None, "opening_not_plotted", "run does not declare two anchors for a span"
     for anchor in plan.anchors:
         refusal = _face_refusal(plan, face, anchor)
         if refusal:
-            return fail(*refusal)
+            return None, refusal[0], refusal[1]
     for anchor in plan.anchors:
         if anchor.unregistered[face.side]:
-            return fail(
+            return (
+                None,
                 "unverified_registration",
                 f"at the anchor ({anchor.sheet[0]:.3f}, {anchor.sheet[1]:.3f}) mm "
                 f"{anchor.unregistered[face.side]}: the mask is not registered with the "
                 "copper at the run's anchors",
             )
     if plan.ambiguous_span:
-        return fail("ambiguous_run_ownership", "another sidecar record claims the plotted strip")
+        return (
+            None,
+            "ambiguous_run_ownership",
+            "another sidecar record claims the plotted strip",
+        )
     if not plan.strokes:
-        return fail("opening_not_plotted", f"no plotted {face.mask.layer} stroke joins the anchors")
+        return (
+            None,
+            "opening_not_plotted",
+            f"no plotted {face.mask.layer} stroke joins the anchors",
+        )
     material = unary_union([stroke.geometry for stroke in plan.strokes])
     joined = [
         part
@@ -907,14 +1041,28 @@ def _span(plan: _RunPlan, face: _Face, origin: list[float], tolerance: float) ->
         if all(part.distance(anchor.point) <= tolerance for anchor in plan.anchors)
     ]
     if not joined:
-        return fail("opening_not_plotted", "no continuous plotted strip reaches both anchors")
+        return (
+            None,
+            "opening_not_plotted",
+            "no continuous plotted strip reaches both anchors",
+        )
     opening = unary_union(joined).difference(
         unary_union([f.geometry for a in plan.anchors for f in a.openings[face.side]])
     )
     if opening.is_empty:
-        return fail(
-            "opening_not_plotted", "the plotted strip lies wholly within the anchor openings"
+        return (
+            None,
+            "opening_not_plotted",
+            "the plotted strip lies wholly within the anchor openings",
         )
+    return opening, None, None
+
+
+def _span(plan: _RunPlan, face: _Face, origin: list[float], tolerance: float) -> OpeningMeasurement:
+    opening, reason, detail = _resolve_span_opening(plan, face, tolerance)
+    if opening is None:
+        assert reason is not None and detail is not None
+        return _unmeasured("span", face, None, None, reason, detail, plan.run.label)
     measurement = _measured(opening, "span", face, plan.run.net, None, None, origin, plan.run.label)
     measurement.copper_backing = face.span_backing(opening, plan.run.net)
     return measurement
@@ -976,6 +1124,18 @@ def _run_measurement(
 # --------------------------------------------------------------------------- entry point
 
 
+def _validate_plot_origin(plot_origin_mm: tuple[float, float]) -> list[float]:
+    origin: list[float] = []
+    for value in plot_origin_mm:
+        numeric = float(value)
+        if not math.isfinite(numeric):
+            raise ValueError("plot_origin_mm must be finite")
+        origin.append(numeric)
+    if len(origin) != 2:
+        raise ValueError("plot_origin_mm must have two finite coordinates")
+    return origin
+
+
 def measure_reinforcement_clearance(
     gerber_archive: str | Path | None,
     wires: Any,
@@ -994,33 +1154,12 @@ def measure_reinforcement_clearance(
     opening is measured only where its run's anchors stand on the run's own
     plotted copper and on a plotted mask opening.
     """
-    origin: list[float] = []
-    for value in plot_origin_mm:
-        value = float(value)
-        if not math.isfinite(value):
-            raise ValueError("plot_origin_mm must be finite")
-        origin.append(value)
+    origin = _validate_plot_origin(plot_origin_mm)
     runs = reinforcement_run_records(wires)
     source = Path(gerber_archive) if gerber_archive is not None else None
-    problem = None
-    archive_digest = None
-    if source is None:
-        problem = "the package has no Gerber archive"
-    else:
-        try:
-            if source.is_dir():
-                layers = _load_layers(
-                    (p.name for p in source.iterdir() if p.is_file()),
-                    lambda name: (source / name).read_bytes(),
-                )
-            else:
-                archive_digest = hashlib.sha256(source.read_bytes()).hexdigest()
-                with zipfile.ZipFile(source) as archive_file:
-                    layers = _load_layers(archive_file.namelist(), archive_file.read)
-        except (OSError, zipfile.BadZipFile) as exc:
-            problem = f"Gerber archive unreadable: {exc}"
-    if problem:
-        layers = {layer: _Layer(layer, problem=problem) for layer in LAYERS}
+    layers, archive_digest = _read_source_layers(
+        source, LAYERS, missing_message="the package has no Gerber archive"
+    )
     faces = {side: _Face(side, layers) for side in SIDES}
     tolerance = MASK_TOLERANCE_MM + _UNCERTAINTY_MM
     plans = _plan_runs(runs, faces, origin, tolerance)
@@ -1038,4 +1177,136 @@ def measure_reinforcement_clearance(
         measured,
         archive,
         origin,
+    )
+
+
+def measure_reinforcement_span_backing(
+    gerber_archive: str | Path | None,
+    wires: Any,
+    *,
+    mask_archive: str | Path | None = None,
+    plot_origin_mm: tuple[float, float] = (0.0, 0.0),
+    mask_registration_mm: float | None = None,
+    copper_problem: str | None = None,
+    mask_problem: str | None = None,
+) -> SpanBackingReport:
+    """Measure registered strip backing (drawn and optional disk-buffer envelope) (Issue #11467).
+
+    Reuses the registered-span resolution, anchor-aperture exclusion, copper net
+    attribution and member identity tracking from :func:`measure_reinforcement_clearance`.
+    When ``mask_archive`` is supplied, outer copper layers are read from
+    ``gerber_archive`` and outer solder-mask layers from ``mask_archive`` so a
+    modeled copper film can be measured against the exact reviewed mask film.
+    When ``mask_registration_mm`` is supplied, each registered span is also
+    measured after applying a disk buffer of that radius (the union of the drawn
+    span translated by every offset within that radius). Zero reproduces the
+    drawn measurement; ``None`` makes no registration assumption.
+    """
+    origin = _validate_plot_origin(plot_origin_mm)
+    radius = validate_mask_registration_mm(mask_registration_mm)
+    runs = reinforcement_run_records(wires)
+    copper_source = Path(gerber_archive) if gerber_archive is not None else None
+    if mask_archive is None and copper_problem is None and mask_problem is None:
+        layers, _ = _read_source_layers(
+            copper_source, LAYERS, missing_message="the film has no Gerber archive"
+        )
+    else:
+        mask_source = Path(mask_archive) if mask_archive is not None else copper_source
+        if copper_problem is not None:
+            copper_layers = {
+                layer: _Layer(layer, problem=copper_problem) for layer in ("B.Cu", "F.Cu")
+            }
+        else:
+            copper_layers, _ = _read_source_layers(
+                copper_source,
+                ("B.Cu", "F.Cu"),
+                missing_message="the copper film has no Gerber archive",
+            )
+        if mask_problem is not None:
+            mask_layers = {
+                layer: _Layer(layer, problem=mask_problem) for layer in ("B.Mask", "F.Mask")
+            }
+        else:
+            mask_layers, _ = _read_source_layers(
+                mask_source,
+                ("B.Mask", "F.Mask"),
+                missing_message="the mask film has no Gerber archive",
+            )
+        layers = {layer: copper_layers.get(layer) or mask_layers[layer] for layer in LAYERS}
+    faces = {side: _Face(side, layers) for side in SIDES}
+    tolerance = MASK_TOLERANCE_MM + _UNCERTAINTY_MM
+    plans = _plan_runs(runs, faces, origin, tolerance)
+
+    measured: list[SpanBackingMeasurement] = []
+    for plan in plans:
+        face = faces[plan.run.mask_side[0]]
+        opening, reason, detail = _resolve_span_opening(plan, face, tolerance)
+        anchors_mm = [list(anchor.sheet) for anchor in plan.anchors]
+        members = face.members()
+        if opening is None:
+            measured.append(
+                SpanBackingMeasurement(
+                    run=plan.run.label,
+                    net=plan.run.net,
+                    layer=plan.run.layer,
+                    face=face.side,
+                    anchors_mm=anchors_mm,
+                    plot_origin_mm=list(origin),
+                    mask_registration_mm=radius,
+                    status="unavailable",
+                    reason=reason,
+                    detail=detail,
+                    members=members,
+                    drawn=None,
+                    registration_envelope=None,
+                )
+            )
+            continue
+        drawn = face.span_backing(opening, plan.run.net)
+        envelope: RegistrationEnvelopeBacking | None = None
+        if radius is not None:
+            env_backing = face.span_backing(_registration_envelope(opening, radius), plan.run.net)
+            envelope = {
+                "kind": "envelope",
+                "radius_mm": radius,
+                **env_backing,
+            }
+        incomplete_backing = drawn["status"] == "incomplete" or (
+            envelope is not None and envelope["status"] == "incomplete"
+        )
+        measured.append(
+            SpanBackingMeasurement(
+                run=plan.run.label,
+                net=plan.run.net,
+                layer=plan.run.layer,
+                face=face.side,
+                anchors_mm=anchors_mm,
+                plot_origin_mm=list(origin),
+                mask_registration_mm=radius,
+                status="incomplete" if incomplete_backing else "complete",
+                reason="unattributed_copper" if incomplete_backing else None,
+                detail=(
+                    "copper without an X2 net attribute occupies part of the area outside "
+                    f"attributed {plan.run.net!r} copper"
+                    if incomplete_backing
+                    else None
+                ),
+                members=members,
+                drawn=drawn,
+                registration_envelope=envelope,
+            )
+        )
+
+    if not measured:
+        coverage = "not_run"
+    elif all(item.status == "complete" for item in measured):
+        coverage = "complete"
+    else:
+        coverage = "incomplete"
+    return SpanBackingReport(
+        coverage=coverage,
+        plot_origin_mm=list(origin),
+        mask_registration_mm=radius,
+        members={layer: entry.record() for layer, entry in layers.items()},
+        runs=measured,
     )
