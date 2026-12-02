@@ -282,6 +282,17 @@ def test_export_blocks_alternate_trace_under_the_u2_mask(monkeypatch, board):
     assert not (board.parent / "manufacturing").exists()
 
 
+def test_export_rejects_the_seed_42_boot0_pass_through(board):
+    from kicad_tools.schema.pcb import PCB
+
+    pcb = PCB.load(board)
+    pcb.add_trace((30.3, 18.65), (33.65, 22), width=0.2, layer="F.Cu", net="/BOOT0")
+    pcb.save(board)
+    with pytest.raises(ValueError, match=r"U2/44.*BOOT0"):
+        load_recipe().generate_manufacturing(board, board.parent)
+    assert not (board.parent / "manufacturing").exists()
+
+
 def test_export_requires_the_reviewed_oscillator_pad_to_have_an_opening(board):
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.sexp import parse_file, parse_string, serialize_sexp

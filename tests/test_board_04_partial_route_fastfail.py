@@ -159,6 +159,7 @@ class TestBoard04PartialRouteFastFail:
                 "repair": lambda *a: None,
                 "apply_native_floors": lambda *a: None,
                 "repair_bypass_mask_escapes": lambda *a: None,
+                "repair_reviewed_signal_runs": lambda *a: None,
             },
         )
 
