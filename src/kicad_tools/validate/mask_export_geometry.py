@@ -120,6 +120,15 @@ class ExportedMaskGeometry:
     def complete(self) -> bool:
         return not self.unsupported and set(self.layers) == set(LAYERS)
 
+    def geometry_wkt(self, geometry) -> str:
+        """Encode evidence contours at 12 places in mm; native Gerbers carry six."""
+        precision = self.export_identity.get("evidence_wkt_decimal_places_mm")
+        if precision is not None:
+            from shapely import to_wkt  # type: ignore[import-untyped]
+
+            return str(to_wkt(geometry.normalize(), rounding_precision=precision))
+        return str(geometry.wkt)
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "source_sha256": self.source_sha256,
@@ -132,13 +141,13 @@ class ExportedMaskGeometry:
             "scope": "native exported mask and copper; no clearance or exposure verdict",
             "coordinate_frame": "native plot coordinates in mm, y down",
             "curve_error_mm_per_construction": GERBER_CHORD_ERROR_MM,
-            "layers_wkt": {k: v.wkt for k, v in sorted(self.layers.items())},
+            "layers_wkt": {k: self.geometry_wkt(v) for k, v in sorted(self.layers.items())},
             "gerber_sha256": self.gerber_sha256,
             "unsupported": self.unsupported,
             "source_geometries": {
                 key: {
                     **{k: v for k, v in value.items() if k != "layers"},
-                    "layers_wkt": {k: v.wkt for k, v in value["layers"].items()},
+                    "layers_wkt": {k: self.geometry_wkt(v) for k, v in value["layers"].items()},
                 }
                 for key, value in self.source_geometries.items()
             },
