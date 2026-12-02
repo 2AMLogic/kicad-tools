@@ -365,74 +365,8 @@ def _restamp_uuids(routed_path: Path) -> None:
     routed_path.write_text(serialize_sexp(doc))
 
 
-def stabilize_release_copper(routed_path: Path) -> None:
-    """Step 5.5 (#9467): ship the release cleanup chain's fixed point.
-
-    ``kct readiness --generate`` re-runs ``dedupe -> prune -> optimize-traces
-    --drc-aware`` and ``kicad-cli pcb drc --refill-zones --save-board`` on
-    the shipped board (the refill re-serializes the file and stamps uuids on
-    uuid-less nodes, so the shipped board must already be in that form or
-    the package's renders gate sees it as changed).  The recipe first
-    iterates the python-side cleanup chain to a byte-stable fixed point,
-    then normalizes through one refill, re-derives the uuids the refill
-    minted, and refills once more -- packaging's own run then rewrites
-    nothing and the committed renders stay valid.  The optimizer runs on a
-    scratch copy and only its copper is grafted back, because its serializer
-    re-mints unrelated uuids each run.
-    """
-    import hashlib
-    import os
-    import shutil
-    import tempfile
-
-    from kicad_tools.cli.runner import run_refill_zones
-    from kicad_tools.pcb_prune import cleanup_copper
-
-    env = {**os.environ, "PYTHONHASHSEED": "42"}
-    for _ in range(4):
-        before = hashlib.sha256(routed_path.read_bytes()).hexdigest()
-        print(f"   Copper cleanup: {cleanup_copper(routed_path)}")
-        with tempfile.TemporaryDirectory(prefix="board02-optimize-") as scratch:
-            donor = Path(scratch) / routed_path.name
-            shutil.copy2(routed_path, donor)
-            for suffix in (".kicad_pro", ".kicad_dru"):
-                sidecar = routed_path.with_suffix(suffix)
-                if sidecar.exists():
-                    shutil.copy2(sidecar, donor.with_suffix(suffix))
-            result = subprocess.run(
-                [
-                    sys.executable,
-                    "-m",
-                    "kicad_tools.cli",
-                    "optimize-traces",
-                    str(donor),
-                    "--drc-aware",
-                    "--mfr",
-                    "jlcpcb",
-                    "--project",
-                    str(donor.with_suffix(".kicad_pro")),
-                    "--format",
-                    "json",
-                ],
-                capture_output=True,
-                text=True,
-                timeout=300,
-                env=env,
-            )
-            if result.returncode != 0:
-                raise RuntimeError(
-                    f"optimize-traces failed ({result.returncode}): {result.stdout}{result.stderr}"
-                )
-            _graft_copper(routed_path, donor)
-        _canonicalize_copper(routed_path)
-        after = hashlib.sha256(routed_path.read_bytes()).hexdigest()
-        if after == before:
-            break
-    else:
-        raise RuntimeError("Board02 release copper cleanup did not reach a fixed point in 4 passes")
-    # Phase 2: adopt the optimizer's own serialization (footprint order and
-    # uuid stamps the release's in-run pass will reproduce), then make its
-    # uuids deterministic and normalize through one refill.
+def _optimize_release_traces(routed_path: Path) -> None:
+    """Run the same seeded DRC-aware optimizer on the candidate and its scratch copy."""
     result = subprocess.run(
         [
             sys.executable,
@@ -451,16 +385,49 @@ def stabilize_release_copper(routed_path: Path) -> None:
         capture_output=True,
         text=True,
         timeout=300,
-        env=env,
+        env={**os.environ, "PYTHONHASHSEED": "42"},
     )
     if result.returncode != 0:
         raise RuntimeError(
             f"optimize-traces failed ({result.returncode}): {result.stdout}{result.stderr}"
         )
-    _restamp_uuids(routed_path)
-    refill = run_refill_zones(routed_path)
-    if not refill.success:
-        raise RuntimeError(f"zone refill failed: {refill.stderr}")
+
+
+def stabilize_release_copper(routed_path: Path) -> None:
+    """Ship the fixed point of the release cleanup, serialization and native refill (#9467, #11381).
+
+    The publisher optimizes the saved, refilled board. Its KiCad ordering can
+    expose another legal simplification, so compare the bytes after the refill.
+    The scratch pass grafts only copper because the optimizer can re-mint
+    unrelated UUIDs. The in-place pass adopts the publisher's serialization
+    before assigning deterministic UUIDs.
+    """
+    import tempfile
+
+    from kicad_tools.cli.runner import run_refill_zones
+    from kicad_tools.pcb_prune import cleanup_copper
+
+    for _ in range(4):
+        before = routed_path.read_bytes()
+        print(f"   Copper cleanup: {cleanup_copper(routed_path)}")
+        with tempfile.TemporaryDirectory(prefix="board02-optimize-") as scratch:
+            donor = Path(scratch) / routed_path.name
+            shutil.copy2(routed_path, donor)
+            for suffix in (".kicad_pro", ".kicad_dru"):
+                sidecar = routed_path.with_suffix(suffix)
+                if sidecar.exists():
+                    shutil.copy2(sidecar, donor.with_suffix(suffix))
+            _optimize_release_traces(donor)
+            _graft_copper(routed_path, donor)
+        _canonicalize_copper(routed_path)
+        _optimize_release_traces(routed_path)
+        _restamp_uuids(routed_path)
+        refill = run_refill_zones(routed_path)
+        if not refill.success:
+            raise RuntimeError(f"zone refill failed: {refill.stderr}")
+        if routed_path.read_bytes() == before:
+            return
+    raise RuntimeError("Board02 release copper cleanup did not reach a fixed point in 4 passes")
 
 
 #: What ``kct route`` leaves beside the routed board (#8156 stem-keyed

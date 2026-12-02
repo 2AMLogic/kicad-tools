@@ -38,7 +38,6 @@ def _relocate_escapes(pcb):
     # Linux seed-42 routing chooses adjacent escape grid cells. The
     # observed variants need reviewed destinations. Net qualification
     # prevents an unrelated endpoint at the same coordinate from moving.
-    net_names = {net.get_int(0): net.get_string(1) for net in pcb.find_children("net")}
     net_qualified_moves = {
         # Authoritative-grid seed-42 capacitor escapes (#5270). Native DRC,
         # process eligibility and copper LVS validate these off-pad positions.
@@ -72,6 +71,13 @@ def _relocate_escapes(pcb):
         # the 45-degree feeder both its legs share, clear of the opening.
         ("VCC", (154.0, 117.4)): (153.7, 117.1),
     }
+    _move_reviewed_vias(pcb, moves, net_qualified_moves)
+
+
+def _move_reviewed_vias(pcb, moves, net_qualified_moves, bends=None):
+    """Move present vias, their connected track ends and reviewed approach bends."""
+    net_names = {net.get_int(0): net.get_string(1) for net in pcb.find_children("net")}
+    active_bends = {}
     # Only a present via activates a relocation. Quantization can create a
     # track-only waypoint at an old escape cell; moving it on a second pass
     # would distort an already repaired route.
@@ -84,6 +90,9 @@ def _relocate_escapes(pcb):
         destination = net_qualified_moves.get((net_name, old), moves.get(old))
         if destination is not None:
             active_moves[net_name, old] = destination
+            if bends:
+                for trace_net, layer, point, target in bends.get((net_name, old), ()):
+                    active_bends[trace_net, layer, point] = target
     for item in pcb.find_all("segment") + pcb.find_all("via"):
         net = item.find("net")
         net_name = net_names.get(net.get_int(0), net.get_string(0)) if net else None
@@ -91,9 +100,14 @@ def _relocate_escapes(pcb):
             point = item.find(key)
             old = tuple(round(point.get_float(i), 3) for i in range(2))
             destination = active_moves.get((net_name, old))
+            if active_bends and item.name == "segment":
+                exact = tuple(round(point.get_float(i), 4) for i in range(2))
+                layer = item.find("layer").get_string(0)
+                destination = active_bends.get((net_name, layer, exact), destination)
             if destination is not None:
                 for i, value in enumerate(destination):
                     point.set_value(i, value)
+    return len(active_moves)
 
 
 def _relocate_pad_edge(path):
@@ -1091,7 +1105,30 @@ def _square_escapes_file(path):
     slid = _slide_ring_vias(pcb)
     squared = _square_pad_escapes(pcb)
     stabilized = _stabilize_escapes(pcb)
-    if slid or squared or stabilized:
+    # The four seed-42 vias and their approach tracks below meet
+    # project.kct's 0.20 mm floor (#11381). The bends
+    # preserve 45-degree entries, including the D7.1 mask clearance.
+    shifted = _move_reviewed_vias(
+        pcb._sexp,
+        {},
+        {
+            ("NODE_B", (149.6, 86.7)): (149.7, 86.7),
+            ("NODE_C", (137.5, 104.3)): (137.4, 104.3),
+            ("LINE_C", (149.5, 118.8)): (149.5, 118.7),
+            ("LINE_D", (157.4, 120.2)): (157.35, 120.25),
+        },
+        {
+            ("NODE_C", (137.5, 104.3)): (
+                ("NODE_C", "F.Cu", (137.5625, 104.3625), (137.4, 105.3375)),
+                ("NODE_C", "B.Cu", (141.2, 100.6), (141.2, 100.5)),
+                # The adjacent NODE_B feeder now has a clear direct approach
+                # to D7.2. Keep its single 45-degree bend through cleanup.
+                ("NODE_B", "F.Cu", (139.4375, 103.3), (139.4375, 105.4375)),
+            ),
+            ("LINE_D", (157.4, 120.2)): (("LINE_D", "B.Cu", (156.5, 120.2), (156.45, 120.25)),),
+        },
+    )
+    if slid or squared or stabilized or shifted:
         _save_exact(pcb, path)
     return slid, squared
 

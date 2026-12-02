@@ -2,7 +2,7 @@
   "changed_layer_inventory": [],
   "context_sha256": {
     "charlieplex_3x3_routed.kicad_dru": "b995a131e858fc9f81150ce3eab2b8da1a1403e59a66f6d6d69dac52826f5191",
-    "charlieplex_3x3_routed.kicad_pcb": "11fe959d49c547439c0bd92cdfe00d63c35fb22166f1d6026284049fde673f63",
+    "charlieplex_3x3_routed.kicad_pcb": "c0d7b6fe5bb9d0b469c1a62daf34dae3d536da0c1814892223e2f7aec980a118",
     "charlieplex_3x3_routed.kicad_pro": "5ea235d2344128ba7d00b691dc988b000f7ab4da9e0853ebce3eef4b4f765f32"
   },
   "deltas_mm2": {},
@@ -10,13 +10,13 @@
   "refill_returncode": 0,
   "refilled_areas_mm2": {},
   "refilled_pcb": "output/readiness/fill-refilled/charlieplex_3x3_routed.kicad_pcb",
-  "refilled_sha256": "11fe959d49c547439c0bd92cdfe00d63c35fb22166f1d6026284049fde673f63",
+  "refilled_sha256": "c0d7b6fe5bb9d0b469c1a62daf34dae3d536da0c1814892223e2f7aec980a118",
   "rule_sources": {
     "charlieplex_3x3_routed.kicad_dru": "output/charlieplex_3x3_routed.kicad_dru",
     "charlieplex_3x3_routed.kicad_pro": "output/charlieplex_3x3_routed.kicad_pro"
   },
   "saved_areas_mm2": {},
   "saved_pcb": "output/readiness/fill-saved/charlieplex_3x3_routed.kicad_pcb",
-  "saved_sha256": "11fe959d49c547439c0bd92cdfe00d63c35fb22166f1d6026284049fde673f63",
+  "saved_sha256": "c0d7b6fe5bb9d0b469c1a62daf34dae3d536da0c1814892223e2f7aec980a118",
   "tolerance_mm2": 0.01
 }
