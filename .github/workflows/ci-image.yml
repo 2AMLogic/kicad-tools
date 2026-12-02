@@ -3,8 +3,8 @@ name: CI image
 # Builds and publishes the derived container image for ci.yml's KiCad container
 # jobs (Issue #11383, stage 1 of #11377): docker/ci/Dockerfile is the digest-
 # pinned kicad/kicad image with the per-job apt packages, uv and actionlint
-# baked in. Nothing consumes it yet; stage 2 points ci.yml's `kicad_pin` bridge
-# at the published digest. Publish-then-adopt sequence:
+# baked in. ci.yml's `kicad_pin` bridge gives container jobs the verified
+# digest. For the publish-then-adopt sequence, see
 # docs/contributing/kicad-image-pin.md.
 #
 # Image and tag. ghcr.io/2amlogic/kicad-tools-ci:<base12>-<recipe12>, where
@@ -17,14 +17,11 @@ name: CI image
 # the `meta` job reads it from that file.
 #
 # Publish versus build-only (tests/test_ci_image_workflow.py pins this split):
-#   - pull_request: the `build` job builds the image and nothing else. It is
-#     the only job on that event, it holds `contents: read` and it never logs
-#     in to GHCR, so a fork PR cannot push.
-#   - push to main, and workflow_dispatch on main: `publish` builds and pushes.
-#     It is the only job granted `packages: write`, and its `if:` excludes
-#     pull_request, so the write token is never minted on a PR run.
-#     pull_request_target is not a trigger (it would hand a fork PR write
-#     permission).
+#   - pull_request: `meta` resolves the inputs and `build` tests the recipe.
+#     Both jobs use read-only permissions.
+#   - push to main, or a maintainer's workflow_dispatch on a repository
+#     branch: `publish` verifies the image and reports its digest. This is the
+#     only job granted `packages: write`.
 
 on:
   push:
@@ -121,11 +118,13 @@ jobs:
             BASE_DIGEST=${{ needs.meta.outputs.base_digest }}
             RECIPE_SHA256=${{ needs.meta.outputs.recipe }}
 
-  # Main: build, push, then verify what the registry actually holds.
+  # A maintainer can publish a proposed pin from its bump branch before merge.
   publish:
     name: Build and publish
     needs: meta
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+    if: >-
+      (github.event_name == 'push' && github.ref == 'refs/heads/main') ||
+      (github.event_name == 'workflow_dispatch' && github.ref_type == 'branch')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -209,5 +208,12 @@ jobs:
             echo ""
             echo "\$ docker run --rm ${pinned} actionlint -version"
             docker run --rm "$pinned" actionlint -version
+            echo '```'
+            echo ''
+            echo '```text'
+            printf 'Ref: %s\nCommit: %s\n' "$GITHUB_REF" "$GITHUB_SHA"
+            echo '```'
+            echo '```yaml'
+            printf 'KICAD_CI_IMAGE: %s\n' "$pinned"
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
