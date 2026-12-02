@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import shutil
 from pathlib import Path
 
@@ -99,7 +100,8 @@ def test_bypass_ground_via_moves_only_with_its_unbranched_front_tail(tmp_path, p
 
     path = tmp_path / "ground.kicad_pcb"
     pcb = PCB.create(60, 40)
-    pcb.add_net("GND")
+    for net in ("GND", "/USER_LED", "/OSC_IN"):
+        pcb.add_net(net)
     old_via = (21.7, 18.25)
     pcb.add_via(*old_via, size=0.3, drill=0.15, net="GND")
     pcb.add_trace((23.3, 17.1), old_via, waypoints=[(23.3, 18.25)], width=0.2, net="GND")
@@ -133,6 +135,38 @@ def repaired(tmp_path):
     ]:
         shutil.copy2(BOARD / "output" / name, tmp_path / name)
     return tmp_path / "stm32_devboard_routed.kicad_pcb"
+
+
+def test_pre_reissue_pad_identity_is_refused(process, repaired):
+    # The old netlist had bare root labels and no nets on the no-connect pads.
+    legacy = re.sub(r'(\(net \d+ ")/', r"\1", repaired.read_text())
+    legacy = re.sub(r'\(net \d+ "unconnected-[^"]+"\)', "", legacy)
+    repaired.write_text(legacy)
+    assert process.physical_fingerprint(repaired) == (
+        "a8d82db272ea0b7a560e939e8bd26318bf63bec11f63e8fa65c099b02f0e75f5"
+    )
+    with pytest.raises(ValueError, match="physical design changed"):
+        process.repair(repaired)
+    assert repaired.read_text() == legacy
+    with pytest.raises(ValueError, match="physical design changed"):
+        process.validate_process(repaired, check_native=False)
+    assert not _recipe().paid_process_route_is_complete(repaired)
+
+
+@pytest.mark.parametrize(
+    ("repair", "signal"),
+    [
+        ("repair_bypass_mask_escapes", "USER_LED"),
+        ("repair_reviewed_routes", "BOOT0"),
+        ("trim_obsolete_nrst_tail", "NRST"),
+    ],
+)
+def test_signal_repairs_require_qualified_net(process, repaired, repair, signal):
+    bare = repaired.read_text().replace(f'"/{signal}"', f'"{signal}"')
+    repaired.write_text(bare)
+    with pytest.raises(ValueError, match=f"/{signal}"):
+        getattr(process, repair)(repaired)
+    assert repaired.read_text() == bare
 
 
 def test_actual_regulator_pinout_and_schematic_agree():
