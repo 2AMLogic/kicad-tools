@@ -1753,6 +1753,54 @@ PCB_WITH_PAD_PAD_VIOLATION = """(kicad_pcb
 class TestPadClearanceRepair:
     """Tests for pad-segment and pad-via clearance repair."""
 
+    @pytest.mark.parametrize(
+        ("drill_offset", "track_y", "copper_y"),
+        [("(offset 0.4 0)", 98.35, 99.6), ("", 98.75, 100.0)],
+        ids=["offset", "centered"],
+    )
+    def test_through_hole_pad_segment_clearance(self, tmp_path, drill_offset, track_y, copper_y):
+        from kicad_tools.sexp import parse_file
+
+        pcb = tmp_path / "pad.kicad_pcb"
+        pcb.write_text(f"""(kicad_pcb (version 20240108) (generator "test")
+          (net 1 "GND") (net 2 "SIG")
+          (footprint "test:J1" (layer "F.Cu") (at 105 100)
+            (pad "1" thru_hole circle (at 0 0 90) (size 2 2) (drill 0.6 {drill_offset})
+              (layers "*.Cu" "*.Mask") (net 1 "GND")))
+          (segment (start 102 {track_y}) (end 108 {track_y}) (width 0.2) (layer "F.Cu") (net 2)))
+""")
+        report = parse_text_report(f"""** Drc report for pad.kicad_pcb **
+** Found 1 DRC violations **
+[clearance]: Clearance violation (netclass 'Default' clearance 0.2000 mm; actual 0.1500 mm)
+    Rule: netclass 'Default'; error
+    @(105 mm, 100 mm): Pad 1 [GND] of J1 on F.Cu
+    @(102 mm, {track_y} mm): Track [SIG] on F.Cu
+""")
+        repairer = ClearanceRepairer(pcb)
+        (violation,) = report.violations
+        pad, track = repairer._resolve_pair(violation)
+        assert pad is not None and track is not None
+        assert repairer._measure(pad, track) == pytest.approx(0.15)
+        assert repairer._extract_obstacle_info(violation, margin=0.01) == pytest.approx(
+            (105, copper_y, 1.0)
+        )
+
+        result = repairer.repair_from_report(report)
+        assert result.repaired == 1
+        repairer.save()
+
+        saved = parse_file(pcb)
+        footprint = saved["footprint"]
+        assert footprint["at"].get_atoms() == [105, 100]
+        assert footprint["pad"]["at"].get_atoms() == [0, 0, 90]
+        segment = saved["segment"]
+        start_x, start_y = segment["start"].get_atoms()
+        end_x, end_y = segment["end"].get_atoms()
+        assert start_x < 105 < end_x
+        assert start_y == end_y < track_y
+        # The circle's nearest edge lies one pad radius above its copper center.
+        assert copper_y - 1.0 - start_y - segment["width"].get_first_atom() / 2 >= 0.20
+
     def test_violation_type_from_string_pad_segment(self):
         """ViolationType.from_string should parse clearance_pad_segment."""
         assert (
