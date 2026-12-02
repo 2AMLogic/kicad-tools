@@ -51,6 +51,49 @@ def process():
 
 
 @pytest.mark.parametrize("back_track", [False, True])
+def test_reviewed_ground_bond_preserves_a_back_layer_branch(tmp_path, process, back_track):
+    from kicad_tools.schema.pcb import PCB
+
+    path = tmp_path / "vss.kicad_pcb"
+    doc = parse_file(BOARD / "output/stm32_devboard_routed.kicad_pcb")
+    pcb = PCB(doc)
+    old, new = (28.08, 22.75), (28.08, 23.25)  # U2.8 on the two seed-42 variants.
+    via = next(v for v in pcb.vias if v.net_name == "GND" and v.position == pytest.approx(new))
+
+    def is_tail(segment):
+        ends = {tuple(round(coord, 6) for coord in p) for p in (segment.start, segment.end)}
+        return segment.net_name == "GND" and segment.layer == "F.Cu" and ends == {old, new}
+
+    tail = next(s for s in pcb.segments if is_tail(s))
+    nodes = {
+        n.find_child("uuid").get_string(0): n
+        for kind in ("via", "segment")
+        for n in doc.find_children(kind)
+    }
+    doc.remove(nodes[tail.uuid])
+    ox, oy = pcb.board_origin
+    at = nodes[via.uuid].find_child("at")
+    at.set_atom(0, ox + old[0])
+    at.set_atom(1, oy + old[1])
+    if back_track:
+        pcb.add_trace(old, (28.28, 22.95), width=0.2, layer="B.Cu", net="GND")
+    path.write_text(serialize_sexp(doc))
+    before = path.read_bytes()
+    if back_track:
+        with pytest.raises(ValueError, match="disconnect track"):
+            process.repair_reviewed_routes(path)
+        assert path.read_bytes() == before
+    else:
+        process.repair_reviewed_routes(path)
+        fixed = PCB.load(path)
+        assert next(v for v in fixed.vias if v.uuid == via.uuid).position == pytest.approx(new)
+        assert any(is_tail(s) for s in fixed.segments)
+        repaired = path.read_bytes()
+        process.repair_reviewed_routes(path)
+        assert path.read_bytes() == repaired
+
+
+@pytest.mark.parametrize("back_track", [False, True])
 def test_bypass_ground_via_moves_only_with_its_unbranched_front_tail(tmp_path, process, back_track):
     from kicad_tools.schema.pcb import PCB
 
@@ -153,14 +196,14 @@ def test_inset_route_c11_via_repair_clears_land_and_keeps_both_layer_tails(
     doc.add(
         parse_string(
             '(via (at 143.2 83.25) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") '
-            '(tenting (front yes) (back yes)) (net "OSC_OUT"))'
+            '(tenting (front yes) (back yes)) (net "/OSC_OUT"))'
         )
     )
     for layer in ("F.Cu", "B.Cu"):
         doc.add(
             parse_string(
                 "(segment (start 143.2 83.25) (end 143.3 83.15) "
-                f'(width 0.2) (layer "{layer}") (net "OSC_OUT"))'
+                f'(width 0.2) (layer "{layer}") (net "/OSC_OUT"))'
             )
         )
     repaired.write_text(serialize_sexp(doc))
@@ -176,7 +219,7 @@ def test_inset_route_c11_via_repair_clears_land_and_keeps_both_layer_tails(
         if math.dist(s.start, (24.7, 15.75)) < 1e-6 and math.dist(s.end, (24.8, 15.75)) < 1e-6
     ]
     assert {s.layer for s in tails} == {"F.Cu", "B.Cu"}
-    assert all(s.net_name == "OSC_OUT" for s in tails)
+    assert all(s.net_name == "/OSC_OUT" for s in tails)
     assert process.repair(repaired) == 0
 
 
@@ -247,7 +290,7 @@ def test_obsolete_back_escape_trim_requires_free_endpoint(process, repaired, bon
     ):
         doc.add(
             parse_string(
-                f'(segment (start {start}) (end {end}) (width {width}) (layer "B.Cu") (net "NRST"))'
+                f'(segment (start {start}) (end {end}) (width {width}) (layer "B.Cu") (net "/NRST"))'
             )
         )
     # Terminals for the run so only the tail's pad end can dangle: the
@@ -257,13 +300,13 @@ def test_obsolete_back_escape_trim_requires_free_endpoint(process, repaired, bon
     doc.add(
         parse_string(
             '(via (at 147.15 89.75) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") '
-            '(tenting (front yes) (back yes)) (net "NRST"))'
+            '(tenting (front yes) (back yes)) (net "/NRST"))'
         )
     )
     doc.add(
         parse_string(
             '(via (at 153.2 93.8) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") '
-            '(tenting (front yes) (back yes)) (net "NRST"))'
+            '(tenting (front yes) (back yes)) (net "/NRST"))'
         )
     )
     # Linux router variant retains this B.Cu copy of the SMT pad escape.
@@ -271,7 +314,7 @@ def test_obsolete_back_escape_trim_requires_free_endpoint(process, repaired, bon
     doc.add(
         parse_string(
             f"(segment (start 145.3375 89.75) (end 145.8375 89.75) "
-            f'(width 0.15) (layer "B.Cu") (net "NRST") (uuid "{tail_id}"))'
+            f'(width 0.15) (layer "B.Cu") (net "/NRST") (uuid "{tail_id}"))'
         )
     )
     if bonded:
@@ -280,19 +323,21 @@ def test_obsolete_back_escape_trim_requires_free_endpoint(process, repaired, bon
         doc.add(
             parse_string(
                 "(segment (start 145.3375 89.75) (end 149.8875 93.8) "
-                '(width 0.15) (layer "B.Cu") (net "NRST") '
+                '(width 0.15) (layer "B.Cu") (net "/NRST") '
                 '(uuid "00000000-0000-4000-8000-000000005045"))'
             )
         )
     repaired.write_text(serialize_sexp(doc))
     before = process.validate_process(repaired)
     findings = DanglingCopperRule().check(before, process.process_rules()).violations
-    assert any(v.rule_id == "track_dangling" and "NRST" in v.nets for v in findings) == (not bonded)
+    assert any(v.rule_id == "track_dangling" and "/NRST" in v.nets for v in findings) == (
+        not bonded
+    )
     assert process.trim_obsolete_nrst_tail(repaired) == (0 if bonded else 1)
     after = process.validate_process(repaired)
     assert any(s.uuid == tail_id for s in after.segments) == bonded
     assert not any(
-        v.rule_id == "track_dangling" and "NRST" in v.nets
+        v.rule_id == "track_dangling" and "/NRST" in v.nets
         for v in DanglingCopperRule().check(after, process.process_rules()).violations
     )
     assert process.trim_obsolete_nrst_tail(repaired) == 0
@@ -316,14 +361,14 @@ def test_c10_drill_repair_keeps_both_layer_connections(process, repaired, monkey
     doc.add(
         parse_string(
             '(via (at 136.45 82.70) (size 0.6) (drill 0.15) (layers "F.Cu" "B.Cu") '
-            '(tenting (front yes) (back yes)) (net "OSC_IN"))'
+            '(tenting (front yes) (back yes)) (net "/OSC_IN"))'
         )
     )
     for layer in ("F.Cu", "B.Cu"):
         doc.add(
             parse_string(
                 f"(segment (start 136.45 82.70) (end 136.45 83.0) "
-                f'(width 0.2) (layer "{layer}") (net "OSC_IN"))'
+                f'(width 0.2) (layer "{layer}") (net "/OSC_IN"))'
             )
         )
     repaired.write_text(serialize_sexp(doc))
@@ -337,6 +382,7 @@ def test_c10_drill_repair_keeps_both_layer_connections(process, repaired, monkey
         if math.dist(s.start, (17.95, 15.20)) < 1e-6 and math.dist(s.end, (17.95, 15.15)) < 1e-6
     ]
     assert {s.layer for s in tails} == {"F.Cu", "B.Cu"}
+    assert all(s.net_name == "/OSC_IN" for s in tails)
     assert process.repair(repaired) == 0
 
 
@@ -379,6 +425,18 @@ def test_ground_stitch_trim_preserves_required_connections(process, tmp_path, al
         assert path.read_bytes() == before
 
 
+def _cut_oscillator_route(doc):
+    net_name = net_names(doc)
+    cut = [
+        node
+        for node in doc.children
+        if node.name in ("segment", "arc") and net_name(node.find_child("net")) == "/OSC_OUT"
+    ]
+    assert cut, "the open-circuit control needs routed oscillator copper"
+    for node in cut:
+        doc.children.remove(node)
+
+
 @pytest.mark.parametrize("disconnect", [False, True])
 def test_changed_escape_requires_complete_physical_net(process, repaired, disconnect, monkeypatch):
     # The fresh route connects U2.6 through its own outside-pad copper and
@@ -388,17 +446,8 @@ def test_changed_escape_requires_complete_physical_net(process, repaired, discon
     monkeypatch.setattr(process, "MOVES", [move for move in process.MOVES if move[0] == "U2.6"])
     monkeypatch.setattr(process, "trim_obsolete_nrst_tail", lambda _: 0)
     doc = parse_file(repaired)
-    net_name = net_names(doc)
     if disconnect:
-        doc.children = [
-            n
-            for n in doc.children
-            if not (
-                n.name in ("segment", "arc")
-                and n.find_child("net")
-                and net_name(n.find_child("net")) == "OSC_OUT"
-            )
-        ]
+        _cut_oscillator_route(doc)
     repaired.write_text(serialize_sexp(doc))
     before = repaired.read_bytes()
     if disconnect:
@@ -416,17 +465,8 @@ def test_paid_route_gate_checks_actual_copper_and_process(repaired, fault):
     recipe = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(recipe)
     doc = parse_file(repaired)
-    net_name = net_names(doc)
     if fault == "open":
-        doc.children = [
-            n
-            for n in doc.children
-            if not (
-                n.name in ("segment", "arc")
-                and n.find_child("net")
-                and net_name(n.find_child("net")) == "OSC_OUT"
-            )
-        ]
+        _cut_oscillator_route(doc)
     elif fault == "wrong_stack":
         from kicad_tools.sexp import parse_string
 
@@ -523,7 +563,7 @@ def test_offpad_search_finds_legal_alternative(process, isolated_offpad_geometry
     pcb, via = isolated_offpad_geometry
     preferred = (36.55, 19.75)
     assert process.select_offpad_position(pcb, via, "U2.35", preferred, layers) == preferred
-    foreign = next(number for number, net in pcb.nets.items() if net.name == "SWCLK")
+    foreign = next(number for number, net in pcb.nets.items() if net.name == "/SWCLK")
     pcb.segments.append(
         Segment(
             start=(36.15, 19.55), end=(36.95, 19.55), width=0.2, layer="B.Cu", net_number=foreign
@@ -577,7 +617,7 @@ def test_alternative_repair_is_idempotent_before_refill(
     pcb._sexp.add(
         parse_string(
             "(segment (start 154.65 87.05) (end 155.45 87.05) "
-            '(width 0.2) (layer "B.Cu") (net "SWCLK"))'
+            '(width 0.2) (layer "B.Cu") (net "/SWCLK"))'
         )
     )
     repaired.write_text(serialize_sexp(pcb._sexp))
@@ -592,7 +632,7 @@ def test_offpad_search_continues_after_first_alternative_keepout(process, isolat
 
     pcb, via = isolated_offpad_geometry
     preferred = (36.55, 19.75)
-    foreign = next(number for number, net in pcb.nets.items() if net.name == "SWCLK")
+    foreign = next(number for number, net in pcb.nets.items() if net.name == "/SWCLK")
     pcb.segments.append(
         Segment(
             start=(36.15, 19.55), end=(36.95, 19.55), width=0.2, layer="B.Cu", net_number=foreign
