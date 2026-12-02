@@ -1,7 +1,9 @@
 """Independent native-export comparisons and fail-closed Gerber controls."""
 
+import hashlib
 import math
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
@@ -290,6 +292,83 @@ def test_unsupported_native_stream_invalidates_complete_layer(tmp_path, monkeypa
     assert "F.Mask" not in result.layers
     assert any(d["feature"] == "F.Mask" for d in result.unsupported)
     assert "B.Mask" in result.layers  # Partial evidence is explicit; never called complete.
+
+
+# The pinned image stamps the plot time into every Gerber twice: the X2 file
+# attribute and the G04 comment under the format line. Exact forms observed
+# from kicad/kicad 10.0.6 (#11430).
+KICAD_PLOT_HEADER = (
+    "%TF.GenerationSoftware,KiCad,Pcbnew,10.0.6*%\n"
+    "%TF.CreationDate,{iso}*%\n"
+    "%FSLAX46Y46*%\n"
+    "G04 Gerber Fmt 4.6, Leading zero omitted, Abs format (unit mm)*\n"
+    "G04 Created by KiCad (PCBNEW 10.0.6) date {flat}*\n"
+    "%MOMM*%\n%LPD*%\nG01*\n"
+)
+FIRST_PLOT = datetime(2026, 12, 1, 21, 38, 6, tzinfo=timezone.utc)
+LATER_PLOT = datetime(2026, 12, 1, 23, 59, 59, tzinfo=timezone.utc)
+
+
+def _export_at_plot_time(tmp_path, monkeypatch, *, plot_time, fcu_aperture="1"):
+    """Export against a synthetic kicad-cli that stamps *plot_time* into every film."""
+    import subprocess
+
+    import kicad_tools.validate.mask_export_geometry as module
+
+    path = _board(tmp_path / "input.kicad_pcb", NATIVE_CASES["merged"])
+    artifact = tmp_path / f"artifact-{plot_time.strftime('%H%M%S')}-{fcu_aperture}"
+    header = KICAD_PLOT_HEADER.format(
+        iso=plot_time.isoformat(), flat=plot_time.strftime("%Y-%m-%d %H:%M:%S")
+    )
+
+    def run(command, **kwargs):
+        if command[-1] == "--version":
+            return subprocess.CompletedProcess(command, 0, "10.0.6\n", "")
+        destination = Path(command[command.index("-o") + 1])
+        destination.mkdir()
+        for layer in module.LAYERS:
+            aperture = fcu_aperture if layer == "F.Cu" else "1"
+            (destination / f"input-{layer.replace('.', '_')}.gbr").write_text(
+                header + f"%ADD10C,{aperture}*%D10*X0Y0D03*M02*"
+            )
+        return subprocess.CompletedProcess(command, 0, "", "")
+
+    monkeypatch.setattr(module.subprocess, "run", run)
+    result = module.inspect_exported_mask_geometry(
+        path, native_command=["fake-kicad-cli"], artifact_dir=artifact
+    )
+    return result, artifact
+
+
+def _film(artifact, layer):
+    return (artifact / f"input-{layer.replace('.', '_')}.gbr").read_bytes()
+
+
+def test_gerber_sha256_ignores_plot_time(tmp_path, monkeypatch):
+    first, first_art = _export_at_plot_time(tmp_path, monkeypatch, plot_time=FIRST_PLOT)
+    second, second_art = _export_at_plot_time(tmp_path, monkeypatch, plot_time=LATER_PLOT)
+    assert first.complete and second.complete, (first.unsupported, second.unsupported)
+    assert first.gerber_sha256 == second.gerber_sha256
+    assert {k: v.wkt for k, v in first.layers.items()} == {
+        k: v.wkt for k, v in second.layers.items()
+    }
+    for layer in ("F.Mask", "B.Mask", "F.Cu", "B.Cu"):
+        saved = _film(first_art, layer)
+        # The recorded digest describes the saved film, plot stamps normalised.
+        assert hashlib.sha256(saved).hexdigest() == first.gerber_sha256[layer]
+        assert saved == _film(second_art, layer)
+        assert b"%TF.CreationDate,1970-01-01T00:00:00+00:00*%" in saved
+        assert b"G04 Created by KiCad (PCBNEW 10.0.6) date 1970-01-01 00:00:00*" in saved
+        assert b"2026-12-01" not in saved
+
+
+def test_gerber_sha256_still_tracks_artwork_change(tmp_path, monkeypatch):
+    before, _ = _export_at_plot_time(tmp_path, monkeypatch, plot_time=FIRST_PLOT)
+    after, _ = _export_at_plot_time(tmp_path, monkeypatch, plot_time=LATER_PLOT, fcu_aperture="2")
+    assert before.complete and after.complete
+    assert after.gerber_sha256["F.Cu"] != before.gerber_sha256["F.Cu"]
+    for layer in ("F.Mask", "B.Mask", "B.Cu"):
+        assert after.gerber_sha256[layer] == before.gerber_sha256[layer]
 
 
 # The wxWidgets single-instance warning KiCad prints when two kicad-cli

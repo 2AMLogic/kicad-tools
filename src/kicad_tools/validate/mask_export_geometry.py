@@ -148,6 +148,37 @@ def _sha(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+# kicad-cli stamps the wall-clock plot time into every Gerber twice: the X2
+# file attribute ``%TF.CreationDate,<iso>*%`` and the ``G04 Created by KiCad
+# (PCBNEW <version>) date <flat>*`` comment under the format line. Both are
+# rewritten to one fixed instant before a film is hashed, parsed or saved, so
+# ``gerber_sha256`` is a pure function of the plotted artwork and the
+# toolchain, never of when the plot ran (#11430): committed evidence then
+# re-verifies byte for byte, and a saved film's bytes still match the digest
+# recorded for it. A constant rather than ``SOURCE_DATE_EPOCH`` -- evidence
+# hashed on two hosts must agree whatever each environment holds. The
+# manufacturing exporter applies the same two rewrites with its own epoch
+# (``export.gerber._normalize_gerber_timestamps``).
+_PLOT_TIME_ISO = b"1970-01-01T00:00:00+00:00"
+_PLOT_TIME_FLAT = b"1970-01-01 00:00:00"
+_PLOT_TIME_STAMPS: tuple[tuple[re.Pattern[bytes], bytes], ...] = (
+    (re.compile(rb"%TF\.CreationDate,[^*]*\*"), b"%TF.CreationDate," + _PLOT_TIME_ISO + b"*"),
+    (
+        re.compile(
+            rb"(G04 Created by KiCad \(PCBNEW [^)]*\) date )\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}"
+        ),
+        rb"\g<1>" + _PLOT_TIME_FLAT,
+    ),
+)
+
+
+def _normalize_plot_time(content: bytes) -> bytes:
+    """Rewrite kicad-cli's plot-time stamps to one fixed instant (#11430)."""
+    for pattern, replacement in _PLOT_TIME_STAMPS:
+        content = pattern.sub(replacement, content)
+    return content
+
+
 def _inventory(tree):
     result = []
     object_tags = {
@@ -268,7 +299,9 @@ def inspect_exported_mask_geometry(
 
     ``native_command`` may be an executable or a pinned container invocation;
     the latter must mount the temporary directory at the same absolute path.
-    ``artifact_dir`` retains exact native outputs and the source-bound manifest.
+    ``artifact_dir`` retains the native outputs with their plot-time stamps
+    normalised to a fixed instant (the exact bytes ``gerber_sha256`` records)
+    and the source-bound manifest.
     No zone refill, source write, manufacturer policy or exposure waiver occurs.
     """
     from kicad_tools.cli.kicad_toolchain import is_docker_shim, portable_native_command
@@ -516,7 +549,7 @@ def inspect_exported_mask_geometry(
                     }
                 )
                 continue
-            content = files[0].read_bytes()
+            content = _normalize_plot_time(files[0].read_bytes())
             snapshot.gerber_sha256[layer] = _sha(content)
             try:
                 snapshot.layers[layer] = parse_gerber_geometry(content.decode()).geometry
