@@ -126,7 +126,7 @@ def move_user_led_corner(board, new_corner):
     doc = parse_file(board)
     pcb = PCB(doc)
     ox, oy = pcb.board_origin
-    tracks = {s.uuid for s in pcb.segments if s.net_name == "USER_LED" and s.layer == "F.Cu"}
+    tracks = {s.uuid for s in pcb.segments if s.net_name == "/USER_LED" and s.layer == "F.Cu"}
     moved = 0
     for node in doc.find_children("segment"):
         if node.find_child("uuid").get_string(0) not in tracks:
@@ -279,6 +279,17 @@ def test_export_blocks_alternate_trace_under_the_u2_mask(monkeypatch, board):
         load_recipe().generate_manufacturing(board, board.parent)
     assert board.read_bytes() == before
     assert archive.read_bytes() == b"previous manufacturing package"
+    assert not (board.parent / "manufacturing").exists()
+
+
+def test_export_rejects_the_seed_42_boot0_pass_through(board):
+    from kicad_tools.schema.pcb import PCB
+
+    pcb = PCB.load(board)
+    pcb.add_trace((30.3, 18.65), (33.65, 22), width=0.2, layer="F.Cu", net="/BOOT0")
+    pcb.save(board)
+    with pytest.raises(ValueError, match=r"U2/44.*BOOT0"):
+        load_recipe().generate_manufacturing(board, board.parent)
     assert not (board.parent / "manufacturing").exists()
 
 

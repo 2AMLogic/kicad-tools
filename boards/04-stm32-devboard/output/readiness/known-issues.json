@@ -51,6 +51,13 @@
         {
           "rule": "dimension_annular_ring",
           "at": [
+            140.8,
+            83.45
+          ]
+        },
+        {
+          "rule": "dimension_annular_ring",
+          "at": [
             141.0,
             85.45
           ]
@@ -58,15 +65,8 @@
         {
           "rule": "dimension_annular_ring",
           "at": [
-            141.8,
-            85.65
-          ]
-        },
-        {
-          "rule": "dimension_annular_ring",
-          "at": [
             145.65,
-            83.1
+            83.25
           ]
         },
         {
@@ -128,7 +128,7 @@
         {
           "rule": "dimension_annular_ring",
           "at": [
-            175.05,
+            174.7,
             96.35
           ]
         },
@@ -177,6 +177,13 @@
         {
           "rule": "dimension_via_diameter",
           "at": [
+            140.8,
+            83.45
+          ]
+        },
+        {
+          "rule": "dimension_via_diameter",
+          "at": [
             141.0,
             85.45
           ]
@@ -184,15 +191,8 @@
         {
           "rule": "dimension_via_diameter",
           "at": [
-            141.8,
-            85.65
-          ]
-        },
-        {
-          "rule": "dimension_via_diameter",
-          "at": [
             145.65,
-            83.1
+            83.25
           ]
         },
         {
@@ -254,7 +254,7 @@
         {
           "rule": "dimension_via_diameter",
           "at": [
-            175.05,
+            174.7,
             96.35
           ]
         },
@@ -298,6 +298,13 @@
           "at": [
             139.0,
             84.65
+          ]
+        },
+        {
+          "rule": "dimension_via_drill",
+          "at": [
+            140.8,
+            83.45
           ]
         },
         {
@@ -317,13 +324,6 @@
         {
           "rule": "dimension_via_drill",
           "at": [
-            141.8,
-            85.65
-          ]
-        },
-        {
-          "rule": "dimension_via_drill",
-          "at": [
             143.9,
             90.05
           ]
@@ -332,7 +332,7 @@
           "rule": "dimension_via_drill",
           "at": [
             145.65,
-            83.1
+            83.25
           ]
         },
         {
@@ -464,7 +464,7 @@
         {
           "rule": "dimension_via_drill",
           "at": [
-            175.05,
+            174.7,
             96.35
           ]
         },
