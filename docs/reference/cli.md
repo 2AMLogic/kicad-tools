@@ -255,6 +255,7 @@ kct pcb <subcommand> <pcb_file> [options]
 | `model-audit` | Classify every footprint's 3D model coverage (`resolved`, `embedded`, `dangling`, `no_ref`, `unresolved_var`, `hidden_only`, `lcsc_cache_miss`, `lcsc_content_changed`, `placeholder`, `exempt`); `--env host\|pinned`, `--model-dir DIR`, `--format json`. A report: exits 0 regardless of coverage (see [3D model coverage](../guides/lcsc-3d-models.md#3d-model-coverage-audit)) |
 | `diff` | Geometric diff of two boards: which tracks, vias, pads, zones and outline changed (see below) |
 | `reinforce` | Place same-net PTH buttress-wire anchors on a routed net: by default two per single-layer wire leg, at its ends (see below) |
+| `protective-bond` | Check a declared pad pair for copper continuity and dependence on individual plated barrels |
 | `prune` | Remove redundant copper (branches, loops) and snap off-centre ends onto same-net via/pad centres; with a current-paths sidecar it also breaks declared loops so `reinforce` can anchor the run (see below) |
 
 **`move-footprint --map` and the `side` key.** A batch entry takes `x`, `y`,
@@ -310,6 +311,34 @@ kct pcb add-zone board.kicad_pcb --net GND --layer B.Cu     # modifies board.kic
 kct pcb add-zone board.kicad_pcb --net +3.3V --layer In2.Cu # accumulates onto the GND zone
 kct pcb add-zone board.kicad_pcb --net GND --layer B.Cu -o with_zones.kicad_pcb  # side file
 ```
+
+#### `kct pcb protective-bond`
+
+Declare the board, net and two physical pads on the command line. For example,
+to check the protective-earth bond from the source connector to the controller,
+run
+
+```bash
+kct pcb protective-bond bench.kicad_pcb --net /PE --source J13.1 --sink J1.1 --format json
+```
+
+Each `REF.PAD` must identify a unique physical pad on the named net. A plated
+terminal can be contacted on any of its copper lands. The check follows
+same-net tracks, arcs, pad lands and stored zone fills, and tests each barrel
+by severing only its layer transfer. Same-layer contacts through its lands
+survive the cut. Refill the board first if its stored fills are out of date.
+
+| Report field | Meaning |
+|---|---|
+| `continuity` | `connected`, `open`, or `unverified` with a reason, for example an ambiguous pad, missing fill or unsupported land geometry. |
+| `topology` | For a connected pair, `single_layer` lists the continuous faces in `single_layer_routes`. `series_barrel` identifies every barrel whose loss opens this bond. `parallel_transfers` means a transfer is required and the pair survives each individual barrel cut. |
+| `series_barrels` | Via or plated pad, sheet-absolute hole centre in mm, spanned layers, nominal drill dimensions and land dimensions per layer. |
+| `fault_current_withstand` | Always `unverified`. A continuity result supplies no fault waveform or protection data. |
+
+The command defaults to text output. It exits 0 for a connected pair,
+including one with a series barrel, and exits 1 for an open or unverified
+pair. It reads the board without editing it and runs independently of default
+DRC and current-path declarations.
 
 #### `kct pcb diff OLD NEW`
 

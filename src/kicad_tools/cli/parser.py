@@ -3581,6 +3581,16 @@ def _add_pcb_parser(subparsers) -> None:
         "in spaced mode to the end anchors.",
     )
 
+    bond = pcb_subparsers.add_parser(
+        "protective-bond",
+        help="Check copper continuity and series barrels between two protective-bond pads",
+    )
+    bond.add_argument("pcb", help="Path to .kicad_pcb file")
+    bond.add_argument("--net", required=True, help="Exact protective-bond net name")
+    bond.add_argument("--source", required=True, metavar="REF.PAD", help="Source pad")
+    bond.add_argument("--sink", required=True, metavar="REF.PAD", help="Destination pad")
+    add_format_flag(bond)
+
     # pcb current-paths-audit (issue #4980)
     pcb_current_paths_audit = pcb_subparsers.add_parser(
         "current-paths-audit",
