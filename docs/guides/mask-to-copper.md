@@ -173,9 +173,19 @@ the `within_own_pad_failed_condition` field names):
    (#10645): the outer piece of an entry divided exactly on the pad edge has
    no end inside, but is read through its authored continuation — the one
    other same-net straight segment at that joint, of the same width and
-   layer, collinear, with no third segment there — and gets the same
-   allowance when that chain ends inside the pad, its band still measured on
-   its own copper. An outer piece with no such continuation still gets none;
+   layer, collinear, and the only collinear forward piece there — and gets
+   the same allowance when that chain ends inside the pad, its band still
+   measured on its own copper. A same-net sense tap forking from that joint
+   outside the checked mask band does not change this (#11459): the entry is
+   still read through its chain when every other track, arc or via at the
+   joint lies strictly outside the band the opening is measured against —
+   further than the policy's warning clearance (0.15 mm; its clearance when
+   no warning clearance is set) plus `u` from the opening — because such a
+   tap adds no copper anywhere the rule measures, and the tap's copper is
+   never part of the chain. A branch that comes within that band (a tap
+   aimed back at the pad, or one wide enough at the fork to reach it), a
+   joint with two collinear forward pieces, or a fork inside the pad still
+   stops the walk. An outer piece with no such continuation still gets none;
 5. for a via, its authored drill lies wholly outside the opening (a via ring
    touching the pad leaves copper beside the opening).
 
