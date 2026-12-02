@@ -24,7 +24,7 @@ from pathlib import Path
 
 import pytest
 
-from kicad_tools.physics.ampacity import width_for_current
+from kicad_tools.physics.ampacity import via_barrel_current_capacity, width_for_current
 from kicad_tools.router.current_paths import CurrentPathSpec, PathEndpoint
 
 RAIL_WIDTH_MM = 5.5
@@ -234,7 +234,14 @@ def _run_check(pcb: Path, sidecar: Path, tmp_path: Path) -> tuple[int, list[dict
         ]
     )
     data = json.loads(report.read_text())
-    return code, [v for v in data["violations"] if v.get("rule_id") == "path_ampacity"]
+    # Issue #11476: JLCPCB's average hole-wall copper adds one "minimum not
+    # guaranteed" warning per path with a layer change; these tests are about
+    # the tap verdicts, so that unrelated notice is left out.
+    return code, [
+        v
+        for v in data["violations"]
+        if v.get("rule_id") == "path_ampacity" and "is not guaranteed" not in v["message"]
+    ]
 
 
 def _probe(report: dict) -> dict:
@@ -463,11 +470,20 @@ class TestAmpacityCheck:
         sidecar = _write_sidecar(tmp_path / "cp.json", _probe_spec(continuous_a=2.0))
         assert _probe(_run_audit(pcb, sidecar))["branch_proof"]["takeoff"] == [60, 50]
         _, findings = _run_check(pcb, sidecar, tmp_path)
+        # Issue #11476: the barrel is judged at JLCPCB's -0.08 mm lower bore
+        # tolerance and 18 um average wall, so the 0.5 mm plated pad on the
+        # path now falls short of 2 A as well; this test is about the via.
         (via,) = [
-            v for v in findings if "BANK_PROBE" in v["items"] and "changes layer" in v["message"]
+            v
+            for v in findings
+            if "BANK_PROBE" in v["items"]
+            and "changes layer" in v["message"]
+            and "through 1 via(s)" in v["message"]
         ]
         assert via["location"] == [90, 50]
-        assert via["actual_value"] == pytest.approx(1.22, abs=0.01)
+        assert via["actual_value"] == pytest.approx(
+            via_barrel_current_capacity(0.2 - 0.08, plating_mm=0.018), abs=0.01
+        )
         assert via["required_value"] == 2.0
 
     def test_insufficient_arm_is_reported_as_that_arm(self, tmp_path: Path) -> None:
