@@ -64,7 +64,6 @@ from kicad_tools.validate.package_envelope import (
     ModelTransform,
     StepError,
     _is_hidden,
-    _length_unit_scale,
     _ref_of,
     _top_level_fields,
     _xyz,
@@ -177,7 +176,7 @@ class PackageLeadDeclaration:
 
 def package_leads_sidecar_path(pcb_path: Path | str) -> Path:
     board = Path(pcb_path)
-    return board.with_name(board.name + SIDECAR_SUFFIX)
+    return board.with_suffix(SIDECAR_SUFFIX)
 
 
 def _project_relative(label: str, value: Any) -> str:
@@ -298,7 +297,10 @@ def read_package_leads_sidecar(pcb_path: Path | str) -> list[PackageLeadDeclarat
     """The board's declarations, or ``None`` when the board carries no sidecar."""
     path = package_leads_sidecar_path(pcb_path)
     if not path.is_file():
-        return None
+        board = Path(pcb_path)
+        path = board.with_name(board.name + SIDECAR_SUFFIX)
+        if not path.is_file():
+            return None
     try:
         data = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
     except (OSError, ValueError) as exc:
@@ -638,6 +640,9 @@ class _StepData:
     shells: dict[int, list[int]] = field(default_factory=dict)
     solids: dict[int, tuple[str, list[int]]] = field(default_factory=dict)
     reps: dict[int, list[int]] = field(default_factory=dict)
+    rep_context: dict[int, int | None] = field(default_factory=dict)
+    context_units: dict[int, list[int]] = field(default_factory=dict)
+    millimetres: set[int] = field(default_factory=set)
     product_names: dict[int, str] = field(default_factory=dict)
     pdf_product: dict[int, int | None] = field(default_factory=dict)
     pdef_pdf: dict[int, int | None] = field(default_factory=dict)
@@ -754,6 +759,11 @@ def _scan_entity(data: _StepData, entity_id: int, name: str, f: list[str]) -> No
         data.solids[entity_id] = (_unquote(_field(f, 0) or ""), _refs(_field(f, 1)))
     elif name in _REP_TYPES:
         data.reps[entity_id] = _refs(_field(f, 1))
+        data.rep_context[entity_id] = _ref_of(_field(f, 2))
+    elif name == "GLOBAL_UNIT_ASSIGNED_CONTEXT":
+        data.context_units[entity_id] = _refs(f[-1]) if f else []
+    elif name == "SI_UNIT" and [part.strip().upper() for part in f] == [".MILLI.", ".METRE."]:
+        data.millimetres.add(entity_id)
     elif name == "PRODUCT":
         data.product_names[entity_id] = _unquote(_field(f, 1) or _field(f, 0) or "")
     elif name == "PRODUCT_DEFINITION_FORMATION":
@@ -1122,6 +1132,11 @@ def _root_solids(data: _StepData) -> list[tuple[int, np.ndarray, int | None]]:
         if key in visited:
             return
         visited.add(key)
+        context = data.rep_context.get(rep_id)
+        units = data.context_units.get(context, []) if context is not None else []
+        lengths = [unit for unit in units if "LENGTH_UNIT" in data.names.get(unit, ())]
+        if len(lengths) != 1 or lengths[0] not in data.millimetres:
+            raise StepError(f"representation #{rep_id} requires a millimetre length unit")
         for item in data.reps.get(rep_id, []):
             if item in data.solids:
                 out.append((item, to_root, owner))
@@ -1167,13 +1182,12 @@ def load_step_model(path: Path) -> _Model:
         model.problem = "not a STEP file (no ISO-10303 header)"
         return model
     model.description = _header_description(text)
+    data = _scan_step(text)
     try:
-        _length_unit_scale(text)
+        placed = _root_solids(data)
     except StepError as exc:
         model.problem = str(exc)
         return model
-    data = _scan_step(text)
-    placed = _root_solids(data)
     if not placed:
         model.problem = "no solid geometry found"
         return model
@@ -1277,7 +1291,11 @@ def _place_solid(raw: _RawSolid, matrix: np.ndarray) -> _PlacedSolid:
         edges = np.concatenate([np.stack([r, np.roll(r, -1, axis=0)], axis=1) for r in rings])
         edges = edges[np.linalg.norm(edges[:, 1] - edges[:, 0], axis=1) > 1e-12]
         if len(edges):
-            keys = np.sort(np.round(edges, 9).reshape(len(edges), 6), axis=1)
+            # An undirected edge is a pair of vertex IDs. Keep each XYZ triple intact.
+            _, vertex_ids = np.unique(
+                np.round(edges.reshape(-1, 3), 9), axis=0, return_inverse=True
+            )
+            keys = np.sort(vertex_ids.reshape(-1, 2), axis=1)
             _, unique_index = np.unique(keys, axis=0, return_index=True)
             solid.edges = edges[np.sort(unique_index)]
     return solid
@@ -1433,7 +1451,9 @@ def _solid_distance(a: _PlacedSolid, b: _PlacedSolid) -> tuple[float, np.ndarray
         first, second = second, first
     if distance <= _COINCIDENT_TOL:
         return distance, first, second
-    hit = _piercing_point(a.edges, b.faces) or _piercing_point(b.edges, a.faces)
+    hit = _piercing_point(a.edges, b.faces)
+    if hit is None:
+        hit = _piercing_point(b.edges, a.faces)
     if hit is not None:
         return 0.0, hit.copy(), hit.copy()
     for source, target in ((a, b), (b, a)):
@@ -1583,7 +1603,7 @@ def _resolve_model(
                 f"footprint has {len(footprint.models)} visible models and the declaration names none"
             ),
         )
-    if not node.portable:
+    if declared_path is None and not node.portable:
         return None, REASON_NON_PORTABLE_MODEL, f"model {node.raw!r} is not project-relative"
     path = declared_path if declared_path is not None else node.resolved
     if path is None or not path.is_file():

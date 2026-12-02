@@ -17,6 +17,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import re
 from pathlib import Path
 
 import numpy as np
@@ -583,6 +584,30 @@ def test_distance_is_exact_on_face_and_edge_interiors(tmp_path):
 
 
 @pytest.mark.parametrize(
+    ("bounds_a", "bounds_b", "gap"),
+    [
+        ((0, 0, 10, 10, 0, 10), (3, -8, 5, 18, 12.75, 13.75), 2.75),
+        ((-6, -0.9, 6, 0.9, 0, 2), (-0.7, -5.1, 0.7, 5.1, 1, 3), 0.0),
+        ((-0.7, -5.1, 0.7, 5.1, 1, 3), (-6, -0.9, 6, 0.9, 0, 2), 0.0),
+    ],
+    ids=["overlapping-projections", "piercing", "piercing-reversed"],
+)
+def test_edge_geometry_fails_screen_with_exact_witnesses(tmp_path, capsys, bounds_a, bounds_b, gap):
+    boxes = [
+        StepBox(*bounds, (0.5, 0.5, 0.5), ONE_SOLID_PER_PIN[str(i)])
+        for i, bounds in enumerate([bounds_a, bounds_b, (40, 40, 41, 41, 0, 1)], start=1)
+    ]
+    rc, out = _json_run(
+        tmp_path, capsys, board_source(), declaration(ONE_SOLID_PER_PIN), *STANDARD, boxes=boxes
+    )
+    payload = json.loads(out.out)
+    assert rc == 1 and payload["assembly_clearance"]["failing_count"] == 1
+    row = _rows(payload)["1", "2"]
+    assert row["status"] == "fail" and row["air_clearance_mm"] == pytest.approx(gap)
+    assert math.dist(row["point_a_mm"], row["point_b_mm"]) == pytest.approx(gap)
+
+
+@pytest.mark.parametrize(
     ("other", "why"),
     [
         (StepBox(9.0, -0.5, 11.0, 0.5, 0.5, 1.5, (0.5, 0.5, 0.5), "crossing"), "edges cross faces"),
@@ -680,6 +705,42 @@ def test_unmeasurable_terminations_carry_a_reason(tmp_path, capsys, decl, board,
     for row in rows.values():
         assert row["status"] == "unassessed" and row["reason"] == reason
         assert row["air_clearance_mm"] is None and row["pass"] is None
+
+
+def test_conversion_based_length_context_is_unassessed(tmp_path, capsys):
+    pcb, leads = _setup(tmp_path, board_source(), declaration(ONE_SOLID_PER_PIN))
+    step = pcb.parent / "to247_leads.step"
+    text = step.read_text()
+    context = re.search(r"GLOBAL_UNIT_ASSIGNED_CONTEXT\(\((#\d+),", text)
+    assert context is not None
+    mm = context[1]
+    text = text.replace(context[0], "GLOBAL_UNIT_ASSIGNED_CONTEXT((#99002,")
+    mil = (
+        f"#99001=LENGTH_MEASURE_WITH_UNIT(LENGTH_MEASURE(0.0254),{mm});\n"
+        "#99002=(CONVERSION_BASED_UNIT('MIL',#99001) LENGTH_UNIT() NAMED_UNIT(*));\n"
+    )
+    step.write_text(text.replace("DATA;\n", "DATA;\n" + mil))
+    rc = _run(
+        ["creepage", str(pcb), "--package-leads", str(leads), "--min", "2", "--format", "json"]
+    )
+    rows = _rows(json.loads(capsys.readouterr().out))
+    assert rc == 0 and rows
+    for row in rows.values():
+        assert row["reason"] == "model_unreadable" and row["air_clearance_mm"] is None
+        assert "millimetre" in row["detail"]
+
+
+def test_portable_override_uses_library_model_placement(tmp_path, capsys):
+    board = board_source(model="${KICAD10_3DMODEL_DIR}/TO247.step").replace(
+        "(offset (xyz 0 0 0))", "(offset (xyz 0 0 7))"
+    )
+    rc, out = _json_run(tmp_path, capsys, board, declaration(ONE_SOLID_PER_PIN), *STANDARD)
+    payload = json.loads(out.out)
+    assert rc == 1 and payload["assembly_clearance"]["failing_count"] == 2
+    for row in _rows(payload).values():
+        assert row["model"]["path"] == MODEL_REF
+        assert row["air_clearance_mm"] == pytest.approx(LEAD_GAP)
+        assert row["point_a_mm"][2] == row["point_b_mm"][2] == pytest.approx(8.0)
 
 
 def test_unreadable_and_curved_models_are_unassessed(tmp_path, capsys):
@@ -790,9 +851,10 @@ def test_default_run_is_unchanged_without_flag_or_sidecar(tmp_path, capsys):
     assert rc == 0 and "Assembly clearance" not in out
 
 
-def test_sidecar_beside_the_board_activates_the_screen(tmp_path, capsys):
+@pytest.mark.parametrize("name", ["board.package-leads.json", "board.kicad_pcb.package-leads.json"])
+def test_sidecar_beside_the_board_activates_the_screen(tmp_path, capsys, name):
     pcb, leads = _setup(tmp_path, board_source(), declaration(ONE_SOLID_PER_PIN))
-    (tmp_path / "board" / "board.kicad_pcb.package-leads.json").write_text(leads.read_text())
+    (pcb.parent / name).write_text(leads.read_text())
     rc = _run(["creepage", str(pcb), *STANDARD, "--format", "json"])
     payload = json.loads(capsys.readouterr().out)
     assert rc == 1
