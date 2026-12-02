@@ -8,7 +8,7 @@
     "warnings": 45,
     "infos": 106,
     "waived": 0,
-    "rules_checked": 83,
+    "rules_checked": 84,
     "rules_checked_by_rule": {
       "connectivity": 1,
       "copper_sliver": 1,
@@ -41,6 +41,7 @@
       "spec_conformance_dimensions": 1,
       "spec_conformance_layers": 1,
       "spec_conformance_min_trace": 1,
+      "spec_conformance_min_space": 1,
       "spec_conformance_target_fab": 1,
       "mask_to_copper": 1,
       "mask_negative_expansion": 1,
@@ -49,13 +50,12 @@
     "passed": false,
     "stale_waivers": 0,
     "orphan_waivers": 0,
-    "coverage_checked": 45,
+    "coverage_checked": 46,
     "coverage_skipped": 9,
     "coverage_unknown": [
       "mask_multi_segment",
       "mask_negative_expansion",
-      "model_coverage",
-      "spec_conformance"
+      "model_coverage"
     ],
     "coverage_blocking_unknown": [],
     "attach_zone_exemption": "active"
@@ -6218,7 +6218,7 @@
   "meta_checks": {
     "drc": {
       "status": "FAILED",
-      "detail": "83 rules checked, 69 error(s), 45 warning(s)"
+      "detail": "84 rules checked, 69 error(s), 45 warning(s)"
     },
     "erc": {
       "status": "PASSED",
@@ -6529,9 +6529,9 @@
       "blocking": true
     },
     "spec_conformance": {
-      "status": "unknown:unread_spec_keys:requirements.manufacturing.min_space",
-      "state": "unknown",
-      "reason": "unread_spec_keys:requirements.manufacturing.min_space",
+      "status": "checked",
+      "state": "checked",
+      "reason": null,
       "blocking": false
     },
     "thermal_asymmetry": {
