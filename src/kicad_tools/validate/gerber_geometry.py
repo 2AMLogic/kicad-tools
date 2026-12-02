@@ -3,10 +3,11 @@
 Unknown commands reject the complete layer. Geometry is millimetres, board y-down.
 The chord error is a numerical approximation budget, not a manufacturing limit.
 
-Aperture macros are expanded for exactly the subset KiCad 10 emits (%AMRoundRect):
-comment primitives and primitives 1 (circle), 4 (outline) and 20 (vector line),
-with literal, $n and single-binary-`+` field arithmetic; macro lengths scale
-with the units command, and a macro aperture may only be flashed, never drawn.
+Aperture macros are expanded for exactly the subset KiCad 10 emits (%AMRoundRect
+and %AMRotRect): comment primitives and primitives 1 (circle), 4 (outline),
+20 (vector line) and 21 (centre line), with literal, $n and single-binary-`+`
+field arithmetic; macro lengths scale with the units command, and a macro
+aperture may only be flashed, never drawn.
 Any other macro construct rejects the complete layer rather than guessing pad
 geometry.
 """
@@ -77,7 +78,12 @@ def _parse_aperture_macro(name: str, body: str) -> list[_MacroPrimitive]:
         if re.split(r"\s+", token, maxsplit=1)[0] == "0":
             continue  # Comment primitive: carries no geometry.
         fields = token.split(",")
-        if not re.fullmatch(r"[124][0-9]?", fields[0].strip()) or int(fields[0]) not in {1, 4, 20}:
+        if not re.fullmatch(r"[124][0-9]?", fields[0].strip()) or int(fields[0]) not in {
+            1,
+            4,
+            20,
+            21,
+        }:
             raise GerberGeometryError(f"Unsupported macro primitive {fields[0]} in macro {name}")
         code = int(fields[0])
         if len(fields) < 2 or fields[1].strip() not in {"0", "1"}:
@@ -92,7 +98,7 @@ def _parse_aperture_macro(name: str, body: str) -> list[_MacroPrimitive]:
                 )
             base, rotated = 2 * count + 5, 2 * count + 6
         else:
-            base, rotated = (5, 6) if code == 1 else (7, 8)
+            base, rotated = {1: (5, 6), 20: (7, 8), 21: (6, 7)}[code]
         if len(fields) not in {base, rotated}:
             raise GerberGeometryError(
                 f"Unsupported macro primitive {code} parameter count in macro {name}"
@@ -114,6 +120,7 @@ def _expand_aperture_macro(
     Point: Any,
     LineString: Any,
     Polygon: Any,
+    box: Any,
     rotate: Any,
     _buffer: Any,
 ) -> Any:
@@ -124,8 +131,9 @@ def _expand_aperture_macro(
     Shapely callables are passed in by the caller so the module keeps exactly
     one (lazy) import site per shapely module.
 
-    A zero-diameter circle or zero-width vector line contributes no area and is
-    skipped -- KiCad 10 flashes a square-cornered ``roundrect`` land that way
+    A zero-diameter circle, zero-width vector line or zero-width or
+    zero-height centre-line rectangle contributes no area and is skipped --
+    KiCad 10 flashes a square-cornered ``roundrect`` land that way
     (Issue #11060) -- but a negative size still rejects the layer, a skipped
     primitive still has its rotation evaluated, and a macro left with no
     geometry rejects it too.
@@ -154,6 +162,13 @@ def _expand_aperture_macro(
             if len(points) != count + 1 or points[0] != points[-1]:
                 raise GerberGeometryError(f"Open or degenerate macro outline in macro {name}")
             piece = Polygon(points)
+        elif primitive.code == 21:
+            width, height, cx, cy = (length(a) for a in primitive.args)
+            if width < 0 or height < 0:
+                raise GerberGeometryError(f"Nonpositive macro rectangle in macro {name}")
+            if width == 0 or height == 0:
+                continue
+            piece = box(cx - width / 2, cy - height / 2, cx + width / 2, cy + height / 2)
         else:
             width, x1, y1, x2, y2 = (length(a) for a in primitive.args)
             if width < 0:
@@ -318,7 +333,7 @@ def _flip_y(shape):
 
 
 def parse_gerber_geometry(data: str, *, with_features: bool = False) -> GerberGeometry:
-    """Read native Gerber with the KiCad %AMRoundRect macro subset; reject the rest.
+    """Read native Gerber with the KiCad %AMRoundRect and %AMRotRect macro subset; reject the rest.
 
     ``with_features`` also retains every plotted object as a
     :class:`GerberFeature` with the X2 object attributes active when it was
@@ -463,6 +478,7 @@ def parse_gerber_geometry(data: str, *, with_features: bool = False) -> GerberGe
                             Point=Point,
                             LineString=LineString,
                             Polygon=Polygon,
+                            box=box,
                             rotate=rotate,
                             _buffer=_buffer,
                         ),
