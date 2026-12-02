@@ -349,6 +349,7 @@ CONTRACT_ARGV: dict[str, list[str]] = {
     "analyze congestion": ["{pcb}"],
     "analyze trace-lengths": ["{pcb}"],
     "analyze reference-coverage": ["{pcb}", "--pair", "VIN", "NET1"],
+    "analyze loop-inductance": ["{pcb}", "--section", "J1.1:R1.1"],
     "analyze signal-integrity": ["{pcb}"],
     "analyze thermal": ["{pcb}"],
     "analyze complexity": ["{pcb}"],

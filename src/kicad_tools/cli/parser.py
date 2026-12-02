@@ -7569,6 +7569,10 @@ def _add_analyze_parser(subparsers) -> None:
 
     add_reference_coverage_parser(analyze_subparsers)
 
+    from .loop_inductance import add_parser as add_loop_inductance_parser
+
+    add_loop_inductance_parser(analyze_subparsers)
+
     # analyze congestion
     congestion_parser = analyze_subparsers.add_parser(
         "congestion",

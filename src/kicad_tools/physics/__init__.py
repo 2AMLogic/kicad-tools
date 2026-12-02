@@ -82,6 +82,7 @@ from .crosstalk import (
     CrosstalkResult,
 )
 from .stackup import (
+    CopperLayerHeight,
     LayerType,
     Stackup,
     StackupLayer,
@@ -139,6 +140,7 @@ __all__ = [
     "get_material",
     "get_material_or_default",
     # Stackup
+    "CopperLayerHeight",
     "LayerType",
     "StackupLayer",
     "Stackup",
