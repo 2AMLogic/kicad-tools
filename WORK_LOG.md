@@ -19,6 +19,42 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-02
 
+- **Issue #10575** (closed): Preserve Board 03’s connector and MCU USB widths in the routed KiCad project
+- **Issue #11438** (closed): Screen exposed package lead-to-lead air clearance separately from PCB land spacing
+- **Issue #11441** (closed): kct check clearance still measures an offset through-hole pad's copper at its anchor (clearance kernel KPad has no hole/copper split)
+- **Issue #11465** (closed): Current-path audit misses a trace on the enlarged back land of a standard PTH padstack
+- **Issue #11467** (closed): Measure reinforcement solder-strip backing at minimum finished copper width and mask registration
+- **Issue #11472** (closed): Declare a surface-soldered mask strip between occupied component lands without wire-anchor or ampacity credit
+- **Issue #11474** (closed): Current-path audit misses a width-only tap into a parallel rail outside the destination land
+- **Issue #11476** (closed): Use order-confirmed minimum hole-wall copper for plated-barrel current screening
+- **Issue #11477** (closed): Surface manufacturer and datasheet conflicts for an assigned LCSC part with a shared model number
+- **Issue #11479** (closed): Export routed clamp branches with component ports for loop-inductance analysis
+- **Issue #11485** (closed): Report simultaneous MOSFET terminal voltage, current and SOA witnesses from transient captures
+- **Issue #11488** (closed): Assess air clearance between bent STEP leads when the nominal solids contain cylindrical faces
+- **Issue #11489** (closed): drc/repair_clearance: ClearanceRepairer ignores through-hole pad drill_offset when building pad obstacles
+- **Issue #11491** (closed): Screen formed through-hole lead reach and slot entry separately from shank fit
+- **Issue #11493** (closed): Bound shared-track RMS for two pulse trains with unequal duty and unknown overlap
+- **Issue #11496** (closed): Harden transient-device-stress spec validation and SoaCurve.limit_a bounds
+- **Issue #11504** (closed): Non-uniform model-scale test can't tell GTransform from a scaled raw distance
+- **Issue #11507** (closed): reinforcement_courtyard tail/leg incidence tests the anchor pad's front land on every layer
+- **Issue #11510** (closed): Document the current-paths sidecar's barrel_plating section in docs/reference/cli.md
+- **PR #11460**: fix(validate): measure a drill-offset pad's clearance at its displaced copper, not its hole
+- **PR #11463**: feat: screen exposed package-lead air clearance separately in kct creepage
+- **PR #11471**: fix: resolve current-path pad contacts against the land on the track's layer
+- **PR #11478**: feat: measure reinforcement strip backing across finished widths
+- **PR #11481**: fix: report off-land terminal feed contacts with parallel rails
+- **PR #11482**: feat: export routed series branches as 3D conductors with partial-inductance replay
+- **PR #11483**: feat(export): warn on LCSC manufacturer and datasheet conflicts
+- **PR #11484**: feat: verify surface-soldered mask strips declared in the reinforcement sidecar
+- **PR #11487**: feat: screen plated barrels at minimum finished bore and stated hole-wall copper
+- **PR #11490**: feat: add transient-device-stress report of simultaneous MOSFET Vds x Id witnesses
+- **PR #11494**: feat: assess curved STEP package leads with Open CASCADE
+- **PR #11495**: fix: use offset pad copper for clearance repairs and reroutes
+- **PR #11497**: feat(export): screen formed through-hole lead reach and swept-bore entry
+- **PR #11498**: fix: guard enum lookups, trim device IDs, and bound SoaCurve.limit_a
+- **PR #11499**: feat: add bounded RMS screening for two unequal-duty pulse trains
+- **PR #11506**: ci: add a nightly models-extra job and OCP model-scale tests
+- **PR #11508**: test: add rotated-subassembly X-scale regression for package-lead clearance
 - **PR #11466**: fix: keep a split own-pad entry's allowance when a sense tap forks outside the mask band
 - **PR #11464**: feat: report signed barrel-overlap margin for unmodeled round PTH current-path terminals
 - **Issue #11459** (closed): mask_to_copper flags a straight own-pad entry when a sense tap branches outside the mask web
