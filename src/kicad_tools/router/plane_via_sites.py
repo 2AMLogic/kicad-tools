@@ -402,16 +402,15 @@ class _SitePlanner:
         self.pads: list[Pad] = list(grid._pads)
         self.blocked = to_numpy(grid._blocked)
         self.net = to_numpy(grid._net)
-        # Issue #11375: copper already on the grid that belongs to a net this
-        # run routes is stale (``--nets`` re-routes it around the reserved
-        # site), so it is no obstacle for a site -- the same reading the
-        # lattice negotiation gives it (``Autorouter._is_fixed_copper_net``).
-        # Pads stay protected by the geometric checks in ``_via_ok`` /
-        # ``_stub_ok``.  Before a fresh route no routable net owns a cell.
+        # Rerouting can move a net's tracks (#11375). Its pads and their
+        # clearance halos stay fixed (#11461), even where a track overlaps
+        # them. The grid captures static blockage before marking the first
+        # route. Until then all of its obstacles are fixed.
         transient = sorted({int(n) for n in transient_nets if n})
-        self.transient = (
-            np.isin(self.net, np.asarray(transient, dtype=self.net.dtype)) if transient else None
-        )
+        self.transient = None
+        if transient and grid._static_blocked is not None:
+            self.transient = np.isin(self.net, np.asarray(transient, dtype=self.net.dtype))
+            self.transient &= ~grid._static_blocked
         # The grid encodes clearance by dilating obstacles by
         # ``trace_clearance + trace_width / 2`` (see ``_add_pad_unsafe``), so
         # a foreign trace CENTRELINE only needs to avoid blocked cells.  A
@@ -675,9 +674,8 @@ class _SitePlanner:
 
         Cells blocked with net 0 are the halos of *plane* pads and keepouts
         (``skip_nets`` rewrites plane pads to net 0); those are checked
-        geometrically instead, where the pad's real net name is known.  Cells
-        owned by a transient net (Issue #11375) are stale copper this run
-        re-routes, and are not obstacles either.
+        geometrically instead, where the pad's real net name is known. Cells
+        blocked only by a transient net's routed copper can also be reused.
         """
         grid = self.grid
         xs, ys = [], []
@@ -1697,8 +1695,8 @@ def reserve_plane_via_sites(
         pads: Issue #6401 -- serve exactly these pads (e.g. the output of
             :func:`select_plane_via_pads`) instead of every SMD pad of
             ``nets``.
-        transient_nets: Issue #11375 -- net ids this run (re)routed.  Grid
-            cells they already own are stale copper, not site obstacles.
+        transient_nets: Net IDs this run reroutes. Cells blocked only by
+            their existing tracks and vias can be reused for a site.
 
     Returns:
         A :class:`PlaneViaReservation`.
