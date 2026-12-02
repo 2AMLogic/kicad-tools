@@ -1718,3 +1718,67 @@ warnings: 1`, its report the same `mask_to_copper` disjoint warning at
 `pad:U2/16` (0 / 1 / 257) -- and on the welded board exits 0 (0 / 0 / 257).
 Board 02 keeps its pin (22, 16, 319.01)
 (`tests/router/test_board02_manufacturable_baseline.py`, 7 passed).
+
+### The Apple silicon board is the backend under fused multiply-add, 2026-12-02 UTC (issue #9424)
+
+Host `loom-crew-2` (shared, 1-minute load 7 to 20 across the runs), pinned
+kicad-cli 10.0.6 through `KCT_KICAD_DOCKER=1`. The contracted row is
+`origin/main` @ `d60b5801b` (`#11405` merged) with only its `router_cpp`
+rebuilt; the contract-off rows are the same tree with the change below.
+
+**The two hosts route different boards because their C++ backends round
+differently.** Apple clang on arm64 contracts multiply-adds by default
+(`-ffp-contract=on`; FMA is baseline on arm64); gcc on baseline x86-64 has no
+FMA to fuse. The backend's costs, guards and tie-breaks are `float`
+(`std::sqrt(dx * dx + dy * dy)`, `c * local_x - s * local_y`), and one
+rounding fewer per fused expression is enough to turn a tie or a threshold in
+the A*. Rebuilding the same source on this host with `clang++-18 -O2 -mfma
+-mavx2` (284 FMA instructions in the module; the gcc build has none) and
+running the public gate gives the Apple silicon board **byte for byte**:
+SHA-256 `63079811…`, the board recorded in #11405's hold comment, 106 vias,
+`kct check` 2 / 3. Everything else the route runs on both hosts -- Python,
+shapely, numpy and the three libm calls the backend makes -- therefore agrees
+on this board; contraction is the whole of the difference (#3822, board 05).
+
+| Build | Seed | Route exit | Nets | Connections | Native DRC err / warn / open | ERC | `kct check` err / warn | Vias | Wall (s) | Gate exit | Prepared board |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| gcc 13 `-O2`, x86-64 (the `#11405` row above) | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 533.0 | 0 | `1ba388b3…` |
+| clang 18 `-O2 -mfma -mavx2`, contraction on | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | **2 / 3** | 106 | 291.5 | 1 | **`63079811…`** |
+| clang 18 `-O2 -mfma -mavx2 -ffp-contract=off` | 42 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 486.7 | 0 | `1ba388b3…` |
+| same | 7 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 422.3 | 0 | `1ba388b3…` |
+| same | 1337 | 0 | 46/46 | 143/143 | 0 / 0 / 0 | 0 | 0 / 0 | 120 | 402.8 | 0 | `1ba388b3…` |
+
+The contracted board carries exactly the Apple silicon findings:
+`mask_to_copper` errors at `pad:U3/9` and `pad:C3/2` (a `GND` segment
+passing through its own pad's opening, 0.0080 and 0.2169 mm² exposed) and
+`sharp_trace_corner` warnings on `DRIVER_SLEEP` (F.Cu, 45.6 degrees, 4-way
+junction at (142.675, 102.93)), `nFAULT` (F.Cu, 45.0 degrees, 3-way, (153.98,
+104.555)) and `RESET` (F.Cu, 45.0 degrees, 3-way, (160.1, 94.815)). That one
+run had the post-negotiation sweep's wall clock live (the `Post-negotiation
+sweep bound` line of its log); its board still came out byte-identical to the
+Apple silicon one, so no bound moved it. No contract-off row reached a bound,
+and each carries the same four `[deterministic-budget]` notice lines as the
+gcc row.
+
+**The change.** `src/kicad_tools/router/cpp/CMakeLists.txt` compiles the
+module with `-O2 -ffp-contract=off`, and the backend is build 82
+(`types.hpp` and `_REQUIRED_CPP_BUILD_VERSION`): a contraction-built v81
+`.so` is refused as stale and rebuilt, and a route cache keyed on the build
+version does not serve the contracted board. On x86-64 gcc the flag changes
+no instruction -- the v81 and v82 modules disassemble identically but for the
+two immediates that encode the build number -- so the CI and Linux rows above
+stand. On this host's clang, which can fuse, the module drops from 284 FMA
+instructions to none and routes the gcc board byte for byte on all three
+seeds.
+
+**Left as found.** The five findings on the contracted trajectory are rule
+gaps on that board, and `clang++ -mfma -mavx2` without the flag reproduces it
+on x86-64; no supported build produces it now. `--grade-only` on that
+contracted seed-42 board, under the contract-off backend, still exits 1 --
+`kct check --mfr jlcpcb errors: 2`, `warnings: 3` -- so the gate reads the
+board as failing whichever backend grades it. `placement_cpp` and `drc_cpp`
+still compile with their compiler's default contraction.
+
+**Not run.** Apple silicon itself: that the three seeds pass there rests on
+the contracted build reproducing that host's board byte for byte and the flag
+removing every fused instruction from that build, not on a run on the host.

@@ -1120,6 +1120,7 @@ The report gives the schematic and PCB net for each pin. Optional `force_net` an
 | `--working-voltage`, `--voltage-map` | Supply RMS working voltage in volts or a JSON map of net potentials for per-pair requirements. |
 | `--census-threshold` | Add nets to the voltage-map census when their potential differs from the board-edge reference by at least this many volts (default 30). |
 | `--material-group`, `--insulation`, `--overvoltage-category` | Set the material group, insulation type and overvoltage category for the selected standard. |
+| `--rated-supply-voltage`, `--recurring-peak-voltage` | Override the line-to-neutral rated supply voltage (V RMS, Table F.1 impulse) and/or recurring peak voltage (V peak, Table F.8 steady-state) used for derived clearance; creepage still keys on RMS working voltage or pair `|dV|`. |
 | `--order-thickness-mm` | Use the purchased board thickness in mm for paths between board faces. |
 | `--mfr` | Manufacturer profile whose published outline tolerances the `--outline-process` screen reads (for example `jlcpcb`, `jlcpcb-tier1`). Defaults to the project's `target_fab`, otherwise `jlcpcb`. |
 | `--outline-process` | Screen every conductor-to-edge row against the external Edge.Cuts profile contracted inward by the fab's published tolerance for `cnc_regular`, `cnc_precision` or `vcut` (#10929). Each separate board, including one nested inside a panel window, is contracted on its own; slots and cutouts stay at artwork geometry and unclosed linework fails closed. Off by default; `project.kct` can also activate it. |
