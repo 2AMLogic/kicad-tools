@@ -1252,6 +1252,17 @@ def test_public_repair_rejoins_the_reported_board03_ground_region(tmp_path: Path
     assert rc == 2 and report["saved"] and report["unrepaired"]
     (action,) = report["actions"]
     assert action["net"] == "BTN2" and action["staircase_cleanup"][0]["net"] == "BTN2"
+    # The cleanup record's detail names the added legs where the record puts
+    # them, in sheet coordinates (Issue #11400).
+    (ox, oy), (cleanup,) = PCB.load(board).board_origin, action["staircase_cleanup"]
+    assert (ox, oy) != (0.0, 0.0)
+    legs = [(tuple(s["start"]), tuple(s["end"])) for s in cleanup["added"]]
+    ends = [legs[0][0], *(end for _start, end in legs)]
+    path = " -> ".join(f"({x:.3f}, {y:.3f})" for x, y in ends)
+    assert cleanup["detail"].endswith(": " + path)
+    assert not cleanup["detail"].endswith(
+        ": " + " -> ".join(f"({x - ox:.3f}, {y - oy:.3f})" for x, y in ends)
+    )
     assert report["plotted_contacts_before"]["GND/F.Cu"] == [41, 2, 2, 2, 2]
     assert report["plotted_contacts_after"]["GND/F.Cu"] == [43, 2, 2, 2]
     for layer in ("GND/B.Cu", "GND/In1.Cu"):
@@ -1288,11 +1299,19 @@ def test_board03_plan_transfers_the_shortest_spans_and_joins_the_u1_23_pocket(tm
     assert front.before == 7
     assert sorted((len(a) for a in front.anchors_before), reverse=True) == [33, 4, 4, 2, 2, 2, 2]
     assert (front.after, sorted((len(a) for a in front.anchors_after), reverse=True)) == (
-        2,
-        [47, 2],
+        1,
+        [49],
     )
     joined = max(front.anchors_after, key=len)
-    assert {"U1.23", "U1.5", "via@(142.67, 92.30)", "J1.A12", "J1.B1"} <= set(joined)
+    assert {
+        "U2.2",
+        "via@(146.47, 67.85)",
+        "U1.23",
+        "U1.5",
+        "via@(142.67, 92.30)",
+        "J1.A12",
+        "J1.B1",
+    } <= set(joined)
     transfers = [a.net_name for a in result.actions]
     assert "BTN2" in transfers and transfers.count("VBUS") >= 2
     assert (result.actions[0].action, transfers[0]) == ("relocate_via", "ISP_MISO")
@@ -1319,12 +1338,20 @@ def test_board03_plan_transfers_the_shortest_spans_and_joins_the_u1_23_pocket(tm
             assert all(centre not in leg for leg in path[:-1]) and path[0][0] not in centres
             assert stub and all(leg[0] == centre for leg in stub)
             continue
+        if action.action == "slide_via" or "anchored on through-hole pad" in action.detail:
+            continue
         assert len(centres) == 2
         legs = [leg[:2] for leg in legs]
         assert len(legs) in (1, 2)
         assert legs[0][0] in centres and legs[-1][1] in centres and legs[0][0] != legs[-1][1]
         ends = [p for leg in legs for p in leg]
         assert all(ends.count(p) == (2 if p not in centres else 1) for p in ends)
+    slide, reroute = result.actions[-2:]
+    assert (slide.action, slide.net_name) == ("slide_via", "USB_D+")
+    assert (reroute.action, reroute.net_name) == ("transfer_to_layer", "USB_CC1")
+    assert "anchored on through-hole pad J1.A5" in reroute.detail
+    assert [round(c, 6) for c in slide.added_vias[0]["at"]] == [145.746447, 65.853553]
+    assert len(reroute.added_vias) == 1
 
 
 # -- the staged Board 03 of #11260: the ISP_MISO via (Issue #11283) ----------
@@ -1435,14 +1462,52 @@ def test_staged_board03_dry_run_derives_the_u1_5_repair_and_leaves_the_input_alo
     # R4.2 crowds the via at the chain's first node (0.080 mm), so it slid
     # 0.4 mm on along its own next segment, whose far part stayed on F.Cu; the
     # back track was re-routed from the anchor via as one 45-then-straight path.
-    assert [tuple(v["at"]) for v in action.added_vias] == [(38.8, 18.0)]
+    assert [tuple(v["at"]) for v in action.added_vias] == [(147.3, 75.5)]
     legs = sorted((tuple(s["start"]), tuple(s["end"]), s["layer"]) for s in action.added_segments)
     assert legs == [
-        ((35.2, 20.0), (37.2, 18.0), "B.Cu"),
-        ((37.2, 18.0), (38.8, 18.0), "B.Cu"),
-        ((38.8, 18.0), (38.8, 16.4), "F.Cu"),
+        ((143.7, 77.5), (145.7, 75.5), "B.Cu"),
+        ((145.7, 75.5), (147.3, 75.5), "B.Cu"),
+        ((147.3, 75.5), (147.3, 73.9), "F.Cu"),
     ]
     assert board.read_bytes() == before
+
+
+@pytest.mark.timeout(300)
+def test_rejected_usb_repair_preserves_the_accepted_isp_relocation(
+    tmp_path: Path, staged_plan: bytes
+):
+    from kicad_tools.router.board_clearance_rules import BoardClearanceRules
+
+    board = _staged_board03(tmp_path, staged_plan)
+    pcb = PCB.load(board)
+    launch_via = "b02c026e-7b00-56a6-8bd3-154b0f7e49ff"
+    cc1_segment = "aa2b5573-e3fd-5737-a9ef-9991839d2d7c"
+    accepted = None
+    refused = 0
+
+    def referee(candidate: PCB) -> dict[str, int]:
+        nonlocal accepted, refused
+        vias = {v.uuid for v in candidate.vias}
+        if STAGED_VIA in vias:
+            return {}
+        if launch_via in vias:
+            accepted = (_geometry(candidate), _vias(candidate))
+            return {}
+        assert cc1_segment not in {s.uuid for s in candidate.segments}
+        refused += 1
+        return {"clearance": 1}
+
+    result = repair_plane_splits(
+        pcb,
+        referee=referee,
+        clearances=BoardClearanceRules.from_board(board),
+        transferable=lambda name: name in {"ISP_MISO", "USB_D+", "USB_CC1"},
+        max_span_mm=60.0,
+    )
+    assert [(a.action, a.net_name) for a in result.actions] == [("relocate_via", "ISP_MISO")]
+    assert refused > 0
+    assert (_geometry(pcb), _vias(pcb)) == accepted
+    assert sorted(map(len, result.pieces[0].anchors_after), reverse=True) == [47, 2]
 
 
 @needs_kicad

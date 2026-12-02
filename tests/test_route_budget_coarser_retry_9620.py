@@ -62,6 +62,21 @@ def board(tmp_path: Path) -> Path:
     return out
 
 
+@pytest.fixture(autouse=True)
+def _no_open_signal_nets(monkeypatch):
+    """Default the Issue #11375 open-signal-net probe to "none" for every test.
+
+    ``_chain_stranded_plane_pass`` probes the written board before replaying
+    it; the ``board`` fixture is not a PCB, so the real probe would spawn
+    ``kct check`` only to report "unknown".  The tests that exercise the
+    probe override it.  Yields the real function for the test of the probe
+    itself.
+    """
+    real = route_cmd._open_signal_nets
+    monkeypatch.setattr(route_cmd, "_open_signal_nets", lambda args, path: [])
+    return real
+
+
 def _stub_open(monkeypatch, states: list[list[str]]):
     seq = iter(states)
     monkeypatch.setattr(
@@ -168,6 +183,197 @@ def test_plane_retry_cannot_replay_an_overwritten_input(board, monkeypatch):
     monkeypatch.setattr(route_cmd, "_main_impl", lambda *a, **k: pytest.fail("unexpected retry"))
     args = _args(board, pcb=str(board), _exhausted_mixed_plane_pads=frozenset({"R1.1"}))
     assert route_cmd._chain_stranded_plane_pass(args, None, 3, time.monotonic()) == 3
+
+
+# --- kct route: no plane-site replay while a signal net is open (Issue #11375)
+
+
+def test_plane_retry_skipped_while_signal_nets_still_open(board, monkeypatch, capsys):
+    """A measured trade, not a proof (Issue #11408): the replay publishes only
+    a fully connected board (exit 0, nothing left in ``remaining``), so to be
+    published it would have to close both the pour link through the reserved
+    site and every open signal net -- which, on the grid engine, its own
+    chained ``--complete`` pass could in principle do.  On board 03 it closed
+    neither and cost longer than the first pass, so with a signal net open on
+    the first pass the replay is not launched and the net is left to the outer
+    completion pass.  On non-grid engines that inner completion pass is a
+    no-op, so there the skip is exact.  The diagnostic must say that, never
+    the refuted "cannot be published" proof."""
+    _published(monkeypatch, board)
+    monkeypatch.setattr(route_cmd, "_main_impl", lambda *a, **k: pytest.fail("unexpected retry"))
+    monkeypatch.setattr(route_cmd, "_open_signal_nets", lambda args, path: ["USB_CC1"])
+    args = _args(
+        board,
+        route_engine="grid",
+        quiet=False,
+        _exhausted_mixed_plane_pads=frozenset({"C10.2", "C11.2"}),
+    )
+    Path(args.pcb).write_text("input")
+    status = route_cmd._chain_stranded_plane_pass(
+        args, [args.pcb, "--grid", "auto"], 4, time.monotonic()
+    )
+    assert status == 4
+    assert board.read_text() == "negotiated"
+    assert not list(board.parent.glob(f".{board.stem}.plane-sites-*"))
+    out = capsys.readouterr().out
+    assert "Plane-site retry skipped: 1 signal net(s) still open (USB_CC1)" in out
+    assert "whole second route" in out and "pour link" in out
+    assert "completion pass" in out and "non-grid" in out
+    assert "doomed" not in out and "cannot be published" not in out
+
+
+def test_plane_retry_skip_is_silent_under_quiet(board, monkeypatch, capsys):
+    _published(monkeypatch, board)
+    monkeypatch.setattr(route_cmd, "_main_impl", lambda *a, **k: pytest.fail("unexpected retry"))
+    monkeypatch.setattr(route_cmd, "_open_signal_nets", lambda args, path: ["USB_CC1"])
+    args = _args(board, _exhausted_mixed_plane_pads=frozenset({"C10.2"}))
+    Path(args.pcb).write_text("input")
+    assert (
+        route_cmd._chain_stranded_plane_pass(
+            args, [args.pcb, "--grid", "auto"], 4, time.monotonic()
+        )
+        == 4
+    )
+    assert capsys.readouterr().out == ""
+
+
+@pytest.mark.parametrize("probe", [[], None], ids=["all-routed", "unknown"])
+def test_plane_retry_still_runs_when_no_signal_net_is_known_open(board, monkeypatch, probe):
+    """Every signal net routed (the #9883 arm C case) replays as before; so
+    does an unreadable connectivity report -- unknown is never "open"."""
+    _published(monkeypatch, board)
+    probed = []
+    monkeypatch.setattr(
+        route_cmd, "_open_signal_nets", lambda args, path: probed.append(path) or probe
+    )
+    calls = []
+
+    def retry(argv, *, plane_pads):
+        calls.append(plane_pads)
+        return 4
+
+    monkeypatch.setattr(route_cmd, "_main_impl", retry)
+    args = _args(board, route_engine="lattice", _exhausted_mixed_plane_pads=frozenset({"R12.1"}))
+    Path(args.pcb).write_text("input")
+    assert (
+        route_cmd._chain_stranded_plane_pass(
+            args, [args.pcb, "--grid", "auto"], 4, time.monotonic()
+        )
+        == 4
+    )
+    assert probed == [board]
+    assert calls == [frozenset({"R12.1"})]
+
+
+def test_open_signal_nets_is_the_completion_pass_probe(monkeypatch, tmp_path, _no_open_signal_nets):
+    """Unrouted nets included, ``--complete-exclude-nets`` and placement-invalid
+    nets excluded, and an unreadable report is ``None`` (unknown), never a
+    skip-inducing list."""
+    seen = {}
+
+    def fake(board, **kwargs):
+        seen.update(board=board, **kwargs)
+        if kwargs["manufacturer"] == "broken":
+            raise RuntimeError("kct check emitted no JSON")
+        return ["USB_CC1"]
+
+    monkeypatch.setattr("kicad_tools.router.partial_rescue.partially_connected_signal_nets", fake)
+    board = tmp_path / "out.kicad_pcb"
+    disposition = SimpleNamespace(invalid_nets=["OFFBOARD"])
+    args = _args(board, complete_exclude_nets=" VCC, GND ,", _placement_disposition=disposition)
+    assert _no_open_signal_nets(args, board) == ["USB_CC1"]
+    assert seen["board"] == board
+    assert seen["include_unrouted"] is True and seen["strict"] is True
+    assert seen["excluded_nets"] == frozenset({"VCC", "GND", "OFFBOARD"})
+    broken = _args(board, manufacturer="broken", complete_exclude_nets="")
+    assert _no_open_signal_nets(broken, board) is None
+
+
+def test_complete_excluded_nets_unions_flag_with_placement_invalid(board):
+    """``--complete-exclude-nets`` plus the placement-invalid nets, the outer
+    run's initial disposition (Issue #7922) winning over its final one."""
+    final = SimpleNamespace(invalid_nets=["OFFBOARD", "U9"])
+    args = _args(board, complete_exclude_nets=" VCC, GND ,,", _placement_disposition=final)
+    assert route_cmd._complete_excluded_nets(args) == frozenset({"VCC", "GND", "OFFBOARD", "U9"})
+    args = _args(
+        board,
+        _initial_placement_disposition=SimpleNamespace(invalid_nets=["EARLY"]),
+        _placement_disposition=final,
+    )
+    assert route_cmd._complete_excluded_nets(args) == frozenset({"EARLY"})
+    assert route_cmd._complete_excluded_nets(_args(board)) == frozenset()
+
+
+def test_chain_passes_share_one_open_signal_probe(board, monkeypatch, _no_open_signal_nets):
+    """Issue #11408: the chained completion pass and the plane-site replay's
+    skip gate both probe through ``_open_signal_nets``, so one exclusion set
+    (``--complete-exclude-nets`` plus the placement-invalid nets) decides
+    "open" for both and the two cannot drift."""
+    real = _no_open_signal_nets
+    probed = []
+
+    def spy(ns, path):
+        probed.append((ns, path))
+        return real(ns, path)
+
+    monkeypatch.setattr(route_cmd, "_open_signal_nets", spy)
+    seen = []
+    answers = iter([["USB_CC1"], []])
+
+    def fake(board_path, **kwargs):
+        seen.append({"board": board_path, **kwargs})
+        return next(answers)
+
+    monkeypatch.setattr("kicad_tools.router.partial_rescue.partially_connected_signal_nets", fake)
+    disposition = SimpleNamespace(invalid_nets=["OFFBOARD"])
+    args = _args(
+        board,
+        complete_exclude_nets=" VCC, GND ,",
+        _placement_disposition=disposition,
+        _exhausted_mixed_plane_pads=frozenset({"C10.2"}),
+    )
+    Path(args.pcb).write_text("input")
+    _published(monkeypatch, board)
+
+    assert route_cmd._chain_stranded_plane_pass(args, None, 3, time.monotonic()) == 3
+    assert route_cmd._chain_complete_pass(args, None, 2) == 2
+
+    assert probed == [(args, board), (args, board)]
+    assert len(seen) == 2 and seen[0] == seen[1]
+    assert seen[0]["board"] == board
+    assert seen[0]["excluded_nets"] == frozenset({"VCC", "GND", "OFFBOARD"})
+    assert seen[0]["manufacturer"] == "jlcpcb"
+    assert seen[0]["include_unrouted"] is True and seen[0]["strict"] is True
+
+
+def test_chain_complete_pass_keeps_result_when_open_nets_are_unknown(board, monkeypatch):
+    """An unreadable connectivity report on the negotiated board is "unknown,
+    never zero" (Issue #9620 review): there is nothing to compare a staged
+    board against, so the inner ``--complete`` must not launch."""
+    monkeypatch.setattr(route_cmd, "_open_signal_nets", lambda args, path: None)
+    monkeypatch.setattr(route_cmd, "_main_impl", lambda a: pytest.fail("must not run"))
+    assert route_cmd._chain_complete_pass(_args(board), None, 2) == 2
+    assert board.read_text() == "negotiated"
+
+
+def test_chain_complete_pass_keeps_negotiated_output_when_after_is_unknown(board, monkeypatch):
+    """The staged board's connectivity report unreadable: never promote an
+    unassessed board over the negotiated one, even though the inner pass
+    exited 0 and wrote a board."""
+    answers = iter([["VCP"], None])
+    monkeypatch.setattr(route_cmd, "_open_signal_nets", lambda args, path: next(answers))
+    calls = []
+
+    def fake_main(argv):
+        calls.append(argv)
+        Path(argv[argv.index("-o") + 1]).write_text("completed")
+        return 0
+
+    monkeypatch.setattr(route_cmd, "_main_impl", fake_main)
+    assert route_cmd._chain_complete_pass(_args(board), None, 2) == 2
+    assert len(calls) == 1
+    assert board.read_text() == "negotiated"
+    assert not list(board.parent.glob(f".{board.stem}.chain*"))
 
 
 def test_retry_on_budget_only_failure(board, monkeypatch):

@@ -4,9 +4,10 @@
 # commands; both .github/workflows/ci.yml's `cpp-build-check` job and
 # scripts/ci/local-gate.sh run this file (2am#7561 ruling). If anyone changes
 # cpp/ source without bumping ROUTER_CPP_BUILD_VERSION (or vice versa) the
-# import-time guard fails with an actionable message. The apt install,
-# `uv sync` and `uv pip install nanobind` environment setup stay as plain
-# workflow steps (CI-only).
+# import-time guard fails with an actionable message. The `uv sync` and
+# `uv pip install nanobind` environment setup stay as plain workflow
+# steps (CI-only); cmake and the compiler toolchain come preinstalled on
+# the runner image (Issue #11382).
 set -euo pipefail
 . "$(dirname "${BASH_SOURCE[0]}")/_lib.sh"
 

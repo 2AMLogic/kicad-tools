@@ -111,6 +111,8 @@ class TestBoard01PartialRouteFastFail:
         # rewrite the routed board, which the stubbed route never wrote.
         # The repair itself is covered by tests/test_board01_via_opening_repair_9058.py.
         monkeypatch.setattr(module, "repair_same_net_via_opening_overlaps", lambda *a, **k: [])
+        # Covered by tests/test_board01_fiducial_pour_clearance_11381.py.
+        monkeypatch.setattr(module, "_set_fiducial_pour_clearance", lambda *a, **k: None)
         monkeypatch.setattr(module, "_snapshot_board_uuids", lambda *a, **k: set())
         monkeypatch.setattr(module, "refill_zones_native", lambda *a, **k: True)
         monkeypatch.setattr(

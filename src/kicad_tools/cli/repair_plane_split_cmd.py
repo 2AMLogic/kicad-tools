@@ -19,10 +19,15 @@ the saved, refilled board before it is kept:
 * ``kct check``'s own rule set (``--mfr``, default ``jlcpcb``): a transfer that
   raises any rule's finding count is put back.
 
-Without a working kicad-cli nothing is edited.  The output board is saved
-with its zones refilled, and the report shows the contacts of every plotted
-region before and after, so the improvement is read off the fill KiCad will
-plot, not only off the geometric model.
+Two further moves are derived from the board when no span rejoins the pieces
+(Issue #11306): a signal run that leaves a through-hole pad moves whole,
+anchored on the pad, and a differential-pair member's layer-change via slides
+along its own track -- kept only when the slide leaves the net's copper length
+unchanged. The referee checks the slide alone if it joins the pieces, or
+together with the transfer it enables. Without a working kicad-cli nothing is edited.  The output
+board is saved with its zones refilled, and the report shows the contacts of
+every plotted region before and after, so the improvement is read off the
+fill KiCad will plot, not only off the geometric model.
 
 Exit status: 0 when every split is repaired (or there was none), 2 when
 splits remain or the board could not be refereed.
@@ -315,7 +320,9 @@ def _clean_transfer_staircases(
                 candidate._sexp.children.append(node)
                 candidate._segments.append(seg)
         candidate._invalidate_dedup_keys()
-        return [edit.to_dict() for edit in edits]
+        # The repair reports sheet coordinates (as KiCad shows them): to_dict
+        # moves each record's added legs and its detail points together.
+        return [edit.to_dict(before.board_origin) for edit in edits]
 
 
 # ---------------------------------------------------------------------------

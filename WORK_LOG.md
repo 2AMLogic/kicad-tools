@@ -18,6 +18,79 @@ Chronological record of merged PRs and closed issues. Maintained by the Guide tr
 
 ### 2026-12-01
 
+- **PR #11395**: fix: let add_footprint also resolve the board's fp-lib-table
+- **PR #11418**: fix(router): declare the pad-escape neck on inferred net classes and probe off-centre pour-pad exits
+- **PR #11403**: fix(boards): rewrite Board 02 copper order and UUIDs via S-expression
+- **Issue #11378** (closed): Slow Tests: test_export_assembly_tier_omitted_and_jlcpcb can stay red after the catalog sync (C2886898 absent from jlcparts catalog)
+- **Issue #11388** (closed): sync-netlist still misses an fp-lib-table that sits beside the board but not the schematic
+- **Issue #11374** (closed): Board 04 2L lattice manufacturability guard fails with 5 unconnected items despite 9/9 routed nets
+- **Issue #11398** (closed): Board 02 recipe: _canonicalize_copper rewrites a detached segment list and never reaches the saved file
+- **PR #11407**: test: isolate find_spec_file no-spec tests from stray .kct files above tmp_path
+- **PR #11406**: fix: report staircase_cleanup detail points in sheet coordinates alongside added
+- **PR #11393**: fix(pcb): thread schematic_path through import_from_netlist so project fp-lib-table nicknames resolve
+- **PR #11371**: fix(pcb): preview footprint-add failures in sync-netlist --dry-run
+- **Issue #11414** (closed): pcb center-on-sheet moves wire anchors but loses registration of formed solder tails
+- **Issue #11404** (closed): TestFindSpecFile fails when any .kct sits above pytest's tmp dir (phantom local failure)
+- **Issue #11400** (closed): repair-plane-split: staircase_cleanup detail stays board-relative while its added coordinates are sheet
+- **Issue #11387** (closed): PCB.import_from_netlist omits schematic_path, so project fp-lib-table nicknames fail there too
+- **Issue #11366** (closed): pcb sync-netlist --dry-run reports no error for footprint adds that then fail
+- **Issue #11358** (closed): CI job setup: shallow checkouts, enable the uv cache, bake apt packages into the job image
+- **PR #11391**: perf(route): skip the plane-site replay while signal nets are still open
+- **PR #11380**: ci: sync jlcparts offline catalog in slow-tests job; pytest -rs -> -rfEs
+- **PR #11364**: ci: file one deduped issue when a kept nightly fails
+- **PR #11389**: fix(readiness): match the packaged spacing review on the check profile, not the DFM table receipt
+- **PR #11385**: feat: add a pin_in_paste disposition to footprint_hole_land_overlap
+- **PR #11379**: ci: fetch full-history checkouts as blobless partial clones
+- **PR #11328**: feat(repair): slide a pair member's launch via and re-anchor a run on its through-hole pad in plane-split repair
+- **PR #11368**: ci: report red main verification runs on a deduplicated tracker issue
+- **PR #11346**: chore(loom): resync installed Loom to v0.20.65
+- **PR #11365**: ci: move CodeQL to advanced setup with a daily main scan
+- **PR #11362**: fix(pcb): resolve project-local fp-lib-table nicknames when sync-netlist adds footprints
+- **PR #11347**: fix: match formed-tail incident legs by terminal pad copper
+- **PR #11334**: ci: add a 15-minute step timeout to the native zone acceptance step
+- **PR #11318**: feat: add adjacent-layer copper overlap review across dielectrics
+- **PR #11335**: fix(check): record a loop's fusing finding its path already reported
+- **PR #11348**: fix(drc): judge declared wire anchors against the --mfr profile in the wire-end review
+- **PR #11342**: test: pin path-based courtyard checks for bent formed-wire tails
+- **PR #11349**: test(site): give each build fixture its own Astro cache
+- **PR #11336**: fix(repair): land a via relocation on a same-net via already at its destination
+- **PR #11345**: test: give the Board 03 u1_23 pocket plan test a 300s timeout
+- **PR #11343**: fix: carry lands over in merge_wires alongside formed_tails
+- **PR #11288**: feat: add kct transient-rearm-check for per-channel command edges after a fault re-arm
+- **PR #11323**: fix: measure compound SMD lands against numbered limits in assembly preflight
+- **PR #11325**: feat: judge declared finished-hole anchors in reinforcement_incomplete
+- **PR #11310**: Check formed-wire tails at their physical solder contacts
+- **PR #11331**: fix: detect the transient-pair-stress case column across every capture's header
+- **PR #11326**: fix(validate): distinguish the uncertain band in solder-land tail clearance refutations
+- **PR #11292**: fix: screen series current through plated component pads
+- **Issue #11376** (closed): Slow Tests CI: sync jlcparts offline catalog for test_mcp_issue_7276 and switch pytest -rs to -rfEs
+- **Issue #11359** (closed): Nightly Board 05 Unattended and Nightly Bundle Drift fail repeatedly with no visible reader
+- **Issue #11373** (closed): Boards 01 and 02 readiness evidence fails dry-run reproducibility and native --verify in slow-tests
+- **Issue #11275** (closed): Declare a pin-in-paste process so footprint holes in stencil windows read as declared
+- **Issue #11338** (closed): Re-land #11306 pad-anchored run and length-neutral pair via slide on top of main's relocate_via (#11283)
+- **Issue #11306** (closed): Derive a USB launch repair that reconnects Board 03’s remaining front ground region
+- **Issue #11361** (closed): Surface red scheduled main CI runs via a deduplicated tracking issue
+- **Issue #11354** (closed): pcb sync-netlist cannot add footprints from a project-local library (fp-lib-table beside the board)
+- **Issue #11149** (closed): Resync tooling re-proposes a superseded resync branch at the same conflicting head (#10874 -> #11147)
+- **Issue #11351** (closed): Changelog workflow starts about 2,400 empty runs a day on label events
+- **Issue #11339** (closed): formed_tails suppression needs a routing-scale endpoint tolerance, not COORD_TOL
+- **Issue #11356** (closed): Match-Group Routing Regression re-routes board 07 that Board 07 End-to-End already routed: confirm and fold
+- **Issue #11333** (closed): test flake: Test (bulk 1/2) dies inside 'Run native zone acceptance' with no log, no junit and no exit code (47.7 min vs 3.9 min baseline)
+- **Issue #11297** (closed): Check projected copper overlaps and voltage stress across adjacent dielectrics
+- **Issue #11329** (closed): Loop screening record reports pulse_fusing 'pass' when path already declared the failing pulse
+- **Issue #11341** (closed): Thread design_rules into the three bare fully_wired_legs() callers so a declared anchor is judged against the board's profile
+- **Issue #11320** (closed): Lock in a valid bent formed-wire tail with a regression test
+- **Issue #11309** (closed): Isolate Astro build caches used by parallel site tests
+- **Issue #11330** (closed): repair-plane-split: a relocation adds a redundant via when the destination node already carries a same-net through via
+- **Issue #11344** (closed): test flake: test_board03_plan_transfers_the_shortest_spans_and_joins_the_u1_23_pocket times out at 60s on Test (bulk 2/2)
+- **Issue #11340** (closed): One physical wire tail is now declared twice: formed_tails[].polyline (#11293) and lands[].tail.points (#11294)
+- **Issue #11278** (closed): Check for a fresh per-channel command edge after fault re-arm in transient captures
+- **Issue #11314** (closed): SMD preflight: a compound land with numbered limits reports 'pad N is not placed' and downgrades a correct component to WARN
+- **Issue #11290** (closed): Validate finished component holes for wire reinforcement anchors on JLCPCB orders
+- **Issue #11293** (closed): Check formed-wire courtyards along the physical tails instead of unrelated continuation copper
+- **Issue #11312** (closed): transient-pair-stress: auto-detected case column only reads the first capture, so mixed runs in a later capture are not refused
+- **Issue #11319** (closed): Solder-land guide states the tail sweep-width precedence backwards
+- **Issue #11289** (closed): Account for series transfers through plated component pads in current-path ampacity
 - **PR #11332**: docs(changelog): add upgrade note for the wire-run courtyard check on tapped trees
 - **PR #11324**: fix: count abutting stencil windows as one opening in SMD preflight
 - **PR #11322**: fix(current-paths): sort uuid-less via-row track offenders without crashing
