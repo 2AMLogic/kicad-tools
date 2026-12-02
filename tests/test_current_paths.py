@@ -1854,6 +1854,9 @@ _BACK_OVAL = """
         (layer "B.Cu" (shape oval) (size 5.4 4)))"""
 
 
+_BACK_ONLY = '(padstack (mode front_inner_back) (layer "B.Cu" (shape oval) (size 5.4 4)))'
+
+
 def _padstack_pcb(
     tmp_path: Path,
     *,
@@ -2115,6 +2118,32 @@ class TestPadstackLands:
             "its single bonded track segment misses the single-cap full-barrel overlap "
             "(partial barrel contact, not an open circuit)"
         )
+
+    @pytest.mark.parametrize(
+        ("shape", "stack", "layer", "track_end"),
+        [
+            (
+                "custom",
+                "(options (clearance outline) (anchor circle))"
+                "(primitives (gr_poly (pts (xy -2 -2) (xy 2 -2) (xy 2 2) (xy -2 2))"
+                " (width 0) (fill yes)))" + _BACK_OVAL,
+                "F.Cu",
+                28,
+            ),
+            ("circle", _BACK_ONLY, "In1.Cu", 29),
+            ("circle", _BACK_ONLY, "B.Cu", 27.6),
+        ],
+        ids=["custom-front", "omitted-inner", "modeled-back"],
+    )
+    def test_connectivity_with_partially_modeled_padstack(
+        self, tmp_path, shape, stack, layer, track_end
+    ):
+        from kicad_tools.validate.connectivity import ConnectivityValidator
+
+        pcb = _padstack_pcb(
+            tmp_path, shape=shape, stack=stack, tracks=((layer, 10, 10, track_end, 10),)
+        )
+        assert not ConnectivityValidator(pcb).validate().issues
 
     @pytest.mark.parametrize("layer", ["B.Cu", "F.Cu"])
     def test_off_path_track_bonding_to_the_back_land_is_an_unmodeled_return(self, tmp_path, layer):

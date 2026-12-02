@@ -390,8 +390,8 @@ def collect_copper_items(
     connectivity by their footprint reference or pad number, such as fiducials.
     Each item's layer set identifies the copper layers on which it is present.
     A pad whose padstack :func:`padstack_copper_outlines` resolves is present
-    with its own land on each layer that padstack defines (Issue #11465);
-    every other pad is its front land on each of its layers.
+    with its modeled land on each resolved layer (Issue #11465). Layers
+    without a modeled land use the pad's front outline.
     """
     from shapely.geometry import LineString, Point  # type: ignore[import-untyped]
     from shapely.ops import unary_union
@@ -415,12 +415,15 @@ def collect_copper_items(
                 continue
             layers = _expand_copper_layers(cv, pad.layers)
             stack = padstack_copper_outlines(fp, pad, layers) or None
+            if stack is not None:
+                for layer in layers - stack.keys():
+                    stack[layer] = geom
             items.append(
                 CopperItem(
                     kind=PAD,
                     key=(fi, pi),
                     net=pad.net_number,
-                    layers=frozenset(stack) if stack is not None else layers,
+                    layers=layers,
                     geom=unary_union(list(stack.values())) if stack is not None else geom,
                     center=pad_board_center(pad, fp.position, fp.rotation),
                     exact=pad_outline_is_exact(pad),
