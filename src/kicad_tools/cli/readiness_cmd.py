@@ -307,7 +307,7 @@ def _run_kct_check(
     argv = [str(pcb), "--mfr", manufacturer, "--output", str(report_path), *extra]
     try:
         with stdout_to_stderr_when(True):
-            code = check_cmd.main(argv)
+            code = check_cmd.main(argv, gerber_source_date_epoch=_readiness_gerber_epoch())
     except SystemExit as exc:  # pragma: no cover - argparse bail-out
         code = int(exc.code or 0)
     except Exception as exc:  # pragma: no cover - defensive

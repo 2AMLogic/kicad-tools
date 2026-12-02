@@ -1,22 +1,26 @@
 """Board 03's redundant-copper repair (Issue #10667).
 
-The committed ``usb_joystick_routed.kicad_pcb`` carries the findings the
-reissue cannot clear: covered tracks and staircases that ``kct readiness``
-refuses and that ``kct pcb prune`` / ``kct optimize-traces`` trade for new
-``sharp_trace_corner`` findings.  ``kct fix-drc --only redundant-copper``
-(``kicad_tools.drc.repair_redundant_copper``) is the verified cleanup path.
+Before the #8900 reissue the committed ``usb_joystick_routed.kicad_pcb``
+carried findings the reissue could not clear: covered tracks and staircases
+that ``kct readiness`` refuses and that ``kct pcb prune`` / ``kct
+optimize-traces`` trade for new ``sharp_trace_corner`` findings.  ``kct
+fix-drc --only redundant-copper`` (``kicad_tools.drc.repair_redundant_copper``)
+is the verified cleanup path.
 
-These tests run the repairer's own gates on the committed copper -- the
-rule's chain walk, shortcut gates and acute-corner test -- with no KiCad, so
-they cover the legal cleanup and the veto in seconds.  The saved-board half
-of the transaction (native DRC, the mask assessment, the refill) is exercised
-by ``tests/test_fix_drc_redundant_copper.py`` with stand-ins and was measured
-on the pinned toolchain for the PR; see the PR's verification table.
+These tests run the repairer's own gates on that pre-reissue copper (frozen
+in ``tests/fixtures/board03_pre8900.py``) -- the rule's chain walk, shortcut
+gates and acute-corner test -- with no KiCad, so they cover the legal cleanup
+and the veto in seconds.  The saved-board half of the transaction (native
+DRC, the mask assessment, the refill) is exercised by
+``tests/test_fix_drc_redundant_copper.py`` with stand-ins and was measured on
+the pinned toolchain for the PR; see the PR's verification table.  The last
+test reads the board as shipped: the reissue left none of these findings.
 """
 
 from __future__ import annotations
 
 import math
+import tempfile
 import time
 from collections import Counter
 from pathlib import Path
@@ -29,9 +33,13 @@ from kicad_tools.drc.repair_redundant_copper import (
 )
 from kicad_tools.schema.pcb import PCB
 from kicad_tools.validate.checker import DRCChecker
+from tests.fixtures import board03_pre8900
 
 BOARD_DIR = Path(__file__).resolve().parent.parent / "boards" / "03-usb-joystick"
-BOARD = BOARD_DIR / "output" / "usb_joystick_routed.kicad_pcb"
+SHIPPED = BOARD_DIR / "output" / "usb_joystick_routed.kicad_pcb"
+_MATERIAL = tempfile.TemporaryDirectory(prefix="board03-pre8900-")
+#: The pre-reissue copper these tests repair (see the module docstring).
+BOARD = board03_pre8900.extract(Path(_MATERIAL.name), (board03_pre8900.ROUTED_NAME,))
 ROUTING_PLAN = BOARD_DIR / "routing-plan.json"
 #: The recipe's USB bounds (``routing_plan.usb_geometry``): the cleanup must
 #: not move a pair member's copper length, so it may not widen the skew.
@@ -85,7 +93,7 @@ def _copper_length(pcb: PCB, net: str) -> float:
     return sum(math.dist(s.start, s.end) for s in pcb.segments if s.net_name == net)
 
 
-def test_committed_copper_carries_only_the_repairable_kinds_and_duplicates():
+def test_pre_reissue_copper_carries_only_the_repairable_kinds_and_duplicates():
     """The census the issue measured: covered tracks and staircases, plus the
     exact duplicates ``kct pcb dedupe`` takes off before this repair runs."""
     findings = _findings(PCB.load(BOARD))
@@ -143,7 +151,7 @@ def test_veto_restores_the_touched_copper_byte_for_byte(tmp_path: Path):
     original = BOARD.read_bytes()
     repairer, pcb = _repairer()
     plan = repairer.plan(_redundant(pcb))
-    assert plan.edits, "nothing to veto: the committed board has no redundant copper"
+    assert plan.edits, "nothing to veto: the fixture board has no redundant copper"
     staged = tmp_path / "staged.kicad_pcb"
     repairer.save(staged)
     assert staged.read_bytes() != original
@@ -221,3 +229,10 @@ def test_cleanup_touches_only_the_board(tmp_path: Path):
     repairer.save(saved)
     assert ROUTING_PLAN.read_bytes() == plan_before
     assert BOARD.read_bytes() != saved.read_bytes()
+
+
+def test_shipped_board_has_no_redundant_copper():
+    """The #8900 reissue applied the cleanup: the committed board reports no
+    covered track, staircase, detour or duplicate."""
+    findings = _findings(PCB.load(SHIPPED))
+    assert not findings, dict(findings)

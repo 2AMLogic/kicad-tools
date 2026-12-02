@@ -20,19 +20,6 @@ BOARDS_DIR = Path(__file__).resolve().parent.parent / "boards"
 # directory name.  Each entry cites the issue that owns the refresh; remove the
 # entry when that lands (strict xfail turns an unexpected pass into a failure).
 EXPECTED_STALE: dict[str, str] = {
-    # PR #9177 (issue #9143) landed the fiducials + board-ID silk on board 03
-    # and refreshed its evidence, but deliberately did NOT re-issue the
-    # readiness receipt: every fresh board-03 receipt is blocked (385
-    # same-net mask_to_copper errors, #8900/#9144), and whether that demotes
-    # board 03 from the ready set is the operator decision parked in #9144
-    # (recommended: keep ready).  Until #9144 lands, main's 2026-10-21 ready
-    # receipt stays committed and goes stale against the #9143 tree change.
-    "03-usb-joystick": (
-        "Issue #9144: board 03's tree moved in #9143 (fiducials, board-ID "
-        "silk, refreshed evidence) while every fresh receipt is blocked; the "
-        "pending ready/demote decision owns the re-pin. Remove when #9144 "
-        "lands."
-    ),
     # Issue #9097 (PR #9131) added recipe passes to board 04's
     # ``generate_design.py``; #9455 landed the via slide + silk-hole gate, and
     # #9536 regenerated the committed copper/evidence from that recipe on the

@@ -250,6 +250,7 @@ def inspect_attributed_mask_geometry(
     native_python_command=None,
     artifact_dir=None,
     scratch_dir=None,
+    gerber_source_date_epoch=None,
 ):
     """Capture one source set and read UUID polygons without editing that board.
 
@@ -320,6 +321,7 @@ def inspect_attributed_mask_geometry(
             native_command=native_command,
             artifact_dir=artifact_dir,
             scratch_dir=scratch_dir,
+            gerber_source_date_epoch=gerber_source_date_epoch,
         )
         result = AttributedMaskGeometry(exported)
         # Native export stderr is classified once, inside

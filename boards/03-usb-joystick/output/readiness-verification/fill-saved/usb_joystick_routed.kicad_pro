@@ -5,6 +5,116 @@
     "manufacturer": "jlcpcb-tier1",
     "layers": 4,
     "copper_oz": 1.0,
+    "kct_netclass_patterns": {
+      "AREF": {
+        "netclass": "Digital",
+        "pattern": "AREF"
+      },
+      "BTN1": {
+        "netclass": "Digital",
+        "pattern": "BTN1"
+      },
+      "BTN2": {
+        "netclass": "Digital",
+        "pattern": "BTN2"
+      },
+      "BTN3": {
+        "netclass": "Digital",
+        "pattern": "BTN3"
+      },
+      "BTN4": {
+        "netclass": "Digital",
+        "pattern": "BTN4"
+      },
+      "GND": {
+        "netclass": "Power",
+        "pattern": "GND"
+      },
+      "HWB": {
+        "netclass": "Digital",
+        "pattern": "HWB"
+      },
+      "ISP_MISO": {
+        "netclass": "Digital",
+        "pattern": "ISP_MISO"
+      },
+      "ISP_MOSI": {
+        "netclass": "Digital",
+        "pattern": "ISP_MOSI"
+      },
+      "ISP_SCK": {
+        "netclass": "Clock",
+        "pattern": "ISP_SCK"
+      },
+      "JOY_BTN": {
+        "netclass": "Differential",
+        "pattern": "JOY_BTN"
+      },
+      "JOY_X": {
+        "netclass": "Digital",
+        "pattern": "JOY_X"
+      },
+      "JOY_X_RAW": {
+        "netclass": "Digital",
+        "pattern": "JOY_X_RAW"
+      },
+      "JOY_Y": {
+        "netclass": "Digital",
+        "pattern": "JOY_Y"
+      },
+      "JOY_Y_RAW": {
+        "netclass": "Digital",
+        "pattern": "JOY_Y_RAW"
+      },
+      "RESET": {
+        "netclass": "Debug",
+        "pattern": "RESET"
+      },
+      "UCAP": {
+        "netclass": "Differential",
+        "pattern": "UCAP"
+      },
+      "USB_CC1": {
+        "netclass": "HighSpeed",
+        "pattern": "USB_CC1"
+      },
+      "USB_CC2": {
+        "netclass": "HighSpeed",
+        "pattern": "USB_CC2"
+      },
+      "USB_D+": {
+        "netclass": "USBConnector",
+        "pattern": "^USB_D\\x2B\\z$"
+      },
+      "USB_D-": {
+        "netclass": "USBConnector",
+        "pattern": "USB_D-"
+      },
+      "USB_MCU_D+": {
+        "netclass": "USBMCU",
+        "pattern": "^USB_MCU_D\\x2B\\z$"
+      },
+      "USB_MCU_D-": {
+        "netclass": "USBMCU",
+        "pattern": "USB_MCU_D-"
+      },
+      "VBUS": {
+        "netclass": "Power",
+        "pattern": "VBUS"
+      },
+      "VCC": {
+        "netclass": "Power",
+        "pattern": "VCC"
+      },
+      "XTAL1": {
+        "netclass": "Clock",
+        "pattern": "XTAL1"
+      },
+      "XTAL2": {
+        "netclass": "Clock",
+        "pattern": "XTAL2"
+      }
+    },
     "kct_router_netclasses": {
       "classes": [
         "Clock",
@@ -44,7 +154,7 @@
         "XTAL2"
       ]
     },
-    "kct_sidecar_sha256": "cfb5522250bc6ab81230f085e04f2e2bdfdf610498f04ec3a957fb42c9f40574"
+    "kct_sidecar_sha256": "493d19dfa397b47e044ad0aab399b8b365d6168114ed635ad4a45a7fa4a996fd"
   },
   "board": {
     "design_settings": {
@@ -96,6 +206,40 @@
       },
       {
         "bus_width": 12,
+        "clearance": 0.15,
+        "diff_pair_gap": 0.25,
+        "diff_pair_via_gap": 0.25,
+        "diff_pair_width": 0.2,
+        "line_style": 0,
+        "microvia_diameter": 0.2,
+        "microvia_drill": 0.1,
+        "name": "USBConnector",
+        "pcb_color": "rgba(0, 0, 0, 0.000)",
+        "schematic_color": "rgba(0, 0, 0, 0.000)",
+        "track_width": 0.2,
+        "via_diameter": 0.45,
+        "via_drill": 0.2,
+        "wire_width": 6
+      },
+      {
+        "bus_width": 12,
+        "clearance": 0.15,
+        "diff_pair_gap": 0.25,
+        "diff_pair_via_gap": 0.25,
+        "diff_pair_width": 0.25,
+        "line_style": 0,
+        "microvia_diameter": 0.2,
+        "microvia_drill": 0.1,
+        "name": "USBMCU",
+        "pcb_color": "rgba(0, 0, 0, 0.000)",
+        "schematic_color": "rgba(0, 0, 0, 0.000)",
+        "track_width": 0.25,
+        "via_diameter": 0.45,
+        "via_drill": 0.2,
+        "wire_width": 6
+      },
+      {
+        "bus_width": 12,
         "clearance": 0.2,
         "diff_pair_gap": 0.25,
         "diff_pair_via_gap": 0.25,
@@ -106,7 +250,7 @@
         "name": "Clock",
         "pcb_color": "rgba(0, 0, 0, 0.000)",
         "schematic_color": "rgba(0, 0, 0, 0.000)",
-        "track_width": 0.1016,
+        "track_width": 0.2,
         "via_diameter": 0.45,
         "via_drill": 0.2,
         "wire_width": 6
@@ -191,7 +335,7 @@
         "name": "Power",
         "pcb_color": "rgba(0, 0, 0, 0.000)",
         "schematic_color": "rgba(0, 0, 0, 0.000)",
-        "track_width": 0.1016,
+        "track_width": 0.5,
         "via_diameter": 0.45,
         "via_drill": 0.2,
         "wire_width": 6
@@ -220,15 +364,125 @@
       "UCAP": "Differential",
       "USB_CC1": "HighSpeed",
       "USB_CC2": "HighSpeed",
-      "USB_D+": "HighSpeed",
-      "USB_D-": "HighSpeed",
-      "USB_MCU_D+": "HighSpeed",
-      "USB_MCU_D-": "HighSpeed",
+      "USB_D+": "USBConnector",
+      "USB_D-": "USBConnector",
+      "USB_MCU_D+": "USBMCU",
+      "USB_MCU_D-": "USBMCU",
       "VBUS": "Power",
       "VCC": "Power",
       "XTAL1": "Clock",
       "XTAL2": "Clock"
-    }
+    },
+    "netclass_patterns": [
+      {
+        "netclass": "Digital",
+        "pattern": "AREF"
+      },
+      {
+        "netclass": "Digital",
+        "pattern": "BTN1"
+      },
+      {
+        "netclass": "Digital",
+        "pattern": "BTN2"
+      },
+      {
+        "netclass": "Digital",
+        "pattern": "BTN3"
+      },
+      {
+        "netclass": "Digital",
+        "pattern": "BTN4"
+      },
+      {
+        "netclass": "Power",
+        "pattern": "GND"
+      },
+      {
+        "netclass": "Digital",
+        "pattern": "HWB"
+      },
+      {
+        "netclass": "Digital",
+        "pattern": "ISP_MISO"
+      },
+      {
+        "netclass": "Digital",
+        "pattern": "ISP_MOSI"
+      },
+      {
+        "netclass": "Clock",
+        "pattern": "ISP_SCK"
+      },
+      {
+        "netclass": "Differential",
+        "pattern": "JOY_BTN"
+      },
+      {
+        "netclass": "Digital",
+        "pattern": "JOY_X"
+      },
+      {
+        "netclass": "Digital",
+        "pattern": "JOY_X_RAW"
+      },
+      {
+        "netclass": "Digital",
+        "pattern": "JOY_Y"
+      },
+      {
+        "netclass": "Digital",
+        "pattern": "JOY_Y_RAW"
+      },
+      {
+        "netclass": "Debug",
+        "pattern": "RESET"
+      },
+      {
+        "netclass": "Differential",
+        "pattern": "UCAP"
+      },
+      {
+        "netclass": "HighSpeed",
+        "pattern": "USB_CC1"
+      },
+      {
+        "netclass": "HighSpeed",
+        "pattern": "USB_CC2"
+      },
+      {
+        "netclass": "USBConnector",
+        "pattern": "^USB_D\\x2B\\z$"
+      },
+      {
+        "netclass": "USBConnector",
+        "pattern": "USB_D-"
+      },
+      {
+        "netclass": "USBMCU",
+        "pattern": "^USB_MCU_D\\x2B\\z$"
+      },
+      {
+        "netclass": "USBMCU",
+        "pattern": "USB_MCU_D-"
+      },
+      {
+        "netclass": "Power",
+        "pattern": "VBUS"
+      },
+      {
+        "netclass": "Power",
+        "pattern": "VCC"
+      },
+      {
+        "netclass": "Clock",
+        "pattern": "XTAL1"
+      },
+      {
+        "netclass": "Clock",
+        "pattern": "XTAL2"
+      }
+    ]
   },
   "schematic": {
     "meta": {
