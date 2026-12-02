@@ -118,6 +118,8 @@ def _cpp_pad(pad: ck.KPad):
         pad.cy,
         pad.drill,
         pad.layer,
+        pad.offset_x,
+        pad.offset_y,
     )
 
 
@@ -308,11 +310,18 @@ def _random_shapes(rng: random.Random, count: int) -> list[ck.KShape]:
         elif pick < 0.88:
             # Pads from the whole shape catalogue, including an unknown keyword
             # so the ``rect`` fallback of ``_pad_polygon`` is exercised, and a
-            # 1-in-4 drilled (through-hole) pad for the hole branches.
+            # 1-in-4 drilled (through-hole) pad for the hole branches.  A
+            # 1-in-3 pad carries a drill offset (Issue #11441), so the copper
+            # core sits off ``cx``/``cy`` and every pair kind -- copper against
+            # the displaced core, holes against the anchor -- is driven that way.
             catalogue = [(s.shape, s.size, s.roundrect_rratio) for s in PAD_SHAPES]
             catalogue.append(("trapezoid", (1.1, 0.7), None))
             shape_kw, (w, h), rratio = rng.choice(catalogue)
             drilled = rng.random() < 0.25
+            offset_x = offset_y = 0.0
+            if rng.random() < 0.33:
+                offset_x = round(rng.uniform(-1.0, 1.0), 6)
+                offset_y = round(rng.uniform(-1.0, 1.0), 6)
             shapes.append(
                 ck.make_pad(
                     shape_kw,
@@ -324,6 +333,8 @@ def _random_shapes(rng: random.Random, count: int) -> list[ck.KShape]:
                     round(rng.uniform(-2.0, 2.0), 6),
                     ck.ALL_LAYERS if drilled else rng.choice([0, 1]),
                     round(min(w, h) * 0.4, 6) if drilled else 0.0,
+                    offset_x,
+                    offset_y,
                 )
             )
         else:
@@ -557,6 +568,56 @@ def test_make_pad_agrees_on_the_core() -> None:
             assert cpp.cx == pytest.approx(py.cx) and cpp.cy == pytest.approx(py.cy)
             assert cpp.drill == pytest.approx(py.drill)
             assert cpp.layer == py.layer
+
+
+@requires_cpp
+@pytest.mark.parametrize(
+    ("offset_x", "offset_y"),
+    [(0.9, 0.0), (0.0, -0.7), (0.5, 0.5), (-1.25, 0.35)],
+)
+def test_make_pad_agrees_with_a_drill_offset(offset_x: float, offset_y: float) -> None:
+    """A drill offset moves the copper core off the anchor on both ports (Issue #11441).
+
+    The core is compared vertex for vertex against the Python build, and both
+    the anchor (``cx``/``cy`` -- the hole) and the recorded offset must come
+    back unchanged: a port that ignored the offset, or that moved ``cx``/``cy``
+    with the copper, diverges on some row of this table.
+    """
+    from kicad_tools.router import router_cpp
+
+    catalogue = [(s.shape, s.size, s.roundrect_rratio) for s in PAD_SHAPES]
+    catalogue += [("trapezoid", (1.1, 0.7), None), ("roundrect", (1.4, 0.8), 0.5)]
+    for shape_kw, (w, h), rratio in catalogue:
+        rr = 0.25 if rratio is None else rratio
+        for rotation in (0.0, 45.0, 90.0, 180.0, 270.0, -33.25):
+            py = ck.make_pad(
+                shape_kw, w, h, rr, rotation, 3.0, -4.0, ck.ALL_LAYERS, 0.3, offset_x, offset_y
+            )
+            cpp = router_cpp.make_pad(
+                shape_kw, w, h, rr, rotation, 3.0, -4.0, ck.ALL_LAYERS, 0.3, offset_x, offset_y
+            )
+            label = f"{shape_kw} @ {rotation} deg offset ({offset_x}, {offset_y})"
+            assert cpp.corner_radius == pytest.approx(py.corner_radius, abs=1e-15), label
+            assert len(cpp.core) == len(py.core), f"{label}: core vertex count differs"
+            for (pxv, pyv), (cxv, cyv) in zip(py.core, cpp.core, strict=True):
+                assert cxv == pytest.approx(pxv, abs=GAP_TOLERANCE_MM), label
+                assert cyv == pytest.approx(pyv, abs=GAP_TOLERANCE_MM), label
+            assert (cpp.cx, cpp.cy) == pytest.approx((3.0, -4.0)), label
+            assert (py.cx, py.cy) == pytest.approx((3.0, -4.0)), label
+            assert (
+                (cpp.offset_x, cpp.offset_y) == (py.offset_x, py.offset_y) == (offset_x, offset_y)
+            )
+            assert cpp.drill == py.drill == pytest.approx(0.3)
+            assert cpp.layer == py.layer
+
+            # The hole reads at the anchor on both ports: an offset pad's hole
+            # gap to a partner at the anchor is the drill radius, not less.
+            at_anchor = ck.KVia(3.0, -4.0, 0.0, 0.0)
+            py_hole = ck.hole_gap(py, at_anchor)
+            assert py_hole == pytest.approx(-0.15), label
+            assert router_cpp.hole_gap(cpp, _cpp_via(at_anchor)) == pytest.approx(
+                py_hole, abs=1e-12
+            ), label
 
 
 @requires_cpp
