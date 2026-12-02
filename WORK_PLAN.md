@@ -7,7 +7,7 @@ Prioritized roadmap generated from current GitHub label state. Maintained by the
 ---
 
 <!-- guide:plan-body:start -->
-_Generated: 2026-12-02T12:08:46Z (snapshot; compare against live labels)_
+_Generated: 2026-12-02T13:38:45Z (snapshot; compare against live labels)_
 ## Operator Attention: Merge-Risk-Hold Pileup
 
 Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human merge decision, or the prerequisite shown, is missing.
@@ -20,19 +20,18 @@ Judge-approved PRs under a hold (`loom:blocked` or `loom:operator`) — a human 
 - **#11449**: ci: run the container jobs on the derived KiCad image and verify its base digest *(held: champion critical-file hold)*
 - **#11469**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
 - **#11475**: ci: move the CodeQL daily scan off the top of the hour *(held: champion critical-file hold)*
-- **#11486**: chore(loom): resync installed Loom to v0.20.69 *(held: champion merge-risk hold)*
 
 ## Very Important
 
 `loom:very-important` (one counts per workspace); every stage takes these first.
 
-- **#8900**: CI red on main: board 03 gates fail on default-on mask_to_copper (334 errors) *(held)*
+- **#8900**: CI red on main: board 03 gates fail on default-on mask_to_copper (334 errors)
 
 ## Important
 
 `loom:important`; taken before unlabelled work.
 
-_None._
+- **#11381**: Boards 01 and 02 ship with reviewed kct check warnings (mask_to_copper, sharp_trace_corner, tht_smd_spacing): clear at the source and drop the known_issues advisories
 
 ## Ready
 
@@ -61,24 +60,19 @@ Issues currently being built (`loom:building`).
 - **#11384**: CI: adopt derived CI image in container jobs and measure (stage 2 of #11377)
 - **#11386**: Pinned repo-owned Champion regression suites are never run by CI
 - **#11465**: Current-path audit misses a trace on the enlarged back land of a standard PTH padstack
-- **#11467**: Measure reinforcement solder-strip backing at minimum finished copper width and mask registration
 - **#11476**: Use order-confirmed minimum hole-wall copper for plated-barrel current screening
-- **#11491**: Screen formed through-hole lead reach and slot entry separately from shank fit
-- **#11493**: Bound shared-track RMS for two pulse trains with unequal duty and unknown overlap
-- **#11496**: Harden transient-device-stress spec validation and SoaCurve.limit_a bounds
 - **#11500**: Open CASCADE package-lead backend has no CI coverage (models extra absent) and no non-unit-scale test
+- **#11504**: Non-uniform model-scale test can't tell GTransform from a scaled raw distance
 
 ## PRs Awaiting Review
 
 PRs waiting on Judge (`loom:review-requested`).
 
 - **#10767**: fix(board04): restore the reviewed STM32 ground stitch vias *(held)*
-- **#11471**: fix: resolve current-path pad contacts against the land on the track's layer
-- **#11478**: feat: measure reinforcement strip backing across finished widths
 - **#11487**: feat: screen plated barrels at minimum finished bore and stated hole-wall copper
-- **#11497**: feat(export): screen formed through-hole lead reach and swept-bore entry
-- **#11498**: fix: guard enum lookups, trim device IDs, and bound SoaCurve.limit_a
-- **#11499**: feat: add bounded RMS screening for two unequal-duty pulse trains
+- **#11503**: chore(loom): resync installed Loom to v0.20.69
+- **#11506**: ci: add a nightly models-extra job and OCP model-scale tests
+- **#11508**: test: add rotated-subassembly X-scale regression for package-lead clearance
 
 ## Approved (Awaiting Merge)
 
@@ -92,8 +86,8 @@ PRs that passed review (`loom:pr`); unmarked PRs are queued for Champion auto-me
 - **#11394**: ci: run the pinned Champion title-prefix suites in CI — closes #11386 *(held: champion merge-risk hold)*
 - **#11449**: ci: run the container jobs on the derived KiCad image and verify its base digest — closes #11384 *(held: champion critical-file hold)*
 - **#11469**: chore(loom): resync installed Loom to v0.20.70 *(held: champion merge-risk hold)*
+- **#11471**: fix: resolve current-path pad contacts against the land on the track's layer — closes #11465
 - **#11475**: ci: move the CodeQL daily scan off the top of the hour — closes #11357 *(held: champion critical-file hold)*
-- **#11486**: chore(loom): resync installed Loom to v0.20.69 *(held: champion merge-risk hold)*
 
 ## Proposed
 
@@ -103,7 +97,7 @@ Issues carrying `loom:curated`.
 - **#7856**: [Epic #6441] Phase 5 measurement: coupled-trunk retention >= 95% on boards 03, 06b, 06rf, 07 *(curated)* *(held)*
 - **#8486**: Reduce repeated full-budget reroutes of six narrow nets on the 97-net board *(curated)*
 - **#8629**: submit-jlcpcb --website: SELECTORS are placeholders that match nothing on the live quote page; CDP attach fails on a Chrome with no open tabs *(curated)* *(held)*
-- **#8900**: CI red on main: board 03 gates fail on default-on mask_to_copper (334 errors) *(curated)* *(held)*
+- **#8900**: CI red on main: board 03 gates fail on default-on mask_to_copper (334 errors) *(curated)*
 - **#8943**: Record JLCDFM silkscreen line-width selection criterion and per-item rows (residue of #8844) *(curated)* *(held)*
 - **#9093**: submit-jlcpcb: attended, exact-total-approved JLC parts purchase leg *(curated)* *(held)*
 - **#9298**: Repository moved to the 2AMLogic organization: update hard-coded owner slug and the PyPI trusted publisher *(curated)* *(held)*
@@ -126,12 +120,9 @@ Issues carrying `loom:curated`.
 - **#11386**: Pinned repo-owned Champion regression suites are never run by CI *(curated)*
 - **#11461**: Nightly Board 05 unattended route failed *(curated)*
 - **#11465**: Current-path audit misses a trace on the enlarged back land of a standard PTH padstack *(curated)*
-- **#11467**: Measure reinforcement solder-strip backing at minimum finished copper width and mask registration *(curated)*
 - **#11476**: Use order-confirmed minimum hole-wall copper for plated-barrel current screening *(curated)*
-- **#11491**: Screen formed through-hole lead reach and slot entry separately from shank fit *(curated)*
-- **#11493**: Bound shared-track RMS for two pulse trains with unequal duty and unknown overlap *(curated)*
-- **#11496**: Harden transient-device-stress spec validation and SoaCurve.limit_a bounds *(curated)*
 - **#11500**: Open CASCADE package-lead backend has no CI coverage (models extra absent) and no non-unit-scale test *(curated)*
+- **#11504**: Non-uniform model-scale test can't tell GTransform from a scaled raw distance *(curated)*
 
 ## Proposed (Architect / Hermit)
 
@@ -147,15 +138,15 @@ _None._
 
 | Bucket | Count |
 |------|-------|
-| Operator merge-risk holds | 9 |
+| Operator merge-risk holds | 8 |
 | Very important | 1 |
-| Important | 0 |
+| Important | 1 |
 | Ready (`loom:issue`, net of holds/building/open-linked-PRs) | 1 |
-| In Progress (`loom:building`) | 17 |
-| Held, no other bucket | 25 |
-| PRs awaiting review | 7 |
+| In Progress (`loom:building`) | 14 |
+| Held, no other bucket | 26 |
+| PRs awaiting review | 5 |
 | Approved PRs awaiting merge | 10 |
-| Curated | 33 |
+| Curated | 30 |
 | Architect / Hermit proposals | 0 |
 | Active epics | 3 |
 <!-- guide:plan-body:end -->
