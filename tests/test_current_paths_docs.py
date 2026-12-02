@@ -997,6 +997,32 @@ def test_barrel_plating_section_that_is_not_an_object_is_rejected() -> None:
         parse_current_path_sidecar({"paths": [], "barrel_plating": "17 um, order confirmed"})
 
 
+def test_barrel_plating_null_is_an_omitted_section_not_a_rejection() -> None:
+    """The fail-closed text exempts ``null`` and says ``paths`` parse first."""
+    text = " ".join(_barrel_section().split())
+    assert "`null` is the exception: it reads as an omitted section" in text
+    assert "only once `paths` has parsed" in text
+    assert "auto-discovered sidecar whose `paths` are malformed is ignored" in text
+    payload = json.loads(_published_barrel_blocks()[0])
+    payload["barrel_plating"] = None
+    assert parse_current_path_sidecar(payload).barrel_plating is None
+    payload["barrel_plating"] = []
+    with pytest.raises(BarrelPlatingDeclarationError, match="must be an object"):
+        parse_current_path_sidecar(payload)
+
+
+def test_barrel_plating_section_limits_screening_to_series_layer_changes() -> None:
+    text = " ".join(_barrel_section().split())
+    assert "**series** layer change" in text
+    assert "merely stitches two continuous parallel traces" in text
+
+
+def test_barrel_plating_section_separates_verbose_output_from_the_json_record() -> None:
+    text = " ".join(_barrel_section().split())
+    assert "not the `label`, `basis` or any provenance" in text
+    assert "are in the JSON record only" in text
+
+
 def test_barrel_plating_record_fields_the_section_lists_are_what_the_record_carries() -> None:
     listed = _BARREL_RECORD_FIELDS.search(" ".join(_barrel_section().split()))
     assert listed, "the barrel_transfers field list is missing from the barrel-plating section"

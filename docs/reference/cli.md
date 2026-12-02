@@ -2683,9 +2683,9 @@ gives a −0.08 mm lower bore tolerance, so a 3.00 mm bore finishes as small
 as 2.92 mm. Together they decide a verdict: at that minimum bore a barrel
 carrying 7.35 A passes at the model's 20 µm default (7.99 A) and at the
 published 18 µm average (7.40 A), but falls short at a confirmed 17 µm
-minimum (7.10 A) (issue #11476). Every plated-barrel layer change of a
-resolved path -- the via(s) of a layer change, each barrel of a multi-via
-row, a plated pad -- is therefore screened at the nominal drill less the
+minimum (7.10 A) (issue #11476). Every plated-barrel **series** layer change of a
+resolved path -- the via(s) at which the path's current changes layer, each
+barrel of a multi-via row, a plated pad -- is therefore screened at the nominal drill less the
 lower bore tolerance and at the resolved wall copper. A capacity below the
 path's thermal current is the layer-change finding of `path_ampacity`
 (`error` for a `reinforcement_eligible` path, `warning` otherwise); its
@@ -2751,16 +2751,23 @@ the `jlcpcb` and `jlcpcb-tier1` profiles record:
   non-finite wall, a negative or non-finite `bore_minus_mm`, a missing
   `source` / `retrieved` / `basis`, a `retrieved` that is not a
   `YYYY-MM-DD` date, an unknown `basis`, a key the section does not define,
-  or a section that is not an object is rejected when the sidecar loads --
-  and, unlike a malformed path or tolerance entry, it blocks the check or
-  route even when the sidecar was auto-discovered. A declaration that read
+  or a section that is not an object (`null` is the exception: it reads as
+  an omitted section) is rejected when the sidecar loads -- and, unlike a
+  malformed path or tolerance entry, it blocks the check or route even when
+  the sidecar was auto-discovered. That holds only once `paths` has parsed:
+  `paths` is parsed first, so an auto-discovered sidecar whose `paths` are
+  malformed is ignored with a warning (zero screenings) and its
+  `barrel_plating` is never examined. A declaration that read
   like an order confirmation while a misspelled field silently dropped out
   would screen at a looser wall than the order confirmed.
 - **A pass at an average or the model default is not a guarantee.** Under a
   named manufacturer profile, a resolved path with a plated-barrel layer
   change whose wall is an `average_wall_um` or the 20 µm model default gets
   one `warning` per path, however many layer changes it has: the minimum
-  hole-wall copper is not guaranteed for that manufacturer. The finding
+  hole-wall copper is not guaranteed for that manufacturer. Only a *series*
+  layer change counts: a via that merely stitches two continuous parallel
+  traces mid-run carries no series current, produces no barrel transfer and
+  no warning. The finding
   names the assumed wall with its basis and provenance and the bore, says a
   pass here does not establish the local wall, and points at
   `barrel_plating.min_wall_um` as the fix. A confirmed minimum produces no
@@ -2776,7 +2783,11 @@ the `jlcpcb` and `jlcpcb-tier1` profiles record:
   `min_finished_bore_mm`, `wall_um`, `wall_kind`, `wall_basis`,
   `wall_guarantee`, `wall_source`, `wall_provenance`, `bore_minus_mm`,
   `bore_provenance`, `capacity_a`, `headroom_a`, `status`), and
-  `kct check --verbose` prints them per barrel transfer. A sidecar without
+  `kct check --verbose` prints a per-transfer line with the minimum wall and
+  its guarantee, the nominal and minimum bores, capacity, current, headroom
+  and status -- not the `label`, `basis` or any provenance. The order label
+  and the wall and bore provenance (`wall_source`, `wall_provenance`,
+  `bore_provenance`) are in the JSON record only. A sidecar without
   `barrel_plating` is unchanged.
 
 ##### Operating cases: paths active at the same time (`cases`)
