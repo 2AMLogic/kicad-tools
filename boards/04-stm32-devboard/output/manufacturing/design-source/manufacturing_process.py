@@ -214,8 +214,160 @@ def repair_bypass_mask_escapes(pcb_path):
         Path(pcb_path).write_text(serialize_sexp(doc))
 
 
+# Board-relative paths on the qualified two-layer layout (#10752). Each entry
+# pairs one complete run of the mask-aware seed-42 route with its reviewed
+# replacement. Adjacent runs meet at a through via. The other ends stay on the
+# same pad or join the existing copper. Widths are the actual finished widths.
+_REVIEWED_SIGNAL_RUNS = {
+    # Exit U2.44 to the north so BOOT0 does not pass back through its mask opening.
+    "BOOT0": (
+        (
+            "F.Cu",
+            0.2,
+            [(30.25, 17.8375), (30.25, 17.1375), (30.3, 17.1875), (30.3, 18.65), (33.65, 22)],
+            [(30.25, 17.838), (30.25, 16.83), (31.23, 15.85), (39.85, 15.85), (41.95, 17.95)],
+        ),
+        ("B.Cu", 0.2, [(33.65, 22), (39.5, 22)], [(41.95, 17.95), (42.8, 18.8)]),
+        ("F.Cu", 0.2, [(39.5, 22), (46, 22)], [(42.8, 18.8), (46, 22)]),
+    ),
+    # These two debug paths and BOOT0 leave the 3.3 V front pour continuous.
+    "SWCLK": (
+        (
+            "F.Cu",
+            0.2,
+            [
+                (33.75, 17.8375),
+                (33.75, 17.1375),
+                (33.8, 17.1875),
+                (33.8, 17.2),
+                (35.1, 18.5),
+                (41.4, 18.5),
+            ],
+            [(33.75, 17.8375), (34.5875, 17), (40.2, 17)],
+        ),
+        (
+            "B.Cu",
+            0.2,
+            [(41.4, 18.5), (52.7, 18.5), (54.1, 19.9)],
+            [(40.2, 17), (51.2, 17), (54.1, 19.9)],
+        ),
+    ),
+    "SWDIO": (
+        ("B.Cu", 0.2, [(39.7, 20.2), (41.3, 20.2)], [(39.7, 20.2), (45, 20.2)]),
+        ("F.Cu", 0.2, [(41.3, 20.2), (52.99, 20.2)], [(45, 20.2), (52.99, 20.2)]),
+    ),
+    # Land the finished through via west of C11.1, clear of its F.Mask opening.
+    "OSC_OUT": (
+        (
+            "F.Cu",
+            0.2,
+            [(24, 15.1), (23.65, 15.45), (23.035, 15.45)],
+            [(24, 15.1), (23.635, 15.1), (23.035, 15.7)],
+        ),
+        (
+            "B.Cu",
+            0.5,
+            [(23.035, 15.45), (25.6375, 18.0525), (25.6375, 21.75)],
+            [(23.035, 15.7), (25.6375, 18.3025), (25.6375, 21.75)],
+        ),
+    ),
+}
+
+# This B.Cu bridge stitches the two 3.3 V front islands of the input layout.
+# Only the simultaneous signal repair makes it redundant. The authoritative
+# refill and clean copper LVS run before manufacturing export.
+_POWER_BRIDGE = [(30.67, 19.85), (31.47, 19.05), (31.52, 19.05)]
+
+
+def repair_reviewed_signal_runs(pcb_path):
+    """Restore four mask-safe signal paths and their resulting continuous front pour."""
+    from collections import defaultdict
+    from itertools import pairwise
+
+    doc = parse_file(pcb_path)
+    pcb = PCB(doc)
+    ox, oy = pcb.board_origin
+
+    def point(xy):
+        return round(xy[0], 6), round(xy[1], 6)
+
+    def edge(net, layer, width, a, b):
+        return net, layer, width, *sorted((point(a), point(b)))
+
+    def hole(net, size, at):
+        return net, size, 0.15, ("F.Cu", "B.Cu"), point(at)
+
+    nodes = {
+        n.find_child("uuid").get_string(0): n
+        for kind in ("segment", "via")
+        for n in doc.find_children(kind)
+    }
+    by_geometry = defaultdict(list)
+    for s in pcb.segments:
+        key = edge(s.net_name, s.layer, s.width, s.start, s.end)
+        by_geometry[key].append(s.uuid)
+    for v in pcb.vias:
+        key = (v.net_name, v.size, v.drill, tuple(v.layers), point(v.position))
+        by_geometry[key].append(v.uuid)
+
+    edits = {}
+    reviewed = set()
+    affected = set()
+
+    for label, runs in _REVIEWED_SIGNAL_RUNS.items():
+        net = _project_signal_name(pcb, label)
+        for index, (layer, width, old, new) in enumerate(runs):
+            if index:
+                edits[hole(net, 0.6, old[0])] = {"at": new[0]}
+                reviewed.add(hole(net, 0.6, new[0]))
+            for i, (a, b) in enumerate(pairwise(old)):
+                fields = {"start": new[i], "end": new[i + 1]} if i + 1 < len(new) else None
+                edits[edge(net, layer, width, a, b)] = fields
+            reviewed.update(edge(net, layer, width, a, b) for a, b in pairwise(new))
+            affected.update((net, p) for p in set(old) - set(new))
+
+    rail = "+3.3V"
+    for a, b in pairwise(_POWER_BRIDGE):
+        edits[edge(rail, "B.Cu", 0.5, a, b)] = None
+    for at in (_POWER_BRIDGE[0], _POWER_BRIDGE[-1]):
+        edits[hole(rail, 0.3, at)] = None
+    affected.update((rail, p) for p in _POWER_BRIDGE)
+    rail_items = [item for item in (*pcb.segments, *pcb.arcs, *pcb.vias) if item.net_name == rail]
+    if not rail_items and all(len(by_geometry[k]) == 1 for k in reviewed):
+        return
+    if len(rail_items) != 4 or any(len(by_geometry[k]) != 1 for k in edits):
+        raise ValueError("Board04 signal repair requires the four known routes and 3.3 V bridge")
+
+    owned = {by_geometry[k][0] for k in edits}
+    for item in (*pcb.segments, *pcb.arcs):
+        if item.uuid in owned:
+            if item.locked:
+                raise ValueError(f"Board04 signal repair would move locked track {item.uuid}")
+        elif any((item.net_name, point(p)) in affected for p in (item.start, item.end)):
+            raise ValueError(f"Board04 signal repair would disconnect track {item.uuid}")
+    for via in pcb.vias:
+        if via.uuid in owned:
+            if via.locked or via.via_type not in (None, "through") or via.padstack_sizes:
+                raise ValueError(
+                    f"Board04 signal repair requires an unlocked through via {via.uuid}"
+                )
+        elif (via.net_name, point(via.position)) in affected:
+            raise ValueError(f"Board04 signal repair would disconnect via {via.uuid}")
+
+    for key, fields in edits.items():
+        node = nodes[by_geometry[key][0]]
+        if fields is None:
+            doc.remove(node)
+            continue
+        for name, (x, y) in fields.items():
+            child = node.find_child(name)
+            child.set_atom(0, round(ox + x, 6))
+            child.set_atom(1, round(oy + y, 6))
+    Path(pcb_path).write_text(serialize_sexp(doc))
+
+
 def validate_bypass_mask_escapes(pcb_path):
-    """Check the three reviewed front mask openings on the board being packaged."""
+    """Check the reviewed front mask openings on the board being packaged."""
     from kicad_tools.validate.mask_copper import (
         assess_attributed_geometry,
         default_request_for_manufacturer,
@@ -228,7 +380,7 @@ def validate_bypass_mask_escapes(pcb_path):
     if assessment.coverage != "complete":
         raise ValueError("Board04 front mask check incomplete: " + ", ".join(assessment.reasons))
 
-    reviewed = {"C16/2", "U2/25", "U2/5"}
+    reviewed = {"C16/2", "C11/1", "U2/25", "U2/5", "U2/44"}
     film = geometry.exported.layers.get("F.Mask")
     openings = {}
     for uid, item in geometry.objects.items():

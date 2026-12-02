@@ -3484,8 +3484,12 @@ def main() -> int:
         if mask_outcome.remaining:
             print(
                 f"   WARNING: {mask_outcome.remaining} mask_to_copper error(s) remain that the "
-                "repair declines to move; the public readiness check will report them"
+                "generic repair declines to move"
             )
+        # The mask-aware route can leave U2.44 toward the inside of the MCU.
+        # Restore the reviewed signal runs before refilling the continuous 3.3 V
+        # front plane and checking the finished mask openings at package export.
+        process["repair_reviewed_signal_runs"](routed_path)
         if not finalize_silkscreen(routed_path):
             raise RuntimeError("Could not finalize Board 04 silkscreen")
         if not check_silk_clear_of_holes(routed_path):
