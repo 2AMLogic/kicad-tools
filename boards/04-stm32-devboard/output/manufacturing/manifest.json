@@ -45,12 +45,12 @@
       "size": 3393
     },
     "design-source/generate_design.py": {
-      "sha256": "e794fdd67c24ee0eec6abde05e6269bc053a647f557d508628cf1c165ce3762e",
-      "size": 174036
+      "sha256": "8e5fa3312d08fe77b5f3aaa83d34300a64bfb78fec5e8cf3f168b0237642350e",
+      "size": 174026
     },
     "design-source/manufacturing_process.py": {
-      "sha256": "79dcfb95d0321075381e1adc370fd1579ce4e2e85e2dd93047c7a85c52e3e6c8",
-      "size": 43088
+      "sha256": "47219263658c8bbd648ebb128b9afaa70a78822bfaf388f92466efaad8ce2fbf",
+      "size": 42766
     },
     "design-source/project.kct": {
       "sha256": "50012fb1eaf5ee3be5ece7c15c6a8833a3c42871a96c05aafcfdb483a96f9603",
