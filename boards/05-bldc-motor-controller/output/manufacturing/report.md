@@ -164,6 +164,7 @@ Sensored BLDC Controller
 | Violation Type | Count |
 |----------------|-------|
 | single_pad_net | 9 |
+| silk_hole_overlap | 7 |
 
 
 

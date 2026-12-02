@@ -297,13 +297,28 @@ def test_post_route_prep_clears_only_references_over_the_seed_42_vias(mod, tmp_p
     from kicad_tools.schema.pcb import PCB
     from kicad_tools.validate.rules.silkscreen import check_silk_hole_overlap
 
-    path = tmp_path / "bldc_controller_routed.kicad_pcb"
-    runpy.run_path(str(mod.REDESIGN / "hardware.py"))["build_pcb"]().save(path)
+    runpy.run_path(str(mod.REDESIGN / "hardware.py"))["generate"](tmp_path)
+    path = tmp_path / "bldc_controller.kicad_pcb"
     board = PCB.load(path)
     ox, oy = board.board_origin
     for x, y in [(131.360, 102.475), (172.245, 95.455), (174.130, 95.715)]:
         board.add_via(x - ox, y - oy, size=0.6, drill=0.3)
+    # The shared placement now clears both original seed-42 drills at R11.
+    assert [v.items[0] for v in check_silk_hole_overlap(board).violations] == ["C3 (reference)"]
+
+    # Exercise the two-drill case at R11's current reference as well.
+    r11 = board.get_footprint("R11")
+    (ref,) = [text for text in r11.texts if text.text_type == "reference"]
+    assert r11.rotation == 0
+    for dx in (-0.62, 0.62):
+        board.add_via(
+            r11.position[0] + ref.position[0] + dx,
+            r11.position[1] + ref.position[1],
+            size=0.6,
+            drill=0.3,
+        )
     board.save(path)
+    board = PCB.load(path)
 
     def positions(pcb):
         return {

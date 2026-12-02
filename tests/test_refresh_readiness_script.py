@@ -667,8 +667,19 @@ def test_native_drc_gate_runs_the_fill_identity_gate(mod, tmp_path, monkeypatch)
 
 
 # --------------------------------------------------------------------------- Issue #7283
-def test_drc_report_copies_are_written_and_recorded_in_report_sources(mod, tmp_path, monkeypatch):
+@pytest.mark.parametrize("recipe_binding", ["current", "previous", "missing", "malformed"])
+def test_drc_report_copies_are_written_and_recorded_in_report_sources(
+    mod, tmp_path, monkeypatch, recipe_binding
+):
     board = _fake_board(tmp_path)
+    recipe_rel = "output/manufacturing/recipe-drc.json"
+    recipe_file = board / recipe_rel
+    pcb_sha = mod.sha256(board / "output" / "board_routed.kicad_pcb")
+    recipe_data = {"pcb_sha256": pcb_sha if recipe_binding == "current" else "0" * 64}
+    if recipe_binding != "missing":
+        recipe_file.write_text(
+            "broken JSON" if recipe_binding == "malformed" else json.dumps(recipe_data)
+        )
     (board / "output" / "drc_report.json").write_text("{}")
     (board / "output" / "manufacturing" / "native-drc.json").write_text("{}")
     import kicad_tools.cli.board_readiness as board_readiness
@@ -687,6 +698,7 @@ def test_drc_report_copies_are_written_and_recorded_in_report_sources(mod, tmp_p
             erc=(),
             archives=(),
             drc_targets=targets,
+            recipe_drc_reports=(recipe_rel,),
         ),
     )
     staged_report = b'{"violations": [], "unconnected_items": []}'
@@ -695,11 +707,17 @@ def test_drc_report_copies_are_written_and_recorded_in_report_sources(mod, tmp_p
     monkeypatch.setattr(mod, "gate_net_status", lambda *a: 100.0)
     monkeypatch.setattr(mod, "gate_sync", lambda *a: None)
 
-    mod.refresh(board, "2026-10-18T00:00:00+00:00")
+    if recipe_binding != "current":
+        original = {p: p.read_bytes() for p in board.rglob("*") if p.is_file()}
+        with pytest.raises(mod.GateFailure, match="recipe-drc.json"):
+            mod.refresh(board, "2026-10-18T00:00:00+00:00")
+        assert {p: p.read_bytes() for p in board.rglob("*") if p.is_file()} == original
+        return
 
-    pcb_sha = mod.sha256(board / "output" / "board_routed.kicad_pcb")
+    mod.refresh(board, "2026-10-18T00:00:00+00:00")
+    assert recipe_file.read_text() == json.dumps(recipe_data)
     report = json.loads((board / "output" / "readiness.json").read_text())
-    assert report["report_sources"] == dict.fromkeys(targets, pcb_sha)
+    assert report["report_sources"] == dict.fromkeys((*targets, recipe_rel), pcb_sha)
     for target in targets:
         assert (board / target).read_bytes() == staged_report
 

@@ -145,6 +145,9 @@ class BoardConfig:
     # from the one staged kicad-cli run (Issue #7283).  Each is recorded in
     # ``readiness.json`` ``report_sources`` as produced from the routed PCB.
     drc_targets: tuple[str, ...] = ()
+    # Native DRC reports owned and stamped by the board recipe. Preserve
+    # their original check flags and bind them only to the PCB they measured.
+    recipe_drc_reports: tuple[str, ...] = ()
     # Board-local manufacturing check that replaces ``kct check --mfr <tier>``
     # (Issue #6269).  Run as ``python <check_script> <routed_pcb> <report>``;
     # it must write a ``kct check``-format JSON report, which is gated exactly
@@ -255,6 +258,10 @@ BOARDS: dict[str, BoardConfig] = {
         schematic="output/bldc_controller.kicad_sch",
         tier="jlcpcb",
         drc_targets=("output/drc_report.json",),
+        recipe_drc_reports=(
+            "output/readiness/native-drc.json",
+            "output/manufacturing/native-drc.json",
+        ),
         erc=(
             ErcJob(
                 "05-native-erc.json",
@@ -1289,11 +1296,17 @@ def repin_staged(
         report.setdefault("evidence", {})["tier_check"] = cfg.tier_check
         report["inputs"].setdefault(cfg.tier_check, "")
 
-    if cfg.drc_targets:
-        # Issue #7283: record which PCB bytes the report copies were produced
-        # from, so report binding sees provenance and not just co-pinning.
+    if cfg.drc_targets or cfg.recipe_drc_reports:
         pcb_sha = sha256(staged / cfg.routed_pcb)
-        report.setdefault("report_sources", {}).update(dict.fromkeys(cfg.drc_targets, pcb_sha))
+        for target in cfg.recipe_drc_reports:
+            try:
+                native = json.loads((staged / target).read_bytes())
+            except (OSError, ValueError) as exc:
+                raise GateFailure(f"{target}: cannot read the recipe DRC report") from exc
+            if not isinstance(native, dict) or native.get("pcb_sha256") != pcb_sha:
+                raise GateFailure(f"{target}: recipe DRC report does not match {cfg.routed_pcb}")
+        sources = dict.fromkeys((*cfg.drc_targets, *cfg.recipe_drc_reports), pcb_sha)
+        report.setdefault("report_sources", {}).update(sources)
     # ``read_readiness`` requires every output rule sidecar to be an input; a
     # sidecar added since the report was issued (Issue #7206) is bound here.
     for p in (staged / "output").iterdir():
