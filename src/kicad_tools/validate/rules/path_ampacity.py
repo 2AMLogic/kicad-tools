@@ -973,6 +973,15 @@ class PathAmpacityRule(DRCRule):
         for resolution in audit.resolutions:
             if resolution.status in (STATUS_UNRESOLVED, STATUS_AMBIGUOUS):
                 results.add(self._unresolved_violation(resolution, origin))
+                if resolution.series_layer_changes:
+                    spec = resolution.spec
+                    thermal = spec.thermal_design_current()
+                    screening = self._new_screening(spec, thermal, None, None)
+                    screening["status"] = resolution.status
+                    self._screen_barrels(
+                        resolution, thermal, screening, design_rules, wire_areas, results
+                    )
+                    self.screenings.append(screening)
                 continue
 
             spec = resolution.spec
@@ -998,39 +1007,9 @@ class PathAmpacityRule(DRCRule):
             screening = self._new_screening(spec, thermal, binding.tolerance, binding.source)
             self.screenings.append(screening)
 
-            # A stitching via inside doubled copper carries no series current
-            # (issue #8916); every other layer change is judged as before.
-            # A multi-barrel change that meets the aggregate rating is then
-            # judged barrel by barrel (Issue #10958): the sum presumes equal
-            # sharing, which resistive rails do not deliver.
-            barrel_transfers = cast(list[dict[str, object]], screening["barrel_transfers"])
-            for change in resolution.series_layer_changes:
-                capacity_a = self._change_capacity_a(change)
-                transfer_status = "pass"
-                row_record: dict[str, object] | None = None
-                if capacity_a < thermal.current_a:
-                    transfer_status = BARREL_CAPACITY_SHORTFALL
-                    results.add(self._layer_change_violation(spec, thermal, change, capacity_a))
-                elif change.count > 1:
-                    finding, record = self._judge_row_sharing(
-                        spec, thermal, change, capacity_a, design_rules, wire_areas
-                    )
-                    if finding is not None:
-                        results.add(finding)
-                    cast(list[dict[str, object]], screening["via_rows"]).append(record)
-                    row_record = record
-                    transfer_status = str(record.get("status", "pass"))
-                barrel_transfers.append(
-                    self._barrel_transfer_record(
-                        change, capacity_a, thermal.current_a, transfer_status, row_record
-                    )
-                )
-            if (
-                self.manufacturer_id is not None
-                and resolution.series_layer_changes
-                and self._barrel.wall_guarantee == WALL_GUARANTEE_UNKNOWN
-            ):
-                results.add(self._wall_guarantee_unknown_violation(spec, resolution))
+            barrel_transfers = self._screen_barrels(
+                resolution, thermal, screening, design_rules, wire_areas, results
+            )
 
             required_cache: dict[bool, float] = {}
             branch = resolution.branch_proof
@@ -1793,6 +1772,54 @@ class PathAmpacityRule(DRCRule):
             required_value=None,
             items=(spec.name, spec.net_name),
         )
+
+    def _screen_barrels(
+        self,
+        resolution: PathResolution,
+        thermal: ThermalDesignCurrent,
+        screening: dict[str, object],
+        design_rules: DesignRules,
+        wire_areas: Sequence[tuple[WiredLeg, float]],
+        results: DRCResults,
+    ) -> list[dict[str, object]]:
+        """Screen each series transfer once at this declaration's design current."""
+        spec = resolution.spec
+        # A stitching via inside doubled copper carries no series current
+        # (issue #8916); every other layer change is judged as before.
+        # A multi-barrel change that meets the aggregate rating is then
+        # judged barrel by barrel (Issue #10958): the sum presumes equal
+        # sharing, which resistive rails do not deliver.
+        barrel_transfers = cast(list[dict[str, object]], screening["barrel_transfers"])
+        for change in resolution.series_layer_changes:
+            capacity_a = self._change_capacity_a(change)
+            transfer_status = "pass"
+            row_record: dict[str, object] | None = None
+            if capacity_a < thermal.current_a:
+                transfer_status = BARREL_CAPACITY_SHORTFALL
+                results.add(self._layer_change_violation(spec, thermal, change, capacity_a))
+            elif change.count > 1:
+                finding, record = self._judge_row_sharing(
+                    spec, thermal, change, capacity_a, design_rules, wire_areas
+                )
+                if finding is not None:
+                    results.add(finding)
+                cast(list[dict[str, object]], screening["via_rows"]).append(record)
+                row_record = record
+                transfer_status = str(record.get("status", "pass"))
+            transfer = self._barrel_transfer_record(
+                change, capacity_a, thermal.current_a, transfer_status, row_record
+            )
+            if not resolution.ok:
+                transfer["evidence_scope"] = "declared_path_contribution"
+            barrel_transfers.append(transfer)
+        if (
+            self.manufacturer_id is not None
+            and resolution.series_layer_changes
+            and self._barrel.wall_guarantee == WALL_GUARANTEE_UNKNOWN
+        ):
+            results.add(self._wall_guarantee_unknown_violation(spec, resolution))
+
+        return barrel_transfers
 
     def _change_capacity_a(self, change: LayerChange) -> float:
         """Aggregate barrel capacity of ``change`` at the resolved wall and minimum bore."""

@@ -2565,6 +2565,7 @@ def _run_current_paths_audit_command(args, pcb_path: Path) -> int:
                 "layer_changes": [
                     {
                         "position": _sheet(c.position),
+                        **({"evidence_scope": "declared_path_contribution"} if not r.ok else {}),
                         "from_layer": c.from_layer,
                         **({"plated_pad": c.plated_pad} if c.plated_pad else {}),
                         "to_layer": c.to_layer,
