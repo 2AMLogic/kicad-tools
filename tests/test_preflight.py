@@ -7917,8 +7917,10 @@ class TestPreflightBomFieldsSpecOverlay:
         assert "U1" not in refs
 
     def test_spec_lcsc_refs_no_spec_returns_empty(self, monkeypatch, tmp_path):
-        """No .kct file present -> empty set, preserving legacy warn behaviour."""
-        # tmp_path has no .kct and no .git; find_spec_file walks up harmlessly.
+        """No .kct within the project -> empty set, preserving legacy warn behaviour."""
+        # No .kct in tmp_path; the .git boundary stops find_spec_file there
+        # rather than letting it walk up past pytest's basetemp (Issue #11404).
+        (tmp_path / ".git").mkdir()
         checker = PreflightChecker(pcb_path=tmp_path / "board.kicad_pcb")
 
         assert checker._spec_lcsc_refs() == set()

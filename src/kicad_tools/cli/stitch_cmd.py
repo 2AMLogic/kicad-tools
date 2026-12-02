@@ -64,6 +64,8 @@ from kicad_tools.router.via_clearance import (
     HOLE_TO_HOLE_TOLERANCE,
     SameNetPadBox,
     drill_hole_to_hole_clear,
+    own_pad_ring_holds,
+    own_pad_ring_seats,
     pad_union_corner_radius,
     same_net_pad_gap_acceptable,
     same_net_segment_pad_gap_acceptable,
@@ -2577,6 +2579,8 @@ def calculate_via_stub(
     same_net_tracks: list[TrackSegment] | None = None,
     same_net_vias: list[tuple[float, float, float, int]] | None = None,
     same_net_trace_gap_mm: float = 0.0,
+    own_pad_opening: Any = None,
+    own_pad_mask_clearance: float = 0.0,
 ) -> tuple[float, float, tuple[float, float] | None] | None:
     """Calculate a valid via placement position near the pad.
 
@@ -2677,6 +2681,16 @@ def calculate_via_stub(
             #9208 two-region rule (overlap / tangent = union, gap at or
             beyond the edge acceptable) applied to every same-net
             track/via pair the placement can put in band.  ``<= 0`` off.
+        own_pad_opening: Issue #9424 -- the served pad's solder-mask opening
+            (the checker's own geometry, ``MaskOpening.geometry``) a reserved
+            site's annulus must keep ``own_pad_mask_clearance`` from.  A site
+            whose ring is short is tried at its least 0.01 mm outward step
+            (:func:`~kicad_tools.router.via_clearance.own_pad_ring_seats`)
+            instead of the seat the reservation planned, so the weld clears
+            the reach of ``kct check --mfr`` without moving the keep-out the
+            route negotiated against.  ``None`` keeps the rule off.
+        own_pad_mask_clearance: the ring distance (mm); ``<= 0`` keeps the
+            rule off.
     """
     if other_net_tracks is None:
         other_net_tracks = []
@@ -2738,13 +2752,34 @@ def calculate_via_stub(
     # candidate checked unrounded can land up to ~7 um closer to foreign
     # copper than the clearance it passed (board 06: a GND stitch via at
     # 0.197 mm of a USB3_RX1+ track under the 0.2 mm Power class).
+    # Issue #9424: a reserved site's ring short of the served pad's mask
+    # opening is tried at its least written outward step.
     reserved_candidates = [
-        (*_as_written((float(x), float(y))), True) for x, y in preferred_positions
+        (*_as_written(seat), True)
+        for x, y in preferred_positions
+        for seat in own_pad_ring_seats(
+            _as_written((float(x), float(y))),
+            (pad.x, pad.y),
+            via_size,
+            own_pad_opening,
+            own_pad_mask_clearance,
+        )
     ]
+
+    def _ring_ok(written: tuple[float, float]) -> bool:
+        # Issue #9424: the historical offsets keep the served pad's ring too
+        # (off without an opening, so the search is exactly as before).
+        return (
+            own_pad_opening is None
+            or own_pad_mask_clearance <= 0.0
+            or own_pad_ring_holds(written, via_size, own_pad_opening, own_pad_mask_clearance)
+        )
+
     offset_candidates = [
-        (*_as_written((pad.x + dx * test_offset, pad.y + dy * test_offset)), False)
+        (*written, False)
         for test_offset in test_offsets
         for dx, dy in directions
+        if _ring_ok(written := _as_written((pad.x + dx * test_offset, pad.y + dy * test_offset)))
     ]
     for candidates in (reserved_candidates, offset_candidates):
         for via_x, via_y, box_pads in candidates:
@@ -6676,6 +6711,8 @@ def run_stitch(
     mask_entry_clearance: float = 0.0,
     entry_lands: Mapping[tuple[str, str], "MaskOpening"] | None = None,
     pad_escape_class: tuple[float, float] | None = None,
+    own_pad_mask_clearance: float = 0.0,
+    own_pad_openings: Mapping[tuple[str, str], "MaskOpening"] | None = None,
 ) -> StitchResult:
     """Run the stitching operation on a PCB.
 
@@ -6782,6 +6819,17 @@ def run_stitch(
             Any other placement is skipped with a ``pad_escape_reach``
             reason instead of writing copper below the class width as a
             detour.  ``None`` (default) constrains nothing.
+        own_pad_mask_clearance: Issue #9424 -- the distance (mm) a weld
+            via's annulus keeps from its served pad's solder-mask opening,
+            ``router.via_clearance.same_net_pad_mask_ring_clearance`` of the
+            cited mask policy's advisory tier: the reach ``kct check --mfr``
+            examines.  A reserved site whose ring is short is seated at its
+            least written outward step
+            (:func:`calculate_via_stub`).  ``0`` (default) keeps the rule off.
+        own_pad_openings: the served pads' openings (``"REF.PAD"`` and pad
+            layer -> ``MaskOpening``, the checker's own geometry, e.g.
+            :func:`~kicad_tools.router.oracle_completion._weld_pad_openings`).
+            ``None`` keeps the rule off.
 
     Returns:
         StitchResult with details of what was done
@@ -7080,6 +7128,11 @@ def run_stitch(
         )
         placed_stitch_tracks.extend(trace_to_track_segments(trace))
 
+    def _own_pad_opening(pad: PadInfo) -> Any:
+        """Issue #9424: ``pad``'s solder-mask opening in the stitcher's frame."""
+        opening = (own_pad_openings or {}).get((f"{pad.reference}.{pad.pad_number}", pad.layer))
+        return None if opening is None else opening.geometry
+
     # Issue #3633: run the full placement-strategy cascade for one pad against
     # the supplied obstacle lists.  Returns ``(via_pos, dogleg_pos,
     # extended_pos, is_micro)`` on success, or ``None`` when every strategy
@@ -7163,6 +7216,9 @@ def run_stitch(
             preferred_positions=(preferred_sites or {}).get(
                 f"{pad.reference}.{pad.pad_number}", ()
             ),
+            # Issue #9424: the served pad's mask opening the ring keeps off.
+            own_pad_opening=_own_pad_opening(pad),
+            own_pad_mask_clearance=own_pad_mask_clearance,
         )
 
         # Track if we're using dog-leg or extended escape routing

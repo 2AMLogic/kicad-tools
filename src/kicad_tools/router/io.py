@@ -6232,6 +6232,30 @@ def load_pcb_for_routing(
                 via_size=rules.via_diameter,
             )
 
+    # Issue #11374: the router's OWN classes declare the pad-escape neck the
+    # lattice engine already gives them.  ``neck_trace_width=None`` is the
+    # design-rule floor (Issue #4293; ``pathfinder._neck_width`` reads it so),
+    # but the pour closer (#9424) and the net-class audit read ``None`` as "no
+    # narrower escape", and since #10627 the closer writes pour-completion
+    # copper at the class width -- so an inferred ``Power`` class (0.50 mm)
+    # left every pour pad narrower than its class open (board 04: four LQFP
+    # GND pins 0.30 mm wide on 0.50 mm pitch, 5 links, exit 3).  Only the
+    # inferred classes are touched: a width the project authors, or a class a
+    # ``--net-class-map`` sidecar supplies (merged over this map by the
+    # caller), is the designer's declaration and keeps its own neck.
+    _inferred_neck = rules.min_trace_width or rules.trace_width
+    if _inferred_neck and _inferred_neck > 0:
+        for _net_name, _cls in list(net_class_map.items()):
+            _own_neck = getattr(_cls, "neck_trace_width", None)
+            _own_width = getattr(_cls, "trace_width", None)
+            if (
+                _net_name not in authored_widths_by_name
+                and not _own_neck
+                and _own_width is not None
+                and _own_width > _inferred_neck
+            ):
+                net_class_map[_net_name] = replace(_cls, neck_trace_width=_inferred_neck)
+
     # Issue #6427: the router's own net classes are declared in the routed
     # sidecars (#6390), so KiCad holds every foreign pair to
     # max(class(a), class(b)).  Feed each class stricter than the base into

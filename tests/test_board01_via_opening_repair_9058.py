@@ -85,14 +85,29 @@ def test_fixture_still_has_both_offending_vias() -> None:
 
 
 def test_published_board_keeps_both_vias_clear(tmp_path: Path) -> None:
+    """The shipped board's two VOUT vias sit clear of every pad aperture.
+
+    Issue #11381 regenerated the board with the current router, which seats
+    both vias off the #9277 slide targets on its own (the repair below runs as
+    a no-op).  What ships is the clearance, not the router's coordinates, so
+    this asserts the clearance rather than pinning positions that the next
+    router change would move again.
+    """
     from kicad_tools.schema.pcb import PCB
 
+    module = _load_board01_module()
     board = tmp_path / COMMITTED_ROUTED.name
     shutil.copyfile(COMMITTED_ROUTED, board)
     pcb = PCB.load(str(board))
-    assert {_rounded(v.position) for v in pcb.vias} == set(EXPECTED_MOVES.values())
+    assert len(pcb.vias) == 2
+    apertures = _apertures(pcb, module._PAD_MASK_EXPANSION_MM)
+    for via in pcb.vias:
+        for name, box in apertures:
+            assert not _circle_hits(via.position, via.size / 2.0, box), (
+                f"via at {via.position} overlaps aperture {name}"
+            )
     before = board.read_bytes()
-    assert _load_board01_module().repair_same_net_via_opening_overlaps(board) == []
+    assert module.repair_same_net_via_opening_overlaps(board) == []
     assert board.read_bytes() == before
 
 

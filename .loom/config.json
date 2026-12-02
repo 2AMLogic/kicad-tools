@@ -11,6 +11,12 @@
   "runtimes": {
     "default": "claude"
   },
+  "guide": {
+    "docsMaintenance": {
+      "workLogMinEntries": 50,
+      "workLogDebounceSecs": 21600
+    }
+  },
   "safehouse": {
     "enabled": false,
     "socket": null,

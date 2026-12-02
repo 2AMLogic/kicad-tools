@@ -1037,10 +1037,10 @@ jobs:
       # Python with nanobind installed. We rely on uv to manage the Python
       # version (pinned via .python-version / pyproject) and create the venv.
 
-      - name: Install build dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y cmake build-essential
+      # Issue #11382: no apt step for cmake/build-essential. Both ship
+      # preinstalled on the ubuntu-latest image (actions/runner-images
+      # Ubuntu2404-Readme), so the former `apt-get update` + install was a
+      # 22-121 s no-op on packages already present.
 
       - name: Install Python dependencies
         # Pin Python via uv (parity with the other jobs that use

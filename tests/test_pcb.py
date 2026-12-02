@@ -1370,6 +1370,45 @@ class TestAddFootprintProjectLibraryResolution:
         ")"
     )
 
+    # A second copy of the two-pad footprint with a different pad size, so a
+    # test can tell which side's ``local`` library a placement came from.
+    _BOARD_SIDE_FOOTPRINT = _TWO_PAD_FOOTPRINT.replace("(size 1 1)", "(size 2 2)")
+
+    @staticmethod
+    def _write_split_project(
+        tmp_path: Path,
+        *,
+        sch_table: str | None = None,
+        board_table: str | None = None,
+        sch_footprint: str | None = None,
+        board_footprint: str | None = None,
+    ) -> tuple[Path, Path]:
+        """Build a schematic folder and a sibling board folder, each its own project root.
+
+        Returns ``(sch_path, board_path)``.  A ``None`` table leaves that side
+        without an ``fp-lib-table``; a ``None`` footprint leaves it without
+        ``local.pretty/OnlyHere.kicad_mod``.
+        """
+        sch_dir = tmp_path / "sch"
+        board_dir = tmp_path / "board"
+        for directory, table, footprint in (
+            (sch_dir, sch_table, sch_footprint),
+            (board_dir, board_table, board_footprint),
+        ):
+            directory.mkdir()
+            (directory / "proj.kicad_pro").write_text("{}", encoding="utf-8")
+            if table is not None:
+                (directory / "fp-lib-table").write_text(table, encoding="utf-8")
+            if footprint is not None:
+                lib_dir = directory / "local.pretty"
+                lib_dir.mkdir()
+                (lib_dir / "OnlyHere.kicad_mod").write_text(footprint, encoding="utf-8")
+        sch_path = sch_dir / "proj.kicad_sch"
+        sch_path.write_text("(kicad_sch)", encoding="utf-8")
+        board_path = board_dir / "proj.kicad_pcb"
+        board_path.write_text("(kicad_pcb)", encoding="utf-8")
+        return sch_path, board_path
+
     def test_project_nickname_resolves_before_global_search(self, minimal_pcb, tmp_path):
         """A project-only nickname is found via the project table."""
         doc = load_pcb(str(minimal_pcb))
@@ -1541,6 +1580,53 @@ class TestAddFootprintProjectLibraryResolution:
 
         assert fp is not None
         assert fp.reference == "R1"
+
+    def test_board_path_table_resolves_when_schematic_has_no_table(self, minimal_pcb, tmp_path):
+        """A table beside the board, with none beside the schematic, is found
+        through ``board_path`` (issue #11388)."""
+        pcb = PCB(load_pcb(str(minimal_pcb)))
+        sch_path, board_path = self._write_split_project(
+            tmp_path,
+            board_table=self._FP_LIB_TABLE,
+            board_footprint=self._TWO_PAD_FOOTPRINT,
+        )
+
+        fp = pcb.add_footprint(
+            "local:OnlyHere", "R1", 50.0, 30.0, schematic_path=sch_path, board_path=board_path
+        )
+
+        assert fp.name == "local:OnlyHere"
+        assert len(fp.pads) == 2
+
+    def test_board_table_used_when_schematic_entry_lacks_the_file(self, minimal_pcb, tmp_path):
+        """A schematic table whose nickname resolves but lacks the ``.kicad_mod``
+        does not end the project search: the board's table is tried next."""
+        pcb = PCB(load_pcb(str(minimal_pcb)))
+        sch_path, board_path = self._write_split_project(
+            tmp_path,
+            sch_table=self._FP_LIB_TABLE,
+            board_table=self._FP_LIB_TABLE,
+            board_footprint=self._BOARD_SIDE_FOOTPRINT,
+        )
+
+        fp = pcb.add_footprint(
+            "local:OnlyHere", "R1", 50.0, 30.0, schematic_path=sch_path, board_path=board_path
+        )
+
+        assert [pad.size for pad in fp.pads] == [(2.0, 2.0), (2.0, 2.0)]
+
+    def test_board_table_not_consulted_without_board_path(self, minimal_pcb, tmp_path):
+        """``board_path=None`` keeps the single-path behaviour: a table beside
+        the board is invisible unless ``board_path`` is passed."""
+        pcb = PCB(load_pcb(str(minimal_pcb)))
+        sch_path, _ = self._write_split_project(
+            tmp_path,
+            board_table=self._FP_LIB_TABLE,
+            board_footprint=self._TWO_PAD_FOOTPRINT,
+        )
+
+        with pytest.raises((FileNotFoundError, ValueError)):
+            pcb.add_footprint("local:OnlyHere", "R1", 50.0, 30.0, schematic_path=sch_path)
 
 
 class TestAddFootprintPadAngleAbsolute:
@@ -2943,6 +3029,45 @@ class TestBoardOriginCoordinateConversion:
         assert 0 <= c1_final.position[1] <= 56, f"C1.y={c1_final.position[1]} outside board bounds"
 
 
+def _aux_origin_pcb_text(
+    setup: str = "(setup (pad_to_mask_clearance 0) (aux_axis_origin 20 30))",
+) -> str:
+    """Issue #11423's repro board: 40x20 outline at (20, 30), U1 at (27, 39)."""
+    return f"""(kicad_pcb
+\t(version 20240108)
+\t(generator "test")
+\t(paper "A4")
+\t(layers
+\t\t(0 "F.Cu" signal)
+\t\t(31 "B.Cu" signal)
+\t\t(44 "Edge.Cuts" user)
+\t)
+\t{setup}
+\t(gr_rect
+\t\t(start 20 30)
+\t\t(end 60 50)
+\t\t(layer "Edge.Cuts")
+\t\t(width 0.15)
+\t)
+\t(footprint "Test:Mark"
+\t\t(layer "F.Cu")
+\t\t(uuid "11111111-1111-1111-1111-111111111111")
+\t\t(at 27 39)
+\t\t(property "Reference" "U1" (at 0 -1) (layer "F.SilkS"))
+\t\t(pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu" "F.Paste" "F.Mask"))
+\t)
+)
+"""
+
+
+def _cpl_with_drill_origin(board: Path) -> str:
+    """CPL in the frame of ``kicad-cli pcb export pos --use-drill-file-origin``."""
+    from kicad_tools.export.pnp import export_pnp
+
+    pcb = PCB.load(board)
+    return export_pnp(pcb.footprints, pcb_path=board)
+
+
 class TestPCBPageFit:
     """Tests for PCB.page_fit() — tight User page + centered board."""
 
@@ -3195,6 +3320,121 @@ class TestPCBPageFit:
         pcb = PCB.load(pcb_file)
         with pytest.raises(ValueError):
             pcb.page_fit(margin=5.0)
+
+    # -- drill/place origin follows the artwork (Issue #11423) --
+
+    def test_page_fit_shifts_aux_axis_origin_with_artwork(self, tmp_path: Path):
+        """An explicit ``(aux_axis_origin x y)`` moves by the artwork's delta.
+
+        page_fit(margin=5) on the repro board shifts everything by
+        (5 - 20, 5 - 30) = (-15, -25); the datum must shift identically so
+        it keeps the same board-relative position (here the outline corner).
+        """
+        board = tmp_path / "origin.kicad_pcb"
+        board.write_text(_aux_origin_pcb_text())
+        pcb = PCB.load(board)
+
+        result = pcb.page_fit(margin=5.0)
+
+        assert result == (pytest.approx(50.0), pytest.approx(30.0))
+        aux = pcb._sexp.find_child("setup").find_child("aux_axis_origin")
+        assert aux.get_float(0) == pytest.approx(5.0)
+        assert aux.get_float(1) == pytest.approx(5.0)
+        at = pcb._sexp.find("footprint").find_child("at")
+        assert (at.get_float(0), at.get_float(1)) == (pytest.approx(12.0), pytest.approx(14.0))
+        # The in-memory view is re-derived from the mutated tree.
+        assert pcb.setup is not None
+        assert pcb.setup.aux_axis_origin == (pytest.approx(5.0), pytest.approx(5.0))
+
+    def test_page_fit_keeps_drill_origin_cpl_identical(self, tmp_path: Path):
+        """CPL taken relative to the drill-file origin is unchanged by page_fit.
+
+        This is the user-visible symptom: the artwork moved but the datum
+        did not, so every placement coordinate shifted by the page_fit delta.
+        """
+        board = tmp_path / "origin.kicad_pcb"
+        board.write_text(_aux_origin_pcb_text())
+        before = _cpl_with_drill_origin(board)
+        assert "U1,,Test:Mark,7.0000,-9.0000" in before
+
+        pcb = PCB.load(board)
+        pcb.page_fit(margin=5.0)
+        pcb.save(board)
+
+        assert _cpl_with_drill_origin(board) == before
+        assert "(aux_axis_origin 5 5)" in board.read_text()
+
+    def test_page_fit_without_aux_axis_origin_leaves_setup_identical(self, tmp_path: Path):
+        """No ``aux_axis_origin`` node: ``setup`` is untouched and none is invented."""
+        setup = "(setup (pad_to_mask_clearance 0.05) (grid_origin 1 2))"
+        board = tmp_path / "noorigin.kicad_pcb"
+        board.write_text(_aux_origin_pcb_text(setup=setup))
+        pcb = PCB.load(board)
+        setup_before = pcb._sexp.find_child("setup").to_string()
+
+        pcb.page_fit(margin=5.0)
+        pcb.save(board)
+
+        assert pcb._sexp.find_child("setup").to_string() == setup_before
+        assert "aux_axis_origin" not in board.read_text()
+        assert pcb.setup is not None
+        assert pcb.setup.aux_axis_origin == (0.0, 0.0)
+
+    def test_page_fit_does_not_move_grid_origin_or_plotparams(self, tmp_path: Path):
+        """Only the datum moves; ``grid_origin`` and ``pcbplotparams`` stay put.
+
+        Compares the serialised ``setup`` node before and after (both through
+        the same serializer, so indentation is not a factor): the only
+        permitted difference is the ``aux_axis_origin`` line.
+        """
+        setup = (
+            "(setup (pad_to_mask_clearance 0)\n"
+            "\t\t(grid_origin 1 2)\n"
+            '\t\t(pcbplotparams (plotframeref no) (gerberprecision 6) (outputdirectory ""))\n'
+            "\t\t(aux_axis_origin 20 30)\n"
+            "\t)"
+        )
+        board = tmp_path / "grid.kicad_pcb"
+        board.write_text(_aux_origin_pcb_text(setup=setup))
+        pcb = PCB.load(board)
+        setup_before = pcb._sexp.find_child("setup").to_string()
+
+        pcb.page_fit(margin=5.0)
+        pcb.save(board)
+
+        reloaded = PCB.load(board)
+        assert reloaded._sexp.find_child("setup").to_string() == setup_before.replace(
+            "(aux_axis_origin 20 30)", "(aux_axis_origin 5 5)"
+        )
+
+    @pytest.mark.parametrize(
+        "origin, expected",
+        [
+            ("(aux_axis_origin -3.75 1.2)", "(aux_axis_origin -18.873456 -24.454321)"),
+            ("(aux_axis_origin 0 0)", "(aux_axis_origin -15.123456 -25.654321)"),
+            ("(aux_axis_origin 20.123456 30.654321)", "(aux_axis_origin 5 5)"),
+        ],
+    )
+    def test_page_fit_negative_and_fractional_aux_axis_origin(
+        self, tmp_path: Path, origin: str, expected: str
+    ):
+        """The datum takes the same grid-snapped delta as the artwork.
+
+        A fractional outline corner makes the snapped delta non-integer
+        (-15.123456, -25.654321); negative and fractional datum coordinates
+        must land exactly on the nm grid.
+        """
+        text = _aux_origin_pcb_text(setup=f"(setup {origin})").replace(
+            "(start 20 30)", "(start 20.123456 30.654321)"
+        )
+        board = tmp_path / "frac.kicad_pcb"
+        board.write_text(text)
+        pcb = PCB.load(board)
+
+        pcb.page_fit(margin=5.0)
+        pcb.save(board)
+
+        assert expected in board.read_text()
 
 
 class TestPropertySetterProtection:

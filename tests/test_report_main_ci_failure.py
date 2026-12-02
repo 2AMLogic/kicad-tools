@@ -825,13 +825,36 @@ def test_gate_rejects_everything_else(workflow_run: dict[str, Any]) -> None:
     assert _gate_verdict(**workflow_run) is False
 
 
-def test_workflow_triggers_only_on_completed_ci_runs() -> None:
+def test_workflow_triggers_only_on_completed_main_ci_runs() -> None:
     trigger = _trigger(_workflow())
-    assert trigger == {"workflow_run": {"workflows": ["CI"], "types": ["completed"]}}
+    assert trigger == {
+        "workflow_run": {"workflows": ["CI"], "types": ["completed"], "branches": ["main"]}
+    }
     # The upstream workflow is really called CI and is verified on a schedule.
     ci = yaml.safe_load((WORKFLOW_PATH.parent / "ci.yml").read_text())
     assert ci["name"] == "CI"
     assert {"schedule", "workflow_dispatch"} <= set(_trigger(ci))
+
+
+def test_trigger_keeps_pr_runs_out_of_the_concurrency_group() -> None:
+    """Only main-branch CI runs start a notify run (#11390).
+
+    ``ci.yml`` also runs on ``pull_request``, so an unfiltered ``workflow_run``
+    trigger started a notify run for every completed PR run. The job gate
+    skipped it, but for the one to eight seconds it existed the run held the
+    ``main-ci-notify`` group, and with ``cancel-in-progress: false`` a
+    *pending* run is cancelled when a further run queues: a scheduled-run
+    report queued behind a gate-skipped PR run could be dropped. The trigger
+    filters on the gate's own head branch, so no such run is created at all.
+    """
+    trigger = _trigger(_workflow())["workflow_run"]
+    assert trigger["branches"] == ["main"]
+    # The filter is the gate's head_branch clause applied at trigger time: it
+    # lets through exactly the branches the gate reports -- never one the gate
+    # would skip, and (with test_gate_admits_main_verification_runs pinning
+    # that set to `main`) never fewer.
+    for branch in trigger["branches"]:
+        assert _gate_verdict(head_branch=branch, event="schedule", conclusion="failure")
 
 
 def test_workflow_reads_with_github_token_and_writes_with_the_app_token() -> None:

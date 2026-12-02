@@ -11554,6 +11554,9 @@ def _run_pour_oracle_stage(output_path: Path, *, args, quiet: bool = False, rout
             mask_entry_clearance=mask_request.policy.clearance_mm
             if mask_request and mask_request.policy
             else 0.0,
+            # Issue #9424: a weld via's ring keeps the checker's reach off its
+            # served pad's opening, by the least written move of the site.
+            own_pad_mask_clearance=_resolve_weld_mask_ring(args),
             refill=refill,
             # Issue #6374: new pour copper keeps each net's class clearance.
             net_class_map=_pour_closer_net_class_map(router, args),
@@ -12628,6 +12631,26 @@ def _resolve_route_mask_via_clearance(manufacturer, mask_guard) -> float | None:
         return None
     policy = request.policy
     return max(policy.clearance_mm, policy.warning_clearance_mm or 0.0)
+
+
+def _resolve_weld_mask_ring(args) -> float:
+    """The distance a weld via's annulus keeps from its served pad's opening.
+
+    Issue #9424.  ``kct check --mfr`` examines every conductor within the
+    cited policy's advisory tier (:func:`_resolve_route_mask_via_clearance`)
+    *plus the plot's construction budget* of an opening, so a weld seated at
+    a reserved site whose ring sits at the bare tier -- board 05's ``+5V``
+    via, 0.150 mm from U2/16's opening -- is a ``mask_to_copper`` warning.
+    The weld steps such a site outward by the least written move
+    (:func:`~kicad_tools.router.via_clearance.own_pad_ring_seats`) instead of
+    moving the reservation, which re-negotiates the whole board.  ``0`` keeps
+    the rule off (no manufacturer, no cited policy, or a board without one
+    margin).
+    """
+    from kicad_tools.router.via_clearance import same_net_pad_mask_ring_clearance
+
+    advisory = getattr(args, "_mfr_mask_via_clearance", None)
+    return 0.0 if advisory is None else same_net_pad_mask_ring_clearance(advisory)
 
 
 def _apply_manufacturer_trace_width_floor(args, pcb_path, *, quiet: bool = False) -> int:
@@ -25025,40 +25048,10 @@ def _chain_complete_pass(args, argv: list[str] | None, result: int) -> int:
     if not output.is_file():
         return result
 
-    from kicad_tools.router.partial_rescue import partially_connected_signal_nets
-
     from .route_deadline import CONTROL_ENV, DEADLINE_ENV
 
     quiet = bool(getattr(args, "quiet", False))
-    manufacturer = getattr(args, "manufacturer", "jlcpcb") or "jlcpcb"
-    excluded = frozenset(
-        n.strip()
-        for n in (getattr(args, "complete_exclude_nets", "") or "").split(",")
-        if n.strip()
-    )
-    # Issue #7922: a net the outer run's placement check declared invalid
-    # ("Placement-invalid, not attempted") is open by design -- its pads sit
-    # off the board or on an invalid footprint, and the inner --complete pass
-    # runs the same check and does not attempt it.  Counting it as open made
-    # every such board pay a second router build for a pass that can never
-    # close it (exit 1, output discarded).  It is also forwarded to the inner
-    # pass's --complete-exclude-nets so it is never requested there.
-    disposition = getattr(args, "_initial_placement_disposition", None) or getattr(
-        args, "_placement_disposition", None
-    )
-    if disposition is not None:
-        excluded |= frozenset(disposition.invalid_nets)
-
-    def _open_nets(board: Path) -> list[str]:
-        return list(
-            partially_connected_signal_nets(
-                board,
-                manufacturer=manufacturer,
-                excluded_nets=excluded,
-                include_unrouted=True,
-                strict=True,
-            )
-        )
+    excluded = _complete_excluded_nets(args)
 
     deadline = os.environ.get(DEADLINE_ENV)
     if deadline is not None:
@@ -25071,11 +25064,8 @@ def _chain_complete_pass(args, argv: list[str] | None, result: int) -> int:
                 )
             return result
 
-    try:
-        before = _open_nets(output)
-    except Exception:
-        return result
-    if not before:
+    before = _open_signal_nets(args, output)
+    if before is None or not before:
         return result
 
     refusal = _chain_coupled_routing_refusal(args, before)
@@ -25126,13 +25116,7 @@ def _chain_complete_pass(args, argv: list[str] | None, result: int) -> int:
         try:
             chain_rc = _main_impl(chain_argv)
             if staged.is_file():
-                try:
-                    after = _open_nets(staged)
-                except Exception:
-                    # Issue #9620 review: an unreadable connectivity report
-                    # means the open-net count is unknown, never zero -- never
-                    # promote an unassessed board over the negotiated one.
-                    after = None
+                after = _open_signal_nets(args, staged)
         except Exception as exc:
             print(f"  Chained completion pass failed ({exc}); keeping negotiated output")
             chain_rc, after = None, before
@@ -25574,16 +25558,24 @@ def _plane_retry_eligible(args) -> bool:
     )
 
 
-def _open_signal_nets(args, board: Path) -> list[str] | None:
-    """Signal nets still open on ``board``, or ``None`` when that is unknown.
+def _complete_excluded_nets(args) -> frozenset[str]:
+    """The nets the chained ``--complete`` pass never asks for.
 
-    The chained completion pass's probe (``partially_connected_signal_nets``:
-    unrouted nets included; pour-carried power nets and nets the placement
-    check declared invalid excluded).  ``None`` -- an unreadable connectivity
-    report -- is "unknown, never zero" (Issue #9620 review).
+    The operator's ``--complete-exclude-nets`` plus the outer run's
+    placement-invalid nets.  Issue #7922: a net the outer run's placement
+    check declared invalid ("Placement-invalid, not attempted") is open by
+    design -- its pads sit off the board or on an invalid footprint, and the
+    inner --complete pass runs the same check and does not attempt it.
+    Counting it as open made every such board pay a second router build for
+    a pass that can never close it (exit 1, output discarded).  It is also
+    forwarded to the inner pass's --complete-exclude-nets so it is never
+    requested there.
+
+    Shared by :func:`_chain_complete_pass` and :func:`_open_signal_nets`, so
+    the completion pass and the plane-site replay's skip gate judge "open"
+    against one set.  :func:`_chain_budget_coarser_pass` keeps its own
+    narrower set on purpose (Issue #9620 review).
     """
-    from kicad_tools.router.partial_rescue import partially_connected_signal_nets
-
     excluded = frozenset(
         n.strip()
         for n in (getattr(args, "complete_exclude_nets", "") or "").split(",")
@@ -25594,6 +25586,23 @@ def _open_signal_nets(args, board: Path) -> list[str] | None:
     )
     if disposition is not None:
         excluded |= frozenset(disposition.invalid_nets)
+    return excluded
+
+
+def _open_signal_nets(args, board: Path) -> list[str] | None:
+    """Signal nets still open on ``board``, or ``None`` when that is unknown.
+
+    ``partially_connected_signal_nets``: unrouted nets included; pour-carried
+    power nets and the nets of :func:`_complete_excluded_nets` excluded.  The
+    one probe of :func:`_chain_complete_pass` (before and after its inner
+    pass) and of the plane-site replay's skip gate in
+    :func:`_chain_stranded_plane_pass` (Issue #11375).  ``None`` -- an
+    unreadable connectivity report -- is "unknown, never zero" (Issue #9620
+    review).
+    """
+    from kicad_tools.router.partial_rescue import partially_connected_signal_nets
+
+    excluded = _complete_excluded_nets(args)
     try:
         return list(
             partially_connected_signal_nets(
@@ -25640,18 +25649,25 @@ def _chain_stranded_plane_pass(args, argv, result: int, started: float) -> int:
         if float(deadline) - now < max(_BUDGET_RETRY_MIN_BUDGET_S, now - started):
             return result
     # Issue #11375: the replay publishes only a fully connected board (exit 0
-    # and nothing left in ``remaining``), and a reserved pour site cannot close
-    # a signal net.  When the first pass left signal nets open, the replay is
-    # doomed to be discarded, yet it still costs a whole second route (board
-    # 03: longer than the first pass itself).  Open signal nets are the
-    # chained completion pass's job; skip the replay here.
+    # and nothing left in ``remaining``).  That makes skipping it while signal
+    # nets are open a measured trade, not a proof (Issue #11408): on the grid
+    # engine the replay's own chained ``--complete`` pass could in principle
+    # close an open signal net, so the foregone case is one where the reserved
+    # site closes the pour link AND that inner pass closes every signal net.
+    # No board is known to do so -- on board 03 the replay closed neither --
+    # and it costs a whole second route (longer than the first pass itself),
+    # while the open signal nets are the outer completion pass's job.  On
+    # non-grid engines the inner completion pass is a no-op, so there the skip
+    # is exact.
     open_signal = _open_signal_nets(args, output)
     if open_signal:
         if not getattr(args, "quiet", False):
             print(
                 f"\n--- Plane-site retry skipped: {len(open_signal)} signal net(s) still "
-                f"open ({', '.join(open_signal)}); a reserved pour site cannot close "
-                "them, and the retry publishes only a fully connected board ---"
+                f"open ({', '.join(open_signal)}); the retry would have to close both them "
+                "and the pour link with a whole second route, so they are left to the "
+                "chained completion pass (on non-grid engines that pass is a no-op, so "
+                "the skip is exact there) ---"
             )
         return result
 
