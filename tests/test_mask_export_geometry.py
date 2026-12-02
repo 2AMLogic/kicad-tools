@@ -22,9 +22,10 @@ HEADER = "%FSLAX46Y46*%\n%MOMM*%\n%LPD*%\n"
 @pytest.mark.parametrize(
     "command",
     [
-        # Primitive 21 (centre line) is outside the supported macro subset
-        # (0/1/4/20, issue #8959); 1,1,1,0,0 alone now parses by design.
-        "%AMBad*21,1,1,1,0,0,0*%",
+        # Primitive 22 (lower left line) is outside the supported macro subset
+        # (comment/1/4/20/21, issues #8959 and #11454); 21,1,1,1,0,0,0 now
+        # parses by design.
+        "%AMBad*22,1,1,1,0,0,0*%",
         "%SRX2Y2I1J1*%",
         "%LMX*%",
         "%LR30*%",

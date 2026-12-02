@@ -26,6 +26,7 @@ import zipfile
 from pathlib import Path
 
 import pytest
+from shapely.geometry import Point
 
 from kicad_tools.cli import main as cli_main
 from kicad_tools.cli.runner import find_kicad_cli
@@ -81,12 +82,14 @@ _SQUARE = [(0, 0), (1_000_000, 0), (1_000_000, 1_000_000), (0, 1_000_000), (0, 0
 # ---------------------------------------------------------------------------
 
 
-def _four_layer_board(path: Path, *, inner_zone: bool = False) -> Path:
+def _four_layer_board(path: Path, *, inner_zone: bool = False, rotated_rects: bool = False) -> Path:
     """A 20 x 20 mm four-layer board with two THT pads and a track on each face.
 
     With ``inner_zone`` the board also outlines a GND pour on ``In1.Cu`` that
     was never filled, so an export that fills it ships copper the saved board
-    does not have.
+    does not have. With ``rotated_rects`` it also carries a rotated SMD land
+    on ``F.Cu`` and a rotated THT square, which kicad-cli plots as the
+    ``%AMRotRect`` macro on every copper layer (Issue #11454).
     """
     zone = (
         '  (zone (net 1) (net_name "GND") (layer "In1.Cu") (hatch edge 0.5)\n'
@@ -95,6 +98,20 @@ def _four_layer_board(path: Path, *, inner_zone: bool = False) -> Path:
         "    (fill yes (thermal_gap 0.3) (thermal_bridge_width 0.3))\n"
         "    (polygon (pts (xy 2 2) (xy 18 2) (xy 18 18) (xy 2 18))))\n"
         if inner_zone
+        else ""
+    )
+    rotated = (
+        '  (footprint "SR" (layer "F.Cu") (at 15 5)\n'
+        '    (fp_text reference "U3" (at 0 -2.5) (layer "F.SilkS")\n'
+        "      (effects (font (size 1 1) (thickness 0.15))))\n"
+        '    (pad "1" smd rect (at 0 0 45) (size 2.4 1.0) (layers "F.Cu" "F.Paste" "F.Mask")\n'
+        '      (net 1 "GND")))\n'
+        '  (footprint "TR" (layer "F.Cu") (at 5 15)\n'
+        '    (fp_text reference "U4" (at 0 -2.5) (layer "F.SilkS")\n'
+        "      (effects (font (size 1 1) (thickness 0.15))))\n"
+        '    (pad "1" thru_hole rect (at 0 0 30) (size 1.8 1.8) (drill 0.8)\n'
+        '      (layers "*.Cu" "*.Mask") (net 2 "A")))\n'
+        if rotated_rects
         else ""
     )
     path.write_text(
@@ -121,6 +138,7 @@ def _four_layer_board(path: Path, *, inner_zone: bool = False) -> Path:
   (segment (start 10 10) (end 10 16) (width 0.3) (layer "B.Cu") (net 2) (uuid "s2"))
 """
         + zone
+        + rotated
         + ")\n"
     )
     return path
@@ -206,6 +224,58 @@ def _gerber(function: str, regions: list[list[tuple[int, int]]], **head: str) ->
         lines.append("G37*")
     lines.append("M02*")
     return "".join(line + "\n" for line in lines)
+
+
+# KiCad 10's %AMRotRect macro (kicad-cli 10.0.8, Issue #11454): Gerber
+# primitive 21, the centre line, flashed for every rectangular pad that has a
+# non-zero rotation. A rotated THT land puts it on every copper layer.
+KICAD_ROTRECT = (
+    "%AMRotRect*\n"
+    "0 Rectangle, with rotation*\n"
+    "0 The origin of the aperture is its center*\n"
+    "0 $1 length*\n"
+    "0 $2 width*\n"
+    "0 $3 Rotation angle, in degrees counterclockwise*\n"
+    "0 Add horizontal line*\n"
+    "21,1,$1,$2,0,0,$3*%\n"
+)
+
+# A 1.8 mm square at 225 degrees on board (10, 10): the issue's reproduction.
+_ROTRECT_FLASH = (10.0, 10.0, 1.8, 1.8, 225.0)
+
+
+def _rotrect_gerber(
+    function: str, flash: tuple[float, float, float, float, float], **head: str
+) -> str:
+    """A copper plot whose only object is one ``%AMRotRect`` flash.
+
+    ``flash`` is ``(x, y, width, height, angle)``: the land's centre in board
+    (y-down) millimetres and the size and rotation as the pad carries them.
+    """
+    x, y, width, height, angle = flash
+    lines = [
+        "%TF.GenerationSoftware,KiCad,Pcbnew,10.0.8*%",
+        f"%TF.CreationDate,{head.get('date', '2026-01-01T00:00:00+00:00')}*%",
+        f"%TF.FileFunction,{function}*%",
+        "%TF.FilePolarity,Positive*%",
+        "%FSLAX46Y46*%",
+        "%MOMM*%",
+        "G01*",
+        KICAD_ROTRECT.rstrip("\n"),
+        f"%ADD10RotRect,{width:.6f}X{height:.6f}X{angle:.6f}*%",
+        "D10*",
+        f"X{round(x * 1_000_000)}Y{-round(y * 1_000_000)}D03*",
+        "M02*",
+    ]
+    return "".join(line + "\n" for line in lines)
+
+
+def _rotrect_baseline() -> dict[str, str]:
+    """The fixture's four copper layers, each carrying the issue's rotated square."""
+    return {
+        name: _rotrect_gerber(_FUNCTIONS[index], _ROTRECT_FLASH)
+        for index, name in enumerate(_MEMBERS)
+    }
 
 
 def _plot(directory: Path, members: dict[str, str]) -> Path:
@@ -345,6 +415,68 @@ def test_unsupported_gerber_constructs_prevent_publication(tmp_path):
     assert record["status"] == "unreadable"
     assert record["unreadable_layers"] == ["F.Cu"]
     assert "Unsupported extended command" in _layers(record)["F.Cu"]["detail"]
+
+
+def test_identical_rotrect_flashes_are_identical_copper(tmp_path):
+    """Issue #11454: a rotated rectangular pad compares instead of failing closed.
+
+    KiCad plots such a pad as ``%AMRotRect`` (primitive 21). The reader used
+    to reject every copper layer of the package with ``Unsupported macro
+    primitive 21 in macro RotRect`` and withhold it, even though the saved and
+    the staged copper were the same.
+    """
+    reference = _rotrect_baseline()
+    candidate = {
+        name: _rotrect_gerber(_FUNCTIONS[index], _ROTRECT_FLASH, date="2027-05-06T07:08:09+00:00")
+        for index, name in enumerate(_MEMBERS)
+    }
+
+    record = _record(tmp_path, reference, candidate)
+
+    assert record["status"] == "identical"
+    assert record["changed_layers"] == [] and record["unreadable_layers"] == []
+    for entry in record["layers"]:
+        assert entry["status"] == "identical", entry
+        assert (entry["added_mm2"], entry["removed_mm2"]) == (0.0, 0.0)
+    assert preflight_result(record).status == "OK"
+
+
+def test_moved_rotrect_flash_changes_both_directions(tmp_path):
+    reference = _rotrect_baseline()
+    candidate = dict(reference)
+    # 3 mm to the right: clear of the square's 1.27 mm reach, so the whole
+    # 3.24 mm² land is added in one place and removed from the other.
+    candidate["board-In2_Cu.g2"] = _rotrect_gerber("Copper,L3,Inr", (13.0, 10.0, 1.8, 1.8, 225.0))
+
+    record = _record(tmp_path, reference, candidate)
+
+    assert record["status"] == "changed"
+    assert record["changed_layers"] == ["In2.Cu"]
+    assert record["unreadable_layers"] == []
+    layers = _layers(record)
+    assert layers["In2.Cu"]["added_mm2"] == pytest.approx(3.24, abs=1e-6)
+    assert layers["In2.Cu"]["removed_mm2"] == pytest.approx(3.24, abs=1e-6)
+    for layer in ("F.Cu", "In1.Cu", "B.Cu"):
+        assert layers[layer]["status"] == "identical"
+    assert "In2.Cu +3.2400 / -3.2400 mm²" in refusal_message(record, None)
+    assert preflight_result(record).status == "FAIL"
+
+
+def test_resized_rotrect_flash_changes_copper(tmp_path):
+    reference = _rotrect_baseline()
+    candidate = dict(reference)
+    # 2.4 x 1.8 mm at the same centre and angle holds the 1.8 mm square inside.
+    candidate["board-In1_Cu.g1"] = _rotrect_gerber("Copper,L2,Inr", (10.0, 10.0, 2.4, 1.8, 225.0))
+
+    record = _record(tmp_path, reference, candidate)
+
+    assert record["status"] == "changed"
+    assert record["changed_layers"] == ["In1.Cu"]
+    layers = _layers(record)
+    assert layers["In1.Cu"]["added_mm2"] == pytest.approx(2.4 * 1.8 - 3.24, abs=1e-6)
+    assert layers["In1.Cu"]["removed_mm2"] == 0.0
+    for layer in ("F.Cu", "In2.Cu", "B.Cu"):
+        assert layers[layer]["status"] == "identical"
 
 
 def test_layers_are_matched_by_file_function_even_when_renamed(tmp_path):
@@ -653,6 +785,80 @@ def test_board_without_zones_publishes_when_every_copper_layer_matches(
         "[ok] Reviewed copper: all 4 layer(s) equal the saved probe.kicad_pcb"
         in capsys.readouterr().out
     )
+
+
+@needs_kicad_cli
+def test_rotated_rectangular_pads_publish_when_every_copper_layer_matches(
+    tmp_path, monkeypatch, capsys
+):
+    """Issue #11454: ``%AMRotRect`` on every copper layer no longer withholds the package.
+
+    The THT square plots as the centre-line macro on all four layers and the
+    SMD land adds a second one on ``F.Cu``; before the fix the comparison
+    failed closed on every layer with ``Unsupported macro primitive 21 in
+    macro RotRect``.
+    """
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")
+    board = _four_layer_board(tmp_path / "probe.kicad_pcb", rotated_rects=True)
+    out = tmp_path / "mfg"
+
+    assert _export(board, out) == 0
+
+    reviewed = json.loads((out / "manifest.json").read_text())["reviewed_copper"]
+    assert reviewed["status"] == "identical"
+    assert [entry["layer"] for entry in reviewed["layers"]] == list(_LAYERS)
+    assert all(entry["status"] == "identical" for entry in reviewed["layers"])
+
+    # Every staged copper layer really carries the centre-line macro -- the
+    # comparison went through the primitive-21 expander, not around it -- and
+    # reads as the rotated land at the place the board puts it.
+    with zipfile.ZipFile(out / "gerbers" / "gerbers.zip") as archive:
+        for entry in reviewed["layers"]:
+            text = archive.read(entry["candidate"]["member"]).decode()
+            assert "%AMRotRect*" in text and "21,1,$1,$2,0,0,$3*%" in text, entry["layer"]
+            assert re.search(r"%ADD\d+RotRect,1\.800000X1\.800000X30\.000000\*%", text)
+            assert entry["candidate"]["sha256"] == entry["reference"]["sha256"]
+            assert parse_gerber_geometry(text).geometry.covers(Point(5, 15)), entry["layer"]
+        front = archive.read(reviewed["layers"][0]["candidate"]["member"]).decode()
+        front = parse_gerber_geometry(front).geometry
+        # The 2.4 x 1.0 mm SMD land at 45 degrees reaches 1.2 mm along its long
+        # axis and 0.5 mm across it.
+        assert front.covers(Point(15 + 0.8, 5 - 0.8)) and not front.covers(Point(15 + 0.8, 5 + 0.8))
+
+    # An independent native plot of the saved board reads as the same copper.
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    shutil.copyfile(board, scratch / board.name)
+    GerberExporter(scratch / board.name).plot_saved(JLCPCB_PRESET.config, scratch / "plot")
+    with zipfile.ZipFile(out / "gerbers" / "gerbers.zip") as archive:
+        for entry in reviewed["layers"]:
+            member = entry["candidate"]["member"]
+            assert _geometry(archive, member).equals(_geometry(scratch / "plot", member))
+    assert (
+        "[ok] Reviewed copper: all 4 layer(s) equal the saved probe.kicad_pcb"
+        in capsys.readouterr().out
+    )
+
+
+@needs_kicad_cli
+def test_moved_rotrect_copper_withholds_the_package(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("SOURCE_DATE_EPOCH", "1700000000")
+    board = _four_layer_board(tmp_path / "probe.kicad_pcb", rotated_rects=True)
+    out = tmp_path / "mfg"
+
+    # 3 mm clears the rotated square's 1.23 mm horizontal reach as well as the
+    # round pads' 1.7 mm, so the whole inner layer's copper is moved outright.
+    _archive_with_moved_inner_copper(monkeypatch, shift=3_000_000)
+    assert _export(board, out) == 1
+
+    assert not (out / "manifest.json").exists()
+    report = _report(_diagnostics(out))
+    assert report["status"] == "changed"
+    assert report["changed_layers"] == ["In2.Cu"]
+    layer = _layers(report)["In2.Cu"]
+    assert layer["added_mm2"] == pytest.approx(_ring_area() + 3.24, rel=1e-3)
+    assert layer["removed_mm2"] == pytest.approx(layer["added_mm2"], rel=1e-9)
+    assert "In2.Cu" in capsys.readouterr().err
 
 
 def _archive_with_moved_inner_copper(monkeypatch, suffix: str = "-In2_Cu.", shift: int = 2_000_000):
