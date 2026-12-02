@@ -1265,6 +1265,9 @@ def _run_export_command(args) -> int:
     # Issue #11280: forwarded as the text given; the standalone parser validates it.
     for pair in getattr(args, "export_pad_pair", None) or []:
         sub_argv.extend(["--pad-pair", pair])
+    # Issue #11453: the plated-hole inspection sheet.
+    if getattr(args, "export_plated_hole_inspection", False):
+        sub_argv.append("--plated-hole-inspection")
     if hasattr(args, "export_format") and args.export_format != "text":
         sub_argv.extend(["--format", args.export_format])
 
