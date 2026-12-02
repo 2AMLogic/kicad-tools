@@ -1,0 +1,68 @@
+name: Nightly Models (Open CASCADE)
+
+# Runs the only tests that need the optional `models` extra (CadQuery / OCP,
+# ~1 GB installed) so the real Open CASCADE backend behind
+# `kct creepage --package-leads` and `kct model generate` is exercised in CI
+# (issue #11500).  Every `uv sync` in ci.yml resolves `--extra dev` only, which
+# leaves the CadQuery-dependent cases skipped; here a skip fails the job, because
+# a skip means the backend never ran.  Kept off the per-PR path on purpose: the
+# OCP wheels are too heavy to install for every PR.
+on:
+  schedule:
+    - cron: "45 3 * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+jobs:
+  models-ocp:
+    name: Open CASCADE backend (models extra)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@v10.3.3
+        with:
+          version: "latest"
+          enable-cache: false
+
+      - name: Install dependencies (cold, timed)
+        # `models` is excluded on Python 3.14+ (no OCP wheels there), so pin
+        # 3.12 instead of inheriting the runner default.  The uv cache is off
+        # (above), so the wall time printed here is the real cold cost.
+        run: |
+          start=$(date +%s)
+          uv sync --frozen --extra dev --extra models --python 3.12
+          echo "cold install wall time: $(( $(date +%s) - start )) s"
+          echo "runner: $ImageOS $ImageVersion ($RUNNER_ARCH)"
+          uv run --no-sync python --version
+          uv run --no-sync python -c "import cadquery, OCP; print('cadquery', cadquery.__version__)"
+
+      - name: Run package-lead and model-generation tests
+        # -o addopts= drops the coverage instrumentation; -rs prints the skip
+        # reasons in the summary without touching pytest's exit status, which
+        # the next step needs.
+        run: |
+          rc=0
+          uv run --no-sync pytest -o addopts= \
+            tests/creepage/test_package_lead_clearance.py tests/test_modelgen.py \
+            -rs --junitxml="$RUNNER_TEMP/models-ocp-junit.xml" || rc=$?
+          echo "$rc" > "$RUNNER_TEMP/models-ocp-pytest.rc"
+          echo "pytest exit status: $rc"
+
+      - name: Fail on a failed, skipped or empty run
+        run: |
+          uv run --no-sync python scripts/ci/check_junit_no_skips.py \
+            "$RUNNER_TEMP/models-ocp-junit.xml" \
+            --pytest-rc "$(cat "$RUNNER_TEMP/models-ocp-pytest.rc")"
+
+      - name: Retain the JUnit report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: models-ocp-junit-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/models-ocp-junit.xml
+          if-no-files-found: ignore
+          retention-days: 14

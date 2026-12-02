@@ -185,11 +185,21 @@ class KPad:
         core: 1, 2 or 4 vertices, already rotated and translated into the
             board frame.  Empty for a degenerate (non-positive) pad size.
         corner_radius: Minkowski dilation radius, 0 for a plain rectangle.
-        cx: Pad centre x -- also where the drilled hole sits.
-        cy: Pad centre y.
+        cx: The pad anchor x -- where the drilled hole sits.  Not necessarily
+            the copper centre: a pad with a drill offset carries its ``core``
+            displaced from ``(cx, cy)`` (see ``offset_x``).
+        cy: The pad anchor y.
         drill: Hole diameter; ``<= 0`` models an SMD pad (hole queries return
             :data:`NO_INTERACTION`).
         layer: :data:`ALL_LAYERS` for a through-hole pad.
+        offset_x: KiCad's ``(drill ... (offset X Y))`` x, in the pad's own
+            local frame.  The offset moves the *copper* off the hole, never
+            the hole off the pad (Issue #11441), so ``core`` is the undisplaced
+            core translated by :func:`kicad_tools.core.geometry.rotate_pad_offset`
+            applied to ``(offset_x, offset_y, rotation)`` while ``cx``/``cy``
+            stay the hole.  Both zero for every pad without a drill offset --
+            then ``core`` is centred on ``(cx, cy)`` as it always was.
+        offset_y: See ``offset_x``.
     """
 
     core: KRing = field(default=())
@@ -198,6 +208,8 @@ class KPad:
     cy: float = 0.0
     drill: float = 0.0
     layer: int = ALL_LAYERS
+    offset_x: float = 0.0
+    offset_y: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -301,6 +313,8 @@ def make_pad(
     cy: float = 0.0,
     layer: int = ALL_LAYERS,
     drill: float = 0.0,
+    offset_x: float = 0.0,
+    offset_y: float = 0.0,
 ) -> KPad:
     """Build a :class:`KPad` from KiCad pad parameters.
 
@@ -317,10 +331,21 @@ def make_pad(
         rotation_deg: The pad's ABSOLUTE board-frame angle.  ``Pad.rotation``
             already includes the footprint rotation per KiCad's file
             convention (issue #3902), so pass it directly.
-        cx: Absolute pad centre x.
-        cy: Absolute pad centre y.
+        cx: Absolute pad anchor x -- the hole.
+        cy: Absolute pad anchor y.
         layer: Copper layer index, :data:`ALL_LAYERS` for through-hole.
         drill: Hole diameter, 0 for SMD.
+        offset_x: The pad's ``(drill ... (offset X Y))`` x, in the pad's own
+            *local* frame (Issue #11441).  KiCad keeps the hole at ``(cx, cy)``
+            and lands the copper at the anchor plus the offset rotated through
+            ``rotation_deg`` -- the convention
+            ``tests/test_fix_vias.py::test_hole_floor_drill_offset_displaces_copper_not_the_hole``
+            pins against the KiCad 10 image -- so the core is translated by
+            ``rotate_pad_offset(offset_x, offset_y, rotation_deg)`` and
+            ``(cx, cy)`` are recorded unchanged as the hole.  Left at zero
+            (every pad without a drill offset) every core vertex and every
+            other field is exactly what it was before the offset existed.
+        offset_y: See ``offset_x``.
 
     Returns:
         The pad, with its core rotated into the board frame by the **negated**
@@ -329,10 +354,12 @@ def make_pad(
         in #3739; the sign error #5227 fixed).
     """
     core_local, radius = _pad_core_local(shape, w, h, rratio)
+    copper_dx, copper_dy = rotate_pad_offset(offset_x, offset_y, rotation_deg)
+    copper_cx, copper_cy = cx + copper_dx, cy + copper_dy
     core: list[tuple[float, float]] = []
     for vx, vy in core_local:
         rx, ry = rotate_pad_offset(vx, vy, rotation_deg)
-        core.append((cx + rx, cy + ry))
+        core.append((copper_cx + rx, copper_cy + ry))
     return KPad(
         core=tuple(core),
         corner_radius=radius,
@@ -340,6 +367,8 @@ def make_pad(
         cy=cy,
         drill=drill,
         layer=layer,
+        offset_x=offset_x,
+        offset_y=offset_y,
     )
 
 

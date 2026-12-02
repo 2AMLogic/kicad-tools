@@ -917,6 +917,33 @@ class TestFallbacks:
         assert row is None
         assert reason == "the current can enter or leave the B.Cu rail at 0 places, not exactly one"
 
+    def test_a_row_under_a_padstack_back_land_is_seen_on_that_layer(self):
+        """Issue #11465: a pad's land on the rail's own layer is what the row runs
+        under. U9's 1 mm front circle sits 1.6 mm off the row; its 4 mm back
+        oval reaches over the middle barrel."""
+        from kicad_tools.router.current_paths import _via_row_geometry
+        from kicad_tools.sexp import parse_string
+
+        def geometry(stack: str):
+            pcb, _ = _row_pcb()
+            _add_pad_footprint(pcb, ref="U9", x=FIRST + ROW_PITCH + 0.9, y=51.6, net="NET1")
+            pcb.get_footprint("U9").pads[0]._sexp_node = parse_string(
+                '(pad "1" thru_hole circle (at 0 0) (size 1 1) (drill 0.5) (layers "*.Cu")'
+                f" {stack})"
+            )
+            net = pcb.get_net_by_name("NET1")
+            return _via_row_geometry(
+                pcb, net, "NET1", tuple(pcb.segments), list(pcb.vias), ("F.Cu", "B.Cu")
+            )
+
+        row, reason = geometry("")
+        assert row is not None and reason == ""
+        row, reason = geometry(
+            '(padstack (mode front_inner_back) (layer "Inner" (shape circle) (size 1 1))'
+            ' (layer "B.Cu" (shape oval) (size 4 4)))'
+        )
+        assert row is None and reason == "the row runs under a pad on B.Cu"
+
     def test_barrel_length_comes_from_the_stackup_span(self):
         from kicad_tools.router.current_paths import _barrel_length_mm
 

@@ -732,9 +732,9 @@ class ClearanceRepairer:
             size_node = obstacle.node.find("size")
             radius = float(size_node.get_first_atom()) / 2 if size_node else 0.3
         elif obstacle.kind == "pad":
-            shape = self._shape_of(obstacle)
-            assert isinstance(shape, KPad)
-            obs_x, obs_y = shape.cx, shape.cy
+            # A drill offset places the copper center away from the pad anchor.
+            xmin, ymin, xmax, ymax = self._bbox(obstacle)
+            obs_x, obs_y = (xmin + xmax) / 2, (ymin + ymax) / 2
             radius = self._pad_obstacle_radius(obstacle.node)
         else:
             # Segment obstacle: the point on it closest to the rerouted track.
@@ -1052,7 +1052,11 @@ class ClearanceRepairer:
         h = float(size_atoms[1]) if len(size_atoms) > 1 else w
         rratio_node = node.find("roundrect_rratio")
         rratio = float(rratio_node.get_first_atom()) if rratio_node else 0.25
-        return make_pad(shape_name, w, h, rratio, prot, fx + ox, fy + oy)
+        drill = node.get("drill")
+        offset_x, offset_y = self._xy(drill.get("offset") if drill else None)
+        return make_pad(
+            shape_name, w, h, rratio, prot, fx + ox, fy + oy, offset_x=offset_x, offset_y=offset_y
+        )
 
     def _shape_of(self, copper: _Copper) -> KShape:
         cached = self._shape_cache.get(id(copper.node))

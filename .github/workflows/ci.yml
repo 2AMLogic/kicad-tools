@@ -49,15 +49,32 @@ permissions:
 # (native-gate re-qualification + QUALIFIED_NATIVE_VERSIONS update in the same
 # change): docs/contributing/kicad-image-pin.md.
 #
-# Why an `env:` plus a bridge job rather than `${{ env.KICAD_IMAGE }}` at each
-# `container.image`: GitHub does not allow the `env` context in
+# The derived CI image (Issue #11384, stage 2 of #11377): the kicad/kicad
+# image pinned above plus everything the 13 container jobs used to install
+# per job -- the apt packages, a version-pinned uv and the checksum-verified
+# actionlint (docker/ci/Dockerfile, built and published to GHCR by
+# .github/workflows/ci-image.yml). The package is public, so a fork PR pulls
+# it with no credentials. The `kicad_pin` job below republishes THIS value
+# into the `needs` context the container jobs run on, after checking -- live,
+# from the registry's own metadata, without pulling a layer -- that the
+# image's org.opencontainers.image.base.digest label is the KICAD_IMAGE
+# digest. KICAD_IMAGE itself stays the single upstream pin: everything that
+# needs kicad/kicad itself (kicad_toolchain.pinned_kicad_image(), the
+# routed-DRC `docker run`, the nightly workflows, the image build) keeps
+# reading it, and a KiCad bump is still one deliberate change: bump
+# KICAD_IMAGE, publish, then move KICAD_CI_IMAGE to the new digest
+# (docs/contributing/kicad-image-pin.md).
+#
+# Why an `env:` plus a bridge job rather than `${{ env.KICAD_CI_IMAGE }}` at
+# each `container.image`: GitHub does not allow the `env` context in
 # jobs.<job_id>.container.image (only github/inputs/matrix/needs/strategy/vars
 # -- "Unrecognized named-value: 'env'" otherwise), and this workflow is not a
 # reusable workflow, so `inputs` is unavailable too. The `kicad_pin` job below
-# republishes this one literal into the `needs` context the container jobs CAN
+# republishes the value into the `needs` context the container jobs CAN
 # reference, keeping the digest to this single line.
 env:
   KICAD_IMAGE: kicad/kicad@sha256:18693567392b80da435f9fa952ce3a3e534c66eb5a6033f5b9c80aa3b19dd3ec
+  KICAD_CI_IMAGE: ghcr.io/2amlogic/kicad-tools-ci@sha256:f9074daea1db8e9d2ad77fdda10f8c37e5b7f461613e0f11ff5401dff2c5a063
 
 # One live run per ref (2AMLogic/2am#29, 2026-09-11). PR branches: a new push
 # cancels the run it supersedes -- a third of the ~370 daily runs were
@@ -79,12 +96,15 @@ concurrency:
   cancel-in-progress: ${{ github.event_name != 'merge_group' && github.ref != 'refs/heads/main' }}
 
 jobs:
-  # Bridge job (#5682): republishes the workflow-level KICAD_IMAGE env value
-  # (the single digest source of truth above) into the `needs` context, since
-  # `container.image` cannot reference the `env` context directly. Runs on
-  # every event with no `if:` gate -- including main verification runs, where
-  # the PR-only `changes` job below is skipped -- so the 12 container jobs
-  # always resolve a non-empty image.
+  # Bridge job (#5682): republishes a workflow-level env value into the
+  # `needs` context, since `container.image` cannot reference the `env`
+  # context directly. Since Issue #11384 it publishes KICAD_CI_IMAGE -- the
+  # derived CI image, FROM the KICAD_IMAGE pin above plus the prerequisites
+  # every container job used to install per job -- so the 13 container jobs
+  # start with them already present. Runs on every event with no `if:` gate
+  # -- including main verification runs, where the PR-only `changes` job
+  # below is skipped -- so the 13 container jobs always resolve a non-empty
+  # image.
   #
   # It also publishes `skip` (Issue #5986): 'true' only on the HOURLY
   # schedule when the commit being verified (the newest main) already has a
@@ -103,9 +123,9 @@ jobs:
       image: ${{ steps.pin.outputs.image }}
       skip: ${{ steps.green.outputs.skip || 'false' }}
     steps:
-      - name: Publish KICAD_IMAGE into the needs context
+      - name: Publish KICAD_CI_IMAGE into the needs context
         id: pin
-        run: echo "image=${KICAD_IMAGE}" >> "$GITHUB_OUTPUT"
+        run: echo "image=${KICAD_CI_IMAGE}" >> "$GITHUB_OUTPUT"
 
       - name: Skip the hourly run if newest main is already verified
         id: green
@@ -130,6 +150,90 @@ jobs:
             echo "Newest main ${GITHUB_SHA} already has ${n} successful CI run(s); skipping this hourly run." >> "$GITHUB_STEP_SUMMARY"
           else
             echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      # Issue #11384: the derived image must be built FROM the KICAD_IMAGE pin.
+      # If it were not, every container job would silently run a different
+      # KiCad than the one the native gates, the evidence toolchain and the
+      # routed-DRC `docker run` are qualified against. Checked against the
+      # registry's own metadata -- an anonymous pull token, the manifest and
+      # its ~12 KB config blob, no `docker pull` of the multi-GB layers --
+      # and fail-closed: an HTTP error, a body that does not hash to its
+      # digest, a missing label or a mismatched base digest fails this job,
+      # and with it every container job, before any runner pulls the image.
+      # Gated exactly like the container jobs, so a skipped hourly run pays
+      # no network cost. The recipe label is logged, never enforced: a
+      # recipe-only PR runs on the previous image until its merge publishes
+      # the new one ("Publish, then adopt"). tests/test_ci_image_workflow.py
+      # executes this script against a loopback registry.
+      - name: Verify the derived image is built from the KiCad pin
+        if: steps.green.outputs.skip != 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          registry="https://ghcr.io"
+          image="${KICAD_CI_IMAGE#*://}"
+          repository="${image%@*}"
+          repository="${repository#*/}"
+          digest="${image#*@}"
+          expected="${KICAD_IMAGE#*@}"
+          work="$(mktemp -d)"
+          trap 'rm -rf "$work"' EXIT
+          fail() { echo "::error::$*"; exit 1; }
+          sha256_of() { echo "sha256:$(sha256sum "$1" | cut -d' ' -f1)"; }
+
+          # An anonymous pull token, exactly as the container jobs' own pull
+          # gets one: the package is public, so no credential is read here
+          # and a fork PR needs none.
+          token="$(curl -fsSL --retry 3 \
+            "${registry}/token?scope=repository:${repository}:pull" \
+            | jq -r '.token // empty')" \
+            || fail "no anonymous pull token for ${repository}: is the package public?"
+          [ -n "$token" ] || fail "the registry returned no pull token for ${repository}"
+          fetch() { curl -fsSL --retry 3 -H "Authorization: Bearer ${token}" "$@"; }
+
+          fetch -o "$work/manifest" \
+            -H 'Accept: application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json' \
+            "${registry}/v2/${repository}/manifests/${digest}" \
+            || fail "could not fetch the manifest ${digest} of ${KICAD_CI_IMAGE}"
+          [ "$(sha256_of "$work/manifest")" = "$digest" ] \
+            || fail "the manifest of ${KICAD_CI_IMAGE} does not hash to its digest ${digest}"
+          jq -e . "$work/manifest" > /dev/null || fail "the manifest of ${KICAD_CI_IMAGE} is not JSON"
+          config_digest="$(jq -r '.config.digest // empty' "$work/manifest")"
+          [ -n "$config_digest" ] || fail "the manifest of ${KICAD_CI_IMAGE} names no config blob"
+
+          fetch -o "$work/config" "${registry}/v2/${repository}/blobs/${config_digest}" \
+            || fail "could not fetch the config blob ${config_digest} of ${KICAD_CI_IMAGE}"
+          [ "$(sha256_of "$work/config")" = "$config_digest" ] \
+            || fail "the config blob of ${KICAD_CI_IMAGE} does not hash to ${config_digest}"
+          jq -e . "$work/config" > /dev/null || fail "the config blob of ${KICAD_CI_IMAGE} is not JSON"
+          label() { jq -r --arg key "$1" '.config.Labels[$key] // empty' "$work/config"; }
+
+          base="$(label "org.opencontainers.image.base.digest")"
+          [ -n "$base" ] \
+            || fail "${KICAD_CI_IMAGE} carries no org.opencontainers.image.base.digest label"
+          [ "$base" = "$expected" ] \
+            || fail "${KICAD_CI_IMAGE} is built from ${base}, but KICAD_IMAGE pins ${expected}; publish the image for this pin before adopting it (docs/contributing/kicad-image-pin.md)"
+          echo "org.opencontainers.image.base.digest=${base} (== KICAD_IMAGE)"
+
+          # Informational only: the recipe the published image was built from.
+          # It legitimately differs from this commit's docker/ci/Dockerfile on a
+          # recipe-only PR, which runs on the previous image until its merge
+          # publishes the new one -- so it is logged, never enforced.
+          recipe="$(label "io.github.2amlogic.kicad-tools.recipe-sha256")"
+          echo "io.github.2amlogic.kicad-tools.recipe-sha256=${recipe:-<unset>}"
+          tree_recipe=""
+          if raw="$(gh api "repos/${GITHUB_REPOSITORY}/contents/docker/ci/Dockerfile?ref=${GITHUB_SHA}" --jq .content 2>/dev/null)" && [ -n "$raw" ]; then
+            tree_recipe="$(printf '%s\n' "$raw" | base64 -d 2>/dev/null | sha256sum | cut -d' ' -f1 || true)"
+          fi
+          if [ -z "$tree_recipe" ]; then
+            echo "docker/ci/Dockerfile@${GITHUB_SHA}: could not read its recipe hash (not enforced)"
+          elif [ "$tree_recipe" = "$recipe" ]; then
+            echo "recipe sha256 label == sha256(docker/ci/Dockerfile@${GITHUB_SHA})"
+          else
+            echo "::notice::the image was built from recipe ${recipe:-<unset>}, not this commit's ${tree_recipe}; expected on a recipe-only PR until its merge publishes the new image"
           fi
 
   # Detect whether a PR touches anything CI can act on. 55 of the last 60 PRs
@@ -161,6 +265,7 @@ jobs:
       board06: ${{ steps.shared.outcome == 'failure' || steps.shared.outputs.shared == 'true' || ((steps.filter.outcome == 'failure' || steps.filter.outputs.code == 'true') && (steps.boards.outcome == 'failure' || steps.boards.outputs.board06 == 'true')) }}
       board07: ${{ steps.shared.outcome == 'failure' || steps.shared.outputs.shared == 'true' || ((steps.filter.outcome == 'failure' || steps.filter.outputs.code == 'true') && (steps.boards.outcome == 'failure' || steps.boards.outputs.board07 == 'true')) }}
       site: ${{ steps.site.outcome == 'failure' || steps.site.outputs.site == 'true' }}
+      loom_champion: ${{ steps.loom_champion.outcome == 'failure' || steps.loom_champion.outputs.loom_champion == 'true' }}
     steps:
       # Issue #5366: a single combined `!(a|b|c|...)` extglob only excludes
       # one path segment below each alternative (picomatch/extglob
@@ -263,10 +368,32 @@ jobs:
               - 'src/kicad_tools/mcp/tools/registry.py'
               - 'src/kicad_tools/agent_skills/kct/**'
 
+      # Issue #11386: the two repo-owned Champion regression suites pinned in
+      # .loom/resync-ignore (the #5791 / #5837 title-prefix guards) are the only
+      # automated coverage of the local champion-epic.md / champion-common.md
+      # divergence, and nothing ran them: `code` and `shared` both exclude
+      # .loom/** and .claude/**, and neither suite has an upstream counterpart
+      # in ci-wired.txt. Default `some` quantifier (any listed path), like the
+      # `site` step above. The children suite pins champion-common.md and the
+      # phase-progress suite pins champion-epic.md, so both prompts are listed.
+      # The workflow itself is listed so an edit to the job that runs them is
+      # exercised. Deliberately narrow: the other Loom suites stay out of CI.
+      - uses: dorny/paths-filter@v4
+        id: loom_champion
+        continue-on-error: true  # Issue #9245: transient listFiles 5xx -> assume changed
+        with:
+          filters: |
+            loom_champion:
+              - '.loom/scripts/tests/test-champion-epic-children-title-prefix.sh'
+              - '.loom/scripts/tests/test-champion-epic-phase-progress-title-prefix.sh'
+              - '.claude/commands/loom/champion-common.md'
+              - '.claude/commands/loom/champion-epic.md'
+              - '.github/workflows/ci.yml'
+
       # Issue #9245: make the over-run visible. A failed filter step is
       # tolerated (continue-on-error) and its output treated as "changed".
       - name: Warn on failed path filter
-        if: ${{ steps.filter.outcome == 'failure' || steps.boards.outcome == 'failure' || steps.shared.outcome == 'failure' || steps.site.outcome == 'failure' }}
+        if: ${{ steps.filter.outcome == 'failure' || steps.boards.outcome == 'failure' || steps.shared.outcome == 'failure' || steps.site.outcome == 'failure' || steps.loom_champion.outcome == 'failure' }}
         run: |
           echo "::warning title=paths-filter failed::A dorny/paths-filter step failed (likely a transient GitHub API error). Treating its outputs as changed so dependent jobs run (fail-open)."
 
@@ -298,6 +425,28 @@ jobs:
       # CI).
       - name: Site checks (install, test, check, build, links)
         run: bash scripts/ci/jobs/site.sh
+
+  # Issue #11386: run the two repo-owned Champion regression suites pinned in
+  # .loom/resync-ignore (nothing else in this repo executed them). Same
+  # fail-open shape as `site`: always on schedule/dispatch/merge_group, and on
+  # a failed `changes` job. One step per suite so the log names the one that
+  # failed. They need only bash, jq and awk, so a plain hosted runner -- no
+  # KiCad container. Making this a *required* check is a repo-admin
+  # branch-protection action; the check name is "Loom pinned Champion suites".
+  loom-champion-suites:
+    name: Loom pinned Champion suites
+    needs: changes
+    if: ${{ !cancelled() && (github.event_name != 'pull_request' || needs.changes.outputs.loom_champion == 'true' || needs.changes.result == 'failure') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: test-champion-epic-children-title-prefix.sh (#5791, champion-common.md)
+        run: bash .loom/scripts/tests/test-champion-epic-children-title-prefix.sh
+
+      - name: test-champion-epic-phase-progress-title-prefix.sh (#5837, champion-epic.md)
+        run: bash .loom/scripts/tests/test-champion-epic-phase-progress-title-prefix.sh
 
   lint:
     # Deliberately unconditional (no `needs`/`if`): the content contracts must
@@ -569,38 +718,18 @@ jobs:
         # Issue #7327: input for the final "Report job time budget" step.
         run: echo "KCT_JOB_START=$(date +%s)" >> "$GITHUB_ENV"
 
-      - name: Ensure container has prerequisites
-        # ca-certificates/curl/git for checkout + uv bootstrap; cmake and
-        # build-essential for the C++ router backend build below; nodejs for
-        # executing workflow JavaScript regression tests.
+      - name: Verify KiCad version
+        # Issue #11384: the derived CI image the `kicad_pin` bridge publishes
+        # already carries what this step used to install per job -- the apt
+        # packages (ca-certificates curl git cmake build-essential nodejs jq),
+        # a version-pinned uv and the checksum-verified actionlint that
+        # tests/install/test_install_kct.py lints with (docker/ci/Dockerfile).
+        # The probe stays: a missing or broken kicad-cli fails HERE with an
+        # attributable error. KCT_REQUIRE_ACTIONLINT (set on "Run tests")
+        # turns a missing actionlint into a test failure, not a skip (#8098).
         run: |
           set -euo pipefail
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl git cmake build-essential nodejs jq
           kicad-cli --version
-
-      - name: Install pinned actionlint
-        # Issue #8098: tests/install/test_install_kct.py
-        # ::test_upgrade_workflow_passes_actionlint lints the vendored
-        # kct-upgrade workflow and skipped here because actionlint was not
-        # on PATH. Pinned version + committed sha256 (same curl pattern as
-        # uv; no third-party setup action inside the container). A failed
-        # download or checksum fails the job; KCT_REQUIRE_ACTIONLINT (set on
-        # "Run tests") turns a missing binary into a test failure, not a skip.
-        env:
-          ACTIONLINT_VERSION: "1.7.12"
-          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
-        run: |
-          set -euo pipefail
-          tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
-          dir="$(mktemp -d)"
-          curl -fsSL --retry 3 -o "$dir/$tarball" \
-            "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}"
-          echo "${ACTIONLINT_SHA256}  $dir/$tarball" | sha256sum -c -
-          tar -xzf "$dir/$tarball" -C "$dir" actionlint
-          install -m 0755 "$dir/actionlint" /usr/local/bin/actionlint
-          actionlint -version
 
       - uses: actions/checkout@v7
         with:
@@ -635,14 +764,6 @@ jobs:
 
       - name: Initialize stock KiCad libraries
         run: python3 scripts/ci/init_kicad_libraries.py
-
-      - name: Install uv
-        # Official one-liner instead of setup-uv: avoids action-host
-        # coupling inside the container (mirrors the smoke job).
-        run: |
-          set -euo pipefail
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         # Pin the interpreter via uv (parity with the other jobs that use
@@ -983,12 +1104,14 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Ensure container has prerequisites
+      - name: Verify KiCad version
+        # Issue #11384: the derived CI image the `kicad_pin` bridge publishes
+        # already carries what this step used to apt-get install per job
+        # (ca-certificates curl git cmake build-essential nodejs) and a
+        # version-pinned uv (docker/ci/Dockerfile). The probe stays: a missing
+        # or broken kicad-cli fails HERE with an attributable error.
         run: |
           set -euo pipefail
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl git cmake build-essential nodejs
           kicad-cli --version
 
       - uses: actions/checkout@v7
@@ -1004,12 +1127,6 @@ jobs:
 
       - name: Initialize stock KiCad libraries
         run: python3 scripts/ci/init_kicad_libraries.py
-
-      - name: Install uv
-        run: |
-          set -euo pipefail
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         run: uv sync --frozen --extra dev --python 3.12
@@ -1242,15 +1359,12 @@ jobs:
         # in this job so the pipefail option is recognised.
         shell: bash
     steps:
-      # The kicad/kicad image is Ubuntu-based and ships Python 3 + git, but
-      # we install ca-certificates and curl defensively in case the image
-      # variant we land on is missing one of them (uv's installer needs curl,
-      # and HTTPS pulls need ca-certificates).
-      - name: Ensure container has prerequisites
+      # The derived CI image (Issue #11384) is the kicad/kicad image plus
+      # ca-certificates curl git and a version-pinned uv (docker/ci/Dockerfile),
+      # so nothing is apt-installed here.
+      - name: Verify KiCad version
         run: |
           set -euo pipefail
-          apt-get update
-          apt-get install -y --no-install-recommends ca-certificates curl git
           # Sanity: the container should have kicad-cli 10 already.
           # Use a permissive regex anchored to either the start of the line
           # or whitespace so we still match if `kicad-cli --version` prefixes
@@ -1258,7 +1372,7 @@ jobs:
           # version string.
           kicad-cli --version | tee /tmp/kicad-cli-version
           grep -qE '(^|[[:space:]])10\.' /tmp/kicad-cli-version || {
-            echo "::error::pinned KiCad container ($KICAD_IMAGE) does not provide kicad-cli 10.x"
+            echo "::error::CI container ${KICAD_CI_IMAGE} (FROM ${KICAD_IMAGE}) does not provide kicad-cli 10.x"
             exit 1
           }
 
@@ -1266,16 +1380,6 @@ jobs:
 
       - name: Initialize stock KiCad libraries
         run: python3 scripts/ci/init_kicad_libraries.py
-
-      - name: Install uv
-        # setup-uv should work inside the container, but installing via
-        # the official one-liner avoids any action-host coupling and keeps
-        # the install deterministic across image refreshes.
-        run: |
-          set -euo pipefail
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          # uv installs to ~/.local/bin by default; surface it for later steps.
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         run: uv sync --frozen --extra dev
@@ -1701,31 +1805,21 @@ jobs:
     env:
       BOARD: boards/06-diffpair-test
     steps:
-      - name: Ensure container has prerequisites
-        # ca-certificates/curl/git for checkout + uv bootstrap; cmake and
-        # build-essential for the C++ router backend build below.  The
-        # ``kicad-cli --version`` probe makes a missing/broken kicad-cli
-        # fail THIS step with an attributable error instead of surfacing
-        # later as zero-fill pour zones (Issue #3509).
+      - name: Verify KiCad version
+        # Issue #11384: the derived CI image the `kicad_pin` bridge publishes
+        # already carries what this step used to apt-get install per job, and
+        # uv comes from the image (/usr/local/bin). The ``kicad-cli --version``
+        # probe makes a missing/broken kicad-cli fail THIS step with an
+        # attributable error instead of surfacing later as zero-fill pour
+        # zones (Issue #3509).
         run: |
           set -euo pipefail
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl git cmake build-essential
           kicad-cli --version
 
       - uses: actions/checkout@v7
 
       - name: Initialize stock KiCad libraries
         run: python3 scripts/ci/init_kicad_libraries.py
-
-      - name: Install uv
-        # Official one-liner instead of setup-uv: avoids action-host
-        # coupling inside the container (mirrors the test + smoke jobs).
-        run: |
-          set -euo pipefail
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         # Pin the interpreter via uv (parity with the sibling jobs that use
@@ -1964,32 +2058,21 @@ jobs:
     env:
       BOARD: boards/07-matchgroup-test
     steps:
-      - name: Ensure container has prerequisites
-        # ca-certificates/curl/git for checkout + uv bootstrap; cmake and
-        # build-essential for the C++ router backend build below.  The
-        # ``kicad-cli --version`` probe makes a missing/broken kicad-cli
-        # fail THIS step with an attributable error instead of surfacing
-        # later as zero-fill pour zones (Issue #3617).
+      - name: Verify KiCad version
+        # Issue #11384: the derived CI image the `kicad_pin` bridge publishes
+        # already carries what this step used to apt-get install per job, and
+        # uv comes from the image (/usr/local/bin). The ``kicad-cli --version``
+        # probe makes a missing/broken kicad-cli fail THIS step with an
+        # attributable error instead of surfacing later as zero-fill pour
+        # zones (Issue #3617).
         run: |
           set -euo pipefail
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl git cmake build-essential
           kicad-cli --version
 
       - uses: actions/checkout@v7
 
       - name: Initialize stock KiCad libraries
         run: python3 scripts/ci/init_kicad_libraries.py
-
-      - name: Install uv
-        # Official one-liner instead of setup-uv: avoids action-host
-        # coupling inside the container (mirrors the test + smoke +
-        # diffpair-routing-regression jobs).
-        run: |
-          set -euo pipefail
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         # Pin the interpreter via uv (parity with the sibling jobs that use
@@ -2114,31 +2197,21 @@ jobs:
         # The image's /bin/sh is dash; force bash (mirrors the test job).
         shell: bash
     steps:
-      - name: Ensure container has prerequisites
-        # ca-certificates/curl/git for checkout + uv bootstrap; cmake and
-        # build-essential for the C++ router backend build below.  The
-        # ``kicad-cli --version`` probe makes a missing/broken kicad-cli
-        # fail THIS step with an attributable error instead of surfacing
-        # later as a silently-skipped ERC sub-check.
+      - name: Verify KiCad version
+        # Issue #11384: the derived CI image the `kicad_pin` bridge publishes
+        # already carries what this step used to apt-get install per job, and
+        # uv comes from the image (/usr/local/bin). The ``kicad-cli --version``
+        # probe makes a missing/broken kicad-cli fail THIS step with an
+        # attributable error instead of surfacing later as a silently-skipped
+        # ERC sub-check.
         run: |
           set -euo pipefail
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl git cmake build-essential
           kicad-cli --version
 
       - uses: actions/checkout@v7
 
       - name: Initialize stock KiCad libraries
         run: python3 scripts/ci/init_kicad_libraries.py
-
-      - name: Install uv
-        # Official one-liner instead of setup-uv: avoids action-host
-        # coupling inside the container (mirrors the test + smoke jobs).
-        run: |
-          set -euo pipefail
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         # Pin the interpreter via uv (parity with the sibling jobs that
@@ -2185,24 +2258,19 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Ensure container has prerequisites
+      - name: Verify KiCad version
+        # Issue #11384: the derived CI image the `kicad_pin` bridge publishes
+        # already carries what this step used to apt-get install per job, and
+        # uv comes from the image (/usr/local/bin). The probe stays: a missing
+        # or broken kicad-cli fails HERE with an attributable error.
         run: |
           set -euo pipefail
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl git cmake build-essential
           kicad-cli --version
 
       - uses: actions/checkout@v7
 
       - name: Initialize stock KiCad libraries
         run: python3 scripts/ci/init_kicad_libraries.py
-
-      - name: Install uv
-        run: |
-          set -euo pipefail
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         run: uv sync --frozen --extra dev --python 3.12
@@ -2240,24 +2308,19 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Ensure container has prerequisites
+      - name: Verify KiCad version
+        # Issue #11384: the derived CI image the `kicad_pin` bridge publishes
+        # already carries what this step used to apt-get install per job, and
+        # uv comes from the image (/usr/local/bin). The probe stays: a missing
+        # or broken kicad-cli fails HERE with an attributable error.
         run: |
           set -euo pipefail
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl git cmake build-essential
           kicad-cli --version
 
       - uses: actions/checkout@v7
 
       - name: Initialize stock KiCad libraries
         run: python3 scripts/ci/init_kicad_libraries.py
-
-      - name: Install uv
-        run: |
-          set -euo pipefail
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         run: uv sync --frozen --extra dev --python 3.12
@@ -2309,24 +2372,19 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Ensure container has prerequisites
+      - name: Verify KiCad version
+        # Issue #11384: the derived CI image the `kicad_pin` bridge publishes
+        # already carries what this step used to apt-get install per job, and
+        # uv comes from the image (/usr/local/bin). The probe stays: a missing
+        # or broken kicad-cli fails HERE with an attributable error.
         run: |
           set -euo pipefail
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl git cmake build-essential
           kicad-cli --version
 
       - uses: actions/checkout@v7
 
       - name: Initialize stock KiCad libraries
         run: python3 scripts/ci/init_kicad_libraries.py
-
-      - name: Install uv
-        run: |
-          set -euo pipefail
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         run: uv sync --frozen --extra dev --python 3.12
@@ -2434,24 +2492,19 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Ensure container has prerequisites
+      - name: Verify KiCad version
+        # Issue #11384: the derived CI image the `kicad_pin` bridge publishes
+        # already carries what this step used to apt-get install per job, and
+        # uv comes from the image (/usr/local/bin). The probe stays: a missing
+        # or broken kicad-cli fails HERE with an attributable error.
         run: |
           set -euo pipefail
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl git cmake build-essential
           kicad-cli --version
 
       - uses: actions/checkout@v7
 
       - name: Initialize stock KiCad libraries
         run: python3 scripts/ci/init_kicad_libraries.py
-
-      - name: Install uv
-        run: |
-          set -euo pipefail
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         run: uv sync --frozen --extra dev --python 3.12
@@ -2559,24 +2612,19 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Ensure container has prerequisites
+      - name: Verify KiCad version
+        # Issue #11384: the derived CI image the `kicad_pin` bridge publishes
+        # already carries what this step used to apt-get install per job, and
+        # uv comes from the image (/usr/local/bin). The probe stays: a missing
+        # or broken kicad-cli fails HERE with an attributable error.
         run: |
           set -euo pipefail
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl git cmake build-essential
           kicad-cli --version
 
       - uses: actions/checkout@v7
 
       - name: Initialize stock KiCad libraries
         run: python3 scripts/ci/init_kicad_libraries.py
-
-      - name: Install uv
-        run: |
-          set -euo pipefail
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         run: uv sync --frozen --extra dev --python 3.12
@@ -2708,24 +2756,19 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Ensure container has prerequisites
+      - name: Verify KiCad version
+        # Issue #11384: the derived CI image the `kicad_pin` bridge publishes
+        # already carries what this step used to apt-get install per job, and
+        # uv comes from the image (/usr/local/bin). The probe stays: a missing
+        # or broken kicad-cli fails HERE with an attributable error.
         run: |
           set -euo pipefail
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl git cmake build-essential
           kicad-cli --version
 
       - uses: actions/checkout@v7
 
       - name: Initialize stock KiCad libraries
         run: python3 scripts/ci/init_kicad_libraries.py
-
-      - name: Install uv
-        run: |
-          set -euo pipefail
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         run: uv sync --frozen --extra dev --python 3.12
@@ -2826,24 +2869,19 @@ jobs:
       run:
         shell: bash
     steps:
-      - name: Ensure container has prerequisites
+      - name: Verify KiCad version
+        # Issue #11384: the derived CI image the `kicad_pin` bridge publishes
+        # already carries what this step used to apt-get install per job, and
+        # uv comes from the image (/usr/local/bin). The probe stays: a missing
+        # or broken kicad-cli fails HERE with an attributable error.
         run: |
           set -euo pipefail
-          apt-get update
-          apt-get install -y --no-install-recommends \
-            ca-certificates curl git cmake build-essential
           kicad-cli --version
 
       - uses: actions/checkout@v7
 
       - name: Initialize stock KiCad libraries
         run: python3 scripts/ci/init_kicad_libraries.py
-
-      - name: Install uv
-        run: |
-          set -euo pipefail
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Install dependencies
         run: uv sync --frozen --extra dev --python 3.12

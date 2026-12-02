@@ -37,6 +37,7 @@ kct [--help] [--version] [--verbose] [-q] [--units {mm,mils}] <command> [options
 | | `creepage-export-rules` | Export voltage-domain netclasses + pairwise HV clearance rules so kicad-cli DRC enforces creepage |
 | | `creepage-coverage` | Coverage preflight for a grouped creepage review of a board revision: changed-copper nets and the changed-net/peer pairs a `--pair-groups` selection never requests |
 | | `transient-pair-stress` | Time-aligned max \|dV\| per net pair from a CSV transient capture, with the witness row beside the independent range bound |
+| | `transient-device-stress` | Simultaneous per-MOSFET Vds × Id peak, quadrant-separated terminal energy, power spans and optional single-pulse SOA witnesses from a CSV transient capture |
 | | `creepage-compare` | Diff two saved `kct creepage --format json` reports of a board revision: resolved, newly failing and worsened pairs per metric, with before/after layers and witness items |
 | | `transient-rearm-check` | Check a time-aligned transient capture for a fresh command edge on each channel after every fault re-arm (edge ordering, not level sampling) |
 | | `validate` | Validation tools (schematic-to-PCB sync) |
@@ -490,7 +491,10 @@ record: its hand-soldered contact lands (`ref`, `pad`, a bounded `contact`
 polygon and the physical `tail` polyline that terminates on it,
 sheet-absolute), which `kct check`'s `mask_to_copper` verifies against the
 native design and measures as their own contact (Issue #11294; see the
-mask-to-copper guide). `--clear` / `--replace` remove
+mask-to-copper guide). A top-level `surface_strips` list, beside `wires`, declares a
+surface-soldered mask strip between two occupied lands (`layer`,
+`graphic_uuid`, two `pads`); it is never a wire record and confers no anchor or
+ampacity credit (Issue #11472; see the mask-to-copper guide). `--clear` / `--replace` remove
 exactly the recorded copy tracks and stitching vias (under the same
 connectivity guard as anchors) and the record, and `reinforcement_incomplete`
 does not ask such a leg -- nor its copy -- for anchors or a mask opening, once
@@ -1110,10 +1114,28 @@ kct creepage usbc_pd_power.kicad_pcb --standard iec60664 --pollution-degree 2 \
 
 The report gives the schematic and PCB net for each pin. Optional `force_net` and `sense_net` check the caller's intended assignment. For each polarity, the checker verifies routed pad connectivity and reports gaps, governing voltages, requirements and copper or edge witnesses. An unresolved terminal or comparison makes that case return a failing gate. The other verified comparisons remain in the report. Ordinary current-path declarations supply no fault voltage.
 
+To screen the exposed leads of the fitted component as well as the copper, pass `--assembly-clearance` with a package-lead declaration (`--package-leads FILE`, or `<board>.package-leads.json` beside the board, which activates the screen on its own). The declaration names, per package, the STEP solids that belong exclusively to each pin. Nothing is inferred from pad proximity. The model path must be project-relative.
+
+```json
+{
+  "version": 1,
+  "packages": [{
+    "references": ["Q1"],
+    "model": "${KIPRJMOD}/to247_leads.step",
+    "geometry_basis": "nominal_step",
+    "source": "ST STW70N60DM2 rev 4, figure 19 and table 8",
+    "pin_solids": {"1": "pin1", "2": ["pin2_shoulder", "pin2_shank"], "3": "pin3"}
+  }]
+}
+```
+
+The report keeps the PCB copper verdict (`board_passed`) apart from `assembly_clearance`. Each component pin pair on an audited net pair is either assessed, with the through-air distance between its mapped solids, the closest points and the model provenance, or `unassessed` with a reason: no declaration, a single fused solid, a missing or non-portable model, or curved STEP geometry. `geometry_basis` distinguishes a `nominal_step` body from a `manufacturer_min` model built at the guaranteed worst-case dimensions. An assessed pin pair below the derived clearance, or below `--min` without a standard, fails the run even when every copper row clears and under `--waive-same-footprint`. An unassessed pin pair never counts as a pass. The screen measures through-air distance between mapped conductor solids only; molded-package surface creepage requires separate evidence.
+
 | Option | Effect |
 | --- | --- |
 | `--pair`, `--pair-groups` | Repeat either option. Explicit pairs come first, followed by group files in command-line order. Each unordered pair is measured once. The receipt names unresolved pairs and the command exits nonzero. |
 | `--open-shunt-faults` | Read the fault declaration from a JSON file. Evaluate each declared force/sense polarity against its comparison nets and optional board edge. The report includes both terminal bindings and a spacing census per polarity. |
+| `--assembly-clearance`, `--package-leads` | Add the separate assembly lead screen: the through-air distance between the lead solids each pin is mapped to, per component pin pair on an audited net pair. `--package-leads` reads the declaration from JSON and implies the screen; `<board>.package-leads.json` beside the board is picked up automatically. A malformed declaration, or a selector naming a footprint, pad or STEP solid that does not exist, exits nonzero. |
 | `--net-class`, `--net-class-map` | Set the high-voltage class for the census (default `HV`) and optionally supply net-to-class assignments. |
 | `--min` | Set a creepage minimum in mm. When combined with a standard, the higher creepage requirement governs each pair. |
 | `--standard`, `--pollution-degree` | Select `iec60664` or `iec62368` and pollution degree 1, 2 or 3 for table-derived requirements. |
@@ -1153,6 +1175,7 @@ Each voltage map uses the `kct creepage --voltage-map` format. To use one checke
 | `--standard`, `--pollution-degree`, `--material-group` | Select the electrical spacing standard, pollution degree and material group. The defaults are `iec60664`, 2 and `IIIa`. |
 | `--insulation`, `--overvoltage-category` | Select insulation type and overvoltage category. The defaults are basic and II. |
 | `--order-thickness-mm` | Set the purchased board thickness in mm for cross-face electrical measurements. |
+| `--mask-registration-mm` | Supply an optional finite, nonnegative radial mask-registration allowance in mm for reinforcement strip-backing envelopes (default: omitted; no registration assumption). |
 | `--format` | Write the JSON receipt to standard output. |
 
 JLCPCB's published +20% upper width applies to the standard and Capability Plus profiles. An order-confirmed upper tolerance can be supplied with `--order order.json`. For example, an order that guarantees a 5% upper bound can record this contract as follows. [JLCPCB capabilities](https://jlcpcb.com/capabilities/pcb-capabilities/)
@@ -1177,13 +1200,17 @@ Each case then carries a `copper_gap` block: a net-independent census of open sl
 
 The screen widens straight and curved track copper equally on both sides of each centerline on its own layer. It copies the board and project rules to temporary directories. Pads, vias, copper artwork, saved zone fills and mask apertures retain their submitted sizes. Mask bridges and opens are reported separately. Pad etch, mask registration, plating and lower-width ampacity require separate checks.
 
+Before any case is screened, a staged `.kicad_dru` is proven to load in KiCad's native rule engine (#11448). `kicad-cli` discards a rules file it cannot compile without a message and judges the `.kicad_pro` rules alone, so one malformed rule could otherwise pass a board whose independent custom clearances were never enforced. The screen stages a private copy of the file with an appended canary rule beside a one-track board on the same pinned `kicad-cli`; the file counts as loaded only when the canary fires. The receipt records the result in `custom_rules`: `status` is `compiled` with the file path and SHA-256, `not_supplied` when no `.kicad_dru` was staged (no probe runs), or `failed` with an `error` naming the static finding (a UTF-8 byte-order mark, a missing `(version N)` header, a `;` comment, a `=~ /regex/` condition, a parse error, an unknown constraint or severity) or the single `rule '...'` bisected out as the one KiCad rejects. A failed compilation sets `passed` to `false`, exits 1, and fails both cases even when the native report holds no findings; each case's `physical` block repeats the error in `custom_rules_error`.
+
 With a `current_paths.json` sidecar, the screen stages one lower geometry for each distinct finished-width tolerance and fallback. It uses the same order as `path_ampacity`. A path's declared trace class takes precedence over the sidecar default, followed by the manufacturer profile, unless the board's declared stack is `unmatched` (see `current_paths.design_rules` below), in which case the profile tolerance is withheld and only a sidecar tolerance applies. Each lower geometry starts from the authored track widths and rounds down to KiCad's 1 nm grid. If a modeled track reaches zero on that grid, the command exits 2 before running native DRC. If the fabricator supplies no lower tolerance and the sidecar has none, the receipt identifies the paths for which only nominal and upper geometry were screened.
 
 `current_paths.design_rules` records which profile entry the screen judged against. `layers` describes the board. `stack_resolution` is `declared` when the profile has an entry for the board's declared stack, `fallback` when the board declares no stackup and the 1 oz preset stands in, and `unmatched` when the board declares a stack the profile has no entry for. `copper_oz` is the outer weight of the selected preset. `stackup_outer_oz` and `stackup_inner_oz` are the weights derived from the board's own stackup, each `null` when that copper class is absent or declares no usable thickness: a two-layer board has no `stackup_inner_oz`, and a `fallback` board has neither. `min_clearance_mm` and `min_hole_to_hole_mm` are the selected preset's floors. On an `unmatched` stack the screen applies the preset the profile lookup selects for that layer count and weight, which may not share the board's layer count: JLCPCB has no 8-layer entry, so an 8-layer 1 oz board is judged against `2layer_1oz`. `current_paths.notes` carries a warning that names that preset by its profile key, with the clearance the receipt applied, so the note identifies the selection on every stack. That preset's `trace_width_tolerance` describes another stack's order, so the receipt inherits none of it: only a current-paths sidecar `trace_width_tolerance` can supply a lower bound for the declared stack, and without one its paths are screened at nominal and upper geometry only.
 
-`current_paths.paths` records each path's status, reason, witness and implicated track UUIDs. Its `lower_case` field names the staged lower geometry for that path. A status of `ambiguous` means the screen could not prove a single branch. A status of `unresolved` means it found no continuous copper path. A proof change appears in `differing_proofs` and fails the affected geometry. Determining actual current sharing requires separate analysis. Native DRC and the voltage census run on the nominal and upper geometries. `kct check` evaluates connection and ampacity findings that persist at every width.
+`current_paths.paths` records each path's status, reason, witness and implicated track UUIDs. Its `lower_case` field names the staged lower geometry for that path. Each geometry's record under `geometries` carries `witness`, the rendered `[witness: ...]` text at sheet positions, and `witness_detail`, the structured witness behind it (`{}` when none). A status of `ambiguous` means the screen could not prove a single branch. A status of `unresolved` means either a physical open (no routed copper reaches a terminal, or no continuous copper path joins the endpoints) or a terminal that is physically bonded to routed copper but has no modeled current attachment: an unmodeled bond, not an open circuit and not a measured thermal capacity. Such a terminal attachment carries a `barrel_overlap` witness naming the endpoint, the single track (UUID, layer, endpoints), the drill, the track width, the centre offset and the signed `barrel_overlap_margin_mm` that broke the proof. A proof change appears in `differing_proofs`, which names the `bounds` each differing geometry was judged at and the `witnesses` of every case that carries one, and fails the affected geometry. A witness that differs alone is not a proof change. Determining actual current sharing requires separate analysis. Native DRC and the voltage census run on the nominal and upper geometries. `kct check` evaluates connection and ampacity findings that persist at every width.
 
 When the upper case reports native findings, `cases.upper.physical.finding_groups` groups the clearance rows that together prove one fixed pad-channel deficit: two parallel traces on one layer running between two rectangular pads whose facing edges are parallel to the traces, where the pad walls keep their submitted size while the traces widen, so the span between the pads can no longer hold both traces and their required clearances. The key appears on the upper case only, and only when the geometry and an unambiguous native rule and measurement for each of the three gaps prove such a channel; otherwise it is absent and the findings stand ungrouped. The grouped rows stay in `physical.findings`, and the verdict and exit code never depend on the key. Each group carries `finding_indices`, the positions in `physical.findings` of its pad-trace, trace-trace and trace-pad rows, and `member_count`, their number. Its `channel_deficit` record gives the `layer`; the two `pads`, each as a `pad` reference and number with its `uuid`; and the two `traces`, each by `uuid`, `net`, `nominal_width_mm` and the `corner_width_mm` of the upper geometry. `cross_section_mm` is the pair of sheet-coordinate points, one on each pad wall, where the span is measured, and `overlap_length_mm` is the length over which both pads and both traces overlap. `gaps` lists the three clearances in pad-trace, trace-trace, trace-pad order, each with its two `items` UUIDs, the rule `source` the native report names, `required_clearance_mm` and `measured_gap_mm`. `required_span_mm` is the two upper trace widths plus the required gaps, `nominal_required_span_mm` the same at the authored widths, `available_span_mm` the span between the facing pad edges, and `deficit_mm` the amount by which the required span exceeds it.
+
+When a `<board>.reinforcement.json` sidecar sits beside the PCB, the receipt also carries `reinforcement_backing` (#11467). For each registered run, the screen plots the reviewed (`nominal`) copper and solder-mask films and each applicable minimum-width (`lower`) copper film before drilling—keeping the solder mask, terminal pads and other fixed artwork at their reviewed geometry—and measures the anchor-excluded drawn span against same-face X2 copper attributed to the run's net. A reinforcement sidecar and an applicable manufacturer-profile lower bound suffice without a `current_paths.json` sidecar; when `current_paths.json` is also present, matching runs reuse its staged lower film and cite the tolerance governing the backing tracks (`trace_class`, `order_default`, or `manufacturer_profile`). A width floor may yield to a fallback on those tracks. Conflicting path cases or governing bounds yield `ambiguous_lower_bound`, and a strip with no applicable lower bound yields `missing_lower_bound`. Each run and film record identifies the run, net, face, width case, tolerance and tolerance source, copper and mask member names and SHA-256 digests, `plot_origin_mm`, and any supplied `mask_registration_mm`, and preserves the distinction between `outside_own_net_mm2` (area outside known own-net copper), `unattributed_within_outside_mm2` (area occupied by copper lacking an X2 net attribute), and `uncovered_area_mm2` (confirmed missing backing, `null` when attribution is incomplete). Passing `--mask-registration-mm <MM>` (a finite, nonnegative radial allowance in millimetres) adds a `registration_envelope` measurement alongside `drawn` on both films using a disk buffer of that radius—the union of the drawn span translated by every offset within that radius, not the area exposed at any single offset. Zero reproduces the drawn measurement; omitting the flag leaves `registration_envelope` null and makes no registration assumption. Unavailable cases (missing lower bound, unreadable or unplotted film, unregistered span, or ambiguous strip ownership) report `status: "unavailable"` with `drawn: null` and `registration_envelope: null` rather than a measured zero. Partial backing is a measured observation for engineering review and never changes `passed` or the command exit code; drill subtraction, wire fitting, anchor-aperture backing, thermal performance, solder-joint quality and fabrication or release approval are outside scope.
 
 The receipt includes the process and source, each track's widths and identity, the board and rule hashes, native witnesses, and distances and requirements for each state. A negative signed gap between two straight tracks records overlap in millimetres. Exit 0 means every case passed the selected screens, exit 1 means a case failed or a branch proof changed, and exit 2 means the screen could not run. The native receipt uses the pinned KiCad release. On a host with a different release, run with `KCT_KICAD_DOCKER=1`.
 
@@ -2641,6 +2668,129 @@ The tolerance in force for a path is resolved in this order:
   default table prints the same as a `NET-LEVEL vs BRANCH AMPACITY` stanza
   and a `Coverage:` line on each such finding.
 
+##### Plated-barrel hole-wall copper and bore tolerance (`barrel_plating`)
+
+A path that changes layers carries its current through plated barrels -- a
+via, a row of vias or a plated through-hole pad -- and a barrel's capacity
+depends on two figures the drill file never states: the copper in the hole
+wall and the bore the fab actually finishes. The barrel screen applies the
+IPC-2221 external-layer formula to the copper annulus, `pi * t * (drill +
+t)` for a plating `t`, so capacity falls with both. A fabricator's
+published hole-wall figure is normally an **average** -- JLCPCB's
+capability page gives 18 µm -- and an average does not bound the local
+wall; only a minimum the fab confirmed for the order does. The same page
+gives a −0.08 mm lower bore tolerance, so a 3.00 mm bore finishes as small
+as 2.92 mm. Together they decide a verdict: at that minimum bore a barrel
+carrying 7.35 A passes at the model's 20 µm default (7.99 A) and at the
+published 18 µm average (7.40 A), but falls short at a confirmed 17 µm
+minimum (7.10 A) (issue #11476). Every plated-barrel **series** layer change of a
+resolved path -- the via(s) at which the path's current changes layer, each
+barrel of a multi-via row, a plated pad -- is therefore screened at the nominal drill less the
+lower bore tolerance and at the resolved wall copper. A capacity below the
+path's thermal current is the layer-change finding of `path_ampacity`
+(`error` for a `reinforcement_eligible` path, `warning` otherwise); its
+message states the nominal and minimum finished bore, the wall, its basis
+and its guarantee together.
+
+The wall copper in force is resolved in this order:
+
+1. the sidecar's top-level `barrel_plating` -- `min_wall_um` or
+   `average_wall_um`;
+2. the `--mfr` profile's own `barrel_plating` (`jlcpcb` and `jlcpcb-tier1`
+   record JLCPCB's published 18 µm *average*, citing the capability page);
+3. nothing: `oshpark`, `pcbway`, `seeed` and `flashpcb` record no hole-wall
+   data, so the screen assumes the model's explicit 20 µm default -- it
+   never borrows another fab's figure.
+
+The lower bore tolerance is resolved apart: the sidecar's `bore_minus_mm`
+when it states one, else the profile's, else none (the finished bore is
+taken as the nominal drill). A sidecar that confirms a minimum wall
+therefore keeps the profile's bore tolerance unless it sets `bore_minus_mm`
+itself; `0` states "no tolerance" explicitly.
+
+```json
+{
+  "paths": [
+    {"name": "VBUS_BANK", "net": "/VBUS",
+     "source": {"ref": "J1", "pad": "1"}, "sink": {"ref": "J2", "pad": "1"},
+     "continuous_a": 7.35, "reinforcement_eligible": true}
+  ],
+  "barrel_plating": {
+    "min_wall_um": 17.0, "bore_minus_mm": 0.08,
+    "basis": "order_confirmed",
+    "source": "JLCPCB order 12345 confirmation", "retrieved": "2026-12-02",
+    "label": "JLCPCB order 12345"
+  }
+}
+```
+
+A published average is stated the other way round; this is the declaration
+the `jlcpcb` and `jlcpcb-tier1` profiles record:
+
+```json
+{"average_wall_um": 18.0, "bore_minus_mm": 0.08,
+ "basis": "capability_page",
+ "source": "https://jlcpcb.com/capabilities/pcb-capabilities/",
+ "retrieved": "2026-12-02"}
+```
+
+- **A declaration sets exactly one wall.** `min_wall_um` (a minimum the fab
+  confirmed for this order, positive) or `average_wall_um` (a published
+  average, positive). The screen runs at either figure; what differs is the
+  *guarantee* -- `confirmed_minimum` for a minimum, `unknown` for an
+  average -- and the warning below keys on it. `bore_minus_mm` is the lower
+  finished-bore diameter tolerance in mm, optional and never negative; a
+  declaration that omits it states no bore tolerance. `label` is an
+  short, optional name for the fabricator or order. The JSON provenance
+  objects include this label. Findings and verbose transfer lines identify
+  the wall by its basis.
+- **Provenance is mandatory.** Every declaration carries `source`,
+  `retrieved` (an ISO date) and `basis`, one of `capability_page` (the fab's
+  published figure -- an average unless the page says otherwise) or
+  `order_confirmed` (a figure the fab confirmed for this order).
+- **Malformed data fails at load time.** No wall or both, a non-positive or
+  non-finite wall, a negative or non-finite `bore_minus_mm`, a missing
+  `source` / `retrieved` / `basis`, a `retrieved` that is not a
+  `YYYY-MM-DD` date, an unknown `basis`, a key the section does not define,
+  or a section that is not an object (`null` is the exception: it reads as
+  an omitted section) is rejected when the sidecar loads -- and, unlike a
+  malformed path or tolerance entry, it blocks the check or route even when
+  the sidecar was auto-discovered. That holds only once `paths` has parsed:
+  `paths` is parsed first, so an auto-discovered sidecar whose `paths` are
+  malformed is ignored with a warning (zero screenings) and its
+  `barrel_plating` is never examined. A declaration that read
+  like an order confirmation while a misspelled field silently dropped out
+  would screen at a looser wall than the order confirmed.
+- **A pass at an average or the model default is not a guarantee.** Under a
+  named manufacturer profile, a resolved path with a plated-barrel layer
+  change whose wall is an `average_wall_um` or the 20 µm model default gets
+  one `warning` per path, however many layer changes it has: the minimum
+  hole-wall copper is not guaranteed for that manufacturer. Only a *series*
+  layer change counts: a via that merely stitches two continuous parallel
+  traces mid-run carries no series current, produces no barrel transfer and
+  no warning. The finding
+  names the assumed wall with its basis and provenance and the bore, says a
+  pass here does not establish the local wall, and points at
+  `barrel_plating.min_wall_um` as the fix. A confirmed minimum produces no
+  warning. The record carries the assumption either way (`wall_guarantee`),
+  and a rule built without a manufacturer records it without a warning.
+- **Where it is judged.** `kct route`'s post-route DRC and `kct check`
+  screen at the resolved wall and bore, and `kct route` re-emits
+  `barrel_plating` next to the paths. `kct pcb reinforce`, `kct pcb prune`,
+  `kct pcb current-paths-audit` and `kct route-link` read only `paths`
+  (`kct route-link` picks its via drills at the 20 µm model default and the
+  nominal bore). `kct check --format json` carries the resolved figures on
+  each screening record's `barrel_transfers` entries (`nominal_bore_mm`,
+  `min_finished_bore_mm`, `wall_um`, `wall_kind`, `wall_basis`,
+  `wall_guarantee`, `wall_source`, `wall_provenance`, `bore_minus_mm`,
+  `bore_provenance`, `capacity_a`, `headroom_a`, `status`), and
+  `kct check --verbose` prints the resolved wall (minimum, average or model
+  default), its basis and its guarantee on each transfer line. The line also
+  gives the nominal and minimum finished bores, capacity, current, headroom
+  and status. For the declaration's label, source and retrieval date, see
+  `wall_provenance` and `bore_provenance` in the JSON transfer record. A sidecar without
+  `barrel_plating` is unchanged.
+
 ##### Operating cases: paths active at the same time (`cases`)
 
 Each path above is checked against its **own** declared current. That is not
@@ -2769,17 +2919,25 @@ With two or more pulsed members on shared copper:
 | omitted | Not stated. The combined RMS **and** peak are undetermined: only the steady sum is checked, and a `warning` names the case and the paths. | — |
 | `"coincident"` | The pulses overlap, so the peaks add. | The same `duty_cycle` on every pulsed path. |
 | `"disjoint"` | At most one pulse is up at a time. | A `duty_cycle` on every pulsed path, summing to at most 1. |
+| `"bounded"` | Relative phase is unknown; evaluates the phase-independent long-term RMS interval over feasible overlap fractions and screens the upper bound. | Exactly two pulsed paths, each with a declared `duty_cycle`. |
 
 When the duty-cycle requirement is not met, only the steady sum is checked
-and a `warning` reports what is missing.
+and a `warning` reports what is missing. In `"bounded"` mode, a shortfall
+across the whole RMS interval is an `error`, whereas a copper width that
+only fails the upper endpoint is a `warning` stating that the shared
+conductor can exceed capacity.
 
 The Onderdonk check also evaluates shared traces at minimum finished
 copper width, including reinforcement only along the bonded length.
 A single pulse includes the other members' steady current. Coincident
 pulses of equal duration add with their traversal signs. For disjoint
 pulses the check uses the individual event with the greatest I²t.
-A warning identifies missing durations, ambiguous traversal, unequal
-coincident pulse edges, or an unknown split between parallel conductors.
+In `"bounded"` mode, long-term duty fractions alone do not establish a
+contiguous overlap duration, so shared pulse fusing remains indeterminate
+for two or more pulsed contributors while per-path and lone-pulse checks
+still run. A warning identifies missing durations, ambiguous traversal,
+unequal coincident pulse edges, bounded overlap with unresolved relative
+edges, or an unknown split between parallel conductors.
 The per-path checks still run on every arm.
 
 ##### Operating loops: a return through off-board conductors (`loops`)
@@ -4365,6 +4523,81 @@ Comparability is read from the reports. A differing standard context (standard, 
 Exit 0 means no pair newly fails or worsened, also when comparisons are unavailable, so a partial comparison keeps working; `--fail-on-unavailable` exits 2 instead when any comparison is unavailable, for CI. Exit 2 on a regression lets a locally edited board use the same protection as an automated repair. Exit 1 means an input could not be read or is not a creepage report (a board file is refused: save its census first). `--format` with `json` carries `comparable`, `scope`, a `creepage` and a `clearance` block and `regression` (see [Machine output](machine-output.md)).
 
 ---
+
+### `transient-device-stress`
+
+Simultaneous MOSFET terminal voltage, current and SOA witnesses from a
+transient capture (Issue #11485). A switching fault can stay inside a device's
+absolute drain-voltage and drain-current ratings and still leave its forward
+safe operating area, because the two only matter at the **same sample**.
+`transient-pair-stress` reports simultaneous voltage differences; this command
+is its per-device `Vds × Id` counterpart, so a simulation and a first-article
+bench capture can be compared mechanically. It is descriptive: every unit,
+sign convention and channel binding comes from the spec, nothing is resampled
+and an SOA curve is never extrapolated.
+
+```bash
+kct transient-device-stress devices.json --format json
+kct transient-device-stress devices.json --capture fault.csv -o stress.json
+```
+
+`devices.json` (unknown fields are refused):
+
+```json
+{
+  "capture": "fault.csv",
+  "devices": [
+    {"id": "Q1",
+     "drain_voltage_channel": "V(d)", "source_voltage_channel": "V(s)",
+     "drain_current_channel": "I(d)",
+     "time_column": "time", "time_unit": "us",
+     "voltage_unit": "V", "current_unit": "A",
+     "current_sign_convention": "into_drain_positive",
+     "case_id": "fault-3",
+     "power_threshold_w": 2000,
+     "capture_case_temperature_c": 25,
+     "model_assumptions": {"terminal_capacitance": "Coss 120 pF"},
+     "soa": {"points": [{"vds_v": 10, "id_a": 100}, {"vds_v": 100, "id_a": 10}],
+             "vds_max_v": 120, "case_temperature_c": 25, "pulse_duration_s": 1e-4}}
+  ]
+}
+```
+
+| Option / field | Description |
+|--------|-------------|
+| `SPEC.json` | The device spec. Relative `capture` paths resolve against the spec's directory. |
+| `--capture` `CAPTURE.csv` | Default capture for devices that declare none; overrides the spec's top-level `capture`. A device's own `capture` still wins. |
+| `-o`, `--output` `PATH` | Also write the JSON report to `PATH`. A refusal writes nothing. |
+| `--format` `{text,json}` | `json` emits the report as one document on stdout. |
+| `time_unit` / `voltage_unit` / `current_unit` | Required: `s\|ms\|us\|ns`, `V\|mV\|kV`, `A\|mA\|uA\|kA`. |
+| `current_sign_convention` | Required: `into_drain_positive` or `out_of_drain_positive`. |
+| `case_id` | The run id, declared and/or taken from a single-valued `run` / `case` / `case_id` / `run_id` (or `case_column`) column; a declared id must match the column. One of the two is required. |
+
+A device's drain voltage, source voltage, drain current and time are read from
+**one** capture and paired at the same row; another device or acquisition never
+supplies a channel. Two devices on one capture may share a voltage node (a
+half-bridge switch node) but not a `drain_current_channel`.
+
+Per device the report carries `peak_forward_power` (the first row attaining the
+largest forward-quadrant `Vds × Id`: `row_index`, `time_s`, `vds_v`, `id_a`,
+`vd_v`, `vs_v`, `id_raw`, `power_w`, `tie_count`, `case_id`, `capture`),
+`reverse_conduction` (kept out of the forward peak and the SOA comparison),
+`terminal_energy` (trapezoidal forward, reverse-conduction, negative and net
+energy — **terminal** energy, including reactive output-capacitance
+displacement energy, never labelled channel dissipation), `coverage` (sample
+count, span, min/max/median step), `power_threshold` spans, provenance (spec and
+capture sha256, columns, units, sign convention), `model_assumptions` verbatim
+(`null` when absent) and `information_gaps`. With an `soa`, forward samples inside
+the polyline's voltage domain are compared by log-log interpolation
+(`max_ratio_witness`, exceedance spans and witnesses, `vds_max_v` exceedances);
+samples outside the domain are counted under `undefined_domain` and prevent an
+unqualified `within_soa`. Missing SOA or capture temperature, a missing pulse
+duration, a capture hotter than the curve, an excursion longer than the pulse,
+several excursions against a single-pulse curve and sampling coarser than the
+pulse each become an `information_gaps` entry with a stable `code`.
+
+Exit 0 on a valid report (whether or not a device exceeds its SOA), 1 on a refused
+spec or capture.
 
 ### `transient-rearm-check`
 

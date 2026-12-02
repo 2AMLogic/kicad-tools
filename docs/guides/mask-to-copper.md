@@ -173,9 +173,19 @@ the `within_own_pad_failed_condition` field names):
    (#10645): the outer piece of an entry divided exactly on the pad edge has
    no end inside, but is read through its authored continuation — the one
    other same-net straight segment at that joint, of the same width and
-   layer, collinear, with no third segment there — and gets the same
-   allowance when that chain ends inside the pad, its band still measured on
-   its own copper. An outer piece with no such continuation still gets none;
+   layer, collinear, and the only collinear forward piece there — and gets
+   the same allowance when that chain ends inside the pad, its band still
+   measured on its own copper. A same-net sense tap forking from that joint
+   outside the checked mask band does not change this (#11459): the entry is
+   still read through its chain when every other track, arc or via at the
+   joint lies strictly outside the band the opening is measured against —
+   further than the policy's warning clearance (0.15 mm; its clearance when
+   no warning clearance is set) plus `u` from the opening — because such a
+   tap adds no copper anywhere the rule measures, and the tap's copper is
+   never part of the chain. A branch that comes within that band (a tap
+   aimed back at the pad, or one wide enough at the fork to reach it), a
+   joint with two collinear forward pieces, or a fork inside the pad still
+   stops the walk. An outer piece with no such continuation still gets none;
 5. for a via, its authored drill lies wholly outside the opening (a via ring
    touching the pad leaves copper beside the opening).
 
@@ -444,6 +454,76 @@ tail's terminal and land on `tail.layer`. Both are drawing-sourced, and a
 over from the record it replaces, unless the new record supplies its own
 (Issue #11340).
 
+### A surface-soldered strip between two occupied lands: `within_surface_strip`
+
+A mask line can expose a same-net span on purpose between two component lands
+whose bores the component's own leads already occupy (Issue #11472). A wire
+laid on the surface and soldered onto the exposed lands and trace has no drilled
+anchor and no qualified current path, so it belongs in neither `wires` nor the
+ampacity check. Declare the strip in a top-level `surface_strips` list of
+`<board>.reinforcement.json`, beside a `wires` list that may be empty:
+
+```json
+{
+  "version": 1,
+  "wires": [],
+  "surface_strips": [
+    {
+      "layer": "B.Mask",
+      "graphic_uuid": "72aa04a6-05d0-4a28-beef-27e9b3a63731",
+      "pads": [{"ref": "Q2B", "pad": "3"}, {"ref": "Q2A", "pad": "3"}]
+    }
+  ]
+}
+```
+
+`layer` is `F.Mask` or `B.Mask`; `graphic_uuid` is the board-level `gr_*` mask
+graphic; `pads` are exactly two distinct footprint pads. The declaration is an
+inspection request, never an exemption on its word: it is verified against the
+native design, and the first condition that fails is the reason reported.
+
+- the entry is well formed, no other entry declares the same graphic, and the
+  graphic is attributed to no reinforce run in `wires`;
+- the mask assessment's coverage is complete;
+- the graphic is a board-level, non-text graphic that plots mask on that layer;
+- each pad resolves to exactly one native pad, both on one identified net, with
+  copper and mask on that face;
+- the plotted opening joins both pads' openings and copper, and stands off every
+  other mask opening by more than the construction budget;
+- the opening exposes no copper of another net;
+- same-net copper under the opening is one continuous connection between the
+  two pads, and backs all of the opening (unsupported area zero).
+
+On a verified strip the two pads' copper and the same-net routing
+(`segment`, `arc`, `via`, `zone`) that the opening overlaps are
+`within_surface_strip` at **info**, measured and kept, and the finding names the
+strip:
+
+```text
+Mask-to-copper overlap: within_surface_strip; exposed area 1.12 mm²; ... opening gr_line[72aa04a6];
+exposed copper segment (net SRC_NEG); ... surface strip strip:72aa04a6
+```
+
+Foreign-net copper (overlapping, touching or inside the clearance band), a pad
+that is not one of the two declared, copper beside the strip, and every finding
+on the two pads' *own* openings keep their measured verdict.
+
+Each declaration adds one `mask_to_copper_surface_strip` finding and an
+`intent_audit` entry (`kind: "surface_strip"`) with the opening area, unsupported
+area, mask web and net. It is **info** when verified. A rejected declaration
+clears nothing and leaves every `mask_to_copper` finding standing: **error** when
+the board is at fault (a strip that does not join both pads, an unbacked strip,
+disconnected backing copper, foreign-net exposure, a bridged third opening) and
+**warning** when the declaration or the coverage does not hold (a malformed
+entry, a stale graphic UUID, a stale or ambiguous pad, mismatched or unnamed
+nets, a duplicate or conflicting declaration, incomplete coverage).
+
+A declared strip confers **no** wire-anchor treatment and **no** ampacity credit:
+`surface_strips` is a sibling of `wires`, which no `reinforcement_incomplete`,
+`path_ampacity` or courtyard check reads, and the occupied bores remain the
+component's. Sidecar writers (`pcb reinforce`, `--clear`, `pcb center-on-sheet`)
+carry `surface_strips` through unchanged; none generates or repairs one.
+
 ## Declare a particular connected escape
 
 The owning pad is excluded only by its source UUID. Other copper remains eligible
@@ -510,8 +590,8 @@ Measurements record location in millimetres, mask side, copper layer, opening an
 conductor UUIDs, clearance in millimetres and exposed area in square millimetres.
 Exposure area is not penetration depth. Relations are `disjoint`, `touching` or
 `overlap`; dispositions are `violation`, `uncertain`, `warning`, `intentional`,
-`within_own_pad`, `within_reinforce_run`, `within_solder_land`, `own_pour_thermal`
-or `own_pour_solid`.
+`within_own_pad`, `within_reinforce_run`, `within_solder_land`,
+`within_surface_strip`, `own_pour_thermal` or `own_pour_solid`.
 
 The comparison uses a recorded numerical construction budget, including native
 polygon approximation and Gerber reconstruction. A result at the threshold,

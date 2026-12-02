@@ -29,10 +29,16 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    # 02:00 UTC daily: after the 01:17 hourly CI run and before slow-tests
+    # 02:23 UTC daily: after the 01:17 hourly CI run and before slow-tests
     # (03:00 UTC). The whole run takes about 12 runner-minutes; the Python job
-    # is the longest at about 8.
-    - cron: "0 2 * * *"
+    # is the longest at about 8. The minute is deliberately off the top of the
+    # hour, and off :17, which is the hourly CI's own slot (ci.yml): the first
+    # slot at `0 2 * * *` produced no run within five hours (2026-12-02), and
+    # GitHub documents that scheduled events are delayed most at the start of
+    # each hour. That this is the cause is not established -- the `0 6` slot
+    # in nightly-ship-ready.yml has fired, 8-19 hours late -- so moving off the
+    # hour is a cheap test of the explanation, not a known fix.
+    - cron: "23 2 * * *"
   workflow_dispatch: {}
 
 # One live run per ref (ci-principles rule 2). A pull request's newer push

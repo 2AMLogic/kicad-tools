@@ -34,6 +34,11 @@ if TYPE_CHECKING:  # pragma: no cover - typing only
 
     from kicad_tools.creepage.engine import CreepagePair, CreepageReport
     from kicad_tools.creepage.open_shunt import FaultCase
+    from kicad_tools.creepage.package_leads import (
+        AssemblyClearanceReport,
+        PackageLeadDeclaration,
+        PinPairClearance,
+    )
 
 # Distinct exit code for "could not classify any HV net on a board that looks
 # like mains" (issue #4354).  Kept separate from 1 ("a measured pair failed its
@@ -287,6 +292,59 @@ def run_creepage_command(args) -> int:
             print(f"Error: invalid creepage-exceptions structure: {e}", file=sys.stderr)
             return 1
 
+    # --- Assembly package-lead air clearance (Issue #11438) -------------------
+    # Opt-in: --assembly-clearance, --package-leads PATH, or the board's own
+    # <board>.package-leads.json sidecar (which activates it on its own).  The
+    # declaration is validated structurally here; its selectors (footprint,
+    # pad, STEP solid) are checked against the board and the model below, and
+    # a declaration that cannot be honoured exactly as written fails the run.
+    declarations: list[PackageLeadDeclaration] | None = None
+    assembly_active = bool(getattr(args, "assembly_clearance", False))
+    leads_arg = getattr(args, "package_leads", None)
+    if fault_file and (assembly_active or leads_arg):
+        return _fault_input_error(
+            fmt,
+            "--open-shunt-faults measures copper per fault case and does not evaluate "
+            "--assembly-clearance / --package-leads",
+        )
+    if leads_arg:
+        from kicad_tools.creepage.package_leads import package_leads_from_dict
+
+        leads_path = Path(leads_arg)
+        if not leads_path.exists():
+            print(f"Error: package-leads file not found: {leads_path}", file=sys.stderr)
+            return 1
+        try:
+            _pl_raw = json.loads(leads_path.read_text(), object_pairs_hook=unique_fields)
+            declarations = package_leads_from_dict(_pl_raw, source=leads_path.name)
+        except json.JSONDecodeError as e:
+            print(f"Error: parsing package-leads JSON: {e}", file=sys.stderr)
+            return 1
+        except (TypeError, ValueError) as e:
+            print(f"Error: invalid package-lead declaration: {e}", file=sys.stderr)
+            return 1
+        assembly_active = True
+    else:
+        from kicad_tools.creepage.package_leads import (
+            PackageLeadDeclarationError,
+            read_package_leads_sidecar,
+        )
+
+        try:
+            declarations = read_package_leads_sidecar(pcb_path)
+        except PackageLeadDeclarationError as e:
+            print(f"Error: invalid package-lead declaration: {e}", file=sys.stderr)
+            return 1
+        if declarations is not None:
+            if fault_file:
+                print(
+                    "Warning: package-lead sidecar present, but --open-shunt-faults does "
+                    "not evaluate assembly clearance; the leads were not screened.",
+                    file=sys.stderr,
+                )
+            else:
+                assembly_active = True
+
     # Voltage-derived census membership (issue #4401): when a voltage map is
     # supplied, a high-|V| net whose routing class is not HV must still enter
     # the census.  Gate the union on the map's presence so the no-map path is
@@ -402,6 +460,26 @@ def run_creepage_command(args) -> int:
         report, waive_same_footprint=bool(getattr(args, "waive_same_footprint", False))
     )
 
+    # Assembly package-lead screen (Issue #11438): a separate result keyed off
+    # the audited net pairs.  It never edits ``pairs``; an assessed pin pair
+    # below its clearance fails ``passed`` and ``gate_passed`` through the
+    # report, while ``board_passed`` keeps the copper verdict on its own.
+    if assembly_active:
+        from kicad_tools.creepage.package_leads import (
+            PackageLeadDeclarationError,
+            evaluate_assembly_clearance,
+        )
+
+        try:
+            report.assembly_clearance = evaluate_assembly_clearance(
+                pcb, pcb_path, report, declarations or []
+            )
+        except PackageLeadDeclarationError as e:
+            # A selector that names no footprint, pad or STEP solid can never
+            # be honoured: fail loud, screen nothing.
+            print(f"Error: invalid package-lead declaration: {e}", file=sys.stderr)
+            return 1
+
     # Scoped exceptions that matched no census row (#10317): their net pair was
     # not audited, so they waived nothing -- surface that loudly so a typo in
     # the exception file (or a changed net-class selection) cannot silently
@@ -455,6 +533,9 @@ def run_creepage_command(args) -> int:
         if report.board_thickness_declarations_mm:
             cad = report.board_thickness_declarations_mm
             print(f"PCB declarations: header {cad['general']:g} mm, stackup {cad['stackup']:g} mm.")
+
+    if fmt != "json" and report.assembly_clearance is not None:
+        _print_assembly_clearance(report, show_witness=show_witness)
 
     if guard_triggered:
         _warn_hv_unclassified(report, mains_suspects, working_voltage)
@@ -803,6 +884,93 @@ def _outer_face_lines(p: CreepagePair) -> list[str]:
         "through-air path around a sidewall, not a solid-insulation qualification)"
     )
     return lines
+
+
+def _assembly_detail(row: PinPairClearance, show_witness: bool) -> str:
+    """The per-row tail: the witness solids, or why a termination is unassessed."""
+    if row.status == "unassessed":
+        return f"{row.reason}: {row.detail}" if row.detail else str(row.reason)
+    detail = f"{row.solid_a} -> {row.solid_b}"
+    if show_witness and row.point_a_mm is not None and row.point_b_mm is not None:
+        detail += (
+            f"  [{row.point_a_mm[0]:.3f},{row.point_a_mm[1]:.3f},{row.point_a_mm[2]:.3f}"
+            f" -> {row.point_b_mm[0]:.3f},{row.point_b_mm[1]:.3f},{row.point_b_mm[2]:.3f}]"
+        )
+    return detail
+
+
+def _print_assembly_clearance(report: CreepageReport, *, show_witness: bool = False) -> None:
+    """Print the separate assembly lead-clearance result (Issue #11438).
+
+    The PCB verdict above is the board's; this block is the component
+    terminations'.  An unassessed row is printed as such -- never as a pass.
+    """
+    from kicad_tools.creepage.package_leads import ASSEMBLY_CLEARANCE_NOTICE
+
+    assembly: AssemblyClearanceReport | None = report.assembly_clearance
+    assert assembly is not None
+    print()
+    print("Assembly clearance  (exposed package leads, through-air)")
+    print(f"NOTE: {ASSEMBLY_CLEARANCE_NOTICE}")
+    print(
+        f"Board copper: {'PASS' if report.board_passed else 'FAIL'}  |  "
+        f"Assembly: {assembly.status.upper()}  "
+        f"({assembly.failing_count} failing, {assembly.assessed_count} assessed, "
+        f"{assembly.unassessed_count} unassessed of {len(assembly.pin_pairs)} pin pair(s))"
+    )
+    if not assembly.pin_pairs:
+        print("No component pin pair bridges an audited net pair.")
+        return
+    print()
+    header = (
+        f"{'Footprint':<10} {'Pins':<9} {'Net A':<14} {'Net B':<14} "
+        f"{'ReqClr':>7} {'Air':>7} {'Margin':>8} {'Basis':>10} {'Result':>10}"
+    )
+    header += "  Detail"
+    print(header)
+    print("-" * len(header))
+    for row in assembly.pin_pairs:
+        model = row.model or {}
+        air = f"{row.air_clearance_mm:7.3f}" if row.air_clearance_mm is not None else f"{'-':>7}"
+        margin = f"{row.margin_mm:8.3f}" if row.margin_mm is not None else f"{'-':>8}"
+        print(
+            f"{row.footprint:<10} {'-'.join(row.pin_pair):<9} {row.nets[0]:<14} {row.nets[1]:<14} "
+            f"{row.applicable_clearance_mm:7.3f} {air} {margin} "
+            f"{(model.get('geometry_basis') or '-'):>10} {row.status.upper():>10}"
+            f"  {_assembly_detail(row, show_witness)}"
+        )
+    print()
+    _print_assembly_models(assembly)
+    if assembly.failing_count:
+        print(
+            f"FAIL: {assembly.failing_count} assessed package pin pair(s) fall below their "
+            "clearance (ReqClr); the board copper verdict above stands on its own."
+        )
+    elif assembly.unassessed_count:
+        print(
+            f"UNASSESSED: {assembly.unassessed_count} package pin pair(s) could not be measured "
+            "(see the reason on each row); none failed, but an unassessed termination is not a pass."
+        )
+    else:
+        print(
+            f"PASS: all {assembly.assessed_count} assessed package pin pair(s) clear their clearance."
+        )
+
+
+def _print_assembly_models(assembly: AssemblyClearanceReport) -> None:
+    """One line per distinct model the rows were measured on."""
+    seen: list[tuple[str, str]] = []
+    for row in assembly.pin_pairs:
+        model = row.model or {}
+        key = (str(model.get("path", "")), str(model.get("sha256", "")))
+        if model and key not in seen:
+            seen.append(key)
+            print(
+                f"Model: {model.get('path')}  sha256 {str(model.get('sha256'))[:16]}  "
+                f"{model.get('geometry_basis')}"
+                + (f"  ({model.get('description')})" if model.get("description") else "")
+                + (f"  [{model.get('source')}]" if model.get("source") else "")
+            )
 
 
 def _render_table_selected(report: CreepageReport, *, show_witness: bool = False) -> None:

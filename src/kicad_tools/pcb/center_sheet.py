@@ -761,6 +761,7 @@ def center_on_sheet(
     """
     from kicad_tools.pcb.reinforcement_sidecar import (
         check_wire_records,
+        load_surface_strips,
         load_wires,
         render_sidecar,
         translate_sidecar_wires,
@@ -853,8 +854,11 @@ def center_on_sheet(
             wires = load_wires(src_sidecar)
             if report.dx_mm or report.dy_mm:
                 check_wire_records(src_sidecar, wires)
+                # Surface strips (Issue #11472) name pads and a graphic by
+                # reference and UUID, so a rigid shift leaves them unchanged.
                 record = render_sidecar(
-                    translate_sidecar_wires(wires, report.dx_mm, report.dy_mm)
+                    translate_sidecar_wires(wires, report.dx_mm, report.dy_mm),
+                    load_surface_strips(src_sidecar),
                 ).encode()
             elif copying or record_link is not None:
                 record = src_sidecar.read_bytes()

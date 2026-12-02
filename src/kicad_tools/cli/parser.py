@@ -31,6 +31,7 @@ from kicad_tools.cli.export_cmd import (
     EXPOSED_SPACE_TARGET_HELP,
     EXPOSED_SPACE_TARGET_SOURCE_HELP,
     PAD_PAIR_HELP,
+    PLATED_HOLE_INSPECTION_HELP,
     STACKUP_ID_CHOICES,
     STACKUP_ID_HELP,
     USE_PROJECT_RULES_HELP,
@@ -257,6 +258,7 @@ def create_parser() -> argparse.ArgumentParser:
     _add_voltage_map_merge_parser(subparsers)
     _add_transient_rearm_check_parser(subparsers)
     _add_transient_pair_stress_parser(subparsers)
+    _add_transient_device_stress_parser(subparsers)
     _add_sch_parser(subparsers)
     _add_pcb_parser(subparsers)
     _add_lib_parser(subparsers)
@@ -1071,6 +1073,46 @@ def _add_creepage_parser(subparsers) -> None:
             "block per edge row, plus the resolved 'outline' provenance."
         ),
     )
+    # Assembly package-lead air clearance (Issue #11438): the fitted
+    # component's exposed leads, screened apart from the PCB copper census.
+    creepage_parser.add_argument(
+        "--assembly-clearance",
+        dest="assembly_clearance",
+        action="store_true",
+        help=(
+            "Add a separate assembly_clearance result: the through-air distance "
+            "between the exposed lead solids of every component whose pads bridge "
+            "an audited net pair, next to the unchanged PCB copper census. Pin "
+            "solids come from a reviewed package-lead declaration (--package-leads "
+            "or <board>.package-leads.json, which also activates this on its own); "
+            "a component with no trustworthy pin-to-solid mapping is reported "
+            "'unassessed' with a reason, never as a pass. An assessed pin pair "
+            "below its applicable clearance (the derived required_clearance_mm, "
+            "else --min) fails the run even when every PCB copper row clears and "
+            "even under --waive-same-footprint. JSON gains 'board_passed' and "
+            "'assembly_clearance'; an unassessed component leaves board_passed "
+            "true so a verified board stays distinguishable from an unassessed "
+            "termination. Molded-package surface creepage needs separate evidence."
+        ),
+    )
+    creepage_parser.add_argument(
+        "--package-leads",
+        dest="package_leads",
+        default=None,
+        metavar="PATH",
+        help=(
+            "Path to a JSON package-lead declaration: "
+            '{"version": 1, "packages": [{"references": ["Q1"], "model": '
+            '"${KIPRJMOD}/to247_leads.step", "geometry_basis": "nominal_step", '
+            '"source": "datasheet citation", "pin_solids": {"1": "pin1", "2": '
+            '["pin2_shoulder", "pin2_shank"]}}]}. Each pin names the STEP solid(s) '
+            "belonging exclusively to it; geometry_basis is nominal_step or "
+            "manufacturer_min. Implies --assembly-clearance. The same file is "
+            "picked up automatically as <board>.package-leads.json beside the "
+            "board. Malformed declarations, and selectors naming a footprint, pad "
+            "or STEP solid that does not exist, fail closed (exit 1)."
+        ),
+    )
 
 
 def _add_creepage_export_rules_parser(subparsers) -> None:
@@ -1488,6 +1530,63 @@ def _add_transient_pair_stress_parser(subparsers) -> None:
         action="append",
         metavar="A,B",
         help="Restrict to net pair A,B (repeatable; default: every mapped pair)",
+    )
+    p.add_argument(
+        "-o",
+        "--output",
+        metavar="PATH",
+        help="Also write the JSON report to PATH (a refusal writes nothing)",
+    )
+    add_format_flag(
+        p,
+        help_text=(
+            "Output format (default: text).  json emits the report as one JSON "
+            'document on stdout (refusals surface as {"error": ...}, exit 1)'
+        ),
+    )
+
+
+def _add_transient_device_stress_parser(subparsers) -> None:
+    """Add transient-device-stress parser (simultaneous MOSFET Vds x Id, #11485).
+
+    A read-only sibling of ``transient-pair-stress``: per declared device, the
+    peak forward-quadrant ``Vds x Id`` taken at one capture row, reverse
+    conduction and terminal energy kept apart from channel dissipation, power
+    spans and an optional single-pulse SOA polyline comparison.
+    """
+    p = subparsers.add_parser(
+        "transient-device-stress",
+        help=(
+            "Report simultaneous MOSFET Vds x Id peaks, terminal energy and optional SOA "
+            "witnesses from a CSV transient capture (Issue #11485)"
+        ),
+        description=(
+            "Per device declared in SPEC.json: the peak forward-quadrant Vds x Id taken at "
+            "one capture row (never mixing channels of another device or acquisition), "
+            "reverse conduction and terminal energy kept distinct from channel dissipation, "
+            "time spans above a power level, sample spacing, capture provenance and an "
+            "optional log-log comparison with a single-pulse SOA polyline.  Missing "
+            "temperature or pulse conditions are reported as information gaps (Issue #11485)."
+        ),
+    )
+    p.add_argument(
+        "spec",
+        metavar="SPEC.json",
+        help=(
+            "Device spec: devices[] with drain_voltage_channel, source_voltage_channel, "
+            "drain_current_channel, time_column, time_unit, voltage_unit, current_unit, "
+            "current_sign_convention and case_id; optional power_threshold_w, "
+            "capture_case_temperature_c, model_assumptions and soa"
+        ),
+    )
+    p.add_argument(
+        "--capture",
+        metavar="CAPTURE.csv",
+        default=None,
+        help=(
+            "Default CSV capture for devices that declare none (overrides the spec's "
+            "top-level capture; a device's own capture still wins)"
+        ),
     )
     p.add_argument(
         "-o",
@@ -7568,6 +7667,10 @@ def _add_analyze_parser(subparsers) -> None:
 
     add_reference_coverage_parser(analyze_subparsers)
 
+    from .loop_inductance import add_parser as add_loop_inductance_parser
+
+    add_loop_inductance_parser(analyze_subparsers)
+
     # analyze congestion
     congestion_parser = analyze_subparsers.add_parser(
         "congestion",
@@ -11657,6 +11760,12 @@ def _add_export_parser(subparsers) -> None:
         default=None,
         metavar="REF.PIN:REF.PIN[:MIN_MM]",
         help=PAD_PAIR_HELP,
+    )
+    export_parser.add_argument(
+        "--plated-hole-inspection",
+        dest="export_plated_hole_inspection",
+        action="store_true",
+        help=PLATED_HOLE_INSPECTION_HELP,
     )
     export_parser.add_argument(
         "--format",

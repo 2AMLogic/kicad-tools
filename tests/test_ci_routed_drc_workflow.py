@@ -24,6 +24,7 @@ What we DO assert here:
 from __future__ import annotations
 
 import importlib.util
+import re
 import sys
 from pathlib import Path
 from unittest.mock import patch
@@ -280,6 +281,30 @@ class TestWorkflowYAML:
         assert '"$KICAD_IMAGE"' in str(native_step.get("run", "")), (
             "The native-validation step must run inside the workflow-pinned "
             "KiCad image ($KICAD_IMAGE)."
+        )
+
+    def test_native_step_keeps_the_upstream_pin_not_the_derived_image(self, workflow: dict) -> None:
+        """Issue #11384 moved the container jobs onto the derived CI image
+        (``env.KICAD_CI_IMAGE``), but this job's ``docker run`` must keep the
+        UPSTREAM ``kicad/kicad`` pin: it is not a container job, and
+        ``scripts/ci/run_native_routed_drc.sh`` installs its own uv inside
+        whatever image it is given, so the derived image would buy it nothing
+        while decoupling it from the digest every other native consumer of
+        ``KICAD_IMAGE`` is qualified against."""
+        job = workflow["jobs"][JOB_NAME]
+        assert "container" not in job
+        native_step = next(
+            s for s in job["steps"] if "run_native_routed_drc.sh" in str(s.get("run", ""))
+        )
+        run = native_step["run"]
+        assert '"$KICAD_IMAGE"' in run
+        assert "KICAD_CI_IMAGE" not in run
+        # The pin it docker-runs is the workflow's single upstream literal.
+        assert re.fullmatch(r"kicad/kicad@sha256:[0-9a-f]{64}", workflow["env"]["KICAD_IMAGE"])
+        # The derived image is a separate value, never a replacement for it.
+        assert re.fullmatch(
+            r"ghcr\.io/2amlogic/kicad-tools-ci@sha256:[0-9a-f]{64}",
+            workflow["env"]["KICAD_CI_IMAGE"],
         )
 
     def test_job_has_reasonable_timeout(self, workflow: dict) -> None:
