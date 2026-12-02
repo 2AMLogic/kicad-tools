@@ -1,0 +1,5 @@
+(kicad_pcb (version 20241229) (generator "stack_fit_test")
+  (general (thickness 1.6))
+  (footprint "Test:Outlet" (layer "F.Cu") (at 94 53)
+    (property "Reference" "R6") (attr through_hole)
+    (pad "1" thru_hole circle (at 0 0) (size 2 2) (drill 1) (layers "*.Cu" "*.Mask"))))

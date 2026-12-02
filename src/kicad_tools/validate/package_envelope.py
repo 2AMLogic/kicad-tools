@@ -60,6 +60,7 @@ import math
 import os
 import re
 from collections import deque
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -83,6 +84,7 @@ __all__ = [
     "package_envelope_sidecar_path",
     "parse_package_envelope",
     "place_solid",
+    "projected_step_solids",
     "read_package_envelope_sidecar",
     "sidecar_declared",
 ]
@@ -311,8 +313,7 @@ class ModelTransform:
 
     Coordinates are in the model's placement frame: +y up (the board's -y) and
     +z away from the seating face, before the board-side mirror that a
-    back-side footprint applies.  Only the placed Z is needed, so only the Z
-    row of the rotation is computed.
+    back-side footprint applies.  Heights and lateral coordinates share this datum.
     """
 
     offset: Vec3 = (0.0, 0.0, 0.0)
@@ -339,6 +340,18 @@ class ModelTransform:
             triple("scale", (1.0, 1.0, 1.0)),
             triple("rotate", (0.0, 0.0, 0.0)),
         )
+
+    def placed_direction(self, v: Vec3) -> Vec3:
+        """Scale and rotate a vector without translating its origin."""
+        x, y, z = (v[i] * self.scale[i] for i in range(3))
+        ax, ay, az = (-math.radians(a) for a in self.rotate)
+        y, z = y * math.cos(ax) - z * math.sin(ax), y * math.sin(ax) + z * math.cos(ax)
+        x, z = x * math.cos(ay) + z * math.sin(ay), -x * math.sin(ay) + z * math.cos(ay)
+        return x * math.cos(az) - y * math.sin(az), x * math.sin(az) + y * math.cos(az), z
+
+    def placed_point(self, p: Vec3) -> Vec3:
+        x, y, z = self.placed_direction(p)
+        return x + self.offset[0], y + self.offset[1], z + self.offset[2]
 
     @property
     def _z_row(self) -> Vec3:
@@ -398,6 +411,7 @@ _SOLID_TYPES = frozenset(
 _REPRESENTATION_TYPES = frozenset(
     {
         "ADVANCED_BREP_SHAPE_REPRESENTATION",
+        "FACETED_BREP_SHAPE_REPRESENTATION",
         "MANIFOLD_SURFACE_SHAPE_REPRESENTATION",
         "GEOMETRICALLY_BOUNDED_SURFACE_SHAPE_REPRESENTATION",
         "GEOMETRICALLY_BOUNDED_WIREFRAME_SHAPE_REPRESENTATION",
@@ -417,6 +431,7 @@ _TOPOLOGY_TYPES = (
             "CONNECTED_FACE_SET",
             "ADVANCED_FACE",
             "FACE_SURFACE",
+            "FACE",
             "ORIENTED_FACE",
             "FACE_BOUND",
             "FACE_OUTER_BOUND",
@@ -436,6 +451,10 @@ _KEPT_TYPES = (
     _TOPOLOGY_TYPES
     | _WRAPPER_TYPES
     | {
+        "PLANE",
+        "CYLINDRICAL_SURFACE",
+        "CONICAL_SURFACE",
+        "LINE",
         "EDGE_CURVE",
         "VERTEX_POINT",
         "CIRCLE",
@@ -506,6 +525,10 @@ def _xyz(text: str) -> Vec3 | None:
 
 @dataclass
 class _StepEntities:
+    solids: set[int] = field(default_factory=set)
+    surfaces: dict[int, str] = field(default_factory=dict)
+    face_surfaces: dict[int, int | None] = field(default_factory=dict)
+    line_curves: set[int] = field(default_factory=set)
     points: dict[int, Vec3] = field(default_factory=dict)
     directions: dict[int, Vec3] = field(default_factory=dict)
     #: placement id -> (location point, axis direction, reference direction)
@@ -524,6 +547,16 @@ class _StepEntities:
     #: representation id -> representations related to it
     rep_relations: dict[int, list[int]] = field(default_factory=dict)
     unmeasured: set[str] = field(default_factory=set)
+
+    def reachable(self, starts: Iterable[int]) -> Iterator[int]:
+        seen: set[int] = set()
+        queue = deque(starts)
+        while queue:
+            item = queue.popleft()
+            if item not in seen:
+                seen.add(item)
+                yield item
+                queue.extend(self.topology.get(item, ()))
 
 
 def _fields_at(fields: list[str], count: int) -> list[str | None]:
@@ -569,7 +602,16 @@ def _parse_step(text: str) -> _StepEntities:
         body = body.strip().lstrip(",").strip()
         if body.endswith(")"):
             body = body[:-1].rstrip()
-        if name == "CARTESIAN_POINT":
+        if name in _SOLID_TYPES:
+            entities.solids.add(entity_id)
+        if name in ("ADVANCED_FACE", "FACE_SURFACE"):
+            fields = _top_level_fields(body)
+            entities.face_surfaces[entity_id] = _ref_of(fields[1]) if len(fields) > 1 else None
+        if name in ("PLANE", "CYLINDRICAL_SURFACE", "CONICAL_SURFACE"):
+            entities.surfaces[entity_id] = name
+        elif name == "LINE":
+            entities.line_curves.add(entity_id)
+        elif name == "CARTESIAN_POINT":
             point = _xyz(body)
             if point is not None:
                 entities.points[entity_id] = point
@@ -659,6 +701,8 @@ def _cross(a: Vec3, b: Vec3) -> Vec3:
 
 
 def _lookup(table: dict[int, Vec3], key: int | None) -> Vec3 | None:
+    if key is not None and key not in table:
+        raise StepError(f"STEP geometry references missing entity #{key}")
     return table[key] if key is not None else None
 
 
@@ -680,6 +724,35 @@ def _circle_axes(entities: _StepEntities, placement_id: int | None) -> tuple[Vec
     return center or (0.0, 0.0, 0.0), u, _unit(_cross(axis, u)) or (0.0, 1.0, 0.0)
 
 
+def _basis_curve(entities: _StepEntities, curve: int | None) -> int | None:
+    seen: set[int] = set()
+    while curve is not None and curve in entities.wrappers and curve not in seen:
+        seen.add(curve)
+        curve = entities.wrappers[curve]
+    return curve
+
+
+def _curve_axes(
+    entities: _StepEntities, curve: int | None, *, require_placement: bool = False
+) -> tuple[Vec3, Vec3, Vec3, float, float] | None:
+    if curve is None:
+        return None
+    if curve in entities.circles:
+        placement, ru = entities.circles[curve]
+        rv = ru
+    elif curve in entities.ellipses:
+        placement, ru, rv = entities.ellipses[curve]
+    else:
+        return None
+    if require_placement:
+        if placement is None or placement not in entities.placements or ru <= 0 or rv <= 0:
+            raise StepError("STEP curve is missing its placement or radius")
+        if entities.placements[placement][0] is None:
+            raise StepError("STEP curve has no center point")
+    center, u, v = _circle_axes(entities, placement)
+    return center, u, v, ru, rv
+
+
 def _place_closed_curve(
     entities: _StepEntities,
     curve_id: int | None,
@@ -688,20 +761,10 @@ def _place_closed_curve(
     zs: list[float],
 ) -> bool:
     """Contribute a closed edge's full circle or ellipse; True when it did."""
-    seen: set[int] = set()
-    curve = curve_id
-    while curve is not None and curve in entities.wrappers and curve not in seen:
-        seen.add(curve)
-        curve = entities.wrappers[curve]
-    circle = entities.circles.get(curve) if curve is not None else None
-    ellipse = entities.ellipses.get(curve) if curve is not None else None
-    if circle is not None:
-        placement, ru, rv = circle[0], circle[1], circle[1]
-    elif ellipse is not None:
-        placement, ru, rv = ellipse
-    else:
+    axes = _curve_axes(entities, _basis_curve(entities, curve_id))
+    if axes is None:
         return False
-    center, u, v = _circle_axes(entities, placement)
+    center, u, v, ru, rv = axes
     center_z = transform.placed_z((center[0] * scale, center[1] * scale, center[2] * scale))
     half = math.hypot(ru * scale * transform.direction_z(u), rv * scale * transform.direction_z(v))
     zs.extend((center_z - half, center_z + half))
@@ -734,13 +797,7 @@ def place_solid(text: str, transform: ModelTransform) -> PlacedBody:
             vertices += 1
             zs.append(transform.placed_z((p[0] * scale, p[1] * scale, p[2] * scale)))
 
-    visited: set[int] = set()
-    queue: deque[int] = deque(entities.roots)
-    while queue:
-        entity_id = queue.popleft()
-        if entity_id in visited:
-            continue
-        visited.add(entity_id)
+    for entity_id in entities.reachable(entities.roots):
         if entity_id in entities.vertex_points:
             point_z(entities.vertex_points[entity_id])
         elif entity_id in entities.poly_loops:
@@ -752,11 +809,123 @@ def place_solid(text: str, transform: ModelTransform) -> PlacedBody:
             point_z(entities.vertex_points.get(end) if end is not None else None)
             if start is not None and start == end:
                 closed_curves += _place_closed_curve(entities, curve, transform, scale, zs)
-        elif entity_id in entities.topology:
-            queue.extend(entities.topology[entity_id])
     if not zs:
         raise StepError("no solid geometry found (no referenced vertices)")
     return PlacedBody(min(zs), max(zs), vertices, closed_curves)
+
+
+def _solid_boundary(
+    entities: _StepEntities, solid: int, transform: ModelTransform
+) -> Iterator[tuple[int, list[Vec3]]]:
+    """Yield placed loops and edges of the solid, refusing unbounded surfaces."""
+    for item in entities.reachable([solid]):
+        if item in entities.face_surfaces and entities.face_surfaces[item] not in entities.surfaces:
+            raise StepError("unsupported STEP face surface")
+        if item in entities.poly_loops:
+            try:
+                yield (
+                    item,
+                    [transform.placed_point(entities.points[p]) for p in entities.poly_loops[item]],
+                )
+            except KeyError as exc:
+                raise StepError("STEP polygon has an unresolved point") from exc
+        elif item in entities.edge_curves:
+            start, end, curve = entities.edge_curves[item]
+            curve = _basis_curve(entities, curve)
+            if curve in entities.line_curves:
+                endpoints = []
+                for vertex in (start, end):
+                    point = _lookup(
+                        entities.points,
+                        entities.vertex_points.get(vertex) if vertex is not None else None,
+                    )
+                    if point is None:
+                        raise StepError("STEP edge has an unresolved vertex")
+                    endpoints.append(transform.placed_point(point))
+                yield item, endpoints
+                continue
+
+            axes = _curve_axes(entities, curve, require_placement=True)
+            if axes is None or start is None or start != end:
+                raise StepError("STEP edge must be straight or a closed circle/ellipse")
+            center, u, v, ru, rv = axes
+            c = transform.placed_point(center)
+            du = transform.placed_direction(u)
+            dv = transform.placed_direction(v)
+            # Include exact placed Z extrema even on an oblique ellipse.
+            peak = math.atan2(rv * dv[2], ru * du[2])
+            angles = sorted(
+                {i * math.tau / 128 for i in range(128)}
+                | {peak % math.tau, (peak + math.pi) % math.tau}
+            )
+            # Intersect consecutive tangents: the polygon encloses the curve.
+            # Tangents at the Z extrema keep the axial height exact.
+            ring = []
+            for first, last in zip(angles, angles[1:] + [math.tau], strict=True):
+                mid = (first + last) / 2
+                scale = 1 / math.cos((last - first) / 2)
+                a, b = ru * math.cos(mid) * scale, rv * math.sin(mid) * scale
+                ring.append(
+                    (
+                        c[0] + a * du[0] + b * dv[0],
+                        c[1] + a * du[1] + b * dv[1],
+                        c[2] + a * du[2] + b * dv[2],
+                    )
+                )
+            yield item, ring
+
+
+def projected_step_solids(
+    path: Path, transform: ModelTransform, opposite: bool, thickness: float
+) -> list[tuple[list[tuple[float, float]], float]]:
+    """Clip each placed solid at the cavity face. Keep separate pins and bodies separate."""
+    text = path.read_text(encoding="utf-8-sig", errors="replace")
+    if "ISO-10303" not in text[:4096]:
+        raise StepError("not a STEP file")
+    _length_unit_scale(text)
+    entities = _parse_step(text)
+    if entities.unmeasured:
+        raise StepError("instanced STEP geometry is unsupported")
+    solids = entities.solids.intersection(entities.reachable(entities.roots))
+    if not solids:
+        raise StepError("no product representation reaches a solid")
+    result = []
+    for solid in sorted(solids):
+        points: list[tuple[float, float]] = []
+        height = -math.inf
+        boundaries: dict[int, list[Vec3]] = {}
+        for edge, loop in _solid_boundary(entities, solid, transform):
+            clipped = [(x, y, -thickness - z if opposite else z) for x, y, z in loop]
+            boundaries[edge] = clipped
+            for p, q in zip(clipped, clipped[1:] + clipped[:1], strict=True):
+                height = max(height, p[2])
+                if p[2] > 0:
+                    points.append((p[0], p[1]))
+                if (p[2] > 0) != (q[2] > 0):
+                    f = p[2] / (p[2] - q[2])
+                    points.append((p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1])))
+        # A cone or tilted cylinder can intersect the board between its two
+        # rims. Its one STEP seam cannot describe that cross-section. Slice the
+        # convex hull of this face's boundary, keeping unrelated solids apart.
+        for face in entities.reachable([solid]):
+            surface = entities.face_surfaces.get(face)
+            if surface is None or entities.surfaces.get(surface) not in (
+                "CYLINDRICAL_SURFACE",
+                "CONICAL_SURFACE",
+            ):
+                continue
+            rim = {p for edge in entities.reachable([face]) for p in boundaries.get(edge, ())}
+            above = [p for p in rim if p[2] > 0]
+            below = [p for p in rim if p[2] <= 0]
+            for p in above:
+                for q in below:
+                    f = p[2] / (p[2] - q[2])
+                    points.append((p[0] + f * (q[0] - p[0]), p[1] + f * (q[1] - p[1])))
+        if height == -math.inf:
+            raise StepError("STEP solid has no referenced boundary")
+        if height > 0:
+            result.append((points, height))
+    return result
 
 
 def measure_step_solid(path: Path | str, transform: ModelTransform) -> PlacedBody:

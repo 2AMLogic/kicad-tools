@@ -7683,6 +7683,10 @@ def _add_analyze_parser(subparsers) -> None:
 
     add_loop_inductance_parser(analyze_subparsers)
 
+    from .stack_fit import add_parser as add_stack_fit_parser
+
+    add_stack_fit_parser(analyze_subparsers)
+
     # analyze congestion
     congestion_parser = analyze_subparsers.add_parser(
         "congestion",

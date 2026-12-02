@@ -10,7 +10,7 @@ def run_analyze_command(args) -> int:
         print(
             "Commands: complexity, congestion, trace-lengths, signal-integrity, "
             "thermal, current-sense, electrical-rating, component-stress, "
-            "adjacent-overlap, reference-coverage, loop-inductance"
+            "adjacent-overlap, reference-coverage, loop-inductance, stack-fit"
         )
         return 1
 
@@ -18,6 +18,11 @@ def run_analyze_command(args) -> int:
         from ..reference_coverage import run
 
         return run(args)
+
+    if args.analyze_command == "stack-fit":
+        from ..stack_fit import run as run_stack_fit
+
+        return run_stack_fit(args)
 
     if args.analyze_command == "loop-inductance":
         from ..loop_inductance import run as run_loop_inductance

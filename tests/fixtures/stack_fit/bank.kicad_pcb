@@ -1,0 +1,6 @@
+(kicad_pcb (version 20241229) (generator "stack_fit_test")
+  (general (thickness 1.6))
+  (footprint "Test:Cell" (layer "F.Cu") (at 103 53)
+    (property "Reference" "C33") (pad "1" smd rect (at 2 0) (size 1 1) (layers "F.Cu")))
+  (footprint "Test:Cell" (layer "F.Cu") (at 104 47)
+    (property "Reference" "C1") (pad "1" smd rect (at 2 0) (size 1 1) (layers "F.Cu"))))
