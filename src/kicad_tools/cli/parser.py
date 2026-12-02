@@ -31,6 +31,7 @@ from kicad_tools.cli.export_cmd import (
     EXPOSED_SPACE_TARGET_HELP,
     EXPOSED_SPACE_TARGET_SOURCE_HELP,
     PAD_PAIR_HELP,
+    PLATED_HOLE_INSPECTION_HELP,
     STACKUP_ID_CHOICES,
     STACKUP_ID_HELP,
     USE_PROJECT_RULES_HELP,
@@ -11657,6 +11658,12 @@ def _add_export_parser(subparsers) -> None:
         default=None,
         metavar="REF.PIN:REF.PIN[:MIN_MM]",
         help=PAD_PAIR_HELP,
+    )
+    export_parser.add_argument(
+        "--plated-hole-inspection",
+        dest="export_plated_hole_inspection",
+        action="store_true",
+        help=PLATED_HOLE_INSPECTION_HELP,
     )
     export_parser.add_argument(
         "--format",

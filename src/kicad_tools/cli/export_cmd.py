@@ -111,6 +111,19 @@ PAD_PAIR_HELP = (
     "signed margin; a land that is missing or matches more than one plotted object leaves "
     "that pair unmeasured. Repeatable. A malformed pair or limit is a usage error"
 )
+# Likewise shared with the unified ``kct export`` subparser (Issue #11453).
+PLATED_HOLE_INSPECTION_HELP = (
+    "Write plated_hole_inspection.csv for the first-article inspector (Issue #11453): one row "
+    "per through-hole pair the project spec declares (bom_entries mounting_holes with a pitch, "
+    "or lead_pitch), located on the shipped Gerber copper and Excellon drill files rather than "
+    "the board file. Each row gives the board revision, designator, pad numbers, the submitted "
+    "front-view XY coordinates in mm with the plated tool diameter and nominal pitch, the "
+    "SHA-256 of the Gerber archive, drill file and copper layers it was read from, and blank "
+    "actual_* fields for the inspector. A site the copper and drill files disagree on, or that "
+    "cannot be uniquely matched (an unplated hole, a via, a shifted or missing flash), is "
+    "status=review with its unresolved fields blank and a plated_hole_inspection WARN result; "
+    "it never blocks the export. Cannot be combined with --no-gerbers"
+)
 
 
 # Keep the existing import available to callers of the standalone export module.
@@ -502,6 +515,12 @@ def build_parser() -> argparse.ArgumentParser:
         help=PAD_PAIR_HELP,
     )
     parser.add_argument(
+        "--plated-hole-inspection",
+        dest="plated_hole_inspection",
+        action="store_true",
+        help=PLATED_HOLE_INSPECTION_HELP,
+    )
+    parser.add_argument(
         "--format",
         dest="output_format",
         default="text",
@@ -556,6 +575,7 @@ def build_manufacturing_config(
     verify_reviewed_copper: bool = False,
     exposed_space: Tolerance | None = None,
     pad_pairs: tuple[PadPair, ...] = (),
+    plated_hole_inspection: bool = False,
 ) -> ManufacturingConfig:
     """Build the ``PreflightConfig`` + ``ManufacturingConfig`` ``kct export`` uses.
 
@@ -625,6 +645,7 @@ def build_manufacturing_config(
         verify_reviewed_copper=verify_reviewed_copper,
         exposed_space=exposed_space,
         pad_pairs=pad_pairs,
+        plated_hole_inspection=plated_hole_inspection,
     )
 
 
@@ -704,6 +725,15 @@ def run_export(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 1
+    # Issue #11453: the sheet locates its sites on the package's Gerber and
+    # drill files, so refused here, before any output directory exists.
+    if getattr(args, "plated_hole_inspection", False) and args.no_gerbers:
+        print(
+            "Error: --plated-hole-inspection locates each hole on the package's Gerber and "
+            "drill files, so it cannot be combined with --no-gerbers.",
+            file=sys.stderr,
+        )
+        return 1
 
     # Issues #10995 / #11008: refused here, before any output directory exists.
     # The screen has no defaults, so a partial, mixed or invalid specification
@@ -778,6 +808,7 @@ def run_export(args: argparse.Namespace) -> int:
         verify_reviewed_copper=verify_reviewed_copper,
         exposed_space=exposed_space,
         pad_pairs=tuple(getattr(args, "pad_pair", None) or ()),
+        plated_hole_inspection=getattr(args, "plated_hole_inspection", False),
     )
 
     pkg = ManufacturingPackage(
@@ -921,6 +952,12 @@ def run_export(args: argparse.Namespace) -> int:
         if result.harness_path:
             print(f"  [ok] Harness wire list: {result.bundle_relpath(result.harness_path)}")
             print(f"  {result.harness_wires} wire(s) to assemble by hand")
+        # Issue #11453: the inspection sheet, and where its sites need review.
+        if result.plated_hole_inspection_path:
+            print(
+                f"  [ok] Plated-hole inspection: "
+                f"{result.bundle_relpath(result.plated_hole_inspection_path)}"
+            )
         if result.report_path:
             print(f"  [ok] Report: {result.report_path.name}")
         if result.project_zip_path:

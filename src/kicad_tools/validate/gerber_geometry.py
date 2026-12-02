@@ -208,8 +208,11 @@ class GerberFeature:
     ``pad`` the ``%TO.P`` ``(reference, number, function)``; each is ``None``
     until its attribute is set and again after ``%TD`` resets it, so an object
     never inherits the identity of the one plotted before it. ``start`` and
-    ``end`` are a draw's end points. ``index`` numbers plotted objects in file
-    order.
+    ``end`` are a draw's end points. ``flash_point`` is the exact coordinate a
+    flash was plotted at (Issue #11453), in the same frame as ``geometry``: a
+    clear cutout or an asymmetric aperture may shift ``geometry.centroid``, so
+    a caller locating the flash takes it from here. ``index`` numbers plotted
+    objects in file order.
     """
 
     index: int
@@ -220,6 +223,7 @@ class GerberFeature:
     pad: tuple[str, str, str | None] | None = None
     start: tuple[float, float] | None = None
     end: tuple[float, float] | None = None
+    flash_point: tuple[float, float] | None = None
 
 
 @dataclass
@@ -227,6 +231,9 @@ class GerberGeometry:
     geometry: Any
     command_count: int
     features: tuple[GerberFeature, ...] = ()
+    #: Half the coordinate step of the file's format (``0.5 * units / 10**decimals``,
+    #: mm): the quantization uncertainty of every coordinate it plots (Issue #11453).
+    resolution_mm: float = 0.0
 
 
 def _track_object_attribute(command: str, attributes: dict[str, Any]) -> None:
@@ -367,7 +374,7 @@ def parse_gerber_geometry(data: str, *, with_features: bool = False) -> GerberGe
     count = 0
 
     pending: list[Any] = []
-    # [shape, attributes, operation, start, end] per plotted object.
+    # [shape, attributes, operation, start, end, flash point] per plotted object.
     retained: list[list[Any]] = []
     attributes: dict[str, Any] = {}
 
@@ -388,12 +395,12 @@ def parse_gerber_geometry(data: str, *, with_features: bool = False) -> GerberGe
                 if feature[0].intersects(batch):
                     feature[0] = feature[0].difference(batch)
 
-    def emit(shape, operation, start=None, end=None):
+    def emit(shape, operation, start=None, end=None, flash=None):
         if not shape.is_valid:
             raise GerberGeometryError("Invalid Gerber polygon")
         pending.append(shape)
         if with_features:
-            retained.append([shape, dict(attributes), operation, start, end])
+            retained.append([shape, dict(attributes), operation, start, end, flash])
 
     def coord(value):
         if decimals is None or units is None:
@@ -631,7 +638,7 @@ def parse_gerber_geometry(data: str, *, with_features: bool = False) -> GerberGe
             aperture, _, _, _, nonpositive = apertures[selected]
             if nonpositive:
                 raise GerberGeometryError("Nonpositive aperture")
-            emit(translate(aperture, *endpoint), "flash")
+            emit(translate(aperture, *endpoint), "flash", flash=endpoint)
         else:
             raise GerberGeometryError("Coordinates without valid operation")
         position = endpoint
@@ -639,7 +646,7 @@ def parse_gerber_geometry(data: str, *, with_features: bool = False) -> GerberGe
         raise GerberGeometryError("Incomplete Gerber layer")
     flush()
     features = []
-    for index, (shape, attrs, operation, start, end) in enumerate(retained):
+    for index, (shape, attrs, operation, start, end, flash) in enumerate(retained):
         if shape.is_empty or shape.area <= _FEATURE_AREA_EPSILON_MM2:
             continue
         features.append(
@@ -652,6 +659,12 @@ def parse_gerber_geometry(data: str, *, with_features: bool = False) -> GerberGe
                 pad=attrs.get("pad"),
                 start=None if start is None else (start[0], -start[1]),
                 end=None if end is None else (end[0], -end[1]),
+                flash_point=None if flash is None else (flash[0], -flash[1]),
             )
         )
-    return GerberGeometry(scale(geometry, xfact=1, yfact=-1, origin=(0, 0)), count, tuple(features))
+    return GerberGeometry(
+        scale(geometry, xfact=1, yfact=-1, origin=(0, 0)),
+        count,
+        tuple(features),
+        0.5 * units / 10**decimals,
+    )

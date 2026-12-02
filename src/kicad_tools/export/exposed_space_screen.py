@@ -645,6 +645,9 @@ class _Copper:
     sha256: str | None = None
     features: tuple[GerberFeature, ...] = ()
     problem: str | None = None
+    #: Half the member's coordinate step, mm: the uncertainty of every plotted
+    #: coordinate (Issue #11453).
+    resolution_mm: float = 0.0
 
 
 def _member_name(name: str) -> str:
@@ -749,6 +752,7 @@ def _read_copper(copper: _Copper, data: bytes) -> str | None:
     except ValueError as exc:
         return f"unreadable Gerber: {exc}"
     copper.features = parsed.features
+    copper.resolution_mm = parsed.resolution_mm
     return None
 
 
