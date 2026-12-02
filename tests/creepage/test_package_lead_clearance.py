@@ -966,11 +966,15 @@ def test_open_shunt_faults_refuses_the_assembly_flags(tmp_path):
 
 
 def _write_to247_curved_shoulder_step(
-    path: Path, *, sub_offset: tuple[float, float, float] = (0.0, 1.0, 0.5)
+    path: Path,
+    *,
+    sub_offset: tuple[float, float, float] = (0.0, 1.0, 0.5),
+    sub_angle: float = 0.0,
 ) -> Path:
     """TO-247-style leads: 5.45 mm pitch, 3.20 mm centre / 2.20 mm outer shoulders,
     cylindrical-bend shanks below the shoulders so the 2.750 mm shoulder gap governs.
-    Placed inside a non-identity sub-assembly to exercise assembly locations.
+    Placed inside a non-identity sub-assembly to exercise assembly locations; the
+    sub-assembly is turned ``sub_angle`` degrees about +Z before ``sub_offset``.
     """
     cq = pytest.importorskip("cadquery")
 
@@ -999,7 +1003,7 @@ def _write_to247_curved_shoulder_step(
     sub.add(bent_lead(3.20), name="Drain", loc=cq.Location((0.0, 0.0, 0.0)))
     sub.add(bent_lead(2.20), name="Source", loc=cq.Location((PITCH, 0.0, 0.0)))
     root = cq.Assembly(name="TO247_Curved")
-    root.add(sub, name="LeadsPlacement", loc=cq.Location(sub_offset))
+    root.add(sub, name="LeadsPlacement", loc=cq.Location(sub_offset, (0, 0, 1), sub_angle))
     root.export(str(path))
     return path
 
@@ -1261,6 +1265,57 @@ def test_curved_leads_respect_footprint_rotation_and_back_side(tmp_path, capsys,
         assert a[2] == pytest.approx(expected_z, abs=1e-3)
         assert b[2] == pytest.approx(expected_z, abs=1e-3)
         assert math.dist(a, b) == pytest.approx(1.850, abs=1e-4)
+
+
+def test_curved_leads_rotated_shoulder_gap_is_not_scaled_with_x(tmp_path, capsys):
+    """Turning the sub-assembly 90 degrees puts the 2.750 mm shoulder gap along model Y,
+    which ``(scale (xyz 2 1 1))`` leaves untouched (Issue #11504).  Multiplying the
+    untransformed distance by the X scale instead would report 5.500 mm and pass the
+    3.00 mm screen, so the solids must be transformed before they are measured.
+    """
+    pins = {"1": "Gate", "2": "Drain", "3": "Source"}
+    board = board_source().replace("(scale (xyz 1 1 1))", "(scale (xyz 2 1 1))")
+    assert "(scale (xyz 2 1 1))" in board
+    pcb, leads, _ = _setup_custom_step(
+        tmp_path,
+        board,
+        declaration(pins),
+        lambda p: _write_to247_curved_shoulder_step(p, sub_angle=90.0),
+    )
+    rc = _run(["creepage", str(pcb), "--package-leads", str(leads), *STANDARD, "--format", "json"])
+    payload = json.loads(capsys.readouterr().out)
+    assert rc == 1
+    assert payload["passed"] is False and payload["gate_passed"] is False
+    assert payload["board_passed"] is True
+    assembly = payload["assembly_clearance"]
+    assert assembly["status"] == "fail"
+    assert (
+        assembly["assessed_count"],
+        assembly["failing_count"],
+        assembly["unassessed_count"],
+    ) == (2, 2, 0)
+
+    rows = _rows(payload)
+    assert set(rows) == {("1", "2"), ("2", "3")}
+    # Board frame: x = 20 + 2 * x_model, y = 10 - (y_model + 1.0), z = z_model + 0.5.
+    # The facing shoulder faces are model y = -4.35 / -1.60 and 1.60 / 4.35, so the
+    # witnesses meet 2.750 mm apart along board Y, the unscaled axis.
+    for key, (solid_a, solid_b), (y_a, y_b) in (
+        (("1", "2"), ("Gate", "Drain"), (13.35, 10.6)),
+        (("2", "3"), ("Drain", "Source"), (7.4, 4.65)),
+    ):
+        row = rows[key]
+        assert row["status"] == "fail" and row["pass"] is False
+        assert row["applicable_clearance_mm"] == pytest.approx(3.0)
+        assert row["air_clearance_mm"] == pytest.approx(LEAD_GAP, abs=1e-4)
+        assert row["margin_mm"] == pytest.approx(LEAD_GAP - 3.0, abs=1e-4)
+        assert (row["solid_a"], row["solid_b"]) == (solid_a, solid_b)
+        a, b = row["point_a_mm"], row["point_b_mm"]
+        assert (a[1], b[1]) == pytest.approx((y_a, y_b), abs=1e-3)
+        assert a[0] == pytest.approx(b[0], abs=1e-3)
+        for p in (a, b):
+            assert 2.5 - 1e-3 <= p[2] <= 4.5 + 1e-3  # on the shoulder faces
+        assert math.dist(a, b) == pytest.approx(LEAD_GAP, abs=1e-4)
 
 
 def test_curved_pair_unassessed_when_models_backend_absent(tmp_path, capsys, monkeypatch):
