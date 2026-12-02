@@ -68,6 +68,7 @@ from kicad_tools.manufacturers.resolve import (  # noqa: F401  (re-exported; sha
 from kicad_tools.pcb.reinforcement_sidecar import load_wires_if_present
 from kicad_tools.physics.stackup import stackup_copper_oz
 from kicad_tools.router.current_paths import (
+    BarrelPlatingDeclarationError,
     CurrentPathSpec,
     MeasurementDeclarationError,
     MeasurementSpec,
@@ -2608,8 +2609,9 @@ def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | 
 
     # Load optional current-paths sidecar (Issue #4980/#5124).  When
     # supplied, path_ampacity checks each declared branch-specific
-    # current-path against its OWN declared current. Invalid measurement
-    # declarations block the audit even when the sidecar is auto-discovered.
+    # current-path against its OWN declared current. Invalid measurement or
+    # barrel-plating declarations block the audit even when the sidecar is
+    # auto-discovered.
     current_path_specs: list[CurrentPathSpec] = []
     current_path_cases: list[OperatingCase] = []
     # Issue #11176: operating load loops whose return leaves the board.
@@ -2648,7 +2650,9 @@ def main(argv: list[str] | None = None, *, gerber_source_date_epoch: datetime | 
             trace_width_tolerances = sidecar.trace_width_tolerances
             barrel_plating = sidecar.barrel_plating
         except (OSError, ValueError) as e:
-            if cp_explicit or isinstance(e, MeasurementDeclarationError):
+            if cp_explicit or isinstance(
+                e, (MeasurementDeclarationError, BarrelPlatingDeclarationError)
+            ):
                 print(f"Error: parsing current-paths JSON: {e}", file=sys.stderr)
                 return 1
             print(
@@ -3925,7 +3929,8 @@ def build_check_rule_set(
             written elsewhere) to check *its* copper under the project's
             rules.
 
-    Invalid shunt measurements raise MeasurementDeclarationError. Other
+    Invalid shunt measurements raise MeasurementDeclarationError and invalid
+    barrel-plating declarations raise BarrelPlatingDeclarationError. Other
     sidecars that fail to load are skipped (with a note), as ``kct check``
     does for auto-discovered sidecars.
     """
@@ -4005,7 +4010,7 @@ def build_check_rule_set(
             current_path_measurements = sidecar.measurements
             trace_width_tolerances = sidecar.trace_width_tolerances
             barrel_plating = sidecar.barrel_plating
-        except MeasurementDeclarationError:
+        except (MeasurementDeclarationError, BarrelPlatingDeclarationError):
             raise
         except (OSError, ValueError) as exc:
             notes.append(f"ignoring malformed current-paths sidecar {cp_path}: {exc}")

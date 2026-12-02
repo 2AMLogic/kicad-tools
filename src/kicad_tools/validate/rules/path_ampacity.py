@@ -249,16 +249,22 @@ CASE_SINGLE_REMAINING_LAYER = "conservative_single_remaining_layer"
 #: of the peak under the intact group, from the parallel member screen.
 CASE_INTACT_DIVISION = "intact_division"
 
+#: Barrel-transfer screening ``status`` tokens (Issue #11476).
+BARREL_CAPACITY_SHORTFALL = "capacity_shortfall"
+BARREL_HOTTEST_OVER_LIMIT = "hottest_barrel_over_limit"
+
 #: Rank of every screening ``status`` token, worst last (Issue #11204). A
-#: width shortfall outranks the member and pulse screens, which judge copper
-#: the width screen already accepted; between those two the member screen,
-#: the fuller model, ranks first.
+#: width shortfall outranks the barrel, member and pulse screens, which judge
+#: copper the width screen already accepted; between those, barrel overloads
+#: rank above the member and pulse screens.
 _STATUS_RANK = {
     "pass": 0,
     PULSE_FUSING_FAILURE: 1,
     "parallel_member_over_target": 2,
-    MARGIN_FINISHED_WIDTH_SHORTFALL: 3,
-    MARGIN_NOMINAL_SHORTFALL: 4,
+    BARREL_HOTTEST_OVER_LIMIT: 3,
+    BARREL_CAPACITY_SHORTFALL: 4,
+    MARGIN_FINISHED_WIDTH_SHORTFALL: 5,
+    MARGIN_NOMINAL_SHORTFALL: 6,
 }
 
 #: What an ``intact_division`` finding assumes, and what it does not (Issue
@@ -1003,7 +1009,7 @@ class PathAmpacityRule(DRCRule):
                 transfer_status = "pass"
                 row_record: dict[str, object] | None = None
                 if capacity_a < thermal.current_a:
-                    transfer_status = "capacity_shortfall"
+                    transfer_status = BARREL_CAPACITY_SHORTFALL
                     results.add(self._layer_change_violation(spec, thermal, change, capacity_a))
                 elif change.count > 1:
                     finding, record = self._judge_row_sharing(
@@ -1171,6 +1177,10 @@ class PathAmpacityRule(DRCRule):
                             )
                         )
             self._finish_screening(screening, elements)
+            for transfer in barrel_transfers:
+                status = str(transfer["status"])
+                if status in (BARREL_CAPACITY_SHORTFALL, BARREL_HOTTEST_OVER_LIMIT):
+                    self._fold_status(screening, status)
             estimates: list[ParallelEstimate] = []
             if resolution.parallel_groups:
                 over_target, estimates = self._check_parallel_members(
@@ -2109,13 +2119,22 @@ class PathAmpacityRule(DRCRule):
             fail_keys = {f["key"] for f in fail_lo}
         for failure in fail_hi:
             sure = element.direction_known or failure["key"] in fail_keys
-            results.add(
-                self._case_violation(
-                    case, element, failure, currents, sure=sure, lo_a=lo_a, hi_a=hi_a
-                )
+            violation = self._case_violation(
+                case, element, failure, currents, sure=sure, lo_a=lo_a, hi_a=hi_a
             )
+            results.add(violation)
             if "row" in failure:
                 self._record_case_screening(case, element, failure["row"], hi_a)
+            elif "transfer" in failure:
+                self._record_case_transfer_screening(
+                    case,
+                    element,
+                    failure["transfer"],
+                    hi_a,
+                    tolerance_by_spec or {},
+                    row_record=failure.get("row_record"),
+                    severity=violation.severity,
+                )
 
     def _check_case_fusing(
         self,
@@ -2277,6 +2296,39 @@ class PathAmpacityRule(DRCRule):
             record["elements"] = [row.to_dict()]
             self.screenings.append(record)
 
+    def _record_case_transfer_screening(
+        self,
+        case: OperatingCase,
+        element,
+        transfer: dict[str, object],
+        current_a: float,
+        tolerance_by_spec: dict[int, _ToleranceBinding],
+        *,
+        row_record: dict[str, object] | None = None,
+        severity: str | None = None,
+    ) -> None:
+        """Screening record for a plated-barrel transfer an operating case overloaded."""
+        seen: set[int] = set()
+        for cover in element.covers:
+            spec = cover.spec
+            if id(spec) in seen:
+                continue
+            seen.add(id(spec))
+            binding = tolerance_by_spec.get(id(spec), _ToleranceBinding(None, None, None))
+            record = self._new_screening(
+                spec, spec.thermal_design_current(), binding.tolerance, binding.source
+            )
+            record["case"] = case.name
+            record["case_current_a"] = current_a
+            record["status"] = str(transfer["status"])
+            record["barrel_transfers"] = [dict(transfer)]
+            if row_record is not None:
+                row_copy = dict(row_record)
+                if severity is not None:
+                    row_copy["severity"] = severity
+                record["via_rows"] = [row_copy]
+            self.screenings.append(record)
+
     def _case_failures(
         self,
         element,
@@ -2300,12 +2352,16 @@ class PathAmpacityRule(DRCRule):
         if kind == "transfer":
             capacity = self._change_capacity_a(ref)
             if capacity < current_a:
+                transfer = self._barrel_transfer_record(
+                    ref, capacity, current_a, BARREL_CAPACITY_SHORTFALL, None
+                )
                 failures.append(
                     {
                         "key": ("transfer",),
                         "kind": kind,
                         "capacity_a": capacity,
                         "location": ref.position,
+                        "transfer": transfer,
                     }
                 )
             else:
@@ -2313,17 +2369,41 @@ class PathAmpacityRule(DRCRule):
                 # the barrels one by one at that current too (Issue #10958).
                 # A row the ladder cannot place is skipped here -- the
                 # independent pass already noted it for the same row.
-                sharing = self._case_row_sharing(ref, spec, current_a, design_rules, wire_areas)
-                if sharing is not None and sharing.hottest.current_a > sharing.hottest.capacity_a:
-                    failures.append(
-                        {
-                            "key": ("transfer_share",),
-                            "kind": kind,
-                            "capacity_a": capacity,
-                            "sharing": sharing,
-                            "location": ref.row.at(ref.row.barrels[sharing.hottest_index][0]),
-                        }
-                    )
+                row_result = self._case_row_sharing(ref, spec, current_a, design_rules, wire_areas)
+                if row_result is not None:
+                    sharing, spans, weights, bonds = row_result
+                    if sharing.hottest.current_a > sharing.hottest.capacity_a:
+                        assert ref.row is not None
+                        severity = (
+                            "error"
+                            if any(c.spec.reinforcement_eligible for c in element.covers)
+                            else "warning"
+                        )
+                        row_record = self._row_sharing_record(
+                            ref,
+                            capacity,
+                            current_a,
+                            ref.row,
+                            sharing,
+                            spans,
+                            weights,
+                            bonds,
+                            severity=severity,
+                        )
+                        transfer = self._barrel_transfer_record(
+                            ref, capacity, current_a, BARREL_HOTTEST_OVER_LIMIT, row_record
+                        )
+                        failures.append(
+                            {
+                                "key": ("transfer_share",),
+                                "kind": kind,
+                                "capacity_a": capacity,
+                                "sharing": sharing,
+                                "location": ref.row.at(ref.row.barrels[sharing.hottest_index][0]),
+                                "transfer": transfer,
+                                "row_record": row_record,
+                            }
+                        )
             return failures
         if kind == "group":
             row = self._screen_group(
@@ -2445,12 +2525,19 @@ class PathAmpacityRule(DRCRule):
             if "sharing" in failure:
                 sharing: ViaRowSharing = failure["sharing"]
                 hottest = sharing.hottest
+                assert ref.row is not None
+                hottest_nominal = ref.row.barrels[sharing.hottest_index][1]
+                bore_clause = (
+                    f", {hottest.drill_mm:.3f}mm minimum finished bore"
+                    if self._barrel.bore_minus_mm > 0.0
+                    else ""
+                )
                 message = (
                     f"{head}: layer change {ref.from_layer} -> {ref.to_layer} through "
                     f"{self._carrier_clause(ref)} meets the aggregate barrel rating "
                     f"({failure['capacity_a']:.2f}A) for {current_clause}, which assumes the "
                     f"barrels share the current equally: the hottest barrel "
-                    f"({hottest.drill_mm:.3f}mm drill) is estimated to carry "
+                    f"({hottest_nominal:.3f}mm drill{bore_clause}) is estimated to carry "
                     f"{hottest.current_a:.2f}A ({hottest.share:.0%} of the current), above its "
                     f"own {hottest.capacity_a:.2f}A limit (projected rise {hottest.rise_c:.1f}C "
                     f"against the {sharing.delta_t_c:g}C screen; resistive ladder, see the "
@@ -2874,6 +2961,8 @@ class PathAmpacityRule(DRCRule):
         head = f"Operating loop {loop.name!r} {step.describe()} ({step.route()})"
         items = (loop.name, spec.name, spec.net_name)
         rows: list[_WidthRow] = []
+        barrel_transfers: list[dict[str, object]] = []
+        via_rows: list[dict[str, object]] = []
         fusing_findings: list[dict[str, object]] = []
         for element in elements:
             current_a = element.hi.current_a
@@ -2886,6 +2975,10 @@ class PathAmpacityRule(DRCRule):
             ):
                 if "row" in failure:
                     rows.append(failure["row"])
+                if "transfer" in failure:
+                    barrel_transfers.append(failure["transfer"])
+                if "row_record" in failure:
+                    via_rows.append(failure["row_record"])
                 if current_a > element.independent_a + 1e-9:
                     results.add(
                         self._combined_current_violation(
@@ -2948,7 +3041,16 @@ class PathAmpacityRule(DRCRule):
                             items=items,
                         )
                     )
-        self._record_loop_screening(loop, step, thermal, rows, tolerance_by_spec, fusing_findings)
+        self._record_loop_screening(
+            loop,
+            step,
+            thermal,
+            rows,
+            tolerance_by_spec,
+            fusing_findings,
+            barrel_transfers=barrel_transfers,
+            via_rows=via_rows,
+        )
 
     def _record_loop_screening(
         self,
@@ -2958,6 +3060,9 @@ class PathAmpacityRule(DRCRule):
         rows: list[_WidthRow],
         tolerance_by_spec: dict[int, _ToleranceBinding],
         fusing_findings: Sequence[dict[str, object]] = (),
+        *,
+        barrel_transfers: Sequence[dict[str, object]] = (),
+        via_rows: Sequence[dict[str, object]] = (),
     ) -> None:
         """Screening record for one PCB section an operating loop judged, passing or not.
 
@@ -2988,10 +3093,15 @@ class PathAmpacityRule(DRCRule):
             "tolerance_source": binding.source,
             "status": "pass",
             "elements": [],
-            "via_rows": [],
+            "via_rows": list(via_rows),
+            "barrel_transfers": list(barrel_transfers),
         }
         if rows:
             self._finish_screening(record, rows)
+        for transfer in barrel_transfers:
+            transfer_status = str(transfer["status"])
+            if transfer_status in (BARREL_CAPACITY_SHORTFALL, BARREL_HOTTEST_OVER_LIMIT):
+                self._fold_status(record, transfer_status)
         if loop.pulsed_a is not None and loop.pulse_duration_s is not None:
             record["pulse_fusing"] = {
                 "peak_a": loop.pulsed_a,
@@ -3521,65 +3631,20 @@ class PathAmpacityRule(DRCRule):
         # ``sharing`` orders its barrels as ``row`` does; the row supplies
         # their stations in the row's own frame (from the first barrel).
         hottest_station = row.barrels[sharing.hottest_index][0]
-        record.update(
-            {
-                "status": "pass",
-                "barrel_length_mm": row.barrel_length_mm,
-                "hottest_barrel_a": hottest.current_a,
-                "hottest_barrel_limit_a": hottest.capacity_a,
-                "hottest_barrel_rise_c": hottest.rise_c,
-                "hottest_barrel_station_mm": hottest_station,
-                "hottest_barrel_location": list(row.at(hottest_station)),
-                "barrels": [
-                    {
-                        "station_mm": station,
-                        "location": list(row.at(station)),
-                        "drill_mm": nominal_drill,
-                        "nominal_bore_mm": nominal_drill,
-                        "min_finished_bore_mm": barrel.drill_mm,
-                        "current_a": barrel.current_a,
-                        "share": barrel.share,
-                        "capacity_a": barrel.capacity_a,
-                        "rise_c": barrel.rise_c,
-                    }
-                    for (station, nominal_drill), barrel in zip(
-                        row.barrels, sharing.barrels, strict=True
-                    )
-                ],
-                "entry": _row_port(entry, row),
-                "exit": _row_port(exit, row),
-                "rails": [
-                    {
-                        "layer": rail.layer,
-                        "copper_weight_oz": weight,
-                        "spans": [
-                            {
-                                "from_mm": lo,
-                                "to_mm": hi,
-                                "width_mm": width,
-                                "extra_area_mm2": extra,
-                            }
-                            for lo, hi, width, extra in spans[rail.layer]
-                        ],
-                    }
-                    for rail, weight in zip(row.rails, weights, strict=True)
-                ],
-                "wire_bonds": [
-                    {
-                        "layer": bond.layer,
-                        "from_mm": bond.lo,
-                        "to_mm": bond.hi,
-                        "gauge_awg": bond.gauge,
-                    }
-                    for bond in bonds
-                ],
-            }
+        record = self._row_sharing_record(
+            change,
+            capacity_a,
+            thermal.current_a,
+            row,
+            sharing,
+            spans,
+            weights,
+            bonds,
+            severity="error" if spec.reinforcement_eligible else "warning",
         )
         if hottest.current_a <= hottest.capacity_a:
             return None, record
 
-        record["status"] = "hottest_barrel_over_limit"
-        record["severity"] = "error" if spec.reinforcement_eligible else "warning"
         hx, hy = row.at(hottest_station)
         hottest_nominal = row.barrels[sharing.hottest_index][1]
         bore_clause = (
@@ -3779,6 +3844,89 @@ class PathAmpacityRule(DRCRule):
         )
         return sharing, spans, (weights[0], weights[1])
 
+    def _row_sharing_record(
+        self,
+        change: LayerChange,
+        capacity_a: float,
+        current_a: float,
+        row: ViaRowGeometry,
+        sharing: ViaRowSharing,
+        spans: dict[str, list[tuple[float, float, float, float]]],
+        weights: tuple[float, float],
+        bonds: Sequence[_WireBond],
+        *,
+        severity: str | None = None,
+    ) -> dict[str, object]:
+        """Structured ``via_rows`` record for a solved multi-barrel transfer."""
+        hottest = sharing.hottest
+        entry, exit = row.rails
+        hottest_station = row.barrels[sharing.hottest_index][0]
+        over_limit = hottest.current_a > hottest.capacity_a
+        record: dict[str, object] = {
+            "from_layer": change.from_layer,
+            "to_layer": change.to_layer,
+            "via_count": change.count,
+            "aggregate_capacity_a": capacity_a,
+            "current_a": current_a,
+            "location": list(change.position),
+            "nominal_bore_mm": change.drill,
+            "min_finished_bore_mm": self._barrel.min_bore_mm(change.drill),
+            **self._barrel.record_fields(),
+            "status": BARREL_HOTTEST_OVER_LIMIT if over_limit else "pass",
+            "barrel_length_mm": row.barrel_length_mm,
+            "hottest_barrel_a": hottest.current_a,
+            "hottest_barrel_limit_a": hottest.capacity_a,
+            "hottest_barrel_rise_c": hottest.rise_c,
+            "hottest_barrel_station_mm": hottest_station,
+            "hottest_barrel_location": list(row.at(hottest_station)),
+            "barrels": [
+                {
+                    "station_mm": station,
+                    "location": list(row.at(station)),
+                    "drill_mm": nominal_drill,
+                    "nominal_bore_mm": nominal_drill,
+                    "min_finished_bore_mm": barrel.drill_mm,
+                    "current_a": barrel.current_a,
+                    "share": barrel.share,
+                    "capacity_a": barrel.capacity_a,
+                    "rise_c": barrel.rise_c,
+                }
+                for (station, nominal_drill), barrel in zip(
+                    row.barrels, sharing.barrels, strict=True
+                )
+            ],
+            "entry": _row_port(entry, row),
+            "exit": _row_port(exit, row),
+            "rails": [
+                {
+                    "layer": rail.layer,
+                    "copper_weight_oz": weight,
+                    "spans": [
+                        {
+                            "from_mm": lo,
+                            "to_mm": hi,
+                            "width_mm": width,
+                            "extra_area_mm2": extra,
+                        }
+                        for lo, hi, width, extra in spans[rail.layer]
+                    ],
+                }
+                for rail, weight in zip(row.rails, weights, strict=True)
+            ],
+            "wire_bonds": [
+                {
+                    "layer": bond.layer,
+                    "from_mm": bond.lo,
+                    "to_mm": bond.hi,
+                    "gauge_awg": bond.gauge,
+                }
+                for bond in bonds
+            ],
+        }
+        if over_limit and severity is not None:
+            record["severity"] = severity
+        return record
+
     def _case_row_sharing(
         self,
         change: LayerChange,
@@ -3786,7 +3934,15 @@ class PathAmpacityRule(DRCRule):
         current_a: float,
         design_rules: DesignRules,
         wire_areas: Sequence[tuple[WiredLeg, float]],
-    ) -> ViaRowSharing | None:
+    ) -> (
+        tuple[
+            ViaRowSharing,
+            dict[str, list[tuple[float, float, float, float]]],
+            tuple[float, float],
+            list[_WireBond],
+        ]
+        | None
+    ):
         """Per-barrel sharing of a transfer an operating case judges at ``current_a``.
 
         ``None`` when the change has no row geometry, when the case element
@@ -3804,10 +3960,10 @@ class PathAmpacityRule(DRCRule):
         if limitation is not None:
             return None
         try:
-            sharing, _, _ = self._row_ladder(row, bonds, design_rules, current_a)
+            sharing, spans, weights = self._row_ladder(row, bonds, design_rules, current_a)
         except ValueError:
             return None
-        return sharing
+        return sharing, spans, weights, bonds
 
     # ------------------------------------------------------------------
     # Shunt measurements (Issue #11165)

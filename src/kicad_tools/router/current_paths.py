@@ -1826,6 +1826,17 @@ class MeasurementDeclarationError(ValueError):
     """A malformed shunt declaration blocks even an auto-discovered sidecar."""
 
 
+class BarrelPlatingDeclarationError(ValueError):
+    """A malformed barrel-plating declaration blocks even an auto-discovered sidecar."""
+
+
+def _parse_barrel_plating(raw: object) -> BarrelPlatingSpec:
+    try:
+        return BarrelPlatingSpec.from_dict(raw, where="current-paths sidecar 'barrel_plating'")
+    except ValueError as exc:
+        raise BarrelPlatingDeclarationError(str(exc)) from exc
+
+
 def _parse_measurements(raw: object) -> list[MeasurementSpec]:
     if not isinstance(raw, list):
         raise MeasurementDeclarationError("current-paths sidecar 'measurements' key must be a list")
@@ -1869,9 +1880,7 @@ def parse_current_path_sidecar(data: object) -> CurrentPathSidecar:
     barrel_plating: BarrelPlatingSpec | None = None
     if isinstance(data, dict):
         if data.get("barrel_plating") is not None:
-            barrel_plating = BarrelPlatingSpec.from_dict(
-                data["barrel_plating"], where="current-paths sidecar 'barrel_plating'"
-            )
+            barrel_plating = _parse_barrel_plating(data["barrel_plating"])
         if data.get("cases") is not None:
             raw = data["cases"]
             if not isinstance(raw, list):

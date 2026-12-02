@@ -31,9 +31,14 @@ from kicad_tools.physics.ampacity import (
     via_row_current_sharing,
 )
 from kicad_tools.router.current_paths import (
+    BarrelPlatingDeclarationError,
     CaseContribution,
+    ExternalConductor,
     LayerChange,
+    LoopSection,
     OperatingCase,
+    OperatingLoop,
+    PathEndpoint,
     dump_current_path_specs,
     parse_current_path_sidecar,
 )
@@ -492,10 +497,35 @@ class TestMultiBarrelRow:
         results = rule.check(pcb, _rules(_jlcpcb_profile()))
         (error,) = [v for v in results.violations if v.message.startswith("Operating case")]
         assert "hottest barrel" in error.message
+        assert "1.700mm drill, 1.620mm minimum finished bore" in error.message
+        assert "1.620mm drill" not in error.message
         assert "17um wall" in error.message and "confirmed minimum" in error.message
-        assert error.required_value == pytest.approx(
-            via_barrel_current_capacity(1.62, plating_mm=0.017)
-        )
+        expected_limit = via_barrel_current_capacity(1.62, plating_mm=0.017)
+        assert error.required_value == pytest.approx(expected_limit)
+        independent = [s for s in rule.screenings if "case" not in s]
+        assert len(independent) == 2 and all(s["status"] == "pass" for s in independent)
+        case_records = [s for s in rule.screenings if s.get("case") == "both"]
+        assert {s["path"] for s in case_records} == {"TRUNK", "TWIN"}
+        for record in case_records:
+            assert record["case_current_a"] == pytest.approx(12.0)
+            assert record["status"] == "hottest_barrel_over_limit"
+            (transfer,) = record["barrel_transfers"]
+            assert transfer["current_a"] == pytest.approx(12.0)
+            assert transfer["capacity_a"] == pytest.approx(3 * expected_limit)
+            assert transfer["nominal_bore_mm"] == 1.7
+            assert transfer["min_finished_bore_mm"] == pytest.approx(1.62)
+            assert transfer["wall_um"] == 17.0
+            assert transfer["wall_guarantee"] == "confirmed_minimum"
+            assert transfer["wall_provenance"]["basis"] == "order_confirmed"
+            assert transfer["bore_provenance"]["source"] == JLCPCB_SOURCE
+            assert transfer["status"] == "hottest_barrel_over_limit"
+            (row,) = record["via_rows"]
+            assert row["current_a"] == pytest.approx(12.0)
+            assert row["status"] == "hottest_barrel_over_limit"
+            assert row["hottest_barrel_limit_a"] == pytest.approx(expected_limit)
+            assert row["nominal_bore_mm"] == 1.7
+            assert row["min_finished_bore_mm"] == pytest.approx(1.62)
+            assert row["wall_um"] == 17.0
 
     def test_operating_case_transfer_capacity_uses_the_resolved_wall_and_bore(self):
         pcb = _pth_pcb()
@@ -519,6 +549,115 @@ class TestMultiBarrelRow:
         assert error.actual_value == pytest.approx(CAPACITY_18UM, abs=1e-6)
         assert "2.920mm minimum finished bore" in error.message
         assert "18um wall" in error.message
+        case_records = [s for s in rule.screenings if s.get("case") == "both"]
+        assert {s["path"] for s in case_records} == {"TRUNK", "TWIN"}
+        for record in case_records:
+            assert record["case_current_a"] == pytest.approx(7.6)
+            assert record["status"] == "capacity_shortfall"
+            (transfer,) = record["barrel_transfers"]
+            assert transfer["current_a"] == pytest.approx(7.6)
+            assert transfer["capacity_a"] == pytest.approx(CAPACITY_18UM, abs=1e-6)
+            assert transfer["headroom_a"] == pytest.approx(CAPACITY_18UM - 7.6, abs=1e-6)
+            assert transfer["nominal_bore_mm"] == NOMINAL_BORE_MM
+            assert transfer["min_finished_bore_mm"] == pytest.approx(2.92)
+            assert transfer["wall_um"] == 18.0
+            assert transfer["wall_guarantee"] == "confirmed_minimum"
+            assert transfer["wall_provenance"]["basis"] == "order_confirmed"
+            assert transfer["bore_provenance"]["bore_minus_mm"] == BORE_MINUS_MM
+            assert transfer["status"] == "capacity_shortfall"
+
+    def test_operating_loop_transfer_shortfall_is_recorded_in_loop_screening(self):
+        pcb = _pth_pcb()
+        spec = _trunk_spec(6.0)
+        loop = OperatingLoop(
+            name="load",
+            forward=(LoopSection(path="TRUNK", direction="forward"),),
+            return_sections=(LoopSection(conductor="HARNESS"),),
+            conductors=(
+                ExternalConductor(
+                    name="HARNESS",
+                    source=PathEndpoint("J2", "1"),
+                    sink=PathEndpoint("J1", "1"),
+                    rating_a=20.0,
+                ),
+            ),
+            continuous_a=CURRENT_A,
+        )
+        rule = PathAmpacityRule(
+            specs=[spec],
+            loops=[loop],
+            manufacturer_id="jlcpcb",
+            barrel_plating=_min_wall(17.0),
+        )
+        results = rule.check(pcb, _rules(_jlcpcb_profile()))
+        (finding,) = [
+            v
+            for v in results.violations
+            if v.message.startswith("Operating loop") and "has capacity" in v.message
+        ]
+        assert finding.actual_value == pytest.approx(CAPACITY_17UM, abs=1e-6)
+        assert finding.required_value == pytest.approx(CURRENT_A)
+        (independent,) = [s for s in rule.screenings if "loop" not in s]
+        assert independent["status"] == "pass"
+        assert independent["barrel_transfers"][0]["current_a"] == pytest.approx(6.0)
+        (loop_record,) = [s for s in rule.screenings if s.get("loop") == "load"]
+        assert loop_record["status"] == "capacity_shortfall"
+        assert loop_record["loop_current_a"] == pytest.approx(CURRENT_A)
+        (transfer,) = loop_record["barrel_transfers"]
+        assert transfer["current_a"] == pytest.approx(CURRENT_A)
+        assert transfer["capacity_a"] == pytest.approx(CAPACITY_17UM, abs=1e-6)
+        assert transfer["headroom_a"] == pytest.approx(CAPACITY_17UM - CURRENT_A, abs=1e-6)
+        assert transfer["nominal_bore_mm"] == NOMINAL_BORE_MM
+        assert transfer["min_finished_bore_mm"] == pytest.approx(2.92)
+        assert transfer["wall_um"] == 17.0
+        assert transfer["wall_guarantee"] == "confirmed_minimum"
+        assert transfer["wall_provenance"]["basis"] == "order_confirmed"
+        assert transfer["bore_provenance"]["source"] == JLCPCB_SOURCE
+        assert transfer["status"] == "capacity_shortfall"
+
+    def test_operating_loop_hottest_barrel_overload_reports_drill_and_records_screening(self):
+        pcb, spec = _row_pcb(current_a=6.0)
+        loop = OperatingLoop(
+            name="row_load",
+            forward=(LoopSection(path="TRUNK", direction="forward"),),
+            return_sections=(LoopSection(conductor="HARNESS"),),
+            conductors=(
+                ExternalConductor(
+                    name="HARNESS",
+                    source=PathEndpoint("J2", "1"),
+                    sink=PathEndpoint("J1", "1"),
+                    rating_a=25.0,
+                ),
+            ),
+            continuous_a=12.0,
+        )
+        rule = PathAmpacityRule(
+            specs=[spec],
+            loops=[loop],
+            manufacturer_id="jlcpcb",
+            barrel_plating=_min_wall(17.0),
+        )
+        results = rule.check(pcb, _rules(_jlcpcb_profile()))
+        (finding,) = [
+            v
+            for v in results.violations
+            if v.message.startswith("Operating loop") and "hottest barrel" in v.message
+        ]
+        assert "1.700mm drill, 1.620mm minimum finished bore" in finding.message
+        assert "1.620mm drill" not in finding.message
+        expected_limit = via_barrel_current_capacity(1.62, plating_mm=0.017)
+        (loop_record,) = [s for s in rule.screenings if s.get("loop") == "row_load"]
+        assert loop_record["status"] == "hottest_barrel_over_limit"
+        (transfer,) = loop_record["barrel_transfers"]
+        assert transfer["current_a"] == pytest.approx(12.0)
+        assert transfer["capacity_a"] == pytest.approx(3 * expected_limit)
+        assert transfer["status"] == "hottest_barrel_over_limit"
+        assert transfer["wall_um"] == 17.0
+        assert transfer["min_finished_bore_mm"] == pytest.approx(1.62)
+        (row,) = loop_record["via_rows"]
+        assert row["current_a"] == pytest.approx(12.0)
+        assert row["status"] == "hottest_barrel_over_limit"
+        assert row["hottest_barrel_limit_a"] == pytest.approx(expected_limit)
 
 
 class TestPreservedStatuses:
@@ -653,6 +792,40 @@ class TestCli:
             ]
         )
         assert status == 1
+        assert "barrel_plating" in capsys.readouterr().err
+
+    def test_malformed_discovered_sidecar_fails_closed(self, tmp_path, capsys):
+        import argparse
+
+        from kicad_tools.cli import check_cmd, route_cmd
+
+        pcb = tmp_path / "board.kicad_pcb"
+        pcb.write_text(_ROW_PCB_SHEET)
+        sidecar = _write_sidecar(tmp_path / "board.current_paths.json", _min_wall(17.0))
+        argv = [
+            str(pcb),
+            "--mfr",
+            "jlcpcb",
+            "--only",
+            "path_ampacity",
+            "--allow-incomplete",
+            "--format",
+            "json",
+        ]
+        assert check_cmd.main(argv) == 2
+        report = json.loads(capsys.readouterr().out)
+        assert len(report["path_ampacity_screenings"]) == 1
+        assert any(v["rule_id"] == "path_ampacity" for v in report["violations"])
+
+        payload = json.loads(sidecar.read_text())
+        payload["barrel_plating"]["min_wall_um"] = -1
+        sidecar.write_text(json.dumps(payload))
+        assert check_cmd.main(argv) == 1
+        assert "barrel_plating" in capsys.readouterr().err
+        with pytest.raises(BarrelPlatingDeclarationError, match="barrel_plating"):
+            check_cmd.build_check_rule_set(pcb)
+        route_args = argparse.Namespace(current_paths=None, no_current_paths=False, quiet=True)
+        assert route_cmd._preload_current_paths(route_args, pcb) == 1
         assert "barrel_plating" in capsys.readouterr().err
 
     def test_profile_without_data_keeps_the_explicit_assumption(self, tmp_path):
