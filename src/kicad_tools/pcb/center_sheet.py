@@ -33,12 +33,12 @@ only bytes that change are the X/Y atoms of coordinate nodes (and the
 ``(paper ...)`` node when the sheet size changes).  ``dx``/``dy`` are snapped
 to a 0.05 mm grid and added to each coordinate exactly (via ``Decimal``), so
 45-degree geometry stays exactly 45 degrees, via grids stay on-grid, and no
-float noise is introduced.  Footprints are moved by their top-level
-``(at ...)`` only -- pad/text nodes inside are footprint-relative and are
-left untouched.  An explicit drill/place origin (``setup/aux_axis_origin``)
-is a datum on the board, so it moves by the same ``(dx, dy)`` and native
-CPL / drill exports taken relative to it are unchanged; a board without one
-is given none (issue #11411).
+float noise is introduced. Footprint anchors and nested zone outlines and
+fills use board coordinates, so they move with the board (issue #11412).
+Pad and text positions remain relative to their footprint. An explicit
+drill/place origin (``setup/aux_axis_origin``) moves by the same offset,
+preserving the relative coordinates in native CPL and drill exports. A
+board that omits this datum keeps its implicit origin (issue #11411).
 
 Used by ``kct pcb center-on-sheet``.
 """
@@ -110,7 +110,8 @@ _PAPER_SIZES = {name: (w, h) for name, w, h in STANDARD_LANDSCAPE_PAPERS}
 
 # Top-level items whose coordinates are sheet-absolute and must all shift.
 # (Footprints are handled separately: only their top-level ``(at ...)``
-# moves; nested pad/text coordinates are footprint-relative.)
+# moves; nested pad/text coordinates are footprint-relative -- except a
+# nested ``(zone ...)``, whose vertices KiCad stores in board coordinates.)
 _ITEM_TAGS = frozenset(
     {
         "segment",
@@ -354,13 +355,17 @@ def _translate_pcb_text(text: str, dx_nm: int, dy_nm: int) -> tuple[str, int]:
     items = 0
     for tag, s, e in _iter_child_blocks(text, root_open, root_close):
         if tag in FOOTPRINT_TAGS:
-            # Move only the footprint's own (at ...); children are relative.
-            # Matches both the modern "footprint" and legacy pre-KiCad-6
-            # "module" spelling (issue #4893).
+            # Move only the footprint's own (at ...); pad/text/model children
+            # are footprint-relative.  Matches both the modern "footprint" and
+            # legacy pre-KiCad-6 "module" spelling (issue #4893).  A nested
+            # (zone ...) is the exception: KiCad stores its outline and fill
+            # vertices in board coordinates, so it must move with its owner
+            # (issue #11412) -- same recursion as a top-level zone.
             for ctag, cs, ce in _iter_child_blocks(text, s, e):
                 if ctag == "at":
                     edits.extend(_coord_edits(text, cs, ce, dx_nm, dy_nm))
-                    break
+                elif ctag == "zone":
+                    _collect_item_edits(text, cs, ce, dx_nm, dy_nm, edits)
             items += 1
         elif tag == "setup":
             # The drill/place origin is a datum on the board, not on the
