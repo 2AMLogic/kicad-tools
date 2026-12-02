@@ -5533,7 +5533,12 @@ class PreflightChecker:
         if catalog is None:
             catalog = self._default_parts_catalog(cache)
 
-        from .lcsc_value_check import verify_lcsc_assignment
+        from .lcsc_value_check import (
+            UNVERIFIED_HEADER_REASONS,
+            MakerConflict,
+            find_maker_conflict,
+            verify_lcsc_assignment,
+        )
 
         # PCB pad numbers per reference, for the IC pin-count check.  A
         # reference carried by more than one footprint is ambiguous: give it
@@ -5544,11 +5549,10 @@ class PreflightChecker:
                 pads = [str(p.number) for p in fp.pads]
                 pads_by_ref[fp.reference] = None if fp.reference in pads_by_ref else pads
 
-        from .lcsc_value_check import UNVERIFIED_HEADER_REASONS
-
         mismatches: list[str] = []
         unverified: list[str] = []
         header_unverified: list[str] = []
+        maker_conflict_groups: dict[tuple[str, str, MakerConflict, str | None], list[str]] = {}
         sources: set[str] = set()
         exemptions = self._spec_exemptions()
         exempt_seen: dict[str, tuple[str, str]] = {}
@@ -5605,6 +5609,38 @@ class PreflightChecker:
                     f"{item.reference} ({item.value}) -> {item.lcsc}: "
                     f"{verdict.mismatch.describe()} [{verdict.source}]"
                 )
+                continue
+            if verdict.part is not None:
+                item_datasheet = item.datasheet or next(
+                    (v for k, v in item.properties.items() if k.lower() == "datasheet" and v),
+                    "",
+                )
+                maker_conflict = find_maker_conflict(
+                    item.manufacturer,
+                    item_datasheet,
+                    verdict.part,
+                )
+                if maker_conflict is not None:
+                    key = (item.lcsc, item.value, maker_conflict, verdict.source)
+                    maker_conflict_groups.setdefault(key, []).append(item.reference)
+
+        maker_conflicts: list[str] = [
+            f"{', '.join(refs)} ({value}) -> {lcsc}: {conflict.describe()} [{source}]"
+            for (lcsc, value, conflict, source), refs in maker_conflict_groups.items()
+        ]
+        maker_note = (
+            f"; {len(maker_conflicts)} manufacturer/datasheet review item(s)"
+            if maker_conflicts
+            else ""
+        )
+
+        def _maker_suffix(*, lead: bool = False) -> str:
+            if not maker_conflicts:
+                return ""
+            shown_mc = "; ".join(maker_conflicts[:8])
+            extra_mc = f" (and {len(maker_conflicts) - 8} more)" if len(maker_conflicts) > 8 else ""
+            text = f"manufacturer/datasheet review: {shown_mc}{extra_mc}"
+            return text if lead else f" | {text}"
 
         conflict_note = (
             f"; {len(exempt_conflicts)} ref(s) declared exempt in the spec carry a "
@@ -5620,10 +5656,13 @@ class PreflightChecker:
                 status="FAIL",
                 message=(
                     f"{len(mismatches)} BOM item(s) assigned an LCSC part "
-                    f"whose value or package does not match the BOM row" + conflict_note
+                    f"whose value or package does not match the BOM row"
+                    + conflict_note
+                    + maker_note
                 ),
                 details=f"{shown}{suffix}"
-                + self._exempt_suffix(exempt_seen, exempt_conflicts, stale_exempt),
+                + self._exempt_suffix(exempt_seen, exempt_conflicts, stale_exempt)
+                + _maker_suffix(),
             )
 
         if not assigned:
@@ -5648,10 +5687,11 @@ class PreflightChecker:
                 status="FAIL",
                 message=(
                     f"{n_hdr} pin header/socket part(s): pin count not verifiable "
-                    f"(strict preflight){also if others else ''}" + conflict_note
+                    f"(strict preflight){also if others else ''}" + conflict_note + maker_note
                 ),
                 details=f"pin count not verifiable: {shown}{suffix}"
-                + self._exempt_suffix(exempt_seen, exempt_conflicts, stale_exempt),
+                + self._exempt_suffix(exempt_seen, exempt_conflicts, stale_exempt)
+                + _maker_suffix(),
             )
         if unverified:
             shown = ", ".join(unverified[:8])
@@ -5677,23 +5717,29 @@ class PreflightChecker:
                 status="WARN",
                 message=(
                     f"{verified} of {assigned} assigned item(s) verified ({against}); "
-                    f"{len(unverified)} unverifiable ({reasons})" + conflict_note
+                    f"{len(unverified)} unverifiable ({reasons})" + conflict_note + maker_note
                 ),
                 details=f"unverified: {shown}{suffix}"
-                + self._exempt_suffix(exempt_seen, exempt_conflicts, stale_exempt),
+                + self._exempt_suffix(exempt_seen, exempt_conflicts, stale_exempt)
+                + _maker_suffix(),
             )
 
-        if exempt_conflicts:
-            # Every part checked out, but the spec declares refs exempt that
-            # carry a verifiable LCSC part: never a clean OK (issue #8261).
+        if exempt_conflicts or maker_conflicts:
+            # Every value/package checked out, but either the spec declares
+            # refs exempt that carry a verifiable LCSC part (issue #8261) or
+            # manufacturer/datasheet review items need designer attention
+            # (issue #11477): surface as WARN, never FAIL.
+            exempt_details = self._exempt_suffix(
+                exempt_seen, exempt_conflicts, stale_exempt, lead=True
+            )
             return PreflightResult(
                 name="bom_lcsc_values",
                 status="WARN",
                 message=(
                     f"{assigned} of {assigned} assigned item(s) verified against {against}; "
-                    f"no LCSC value/package mismatches" + conflict_note
+                    f"no LCSC value/package mismatches" + conflict_note + maker_note
                 ),
-                details=self._exempt_suffix(exempt_seen, exempt_conflicts, stale_exempt, lead=True),
+                details=exempt_details + _maker_suffix(lead=not exempt_details),
             )
 
         return PreflightResult(
