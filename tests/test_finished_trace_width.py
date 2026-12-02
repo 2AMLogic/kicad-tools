@@ -3,6 +3,7 @@
 import hashlib
 import json
 from itertools import combinations
+from pathlib import Path
 from uuid import UUID
 
 import pytest
@@ -1859,3 +1860,1017 @@ def test_native_custom_rule_compile_probe_gates_the_clearance_screen(
             assert case["physical"]["findings"] == []
             assert case["physical"]["custom_rules_error"] == rules["error"]
     assert {p.name: p.read_bytes() for p in tmp_path.iterdir()} == inputs
+
+
+# --- Reinforcement strip backing at minimum finished copper width (#11467) ---
+
+
+def _reinforcement_board_source(
+    track_width_mm: float = 2.40,
+    *,
+    pad_size_mm: float = 3.20,
+    strip_width_mm: float = 2.40,
+    x1: float = 10.0,
+    x2: float = 30.0,
+    y: float = 10.0,
+    pad_shape: str = "rect",
+    mask_shift_x: float = 0.0,
+    copper_layers: int = 2,
+    outer_oz_mm: float | None = None,
+    board_origin_mm: tuple[float, float] = (0.0, 0.0),
+    outline_size_mm: tuple[float, float] = (40.0, 20.0),
+    arc_sagitta_mm: float | None = None,
+    extra_items: tuple[str, ...] = (),
+) -> str:
+    """Centered B.Cu track and B.Mask strip between two pads large enough to cover both ends."""
+    ox, oy = board_origin_mm
+    sx1, sx2, sy = x1 + ox, x2 + ox, y + oy
+    ow, oh = outline_size_mm
+    layer_defs = ['(0 "F.Cu" signal)']
+    for idx in range(1, copper_layers - 1):
+        layer_defs.append(f'({idx} "In{idx}.Cu" signal)')
+    layer_defs.extend(
+        [
+            '(31 "B.Cu" signal)',
+            '(36 "B.Mask" user)',
+            '(37 "F.Mask" user)',
+            '(44 "Edge.Cuts" user)',
+        ]
+    )
+    stackup = ""
+    if outer_oz_mm is not None:
+        inner_layers = "".join(
+            f'(layer "In{idx}.Cu" (type "copper") (thickness 0.035))'
+            for idx in range(1, copper_layers - 1)
+        )
+        stackup = (
+            f'(stackup (layer "F.Cu" (type "copper") (thickness {outer_oz_mm}))'
+            f'{inner_layers}(layer "B.Cu" (type "copper") (thickness {outer_oz_mm})))'
+        )
+    pads = []
+    for i, x in enumerate((sx1, sx2), start=1):
+        pads.append(
+            f'(footprint "Pad" (layer "B.Cu") (at {x} {sy}) '
+            f'(uuid "{UUID(int=0x9000 + i)}") '
+            f'(property "Reference" "TP{i}" (at 0 0) (layer "B.Fab")) '
+            f'(pad "1" thru_hole {pad_shape} (at 0 0) (size {pad_size_mm} {pad_size_mm}) '
+            f'(drill 1.0) (layers "*.Cu" "*.Mask") (net 1 "PGND") '
+            f'(uuid "{UUID(int=0x9100 + i)}")))'
+        )
+    if arc_sagitta_mm is None:
+        track = (
+            f"(segment (start {sx1} {sy}) (end {sx2} {sy}) (width {track_width_mm}) "
+            f'(layer "B.Cu") (net 1) (uuid "{UUID(int=0x9200)}"))'
+        )
+    else:
+        track = (
+            f"(arc (start {sx1} {sy}) (mid {(sx1 + sx2) / 2.0} {sy + arc_sagitta_mm}) "
+            f"(end {sx2} {sy}) (width {track_width_mm}) "
+            f'(layer "B.Cu") (net 1) (uuid "{UUID(int=0x9200)}"))'
+        )
+    mask_line = (
+        f"(gr_line (start {sx1 + mask_shift_x} {sy}) (end {sx2 + mask_shift_x} {sy}) "
+        f'(stroke (width {strip_width_mm}) (type solid)) (layer "B.Mask") '
+        f'(uuid "{UUID(int=0x9300)}"))'
+    )
+    return (
+        '(kicad_pcb (version 20240108) (generator "pcbnew") (general (thickness 1.6)) '
+        f'(paper "A4") (layers {" ".join(layer_defs)}) '
+        f"(setup (pad_to_mask_clearance 0) {stackup}) "
+        '(net 0 "") (net 1 "PGND") '
+        f"(gr_rect (start {ox} {oy}) (end {ox + ow} {oy + oh}) (stroke (width 0.05) (type default)) "
+        '(fill none) (layer "Edge.Cuts"))\n'
+        + "\n".join([*pads, track, mask_line, *extra_items])
+        + "\n)"
+    )
+
+
+def _write_reinforcement_sidecar(
+    board: Path,
+    wires: list[dict] | None = None,
+) -> Path:
+    if wires is None:
+        wires = [
+            {
+                "net": "PGND",
+                "layer": "B.Cu",
+                "path": "PGND_WIRE",
+                "status": "full",
+                "anchors": [{"x": 10.0, "y": 10.0}, {"x": 30.0, "y": 10.0}],
+            }
+        ]
+    path = board.with_name(board.name + ".reinforcement.json")
+    path.write_text(json.dumps({"version": 1, "wires": wires}, indent=2), encoding="utf-8")
+    return path
+
+
+def _stub_gerber_plotter(
+    monkeypatch,
+    *,
+    fail_on: set[str] | None = None,
+    extra_unattributed: tuple[float, float, float, float] | None = None,
+    shift_mask_x: float = 0.0,
+):
+    """Stub ``finished_width._plot_gerbers`` from the staged PCB geometry (no kicad-cli required)."""
+    from kicad_tools.creepage import finished_width
+    from kicad_tools.schema.pcb import PCB
+    from tests.test_reinforcement_export_clearance import Gerber
+
+    fail_cases = fail_on or set()
+    plotted: list[tuple[str, tuple[str, ...]]] = []
+
+    def plot(pcb_path, output_dir, layers, _kicad_cli):
+        case_name = pcb_path.parent.name
+        plotted.append((case_name, tuple(layers)))
+        if case_name in fail_cases:
+            return f"simulated plot failure for {case_name}"
+        output_dir.mkdir(parents=True, exist_ok=True)
+        pcb = PCB.load(pcb_path)
+        ox, oy = getattr(pcb, "board_origin", None) or (0.0, 0.0)
+        stem = pcb_path.stem
+        for layer in layers:
+            g = Gerber(layer)
+            if layer.endswith(".Cu"):
+                for fp in pcb.footprints:
+                    fx, fy = fp.position[0] + ox, fp.position[1] + oy
+                    for pad in fp.pads:
+                        if "*.Cu" in pad.layers or layer in pad.layers:
+                            if pad.net_name:
+                                g.attribute(net=pad.net_name, pad=(fp.reference, pad.number))
+                            w, h = pad.size
+                            tpl = f"C,{w:.6f}" if pad.shape == "circle" else f"R,{w:.6f}X{h:.6f}"
+                            g.flash(fx + pad.position[0], fy + pad.position[1], tpl)
+                            g.reset()
+                for seg in pcb.segments:
+                    if seg.layer == layer:
+                        if seg.net_name:
+                            g.attribute(net=seg.net_name)
+                        g.stroke(
+                            (seg.start[0] + ox, seg.start[1] + oy),
+                            (seg.end[0] + ox, seg.end[1] + oy),
+                            seg.width,
+                        )
+                        g.reset()
+                for arc in pcb.arcs:
+                    if arc.layer == layer:
+                        if arc.net_name:
+                            g.attribute(net=arc.net_name)
+                        pts = [
+                            (x + ox, y + oy) for x, y in arc.centerline_points(max_error_mm=0.001)
+                        ]
+                        for p0, p1 in zip(pts, pts[1:], strict=False):
+                            g.stroke(p0, p1, arc.width)
+                        g.reset()
+                if extra_unattributed is not None and layer == "B.Cu":
+                    rx0, ry0, rx1, ry1 = extra_unattributed
+                    g.flash(
+                        (rx0 + rx1) / 2.0,
+                        (ry0 + ry1) / 2.0,
+                        f"R,{rx1 - rx0:.6f}X{ry1 - ry0:.6f}",
+                    )
+            else:
+                for fp in pcb.footprints:
+                    fx, fy = fp.position[0] + ox, fp.position[1] + oy
+                    for pad in fp.pads:
+                        if "*.Mask" in pad.layers or layer in pad.layers:
+                            w, h = pad.size
+                            tpl = f"C,{w:.6f}" if pad.shape == "circle" else f"R,{w:.6f}X{h:.6f}"
+                            g.flash(
+                                fx + pad.position[0] + shift_mask_x,
+                                fy + pad.position[1],
+                                tpl,
+                            )
+                for line in pcb.graphic_lines:
+                    if line.layer == layer:
+                        g.stroke(
+                            (line.start[0] + shift_mask_x, line.start[1]),
+                            (line.end[0] + shift_mask_x, line.end[1]),
+                            line.width,
+                        )
+            suffix = layer.replace(".", "_")
+            (output_dir / f"{stem}-{suffix}.gbr").write_text(g.text(), encoding="utf-8")
+        return None
+
+    monkeypatch.setattr(finished_width, "_plot_gerbers", plot)
+    return plotted
+
+
+def test_finished_width_reinforcement_backing_two_widths_and_envelope(
+    tmp_path, monkeypatch, capsys
+):
+    """Test plan: 2.40 mm vs 3.20 mm tracks with 20% lower profile and 0.05 mm radius."""
+    from kicad_tools.cli import main
+
+    stub_kicad(monkeypatch)
+    _stub_gerber_plotter(monkeypatch)
+    clear_len = 20.0 - 3.2  # 16.80 mm clear straight span between 3.20 mm square pads
+
+    # 1) 2.40 mm track -> 1.92 mm lower film; no current-paths sidecar.
+    board_240 = tmp_path / "track240.kicad_pcb"
+    board_240.write_text(_reinforcement_board_source(2.40))
+    _write_reinforcement_sidecar(board_240)
+
+    rc = main(
+        [
+            "finished-width",
+            str(board_240),
+            "--mfr",
+            "jlcpcb",
+            "--allow-default-rules",
+            "--mask-registration-mm",
+            "0.05",
+        ]
+    )
+    out = capsys.readouterr()
+    assert rc == 0, out.stderr
+    receipt = json.loads(out.out)
+    # Partial backing is an observation and never changes the finished-width verdict.
+    assert receipt["passed"] is True
+    assert "current_paths" not in receipt
+
+    rb = receipt["reinforcement_backing"]
+    assert rb["mask_registration_mm"] == 0.05
+    assert rb["registration_assumption"] == "disk_buffer_envelope"
+    assert rb["plot_origin_mm"] == [0.0, 0.0]
+    assert len(rb["runs"]) == 1
+    run = rb["runs"][0]
+    assert (run["run"], run["net"], run["face"]) == ("PGND_WIRE", "PGND", "B")
+    assert run["lower_case"] == "lower"
+    assert run["tolerance_source"] == "manufacturer_profile"
+
+    reviewed = run["films"]["reviewed"]
+    lower = run["films"]["minimum_width"]
+    assert reviewed["width_case"] == "nominal"
+    assert reviewed["tolerance_source"] == "reviewed_artwork"
+    assert reviewed["drawn"]["opening_area_mm2"] == pytest.approx(clear_len * 2.40, abs=1e-4)
+    assert reviewed["drawn"]["outside_own_net_mm2"] == 0.0
+    assert reviewed["drawn"]["uncovered_area_mm2"] == 0.0
+    assert reviewed["registration_envelope"]["kind"] == "envelope"
+    assert reviewed["registration_envelope"]["radius_mm"] == 0.05
+    assert reviewed["registration_envelope"]["outside_own_net_mm2"] == pytest.approx(
+        clear_len * 0.10, abs=1e-4
+    )
+
+    assert lower["width_case"] == "lower"
+    assert lower["tolerance_source"] == "manufacturer_profile"
+    assert lower["drawn"]["opening_area_mm2"] == pytest.approx(clear_len * 2.40, abs=1e-4)
+    assert lower["drawn"]["outside_own_net_mm2"] == pytest.approx(clear_len * 0.48, abs=1e-4)
+    assert lower["drawn"]["uncovered_area_mm2"] == pytest.approx(clear_len * 0.48, abs=1e-4)
+    assert lower["registration_envelope"]["kind"] == "envelope"
+    assert lower["registration_envelope"]["radius_mm"] == 0.05
+    assert lower["registration_envelope"]["outside_own_net_mm2"] == pytest.approx(
+        clear_len * 0.58, abs=1e-4
+    )
+    assert lower["members"]["copper"]["member"] == "track240-B_Cu.gbr"
+    assert lower["members"]["mask"]["member"] == "track240-B_Mask.gbr"
+    assert reviewed["members"]["copper"]["sha256"] != lower["members"]["copper"]["sha256"]
+    assert reviewed["members"]["mask"]["sha256"] == lower["members"]["mask"]["sha256"]
+
+    # 2) Change ONLY the authored track to 3.20 mm -> 2.56 mm lower film backs the 2.50 mm envelope.
+    board_320 = tmp_path / "track320.kicad_pcb"
+    board_320.write_text(_reinforcement_board_source(3.20))
+    _write_reinforcement_sidecar(board_320)
+
+    rc2 = main(
+        [
+            "finished-width",
+            str(board_320),
+            "--mfr",
+            "jlcpcb",
+            "--allow-default-rules",
+            "--mask-registration-mm",
+            "0.05",
+        ]
+    )
+    out2 = capsys.readouterr()
+    assert rc2 == 0, out2.stderr
+    receipt2 = json.loads(out2.out)
+    run2 = receipt2["reinforcement_backing"]["runs"][0]
+    rev2 = run2["films"]["reviewed"]
+    low2 = run2["films"]["minimum_width"]
+    assert rev2["drawn"]["outside_own_net_mm2"] == 0.0
+    assert rev2["registration_envelope"]["outside_own_net_mm2"] == 0.0
+    assert low2["drawn"]["outside_own_net_mm2"] == 0.0
+    assert low2["registration_envelope"]["outside_own_net_mm2"] == 0.0
+    assert low2["registration_envelope"]["uncovered_area_mm2"] == 0.0
+    # Member hashes distinguish the 3.20/2.56 mm copper films from the 2.40/1.92 mm films.
+    assert rev2["members"]["copper"]["sha256"] != low2["members"]["copper"]["sha256"]
+    assert low2["members"]["copper"]["sha256"] != lower["members"]["copper"]["sha256"]
+    assert rev2["members"]["mask"]["sha256"] == low2["members"]["mask"]["sha256"]
+
+
+def test_finished_width_reinforcement_omitted_zero_and_invalid_radius(
+    tmp_path, monkeypatch, capsys
+):
+    from kicad_tools.cli import main
+
+    stub_kicad(monkeypatch)
+    _stub_gerber_plotter(monkeypatch)
+    board = tmp_path / "board.kicad_pcb"
+    board.write_text(_reinforcement_board_source(2.40))
+    _write_reinforcement_sidecar(board)
+
+    # Omitted radius makes no registration assumption.
+    rc = main(["finished-width", str(board), "--mfr", "jlcpcb", "--allow-default-rules"])
+    out = capsys.readouterr()
+    assert rc == 0, out.stderr
+    data = json.loads(out.out)
+    rb = data["reinforcement_backing"]
+    assert rb["mask_registration_mm"] is None
+    assert rb["registration_assumption"] == "none"
+    assert rb["runs"][0]["films"]["reviewed"]["registration_envelope"] is None
+    assert rb["runs"][0]["films"]["minimum_width"]["registration_envelope"] is None
+
+    # Zero radius reproduces the drawn result on both films.
+    rc_zero = main(
+        [
+            "finished-width",
+            str(board),
+            "--mfr",
+            "jlcpcb",
+            "--allow-default-rules",
+            "--mask-registration-mm",
+            "0",
+        ]
+    )
+    out_zero = capsys.readouterr()
+    assert rc_zero == 0, out_zero.stderr
+    rb_zero = json.loads(out_zero.out)["reinforcement_backing"]
+    assert rb_zero["mask_registration_mm"] == 0.0
+    for film_name in ("reviewed", "minimum_width"):
+        film = rb_zero["runs"][0]["films"][film_name]
+        assert film["registration_envelope"]["kind"] == "envelope"
+        assert film["registration_envelope"]["radius_mm"] == 0.0
+        for field in (
+            "status",
+            "opening_area_mm2",
+            "outside_own_net_mm2",
+            "unattributed_within_outside_mm2",
+            "uncovered_area_mm2",
+        ):
+            assert film["registration_envelope"][field] == film["drawn"][field]
+
+    # Invalid radii exit 2 before running DRC.
+    for bad in ("-0.01", "nan", "inf"):
+        rc_bad = main(
+            [
+                "finished-width",
+                str(board),
+                "--mfr",
+                "jlcpcb",
+                "--allow-default-rules",
+                "--mask-registration-mm",
+                bad,
+            ]
+        )
+        out_bad = capsys.readouterr()
+        assert rc_bad == 2
+        assert "mask_registration_mm" in out_bad.err
+
+
+def test_finished_width_reinforcement_missing_lower_bound_and_unavailable_cases(
+    tmp_path, monkeypatch
+):
+    from kicad_tools.creepage.finished_width import screen
+
+    stub_kicad(monkeypatch)
+    _stub_gerber_plotter(monkeypatch)
+
+    # 1) Missing lower bound (oshpark has no lower trace-width tolerance).
+    board = tmp_path / "osh.kicad_pcb"
+    board.write_text(_reinforcement_board_source(2.40))
+    _write_reinforcement_sidecar(board)
+    osh_order = {
+        "manufacturer": "oshpark",
+        "plus_pct": 10,
+        "basis": "order_confirmed",
+        "source": "Order confirmation",
+        "retrieved": "2026-12-01",
+    }
+    receipt = screen(
+        board,
+        "oshpark",
+        osh_order,
+        {},
+        [],
+        allow_default_rules=True,
+        mask_registration_mm=0.05,
+    )
+    assert receipt["passed"] is True
+    run = receipt["reinforcement_backing"]["runs"][0]
+    assert run["lower_case"] is None
+    assert run["tolerance_source"] is None
+    assert run["films"]["reviewed"]["status"] == "complete"
+    assert run["films"]["minimum_width"]["status"] == "unavailable"
+    assert run["films"]["minimum_width"]["reason"] == "missing_lower_bound"
+    assert run["films"]["minimum_width"]["drawn"] is None
+    assert run["films"]["minimum_width"]["registration_envelope"] is None
+
+    # 2) Unreadable / failed lower film plot.
+    _stub_gerber_plotter(monkeypatch, fail_on={"lower"})
+    board_fail = tmp_path / "plotfail.kicad_pcb"
+    board_fail.write_text(_reinforcement_board_source(2.40))
+    _write_reinforcement_sidecar(board_fail)
+    receipt_fail = screen(
+        board_fail, "jlcpcb", None, {}, [], allow_default_rules=True, mask_registration_mm=0.05
+    )
+    assert receipt_fail["passed"] is True
+    run_fail = receipt_fail["reinforcement_backing"]["runs"][0]
+    assert run_fail["films"]["reviewed"]["status"] == "complete"
+    assert run_fail["films"]["minimum_width"]["status"] == "unavailable"
+    assert run_fail["films"]["minimum_width"]["reason"] == "missing_artwork"
+    assert run_fail["films"]["minimum_width"]["drawn"] is None
+
+    # 3) Unregistered span (shifted mask).
+    _stub_gerber_plotter(monkeypatch, shift_mask_x=0.5)
+    board_unreg = tmp_path / "unreg.kicad_pcb"
+    board_unreg.write_text(_reinforcement_board_source(2.40))
+    _write_reinforcement_sidecar(board_unreg)
+    receipt_unreg = screen(
+        board_unreg, "jlcpcb", None, {}, [], allow_default_rules=True, mask_registration_mm=0.05
+    )
+    assert receipt_unreg["passed"] is True
+    for film_name in ("reviewed", "minimum_width"):
+        film = receipt_unreg["reinforcement_backing"]["runs"][0]["films"][film_name]
+        assert film["status"] == "unavailable"
+        assert film["reason"] == "unverified_registration"
+        assert film["drawn"] is None
+        assert film["registration_envelope"] is None
+
+    # 4) Unattributed copper in outside region.
+    _stub_gerber_plotter(monkeypatch, extra_unattributed=(14.0, 10.96, 24.0, 11.25))
+    board_unattr = tmp_path / "unattr.kicad_pcb"
+    board_unattr.write_text(_reinforcement_board_source(2.40))
+    _write_reinforcement_sidecar(board_unattr)
+    receipt_unattr = screen(
+        board_unattr, "jlcpcb", None, {}, [], allow_default_rules=True, mask_registration_mm=0.05
+    )
+    assert receipt_unattr["passed"] is True
+    low_unattr = receipt_unattr["reinforcement_backing"]["runs"][0]["films"]["minimum_width"]
+    assert low_unattr["status"] == "incomplete"
+    assert low_unattr["reason"] == "unattributed_copper"
+    assert low_unattr["drawn"]["outside_own_net_mm2"] == pytest.approx(16.8 * 0.48, abs=1e-4)
+    assert low_unattr["drawn"]["unattributed_within_outside_mm2"] == pytest.approx(
+        10.0 * 0.24, abs=1e-4
+    )
+    assert low_unattr["drawn"]["uncovered_area_mm2"] is None
+
+
+def test_finished_width_reinforcement_real_kicad_gerber_plot(tmp_path, monkeypatch):
+    """Exercise the real kicad-cli Gerber plotter when kicad-cli is present on the host."""
+    import contextlib
+    import shutil
+    from types import SimpleNamespace
+
+    from kicad_tools.cli import kicad_toolchain, runner
+    from kicad_tools.creepage.finished_width import screen
+
+    kicad_cli = shutil.which("kicad-cli")
+    if kicad_cli is None:
+        pytest.skip("kicad-cli not installed on host")
+
+    @contextlib.contextmanager
+    def toolchain(_roots):
+        yield SimpleNamespace(kicad_cli=kicad_cli, version="host")
+
+    def drc(_stage, out, **_):
+        out.write_text(
+            json.dumps({"violations": [], "unconnected_items": [], "ignored_checks": []})
+        )
+        return SimpleNamespace(success=True)
+
+    monkeypatch.setattr(kicad_toolchain, "evidence_toolchain", toolchain)
+    monkeypatch.setattr(runner, "run_drc", drc)
+
+    clear_len = 20.0 - 3.2
+    board = tmp_path / "realplot.kicad_pcb"
+    board.write_text(_reinforcement_board_source(2.40))
+    _write_reinforcement_sidecar(board)
+    receipt = screen(
+        board, "jlcpcb", None, {}, [], allow_default_rules=True, mask_registration_mm=0.05
+    )
+    assert receipt["passed"] is True
+    run = receipt["reinforcement_backing"]["runs"][0]
+    reviewed = run["films"]["reviewed"]
+    lower = run["films"]["minimum_width"]
+    assert reviewed["drawn"]["outside_own_net_mm2"] == 0.0
+    assert reviewed["registration_envelope"]["outside_own_net_mm2"] == pytest.approx(
+        clear_len * 0.10, abs=1e-3
+    )
+    assert lower["drawn"]["outside_own_net_mm2"] == pytest.approx(clear_len * 0.48, abs=1e-3)
+    assert lower["registration_envelope"]["outside_own_net_mm2"] == pytest.approx(
+        clear_len * 0.58, abs=1e-3
+    )
+    assert reviewed["members"]["copper"]["sha256"] != lower["members"]["copper"]["sha256"]
+    assert reviewed["members"]["mask"]["sha256"] == lower["members"]["mask"]["sha256"]
+
+    # Control: 3.20 mm authored track -> 2.56 mm lower film backs the entire 2.50 mm envelope.
+    ctrl_board = tmp_path / "realplot320.kicad_pcb"
+    ctrl_board.write_text(_reinforcement_board_source(3.20))
+    _write_reinforcement_sidecar(ctrl_board)
+    ctrl_receipt = screen(
+        ctrl_board, "jlcpcb", None, {}, [], allow_default_rules=True, mask_registration_mm=0.05
+    )
+    ctrl_run = ctrl_receipt["reinforcement_backing"]["runs"][0]
+    assert ctrl_run["films"]["reviewed"]["drawn"]["outside_own_net_mm2"] == 0.0
+    assert ctrl_run["films"]["reviewed"]["registration_envelope"]["outside_own_net_mm2"] == 0.0
+    assert ctrl_run["films"]["minimum_width"]["drawn"]["outside_own_net_mm2"] == 0.0
+    assert ctrl_run["films"]["minimum_width"]["registration_envelope"]["outside_own_net_mm2"] == 0.0
+
+
+def test_finished_width_reinforcement_ambiguous_unmatched_and_trace_class(tmp_path, monkeypatch):
+    from kicad_tools.creepage.finished_width import screen
+
+    stub_kicad(monkeypatch)
+    _stub_gerber_plotter(monkeypatch)
+
+    # 1) Ambiguous strip (two sidecar records claiming the same strip).
+    ambig_board = tmp_path / "ambig.kicad_pcb"
+    ambig_board.write_text(_reinforcement_board_source(2.40))
+    _write_reinforcement_sidecar(
+        ambig_board,
+        [
+            {
+                "net": "PGND",
+                "layer": "B.Cu",
+                "path": "PGND_A",
+                "status": "full",
+                "anchors": [{"x": 10.0, "y": 10.0}, {"x": 30.0, "y": 10.0}],
+            },
+            {
+                "net": "PGND",
+                "layer": "B.Cu",
+                "path": "PGND_B",
+                "status": "full",
+                "anchors": [{"x": 10.0, "y": 10.0}, {"x": 30.0, "y": 10.0}],
+            },
+        ],
+    )
+    ambig_receipt = screen(ambig_board, "jlcpcb", None, {}, [], allow_default_rules=True)
+    assert ambig_receipt["passed"] is True
+    for run in ambig_receipt["reinforcement_backing"]["runs"]:
+        for film_name in ("reviewed", "minimum_width"):
+            assert run["films"][film_name]["status"] == "unavailable"
+            assert run["films"][film_name]["reason"] == "ambiguous_run_ownership"
+            assert run["films"][film_name]["drawn"] is None
+
+    # 2) Unmatched 8-layer stack on jlcpcb inherits no profile lower bound.
+    eight_board = tmp_path / "eight.kicad_pcb"
+    eight_board.write_text(_reinforcement_board_source(2.40, copper_layers=8, outer_oz_mm=0.035))
+    _write_reinforcement_sidecar(eight_board)
+    eight_receipt = screen(eight_board, "jlcpcb", None, {}, [], allow_default_rules=True)
+    assert eight_receipt["passed"] is True
+    eight_rb = eight_receipt["reinforcement_backing"]
+    assert eight_rb["design_rules"]["stack_resolution"] == "unmatched"
+    assert eight_rb["runs"][0]["films"]["reviewed"]["status"] == "complete"
+    assert eight_rb["runs"][0]["films"]["minimum_width"]["status"] == "unavailable"
+    assert eight_rb["runs"][0]["films"]["minimum_width"]["reason"] == "missing_lower_bound"
+    assert eight_rb["runs"][0]["films"]["minimum_width"]["drawn"] is None
+
+    # 3) Current-paths sidecar trace_class tolerance (-10%) is reused for the matching run.
+    cp_board = tmp_path / "with_cp.kicad_pcb"
+    cp_board.write_text(_reinforcement_board_source(2.40))
+    _write_reinforcement_sidecar(cp_board)
+    (tmp_path / "with_cp.current_paths.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "trace_width_tolerance": {
+                    "trace_classes": {
+                        "heavy": {
+                            "minus_pct": 10.0,
+                            "basis": "order_confirmed",
+                            "source": "Fab quote",
+                            "retrieved": "2026-12-01",
+                        }
+                    }
+                },
+                "paths": [
+                    {
+                        "name": "PGND_WIRE",
+                        "net": "PGND",
+                        "source": {"ref": "TP1", "pad": "1"},
+                        "sink": {"ref": "TP2", "pad": "1"},
+                        "continuous_a": 5.0,
+                        "trace_class": "heavy",
+                    }
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    cp_receipt = screen(cp_board, "jlcpcb", None, {}, [], allow_default_rules=True)
+    assert cp_receipt["passed"] is True
+    cp_run = cp_receipt["reinforcement_backing"]["runs"][0]
+    assert cp_run["tolerance_source"] == "trace_class"
+    assert cp_run["tolerance"]["minus_pct"] == 10.0
+    # 2.40 mm * 0.90 = 2.16 mm -> 0.24 mm unbacked width over 16.80 mm clear span.
+    assert cp_run["films"]["minimum_width"]["drawn"]["outside_own_net_mm2"] == pytest.approx(
+        16.8 * 0.24, abs=1e-4
+    )
+
+    # 4) Malformed reinforcement sidecar fails fast with ValueError.
+    bad_board = tmp_path / "bad_sidecar.kicad_pcb"
+    bad_board.write_text(_reinforcement_board_source(2.40))
+    bad_board.with_name(bad_board.name + ".reinforcement.json").write_text(
+        "{not valid json", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="reinforcement sidecar"):
+        screen(bad_board, "jlcpcb", None, {}, [], allow_default_rules=True)
+
+
+@pytest.mark.parametrize("manufacturer", ["oshpark", "jlcpcb"])
+def test_reinforcement_below_class_floor_uses_governing_bound(tmp_path, monkeypatch, manufacturer):
+    from kicad_tools.creepage.finished_width import screen
+
+    stub_kicad(monkeypatch)
+    _stub_gerber_plotter(monkeypatch)
+    board = tmp_path / "floor.kicad_pcb"
+    board.write_text(_reinforcement_board_source(2.40))
+    _write_reinforcement_sidecar(board)
+    provenance = {"basis": "order_confirmed", "source": "Fab quote", "retrieved": "2026-12-01"}
+    path = {
+        "name": "PGND_WIRE",
+        "net": "PGND",
+        "continuous_a": 5,
+        "source": {"ref": "TP1", "pad": "1"},
+        "sink": {"ref": "TP2", "pad": "1"},
+        "trace_class": "heavy",
+    }
+    board.with_suffix(".current_paths.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "paths": [path],
+                "trace_width_tolerance": {
+                    "trace_classes": {"heavy": {**provenance, "min_finished_width_mm": 3.0}}
+                },
+            }
+        )
+    )
+    order = {**provenance, "manufacturer": manufacturer, "plus_pct": 10}
+    receipt = screen(board, manufacturer, order, {}, [], allow_default_rules=True)
+    run = receipt["reinforcement_backing"]["runs"][0]
+    assert run["films"]["reviewed"]["status"] == "complete"
+    lower = run["films"]["minimum_width"]
+    if manufacturer == "oshpark":
+        assert lower["status"] == "unavailable"
+        assert lower["reason"] == "missing_lower_bound"
+        assert lower["drawn"] is None
+        assert run["tolerance_source"] is None
+    else:
+        assert lower["status"] == "complete"
+        assert lower["tolerance_source"] == run["tolerance_source"] == "manufacturer_profile"
+        assert lower["tolerance"]["minus_pct"] == 20
+        assert lower["drawn"]["outside_own_net_mm2"] == pytest.approx(8.064)
+
+
+def test_shared_reinforcement_paths_with_distinct_bounds(tmp_path, monkeypatch):
+    from kicad_tools.creepage.finished_width import screen
+
+    stub_kicad(monkeypatch)
+    _stub_gerber_plotter(monkeypatch)
+    board = tmp_path / "shared.kicad_pcb"
+    board.write_text(_reinforcement_board_source())
+    wire = json.loads(_write_reinforcement_sidecar(board).read_text())["wires"][0]
+    names = ["A", "B"]
+    wire["paths"] = names
+    paths = [
+        {
+            "name": name,
+            "net": "PGND",
+            "continuous_a": 5,
+            "source": {"ref": "TP1", "pad": "1"},
+            "sink": {"ref": "TP2", "pad": "1"},
+            "trace_class": name,
+        }
+        for name in names
+    ]
+    classes = {
+        name: {
+            "minus_pct": pct,
+            "basis": "order_confirmed",
+            "source": "Fab quote",
+            "retrieved": "2026-12-01",
+        }
+        for name, pct in zip(names, (0, 20), strict=True)
+    }
+    board.with_suffix(".current_paths.json").write_text(
+        json.dumps(
+            {"version": 1, "paths": paths, "trace_width_tolerance": {"trace_classes": classes}}
+        )
+    )
+    for name in names:
+        _write_reinforcement_sidecar(board, [{**wire, "path": name}])
+        receipt = screen(board, "jlcpcb", None, {}, [], allow_default_rules=True)
+        films = receipt["reinforcement_backing"]["runs"][0]["films"]
+        assert films["reviewed"]["status"] == "complete"
+        assert films["minimum_width"]["reason"] == "ambiguous_lower_bound"
+        assert films["minimum_width"]["drawn"] is None
+
+
+def test_reinforcement_without_weight_needs_matching_layer_count(tmp_path, monkeypatch):
+    from kicad_tools.creepage.finished_width import screen
+
+    stub_kicad(monkeypatch)
+    _stub_gerber_plotter(monkeypatch)
+    board = tmp_path / "eight.kicad_pcb"
+    board.write_text(_reinforcement_board_source(copper_layers=8))
+    _write_reinforcement_sidecar(board)
+    receipt = screen(board, "jlcpcb", None, {}, [], allow_default_rules=True)
+    backing = receipt["reinforcement_backing"]
+    assert backing["design_rules"]["stack_resolution"] == "unmatched"
+    films = backing["runs"][0]["films"]
+    assert films["reviewed"]["status"] == "complete"
+    assert films["minimum_width"]["reason"] == "missing_lower_bound"
+    assert films["minimum_width"]["drawn"] is None
+
+
+def test_reinforcement_invalid_anchor_container_cli(tmp_path, monkeypatch, capsys):
+    from kicad_tools.cli import main
+
+    stub_kicad(monkeypatch)
+    board = tmp_path / "bad.kicad_pcb"
+    board.write_text(_reinforcement_board_source())
+    sidecar = _write_reinforcement_sidecar(board, [{"net": "PGND", "layer": "B.Cu", "anchors": 1}])
+    assert main(["finished-width", str(board), "--mfr", "jlcpcb", "--allow-default-rules"]) == 2
+    assert f"{sidecar}: wires[0].anchors" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("arc_sagitta_mm", [None, 0.05], ids=["segment", "arc"])
+@pytest.mark.parametrize("manufacturer", ["oshpark", "jlcpcb"])
+def test_reinforcement_below_class_floor_survives_board_translation(
+    tmp_path, monkeypatch, manufacturer, arc_sagitta_mm
+):
+    from kicad_tools.creepage.finished_width import screen
+
+    stub_kicad(monkeypatch)
+    _stub_gerber_plotter(monkeypatch)
+    provenance = {"basis": "order_confirmed", "source": "Fab quote", "retrieved": "2026-12-01"}
+    order = {**provenance, "manufacturer": manufacturer, "plus_pct": 10}
+    cp_doc = {
+        "version": 1,
+        "paths": [
+            {
+                "name": "PGND_WIRE",
+                "net": "PGND",
+                "continuous_a": 5,
+                "source": {"ref": "TP1", "pad": "1"},
+                "sink": {"ref": "TP2", "pad": "1"},
+                "trace_class": "heavy",
+            }
+        ],
+        "trace_width_tolerance": {
+            "trace_classes": {"heavy": {**provenance, "min_finished_width_mm": 3.0}}
+        },
+    }
+
+    runs_by_origin = {}
+    for label, (ox, oy) in (("origin", (0.0, 0.0)), ("translated", (100.0, 50.0))):
+        # Place an unrelated 3.60 mm same-net PGND track 100 mm right and 50 mm below
+        # the strip so a board-relative vs sheet-frame mismatch hits it after translation.
+        decoy_x1, decoy_x2, decoy_y = 110.0 + ox, 130.0 + ox, 60.0 + oy
+        if arc_sagitta_mm is None:
+            decoy = (
+                f"(segment (start {decoy_x1} {decoy_y}) (end {decoy_x2} {decoy_y}) "
+                f'(width 3.60) (layer "B.Cu") (net 1) (uuid "{UUID(int=0x9400)}"))'
+            )
+        else:
+            decoy = (
+                f"(arc (start {decoy_x1} {decoy_y}) "
+                f"(mid {(decoy_x1 + decoy_x2) / 2.0} {decoy_y + arc_sagitta_mm}) "
+                f"(end {decoy_x2} {decoy_y}) (width 3.60) "
+                f'(layer "B.Cu") (net 1) (uuid "{UUID(int=0x9400)}"))'
+            )
+        board = tmp_path / f"{label}.kicad_pcb"
+        board.write_text(
+            _reinforcement_board_source(
+                2.40,
+                board_origin_mm=(ox, oy),
+                outline_size_mm=(150.0, 80.0),
+                arc_sagitta_mm=arc_sagitta_mm,
+                extra_items=(decoy,),
+            )
+        )
+        _write_reinforcement_sidecar(
+            board,
+            [
+                {
+                    "net": "PGND",
+                    "layer": "B.Cu",
+                    "path": "PGND_WIRE",
+                    "status": "full",
+                    "anchors": [
+                        {"x": 10.0 + ox, "y": 10.0 + oy},
+                        {"x": 30.0 + ox, "y": 10.0 + oy},
+                    ],
+                }
+            ],
+        )
+        board.with_suffix(".current_paths.json").write_text(json.dumps(cp_doc), encoding="utf-8")
+        receipt = screen(
+            board,
+            manufacturer,
+            order,
+            {},
+            [],
+            allow_default_rules=True,
+            mask_registration_mm=0.05,
+        )
+        runs_by_origin[label] = receipt["reinforcement_backing"]["runs"][0]
+
+    at_zero = runs_by_origin["origin"]
+    at_moved = runs_by_origin["translated"]
+    assert at_moved["anchors_mm"] == [[110.0, 60.0], [130.0, 60.0]]
+    assert at_moved["lower_case"] == at_zero["lower_case"]
+    assert at_moved["tolerance"] == at_zero["tolerance"]
+    assert at_moved["tolerance_source"] == at_zero["tolerance_source"]
+
+    for film_name in ("reviewed", "minimum_width"):
+        f0 = at_zero["films"][film_name]
+        f1 = at_moved["films"][film_name]
+        assert f1["status"] == f0["status"]
+        assert f1["reason"] == f0["reason"]
+        assert f1["tolerance"] == f0["tolerance"]
+        assert f1["tolerance_source"] == f0["tolerance_source"]
+        assert f1["drawn"] == f0["drawn"]
+        assert f1["registration_envelope"] == f0["registration_envelope"]
+
+    lower = at_moved["films"]["minimum_width"]
+    if manufacturer == "oshpark":
+        assert lower["status"] == "unavailable"
+        assert lower["reason"] == "missing_lower_bound"
+        assert lower["drawn"] is None
+        assert lower["registration_envelope"] is None
+        assert at_moved["tolerance_source"] is None
+    else:
+        assert lower["status"] == "complete"
+        assert lower["tolerance_source"] == at_moved["tolerance_source"] == "manufacturer_profile"
+        assert lower["tolerance"]["minus_pct"] == 20
+        if arc_sagitta_mm is None:
+            assert lower["drawn"]["outside_own_net_mm2"] == pytest.approx(8.064)
+
+
+def test_reinforcement_below_class_floor_translation_real_kicad_gerber_plot(tmp_path, monkeypatch):
+    """Real kicad-cli Gerber plots preserve availability, governing bound, and areas on offset boards."""
+    import contextlib
+    import shutil
+    from types import SimpleNamespace
+
+    from kicad_tools.cli import kicad_toolchain, runner
+    from kicad_tools.creepage.finished_width import screen
+
+    kicad_cli = shutil.which("kicad-cli")
+    if kicad_cli is None:
+        pytest.skip("kicad-cli not installed on host")
+
+    @contextlib.contextmanager
+    def toolchain(_roots):
+        yield SimpleNamespace(kicad_cli=kicad_cli, version="host")
+
+    def drc(_stage, out, **_):
+        out.write_text(
+            json.dumps({"violations": [], "unconnected_items": [], "ignored_checks": []})
+        )
+        return SimpleNamespace(success=True)
+
+    monkeypatch.setattr(kicad_toolchain, "evidence_toolchain", toolchain)
+    monkeypatch.setattr(runner, "run_drc", drc)
+
+    provenance = {"basis": "order_confirmed", "source": "Fab quote", "retrieved": "2026-12-01"}
+    cp_doc = {
+        "version": 1,
+        "paths": [
+            {
+                "name": "PGND_WIRE",
+                "net": "PGND",
+                "continuous_a": 5,
+                "source": {"ref": "TP1", "pad": "1"},
+                "sink": {"ref": "TP2", "pad": "1"},
+                "trace_class": "heavy",
+            }
+        ],
+        "trace_width_tolerance": {
+            "trace_classes": {"heavy": {**provenance, "min_finished_width_mm": 3.0}}
+        },
+    }
+
+    for manufacturer in ("oshpark", "jlcpcb"):
+        order = {**provenance, "manufacturer": manufacturer, "plus_pct": 10}
+        results = {}
+        for label, (ox, oy) in (("zero", (0.0, 0.0)), ("moved", (100.0, 50.0))):
+            decoy = (
+                f"(segment (start {110.0 + ox} {60.0 + oy}) (end {130.0 + ox} {60.0 + oy}) "
+                f'(width 3.60) (layer "B.Cu") (net 1) (uuid "{UUID(int=0x9400)}"))'
+            )
+            board = tmp_path / f"{manufacturer}_{label}.kicad_pcb"
+            board.write_text(
+                _reinforcement_board_source(
+                    2.40,
+                    board_origin_mm=(ox, oy),
+                    outline_size_mm=(150.0, 80.0),
+                    extra_items=(decoy,),
+                )
+            )
+            _write_reinforcement_sidecar(
+                board,
+                [
+                    {
+                        "net": "PGND",
+                        "layer": "B.Cu",
+                        "path": "PGND_WIRE",
+                        "status": "full",
+                        "anchors": [
+                            {"x": 10.0 + ox, "y": 10.0 + oy},
+                            {"x": 30.0 + ox, "y": 10.0 + oy},
+                        ],
+                    }
+                ],
+            )
+            board.with_suffix(".current_paths.json").write_text(
+                json.dumps(cp_doc), encoding="utf-8"
+            )
+            results[label] = screen(
+                board,
+                manufacturer,
+                order,
+                {},
+                [],
+                allow_default_rules=True,
+                mask_registration_mm=0.05,
+            )["reinforcement_backing"]["runs"][0]
+
+        r0, r1 = results["zero"], results["moved"]
+        assert r1["tolerance_source"] == r0["tolerance_source"]
+        assert r1["tolerance"] == r0["tolerance"]
+        assert r1["films"]["minimum_width"]["status"] == r0["films"]["minimum_width"]["status"]
+        assert r1["films"]["minimum_width"]["reason"] == r0["films"]["minimum_width"]["reason"]
+        if manufacturer == "oshpark":
+            assert r1["films"]["minimum_width"]["status"] == "unavailable"
+            assert r1["films"]["minimum_width"]["reason"] == "missing_lower_bound"
+            assert r1["films"]["minimum_width"]["drawn"] is None
+        else:
+            assert r1["films"]["minimum_width"]["status"] == "complete"
+            assert r1["films"]["minimum_width"]["tolerance_source"] == "manufacturer_profile"
+            assert r1["films"]["minimum_width"]["drawn"]["outside_own_net_mm2"] == pytest.approx(
+                r0["films"]["minimum_width"]["drawn"]["outside_own_net_mm2"], abs=1e-4
+            )
+            assert r1["films"]["minimum_width"]["drawn"]["outside_own_net_mm2"] == pytest.approx(
+                8.064, abs=1e-3
+            )
+
+
+def test_backing_floor_bound_composes_plot_origin_and_board_origin(tmp_path):
+    from types import SimpleNamespace
+
+    from shapely.geometry import box
+
+    from kicad_tools.creepage.finished_width import _backing_floor_bound
+    from kicad_tools.manufacturers.base import TraceWidthTolerance
+    from kicad_tools.schema.pcb import PCB
+
+    # Board at origin (100, 50): strip track at sheet (110..130, 60) width 2.40 mm,
+    # decoy track at sheet (210..230, 110) width 3.60 mm.
+    decoy = (
+        f'(segment (start 210.0 110.0) (end 230.0 110.0) (width 3.60) (layer "B.Cu") '
+        f'(net 1) (uuid "{UUID(int=0x9400)}"))'
+    )
+    pcb_file = tmp_path / "offset.kicad_pcb"
+    pcb_file.write_text(
+        _reinforcement_board_source(
+            2.40,
+            board_origin_mm=(100.0, 50.0),
+            outline_size_mm=(150.0, 80.0),
+            extra_items=(decoy,),
+        )
+    )
+    pcb = PCB.load(pcb_file)
+    assert pcb.board_origin == (100.0, 50.0)
+
+    floor_tol = TraceWidthTolerance.from_dict(
+        {
+            "min_finished_width_mm": 3.0,
+            "basis": "order_confirmed",
+            "source": "Fab quote",
+            "retrieved": "2026-12-01",
+        },
+        where="test",
+    )
+    fallback_tol = TraceWidthTolerance.from_dict(
+        {
+            "minus_pct": 20.0,
+            "basis": "capability_page",
+            "source": "Profile",
+            "retrieved": "2026-12-01",
+        },
+        where="test",
+    )
+    # Plot origin at (20, 10) shifts sheet (111.6..128.4, 58.8..61.2) to plot (91.6..108.4, 48.8..51.2).
+    measured = SimpleNamespace(
+        layer="B.Cu",
+        net="PGND",
+        plot_origin_mm=[20.0, 10.0],
+        _measured_region=box(91.6, 48.8, 108.4, 51.2),
+    )
+    assert _backing_floor_bound(pcb, measured, floor_tol, None) == (None, None)
+    assert _backing_floor_bound(pcb, measured, floor_tol, fallback_tol) == (fallback_tol, None)
