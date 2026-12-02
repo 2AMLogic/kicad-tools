@@ -896,17 +896,30 @@ def _backing_floor_bound(
     pcb: PCB, measured: Any, tolerance: TraceWidthTolerance, fallback: TraceWidthTolerance | None
 ) -> tuple[TraceWidthTolerance | None, str | None]:
     """Find the governing bound of own-net routed copper in the reviewed measurement region."""
-    from shapely.geometry import LineString  # type: ignore[import-untyped]
+    from shapely.affinity import translate  # type: ignore[import-untyped]
+    from shapely.geometry import LineString, Point  # type: ignore[import-untyped]
 
     from kicad_tools.schema.pcb import Arc
 
+    ox, oy = getattr(pcb, "board_origin", None) or (0.0, 0.0)
+    px, py = measured.plot_origin_mm
     region = measured._measured_region
+    if (px, py) != (0.0, 0.0):
+        region = translate(region, xoff=px, yoff=py)
     governing = set()
     for track in (*pcb.segments_on_layer(measured.layer), *pcb.arcs_on_layer(measured.layer)):
         if track.net_name != measured.net:
             continue
-        points = track.centerline_points() if isinstance(track, Arc) else [track.start, track.end]
-        if region.distance(LineString(points)) <= track.width / 2:
+        raw_points = (
+            track.centerline_points() if isinstance(track, Arc) else [track.start, track.end]
+        )
+        points = [(x + ox, y + oy) for x, y in raw_points]
+        centerline = (
+            Point(points[0])
+            if points[0] == points[-1] and len(set(points)) == 1
+            else LineString(points)
+        )
+        if region.distance(centerline) <= track.width / 2:
             governing.add(tolerance.derated_width_bound(track.width, fallback=fallback)[1])
     if len(governing) > 1:
         return None, "ambiguous_lower_bound"

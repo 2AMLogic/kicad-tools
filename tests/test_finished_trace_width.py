@@ -1877,8 +1877,15 @@ def _reinforcement_board_source(
     mask_shift_x: float = 0.0,
     copper_layers: int = 2,
     outer_oz_mm: float | None = None,
+    board_origin_mm: tuple[float, float] = (0.0, 0.0),
+    outline_size_mm: tuple[float, float] = (40.0, 20.0),
+    arc_sagitta_mm: float | None = None,
+    extra_items: tuple[str, ...] = (),
 ) -> str:
     """Centered B.Cu track and B.Mask strip between two pads large enough to cover both ends."""
+    ox, oy = board_origin_mm
+    sx1, sx2, sy = x1 + ox, x2 + ox, y + oy
+    ow, oh = outline_size_mm
     layer_defs = ['(0 "F.Cu" signal)']
     for idx in range(1, copper_layers - 1):
         layer_defs.append(f'({idx} "In{idx}.Cu" signal)')
@@ -1901,21 +1908,28 @@ def _reinforcement_board_source(
             f'{inner_layers}(layer "B.Cu" (type "copper") (thickness {outer_oz_mm})))'
         )
     pads = []
-    for i, x in enumerate((x1, x2), start=1):
+    for i, x in enumerate((sx1, sx2), start=1):
         pads.append(
-            f'(footprint "Pad" (layer "B.Cu") (at {x} {y}) '
+            f'(footprint "Pad" (layer "B.Cu") (at {x} {sy}) '
             f'(uuid "{UUID(int=0x9000 + i)}") '
             f'(property "Reference" "TP{i}" (at 0 0) (layer "B.Fab")) '
             f'(pad "1" thru_hole {pad_shape} (at 0 0) (size {pad_size_mm} {pad_size_mm}) '
             f'(drill 1.0) (layers "*.Cu" "*.Mask") (net 1 "PGND") '
             f'(uuid "{UUID(int=0x9100 + i)}")))'
         )
-    track = (
-        f"(segment (start {x1} {y}) (end {x2} {y}) (width {track_width_mm}) "
-        f'(layer "B.Cu") (net 1) (uuid "{UUID(int=0x9200)}"))'
-    )
+    if arc_sagitta_mm is None:
+        track = (
+            f"(segment (start {sx1} {sy}) (end {sx2} {sy}) (width {track_width_mm}) "
+            f'(layer "B.Cu") (net 1) (uuid "{UUID(int=0x9200)}"))'
+        )
+    else:
+        track = (
+            f"(arc (start {sx1} {sy}) (mid {(sx1 + sx2) / 2.0} {sy + arc_sagitta_mm}) "
+            f"(end {sx2} {sy}) (width {track_width_mm}) "
+            f'(layer "B.Cu") (net 1) (uuid "{UUID(int=0x9200)}"))'
+        )
     mask_line = (
-        f"(gr_line (start {x1 + mask_shift_x} {y}) (end {x2 + mask_shift_x} {y}) "
+        f"(gr_line (start {sx1 + mask_shift_x} {sy}) (end {sx2 + mask_shift_x} {sy}) "
         f'(stroke (width {strip_width_mm}) (type solid)) (layer "B.Mask") '
         f'(uuid "{UUID(int=0x9300)}"))'
     )
@@ -1924,8 +1938,10 @@ def _reinforcement_board_source(
         f'(paper "A4") (layers {" ".join(layer_defs)}) '
         f"(setup (pad_to_mask_clearance 0) {stackup}) "
         '(net 0 "") (net 1 "PGND") '
-        "(gr_rect (start 0 0) (end 40 20) (stroke (width 0.05) (type default)) "
-        '(fill none) (layer "Edge.Cuts"))\n' + "\n".join([*pads, track, mask_line]) + "\n)"
+        f"(gr_rect (start {ox} {oy}) (end {ox + ow} {oy + oh}) (stroke (width 0.05) (type default)) "
+        '(fill none) (layer "Edge.Cuts"))\n'
+        + "\n".join([*pads, track, mask_line, *extra_items])
+        + "\n)"
     )
 
 
@@ -1970,12 +1986,13 @@ def _stub_gerber_plotter(
             return f"simulated plot failure for {case_name}"
         output_dir.mkdir(parents=True, exist_ok=True)
         pcb = PCB.load(pcb_path)
+        ox, oy = getattr(pcb, "board_origin", None) or (0.0, 0.0)
         stem = pcb_path.stem
         for layer in layers:
             g = Gerber(layer)
             if layer.endswith(".Cu"):
                 for fp in pcb.footprints:
-                    fx, fy = fp.position
+                    fx, fy = fp.position[0] + ox, fp.position[1] + oy
                     for pad in fp.pads:
                         if "*.Cu" in pad.layers or layer in pad.layers:
                             if pad.net_name:
@@ -1988,7 +2005,21 @@ def _stub_gerber_plotter(
                     if seg.layer == layer:
                         if seg.net_name:
                             g.attribute(net=seg.net_name)
-                        g.stroke(seg.start, seg.end, seg.width)
+                        g.stroke(
+                            (seg.start[0] + ox, seg.start[1] + oy),
+                            (seg.end[0] + ox, seg.end[1] + oy),
+                            seg.width,
+                        )
+                        g.reset()
+                for arc in pcb.arcs:
+                    if arc.layer == layer:
+                        if arc.net_name:
+                            g.attribute(net=arc.net_name)
+                        pts = [
+                            (x + ox, y + oy) for x, y in arc.centerline_points(max_error_mm=0.001)
+                        ]
+                        for p0, p1 in zip(pts, pts[1:], strict=False):
+                            g.stroke(p0, p1, arc.width)
                         g.reset()
                 if extra_unattributed is not None and layer == "B.Cu":
                     rx0, ry0, rx1, ry1 = extra_unattributed
@@ -1999,7 +2030,7 @@ def _stub_gerber_plotter(
                     )
             else:
                 for fp in pcb.footprints:
-                    fx, fy = fp.position
+                    fx, fy = fp.position[0] + ox, fp.position[1] + oy
                     for pad in fp.pads:
                         if "*.Mask" in pad.layers or layer in pad.layers:
                             w, h = pad.size
@@ -2564,3 +2595,282 @@ def test_reinforcement_invalid_anchor_container_cli(tmp_path, monkeypatch, capsy
     sidecar = _write_reinforcement_sidecar(board, [{"net": "PGND", "layer": "B.Cu", "anchors": 1}])
     assert main(["finished-width", str(board), "--mfr", "jlcpcb", "--allow-default-rules"]) == 2
     assert f"{sidecar}: wires[0].anchors" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("arc_sagitta_mm", [None, 0.05], ids=["segment", "arc"])
+@pytest.mark.parametrize("manufacturer", ["oshpark", "jlcpcb"])
+def test_reinforcement_below_class_floor_survives_board_translation(
+    tmp_path, monkeypatch, manufacturer, arc_sagitta_mm
+):
+    from kicad_tools.creepage.finished_width import screen
+
+    stub_kicad(monkeypatch)
+    _stub_gerber_plotter(monkeypatch)
+    provenance = {"basis": "order_confirmed", "source": "Fab quote", "retrieved": "2026-12-01"}
+    order = {**provenance, "manufacturer": manufacturer, "plus_pct": 10}
+    cp_doc = {
+        "version": 1,
+        "paths": [
+            {
+                "name": "PGND_WIRE",
+                "net": "PGND",
+                "continuous_a": 5,
+                "source": {"ref": "TP1", "pad": "1"},
+                "sink": {"ref": "TP2", "pad": "1"},
+                "trace_class": "heavy",
+            }
+        ],
+        "trace_width_tolerance": {
+            "trace_classes": {"heavy": {**provenance, "min_finished_width_mm": 3.0}}
+        },
+    }
+
+    runs_by_origin = {}
+    for label, (ox, oy) in (("origin", (0.0, 0.0)), ("translated", (100.0, 50.0))):
+        # Place an unrelated 3.60 mm same-net PGND track 100 mm right and 50 mm below
+        # the strip so a board-relative vs sheet-frame mismatch hits it after translation.
+        decoy_x1, decoy_x2, decoy_y = 110.0 + ox, 130.0 + ox, 60.0 + oy
+        if arc_sagitta_mm is None:
+            decoy = (
+                f"(segment (start {decoy_x1} {decoy_y}) (end {decoy_x2} {decoy_y}) "
+                f'(width 3.60) (layer "B.Cu") (net 1) (uuid "{UUID(int=0x9400)}"))'
+            )
+        else:
+            decoy = (
+                f"(arc (start {decoy_x1} {decoy_y}) "
+                f"(mid {(decoy_x1 + decoy_x2) / 2.0} {decoy_y + arc_sagitta_mm}) "
+                f"(end {decoy_x2} {decoy_y}) (width 3.60) "
+                f'(layer "B.Cu") (net 1) (uuid "{UUID(int=0x9400)}"))'
+            )
+        board = tmp_path / f"{label}.kicad_pcb"
+        board.write_text(
+            _reinforcement_board_source(
+                2.40,
+                board_origin_mm=(ox, oy),
+                outline_size_mm=(150.0, 80.0),
+                arc_sagitta_mm=arc_sagitta_mm,
+                extra_items=(decoy,),
+            )
+        )
+        _write_reinforcement_sidecar(
+            board,
+            [
+                {
+                    "net": "PGND",
+                    "layer": "B.Cu",
+                    "path": "PGND_WIRE",
+                    "status": "full",
+                    "anchors": [
+                        {"x": 10.0 + ox, "y": 10.0 + oy},
+                        {"x": 30.0 + ox, "y": 10.0 + oy},
+                    ],
+                }
+            ],
+        )
+        board.with_suffix(".current_paths.json").write_text(json.dumps(cp_doc), encoding="utf-8")
+        receipt = screen(
+            board,
+            manufacturer,
+            order,
+            {},
+            [],
+            allow_default_rules=True,
+            mask_registration_mm=0.05,
+        )
+        runs_by_origin[label] = receipt["reinforcement_backing"]["runs"][0]
+
+    at_zero = runs_by_origin["origin"]
+    at_moved = runs_by_origin["translated"]
+    assert at_moved["anchors_mm"] == [[110.0, 60.0], [130.0, 60.0]]
+    assert at_moved["lower_case"] == at_zero["lower_case"]
+    assert at_moved["tolerance"] == at_zero["tolerance"]
+    assert at_moved["tolerance_source"] == at_zero["tolerance_source"]
+
+    for film_name in ("reviewed", "minimum_width"):
+        f0 = at_zero["films"][film_name]
+        f1 = at_moved["films"][film_name]
+        assert f1["status"] == f0["status"]
+        assert f1["reason"] == f0["reason"]
+        assert f1["tolerance"] == f0["tolerance"]
+        assert f1["tolerance_source"] == f0["tolerance_source"]
+        assert f1["drawn"] == f0["drawn"]
+        assert f1["registration_envelope"] == f0["registration_envelope"]
+
+    lower = at_moved["films"]["minimum_width"]
+    if manufacturer == "oshpark":
+        assert lower["status"] == "unavailable"
+        assert lower["reason"] == "missing_lower_bound"
+        assert lower["drawn"] is None
+        assert lower["registration_envelope"] is None
+        assert at_moved["tolerance_source"] is None
+    else:
+        assert lower["status"] == "complete"
+        assert lower["tolerance_source"] == at_moved["tolerance_source"] == "manufacturer_profile"
+        assert lower["tolerance"]["minus_pct"] == 20
+        if arc_sagitta_mm is None:
+            assert lower["drawn"]["outside_own_net_mm2"] == pytest.approx(8.064)
+
+
+def test_reinforcement_below_class_floor_translation_real_kicad_gerber_plot(tmp_path, monkeypatch):
+    """Real kicad-cli Gerber plots preserve availability, governing bound, and areas on offset boards."""
+    import contextlib
+    import shutil
+    from types import SimpleNamespace
+
+    from kicad_tools.cli import kicad_toolchain, runner
+    from kicad_tools.creepage.finished_width import screen
+
+    kicad_cli = shutil.which("kicad-cli")
+    if kicad_cli is None:
+        pytest.skip("kicad-cli not installed on host")
+
+    @contextlib.contextmanager
+    def toolchain(_roots):
+        yield SimpleNamespace(kicad_cli=kicad_cli, version="host")
+
+    def drc(_stage, out, **_):
+        out.write_text(
+            json.dumps({"violations": [], "unconnected_items": [], "ignored_checks": []})
+        )
+        return SimpleNamespace(success=True)
+
+    monkeypatch.setattr(kicad_toolchain, "evidence_toolchain", toolchain)
+    monkeypatch.setattr(runner, "run_drc", drc)
+
+    provenance = {"basis": "order_confirmed", "source": "Fab quote", "retrieved": "2026-12-01"}
+    cp_doc = {
+        "version": 1,
+        "paths": [
+            {
+                "name": "PGND_WIRE",
+                "net": "PGND",
+                "continuous_a": 5,
+                "source": {"ref": "TP1", "pad": "1"},
+                "sink": {"ref": "TP2", "pad": "1"},
+                "trace_class": "heavy",
+            }
+        ],
+        "trace_width_tolerance": {
+            "trace_classes": {"heavy": {**provenance, "min_finished_width_mm": 3.0}}
+        },
+    }
+
+    for manufacturer in ("oshpark", "jlcpcb"):
+        order = {**provenance, "manufacturer": manufacturer, "plus_pct": 10}
+        results = {}
+        for label, (ox, oy) in (("zero", (0.0, 0.0)), ("moved", (100.0, 50.0))):
+            decoy = (
+                f"(segment (start {110.0 + ox} {60.0 + oy}) (end {130.0 + ox} {60.0 + oy}) "
+                f'(width 3.60) (layer "B.Cu") (net 1) (uuid "{UUID(int=0x9400)}"))'
+            )
+            board = tmp_path / f"{manufacturer}_{label}.kicad_pcb"
+            board.write_text(
+                _reinforcement_board_source(
+                    2.40,
+                    board_origin_mm=(ox, oy),
+                    outline_size_mm=(150.0, 80.0),
+                    extra_items=(decoy,),
+                )
+            )
+            _write_reinforcement_sidecar(
+                board,
+                [
+                    {
+                        "net": "PGND",
+                        "layer": "B.Cu",
+                        "path": "PGND_WIRE",
+                        "status": "full",
+                        "anchors": [
+                            {"x": 10.0 + ox, "y": 10.0 + oy},
+                            {"x": 30.0 + ox, "y": 10.0 + oy},
+                        ],
+                    }
+                ],
+            )
+            board.with_suffix(".current_paths.json").write_text(
+                json.dumps(cp_doc), encoding="utf-8"
+            )
+            results[label] = screen(
+                board,
+                manufacturer,
+                order,
+                {},
+                [],
+                allow_default_rules=True,
+                mask_registration_mm=0.05,
+            )["reinforcement_backing"]["runs"][0]
+
+        r0, r1 = results["zero"], results["moved"]
+        assert r1["tolerance_source"] == r0["tolerance_source"]
+        assert r1["tolerance"] == r0["tolerance"]
+        assert r1["films"]["minimum_width"]["status"] == r0["films"]["minimum_width"]["status"]
+        assert r1["films"]["minimum_width"]["reason"] == r0["films"]["minimum_width"]["reason"]
+        if manufacturer == "oshpark":
+            assert r1["films"]["minimum_width"]["status"] == "unavailable"
+            assert r1["films"]["minimum_width"]["reason"] == "missing_lower_bound"
+            assert r1["films"]["minimum_width"]["drawn"] is None
+        else:
+            assert r1["films"]["minimum_width"]["status"] == "complete"
+            assert r1["films"]["minimum_width"]["tolerance_source"] == "manufacturer_profile"
+            assert r1["films"]["minimum_width"]["drawn"]["outside_own_net_mm2"] == pytest.approx(
+                r0["films"]["minimum_width"]["drawn"]["outside_own_net_mm2"], abs=1e-4
+            )
+            assert r1["films"]["minimum_width"]["drawn"]["outside_own_net_mm2"] == pytest.approx(
+                8.064, abs=1e-3
+            )
+
+
+def test_backing_floor_bound_composes_plot_origin_and_board_origin(tmp_path):
+    from types import SimpleNamespace
+
+    from shapely.geometry import box
+
+    from kicad_tools.creepage.finished_width import _backing_floor_bound
+    from kicad_tools.manufacturers.base import TraceWidthTolerance
+    from kicad_tools.schema.pcb import PCB
+
+    # Board at origin (100, 50): strip track at sheet (110..130, 60) width 2.40 mm,
+    # decoy track at sheet (210..230, 110) width 3.60 mm.
+    decoy = (
+        f'(segment (start 210.0 110.0) (end 230.0 110.0) (width 3.60) (layer "B.Cu") '
+        f'(net 1) (uuid "{UUID(int=0x9400)}"))'
+    )
+    pcb_file = tmp_path / "offset.kicad_pcb"
+    pcb_file.write_text(
+        _reinforcement_board_source(
+            2.40,
+            board_origin_mm=(100.0, 50.0),
+            outline_size_mm=(150.0, 80.0),
+            extra_items=(decoy,),
+        )
+    )
+    pcb = PCB.load(pcb_file)
+    assert pcb.board_origin == (100.0, 50.0)
+
+    floor_tol = TraceWidthTolerance.from_dict(
+        {
+            "min_finished_width_mm": 3.0,
+            "basis": "order_confirmed",
+            "source": "Fab quote",
+            "retrieved": "2026-12-01",
+        },
+        where="test",
+    )
+    fallback_tol = TraceWidthTolerance.from_dict(
+        {
+            "minus_pct": 20.0,
+            "basis": "capability_page",
+            "source": "Profile",
+            "retrieved": "2026-12-01",
+        },
+        where="test",
+    )
+    # Plot origin at (20, 10) shifts sheet (111.6..128.4, 58.8..61.2) to plot (91.6..108.4, 48.8..51.2).
+    measured = SimpleNamespace(
+        layer="B.Cu",
+        net="PGND",
+        plot_origin_mm=[20.0, 10.0],
+        _measured_region=box(91.6, 48.8, 108.4, 51.2),
+    )
+    assert _backing_floor_bound(pcb, measured, floor_tol, None) == (None, None)
+    assert _backing_floor_bound(pcb, measured, floor_tol, fallback_tol) == (fallback_tol, None)
