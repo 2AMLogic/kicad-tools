@@ -819,46 +819,67 @@ def _tracks_at(conductors, index, net, point, tolerance):
     return found
 
 
-def _collinear_step(current, joint, outer, heading, norm, width, joined, tol):
-    """``(identity, item, copper, far end)`` of the unbranched collinear piece at *joint*.
+def _collinear_step(current, joint, outer, heading, norm, width, joined, tol, opening, band_reach):
+    """``(identity, item, copper, far end)`` of the collinear piece at *joint* that continues the entry.
 
-    Only when *current* and one other straight, same-net segment are the only
-    tracks or vias at the joint, the other has an authored end there, is of
-    the same declared width, lies on the line through *outer* along *heading*
-    within *tol* and runs forward of the joint. ``None`` otherwise.
+    *current* must be among the tracks and vias at the joint. Of the rest,
+    exactly one must be a straight segment with an authored end there, of the
+    same declared width, lying on the line through *outer* along *heading*
+    within *tol* and running forward of the joint: the continuation. Every
+    other conductor there -- a sense tap, an arc, a via -- must lie strictly
+    outside the opening's checked mask band, ``opening.distance(copper) >
+    band_reach`` with ``band_reach = outer_limit + u`` the reach the opening is
+    measured against, so the fork adds no copper anywhere the rule looks
+    (issue #11459). A branch that reaches the band, two collinear forwards or
+    an empty opening give ``None``.
     """
-    if len(joined) != 2 or current not in (entry[0] for entry in joined):
+    if current not in (entry[0] for entry in joined):
         return None
-    following_identity, following, copper = joined[0] if joined[0][0] != current else joined[1]
-    if following["kind"] != "segment" or not following.get("endpoints_mm"):
+    others = [entry for entry in joined if entry[0] != current]
+    candidates = []
+    for following_identity, following, copper in others:
+        if following["kind"] != "segment" or not following.get("endpoints_mm"):
+            continue
+        ends = following["endpoints_mm"]
+        if not any(math.hypot(e[0] - joint[0], e[1] - joint[1]) <= tol for e in ends):
+            continue
+        far = max(ends, key=lambda e: (e[0] - joint[0]) ** 2 + (e[1] - joint[1]) ** 2)
+        off_line = abs(heading[0] * (far[1] - outer[1]) - heading[1] * (far[0] - outer[0]))
+        if (
+            abs((following.get("width_mm") or 0.0) - width) > _AUTHORED_WIDTH_TOLERANCE_MM
+            or off_line > tol * norm
+            or (far[0] - joint[0]) * heading[0] + (far[1] - joint[1]) * heading[1] <= 0
+        ):
+            continue
+        candidates.append((following_identity, following, copper, far))
+    if len(candidates) != 1:
         return None
-    ends = following["endpoints_mm"]
-    if not any(math.hypot(e[0] - joint[0], e[1] - joint[1]) <= tol for e in ends):
-        return None
-    far = max(ends, key=lambda e: (e[0] - joint[0]) ** 2 + (e[1] - joint[1]) ** 2)
-    off_line = abs(heading[0] * (far[1] - outer[1]) - heading[1] * (far[0] - outer[0]))
-    if (
-        abs((following.get("width_mm") or 0.0) - width) > _AUTHORED_WIDTH_TOLERANCE_MM
-        or off_line > tol * norm
-        or (far[0] - joint[0]) * heading[0] + (far[1] - joint[1]) * heading[1] <= 0
-    ):
-        return None
-    return following_identity, following, copper, far
+    step = candidates[0]
+    for identity, _, branch_copper in others:
+        if identity != step[0] and (
+            opening.is_empty or opening.distance(branch_copper) <= band_reach
+        ):
+            return None
+    return step
 
 
-def _continuation_end(identity, item, core, conductors, index, tolerance):
+def _continuation_end(identity, item, core, conductors, index, tolerance, opening, band_reach):
     """``(outer end, inside end, chain copper)`` when the authored continuation reaches the pad.
 
     The walk of issue #10645. From each end of the straight segment in turn,
     the joint is followed to the other same-net straight segment ending there
-    -- only when the two are the only tracks, arcs or vias at that joint
-    (counting any that pass through it), so a branch stops the walk -- which
-    must be of the same declared width, lie on the segment's own line within
-    *tolerance* and run forward of the joint, never back. After entering
-    ``core`` (the pad shrunk by the construction budget), the run must stay
-    inside and end at a joint touched only by its final piece. Each step moves
-    forward along the line and visits a new segment. The chain copper is the
-    union of all visited pieces. Return ``None`` without a proven inside end.
+    -- which must be of the same declared width, lie on the segment's own line
+    within *tolerance* and run forward of the joint, never back, and must be
+    the one collinear forward piece there. Any other track, arc or via at the
+    joint (counting any that pass through it) is a branch, and stops the walk
+    unless its copper lies strictly outside the opening's checked mask band,
+    ``opening.distance(copper) > band_reach`` (issue #11459): a sense tap
+    routed away from the pad changes nothing the rule measures, a branch that
+    reaches the band does. After entering ``core`` (the pad shrunk by the
+    construction budget), the run must stay inside and end at a joint touched
+    only by its final piece. Each step moves forward along the line and visits
+    a new segment. The chain copper is the union of all visited pieces, never
+    of a branch. Return ``None`` without a proven inside end.
     """
     from shapely.geometry import Point
     from shapely.ops import unary_union  # type: ignore[import-untyped]
@@ -879,7 +900,9 @@ def _continuation_end(identity, item, core, conductors, index, tolerance):
             joined = _tracks_at(conductors, index, net, joint, tolerance)
             if inside and len(joined) == 1 and joined[0][0] == current:
                 return (outer, joint, unary_union(pieces))
-            step = _collinear_step(current, joint, outer, heading, norm, width, joined, tolerance)
+            step = _collinear_step(
+                current, joint, outer, heading, norm, width, joined, tolerance, opening, band_reach
+            )
             if step is None or step[0] in visited:
                 break
             following_identity, _, copper, far = step
@@ -892,7 +915,18 @@ def _continuation_end(identity, item, core, conductors, index, tolerance):
     return None
 
 
-def _entry_item(identity, item, owner_copper, conductors, index, uncertainty, entry_check=None):
+def _entry_item(
+    identity,
+    item,
+    owner_copper,
+    conductors,
+    index,
+    uncertainty,
+    entry_check=None,
+    *,
+    opening,
+    band_reach,
+):
     """The conductor as the within-own-pad class reads its authored ends (issue #10645).
 
     A straight segment with an authored end strictly inside the pad is
@@ -909,6 +943,14 @@ def _entry_item(identity, item, owner_copper, conductors, index, uncertainty, en
     returned unchanged and keeps its measured verdict; so is every other
     conductor kind. The joint and collinearity tolerance is the construction
     budget ``u``: a gap or bend past it is not one straight entry.
+
+    A fork outside the pad does not break the chain when the main entry is
+    still the one collinear forward piece and every side branch lies strictly
+    outside ``opening``'s checked mask band (``opening.distance(copper) >
+    band_reach``, the reach the opening is measured against): such a tap adds
+    no copper the rule measures, so the entry keeps its unsplit assessment
+    (issue #11459). A branch that reaches the band stops the walk, and the
+    branch's copper is never part of the chain the entry is checked through.
     """
     from shapely.geometry import Point
 
@@ -917,7 +959,9 @@ def _entry_item(identity, item, owner_copper, conductors, index, uncertainty, en
     core = owner_copper.buffer(-uncertainty)
     if any(core.contains(Point(p)) for p in item["endpoints_mm"]):
         return item
-    reached = _continuation_end(identity, item, core, conductors, index, uncertainty)
+    reached = _continuation_end(
+        identity, item, core, conductors, index, uncertainty, opening, band_reach
+    )
     if reached is None:
         return item
     outer, inside, chain_copper = reached
@@ -2664,6 +2708,8 @@ def assess_attributed_geometry(geometry, policy, intents=(), reinforce_wires=())
                                     uncertainty,
                                 )[0]
                             ),
+                            opening=opening,
+                            band_reach=reach,
                         ),
                         margin,
                         policy.clearance_mm,
