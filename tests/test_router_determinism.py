@@ -482,6 +482,68 @@ class TestCppPathfinderBuildVersionBumped:
 
 
 # ---------------------------------------------------------------------------
+# Issue #9424: the C++ backend is built without floating-point contraction
+# ---------------------------------------------------------------------------
+#
+# ``--seed`` makes the router's decisions reproducible on one host.  They were
+# not reproducible across hosts: the native costs, guards and tie-breaks are
+# ``float``, and a fused multiply-add rounds once where separate instructions
+# round twice.  Compilers contract by default wherever the target has FMA
+# (Apple clang and gcc on arm64) and cannot on baseline x86-64, so the same
+# board 05 input routed a 106-via board on Apple silicon and a 120-via board
+# on x86-64 -- and the contracted board failed the unattended gate.  The flag
+# is pinned here because nothing else in the tree records it.
+
+
+class TestCppBackendBuiltWithoutContraction:
+    """Issue #9424: the router's non-MSVC compile flags carry ``-ffp-contract=off``."""
+
+    @staticmethod
+    def _cmake_text() -> str:
+        from kicad_tools.router import cpp_backend
+
+        cmakeLists = Path(cpp_backend.__file__).resolve().parent / "cpp" / "CMakeLists.txt"
+        return cmakeLists.read_text(encoding="utf-8")
+
+    def test_non_msvc_flags_disable_contraction(self) -> None:
+        import re
+
+        m = re.search(
+            r"if\(MSVC\)\s*"
+            r'set\(CMAKE_CXX_FLAGS "\$\{CMAKE_CXX_FLAGS\} (?P<msvc>[^"]*)"\)\s*'
+            r"else\(\)\s*"
+            r'set\(CMAKE_CXX_FLAGS "\$\{CMAKE_CXX_FLAGS\} (?P<other>[^"]*)"\)\s*'
+            r"endif\(\)",
+            self._cmake_text(),
+        )
+        assert m is not None, (
+            "Could not find the MSVC / else compile-flag block in the router's "
+            "CMakeLists.txt -- if you restructured it, keep -ffp-contract=off on "
+            "the non-MSVC flags (Issue #9424)."
+        )
+        assert "-ffp-contract=off" in m.group("other").split(), (
+            "The router's non-MSVC compile flags must carry -ffp-contract=off: "
+            "without it an arm64 build routes a different board than x86-64 "
+            f"(Issue #9424). Flags read: {m.group('other')!r}"
+        )
+
+    def test_no_flag_reenables_contraction_or_fast_math(self) -> None:
+        text = self._cmake_text()
+        for flag in (
+            "-ffast-math",
+            "-ffp-contract=fast",
+            "-ffp-contract=on",
+            "/fp:fast",
+            "/fp:contract",
+        ):
+            assert flag not in text, (
+                f"{flag} re-enables floating-point contraction or fast-math in the "
+                "router's CMakeLists.txt; the native backend must stay bit-reproducible "
+                "across hosts (Issue #9424)."
+            )
+
+
+# ---------------------------------------------------------------------------
 # Issue #3272: deterministic-UUID toggle for Segment / Via / Zone S-exprs
 # ---------------------------------------------------------------------------
 #
